@@ -1,3 +1,4 @@
+import { acceptsSqlTarget } from "@/lib/sql/mixedExecutionTargets";
 import { computed, ref, type ComputedRef, type Ref } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useDatabaseOptions, catalogDatabaseOptionsKey } from "@/composables/useDatabaseOptions";
@@ -43,7 +44,7 @@ function catalogTargetValue(catalog: CatalogInfo): MultiDbTargetCatalogOption {
   };
 }
 
-export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource) {
+export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource, mixed: Readonly<Ref<boolean>> = ref(false)) {
   const connectionStore = useConnectionStore();
   const databaseOptionsApi = useDatabaseOptions();
   const schemaOptionsApi = useSchemaOptions();
@@ -55,7 +56,7 @@ export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource
     connectionStore.connections
       .filter((connection) => {
         const effectiveType = effectiveDatabaseTypeForConnection(connection);
-        return effectiveType === databaseType.value && supportsQueryExecution(connection.db_type);
+        return acceptsSqlTarget(databaseType.value, effectiveType, mixed.value) && supportsQueryExecution(connection.db_type);
       })
       .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, undefined, { numeric: true, sensitivity: "base" })),
   );
@@ -242,7 +243,7 @@ export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource
     const config = connection(target.connectionId);
     if (!config) return { target, state: "invalid", reason: "targetMissingConnection" };
     if (!databaseType.value) return { target, state: "invalid", reason: "targetValidationFailed" };
-    if (effectiveDatabaseTypeForConnection(config) !== databaseType.value) return { target, state: "invalid", reason: "targetTypeMismatch" };
+    if (!acceptsSqlTarget(databaseType.value, effectiveDatabaseTypeForConnection(config), mixed.value && !connectionScript)) return { target, state: "invalid", reason: "targetTypeMismatch" };
     const capabilities = sqlExecutionTargetCapabilities(config);
     if (!capabilities) return { target, state: "invalid", reason: "targetValidationFailed" };
     try {

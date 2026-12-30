@@ -1302,6 +1302,8 @@ export default {
     invalidTarget: "Invalid target",
     connectionOnlyTarget: "Connection-level target",
     targetMissingConnection: "Connection no longer exists",
+    mixedTypes: "Run across database types",
+    mixedNote: "Each target runs the same SQL without translation. Verify dialects and targets. Manual transactions are unavailable in this mode.",
     targetTypeMismatch: "Connection database type no longer matches",
     targetCatalogMissing: "Catalog no longer exists",
     targetDatabaseMissing: "Database no longer exists or is not accessible",

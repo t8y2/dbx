@@ -1236,6 +1236,8 @@ export default withEnglishFallback({
     invalidTarget: "目标失效",
     connectionOnlyTarget: "连接级目标",
     targetMissingConnection: "连接已不存在",
+    mixedTypes: "跨数据库类型执行",
+    mixedNote: "相同 SQL 将原样交给各目标。请核对方言和目标，跨类型模式不支持手动事务。",
     targetTypeMismatch: "连接数据库类型已不匹配",
     targetCatalogMissing: "Catalog 已不存在",
     targetDatabaseMissing: "数据库不存在或无权访问",

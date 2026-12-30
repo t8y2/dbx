@@ -11,6 +11,7 @@ export interface SqlExecutionTargetGroup {
   id: string;
   name: string;
   databaseType: DatabaseType;
+  mixedDatabaseTypes?: boolean;
   targets: MultiDbExecutionTarget[];
   createdAt: string;
   updatedAt: string;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { supportsMixedBatch } from "@/lib/sql/mixedExecutionTargets";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, Check, CheckSquare, ChevronDown, ChevronRight, Download, FolderOpen, Layers, Loader2, MinusSquare, Pencil, Play, RefreshCw, Search, Settings2, Square, Trash2, X } from "@lucide/vue";
@@ -55,7 +56,11 @@ function captureLaunch() {
 }
 const runningLaunch = ref<ReturnType<typeof captureLaunch>>();
 const validationSource = computed(() => runningLaunch.value ?? props);
-const targetSelection = useMultiDbTargetSelection(computed(() => validationSource.value.databaseType));
+const mixedTypes = ref(false);
+const targetSelection = useMultiDbTargetSelection(
+  computed(() => validationSource.value.databaseType),
+  mixedTypes,
+);
 const compatibleConnections = targetSelection.compatibleConnections;
 const connections = useConnectionStore();
 const script = ref<SqlConnectionScript>();
@@ -112,7 +117,7 @@ const executionMode = ref<MultiDbExecutionMode>("serial");
 const manualTransaction = ref(false);
 const discardTransactionsOpen = ref(false);
 const closingTransactions = ref(false);
-const supportsManualTransaction = computed(() => isTauriRuntime() && selectedTargets.value.length > 0 && selectedTargets.value.every((target) => supportsTransaction(props.databaseType, targetSelection.connection(target.connectionId)?.db_type)));
+const supportsManualTransaction = computed(() => !mixedTypes.value && isTauriRuntime() && selectedTargets.value.length > 0 && selectedTargets.value.every((target) => supportsTransaction(props.databaseType, targetSelection.connection(target.connectionId)?.db_type)));
 const manualTransactionBlocked = computed(() => manualTransaction.value && selectedTargets.value.length > 0 && !supportsManualTransaction.value);
 const currentTime = ref(Date.now());
 let validationRun = 0;
@@ -137,7 +142,10 @@ const execution = useMultiDbExecution(
 );
 
 const currentGroup = computed(() => (selectedGroupId.value ? targetGroupStore.getGroup(selectedGroupId.value) : undefined));
-const compatibleGroups = computed(() => (props.databaseType ? targetGroupStore.getGroupsByDatabaseType(props.databaseType) : []));
+function compatibleGroup(group: SqlExecutionTargetGroup) {
+  return mixedTypes.value ? group.mixedDatabaseTypes === true && supportsMixedBatch(props.databaseType) && supportsMixedBatch(group.databaseType) : !group.mixedDatabaseTypes && !!props.databaseType && group.databaseType === props.databaseType;
+}
+const compatibleGroups = computed(() => allGroups.value.filter(compatibleGroup));
 const allGroups = computed(() => targetGroupStore.getGroupsByDatabaseType());
 const isExecuting = computed(() => execution.isRunning.value);
 const batch = computed(() => execution.batch.value);
@@ -831,7 +839,7 @@ function confirmGroupName(): void {
       void validateSelectedTargets();
       toast(t("multiDbExecute.groupSaved"));
     } else {
-      const created = targetGroupStore.createGroup({ name, databaseType: props.databaseType!, targets: selectedTargets.value, resolveDatabaseType: resolveTargetDatabaseType });
+      const created = targetGroupStore.createGroup({ name, mixedDatabaseTypes: mixedTypes.value, databaseType: props.databaseType!, targets: selectedTargets.value, resolveDatabaseType: resolveTargetDatabaseType });
       selectedGroupId.value = created.id;
       manualSelectionTouched.value = false;
       toast(t("multiDbExecute.groupSaved"));
@@ -877,6 +885,7 @@ function openForNewBatch(): void {
   searchText.value = "";
   expandedCatalogs.value = new Set();
   expandedDatabases.value = new Set();
+  mixedTypes.value = false;
   const plan = resolveScript();
   script.value = plan && Object.freeze(plan);
   continueScript.value = false;
@@ -906,6 +915,13 @@ function removeSelected(target: MultiDbExecutionTarget): void {
   if (isExecuting.value) return;
   selectedTargets.value = selectedTargets.value.filter((candidate) => targetKey(candidate) !== targetKey(target));
   manualSelectionTouched.value = true;
+  markTargetsNeedsRecheck();
+  void validateSelectedTargets();
+}
+
+function toggleMixedTypes() {
+  if (script.value || isExecuting.value || execution.hasTransactions.value || manualTransaction.value || selectedGroupId.value || !supportsMixedBatch(props.databaseType)) return;
+  mixedTypes.value = !mixedTypes.value;
   markTargetsNeedsRecheck();
   void validateSelectedTargets();
 }
@@ -1084,11 +1100,11 @@ watch(
               <FolderOpen class="h-4 w-4 shrink-0 text-muted-foreground" />
               <div class="min-w-0 flex-1">
                 <div class="truncate text-sm font-medium">{{ group.name }}</div>
-                <div class="text-xs text-muted-foreground">{{ group.databaseType }} · {{ group.targets.length }} {{ t("multiDbExecute.targets") }}</div>
+                <div class="text-xs text-muted-foreground">{{ group.mixedDatabaseTypes ? t("multiDbExecute.mixedTypes") : group.databaseType }} · {{ group.targets.length }} {{ t("multiDbExecute.targets") }}</div>
               </div>
-              <Badge v-if="group.databaseType === props.databaseType" variant="secondary">{{ t("multiDbExecute.available") }}</Badge>
+              <Badge v-if="compatibleGroup(group)" variant="secondary">{{ t("multiDbExecute.available") }}</Badge>
               <Badge v-else variant="outline">{{ t("multiDbExecute.typeMismatch") }}</Badge>
-              <Button variant="ghost" size="icon-sm" :disabled="group.databaseType !== props.databaseType" :title="t('multiDbExecute.loadGroup')" @click="requestGroupSelection(group.id)">
+              <Button variant="ghost" size="icon-sm" :disabled="!compatibleGroup(group)" :title="t('multiDbExecute.loadGroup')" @click="requestGroupSelection(group.id)">
                 <FolderOpen class="h-4 w-4" />
               </Button>
               <Button variant="ghost" size="icon-sm" :title="t('multiDbExecute.renameGroup')" @click="openGroupNameDialog('rename', group)">
@@ -1116,6 +1132,11 @@ watch(
               <span>{{ t("multiDbExecute.selectGroup") }}</span>
               <Button variant="ghost" size="sm" class="h-6 px-1.5 text-xs" @click="manageGroups = true"><Settings2 class="mr-1 h-3.5 w-3.5" />{{ t("multiDbExecute.manageGroups") }}</Button>
             </div>
+            <label v-if="!script && supportsMixedBatch(databaseType)" class="flex items-center gap-2 text-xs">
+              <input type="checkbox" data-test="multi-db-mixed" :checked="mixedTypes" :disabled="!!selectedGroupId || isExecuting || execution.hasTransactions.value || manualTransaction" @change="toggleMixedTypes" />
+              {{ t("multiDbExecute.mixedTypes") }}
+            </label>
+            <p v-if="mixedTypes" class="text-xs text-muted-foreground">{{ t("multiDbExecute.mixedNote") }}</p>
             <Select :model-value="selectedGroupId ?? NO_GROUP_VALUE" :disabled="isExecuting" @update:model-value="(value: any) => requestGroupSelection(value === NO_GROUP_VALUE ? '' : String(value))">
               <SelectTrigger class="h-8 w-full text-sm"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -1125,7 +1146,7 @@ watch(
             </Select>
             <div class="flex items-center justify-between text-xs text-muted-foreground">
               <span
-                >{{ t("multiDbExecute.databaseType") }}: <strong class="text-foreground">{{ databaseType || "-" }}</strong></span
+                >{{ t("multiDbExecute.databaseType") }}: <strong class="text-foreground">{{ mixedTypes ? t("multiDbExecute.mixedTypes") : databaseType || "-" }}</strong></span
               >
               <span>{{ t("multiDbExecute.selectedCount", { count: selectedTargets.length }) }}</span>
             </div>

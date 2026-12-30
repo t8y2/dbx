@@ -21,6 +21,10 @@ export function sidebarSearchTarget(type: TreeNodeType) {
 }
 
 function searchAliases(node: TreeNode) {
+  if (node.type === "table") {
+    const notes = sidebarTableNotes(node, node.tableName ?? node.label);
+    return notes ? [...(node.searchAliases ?? []), ...notes] : node.searchAliases;
+  }
   const alias = sidebarDatabaseAlias(node);
   return alias ? [...(node.searchAliases ?? []), alias] : node.searchAliases;
 }
@@ -389,7 +393,7 @@ export function buildSidebarIndexedTableNodes(scope: SidebarRegexIndexScope): Tr
   // Reuse the regular table-node builder so index hits share live-node id
   // rules, normalized object types, name sorting, catalog/schema fields, and
   // partition parent/child nesting instead of hand-rolled node literals.
-  return buildTableTreeNodes({
+  const tables = buildTableTreeNodes({
     nodeId: scope.parentNodeId,
     connectionId: scope.connectionId,
     database: scope.database,
@@ -401,6 +405,8 @@ export function buildSidebarIndexedTableNodes(scope: SidebarRegexIndexScope): Tr
     // include it, even when an index hit has not been loaded into the live tree.
     includeSchemaInId: scope.nodeType.startsWith("group-"),
   });
+  const linkedServer = scope.path?.find((entry) => entry.linkedServer)?.linkedServer;
+  return linkedServer ? tables.map((table) => ({ ...table, linkedServer })) : tables;
 }
 
 function syntheticRegexParent(scope: SidebarRegexIndexScope, resolveTable: (node: TreeNode) => TreeNode): TreeNode {

@@ -35,6 +35,8 @@ it("keeps searchable local notes separate for databases, tables and columns, inc
     })[0].children;
   expect(indexed("local-t")?.map((entry) => entry.schema)).toEqual(["public"]);
   expect(indexed("local-col")).toHaveLength(1);
+  expect(filterSidebarTree([table], "local-col", new Set())).toHaveLength(1);
+  expect(filterSidebarTree([table], "local-col", new Set(), undefined, { matchMode: "exact" })).toHaveLength(0);
   expect(indexed("other.local-t")).toHaveLength(0);
   expect(indexed("local-t", true)).toHaveLength(0);
   expect(filterSidebarTree([table], "local-t", new Set())).toHaveLength(1);

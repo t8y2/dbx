@@ -24,9 +24,9 @@ const tableNotes = computed(() => {
   return notes;
 });
 
-export function sidebarTableNotes(scope: Pick<TreeNode, "connectionId" | "catalog" | "database" | "schema" | "linkedServer">, table: string, schema?: string | null): string[] | undefined {
+export function sidebarTableNotes(scope: Pick<TreeNode, "connectionId" | "catalog" | "database" | "schema" | "linkedServer"> & { path?: readonly Pick<TreeNode, "linkedServer">[] }, table: string, schema?: string | null): string[] | undefined {
   if (!tableNotes.value.size || !scope.connectionId || scope.database == null) return;
-  return tableNotes.value.get(JSON.stringify([scope.connectionId, scope.catalog ?? "", scope.database, schema ?? scope.schema ?? "", scope.linkedServer ?? "", table]));
+  return tableNotes.value.get(JSON.stringify([scope.connectionId, scope.catalog ?? "", scope.database, schema ?? scope.schema ?? "", scope.linkedServer ?? scope.path?.find((entry) => entry.linkedServer)?.linkedServer ?? "", table]));
 }
 
 export function sidebarDatabaseAliasKey(node: TreeNode): string | undefined {

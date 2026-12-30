@@ -434,6 +434,7 @@ import {
 import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteStyle, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
 import { createDataGridColumnStructureSignature } from "@/lib/dataGrid/dataGridColumnWidthState";
+import { pinnedColumnFilters, visiblePinnedColumnFilters } from "@/lib/dataGrid/pinnedColumnFilters";
 import { useDataGridColumnLayout, useDataGridColumnLayoutState, type ColumnHeaderReferenceDragController } from "@/composables/useDataGridColumnLayout";
 import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
@@ -3520,7 +3521,11 @@ const columnWidthCacheKey = computed(() => props.columnWidthCacheKey?.trim() || 
 const columnStructureSignature = computed(() => createDataGridColumnStructureSignature(props.result.columns, props.result.column_types));
 // The configured header font is re-measured once ready (grown-only, never clearing user
 // adjustments), without reacting to unrelated fonts loaded elsewhere in the application.
-const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value, showColumnTypesInHeader.value, showColumnCommentsInHeader.value, hideColumnHeaderActions.value]);
+const pinnedFilters = computed(() => pinnedColumnFilters(settingsStore.editorSettings, canUseServerColumnFilter.value));
+function pinnedFiltersAt(index: number) {
+  return visiblePinnedColumnFilters(pinnedFilters.value, renderedColumnWidths.value[index] ?? 0, compactColumnHeaderActions.value);
+}
+const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value, showColumnTypesInHeader.value, showColumnCommentsInHeader.value, hideColumnHeaderActions.value, pinnedFilters.value.length]);
 const headerMetadataFontSize = computed(() => Math.max(11, tableFontSize.value - 2));
 let columnHeaderMeasureContext: CanvasRenderingContext2D | null | undefined;
 let triggerGrowColumnWidths: (() => void) | undefined;
@@ -3555,7 +3560,7 @@ function measureColumnHeaderText(text: string): number | undefined {
   if (!columnHeaderMeasureContext) return undefined;
   // Match the rendered semibold header font instead of estimating proportional glyphs by character count.
   columnHeaderMeasureContext.font = `600 ${tableFontSize.value}px ${tableFontFamily.value}`;
-  return Math.ceil(columnHeaderMeasureContext.measureText(text).width);
+  return Math.ceil(columnHeaderMeasureContext.measureText(text).width) + pinnedFilters.value.length * 20;
 }
 
 function measureColumnHeaderMetadata(column: string, actualColIdx: number | undefined): number | undefined {
@@ -18650,6 +18655,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     @copy-comment="copyColumnHeaderComment(col.name, col.actualColIdx)"
                   >
                     <template #actions>
+                      <button
+                        v-for="mode in pinnedFiltersAt(col.visibleColIdx)"
+                        :key="mode"
+                        type="button"
+                        class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                        :title="mode === 'local' ? t('grid.localFilter') : t('grid.databaseValueFilter')"
+                        :aria-label="(mode === 'local' ? t('grid.localFilter') : t('grid.databaseValueFilter')) + ' ' + col.name"
+                        @pointerdown.stop
+                        @mousedown.stop
+                        @click.stop="openCompactLocalFilter(col.actualColIdx, mode)"
+                      >
+                        <Filter v-if="mode === 'local'" class="size-3.5" /><Database v-else class="size-3.5" />
+                      </button>
                       <span
                         class="flex shrink-0 items-center gap-1"
                         :class="{

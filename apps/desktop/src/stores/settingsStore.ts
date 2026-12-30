@@ -1303,6 +1303,8 @@ export interface EditorSettings {
   showIndexIndicatorsInHeader: boolean;
   compactColumnHeaderActions: boolean;
   queryResultHeaderClickOpensFilter: boolean;
+  pinLocalColumnFilter: boolean;
+  pinDatabaseColumnFilter: boolean;
   hideColumnHeaderActions: boolean;
   columnWidthDensity: ColumnWidthDensity;
   dataGridColumnWidthMode: DataGridColumnWidthMode;
@@ -1782,6 +1784,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showIndexIndicatorsInHeader: true,
   compactColumnHeaderActions: true,
   queryResultHeaderClickOpensFilter: false,
+  pinLocalColumnFilter: false,
+  pinDatabaseColumnFilter: false,
   hideColumnHeaderActions: false,
   columnWidthDensity: "standard",
   dataGridColumnWidthMode: "content",
@@ -2658,6 +2662,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     showIndexIndicatorsInHeader: settings.showIndexIndicatorsInHeader ?? DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader,
     compactColumnHeaderActions: settings.compactColumnHeaderActions ?? DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions,
     queryResultHeaderClickOpensFilter: settings.queryResultHeaderClickOpensFilter === true,
+    pinLocalColumnFilter: settings.pinLocalColumnFilter === true,
+    pinDatabaseColumnFilter: settings.pinDatabaseColumnFilter === true,
     hideColumnHeaderActions: settings.hideColumnHeaderActions === true,
     columnWidthDensity: normalizeColumnWidthDensity(settings.columnWidthDensity),
     dataGridColumnWidthMode: normalizeDataGridColumnWidthMode(settings.dataGridColumnWidthMode),
@@ -3772,6 +3778,8 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.showIndexIndicatorsInHeader !== undefined) editorSettings.value.showIndexIndicatorsInHeader = partial.showIndexIndicatorsInHeader;
     if (partial.compactColumnHeaderActions !== undefined) editorSettings.value.compactColumnHeaderActions = partial.compactColumnHeaderActions;
     if (partial.queryResultHeaderClickOpensFilter !== undefined) editorSettings.value.queryResultHeaderClickOpensFilter = partial.queryResultHeaderClickOpensFilter === true;
+    if (partial.pinLocalColumnFilter !== undefined) editorSettings.value.pinLocalColumnFilter = partial.pinLocalColumnFilter === true;
+    if (partial.pinDatabaseColumnFilter !== undefined) editorSettings.value.pinDatabaseColumnFilter = partial.pinDatabaseColumnFilter === true;
     if (partial.hideColumnHeaderActions !== undefined) editorSettings.value.hideColumnHeaderActions = partial.hideColumnHeaderActions === true;
     if (partial.columnWidthDensity !== undefined) editorSettings.value.columnWidthDensity = normalizeColumnWidthDensity(partial.columnWidthDensity);
     if (partial.dataGridColumnWidthMode !== undefined) editorSettings.value.dataGridColumnWidthMode = normalizeDataGridColumnWidthMode(partial.dataGridColumnWidthMode);

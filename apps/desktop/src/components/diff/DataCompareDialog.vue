@@ -1138,6 +1138,7 @@ function startCompare(): void {
       ensureConnected: (connectionId) => store.ensureConnected(connectionId),
       getConfig: (connectionId) => store.getConfig(connectionId),
       formatError: (kind, columns) => {
+        if (kind === "incomplete") return t("dataCompare.truncatedTitle");
         if (kind === "missingKeyColumns") return t("dataCompare.missingKeyColumns", { columns: columns ?? "" });
         return kind === "noCommonColumns" ? t("dataCompare.noCommonColumns") : t("dataCompare.noKeyColumns");
       },

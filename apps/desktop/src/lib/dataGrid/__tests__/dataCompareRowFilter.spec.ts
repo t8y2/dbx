@@ -10,8 +10,12 @@ it("restricts differences to exact scalar values and never turns boundary change
     modified: [edited, { ...edited, targetValues: { name: "李四" } }],
     ignoredOnlyCount: 5,
   };
-  expect(filterDataCompareResult(diff, { column: "name", value: "张三" })).toEqual({ added: [row], removed: [], modified: [edited] });
-  expect(filterDataCompareResult(diff, { column: "id", value: "1" }).added).toHaveLength(2);
-  expect(filterDataCompareResult(diff, { column: "name", value: "null" }).removed).toEqual([]);
+  const full = { result: diff, sourceTruncated: false, targetTruncated: false, syncEligible: true };
+  for (const partial of [{ sourceTruncated: true }, { targetTruncated: true }, { syncEligible: false }]) {
+    expect(filterDataCompareResult({ ...full, ...partial }, { column: "id", value: "1" })).toBeNull();
+  }
+  expect(filterDataCompareResult(full, { column: "name", value: "张三" })).toEqual({ added: [row], removed: [], modified: [edited] });
+  expect(filterDataCompareResult(full, { column: "id", value: "1" })!.added).toHaveLength(2);
+  expect(filterDataCompareResult(full, { column: "name", value: "null" })!.removed).toEqual([]);
   expect(diff.modified).toHaveLength(2);
 });

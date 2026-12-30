@@ -106,7 +106,7 @@ export interface DataCompareSessionProgress {
 }
 
 export type DataCompareSessionStatus = "running" | "completed" | "failed";
-export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns";
+export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns" | "incomplete";
 
 export interface DataCompareSession {
   id: string;
@@ -191,6 +191,7 @@ function sessionError(error: unknown): string {
 
 function fallbackCompareErrorMessage(kind: DataCompareSessionErrorKind, columns?: string): string {
   if (kind === "missingKeyColumns") return `Missing key columns: ${columns ?? ""}`;
+  if (kind === "incomplete") return "A row filter requires a complete comparison";
   if (kind === "noCommonColumns") return "No common columns";
   return "No key columns available";
 }
@@ -428,7 +429,9 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
           if (input.rowFilter) {
             const column = matchColumnNameIgnoreCase(input.rowFilter.column, columns);
             if (!column) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
-            preparation.result = filterDataCompareResult(preparation.result, { ...input.rowFilter, column });
+            const filtered = filterDataCompareResult(preparation, { ...input.rowFilter, column });
+            if (!filtered) throw new Error(compareErrorMessage(dependencies, "incomplete"));
+            preparation.result = filtered;
           }
           results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
         } else {

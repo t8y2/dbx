@@ -698,6 +698,38 @@ struct CapturedOracleTableDdl {
     retained_supporting_indexes: Vec<OracleSupportingIndexIdentity>,
 }
 
+fn matches_anonymous_primary_key(segment: &str, columns: &[Vec<serde_json::Value>]) -> bool {
+    use sqlparser::dialect::OracleDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    let Ok(tokens) = Tokenizer::new(&OracleDialect {}, segment).tokenize() else { return false };
+    let mut tokens = tokens.into_iter().filter(|token| !matches!(token, Token::Whitespace(_)));
+    for keyword in ["PRIMARY", "KEY"] {
+        if !matches!(tokens.next(), Some(Token::Word(word)) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(keyword))
+        {
+            return false;
+        }
+    }
+    if columns.is_empty() || tokens.next() != Some(Token::LParen) {
+        return false;
+    }
+    for (position, row) in columns.iter().enumerate() {
+        if position > 0 && tokens.next() != Some(Token::Comma) {
+            return false;
+        }
+        let Some(Token::Word(word)) = tokens.next() else { return false };
+        let name = match word.quote_style {
+            Some('"') => word.value,
+            None => word.value.to_uppercase(),
+            _ => return false,
+        };
+        if row.first().and_then(serde_json::Value::as_str) != Some(name.as_str()) {
+            return false;
+        }
+    }
+    tokens.next() == Some(Token::RParen)
+}
+
 async fn capture_table_ddl_indexes(
     state: &AppState,
     connection_id: &str,
@@ -716,7 +748,7 @@ async fn capture_table_ddl_indexes(
     if !oracle && !ob {
         return Err("Independent table indexes require Oracle or OceanBase Oracle".into());
     }
-    let source_metadata = parse_oracle_table_ddl(source)?;
+    let mut source_metadata = parse_oracle_table_ddl(source)?;
     if source_metadata.table != table {
         return Err("Table DDL does not match the selected table name".into());
     }
@@ -726,8 +758,13 @@ async fn capture_table_ddl_indexes(
         None if !schema.is_empty() && (explicit_schema || schema != database) => schema,
         None => return Err("Unqualified table DDL requires an explicit Oracle schema, not a service name".into()),
     };
+    let anonymous_primary = !ob
+        && source_metadata.supporting_constraints.iter().any(|constraint| {
+            constraint.in_create_table && constraint.constraint_type == "P" && constraint.name.is_none()
+        });
+    let generated = if anonymous_primary { ", GENERATED" } else { "" };
     let sql = format!(
-        "SELECT OWNER, CONSTRAINT_NAME, STATUS, INDEX_OWNER, INDEX_NAME, TABLE_NAME, CONSTRAINT_TYPE FROM ALL_CONSTRAINTS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_TYPE IN ('P', 'U')",
+        "SELECT OWNER, CONSTRAINT_NAME, STATUS, INDEX_OWNER, INDEX_NAME, TABLE_NAME, CONSTRAINT_TYPE{generated} FROM ALL_CONSTRAINTS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_TYPE IN ('P', 'U')",
         sql_string(owner), sql_string(table)
     );
     let constraints = index_metadata_query(state, connection_id, database, &sql).await?;
@@ -739,6 +776,7 @@ async fn capture_table_ddl_indexes(
     }
     let mut retained_iot_indexes = std::collections::BTreeSet::new();
     let mut definitions: std::collections::BTreeMap<(String, String), String> = std::collections::BTreeMap::new();
+    let mut complete_source = source.to_string();
     let mut matched_constraints = std::collections::BTreeSet::new();
     for row in &constraints.rows {
         let text =
@@ -751,6 +789,25 @@ async fn capture_table_ddl_indexes(
         }
         if text(5) != Some(table) {
             return Err(format!("{constraint_name}: constraint metadata belongs to a different table"));
+        }
+        // DBMS_METADATA 可能省略系统生成的主键名。仅在列及顺序完全相符时恢复名称。
+        if anonymous_primary && text(6) == Some("P") && text(7) == Some("GENERATED NAME") {
+            let mut keys = source_metadata.supporting_constraints.iter_mut().filter(|key| key.constraint_type == "P");
+            if let (Some(key), None) = (keys.next(), keys.next()) {
+                let sql = format!(
+                    "SELECT COLUMN_NAME FROM ALL_CONS_COLUMNS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_NAME = {} ORDER BY POSITION",
+                    sql_string(owner), sql_string(table), sql_string(constraint_name)
+                );
+                let columns = index_metadata_query(state, connection_id, database, &sql).await?;
+                if key.name.is_none()
+                    && complete_source.matches(key.source.as_str()).count() == 1
+                    && matches_anonymous_primary_key(&key.source, &columns.rows)
+                {
+                    let named = format!(" CONSTRAINT {} {}", oracle_ident(constraint_name), key.source.trim_start());
+                    complete_source = complete_source.replacen(key.source.as_str(), &named, 1);
+                    key.name = Some(constraint_name.to_owned());
+                }
+            }
         }
         let original = source_metadata
             .supporting_constraints
@@ -815,7 +872,6 @@ async fn capture_table_ddl_indexes(
     );
     let inventory = index_metadata_query(state, connection_id, database, &inventory_sql).await?;
     let mut seen = std::collections::BTreeSet::new();
-    let mut complete_source = source.to_string();
     for row in &inventory.rows {
         let text =
             |position: usize| row.get(position).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty());

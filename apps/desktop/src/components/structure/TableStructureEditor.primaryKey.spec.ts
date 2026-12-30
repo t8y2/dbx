@@ -1600,11 +1600,17 @@ describe("TableStructureEditor metadata loading", () => {
     await vi.waitFor(() => expect(root.querySelector('[data-column-row-index="0"]')).not.toBeNull());
     expect(mocks.loadObjectMetadataFacet.mock.calls.map((call) => call[1]).sort()).toEqual(["columns", "indexes", "comment", "owner"].sort());
 
+    // Drive the SQL preview debounce explicitly. A cold component render
+    // should not consume the time available to observe the warning.
+    vi.useFakeTimers();
     const primaryKey = columnCheckbox(root, "structureEditor.primaryKey");
     primaryKey.checked = false;
     primaryKey.dispatchEvent(new Event("change", { bubbles: true }));
 
-    await vi.waitFor(() => expect(root.textContent).toContain(warning));
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(300);
+    await nextTick();
+    expect(root.textContent).toContain(warning);
     expect(buttonWithText(root, "structureEditor.apply").disabled).toBe(true);
     expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(expect.objectContaining({ indexes: [] }));
   });

@@ -1138,6 +1138,8 @@ export default withEnglishFallback({
     exportAllRows: "匯出全部（Excel）",
     exportedRows: "已匯出 {rows} 列",
     exportedRowsCapped: "已匯出 {rows} 列；{count} 個資料來源達到 {limit} 列的單源上限",
+    mixedTypes: "跨資料庫類型執行",
+    mixedNote: "相同的 SQL 將原樣交給各目標。請核對方言和目標，跨類型模式不支援手動交易。",
   },
   externalSqlFile: {
     modifiedTitle: "檔案已在 DBX 外部變更",

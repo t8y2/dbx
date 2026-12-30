@@ -1332,6 +1332,8 @@ export default withEnglishFallback({
     exportAllRows: "すべて書き出す（Excel）",
     exportedRows: "{rows} 行を書き出しました",
     exportedRowsCapped: "{rows} 行を書き出しました。{count} 個のデータソースが {limit} 行の単一ソース上限に達しています",
+    mixedTypes: "異なるデータベースタイプでの実行",
+    mixedNote: "同じ SQL はそのまま各ターゲットに渡されます。方言とターゲットを確認してください。タイプをまたぐモードでは手動トランザクションはサポートされていません。",
   },
   externalSqlFile: {
     modifiedTitle: "ファイルがDBXの外部で変更されました",

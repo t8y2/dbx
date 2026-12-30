@@ -1148,6 +1148,8 @@ export default withEnglishFallback({
     exportAllRows: "Esporta tutto (Excel)",
     exportedRows: "Esportate {rows} righe",
     exportedRowsCapped: "Esportate {rows} righe; {count} origine/i ha/hanno raggiunto il limite di {limit} righe",
+    mixedTypes: "Esecuzione tra tipi di database",
+    mixedNote: "Lo stesso SQL verrà inviato così com'è a ciascuna destinazione. Verifica dialetto e destinazione; la modalità tra tipi diversi non supporta transazioni manuali.",
   },
   externalSqlFile: {
     modifiedTitle: "File modificato esternamente a DBX",

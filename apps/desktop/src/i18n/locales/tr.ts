@@ -657,6 +657,8 @@ export default withEnglishFallback({
     dangerTitle: "Hedefte yürütmeyi onayla",
     dangerConfirm: "Bu hedefte çalıştır",
     resultTabPrefix: "Çoklu veritabanı",
+    mixedTypes: "Farklı veritabanı türlerinde yürütme",
+    mixedNote: "Aynı SQL her hedefe olduğu gibi iletilir. Lehçeyi ve hedefleri doğrulayın; türler arası modda manuel işlem desteklenmez.",
   },
   externalSqlFile: {
     modifiedTitle: "Dosya DBX dışında değişti",

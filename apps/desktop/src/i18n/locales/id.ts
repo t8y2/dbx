@@ -851,6 +851,8 @@ export default withEnglishFallback({
     exportAllRows: "Ekspor semua (Excel)",
     exportedRows: "{rows} baris diekspor",
     exportedRowsCapped: "{rows} baris diekspor; {count} sumber data mencapai batas {limit} baris",
+    mixedTypes: "Eksekusi lintas jenis database",
+    mixedNote: "SQL yang sama akan diteruskan apa adanya ke setiap target. Harap periksa dialek dan target; mode lintas jenis tidak mendukung transaksi manual.",
   },
   externalSqlFile: {
     modifiedTitle: "File berubah di luar DBX",

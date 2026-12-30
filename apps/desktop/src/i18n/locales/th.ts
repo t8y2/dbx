@@ -1233,6 +1233,8 @@ export default withEnglishFallback({
     exportAllRows: "ส่งออกทั้งหมด (Excel)",
     exportedRows: "ส่งออกแล้ว {rows} แถว",
     exportedRowsCapped: "ส่งออกแล้ว {rows} แถว Source ข้อมูล {count} รายการถึงขีดจำกัด {limit} แถว",
+    mixedTypes: "ดำเนินการข้ามประเภทฐานข้อมูล",
+    mixedNote: "SQL เดียวกันจะถูกส่งไปยังแต่ละเป้าหมายตามเดิม โปรดตรวจสอบไวยากรณ์เฉพาะและเป้าหมาย โหมดข้ามประเภทไม่รองรับธุรกรรมแบบแมนนวล",
   },
   externalSqlFile: {
     modifiedTitle: "ไฟล์เปลี่ยนแปลงภายนอก DBX",

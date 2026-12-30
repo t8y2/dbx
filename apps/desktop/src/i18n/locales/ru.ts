@@ -1129,6 +1129,8 @@ export default withEnglishFallback({
     exportAllRows: "Экспортировать все (Excel)",
     exportedRows: "Экспортировано {rows} строк",
     exportedRowsCapped: "Экспортировано {rows} строк; {count} источник(ов) данных достигли лимита в {limit} строк",
+    mixedTypes: "Выполнение для разных типов баз данных",
+    mixedNote: "Один и тот же SQL будет передан целевым базам без изменений. Проверьте диалект и целевые базы; ручные транзакции в режиме разных типов не поддерживаются.",
   },
   externalSqlFile: {
     modifiedTitle: "Файл изменён вне DBX",

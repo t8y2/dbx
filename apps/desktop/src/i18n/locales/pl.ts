@@ -913,6 +913,8 @@ export default withEnglishFallback({
     exportAllRows: "Eksportuj wszystko (Excel)",
     exportedRows: "Wyeksportowano {rows} wierszy",
     exportedRowsCapped: "Wyeksportowano {rows} wierszy; źródła danych ({count}) osiągnęły limit {limit} wierszy",
+    mixedTypes: "Wykonywanie między różnymi typami baz danych",
+    mixedNote: "Ten sam SQL zostanie przekazany bez zmian do każdego celu. Sprawdź dialekt i cele; tryb między różnymi typami nie obsługuje ręcznych transakcji.",
   },
   externalSqlFile: {
     modifiedTitle: "Plik zmieniono poza DBX",

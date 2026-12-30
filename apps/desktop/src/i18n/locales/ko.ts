@@ -1157,6 +1157,8 @@ export default withEnglishFallback({
     exportAllRows: "전체 내보내기(Excel)",
     exportedRows: "{rows}행을 내보냈습니다",
     exportedRowsCapped: "{rows}행을 내보냈습니다. {count}개 데이터 원본이 {limit}행 단일 원본 한도에 도달했습니다",
+    mixedTypes: "데이터베이스 유형 간 실행",
+    mixedNote: "동일한 SQL이 각 대상에 그대로 전달됩니다. 방언과 대상을 확인하세요. 유형 간 모드에서는 수동 트랜잭션이 지원되지 않습니다.",
   },
   externalSqlFile: {
     modifiedTitle: "DBX 외부에서 파일이 변경됨",

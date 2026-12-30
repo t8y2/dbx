@@ -657,6 +657,8 @@ export default withEnglishFallback({
     dangerTitle: "Hədəfdə icranı təsdiqlə",
     dangerConfirm: "Bu hədəfdə icra et",
     resultTabPrefix: "Çoxbazalı",
+    mixedTypes: "Fərqli verilənlər bazası növləri üzrə icra",
+    mixedNote: "Eyni SQL hədəflərə olduğu kimi ötürüləcək. Dialektləri və hədəfləri yoxlayın; çarpaz tipli rejimdə əl ilə tranzaksiya dəstəklənmir.",
   },
   externalSqlFile: {
     modifiedTitle: "Fayl DBX-dən kənarda dəyişdirilib",

@@ -1159,6 +1159,8 @@ export default withEnglishFallback({
     exportAllRows: "Exportar todo (Excel)",
     exportedRows: "Se exportaron {rows} filas",
     exportedRowsCapped: "Se exportaron {rows} filas; {count} origen(es) alcanzaron el límite de {limit} filas",
+    mixedTypes: "Ejecución entre tipos de bases de datos",
+    mixedNote: "El mismo SQL se pasará tal cual a cada destino. Verifique el dialecto y el destino; el modo entre tipos no admite transacciones manuales.",
   },
   externalSqlFile: {
     modifiedTitle: "El archivo cambió fuera de DBX",

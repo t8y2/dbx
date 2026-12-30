@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window-size",
+  "description": "Allow the main window to update its minimum size for tiling",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-set-min-size"]
+}

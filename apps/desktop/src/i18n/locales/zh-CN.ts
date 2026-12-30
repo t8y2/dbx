@@ -11504,6 +11504,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "左侧（默认）",
     webLogoPositionRight: "右侧",
     webLogoPositionHidden: "隐藏",
+    allowSmallMainWindow: "允许窗口管理器将主窗口缩小到 760 × 600 以下",
     windowControlsStyle: "窗口控制按钮样式",
     windowControlsStyleDescription: "自定义右上角最小化、最大化和关闭按钮的显示样式。",
     windowControlsStyleNative: "系统默认",

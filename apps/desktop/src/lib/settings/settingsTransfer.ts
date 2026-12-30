@@ -261,6 +261,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabDoubleClickAction",
     "tabGroupRows",
     "tabGroupFollowsSidebar",
+    "allowSmallMainWindow",
     "sidebarActivation",
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",

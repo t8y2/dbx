@@ -20,6 +20,7 @@ pub struct DataDirResolution {
     pub default_data_dir: PathBuf,
     pub mode: DataDirMode,
     portable_data_dir: Option<PathBuf>,
+    is_portable_executable: bool,
 }
 
 impl DataDirResolution {
@@ -78,6 +79,16 @@ impl DataDirResolution {
     pub fn is_portable_mode(&self) -> bool {
         matches!(self.mode, DataDirMode::Portable { .. })
     }
+
+    /// Whether the running binary is a portable build (`portable.dbx` beside the
+    /// executable and no `uninstall.exe`), regardless of `DBX_DATA_DIR`.
+    ///
+    /// `is_portable_mode()` only describes where the data directory lives. An
+    /// explicit `DBX_DATA_DIR` selects `EnvOverride` for storage, which must not
+    /// switch a portable executable to the installer update package.
+    pub fn is_portable_executable(&self) -> bool {
+        self.is_portable_executable
+    }
 }
 
 pub fn resolve_data_dir_with_mode(default_app_data_dir: PathBuf) -> DataDirResolution {
@@ -110,6 +121,10 @@ pub fn alternative_data_dir(resolution: &DataDirResolution) -> Option<PathBuf> {
 
 pub fn is_portable_mode() -> bool {
     resolve_data_dir_with_mode(PathBuf::new()).is_portable_mode()
+}
+
+pub fn is_portable_executable() -> bool {
+    resolve_data_dir_with_mode(PathBuf::new()).is_portable_executable()
 }
 
 #[cfg(target_os = "windows")]
@@ -145,6 +160,7 @@ fn resolve_data_dir_from_inputs(
     env_data_dir: Option<PathBuf>,
 ) -> DataDirResolution {
     let portable_data_dir = exe_dir.as_ref().filter(|_| portable_marker_exists).map(|dir| dir.join("data"));
+    let is_portable_executable = exe_dir.is_some() && portable_marker_exists && !installer_marker_exists;
 
     if let Some(env_dir) = env_data_dir {
         return DataDirResolution {
@@ -152,16 +168,18 @@ fn resolve_data_dir_from_inputs(
             default_data_dir: default_app_data_dir,
             mode: DataDirMode::EnvOverride,
             portable_data_dir,
+            is_portable_executable,
         };
     }
 
-    if portable_marker_exists && !installer_marker_exists {
+    if is_portable_executable {
         if let Some(exe_dir) = exe_dir {
             return DataDirResolution {
                 data_dir: exe_dir.join("data"),
                 default_data_dir: default_app_data_dir,
                 mode: DataDirMode::Portable { exe_dir },
                 portable_data_dir,
+                is_portable_executable,
             };
         }
     }
@@ -171,6 +189,7 @@ fn resolve_data_dir_from_inputs(
         default_data_dir: default_app_data_dir,
         mode: DataDirMode::Default,
         portable_data_dir,
+        is_portable_executable,
     }
 }
 
@@ -296,6 +315,51 @@ mod tests {
         assert_eq!(resolution.mode, DataDirMode::EnvOverride);
         assert!(resolution.uses_custom_data_dir());
         assert!(!resolution.is_portable_mode());
+    }
+
+    #[test]
+    fn portable_executable_kind_ignores_data_dir_env_override() {
+        let default_dir = PathBuf::from(r"C:\Users\Administrator\AppData\Roaming\com.dbx.app");
+        let exe_dir = PathBuf::from(r"D:\Apps\DBX");
+        let env_dir = PathBuf::from(r"E:\DBXData");
+
+        for (portable_marker, installer_marker, env_override, expected_portable_executable, expected_data_dir) in [
+            // Standard portable ZIP build.
+            (true, false, false, true, exe_dir.join("data")),
+            // Portable ZIP build with an explicit data directory override: data
+            // mode becomes EnvOverride, but updates must still use the ZIP.
+            (true, false, true, true, env_dir.clone()),
+            // Installed build carrying a stray portable.dbx marker.
+            (true, true, false, false, default_dir.clone()),
+            (true, true, true, false, env_dir.clone()),
+            // Installed or unpackaged binary with DBX_DATA_DIR set.
+            (false, false, true, false, env_dir.clone()),
+            (false, false, false, false, default_dir.clone()),
+        ] {
+            let env_data_dir = env_override.then_some(env_dir.clone());
+            let resolution = resolve_data_dir_from_inputs(
+                default_dir.clone(),
+                Some(exe_dir.clone()),
+                portable_marker,
+                installer_marker,
+                env_data_dir,
+            );
+            assert_eq!(
+                resolution.is_portable_executable(),
+                expected_portable_executable,
+                "portable_marker={portable_marker}, installer_marker={installer_marker}, env_override={env_override}"
+            );
+            assert_eq!(resolution.data_dir, expected_data_dir);
+            // Data directory override still uses platform key storage, not the
+            // portable profile's managed key.
+            if portable_marker && !installer_marker && env_override {
+                assert_eq!(resolution.mode, DataDirMode::EnvOverride);
+                assert!(!resolution.is_portable_mode());
+            }
+        }
+
+        // Non-Windows or unresolved executable directory never reports portable executable.
+        assert!(!resolve_data_dir_from_inputs(default_dir, None, true, false, Some(env_dir)).is_portable_executable());
     }
 
     #[test]

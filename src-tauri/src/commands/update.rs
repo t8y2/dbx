@@ -634,7 +634,7 @@ pub async fn check_for_updates(
         dbx_core::update::fetch_latest_release_for_channel(&locale, source.unwrap_or_default(), channel).await?;
     let current_version = env!("CARGO_PKG_VERSION");
     let mut info = dbx_core::update::build_update_info(release, current_version);
-    info.portable_mode = crate::data_dir::is_portable_mode();
+    info.portable_mode = crate::data_dir::is_portable_executable();
     info.manual_update_only = requires_manual_update(IS_WINDOWS_7_TARGET);
     Ok(info)
 }
@@ -687,7 +687,10 @@ pub fn get_update_download_state(state: tauri::State<'_, PendingUpdateState>) ->
 }
 
 fn package_kind(app: &AppHandle) -> Result<String, String> {
-    if crate::data_dir::is_portable_mode() {
+    // Package format follows the executable kind, not the data directory mode:
+    // a portable build with `DBX_DATA_DIR` set still has `EnvOverride` data mode
+    // and must receive the portable ZIP rather than an MSI/NSIS installer.
+    if crate::data_dir::is_portable_executable() {
         return Ok("portable".into());
     }
     Ok(dbx_updater_builder(app).build().map_err(|e| e.to_string())?.package_kind().into())
@@ -712,7 +715,7 @@ fn restore_cached(app: &AppHandle) -> Result<Option<CachedUpdate>, String> {
     }
     let restored = (|| {
         let Some((record, bytes)) = update_cache::read(&root)? else { return Ok(None) };
-        validate_cache_target(&record, crate::data_dir::is_portable_mode(), &package_kind(app)?)?;
+        validate_cache_target(&record, crate::data_dir::is_portable_executable(), &package_kind(app)?)?;
         let version =
             update_portable::validate_requested_portable_version(&record.info.version, env!("CARGO_PKG_VERSION"))?;
         let ready = if record.info.portable_mode {
@@ -790,7 +793,7 @@ pub async fn download_update(
     release_notes: Option<String>,
     release_tag: Option<String>,
 ) -> Result<DownloadedUpdate, String> {
-    let portable_mode = crate::data_dir::is_portable_mode();
+    let portable_mode = crate::data_dir::is_portable_executable();
     if requires_manual_update(IS_WINDOWS_7_TARGET) {
         return Err("Windows 7 builds must be updated with the dedicated Windows 7 offline installer.".to_string());
     }
@@ -1401,6 +1404,24 @@ mod tests {
         };
         assert!(restore(UpdateChannel::Beta).is_some());
         assert!(restore(UpdateChannel::Stable).is_none());
+    }
+
+    #[test]
+    fn cached_installer_package_is_rejected_for_portable_executable() {
+        // A cache recorded while the portable binary was misclassified as an
+        // installer (package_kind="msi", portable_mode=false) must not validate
+        // for a portable executable; restore_cached discards it on mismatch.
+        let mut installer_record = cached_fixture().record;
+        installer_record.package_kind = "msi".into();
+        installer_record.info.portable_mode = false;
+
+        assert!(super::validate_cache_target(&installer_record, false, "msi").is_ok());
+        assert!(super::validate_cache_target(&installer_record, true, "portable").is_err());
+
+        // After re-downloading through the portable route, the cache validates.
+        let portable_record = cached_fixture().record;
+        assert!(super::validate_cache_target(&portable_record, true, "portable").is_ok());
+        assert!(super::validate_cache_target(&portable_record, false, "msi").is_err());
     }
 
     #[test]

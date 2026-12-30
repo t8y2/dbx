@@ -1,4 +1,5 @@
 import { reactive, computed, watch } from "vue";
+import { liveOperations } from "./useLiveOperations";
 import * as api from "@/lib/backend/api";
 import { isTerminalTransferProgress } from "@/lib/backend/transferProgress";
 import { uuid } from "@/lib/common/utils";
@@ -534,7 +535,7 @@ export function useExportTracker() {
   // Restored tasks have no live handle: they must not count as active, or the
   // "tasks are running, wait before updating" guard would block app updates
   // forever after a crash (#14696).
-  const activeCount = computed(() => tasks.value.filter((t) => !t.restored && (t.status === "Queued" || t.status === "Unknown" || t.status === "PreparingSnapshot" || t.status === "Running" || t.status === "Writing" || t.status === "Cancelling")).length);
+  const activeCount = computed(() => liveOperations.value.length + tasks.value.filter((t) => !t.restored && (t.status === "Queued" || t.status === "Unknown" || t.status === "PreparingSnapshot" || t.status === "Running" || t.status === "Writing" || t.status === "Cancelling")).length);
 
   const hasActive = computed(() => activeCount.value > 0);
 

@@ -24,6 +24,18 @@ export async function withLiveOperation<T>(operation: Omit<LiveOperation, "id">,
   }
 }
 
+export function withBatchDropProgress<T>(title: (count: number) => string, progress: { value: { completed: number; total: number } }, run: () => Promise<T>) {
+  return withLiveOperation(
+    {
+      label: () => {
+        const { completed, total } = progress.value;
+        return title(total) + " · " + completed + "/" + total;
+      },
+    },
+    run,
+  );
+}
+
 // Registration is async. A page can unmount before the listener arrives, or
 // while the backend is still reporting progress for its last queued operation.
 export function createLiveProgressListener() {

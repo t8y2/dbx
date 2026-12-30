@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withBatchDropProgress } from "@/composables/useLiveOperations";
 import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
@@ -4114,14 +4115,16 @@ async function executeBrowserTriggerDrops(preview: BrowserTriggerDropPreview, ba
   batchDropExecuting.value = batch;
   batchDropProgress.value = { completed: 0, total: preview.rows.length };
   try {
-    const result = await executeOracleTriggerDropBatchPlan(preview.plan, {
-      confirmed: true,
-      confirmationScope: scope,
-      isCurrent: preview.isCurrent,
-      onProgress: (completed) => {
-        batchDropProgress.value = { completed, total: preview.rows.length };
-      },
-    });
+    const run = () =>
+      executeOracleTriggerDropBatchPlan(preview.plan, {
+        confirmed: true,
+        confirmationScope: scope,
+        isCurrent: preview.isCurrent,
+        onProgress: (completed) => {
+          batchDropProgress.value = { completed, total: preview.rows.length };
+        },
+      });
+    const result = await (batch ? withBatchDropProgress((count) => t("contextMenu.batchDrop", { count }), batchDropProgress, run) : run());
     let completed = 0;
     const details: string[] = [];
     for (const [index, step] of result.steps.entries()) {
@@ -4241,28 +4244,34 @@ async function confirmBatchDropTables() {
     const continueOnError = tablesOnly && targets.length > 1 && batchDropContinueOnError.value;
     const useForeignKeyChecks = batchForeignKeyChecksOverride.value;
     batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(";\n");
-    const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
-      if (useForeignKeyChecks) {
-        const outcome = await runObjectBrowserForeignKeyChecksBatch(
-          plan,
-          (completed) => {
-            batchDropProgress.value = { completed, total: targets.length };
-          },
-          { continueOnError },
-        );
-        return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
-      }
-      return runBatchTableDrop({
-        databaseType: effectiveDatabaseType.value,
-        plan,
-        continueOnError,
-        executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
-        executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
-        onProgress: (progress) => {
-          batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
+    const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, () =>
+      withBatchDropProgress(
+        (count) => t("contextMenu.batchDrop", { count }),
+        batchDropProgress,
+        async () => {
+          if (useForeignKeyChecks) {
+            const outcome = await runObjectBrowserForeignKeyChecksBatch(
+              plan,
+              (completed) => {
+                batchDropProgress.value = { completed, total: targets.length };
+              },
+              { continueOnError },
+            );
+            return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
+          }
+          return runBatchTableDrop({
+            databaseType: effectiveDatabaseType.value,
+            plan,
+            continueOnError,
+            executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
+            executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
+            onProgress: (progress) => {
+              batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
+            },
+          });
         },
-      });
-    });
+      ),
+    );
     if (!result) return;
 
     batchDropRecorded = true;

@@ -15,14 +15,12 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { queryResultExportFileUrl } from "@/lib/backend/http";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import * as api from "@/lib/backend/api";
+import { liveOperations } from "@/composables/useLiveOperations";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 
 const { t } = useI18n();
 const { toast } = useToast();
-import { liveOperations } from "@/composables/useLiveOperations";
-const { tasks, activeCount: exportCount, clearFinished, cancelTask, removeTask, recoverCancelledTask } = useExportTracker();
-const activeCount = computed(() => exportCount.value + liveOperations.value.length);
-const hasActive = computed(() => activeCount.value > 0);
+const { tasks, activeCount, hasActive, clearFinished, cancelTask, removeTask, recoverCancelledTask } = useExportTracker();
 const recoveryOpen = ref(false);
 const pendingRemoval = ref<ExportTask>();
 

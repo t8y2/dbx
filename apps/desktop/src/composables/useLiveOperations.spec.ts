@@ -1,5 +1,23 @@
 import { it, expect, vi } from "vitest";
-import { liveOperations, withLiveOperation, createLiveProgressListener } from "./useLiveOperations";
+import { useExportTracker } from "./useExportTracker";
+import { liveOperations, withBatchDropProgress, withLiveOperation, createLiveProgressListener } from "./useLiveOperations";
+it("shares batch progress with the global update and quit guards", async () => {
+  const { activeCount, hasActive } = useExportTracker();
+  const before = activeCount.value;
+  const progress = { value: { completed: 0, total: 2 } };
+  await withBatchDropProgress(
+    () => "Drop",
+    progress,
+    async () => {
+      expect(activeCount.value).toBe(before + 1);
+      expect(hasActive.value).toBe(true);
+      progress.value.completed++;
+      expect(liveOperations.value[0].label()).toBe("Drop · 1/2");
+    },
+  );
+  expect(activeCount.value).toBe(before);
+});
+
 it("tracks concurrent operations independently and unregisters on success or failure", async () => {
   let finish!: (value: string) => void;
   const cancel = vi.fn(async () => {});

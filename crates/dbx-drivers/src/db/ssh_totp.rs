@@ -128,17 +128,17 @@ pub enum CodeAnswer {
 
 /// Decides, per challenge, which — if any — prompt gets a locally generated code.
 ///
-/// Only the single hidden-input code prompt is answered locally. Every other
-/// challenge — echoed prompts, multi-prompt forms, credentials alongside a code,
-/// or two code prompts — stays on the interactive dialog, because there is no
-/// bastion available to verify those compatibility exceptions and a generated
-/// code must never be exposed or paired with a guessed credential:
+/// Only a single, clearly identified code prompt is answered locally. Every
+/// other challenge — multi-prompt forms, credentials alongside a code, or two
+/// code prompts — stays on the interactive dialog, and a generated code is
+/// never paired with a guessed credential:
 ///
 /// * a non-blank secret must be configured, and no code may have been spent yet
 ///   in this session, so a rejected round falls back to the dialog instead of
 ///   burning fresh codes;
-/// * the challenge must consist of exactly one prompt, asking for a one-time
-///   code, with echo disabled (`echo == false`).
+/// * the challenge must consist of exactly one prompt asking for a one-time
+///   code. Some bastions incorrectly report OTP prompts with `echo == true`,
+///   even though the value is still treated as a verification code.
 pub fn challenge_plan(secret: Option<&str>, prompts: &[(&str, bool)], totp_spent: bool) -> CodeAnswer {
     if totp_spent {
         return CodeAnswer::None;
@@ -149,8 +149,8 @@ pub fn challenge_plan(secret: Option<&str>, prompts: &[(&str, bool)], totp_spent
     if prompts.len() != 1 {
         return CodeAnswer::None;
     }
-    let (prompt, echo) = prompts[0];
-    if echo || !is_totp_prompt(prompt) {
+    let (prompt, _echo) = prompts[0];
+    if !is_totp_prompt(prompt) {
         return CodeAnswer::None;
     }
     CodeAnswer::At(0)
@@ -259,11 +259,10 @@ mod tests {
         assert_eq!(challenge_plan(SECRET, &[("请输入验证码", false)], false), CodeAnswer::At(0));
     }
 
-    /// An echoed code prompt would expose the generated code, so the whole
-    /// challenge stays on the interactive password-masked dialog.
+    /// A single OTP prompt remains eligible when a bastion reports echo=true.
     #[test]
-    fn challenge_refuses_an_echoed_code_prompt() {
-        assert_eq!(challenge_plan(SECRET, &[("Verification code:", true)], false), CodeAnswer::None);
+    fn challenge_answers_an_echoed_code_prompt() {
+        assert_eq!(challenge_plan(SECRET, &[("Verification code:", true)], false), CodeAnswer::At(0));
         let prompts = [("Username: ", false), ("OTP Code: ", true)];
         assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::None);
     }

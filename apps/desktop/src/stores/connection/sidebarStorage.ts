@@ -25,7 +25,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
   });
   const sidebarDatabaseStorageInFlight = new Map<string, Promise<DatabaseStorageInfo[]>>();
   const sidebarTableStorageRevision = ref(0);
-  const sidebarTableStorageCache = new MetadataResultCache<Map<string, number | null>>({
+  const sidebarTableStorageCache = new MetadataResultCache<ReturnType<typeof indexSidebarTableStorage>>({
     ttlMs: SIDEBAR_DATABASE_STORAGE_CACHE_TTL_MS,
     maxEntries: SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES,
   });
@@ -100,8 +100,8 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     return `${scope.connectionId}\0${scope.database}\0${scope.schema}`;
   }
 
-  function sidebarTableSizeBytes(node: TreeNode): number | null | undefined {
-    if (node.sizeBytes !== undefined) return node.sizeBytes;
+  function sidebarTableStorage(node: TreeNode) {
+    if (node.sizeBytes !== undefined || node.estimatedRows !== undefined) return node;
     const scope = sidebarTableStorageScopeForNode(node);
     if (!scope || !connectedIds.value.has(scope.connectionId)) return;
     // Search results can represent tables that have not been loaded into the live tree.
@@ -165,6 +165,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     clearSidebarStorageCaches,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
-    sidebarTableSizeBytes,
+    sidebarTableStorage,
+    sidebarTableSizeBytes: (node: TreeNode) => sidebarTableStorage(node)?.sizeBytes,
   };
 }

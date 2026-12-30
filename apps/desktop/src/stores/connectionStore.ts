@@ -747,7 +747,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
   });
 
-  const { clearSidebarStorageCaches, loadSidebarDatabaseStorage, loadSidebarTableStorage, sidebarTableSizeBytes } = createSidebarStorage({
+  const { clearSidebarStorageCaches, loadSidebarDatabaseStorage, loadSidebarTableStorage, sidebarTableStorage, sidebarTableSizeBytes } = createSidebarStorage({
     settingsStore,
     connectedIds,
     getConfig,
@@ -9637,6 +9637,7 @@ export const useConnectionStore = defineStore("connection", () => {
     loadDatabases,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
+    sidebarTableStorage,
     sidebarTableSizeBytes,
     loadRedisDatabases,
     refreshRedisDbKeyCounts,

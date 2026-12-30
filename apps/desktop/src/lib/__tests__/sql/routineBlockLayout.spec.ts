@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatSqlText } from "@/lib/sql/sqlFormatter";
-import { indentRoutineBlocks } from "@/lib/sql/routineBlockLayout";
+import { alignRoutineStatements, indentRoutineBlocks } from "@/lib/sql/routineBlockLayout";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 function tokenStream(sql: string, dialect: string): string[] {
@@ -167,5 +167,57 @@ describe("过程内SQL的自定义规则与隔离", () => {
     expect(result).toContain("\n\tv NUMBER;");
     expect(result).toContain("\n\t  FROM items");
     expect(tokenStream(result, "oracle")).toEqual(tokenStream(source, "oracle"));
+  });
+});
+
+describe("过程排版的方言与回退边界", () => {
+  const options = { indentStyle: "tabularRightFirstKeyword" } as const;
+
+  it.each(["oracle", "dameng"] as const)("按声明位置识别%s的不同数据类型", async (dialect) => {
+    const sql = "CREATE PROCEDURE p IS x INT; v_sum NUMERIC(10,2); tax DECIMAL(8,2); msg NVARCHAR2(30); k CONSTANT INT := 2; rec items%ROWTYPE; ref_id items.id%TYPE; obj app.kind; BEGIN NULL; END;";
+    const result = await formatSqlText(sql, dialect, options);
+    expect(result).toMatch(/\n  x {6}INT;\n  v_sum {2}NUMERIC/i);
+    expect(result).toMatch(/\n  tax {4}DECIMAL/i);
+    expect(result).toMatch(/\n  msg {4}NVARCHAR2/i);
+    expect(result).toMatch(/\n  k {6}CONSTANT/i);
+    expect(result).toMatch(/\n  rec {4}items/i);
+    expect(result).toMatch(/\n  ref_id items/i);
+    expect(result).toMatch(/\n  obj {4}app.kind/i);
+    expect(tokenStream(result, dialect)).toEqual(tokenStream(sql, dialect));
+    expect(await formatSqlText(result, dialect, options)).toBe(result);
+  });
+
+  it.each(["oracle", "dameng"] as const)("保持%s内嵌查询的数据库链接和独立排版一致", async (dialect) => {
+    const query = "SELECT id FROM items@remote WHERE id > 0 AND qty > 1;";
+    const source = "CREATE PROCEDURE p IS BEGIN " + query + " END;";
+    const expected = await formatSqlText(query, dialect, options);
+    const result = await formatSqlText(source, dialect, options);
+    expect(result).toContain("\n  " + expected.replaceAll("\n", "\n  "));
+    expect(result).not.toContain("__DBX_SQL_DBLINK_");
+    expect(await formatSqlText(result, dialect, options)).toBe(result);
+  });
+
+  it.each(["oracle", "dameng"] as const)("触发器注释和字符串不改变%s的布局", async (dialect) => {
+    const trigger = "CREATE TRIGGER trg BEFORE INSERT ON items BEGIN /* sample */ v := 'sample'; x := 1; v_total := 2; SELECT id FROM items WHERE id > 0; END;";
+    const expected = await formatSqlText(trigger, dialect, options);
+    for (const source of [trigger.replace("sample", "procedure"), trigger.replace("'sample'", "'package'")]) {
+      expect((await formatSqlText(source, dialect, options)).replace(/procedure|package/g, "sample")).toBe(expected);
+    }
+  });
+
+  it("跨行词元不二次排版，词元变化和解析失败保留块布局", async () => {
+    const sql = "CREATE PROCEDURE p IS\nBEGIN\n  SELECT 'a\nb' FROM items;\n  SELECT /* x\ny */ id FROM items;\n  SELECT 1 FROM dual;\n  SELECT 2 FROM dual;\nEND;";
+    const calls: string[] = [];
+    const result = await alignRoutineStatements(sql, async (statement) => {
+      calls.push(statement);
+      return statement.includes("1") ? "SELECT 9 FROM dual;" : null;
+    });
+    expect(calls).toEqual(["SELECT 1 FROM dual;", "SELECT 2 FROM dual;"]);
+    expect(result).toBe(sql);
+  });
+
+  it("达梦默认模式保留原来的过程布局", async () => {
+    const sql = "CREATE PROCEDURE p AS BEGIN x := 1; v_total := 2; SELECT id FROM items WHERE id > 0; END;";
+    expect(await formatSqlText(sql, "dameng")).toBe("CREATE PROCEDURE p\nAS\nBEGIN\n  x := 1;\n  v_total := 2;\n  SELECT\n  id\n  FROM items\n  WHERE\n  id > 0;\nEND;");
   });
 });

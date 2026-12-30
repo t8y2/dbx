@@ -4158,6 +4158,7 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    binaryEditingUtf8: "正在編輯 UTF-8 文字，原始位元組可在儲存格詳細資料中查看",
   },
   exportProgress: {
     downloadResult: "下載結果",

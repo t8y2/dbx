@@ -3316,6 +3316,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    binaryEditingUtf8: "UTF-8 metni düzenleniyor, orijinal baytlar hücre ayrıntılarında görüntülenebilir",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

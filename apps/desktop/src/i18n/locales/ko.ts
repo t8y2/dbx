@@ -4132,6 +4132,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
     postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
+    binaryEditingUtf8: "UTF-8 텍스트를 편집 중이며, 원본 바이트는 셀 세부 정보에서 확인할 수 있습니다",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

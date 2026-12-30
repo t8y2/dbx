@@ -4439,6 +4439,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
+    binaryEditingUtf8: "กำลังแก้ไขข้อความ UTF-8 ไบต์ต้นฉบับสามารถดูได้ในรายละเอียดเซลล์",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

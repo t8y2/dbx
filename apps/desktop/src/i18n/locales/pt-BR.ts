@@ -4309,6 +4309,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Concessões diretas visíveis",
     postgresTablePrivilegesReview: "Confirme as alterações de privilégios que serão aplicadas à tabela atual.",
     copyExtractorMultiColumnFormat: "Formato de múltiplas colunas da cópia inteligente",
+    binaryEditingUtf8: "Editando texto UTF-8, os bytes originais podem ser visualizados nos detalhes da célula",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

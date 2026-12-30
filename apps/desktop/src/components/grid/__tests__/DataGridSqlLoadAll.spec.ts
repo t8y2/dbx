@@ -72,6 +72,56 @@ async function clickLoadAll(
   }
 }
 
+it("keeps a completed grid readable and resumes database actions after its parallel sibling finishes", async () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false });
+  const blocked = shallowRef(true);
+  const grid = shallowRef<InstanceType<typeof DataGrid>>();
+  const paginate = vi.fn();
+  const reload = vi.fn();
+  const result: QueryResult = { columns: ["id"], rows: [[1]], has_more: true, session_id: "cursor", page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp(() =>
+    h(TooltipProvider, null, () =>
+      h(DataGrid, {
+        ref: grid,
+        context: "results",
+        databaseType: "mysql",
+        result,
+        pageSql: "SELECT id FROM t",
+        pageOffset: 0,
+        pageLimit: 1,
+        totalRowCount: 2,
+        databaseActionsDisabled: blocked.value,
+        onPaginate: paginate,
+        onReload: reload,
+      }),
+    ),
+  );
+  app.use(pinia);
+  app.use(i18n);
+  app.mount(host);
+  const loadAll = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`);
+  try {
+    await nextTick();
+    await grid.value!.onToolbarRefresh();
+    loadAll()?.click();
+    expect(reload).not.toHaveBeenCalled();
+    expect(paginate).not.toHaveBeenCalled();
+    blocked.value = false;
+    await nextTick();
+    loadAll()!.click();
+    expect(paginate).toHaveBeenCalledOnce();
+    await grid.value!.onToolbarRefresh();
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
+
 it.each(["sqlserver", "mysql", "postgres"] as const)("loads %s rows from a single execution even when the page boundary moves", async (databaseType) => {
   const rows = Array.from({ length: 369 }, (_, i) => [i + 1, "40680.000000"]);
   rows[99][1] = "34710.000000";

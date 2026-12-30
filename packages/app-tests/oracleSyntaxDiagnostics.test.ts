@@ -113,3 +113,10 @@ INSERT INTO demo.t (id, label) VALUES (3, 'ok');`;
   const result = analyzeSqlDiagnosticDocument({ sql, databaseType: "oracle", cursor: 0, visibleRanges: [{ from: 0, to: sql.length }], duplicateColumnsOnly: true });
   expect(result.oracleInsertIssues).toEqual([]);
 });
+
+test.each(["oracle", "oceanbase-oracle"] as const)("%s自动诊断跳过合法列名和NQ引号，只标出实际错误", async (databaseType) => {
+  const { analyzeSqlDiagnosticDocument } = await import("../../apps/desktop/src/lib/sql/sqlDiagnosticAnalysis.ts");
+  const sql = "CREATE TABLE t (exclude NUMBER, msg VARCHAR2(50)); INSERT INTO t (exclude, msg) VALUES (1, nq'[it's, ok]'); INSERT INTO t (msg) VALUES (NQ'!it's!', 2);";
+  const { oracleInsertIssues } = analyzeSqlDiagnosticDocument({ sql, databaseType, cursor: 0, visibleRanges: [{ from: 0, to: sql.length }], duplicateColumnsOnly: true });
+  expect(oracleInsertIssues).toMatchObject([{ code: "valueCount", expected: 1, actual: 2, from: sql.lastIndexOf("2") }]);
+});

@@ -101,6 +101,7 @@ impl MySqlMultiStatementBatchSupport {
 pub enum MySqlMultiStatementProbe {
     Supported,
     Unsupported,
+    ProtocolDesync,
     Inconclusive,
 }
 
@@ -9346,6 +9347,26 @@ pub struct MySqlNonResultBatchOutcome {
     pub results: Vec<QueryResult>,
     pub error: Option<String>,
     pub fewer_results_than_expected: bool,
+    pub protocol_desync: bool,
+}
+
+fn is_mysql_packets_out_of_sync_error(error: &mysql_async::Error) -> bool {
+    matches!(
+        error,
+        mysql_async::Error::Io(mysql_async::IoError::Io(io_err))
+            if io_err.kind() == std::io::ErrorKind::Other
+                && io_err.to_string().eq_ignore_ascii_case("Packets out of sync")
+    )
+}
+
+fn classify_multi_statement_probe_error(error: &mysql_async::Error) -> MySqlMultiStatementProbe {
+    if is_mysql_packets_out_of_sync_error(error) {
+        MySqlMultiStatementProbe::ProtocolDesync
+    } else if matches!(error, mysql_async::Error::Server(_)) {
+        MySqlMultiStatementProbe::Unsupported
+    } else {
+        MySqlMultiStatementProbe::Inconclusive
+    }
 }
 
 /// Formats the error reported when a multi-statement `COM_QUERY` batch receives
@@ -9365,13 +9386,7 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
     const PROBE_SQL: &str = "DO 0\n;\nDO 0";
     let mut result = match conn.query_iter(PROBE_SQL).await {
         Ok(result) => result,
-        Err(error) => {
-            return if matches!(error, mysql_async::Error::Server(_)) {
-                MySqlMultiStatementProbe::Unsupported
-            } else {
-                MySqlMultiStatementProbe::Inconclusive
-            };
-        }
+        Err(error) => return classify_multi_statement_probe_error(&error),
     };
 
     let mut received = 0usize;
@@ -9379,8 +9394,8 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
     for _ in 0..2 {
         let Some(columns) = result.columns() else {
             outcome = match result.collect::<mysql_async::Row>().await {
-                Err(mysql_async::Error::Server(_)) | Ok(_) => MySqlMultiStatementProbe::Unsupported,
-                Err(_) => MySqlMultiStatementProbe::Inconclusive,
+                Ok(_) => MySqlMultiStatementProbe::Unsupported,
+                Err(error) => classify_multi_statement_probe_error(&error),
             };
             break;
         };
@@ -9390,11 +9405,7 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
         }
         received += 1;
         if let Err(error) = result.collect::<mysql_async::Row>().await {
-            outcome = if matches!(error, mysql_async::Error::Server(_)) {
-                MySqlMultiStatementProbe::Unsupported
-            } else {
-                MySqlMultiStatementProbe::Inconclusive
-            };
+            outcome = classify_multi_statement_probe_error(&error);
             break;
         }
     }
@@ -9404,12 +9415,10 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
     }
 
     if let Err(drop_error) = result.drop_result().await {
-        if outcome == MySqlMultiStatementProbe::Supported {
-            outcome = if matches!(drop_error, mysql_async::Error::Server(_)) {
-                MySqlMultiStatementProbe::Unsupported
-            } else {
-                MySqlMultiStatementProbe::Inconclusive
-            };
+        if is_mysql_packets_out_of_sync_error(&drop_error) {
+            outcome = MySqlMultiStatementProbe::ProtocolDesync;
+        } else if outcome == MySqlMultiStatementProbe::Supported {
+            outcome = classify_multi_statement_probe_error(&drop_error);
         }
     }
 
@@ -9428,7 +9437,12 @@ pub async fn execute_non_result_batch_on_conn(
     on_result: &mut (dyn FnMut(usize, &QueryResult) + Send),
 ) -> Result<MySqlNonResultBatchOutcome, String> {
     if expected_results == 0 {
-        return Ok(MySqlNonResultBatchOutcome { results: Vec::new(), error: None, fewer_results_than_expected: false });
+        return Ok(MySqlNonResultBatchOutcome {
+            results: Vec::new(),
+            error: None,
+            fewer_results_than_expected: false,
+            protocol_desync: false,
+        });
     }
 
     let start = Instant::now();
@@ -9437,11 +9451,13 @@ pub async fn execute_non_result_batch_on_conn(
     let mut result = match conn.query_iter(sql).await {
         Ok(result) => result,
         Err(error) => {
+            let protocol_desync = is_mysql_packets_out_of_sync_error(&error);
             restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
             return Ok(MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(error.to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync,
             });
         }
     };
@@ -9449,12 +9465,18 @@ pub async fn execute_non_result_batch_on_conn(
     let mut warning_counts = Vec::with_capacity(expected_results);
     let mut error = None;
     let mut fewer_results_than_expected = false;
+    let mut protocol_desync = false;
     let mut previous_elapsed_ms = 0;
 
     for statement_index in 0..expected_results {
         let Some(columns) = result.columns() else {
             error = Some(match result.collect::<mysql_async::Row>().await {
-                Err(next_error) => next_error.to_string(),
+                Err(next_error) => {
+                    if is_mysql_packets_out_of_sync_error(&next_error) {
+                        protocol_desync = true;
+                    }
+                    next_error.to_string()
+                }
                 Ok(_) => {
                     fewer_results_than_expected = true;
                     mysql_batch_fewer_results_error(expected_results, statement_index)
@@ -9505,12 +9527,18 @@ pub async fn execute_non_result_batch_on_conn(
         warning_counts.push(warnings);
 
         if let Err(next_error) = result.collect::<mysql_async::Row>().await {
+            if is_mysql_packets_out_of_sync_error(&next_error) {
+                protocol_desync = true;
+            }
             error = Some(next_error.to_string());
             break;
         }
     }
 
     if let Err(drop_error) = result.drop_result().await {
+        if is_mysql_packets_out_of_sync_error(&drop_error) {
+            protocol_desync = true;
+        }
         if error.is_none() {
             error = Some(drop_error.to_string());
         }
@@ -9530,7 +9558,7 @@ pub async fn execute_non_result_batch_on_conn(
     }
     restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
 
-    Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected })
+    Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected, protocol_desync })
 }
 
 fn prefers_text_protocol_query(sql: &str, dialect: MySqlQueryDialect) -> bool {
@@ -16913,6 +16941,7 @@ mod tests {
     enum MockMultiStatementBehavior {
         TwoOkPackets,
         SingleOkWithoutMoreResults,
+        PacketsOutOfSyncOnSecondOk,
         SyntaxErrorOnMultiStatement,
         DropConnectionOnQuery,
     }
@@ -16971,6 +17000,12 @@ mod tests {
                             MockMultiStatementBehavior::SingleOkWithoutMoreResults => {
                                 // Simulates a proxy/gateway that omits SERVER_MORE_RESULTS_EXISTS and returns only 1 OK.
                                 mysql_tls_test_write(&mut socket, 1, &[0, 1, 0, 0x02, 0, 0, 0]).await;
+                            }
+                            MockMultiStatementBehavior::PacketsOutOfSyncOnSecondOk => {
+                                // Simulates a proxy (e.g. TDDL) that sets SERVER_MORE_RESULTS_EXISTS
+                                // on the first OK packet but resets packet seq_id on the second OK packet.
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 0x0a, 0, 0, 0]).await;
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 0x02, 0, 0, 0]).await;
                             }
                             MockMultiStatementBehavior::SyntaxErrorOnMultiStatement => {
                                 let err = mysql_test_err_packet(
@@ -17102,12 +17137,84 @@ mod tests {
         assert_eq!(reported, vec![0]);
         assert_eq!(outcome.results.len(), 1);
         assert!(outcome.fewer_results_than_expected);
+        assert!(!outcome.protocol_desync);
         let error = outcome.error.expect("expected fewer-results error");
         assert!(error.contains("expected 5, received 1"), "{error}");
 
         drop(conn);
         pool.disconnect().await.unwrap();
         let _ = server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_non_result_batch_support_returns_protocol_desync_on_packets_out_of_sync() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::PacketsOutOfSyncOnSecondOk,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        assert_eq!(probe_non_result_batch_support_on_conn(&mut conn).await, MySqlMultiStatementProbe::ProtocolDesync);
+        drop(conn);
+        let _ = pool.disconnect().await;
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn execute_non_result_batch_marks_protocol_desync_on_packets_out_of_sync() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::PacketsOutOfSyncOnSecondOk,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        let sql = "INSERT INTO sys_permission (id) VALUES ('1')\n;\nINSERT INTO sys_permission (id) VALUES ('2')";
+        let mut reported = Vec::new();
+        let outcome =
+            execute_non_result_batch_on_conn(&mut conn, sql, 2, &mut |idx, _| reported.push(idx)).await.unwrap();
+
+        assert_eq!(reported, vec![0]);
+        assert!(outcome.protocol_desync, "expected protocol_desync for {:?}", outcome.error);
+        assert!(!outcome.fewer_results_than_expected);
+        assert!(
+            outcome.error.as_deref().is_some_and(|error| error.to_ascii_lowercase().contains("packets out of sync")),
+            "unexpected error: {:?}",
+            outcome.error
+        );
+
+        drop(conn);
+        let _ = pool.disconnect().await;
+        let _ = server.await;
+    }
+
+    #[test]
+    fn classify_multi_statement_probe_error_distinguishes_server_text_from_codec_desync() {
+        let server_err = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 1064,
+            message: "Packets out of sync".to_string(),
+            state: "42000".to_string(),
+        });
+        assert_eq!(classify_multi_statement_probe_error(&server_err), MySqlMultiStatementProbe::Unsupported);
+
+        let codec_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Packets out of sync",
+        )));
+        assert_eq!(classify_multi_statement_probe_error(&codec_err), MySqlMultiStatementProbe::ProtocolDesync);
+
+        let disconnect_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset",
+        )));
+        assert_eq!(classify_multi_statement_probe_error(&disconnect_err), MySqlMultiStatementProbe::Inconclusive);
     }
 
     #[derive(Clone, Copy)]

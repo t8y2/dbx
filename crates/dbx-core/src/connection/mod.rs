@@ -757,6 +757,11 @@ pub struct AppState {
     /// caller's own `COUNT` stores nothing. Dropped together with the
     /// connection's pools, so a reconnect re-discovers the server it reached.
     redis_scan_count_limits: Arc<RwLock<HashMap<String, usize>>>,
+    /// MySQL connection ids where multi-statement `COM_QUERY` batching failed
+    /// compatibility checks or desynced packet sequences (#18356). Stored at
+    /// connection scope so the downgrade survives pool discard after a
+    /// transport error; cleared when the connection's pools are drained.
+    mysql_multi_statement_batch_disabled: Arc<RwLock<HashSet<String>>>,
     pub(crate) redis_value_scan_jobs: crate::query::redis_ops::RedisValueScanJobs,
     /// Backend-confirmed liveness losses plus resync requests (#4339). The keepalive task
     /// publishes here once a connection has no pools left; each shell relays it to its own
@@ -2682,6 +2687,7 @@ impl AppState {
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
             mysql_open_locks: Default::default(),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
+            mysql_multi_statement_batch_disabled: Arc::new(RwLock::new(HashSet::new())),
             redis_value_scan_jobs: Default::default(),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
             // lagged receiver re-syncs from the read-only status check on its next use, so
@@ -7552,6 +7558,14 @@ impl AppState {
         self.redis_scan_count_limits.write().await.insert(connection_id.to_string(), max_count);
     }
 
+    pub(crate) async fn is_mysql_multi_statement_batch_disabled(&self, connection_id: &str) -> bool {
+        self.mysql_multi_statement_batch_disabled.read().await.contains(connection_id)
+    }
+
+    pub(crate) async fn disable_mysql_multi_statement_batch(&self, connection_id: &str) {
+        self.mysql_multi_statement_batch_disabled.write().await.insert(connection_id.to_string());
+    }
+
     #[cfg(test)]
     pub(crate) async fn redis_scan_count_limit_count(&self) -> usize {
         self.redis_scan_count_limits.read().await.len()
@@ -8997,7 +9011,7 @@ impl AppState {
         self.connections.read().await.keys().any(|key| *key == connection_id || key.starts_with(&pool_prefix))
     }
 
-    async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
+    pub(crate) async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
         let keys_to_remove: Vec<String> = self
             .connections
@@ -9020,6 +9034,7 @@ impl AppState {
         }
         self.session_credentials.remove_pool_owners(&keys_to_remove);
         self.redis_scan_count_limits.write().await.remove(connection_id);
+        self.mysql_multi_statement_batch_disabled.write().await.remove(connection_id);
         let mut conns = self.connections.write().await;
         let mut removed = Vec::with_capacity(keys_to_remove.len());
         for key in keys_to_remove {

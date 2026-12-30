@@ -5323,6 +5323,8 @@ trait MysqlBatchStatementExecutor {
 
     fn on_non_result_batch_fewer_results(&mut self) {}
 
+    fn on_non_result_batch_protocol_desync(&mut self) {}
+
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String>;
 
     async fn execute_non_result_batch(
@@ -5343,6 +5345,7 @@ trait MysqlBatchStatementExecutor {
                         results,
                         error: Some("A non-result MySQL batch statement returned multiple results.".to_string()),
                         fewer_results_than_expected: false,
+                        protocol_desync: false,
                     };
                 }
                 Err(error) => {
@@ -5350,16 +5353,23 @@ trait MysqlBatchStatementExecutor {
                         results,
                         error: Some(error),
                         fewer_results_than_expected: false,
+                        protocol_desync: false,
                     };
                 }
             }
         }
-        db::mysql::MySqlNonResultBatchOutcome { results, error: None, fewer_results_than_expected: false }
+        db::mysql::MySqlNonResultBatchOutcome {
+            results,
+            error: None,
+            fewer_results_than_expected: false,
+            protocol_desync: false,
+        }
     }
 }
 
 struct MysqlBatchConnection<'a> {
     pool: &'a db::mysql::MySqlPool,
+    multi_statement_batch_downgraded: bool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
     conn: &'a mut mysql_async::Conn,
     cancel_token: Option<CancellationToken>,
@@ -5396,6 +5406,12 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
 
     fn on_non_result_batch_fewer_results(&mut self) {
         self.pool.record_multi_statement_batch_support(false);
+        self.multi_statement_batch_downgraded = true;
+    }
+
+    fn on_non_result_batch_protocol_desync(&mut self) {
+        self.pool.record_multi_statement_batch_support(false);
+        self.multi_statement_batch_downgraded = true;
     }
 
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
@@ -5442,6 +5458,7 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 results: Vec::new(),
                 error: Some(error),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             };
         }
         let mut completed_results = Vec::with_capacity(statements.len());
@@ -5461,6 +5478,7 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 results: completed_results,
                 error: Some(error),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             },
         }
     }
@@ -5613,6 +5631,8 @@ where
                 executor.execute_non_result_batch(&statements[statement_index..batch_end], &mut report_result).await;
             if outcome.fewer_results_than_expected {
                 executor.on_non_result_batch_fewer_results();
+            } else if outcome.protocol_desync {
+                executor.on_non_result_batch_protocol_desync();
             }
             let completed = outcome.results.len();
             for (offset, result) in outcome.results.into_iter().enumerate() {
@@ -5988,11 +6008,20 @@ async fn execute_multi_mysql(
         .iter()
         .any(|statement| starts_with_executable_sql_keyword_for_database(statement, &["USE"], DatabaseType::Mysql));
     apply_mysql_client_session_context(state, pool_key, pool, &mut conn, Some(database), may_change_database).await?;
-    let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
+    let (connection_id, oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
-        (oceanbase_mysql_session_timeout_sql(config, query_timeout), oceanbase_mysql_session_timeout_sql(config, None))
+        (
+            config.map(|config| config.id.clone()),
+            oceanbase_mysql_session_timeout_sql(config, query_timeout),
+            oceanbase_mysql_session_timeout_sql(config, None),
+        )
     };
+    if let Some(conn_id) = connection_id.as_deref() {
+        if state.is_mysql_multi_statement_batch_disabled(conn_id).await {
+            pool.record_multi_statement_batch_support(false);
+        }
+    }
     let catalog_started_at = std::time::Instant::now();
     wait_for_result_opt(
         cancel_token.clone(),
@@ -6024,7 +6053,25 @@ async fn execute_multi_mysql(
                             trace_id
                         );
                         pool.record_multi_statement_batch_support(false);
+                        if let Some(conn_id) = connection_id.as_deref() {
+                            state.disable_mysql_multi_statement_batch(conn_id).await;
+                        }
                         false
+                    }
+                    Ok(db::mysql::MySqlMultiStatementProbe::ProtocolDesync) => {
+                        log::info!(
+                            "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe hit packets out of sync",
+                            trace_id
+                        );
+                        pool.record_multi_statement_batch_support(false);
+                        if let Some(conn_id) = connection_id.as_deref() {
+                            state.disable_mysql_multi_statement_batch(conn_id).await;
+                        }
+                        let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+                        state.remove_pool_by_key(pool_key).await;
+                        return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(
+                            "MySQL server/proxy returned packets out of sync during the multi-statement capability probe. Multi-statement batching has been disabled for this connection; retry the batch to execute statements sequentially.".to_string(),
+                        ))]);
                     }
                     Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
                     Err(error) => {
@@ -6050,6 +6097,7 @@ async fn execute_multi_mysql(
 
     let mut executor = MysqlBatchConnection {
         pool,
+        multi_statement_batch_downgraded: false,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -6079,7 +6127,13 @@ async fn execute_multi_mysql(
     )
     .await;
     let statements_ms = statements_started_at.elapsed().as_millis();
+    let multi_statement_batch_downgraded = executor.multi_statement_batch_downgraded;
     drop(executor);
+    if multi_statement_batch_downgraded {
+        if let Some(conn_id) = connection_id.as_deref() {
+            state.disable_mysql_multi_statement_batch(conn_id).await;
+        }
+    }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
     // (to preserve session state like temporary tables), so an open transaction
@@ -12380,11 +12434,16 @@ for line in sys.stdin:
         batches: Vec<Vec<String>>,
         statements: Vec<String>,
         fewer_results_downgrades: usize,
+        protocol_desync_downgrades: usize,
     }
 
     impl MysqlBatchStatementExecutor for FakePipelinedMysqlBatchExecutor {
         fn on_non_result_batch_fewer_results(&mut self) {
             self.fewer_results_downgrades += 1;
+        }
+
+        fn on_non_result_batch_protocol_desync(&mut self) {
+            self.protocol_desync_downgrades += 1;
         }
 
         async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
@@ -13028,6 +13087,7 @@ for line in sys.stdin:
                 results: vec![empty_query_result(2), empty_query_result(3)],
                 error: None,
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::from([
                 mysql_batch_result(empty_query_result(1)),
@@ -13055,6 +13115,7 @@ for line in sys.stdin:
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -13100,11 +13161,13 @@ for line in sys.stdin:
                 results: vec![empty_query_result(1)],
                 error: Some("Duplicate entry".to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -13152,11 +13215,13 @@ for line in sys.stdin:
                 results: Vec::new(),
                 error: Some(QUERY_CANCELED.to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
 
         let (results, error_action) = execute_mysql_batch_statements(
@@ -13191,11 +13256,13 @@ for line in sys.stdin:
                 results: vec![empty_query_result(1)],
                 error: Some(real_error),
                 fewer_results_than_expected: true,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
 
         let (results, error_action) = execute_mysql_batch_statements(
@@ -13222,6 +13289,75 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mysql_pipelined_batch_downgrades_and_does_not_keep_or_replay_on_protocol_desync() {
+        let statements = (1..=3).map(|i| format!("INSERT INTO users(id) VALUES ({i})")).collect::<Vec<_>>();
+        let desync_error = "Input/output error: Packets out of sync".to_string();
+        let mut executor = FakePipelinedMysqlBatchExecutor {
+            batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
+                results: vec![empty_query_result(1)],
+                error: Some(desync_error),
+                fewer_results_than_expected: false,
+                protocol_desync: true,
+            }]),
+            statement_outcomes: std::collections::VecDeque::new(),
+            batches: Vec::new(),
+            statements: Vec::new(),
+            fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
+        };
+
+        let (results, error_action) = execute_mysql_batch_statements(
+            &mut executor,
+            &statements,
+            Some(DatabaseType::Mysql),
+            db::mysql::MySqlQueryDialect::default(),
+            None,
+            false,
+            Some(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES),
+            None,
+        )
+        .await;
+
+        assert_eq!(executor.protocol_desync_downgrades, 1);
+        assert_eq!(executor.fewer_results_downgrades, 0);
+        assert!(executor.statements.is_empty(), "remaining DML statements must not be replayed automatically");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(!results[0].execution_error);
+        assert_eq!(results[1].statement_index, Some(1));
+        assert!(results[1].execution_error);
+        assert_ne!(
+            error_action,
+            Some(PoolErrorAction::Keep),
+            "desynced connection must be discarded, not kept in the pool"
+        );
+    }
+
+    #[tokio::test]
+    async fn mysql_multi_statement_batch_disabled_survives_pool_removal_until_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "mysql-18356";
+
+        assert!(!state.is_mysql_multi_statement_batch_disabled(connection_id).await);
+        state.disable_mysql_multi_statement_batch(connection_id).await;
+        assert!(state.is_mysql_multi_statement_batch_disabled(connection_id).await);
+
+        let _ = state.remove_pool_by_key(&format!("{connection_id}:db:tab")).await;
+        assert!(
+            state.is_mysql_multi_statement_batch_disabled(connection_id).await,
+            "downgrade must survive pool removal after a transport error"
+        );
+
+        let _ = state.drain_connection_pools(connection_id).await;
+        assert!(
+            !state.is_mysql_multi_statement_batch_disabled(connection_id).await,
+            "downgrade should reset when connection pools are drained"
+        );
+    }
+
+    #[tokio::test]
     async fn mysql_pipelined_batch_does_not_add_a_failure_after_every_statement_completed() {
         let statements =
             vec!["INSERT INTO users(id) VALUES (1)".to_string(), "INSERT INTO users(id) VALUES (2)".to_string()];
@@ -13230,11 +13366,13 @@ for line in sys.stdin:
                 results: vec![empty_query_result(1), empty_query_result(1)],
                 error: Some(QUERY_CANCELED.to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {

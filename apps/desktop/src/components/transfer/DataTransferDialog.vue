@@ -62,7 +62,7 @@ import type { DatabaseType } from "@/types/database";
 import type { TransferPackageDraft, TransferTask, TransferTaskConfig } from "@/types/database";
 import { isSchemaAware, supportsTransfer } from "@/lib/database/databaseCapabilities";
 import { transferDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { isDorisFamilyCatalogCapable } from "@/lib/database/databaseFeatureSupport";
+import { isDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { decodeTransferDatabaseOption, encodeTransferDatabaseOptions, formatTransferEndpointLabel, isSameTransferDatabase, isTransferDatabaseSelected, normalizeTransferCatalog } from "@/lib/database/dataTransferSelection";
 import { formatDatabaseLabel } from "@/lib/database/defaultDatabase";
 import { DEFAULT_QUERY_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
@@ -549,7 +549,15 @@ watch([targetConnectionId, targetDatabaseName, showTargetForeignKeyChecks], () =
 const operationTimeoutValid = computed(() => operationTimeoutMode.value === "inherit" || (Number.isInteger(operationTimeoutSecs.value) && operationTimeoutSecs.value >= 0 && operationTimeoutSecs.value <= MAX_QUERY_TIMEOUT_SECS));
 
 const sqlSelectionKey = computed(() => {
-  if (!sourceConnectionId.value || !sourceDatabaseName.value || sourceCatalog.value || isMongoConnection(sourceConnectionId.value) || mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value))) return "";
+  const config = store.getConfig(sourceConnectionId.value);
+  if (!config || !sourceDatabaseName.value || isMongoConnection(sourceConnectionId.value) || mysqlDataCharsetEnabled(config)) return "";
+  // 导出请求不携带目录，只有默认路径与当前目录元数据都能确认是内建目录时才能省略。
+  if (isCatalogCapable(sourceConnectionId.value)) {
+    const catalog = sourceCatalog.value;
+    if (!catalog.trim() || normalizeDorisExternalCatalogName(catalog)) return "";
+    const matches = sourceCatalogs.value.filter((item) => item.name === catalog);
+    if (matches.length !== 1 || !isInternalDorisCatalog(matches[0]?.catalog_type)) return "";
+  } else if (sourceCatalog.value) return "";
   return "dbx-transfer-sql-tables:" + JSON.stringify([sourceConnectionId.value, sourceDatabaseName.value, sourceSchema.value || sourceDatabaseName.value]);
 });
 const hasSavedSqlTables = ref(false);
@@ -936,6 +944,9 @@ watch(sourceCatalog, async (catalog) => {
     return;
   }
   if (!sourceConnectionId.value) return;
+  // 不同目录可以有同名库，清空旧模式才能在切回内建目录时重新加载对象。
+  sourceDatabases.value = [];
+  sourceSchema.value = "";
   sourceDatabase.value = "";
   objectGroups.value = {};
   selectedObjects.value = {};

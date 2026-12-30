@@ -4,6 +4,7 @@ import { createApp, h, ref, type App, type ComponentPublicInstance } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import type { ConnectionConfig, TransferTask } from "@/types/database";
+import { listDorisCatalogs, listTables } from "@/lib/backend/api";
 
 const stub = vi.hoisted(() => ({ render: () => null }));
 vi.mock("@/components/ui/dialog", () => ({
@@ -60,6 +61,7 @@ const schemaRequests = vi.hoisted(() => [] as Array<{ database: string; release:
 
 vi.mock("@/composables/useDatabaseOptions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/composables/useDatabaseOptions")>()),
+  fetchCatalogNamespaceOptions: async () => ["spxtdb1"],
   fetchNamespaceOptionsForConnection: async () => {
     const deferred = databaseOptionRequests.shift();
     return deferred ? await new Promise<string[]>(deferred) : ["spxtdb1", "spxtdb2", "spxtdb6"];
@@ -68,6 +70,7 @@ vi.mock("@/composables/useDatabaseOptions", async (importOriginal) => ({
 
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/backend/api")>()),
+  listDorisCatalogs: vi.fn(),
   listSchemas: (_connectionId: string, database: string) =>
     new Promise<string[]>((resolve) => {
       schemaRequests.push({
@@ -75,7 +78,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => ({
         release: () => resolve(["public", "ld"]),
       });
     }),
-  listTables: async (_connectionId: string, _database: string, schema: string) => (schema === "ld" ? ["tbq_cx_list_result", "other"] : ["addr_resource_rela"]).map((name) => ({ name, table_type: "BASE TABLE" })),
+  listTables: vi.fn(async (_connectionId: string, _database: string, schema: string) => (schema === "ld" ? ["tbq_cx_list_result", "other"] : ["addr_resource_rela"]).map((name) => ({ name, table_type: "BASE TABLE" }))),
   listObjects: async () => [],
   loadTransferTaskLibrary: async () => null,
   saveTransferTaskLibrary: async () => undefined,
@@ -254,6 +257,108 @@ describe("DataTransferDialog saved task switching", () => {
 
 describe("local SQL file export from transfer", () => {
   afterEach(() => localStorage.clear());
+
+  it.each([
+    ["doris", "internal", "internal"],
+    ["starrocks", "default_catalog", "Internal"],
+  ])("allows source table export for a confirmed built-in %s catalog", async (profile, name, type) => {
+    const state = mountDialog();
+    const store = useConnectionStore();
+    store.connections.push({ id: "source", name: "source", db_type: "mysql", driver_profile: profile } as ConnectionConfig);
+    vi.mocked(listDorisCatalogs).mockResolvedValueOnce([{ name, catalog_type: type, is_current: true }]);
+    const task = savedTask("sql", "spxtdb1");
+    task.config.sourceConnectionId = "source";
+    task.config.objects = { TABLE: ["addr_resource_rela"] };
+    const loading = state.loadTaskIntoForm(task);
+    await releaseAll();
+    expect(await loading).toBe(true);
+    expect(state.sourceCatalog).toBe(name);
+    state.saveSqlTables();
+    expect(state.hasSavedSqlTables).toBe(true);
+    state.openSqlExport();
+    expect(store.databaseExportSource).toEqual({ connectionId: "source", database: "spxtdb1", schema: "spxtdb1", objects: [{ objectType: "TABLE", name: "addr_resource_rela" }] });
+  });
+
+  it("reloads the same database name when switching from an external to a verified internal catalog", async () => {
+    const state = mountDialog({ prefillConnectionId: "source" });
+    const store = useConnectionStore();
+    store.connections.push({ id: "source", name: "source", db_type: "mysql", driver_profile: "starrocks" } as ConnectionConfig);
+    vi.mocked(listDorisCatalogs).mockResolvedValueOnce([
+      { name: "archive", catalog_type: "Iceberg", is_current: false },
+      { name: "default_catalog", catalog_type: "Internal", is_current: true },
+    ]);
+    vi.mocked(listTables)
+      .mockResolvedValueOnce([{ name: "external_only", table_type: "TABLE" }])
+      .mockResolvedValueOnce([{ name: "orders", table_type: "TABLE" }]);
+    await state.applyTransferPrefill();
+    state.sourceCatalog = "archive";
+    await settle();
+    expect(state.objectGroups.TABLE).toEqual(["external_only"]);
+    state.treeSelection = { TABLE: ["external_only"] };
+    expect(state.sqlSelectionKey).toBe("");
+    state.sourceCatalog = "default_catalog";
+    await settle();
+    expect(state.objectGroups.TABLE).toEqual(["orders"]);
+    expect(state.selectedTableList).toEqual([]);
+    state.treeSelection = { TABLE: ["orders"] };
+    state.openSqlExport();
+    expect(store.databaseExportSource?.objects).toEqual([{ objectType: "TABLE", name: "orders" }]);
+  });
+
+  it("does not fall back to a catalog name when metadata is missing, ambiguous or external", async () => {
+    const state = mountDialog();
+    const store = useConnectionStore();
+    const loading = state.loadTaskIntoForm(savedTask("sql", "spxtdb1"));
+    await releaseAll();
+    await loading;
+    Object.assign(store.connections[0]!, { db_type: "mysql", driver_profile: "doris" });
+    expect(state.sqlSelectionKey).toBe("");
+    state.sourceCatalog = "internal";
+    for (const types of [[], [""], ["Iceberg"], ["internal", "Hive"]]) {
+      state.sourceCatalogs = types.map((catalog_type) => ({ name: "internal", catalog_type, is_current: true }));
+      expect(state.sqlSelectionKey).toBe("");
+      state.openSqlExport();
+      expect(store.databaseExportSource).toBeNull();
+    }
+  });
+
+  it("does not export mixed selections, MongoDB or a connection using MySQL data charset", async () => {
+    const state = mountDialog();
+    const store = useConnectionStore();
+    const loading = state.loadTaskIntoForm(savedTask("sql", "spxtdb1"));
+    await releaseAll();
+    await loading;
+    state.treeSelection = { TABLE: ["other"], VIEW: ["summary"] };
+    state.openSqlExport();
+    expect(store.databaseExportSource).toBeNull();
+    state.treeSelection = { TABLE: ["other"] };
+    store.connections[0]!.db_type = "mongodb";
+    expect(state.sqlSelectionKey).toBe("");
+    Object.assign(store.connections[0]!, { db_type: "mysql", url_params: "dataCharset=GBK" });
+    expect(state.sqlSelectionKey).toBe("");
+  });
+
+  it("keeps the current selection after a failed save or damaged local data", async () => {
+    const state = mountDialog();
+    const loading = state.loadTaskIntoForm(savedTask("sql", "spxtdb1"));
+    await releaseAll();
+    await loading;
+    expect(state.canExportSqlTables).toBe(true);
+    const write = vi.fn(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+    vi.stubGlobal("localStorage", { setItem: write });
+    try {
+      state.saveSqlTables();
+      expect(write).toHaveBeenCalledOnce();
+      expect(state.hasSavedSqlTables).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    localStorage.setItem(state.sqlSelectionKey, "{");
+    state.restoreSqlTables();
+    expect(state.selectedTableList).toEqual(["tbq_cx_list_result"]);
+  });
 
   it("keeps the source selection by database and schema and opens an exact table export without a target connection", async () => {
     const state = mountDialog();

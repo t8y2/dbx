@@ -2811,6 +2811,49 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void wrappedHive2OmitsUnsupportedTimeoutProperties() throws Exception {
+        RecordingConnectDriver driver = new RecordingConnectDriver("jdbc:dualsecurity:hive2:");
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default", "connect_timeout_secs": 45 }
+            """;
+        int previousTimeout = DriverManager.getLoginTimeout();
+        DriverManager.registerDriver(driver);
+        try {
+            JsonNode response = request("testConnection", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(45, DriverManager.getLoginTimeout());
+            assertFalse(driver.properties.get(0).containsKey("loginTimeout"));
+            assertFalse(driver.properties.get(0).containsKey("connectTimeout"));
+        } finally {
+            DriverManager.setLoginTimeout(previousTimeout);
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2ReadsViewSourceFromSelectedDatabase() throws Exception {
+        List<String> sql = new ArrayList<>();
+        Connection conn = new Hive2ViewDdlDriver(sql).connect("jdbc:hive2://hive2-view-ddl-test:10000", new Properties());
+        Driver driver = testDriver("jdbc:dualsecurity:hive2:", conn);
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default" }
+            """;
+        DriverManager.registerDriver(driver);
+        try {
+            JsonNode response = request("getObjectSource", """
+                { "connection": %s, "database": "ods", "name": "active_users", "object_type": "VIEW" }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("SHOW CREATE TABLE `ods`.`active_users`"), sql);
+            assertEquals("CREATE VIEW `ods`.`active_users` AS SELECT 1\n", response.path("result").path("source").asText());
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
     void wrappedHive2ListsSchemaDatabasesAndAppliesSelectedDatabase() throws Exception {
         List<String> calls = new ArrayList<>();
         Connection base = hiveMetadataConnection(calls);

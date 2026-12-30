@@ -1,10 +1,11 @@
 import { shouldUseQueryEditorLargeDocumentMode } from "@/lib/editor/queryEditorLargeDocument";
+import { readOracleAlternativeQuoteEnd } from "@/lib/sql/sqlRisk";
 import { executableStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH, type SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
 import type { DatabaseType, SqlTextSpan } from "@/types/database";
 
 const ORACLE_SYNTAX_DATABASE_TYPES = new Set<DatabaseType>(["oracle", "oceanbase-oracle"]);
-const TABLE_CONSTRAINT_STARTERS = new Set(["CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "EXCLUDE", "SUPPLEMENTAL", "PERIOD", "PARTITION", "SUBPARTITION"]);
+const TABLE_CONSTRAINT_STARTERS = new Set(["CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "PARTITION", "SUBPARTITION"]);
 const NON_TABLE_CREATE_OBJECTS = new Set(["AS", "SELECT", "WITH", "VIEW", "INDEX", "SEQUENCE", "TRIGGER", "PROCEDURE", "FUNCTION", "PACKAGE"]);
 const ALTER_TABLE_NON_ADD_ACTIONS = new Set(["MODIFY", "DROP", "RENAME", "ENABLE", "DISABLE"]);
 const MESSAGE = "Oracle DEFAULT clause must appear before NOT NULL";
@@ -142,8 +143,13 @@ function splitColumnDefinitions(tokens: readonly OracleSyntaxToken[], range: Tok
 }
 
 function isTableConstraint(definition: readonly OracleSyntaxToken[]): boolean {
-  const firstWord = definition.find((token) => token.kind === "word")?.value;
-  return firstWord !== undefined && TABLE_CONSTRAINT_STARTERS.has(firstWord);
+  const [first, second] = definition;
+  if (first?.kind !== "word") return false;
+  // 这些词单独出现时可以作为列名，只有完整的子句前缀才表示表级定义。
+  const next = second?.kind === "word" ? second.value : undefined;
+  if (first.value === "PERIOD") return next === "FOR";
+  if (first.value === "SUPPLEMENTAL") return next === "LOG";
+  return TABLE_CONSTRAINT_STARTERS.has(first.value);
 }
 
 function defaultAfterNotNull(definition: readonly OracleSyntaxToken[]): OracleSyntaxToken | null {
@@ -229,8 +235,7 @@ function skipIgnorableOracleSyntax(source: string, index: number): number | null
 
 function skipQuotedOracleSyntax(source: string, index: number): number | null {
   const char = source[index];
-  const next = source[index + 1] ?? "";
-  if ((char === "q" || char === "Q") && next === "'") return skipOracleQuotedString(source, index);
+  if (char === "q" || char === "Q" || char === "n" || char === "N") return readOracleAlternativeQuoteEnd(source, index) ?? null;
   if (char === "'" || char === '"' || char === "`") return skipQuoted(source, index, char);
   return null;
 }
@@ -253,31 +258,6 @@ function skipBlockComment(source: string, from: number): number {
     }
   }
   return index;
-}
-
-function oracleQuoteCloser(opener: string): string {
-  switch (opener) {
-    case "[":
-      return "]";
-    case "(":
-      return ")";
-    case "{":
-      return "}";
-    case "<":
-      return ">";
-    default:
-      return opener;
-  }
-}
-
-function skipOracleQuotedString(source: string, start: number): number {
-  const closer = oracleQuoteCloser(source[start + 2] ?? "");
-  if (!closer) return source.length;
-
-  for (let index = start + 3; index < source.length; index += 1) {
-    if (source[index] === closer && source[index + 1] === "'") return index + 2;
-  }
-  return source.length;
 }
 
 function skipQuoted(source: string, start: number, quote: string): number {
@@ -345,7 +325,7 @@ export function oracleInsertDiagnostics(sql: string, databaseType: DatabaseType 
       if (!target || tokens[target.open]?.kind !== "symbol" || tokens[target.open].value !== "(") continue;
       const close = matchingRightParen(tokens, target.open);
       if (close < 0) continue;
-      const definitions = splitColumnDefinitions(tokens, { from: target.open + 1, to: close }).filter((part) => part[0]?.kind === "identifier" || !isTableConstraint(part));
+      const definitions = splitColumnDefinitions(tokens, { from: target.open + 1, to: close }).filter((part) => !isTableConstraint(part));
       if (definitions.length && definitions.every((part) => part.length >= 2 && isName(part[0]))) tables.set(target.name, new Set(definitions.map((part) => part[0].value)));
       continue;
     }

@@ -3443,6 +3443,12 @@ export default withEnglishFallback({
     },
     legacy: "Arka uç bir hata döndürdü.",
     unknown: "Beklenmeyen bir arka uç hatası oluştu.",
+    oracleObjectMissing: "Tablo veya görünüm mevcut değil ya da mevcut kullanıcının erişim yetkisi yok.",
+    oracleInvalidIdentifier: "Geçersiz tanımlayıcı; sütun adlarını, takma adları ve tırnak işaretlerini kontrol edin.",
+    oracleUniqueConstraint: "Benzersizlik kısıtı ihlal edildi; yinelenen anahtar değerlerini kontrol edin.",
+    oracleInsufficientPrivileges: "Mevcut kullanıcının yeterli yetkisi yok.",
+    oracleInvalidCommand: "SQL komutu doğru şekilde sonlandırılmadı; yan tümceleri ve ayırıcıları kontrol edin.",
+    oracleInvalidNumber: "Geçerli bir sayıya dönüştürülemiyor.",
   },
   common: {
     fileNotFound: "Dosya mevcut değil: {path}",

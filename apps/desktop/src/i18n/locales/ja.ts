@@ -4645,6 +4645,12 @@ export default withEnglishFallback({
     },
     legacy: "バックエンドがエラーを返しました。",
     unknown: "予期しないバックエンドエラーが発生しました。",
+    oracleObjectMissing: "表またはビューが存在しないか、現在のユーザーにはアクセス権限がありません。",
+    oracleInvalidIdentifier: "識別子が無効です。列名、別名、引用符を確認してください。",
+    oracleUniqueConstraint: "一意制約に違反しています。重複するキー値を確認してください。",
+    oracleInsufficientPrivileges: "現在のユーザーには権限が不足しています。",
+    oracleInvalidCommand: "SQL コマンドが正しく終了していません。句と区切り文字を確認してください。",
+    oracleInvalidNumber: "有効な数値に変換できません。",
   },
   common: {
     fileNotFound: "ファイルが存在しません: {path}",

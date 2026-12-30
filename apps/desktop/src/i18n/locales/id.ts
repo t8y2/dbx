@@ -3784,6 +3784,12 @@ export default withEnglishFallback({
     },
     legacy: "Backend mengembalikan galat.",
     unknown: "Terjadi galat backend yang tidak terduga.",
+    oracleObjectMissing: "Tabel atau tampilan tidak ada, atau pengguna saat ini tidak memiliki akses.",
+    oracleInvalidIdentifier: "Pengenal tidak valid, periksa nama kolom, alias, dan tanda kutip.",
+    oracleUniqueConstraint: "Melanggar batasan unik, periksa nilai kunci yang duplikat.",
+    oracleInsufficientPrivileges: "Hak akses pengguna saat ini tidak mencukupi.",
+    oracleInvalidCommand: "Perintah SQL tidak diakhiri dengan benar, periksa klausa dan pemisah.",
+    oracleInvalidNumber: "Tidak dapat dikonversi menjadi angka yang valid.",
   },
   startup: {
     loading: "Memulai DBX…",

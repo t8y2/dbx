@@ -3467,6 +3467,12 @@ export default withEnglishFallback({
     },
     legacy: "Server tərəfi xəta qaytardı.",
     unknown: "Server tərəfində gözlənilməz xəta baş verdi.",
+    oracleObjectMissing: "Cədvəl və ya görünüş mövcud deyil və ya cari istifadəçinin ona giriş icazəsi yoxdur.",
+    oracleInvalidIdentifier: "İdentifikator etibarsızdır, sütun adlarını, ləqəbləri və dırnaqları yoxlayın.",
+    oracleUniqueConstraint: "Unikal məhdudiyyət pozuldu, təkrarlanan açar dəyərlərini yoxlayın.",
+    oracleInsufficientPrivileges: "Cari istifadəçinin icazələri kifayət deyil.",
+    oracleInvalidCommand: "SQL əmri düzgün bitməyib, bəndləri və ayırıcıları yoxlayın.",
+    oracleInvalidNumber: "Etibarlı ədədə çevrilə bilmir.",
   },
   common: {
     fileNotFound: "Fayl mövcud deyil: {path}",

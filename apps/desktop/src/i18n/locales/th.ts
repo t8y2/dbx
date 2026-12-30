@@ -4600,6 +4600,12 @@ export default withEnglishFallback({
     },
     legacy: "Backend ส่งข้อผิดพลาดกลับมา",
     unknown: "เกิดข้อผิดพลาด Backend ที่ไม่คาดคิด",
+    oracleObjectMissing: "ตารางหรือวิวไม่มีอยู่ หรือผู้ใช้ปัจจุบันไม่มีสิทธิ์เข้าถึง",
+    oracleInvalidIdentifier: "ตัวระบุไม่ถูกต้อง โปรดตรวจสอบชื่อคอลัมน์ นามแฝง และเครื่องหมายคำพูด",
+    oracleUniqueConstraint: "ละเมิดข้อจำกัดความเป็นเอกลักษณ์ โปรดตรวจสอบค่าคีย์ที่ซ้ำกัน",
+    oracleInsufficientPrivileges: "ผู้ใช้ปัจจุบันมีสิทธิ์ไม่เพียงพอ",
+    oracleInvalidCommand: "คำสั่ง SQL ไม่ได้สิ้นสุดอย่างถูกต้อง โปรดตรวจสอบอนุประโยคและตัวคั่น",
+    oracleInvalidNumber: "ไม่สามารถแปลงเป็นตัวเลขที่ถูกต้องได้",
   },
   startup: {
     loading: "กำลังเริ่ม DBX…",

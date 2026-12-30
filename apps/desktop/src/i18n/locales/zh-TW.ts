@@ -4303,6 +4303,12 @@ export default withEnglishFallback({
     },
     legacy: "後端回傳了錯誤。",
     unknown: "發生未預期的後端錯誤。",
+    oracleObjectMissing: "資料表或檢視表不存在，或目前使用者無權存取。",
+    oracleInvalidIdentifier: "識別碼無效，請檢查欄位名稱、別名和引號。",
+    oracleUniqueConstraint: "違反唯一性條件約束，請檢查重複的鍵值。",
+    oracleInsufficientPrivileges: "目前使用者權限不足。",
+    oracleInvalidCommand: "SQL 命令未正確結束，請檢查子句和分隔符號。",
+    oracleInvalidNumber: "無法轉換為有效的數字。",
   },
   common: {
     quickLocateByName: "按名稱定位",

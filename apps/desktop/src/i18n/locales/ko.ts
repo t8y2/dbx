@@ -4277,6 +4277,12 @@ export default withEnglishFallback({
     },
     legacy: "백엔드에서 오류를 반환했습니다.",
     unknown: "예상하지 못한 백엔드 오류가 발생했습니다.",
+    oracleObjectMissing: "테이블 또는 뷰가 존재하지 않거나 현재 사용자에게 접근 권한이 없습니다.",
+    oracleInvalidIdentifier: "식별자가 유효하지 않습니다. 열 이름, 별칭 및 따옴표를 확인하세요.",
+    oracleUniqueConstraint: "고유 제약 조건을 위반했습니다. 중복된 키 값을 확인하세요.",
+    oracleInsufficientPrivileges: "현재 사용자에게 권한이 부족합니다.",
+    oracleInvalidCommand: "SQL 명령이 올바르게 종료되지 않았습니다. 절과 구분자를 확인하세요.",
+    oracleInvalidNumber: "유효한 숫자로 변환할 수 없습니다.",
   },
   common: {
     fileNotFound: "파일이 존재하지 않습니다: {path}",

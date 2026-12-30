@@ -4473,6 +4473,12 @@ export default withEnglishFallback({
     },
     legacy: "El backend devolvió un error.",
     unknown: "Ocurrió un error inesperado del backend.",
+    oracleObjectMissing: "La tabla o vista no existe, o el usuario actual no tiene permiso de acceso.",
+    oracleInvalidIdentifier: "Identificador no válido; compruebe los nombres de columna, los alias y las comillas.",
+    oracleUniqueConstraint: "Se ha infringido una restricción de unicidad; compruebe los valores de clave duplicados.",
+    oracleInsufficientPrivileges: "El usuario actual no tiene privilegios suficientes.",
+    oracleInvalidCommand: "El comando SQL no ha finalizado correctamente; compruebe las cláusulas y los delimitadores.",
+    oracleInvalidNumber: "No se puede convertir en un número válido.",
   },
   startup: {
     loading: "Iniciando DBX…",

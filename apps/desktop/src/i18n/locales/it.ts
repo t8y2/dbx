@@ -4318,6 +4318,12 @@ export default withEnglishFallback({
     },
     legacy: "Il backend ha restituito un errore.",
     unknown: "Si è verificato un errore backend imprevisto.",
+    oracleObjectMissing: "La tabella o la vista non esiste oppure l'utente corrente non ha accesso.",
+    oracleInvalidIdentifier: "Identificatore non valido: verifica i nomi delle colonne, gli alias e le virgolette.",
+    oracleUniqueConstraint: "Violazione del vincolo di unicità: verifica i valori di chiave duplicati.",
+    oracleInsufficientPrivileges: "Privilegi insufficienti per l'utente corrente.",
+    oracleInvalidCommand: "Il comando SQL non è terminato correttamente: verifica le clausole e i delimitatori.",
+    oracleInvalidNumber: "Impossibile convertire in un numero valido.",
   },
   common: {
     fileNotFound: "Il file non esiste: {path}",

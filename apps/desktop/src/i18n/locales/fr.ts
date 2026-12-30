@@ -4353,6 +4353,12 @@ export default withEnglishFallback({
     plDebug: {
       admissionRejected: "Cette requête n'a pas été enregistrée. Actualisez l'état de débogage avant de réessayer.",
     },
+    oracleObjectMissing: "La table ou la vue n'existe pas, ou l'utilisateur actuel n'y a pas accès.",
+    oracleInvalidIdentifier: "Identifiant invalide, veuillez vérifier les noms de colonnes, les alias et les guillemets.",
+    oracleUniqueConstraint: "Violation de contrainte d'unicité, veuillez vérifier les valeurs de clé en doublon.",
+    oracleInsufficientPrivileges: "Privilèges insuffisants pour l'utilisateur actuel.",
+    oracleInvalidCommand: "La commande SQL ne se termine pas correctement, veuillez vérifier les clauses et les séparateurs.",
+    oracleInvalidNumber: "Impossible de convertir en un nombre valide.",
   },
   startup: {
     loading: "Démarrage de DBX…",

@@ -3828,6 +3828,12 @@ export default withEnglishFallback({
     },
     legacy: "Usługa zaplecza zwróciła błąd.",
     unknown: "Wystąpił nieoczekiwany błąd usługi zaplecza.",
+    oracleObjectMissing: "Tabela lub widok nie istnieje albo bieżący użytkownik nie ma do nich dostępu.",
+    oracleInvalidIdentifier: "Nieprawidłowy identyfikator. Sprawdź nazwy kolumn, aliasy i cudzysłowy.",
+    oracleUniqueConstraint: "Naruszenie ograniczenia unikalności. Sprawdź zduplikowane wartości klucza.",
+    oracleInsufficientPrivileges: "Bieżący użytkownik ma niewystarczające uprawnienia.",
+    oracleInvalidCommand: "Polecenie SQL nie zostało poprawnie zakończone. Sprawdź klauzule i separatory.",
+    oracleInvalidNumber: "Nie można przekonwertować na prawidłową liczbę.",
   },
   startup: {
     loading: "Uruchamianie DBX…",

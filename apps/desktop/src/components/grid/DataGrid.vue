@@ -4045,6 +4045,7 @@ function observeGridHorizontalScrollbarScroller() {
 }
 
 let dataGridTopbarRafId: number | null = null;
+let lastDataGridTopbarGeometry = "";
 
 function updateDataGridTopbarWidth() {
   const topbar = dataGridTopbarRef.value;
@@ -4069,6 +4070,11 @@ function updateDataGridTopbarWidth() {
       return;
     }
 
+    // Let the previous width transition settle before another overflow step.
+    // DOM updates such as a loading icon swap can arrive during that interval.
+    if (dataGridTopbarRecheckTimer !== null) return;
+
+    const viewportGeometry = `${dataGridTopbarWidth.value}:${dataGridViewportWidth.value}`;
     if (splitDataGridToolbar.value) {
       // Split rows each have the whole pane: the single-row breakpoint reserves
       // space for controls that no longer share their row. Measure them separately.
@@ -4086,20 +4092,25 @@ function updateDataGridTopbarWidth() {
         const hiddenLabelWidth = label ? Math.max(0, label.scrollWidth - label.clientWidth) : 0;
         conditionInputsNeedCompact ||= shouldCompactDataGridConditionInput(input.clientWidth, hiddenLabelWidth, dataGridTopbarOverflowCompact.value);
       }
-      const filtersOverflow = filterWidth > 0 && !!filters && filters.scrollWidth > filterWidth + 1;
+      const filterScrollWidth = filters?.scrollWidth ?? 0;
+      const filtersOverflow = filterWidth > 0 && filterScrollWidth > filterWidth + 1;
+      const actionRows = currentTopbar.querySelectorAll<HTMLElement>(':scope > [data-grid-topbar-row="actions"]');
+      const actionsWidth = Array.from(actionRows).reduce((width, row) => width + Math.max(row.clientWidth, row.scrollWidth), 0);
+      const geometry = `${viewportGeometry}:${filterWidth}:${filterScrollWidth}:${conditionInputsNeedCompact}:${actionsWidth}`;
+      if (geometry === lastDataGridTopbarGeometry) return;
+      lastDataGridTopbarGeometry = geometry;
+
       let changed = false;
       if (dataGridTopbarOverflowCompact.value && filterWidth >= dataGridFilterExpandedRequiredWidth.value && !conditionInputsNeedCompact) {
         dataGridTopbarOverflowCompact.value = false;
         dataGridFilterExpandedRequiredWidth.value = 0;
         changed = true;
       } else if (!dataGridTopbarOverflowCompact.value && filterWidth > 0 && (filtersOverflow || conditionInputsNeedCompact)) {
-        dataGridFilterExpandedRequiredWidth.value = filtersOverflow ? filters!.scrollWidth + DATA_GRID_TOPBAR_EXPAND_HYSTERESIS_PX : 0;
+        dataGridFilterExpandedRequiredWidth.value = filtersOverflow ? filterScrollWidth + DATA_GRID_TOPBAR_EXPAND_HYSTERESIS_PX : 0;
         dataGridTopbarOverflowCompact.value = true;
         changed = true;
       }
 
-      const actionRows = currentTopbar.querySelectorAll<HTMLElement>(':scope > [data-grid-topbar-row="actions"]');
-      const actionsWidth = Array.from(actionRows).reduce((width, row) => width + Math.max(row.clientWidth, row.scrollWidth), 0);
       if (dataGridTopbarOverflowActionCount.value > 0 && dataGridTopbarWidth.value >= dataGridTopbarExpandedRequiredWidth.value) {
         dataGridTopbarOverflowActionCount.value = 0;
         dataGridTopbarExpandedRequiredWidth.value = 0;
@@ -4113,6 +4124,11 @@ function updateDataGridTopbarWidth() {
       return;
     }
 
+    const scrollWidth = currentTopbar.scrollWidth;
+    const geometry = `${viewportGeometry}:${scrollWidth}`;
+    if (geometry === lastDataGridTopbarGeometry) return;
+    lastDataGridTopbarGeometry = geometry;
+
     if (dataGridTopbarOverflowCompact.value || dataGridTopbarOverflowActionCount.value > 0) {
       if (dataGridTopbarWidth.value >= dataGridTopbarExpandedRequiredWidth.value) {
         dataGridTopbarOverflowCompact.value = false;
@@ -4123,8 +4139,8 @@ function updateDataGridTopbarWidth() {
       }
     }
 
-    if (currentTopbar.scrollWidth > currentTopbar.clientWidth + 1) {
-      dataGridTopbarExpandedRequiredWidth.value = Math.max(dataGridTopbarExpandedRequiredWidth.value, currentTopbar.scrollWidth + DATA_GRID_TOPBAR_EXPAND_HYSTERESIS_PX);
+    if (scrollWidth > dataGridTopbarWidth.value + 1) {
+      dataGridTopbarExpandedRequiredWidth.value = Math.max(dataGridTopbarExpandedRequiredWidth.value, scrollWidth + DATA_GRID_TOPBAR_EXPAND_HYSTERESIS_PX);
       if (!compactDataGridToolbar.value) {
         dataGridTopbarOverflowCompact.value = true;
       } else if (compactDataGridToolbarActionCount.value < DATA_GRID_TOOLBAR_ACTION_COLLAPSE_ORDER.length) {
@@ -4153,6 +4169,7 @@ function scheduleDataGridTopbarRecheck() {
   if (dataGridTopbarRecheckTimer) clearTimeout(dataGridTopbarRecheckTimer);
   dataGridTopbarRecheckTimer = setTimeout(() => {
     dataGridTopbarRecheckTimer = null;
+    lastDataGridTopbarGeometry = "";
     updateDataGridTopbarWidth();
   }, DATA_GRID_TOPBAR_RECHECK_DELAY_MS);
 }
@@ -4169,6 +4186,7 @@ function observeDataGridTopbarWidth() {
   dataGridTopbarMutationObserver?.disconnect();
   dataGridTopbarMutationObserver = null;
   clearDataGridTopbarRecheckTimer();
+  lastDataGridTopbarGeometry = "";
   const topbar = dataGridTopbarRef.value;
   updateDataGridTopbarWidth();
   if (topbar && typeof ResizeObserver !== "undefined") {

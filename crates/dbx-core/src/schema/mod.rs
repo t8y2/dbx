@@ -19457,6 +19457,51 @@ mod ddl_tests {
     }
 
     #[test]
+    fn opengauss_interval_partition_snapshot_is_display_only_and_qualified() {
+        assert!(TableDdlOptions::DISPLAY.include_interval_snapshot);
+        for options in [
+            TableDdlOptions::SINGLE_RELATION,
+            TableDdlOptions::TRANSFER,
+            TableDdlOptions::RELATION_EXPORT,
+            TableDdlOptions::EXPORT,
+        ] {
+            assert!(!options.include_interval_snapshot);
+        }
+        let sql = opengauss_partition_snapshot_sql("App's", "a\\b");
+        assert!(sql.contains(r#"n.nspname = E'App''s' AND c.relname = E'a\\b'"#));
+        assert!(sql.contains("p.parentid = c.oid AND p.parttype = 'p'"));
+    }
+
+    #[test]
+    fn opengauss_interval_partition_display_preserves_sql_and_quotes_catalog_values() {
+        let ddl = "CREATE TABLE orders (d date) PARTITION BY RANGE (d) INTERVAL ('1 month') \
+                   (PARTITION p1 VALUES LESS THAN ('2024-06-01'));";
+        let presence = opengauss_ddl_comment_presence(ddl, "public", "orders");
+        assert!(presence.interval_partitioned);
+        let rows = vec![
+            vec![serde_json::json!("sys_p1"), serde_json::json!("2024-07-01")],
+            vec![serde_json::json!("p\"\r\nnext"), serde_json::json!("2024-08-01\nextra")],
+        ];
+        let output = append_opengauss_partition_snapshot(ddl.to_owned(), &rows);
+        assert!(output.starts_with(ddl));
+        assert!(output.contains(r#"PARTITION "sys_p1" VALUES LESS THAN ('2024-07-01')"#));
+        assert!(output.contains(r#"p"""#));
+        assert!(output[ddl.len()..].trim().lines().all(|line| line.starts_with("-- ")));
+        assert_eq!(append_opengauss_partition_snapshot(ddl.to_owned(), &[]), ddl);
+    }
+
+    #[test]
+    fn opengauss_interval_partition_detection_ignores_defaults_and_ordinary_ranges() {
+        for ddl in [
+            "CREATE TABLE orders (d interval DEFAULT INTERVAL '1 month', c text DEFAULT 'PARTITION BY RANGE')",
+            "CREATE TABLE orders (d date) PARTITION BY RANGE (d) (PARTITION p VALUES LESS THAN (MAXVALUE))",
+            "CREATE TABLE other (d date) PARTITION BY RANGE (d) INTERVAL ('1 month')",
+        ] {
+            assert!(!opengauss_ddl_comment_presence(ddl, "public", "orders").interval_partitioned);
+        }
+    }
+
+    #[test]
     fn opengauss_table_ddl_appends_trigger_definitions() {
         let ddl = append_opengauss_trigger_definitions(
             "CREATE TABLE \"public\".\"users\" (\n  \"id\" integer\n);".to_string(),

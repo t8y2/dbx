@@ -379,7 +379,8 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
         scope === options.scopeIdentity.value &&
         result === options.getResult() &&
         search === state.localFilterSearch.value &&
-        (typed || (keys.length === current.values.size && keys.every((key) => current.values.has(key))))
+        // An untouched typed filter can receive new defaults from the values list.
+        ((typed && !draft.touched) || (keys.length === current.values.size && keys.every((key) => current.values.has(key))))
       );
     };
   }

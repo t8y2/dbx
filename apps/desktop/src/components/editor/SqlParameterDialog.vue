@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
+import { saveTextFile } from "@/lib/export/saveTextFile";
+import { parseParameterJson, serializeParameterJson } from "@/lib/sql/sqlParameterJson";
 import { clearSqlParameterHistory, loadSqlParameterHistory, rememberSqlParameterValues } from "@/lib/sql/sqlParameterHistory";
 import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
 import { useDialogEditorFocusRestore } from "@/composables/useDialogEditorFocusRestore";
@@ -25,6 +27,7 @@ const formRef = ref<HTMLFormElement | null>(null);
 
 const props = defineProps<{
   sql: string;
+  saveOnly?: boolean;
   parameters: SqlParameterDescriptor[];
   databaseType?: DatabaseType;
   enabledSyntaxes?: SqlParameterSyntax[];
@@ -81,6 +84,46 @@ watch(
   },
   { immediate: true },
 );
+
+const jsonInput = ref<HTMLInputElement | null>(null);
+let importRevision = 0;
+watch([open, activeParameters, values], () => importRevision++, { deep: true, flush: "sync" });
+
+async function importParameters(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  const revision = ++importRevision;
+  try {
+    const text = await file.text();
+    if (revision !== importRevision || !open.value) return;
+    const parsed = parseParameterJson(
+      text,
+      activeParameters.value.map(({ key }) => key),
+    );
+    if (!parsed) {
+      toast(t("grid.binaryImportFailed", { message: "JSON" }), 4000);
+      return;
+    }
+    activeHistoryName.value = "";
+    values.value = { ...values.value, ...parsed };
+  } catch (error) {
+    if (revision === importRevision) toast(t("grid.binaryImportFailed", { message: String(error) }), 4000);
+  }
+}
+
+async function exportParameters() {
+  try {
+    const json = serializeParameterJson(
+      values.value,
+      activeParameters.value.map(({ key }) => key),
+    );
+    await saveTextFile(json, "dbx-sql-parameters.json", "JSON", "json");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: String(error) }), 4000);
+  }
+}
 
 function updateKind(name: string, kind: SqlParameterValueKind) {
   const current = values.value[name] ?? { value: "" };
@@ -164,7 +207,7 @@ function execute() {
   const usedValues = Object.fromEntries(activeParameters.value.flatMap(({ key }) => (values.value[key] ? [[key, values.value[key]]] : [])));
   histories.value = { ...histories.value, ...rememberSqlParameterValues(usedValues) };
   open.value = false;
-  emit("execute", resolvedSql.value);
+  if (!props.saveOnly) emit("execute", resolvedSql.value);
 }
 
 async function copyResolvedSql() {
@@ -183,7 +226,7 @@ async function copyResolvedSql() {
        open. Reka's DismissableLayer would still close a non-modal dialog on
        outside pointerdown unless the event is prevented, hence
        @interact-outside.prevent; Escape/Cancel/Execute still close it. -->
-  <Dialog :modal="false" v-model:open="open">
+  <Dialog :modal="!!props.saveOnly" v-model:open="open">
     <DialogContent class="max-h-[86vh] border border-border !bg-background-solid text-foreground shadow-2xl !backdrop-blur-none sm:max-w-[720px]" @open-auto-focus="focusFirstParameterInputOnOpen" @close-auto-focus="onSqlParameterDialogCloseAutoFocus" @interact-outside.prevent>
       <!-- Form wrapper so Enter in any field submits (implicit submission → Execute). -->
       <form ref="formRef" class="grid grid-cols-[minmax(0,1fr)] gap-4" @submit.prevent="execute">
@@ -197,6 +240,9 @@ async function copyResolvedSql() {
         <div class="grid max-h-[calc(86vh-8rem)] gap-4 overflow-y-auto pr-1">
           <div class="flex flex-wrap items-center gap-2">
             <p class="min-w-0 flex-1 text-sm text-muted-foreground">{{ t("sqlParameters.description") }}</p>
+            <input ref="jsonInput" type="file" hidden accept=".json,application/json" @change="importParameters" />
+            <Button type="button" size="sm" variant="outline" :disabled="!activeParameters.length" @click="jsonInput?.click()">{{ t("common.import") }} JSON</Button>
+            <Button type="button" size="sm" variant="outline" :disabled="!activeParameters.length" @click="exportParameters">{{ t("grid.exportJson") }}</Button>
             <Button type="button" size="sm" variant="outline" class="shrink-0" data-testid="sql-parameters-clear-values" :disabled="!activeParameters.length" @click="clearParameterValues">
               {{ t("sqlParameters.clearValues") }}
             </Button>
@@ -286,7 +332,7 @@ async function copyResolvedSql() {
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" data-testid="sql-parameters-ignore" @click="ignoreParameters">
+          <Button v-if="!props.saveOnly" type="button" variant="outline" data-testid="sql-parameters-ignore" @click="ignoreParameters">
             {{ t("sqlParameters.ignore") }}
           </Button>
           <Button type="button" variant="outline" @click="open = false">{{ t("dangerDialog.cancel") }}</Button>
@@ -294,7 +340,7 @@ async function copyResolvedSql() {
             <Copy class="mr-1.5 h-4 w-4" />
             {{ t("grid.copy") }}
           </Button>
-          <Button type="submit">{{ t("sqlParameters.execute") }}</Button>
+          <Button type="submit">{{ t(props.saveOnly ? "common.save" : "sqlParameters.execute") }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

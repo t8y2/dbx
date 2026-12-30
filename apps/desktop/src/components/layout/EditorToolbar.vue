@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
+import { computed, defineAsyncComponent, nextTick, shallowRef, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import {
+  Braces,
   Play,
   FastForward,
   SquarePlay,
@@ -66,6 +67,9 @@ import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
 import { objectSourceExportFileName, resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
+import { extractSqlParameterDescriptors } from "@/lib/sql/sqlParameters";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useToast } from "@/composables/useToast";
@@ -598,6 +602,35 @@ const showOverflowMenu = computed(() => toolbarTier.value >= 1);
 // notifies when the editor flips between empty and non-empty.
 const hasSqlText = computed(() => /\S/.test(props.activeTab.sql));
 const canFormatSql = computed(() => canFormatSqlForDatabaseType(props.activeConnection?.db_type));
+const SqlParameterDialog = defineAsyncComponent(() => import("@/components/editor/SqlParameterDialog.vue"));
+const parameterDraft = shallowRef<ReturnType<typeof currentParameterDraft>>();
+function currentParameterDraft() {
+  const tab = props.activeTab;
+  const connection = props.activeConnection;
+  const type = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
+  const compatibilityMode = type === "opengauss" ? connectionStore.databaseCompatibilityMode(tab.connectionId, tab.database) : type === "kingbase" ? connection?.database_info?.compatibilityMode : undefined;
+  const settings = settingsStore.editorSettings;
+  const enabledSyntaxes = enabledSqlParameterSyntaxes(resolveSqlVariableSyntaxToggles(settings.sqlVariableSyntaxOverrides, type, settings.sqlVariableSubstitutionEnabled, compatibilityMode));
+  const databaseType = kingbaseSqlDatabaseType(connection) ?? type;
+  const sql = tab.sql;
+  const parameters = extractSqlParameterDescriptors(sql, { databaseType, compatibilityMode, enabledSyntaxes });
+  return { sql, parameters, databaseType, enabledSyntaxes };
+}
+function manageParameters() {
+  const draft = currentParameterDraft();
+  if (!draft.parameters.length) {
+    toast(t("sqlParameters.title") + " · " + t("common.noResults"));
+    return;
+  }
+  parameterDraft.value = draft;
+}
+watch(
+  () => [props.activeTab.id, props.activeTab.connectionId, props.activeTab.database, props.activeTab.catalog, props.activeTab.schema],
+  () => {
+    parameterDraft.value = undefined;
+  },
+);
+const canManageParameters = computed(() => props.activeTab.mode === "query" && canFormatSql.value && settingsStore.editorSettings.sqlVariableSubstitutionEnabled !== false);
 const showFormatButton = computed(() => canFormatSql.value && toolbarTier.value < 2);
 const showExplainAnalyzeToggle = computed(() => toolbarTier.value < 3);
 const showCompressButton = computed(() => toolbarTier.value < 1);
@@ -838,6 +871,14 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ formatSqlTooltip }}</TooltipContent>
       </Tooltip>
+      <Tooltip v-if="canManageParameters && toolbarTier < 1">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-6 w-6" :aria-label="t('sqlParameters.title')" :disabled="!hasSqlText" @click="manageParameters">
+            <Braces class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("sqlParameters.title") }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="showCompressButton">
         <TooltipTrigger as-child>
           <Button variant="ghost" size="icon" class="h-6 w-6 text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @click="emit('compressSql')">
@@ -1049,6 +1090,10 @@ defineExpose({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" class="w-max min-w-56 max-w-[calc(100vw-1rem)]">
+          <DropdownMenuItem v-if="canManageParameters" :disabled="!hasSqlText" @select="manageParameters">
+            <Braces class="h-3.5 w-3.5" />
+            {{ t("sqlParameters.title") }}
+          </DropdownMenuItem>
           <DropdownMenuItem :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @select="emit('compressSql')">
             <Minimize2 class="h-3.5 w-3.5" />
             {{ t("toolbar.compressSql") }}
@@ -1389,6 +1434,7 @@ defineExpose({
       <X class="h-3 w-3" />
     </Button>
   </div>
+  <SqlParameterDialog v-if="parameterDraft" v-bind="parameterDraft" :open="true" save-only @update:open="(open) => !open && (parameterDraft = undefined)" />
 </template>
 
 <style scoped>

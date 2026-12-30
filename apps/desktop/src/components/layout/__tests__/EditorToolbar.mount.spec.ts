@@ -48,6 +48,7 @@ vi.mock("vue-i18n", async () => {
 
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
+import { clearSqlParameterHistory, loadSqlParameterHistory } from "@/lib/sql/sqlParameterHistory";
 import EditorToolbar from "../EditorToolbar.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -67,6 +68,47 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     app = undefined;
     host = undefined;
   });
+
+  it("opens the parameter manager to save a preview without executing SQL", async () => {
+    clearSqlParameterHistory();
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [{ id: "conn-1", name: "conn", db_type: "mysql", color: "" } as never];
+    const onToolbarExecute = vi.fn();
+    host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(EditorToolbar, {
+      activeTab: { id: "tab-1", title: "SQL", connectionId: "conn-1", database: "db", sql: "SELECT :size;", mode: "query", isExecuting: false, isCancelling: false, isExplaining: false },
+      activeConnection: connectionStore.getConfig("conn-1"),
+      hasExecutableSql: true,
+      executableSqlMayContainDml: false,
+      explainMode: "explain",
+      blockDangerousRedisCommands: false,
+      sqlKeywordCase: "preserve",
+      databaseRequiredSignal: 0,
+      autoCommit: true,
+      onToolbarExecute,
+    });
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} } }));
+    app.mount(host);
+    await nextTick();
+    const control = host.querySelector<HTMLButtonElement>('button[aria-label="sqlParameters.title"]')!;
+    expect(control).toBeTruthy();
+    control.click();
+    await vi.waitFor(() => expect(document.querySelector("input[data-form-type=other]")).toBeTruthy(), { timeout: 15000 });
+    const input = document.querySelector<HTMLInputElement>("input[data-form-type=other]")!;
+    expect(document.querySelector('[data-testid="sql-parameters-ignore"]')).toBeNull();
+    input.value = "round_trip";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    const form = input.closest("form")!;
+    expect(form.querySelector("pre")?.textContent).toContain("round_trip");
+    expect(form.querySelector("button[type=submit]")?.textContent).toBe("common.save");
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(onToolbarExecute).not.toHaveBeenCalled();
+    expect(loadSqlParameterHistory("size")[0]).toEqual({ kind: "string", value: "round_trip" });
+    clearSqlParameterHistory();
+  }, 20000);
 
   it("captures the selection before execute-all click and uses that snapshot", async () => {
     const connectionStore = useConnectionStore();

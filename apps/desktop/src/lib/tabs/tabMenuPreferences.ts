@@ -13,6 +13,7 @@ export const TAB_MENU_ACTIONS = {
   changeOrientation: ["contextMenu.changeOrientation", "group"],
   unsplit: ["contextMenu.unsplit", "group"],
   pin: ["contextMenu.pinTab", "top"],
+  queryGroupFile: ["tabs.queryGroupFile", "top"],
   saveAll: ["contextMenu.saveAllTabs", "top"],
   reopen: ["contextMenu.reopenClosedTab", "top"],
   recentTabs: ["tabs.recentTabsTitle", "top"],

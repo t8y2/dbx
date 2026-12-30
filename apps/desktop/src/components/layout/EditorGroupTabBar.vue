@@ -2235,6 +2235,8 @@ async function openTabContextMenu(event: MouseEvent, open: (event: MouseEvent) =
   open(event);
 }
 
+const QueryTabGroupFileDialog = defineAsyncComponent(() => import("./QueryTabGroupFileDialog.vue"));
+const queryGroupSource = ref<QueryTab>();
 const TabMenuPreferencesDialog = defineAsyncComponent(() => import("./TabMenuPreferencesDialog.vue"));
 const tabMenuPreferencesOpen = ref(false);
 
@@ -2343,6 +2345,13 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       }),
     ),
     ...(tab.savedSqlId && toolbar?.saveSqlAsLocalFile ? [{ label: t("savedSql.saveAsLocalFile"), icon: Save, action: () => toolbar.saveSqlAsLocalFile?.(tab.id) }] : []),
+    withTabAction("queryGroupFile", {
+      label: t("tabs.queryGroupFile"),
+      icon: Save,
+      action: () => {
+        queryGroupSource.value = tab;
+      },
+    }),
     withTabAction(
       "saveAll",
       createSaveAllTabsMenuItem({
@@ -3289,6 +3298,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
     </div>
     <!-- Dragging any pane's handle resizes the shared vertical width; every pane follows. -->
     <div v-if="isVerticalLayout && !isTabBarCollapsed" class="panel-resize-handle" :class="settingsStore.editorSettings.tabPlacement === 'right' ? 'panel-resize-handle--left' : 'panel-resize-handle--right'" @pointerdown="emit('start-resize', $event)" />
+    <QueryTabGroupFileDialog v-if="queryGroupSource" :source="queryGroupSource" :tabs="tabs" :group-id="groupId" @close="queryGroupSource = undefined" />
     <TabMenuPreferencesDialog v-if="tabMenuPreferencesOpen" v-model:open="tabMenuPreferencesOpen" :vertical="isVerticalLayout" />
 
     <Dialog v-model:open="tabGroupEditorOpen">

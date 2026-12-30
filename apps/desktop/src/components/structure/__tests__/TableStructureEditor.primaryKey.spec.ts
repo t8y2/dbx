@@ -46,6 +46,8 @@ afterEach(() => {
 async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["existingPrimaryKey"]) {
   vi.mocked(api.getColumns).mockResolvedValue(columns);
   vi.mocked(api.listConstraints).mockResolvedValue([pk]);
+  // Oracle/OB-Oracle now expose partition metadata, so the structure load probes it.
+  vi.mocked(api.getTablePartitionStatus).mockResolvedValue({ isPartitionedParent: false, isPartition: false, isForeign: false });
   const host = document.createElement("div");
   document.body.append(host);
   const draft: TableStructureEditorDraft = {

@@ -2045,7 +2045,7 @@ async fn discard_agent_pool_after_decision(
     }
 }
 
-fn query_pool_error_action(db_type: Option<DatabaseType>, sql: &str, err: &str) -> PoolErrorAction {
+pub(crate) fn query_pool_error_action(db_type: Option<DatabaseType>, sql: &str, err: &str) -> PoolErrorAction {
     match pool_error_action(db_type, err) {
         // A connection error does not prove that the database did not receive
         // a write. Only replay statements already accepted by the read-only
@@ -5321,6 +5321,10 @@ trait MysqlBatchStatementExecutor {
         false
     }
 
+    fn can_pipeline_non_result_statements(&self) -> bool {
+        true
+    }
+
     fn on_non_result_batch_fewer_results(&mut self) {}
 
     fn on_non_result_batch_protocol_desync(&mut self) {}
@@ -5328,6 +5332,14 @@ trait MysqlBatchStatementExecutor {
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String>;
 
     async fn execute_non_result_batch(
+        &mut self,
+        statements: &[String],
+        on_result: &mut (dyn FnMut(usize, &db::QueryResult) + Send),
+    ) -> db::mysql::MySqlNonResultBatchOutcome {
+        self.execute_non_result_batch_sequentially(statements, on_result).await
+    }
+
+    async fn execute_non_result_batch_sequentially(
         &mut self,
         statements: &[String],
         on_result: &mut (dyn FnMut(usize, &db::QueryResult) + Send),
@@ -5369,7 +5381,6 @@ trait MysqlBatchStatementExecutor {
 
 struct MysqlBatchConnection<'a> {
     pool: &'a db::mysql::MySqlPool,
-    multi_statement_batch_downgraded: bool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
     conn: &'a mut mysql_async::Conn,
     cancel_token: Option<CancellationToken>,
@@ -5404,14 +5415,16 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         self.table_data_preview
     }
 
+    fn can_pipeline_non_result_statements(&self) -> bool {
+        self.pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+    }
+
     fn on_non_result_batch_fewer_results(&mut self) {
         self.pool.record_multi_statement_batch_support(false);
-        self.multi_statement_batch_downgraded = true;
     }
 
     fn on_non_result_batch_protocol_desync(&mut self) {
         self.pool.record_multi_statement_batch_support(false);
-        self.multi_statement_batch_downgraded = true;
     }
 
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
@@ -5443,7 +5456,6 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         statements: &[String],
         on_result: &mut (dyn FnMut(usize, &db::QueryResult) + Send),
     ) -> db::mysql::MySqlNonResultBatchOutcome {
-        let sql = mysql_non_result_batch_sql(statements);
         // A pipelined batch is one wire round trip, so the whole batch shares a
         // budget: if any statement in it is a write or schema change, none of them
         // may be cancelled by the read deadline.
@@ -5461,6 +5473,11 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 protocol_desync: false,
             };
         }
+        // Session setup can yield while another pool disables batching.
+        if !self.can_pipeline_non_result_statements() {
+            return self.execute_non_result_batch_sequentially(statements, on_result).await;
+        }
+        let sql = mysql_non_result_batch_sql(statements);
         let mut completed_results = Vec::with_capacity(statements.len());
         let mut record_result = |statement_index: usize, result: &db::QueryResult| {
             completed_results.push(result.clone());
@@ -5618,7 +5635,9 @@ where
             return (results, None);
         }
 
-        let batch_end = if let Some(max_bytes) = pipeline_non_result_max_bytes {
+        let batch_end = if let Some(max_bytes) =
+            pipeline_non_result_max_bytes.filter(|_| executor.can_pipeline_non_result_statements())
+        {
             mysql_non_result_batch_end(statements, statement_index, mysql_dialect, max_bytes)
         } else {
             statement_index + 1
@@ -5998,7 +6017,7 @@ async fn execute_multi_mysql(
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
                 || (err == QUERY_CANCELED && !pool.shared_across_tabs())
             {
-                state.remove_pool_by_key(pool_key).await;
+                state.remove_mysql_pool_if_current(pool_key, pool).await;
             }
             return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(err))]);
         }
@@ -6008,20 +6027,11 @@ async fn execute_multi_mysql(
         .iter()
         .any(|statement| starts_with_executable_sql_keyword_for_database(statement, &["USE"], DatabaseType::Mysql));
     apply_mysql_client_session_context(state, pool_key, pool, &mut conn, Some(database), may_change_database).await?;
-    let (connection_id, oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
+    let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
-        (
-            config.map(|config| config.id.clone()),
-            oceanbase_mysql_session_timeout_sql(config, query_timeout),
-            oceanbase_mysql_session_timeout_sql(config, None),
-        )
+        (oceanbase_mysql_session_timeout_sql(config, query_timeout), oceanbase_mysql_session_timeout_sql(config, None))
     };
-    if let Some(conn_id) = connection_id.as_deref() {
-        if state.is_mysql_multi_statement_batch_disabled(conn_id).await {
-            pool.record_multi_statement_batch_support(false);
-        }
-    }
     let catalog_started_at = std::time::Instant::now();
     wait_for_result_opt(
         cancel_token.clone(),
@@ -6052,7 +6062,7 @@ async fn execute_multi_mysql(
                             "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe returned unsupported",
                             trace_id
                         );
-                        state.disable_mysql_multi_statement_batch_for_pool(connection_id.as_deref(), pool).await;
+                        pool.record_multi_statement_batch_support(false);
                         false
                     }
                     Ok(db::mysql::MySqlMultiStatementProbe::ProtocolDesync) => {
@@ -6060,9 +6070,9 @@ async fn execute_multi_mysql(
                             "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe hit packets out of sync",
                             trace_id
                         );
-                        state.disable_mysql_multi_statement_batch_for_pool(connection_id.as_deref(), pool).await;
+                        pool.record_multi_statement_batch_support(false);
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                        state.remove_pool_by_key(pool_key).await;
+                        state.remove_mysql_pool_if_current(pool_key, pool).await;
                         return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(
                             "MySQL server/proxy returned packets out of sync during the multi-statement capability probe. Multi-statement batching has been disabled for this connection; retry the batch to execute statements sequentially.".to_string(),
                         ))]);
@@ -6070,7 +6080,7 @@ async fn execute_multi_mysql(
                     Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
                     Err(error) => {
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                        state.remove_pool_by_key(pool_key).await;
+                        state.remove_mysql_pool_if_current(pool_key, pool).await;
                         return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(error))]);
                     }
                 }
@@ -6091,7 +6101,6 @@ async fn execute_multi_mysql(
 
     let mut executor = MysqlBatchConnection {
         pool,
-        multi_statement_batch_downgraded: false,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -6121,11 +6130,7 @@ async fn execute_multi_mysql(
     )
     .await;
     let statements_ms = statements_started_at.elapsed().as_millis();
-    let multi_statement_batch_downgraded = executor.multi_statement_batch_downgraded;
     drop(executor);
-    if multi_statement_batch_downgraded {
-        state.disable_mysql_multi_statement_batch_for_pool(connection_id.as_deref(), pool).await;
-    }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
     // (to preserve session state like temporary tables), so an open transaction
@@ -6193,7 +6198,7 @@ async fn execute_multi_mysql(
                 // the connection instead of returning it to the session pool.
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                state.remove_pool_by_key(pool_key).await;
+                state.remove_mysql_pool_if_current(pool_key, pool).await;
                 let statement_error =
                     results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
                 return Err(mysql_session_lost_message(statement_error, &error));
@@ -6213,7 +6218,7 @@ async fn execute_multi_mysql(
     );
 
     if matches!(error_action, Some(PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)) {
-        state.remove_pool_by_key(pool_key).await;
+        state.remove_mysql_pool_if_current(pool_key, pool).await;
     }
 
     Ok(results)
@@ -13322,30 +13327,6 @@ for line in sys.stdin:
             error_action,
             Some(PoolErrorAction::Keep),
             "desynced connection must be discarded, not kept in the pool"
-        );
-    }
-
-    #[tokio::test]
-    async fn mysql_multi_statement_batch_disabled_survives_pool_removal_until_drain() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
-        let state = AppState::new(storage);
-        let connection_id = "mysql-18356";
-
-        assert!(!state.is_mysql_multi_statement_batch_disabled(connection_id).await);
-        state.disable_mysql_multi_statement_batch(connection_id).await;
-        assert!(state.is_mysql_multi_statement_batch_disabled(connection_id).await);
-
-        let _ = state.remove_pool_by_key(&format!("{connection_id}:db:tab")).await;
-        assert!(
-            state.is_mysql_multi_statement_batch_disabled(connection_id).await,
-            "downgrade must survive pool removal after a transport error"
-        );
-
-        let _ = state.drain_connection_pools(connection_id).await;
-        assert!(
-            !state.is_mysql_multi_statement_batch_disabled(connection_id).await,
-            "downgrade should reset when connection pools are drained"
         );
     }
 

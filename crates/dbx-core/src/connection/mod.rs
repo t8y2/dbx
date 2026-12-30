@@ -620,6 +620,7 @@ impl ConnectionLifecycleSnapshot {
 #[derive(Default)]
 struct ConnectionLifecycle {
     oracle_metadata: Option<Arc<crate::schema::OracleMetadataSessions>>,
+    mysql_multi_statement_batch_gate: Option<db::mysql::MySqlMultiStatementBatchGate>,
     generation: u64,
     cancellation: CancellationToken,
     /// Per-connection circuit-breaker for non-retryable auth/access/host-blocked/
@@ -757,11 +758,6 @@ pub struct AppState {
     /// caller's own `COUNT` stores nothing. Dropped together with the
     /// connection's pools, so a reconnect re-discovers the server it reached.
     redis_scan_count_limits: Arc<RwLock<HashMap<String, usize>>>,
-    /// MySQL connection ids where multi-statement `COM_QUERY` batching failed
-    /// compatibility checks or desynced packet sequences (#18356). Stored at
-    /// connection scope so the downgrade survives pool discard after a
-    /// transport error; cleared when the connection's pools are drained.
-    mysql_multi_statement_batch_disabled: Arc<RwLock<HashSet<String>>>,
     pub(crate) redis_value_scan_jobs: crate::query::redis_ops::RedisValueScanJobs,
     /// Backend-confirmed liveness losses plus resync requests (#4339). The keepalive task
     /// publishes here once a connection has no pools left; each shell relays it to its own
@@ -2248,6 +2244,7 @@ impl AppState {
             lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
             lifecycle.in_flight_pool_creations.clear();
             lifecycle.oracle_metadata = None;
+            lifecycle.mysql_multi_statement_batch_gate = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
             previous
@@ -2265,6 +2262,7 @@ impl AppState {
                     lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
                     lifecycle.in_flight_pool_creations.clear();
                     lifecycle.oracle_metadata = None;
+                    lifecycle.mysql_multi_statement_batch_gate = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
                 })
@@ -2687,7 +2685,6 @@ impl AppState {
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
             mysql_open_locks: Default::default(),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
-            mysql_multi_statement_batch_disabled: Arc::new(RwLock::new(HashSet::new())),
             redis_value_scan_jobs: Default::default(),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
             // lagged receiver re-syncs from the read-only status check on its next use, so
@@ -3171,20 +3168,22 @@ impl AppState {
     async fn insert_connection_pool_inner(
         &self,
         pool_key: String,
-        pool: PoolKind,
+        mut pool: PoolKind,
         config: &ConnectionConfig,
         wait_for_drain: bool,
         keep_existing: bool,
         transport: Option<&ConnectionTransportStamp>,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
+        if let PoolKind::Mysql(mysql_pool, _) = &mut pool {
+            let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+            let lifecycle = lifecycles.entry(config.id.clone()).or_default();
+            mysql_pool.set_multi_statement_batch_gate(
+                lifecycle.mysql_multi_statement_batch_gate.get_or_insert_with(Default::default).clone(),
+            );
+        }
         if wait_for_drain {
             self.wait_for_pool_drain(&pool_key).await;
-        }
-        if let PoolKind::Mysql(ref mysql_pool, _) = pool {
-            if self.is_mysql_multi_statement_batch_disabled(&config.id).await {
-                mysql_pool.record_multi_statement_batch_support(false);
-            }
         }
         #[cfg(feature = "mq-admin")]
         let mq_keepalive_adapter = if matches!(&pool, PoolKind::MessageQueue) {
@@ -7031,6 +7030,14 @@ impl AppState {
 
         self.remove_stale_pool_if_current(pool_key, &checked.publication).await
     }
+    pub(crate) async fn remove_mysql_pool_if_current(&self, pool_key: &str, pool: &db::mysql::MySqlPool) -> bool {
+        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
+            return false;
+        }
+        self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
+    }
+
     async fn remove_stale_pool_if_current(&self, pool_key: &str, checked_publication: &PoolPublication) -> bool {
         self.remove_stale_pool_if_current_inner(
             pool_key,
@@ -7561,25 +7568,6 @@ impl AppState {
     /// Remembers a `COUNT` the connection's server actually answered.
     pub(crate) async fn set_redis_scan_count_limit(&self, connection_id: &str, max_count: usize) {
         self.redis_scan_count_limits.write().await.insert(connection_id.to_string(), max_count);
-    }
-
-    pub(crate) async fn is_mysql_multi_statement_batch_disabled(&self, connection_id: &str) -> bool {
-        self.mysql_multi_statement_batch_disabled.read().await.contains(connection_id)
-    }
-
-    pub(crate) async fn disable_mysql_multi_statement_batch(&self, connection_id: &str) {
-        self.mysql_multi_statement_batch_disabled.write().await.insert(connection_id.to_string());
-    }
-
-    pub(crate) async fn disable_mysql_multi_statement_batch_for_pool(
-        &self,
-        connection_id: Option<&str>,
-        pool: &db::mysql::MySqlPool,
-    ) {
-        pool.record_multi_statement_batch_support(false);
-        if let Some(conn_id) = connection_id {
-            self.disable_mysql_multi_statement_batch(conn_id).await;
-        }
     }
 
     #[cfg(test)]
@@ -9050,7 +9038,6 @@ impl AppState {
         }
         self.session_credentials.remove_pool_owners(&keys_to_remove);
         self.redis_scan_count_limits.write().await.remove(connection_id);
-        self.mysql_multi_statement_batch_disabled.write().await.remove(connection_id);
         let mut conns = self.connections.write().await;
         let mut removed = Vec::with_capacity(keys_to_remove.len());
         for key in keys_to_remove {
@@ -13423,23 +13410,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn newly_inserted_mysql_pool_inherits_multi_statement_batch_disabled() {
+    async fn mysql_batch_downgrade_is_shared_by_existing_pools_until_the_connection_changes() {
+        use db::mysql::{MySqlMultiStatementBatchSupport, MySqlPool};
+
         let (state, _dir) = test_app_state().await;
         let mut config = mysql_config(None);
         config.id = "mysql-disabled-18356".to_string();
-        state.disable_mysql_multi_statement_batch(&config.id).await;
+        config.keepalive_interval_secs = 0;
+        let publish = |suffix: &str| {
+            let state = &state;
+            let config = &config;
+            let key = format!("{}:{suffix}", config.id);
+            async move {
+                let pool = MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
+                state
+                    .insert_connection_pool(key.clone(), PoolKind::Mysql(pool, MysqlMode::Normal), config)
+                    .await
+                    .unwrap();
+                let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(&key).await else { panic!("missing {key}") };
+                pool
+            }
+        };
 
-        let pool = db::mysql::MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
-        assert_eq!(pool.multi_statement_batch_support(), db::mysql::MySqlMultiStatementBatchSupport::Unknown);
+        let workload = publish("session:query").await;
+        let metadata = publish("role:metadata").await;
+        metadata.record_multi_statement_batch_support(true);
+        workload.record_multi_statement_batch_support(false);
+        assert_eq!(metadata.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
 
-        state
-            .insert_connection_pool(config.id.clone(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal), &config)
-            .await
-            .unwrap();
-        assert_eq!(pool.multi_statement_batch_support(), db::mysql::MySqlMultiStatementBatchSupport::Unsupported);
+        assert!(state.remove_mysql_pool_if_current(&format!("{}:session:query", config.id), &workload).await);
+        let replacement = publish("session:query").await;
+        assert_eq!(replacement.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
 
+        state.invalidate_connection_lifecycle(&config.id);
         let _ = state.drain_connection_pools(&config.id).await;
-        assert!(!state.is_mysql_multi_statement_batch_disabled(&config.id).await);
+        let current = publish("session:query").await;
+        metadata.record_multi_statement_batch_support(false);
+        assert_eq!(current.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unknown);
+        assert!(!state.remove_mysql_pool_if_current(&format!("{}:session:query", config.id), &workload).await);
     }
 
     #[tokio::test]

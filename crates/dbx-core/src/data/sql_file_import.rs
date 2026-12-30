@@ -21,7 +21,7 @@ pub fn clamp_sql_file_upload_max_mb(value: u32) -> u32 {
 }
 use crate::query::{
     execute_in_manual_transaction, execute_sql_statement_with_options, keep_manual_transaction_alive,
-    pool_error_action, rollback_manual_transaction, wait_for_query_opt, wait_for_result_opt, DbOperationBudget,
+    query_pool_error_action, rollback_manual_transaction, wait_for_query_opt, wait_for_result_opt, DbOperationBudget,
     PoolErrorAction, QueryExecutionOptions,
 };
 use crate::sql::{
@@ -317,6 +317,7 @@ struct MySqlSqlFileExecutor {
     dialect: db::mysql::MySqlQueryDialect,
     budget: DbOperationBudget,
     conn: Option<mysql_async::Conn>,
+    pool: Option<db::mysql::MySqlPool>,
     constraints_disabled: bool,
     disable_autocommit: bool,
     session_interrupted: bool,
@@ -385,6 +386,7 @@ impl MySqlSqlFileExecutor {
             ),
             budget,
             conn: None,
+            pool: None,
             constraints_disabled: false,
             disable_autocommit: request.mysql_disable_autocommit,
             session_interrupted: false,
@@ -399,7 +401,7 @@ impl MySqlSqlFileExecutor {
         packet: &mut MySqlFilePacket<'_>,
         token: &CancellationToken,
         statement_index: usize,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let execution_id = sql_file_statement_execution_id(&request.execution_id, statement_index);
         let registered = state.running_queries.register(execution_id.clone());
         let child_token = registered.token();
@@ -427,7 +429,7 @@ impl MySqlSqlFileExecutor {
         child_token: &CancellationToken,
         execution_id: &str,
         continue_on_error: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         // Mirror `execute_sql_statement_with_options`: on a transient
         // connection error the pool is reconnected and the statement is
         // retried once instead of failing the whole import. The pinned
@@ -440,6 +442,11 @@ impl MySqlSqlFileExecutor {
             state.touch_pool_activity(&self.pool_key).await;
             let _activity_touch = state.pool_activity_touch(&self.pool_key);
 
+            if packet.expected > 1 && self.batch_packet_limit().is_none() {
+                // Nothing from the packet has been sent. The outer loop can execute the original statements.
+                return Ok(false);
+            }
+            let pool = self.pool.as_ref().expect("the pinned connection has a source pool");
             let conn = self.conn.as_mut().ok_or("MySQL SQL file executor is missing a connection".to_string())?;
             let connection_id = conn.id();
             let kill_opts = conn.opts().clone();
@@ -478,11 +485,7 @@ impl MySqlSqlFileExecutor {
             };
             if disable_multi_statement {
                 self.insert_packet_limit = None;
-                if let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(&self.pool_key).await.as_ref() {
-                    state.disable_mysql_multi_statement_batch_for_pool(Some(&self.connection_id), pool).await;
-                } else {
-                    state.disable_mysql_multi_statement_batch(&self.connection_id).await;
-                }
+                pool.record_multi_statement_batch_support(false);
             }
 
             if result.is_ok() {
@@ -491,11 +494,11 @@ impl MySqlSqlFileExecutor {
                 if let Some(database) = mysql_use_database_target(sql) {
                     self.database = database;
                 }
-                return result;
+                return result.map(|()| true);
             }
 
             let error = result.as_ref().unwrap_err();
-            let action = pool_error_action(self.db_type, error);
+            let action = query_pool_error_action(self.db_type, sql, error);
             if self.disable_autocommit {
                 // Reconnecting would lose the transaction. Continue only after a server
                 // error when the same session still holds any transaction it had before.
@@ -515,14 +518,14 @@ impl MySqlSqlFileExecutor {
                     } else {
                         true
                     };
-                return result;
+                return result.map(|()| true);
             }
             match action {
-                PoolErrorAction::Keep => return result,
+                PoolErrorAction::Keep => return result.map(|()| true),
                 PoolErrorAction::Discard => {
                     self.conn.take();
-                    state.remove_pool_by_key(&self.pool_key).await;
-                    return result;
+                    state.remove_mysql_pool_if_current(&self.pool_key, pool).await;
+                    return result.map(|()| true);
                 }
                 PoolErrorAction::ReconnectAndRetry => {
                     self.conn.take();
@@ -546,7 +549,7 @@ impl MySqlSqlFileExecutor {
                         let database = (!database.is_empty()).then_some(database);
                         let _ = state.reconnect_pool_for_session(&self.connection_id, database, None).await;
                     }
-                    return result;
+                    return result.map(|()| true);
                 }
             }
         }
@@ -615,6 +618,7 @@ impl MySqlSqlFileExecutor {
             }
         };
 
+        self.insert_packet_limit = None;
         self.conn = Some(
             db::mysql::get_conn_with_health_check_with_cancel(
                 &pool,
@@ -624,12 +628,12 @@ impl MySqlSqlFileExecutor {
             )
             .await?,
         );
+        self.pool = Some(pool.clone());
         if self.disable_autocommit
             && !self.bare
             && !pool.is_stateless_http_tunnel()
             && pool.data_charset().is_none()
             && pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
-            && !state.is_mysql_multi_statement_batch_disabled(&self.connection_id).await
         {
             // Probe before SET autocommit and user SQL, never between statements
             // that may inspect ROW_COUNT() or other session diagnostics.
@@ -646,15 +650,16 @@ impl MySqlSqlFileExecutor {
                     self.insert_packet_limit = Some(limit);
                 }
                 mysql_insert_batch::MySqlInsertPacketProbe::Unsupported => {
-                    state.disable_mysql_multi_statement_batch_for_pool(Some(&self.connection_id), &pool).await;
+                    pool.record_multi_statement_batch_support(false);
                     self.insert_packet_limit = None;
                 }
                 mysql_insert_batch::MySqlInsertPacketProbe::ProtocolDesync => {
-                    state.disable_mysql_multi_statement_batch_for_pool(Some(&self.connection_id), &pool).await;
+                    pool.record_multi_statement_batch_support(false);
                     if let Some(conn) = self.conn.take() {
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                     }
-                    state.remove_pool_by_key(&self.pool_key).await;
+                    state.remove_mysql_pool_if_current(&self.pool_key, &pool).await;
+                    self.pool = None;
                     return Err(
                         "MySQL server/proxy returned packets out of sync during the multi-statement capability probe. Multi-statement batching has been disabled for this connection; retry the import to execute statements sequentially."
                             .to_string(),
@@ -3257,8 +3262,13 @@ async fn execute_planned_statements_with_progress(
                         emit,
                     )
                     .await?;
-                remaining = &remaining[consumed..];
-                continue;
+                if consumed > 0 {
+                    remaining = &remaining[consumed..];
+                    continue;
+                }
+                if token.is_cancelled() {
+                    return Ok(());
+                }
             }
         }
         remaining = rest;

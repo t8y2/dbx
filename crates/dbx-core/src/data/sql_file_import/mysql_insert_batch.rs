@@ -125,11 +125,11 @@ impl MySqlFilePacket<'_> {
 // The driver requires a Send callback but the progress sink can borrow
 // non-Send state. Poll both on this task, draining all confirmed rows (at most
 // MAX_STATEMENTS) before reporting an error at the next statement.
-async fn drive_packet(
-    execute: impl std::future::Future<Output = Result<(), String>>,
+async fn drive_packet<T>(
+    execute: impl std::future::Future<Output = Result<T, String>>,
     mut rows: tokio::sync::mpsc::UnboundedReceiver<u64>,
     mut report: impl FnMut(usize, u64),
-) -> (Result<(), String>, usize) {
+) -> (Result<T, String>, usize) {
     let progress = async {
         let mut confirmed = 0;
         while let Some(affected) = rows.recv().await {
@@ -142,8 +142,17 @@ async fn drive_packet(
 }
 
 impl MySqlSqlFileExecutor {
+    pub(super) fn batch_packet_limit(&self) -> Option<usize> {
+        if self.pool.as_ref()?.multi_statement_batch_support()
+            == db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+        {
+            return None;
+        }
+        self.insert_packet_limit
+    }
+
     pub(super) fn insert_packet(&self, statements: &[ControlledSqlFileImportStatement]) -> Option<(String, usize)> {
-        let limit = self.insert_packet_limit?;
+        let limit = self.batch_packet_limit()?;
         let status = db::mysql::session_status_from_last_ok(self.conn.as_ref()?)?;
         // Execute the first write after a transaction boundary individually.
         // The normal error path can then detect a rollback of the whole batch.
@@ -206,6 +215,9 @@ impl MySqlSqlFileExecutor {
             ));
         })
         .await;
+        if matches!(&result, Ok(false)) {
+            return Ok(0);
+        }
         if let Err(error) = result {
             let Some(failed) = statements.get(confirmed) else {
                 emit(sql_file_execution_error_progress(id, started_at, progress, error.clone()));
@@ -254,7 +266,7 @@ mod tests {
             tx.send(0).unwrap();
             reported.await.unwrap();
             tx.send(2).unwrap();
-            Err("third statement failed".to_string())
+            Err::<(), _>("third statement failed".to_string())
         };
         let drive = drive_packet(execute, rx, |index, rows| {
             seen.push((index, rows));
@@ -457,7 +469,10 @@ mod tests {
         (port, handle)
     }
 
-    async fn setup_mysql_import_executor(port: u16, connection_id: &str) -> (AppState, tempfile::TempDir, MySqlSqlFileExecutor) {
+    async fn setup_mysql_import_executor(
+        port: u16,
+        connection_id: &str,
+    ) -> (AppState, tempfile::TempDir, MySqlSqlFileExecutor) {
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
@@ -478,7 +493,11 @@ mod tests {
         let pool = db::mysql::connect_bare_with_pool_limit(&url, Duration::from_secs(2), 1).await.unwrap();
         state.configs.write().await.insert(connection_id.to_string(), config.clone());
         state
-            .insert_connection_pool(connection_id.to_string(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal), &config)
+            .insert_connection_pool(
+                connection_id.to_string(),
+                PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal),
+                &config,
+            )
             .await
             .unwrap();
         let executor = MySqlSqlFileExecutor {
@@ -490,6 +509,7 @@ mod tests {
             dialect: db::mysql::MySqlQueryDialect::default(),
             budget: DbOperationBudget::from_connection_config(&config),
             conn: None,
+            pool: None,
             constraints_disabled: false,
             disable_autocommit: true,
             session_interrupted: false,
@@ -507,13 +527,58 @@ mod tests {
 
         let error = executor.ensure_conn(&state, &token).await.unwrap_err();
         assert!(error.to_ascii_lowercase().contains("packets out of sync"), "{error}");
-        assert!(state.is_mysql_multi_statement_batch_disabled(conn_id).await);
         assert!(executor.conn.is_none());
         assert!(state.pool_handle(conn_id).await.is_none());
 
         let queries = server.await.unwrap();
         assert!(queries.iter().any(|sql| sql == "DO 0\n;\nDO 0"), "{queries:?}");
         assert!(!queries.iter().any(|sql| sql.to_ascii_uppercase().starts_with("INSERT")), "{queries:?}");
+    }
+
+    #[tokio::test]
+    async fn pinned_import_discards_a_packet_plan_after_a_sibling_pool_downgrade() {
+        let (port, server) = spawn_sql_import_desync_server(false).await;
+        let conn_id = "mysql-import-downgrade";
+        let (state, _dir, mut executor) = setup_mysql_import_executor(port, conn_id).await;
+        let token = CancellationToken::new();
+        executor.ensure_conn(&state, &token).await.unwrap();
+        assert!(executor.batch_packet_limit().is_some());
+
+        let config = state.configs.read().await.get(conn_id).cloned().unwrap();
+        let sibling_key = format!("{conn_id}:session:sibling");
+        let sibling = db::mysql::MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
+        state
+            .insert_connection_pool(
+                sibling_key.clone(),
+                PoolKind::Mysql(sibling, crate::connection::MysqlMode::Normal),
+                &config,
+            )
+            .await
+            .unwrap();
+        let Some(PoolKind::Mysql(sibling, _)) = state.pool_handle(&sibling_key).await else {
+            panic!("missing sibling pool");
+        };
+        sibling.record_multi_statement_batch_support(false);
+        assert!(executor.batch_packet_limit().is_none());
+
+        let statements = ["INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)"];
+        let sql = statements.join(SEPARATOR);
+        let mut affected = Vec::new();
+        let mut on_result = |rows| affected.push(rows);
+        let mut packet = MySqlFilePacket { sql: &sql, expected: statements.len(), on_result: &mut on_result };
+        assert!(!executor.execute_packet_inner(&state, &mut packet, &token, "stale-plan", true).await.unwrap());
+
+        for sql in statements {
+            let mut packet = MySqlFilePacket { sql, expected: 1, on_result: &mut on_result };
+            assert!(executor.execute_packet_inner(&state, &mut packet, &token, "sequential", true).await.unwrap());
+        }
+        assert_eq!(affected, [1, 1]);
+        executor.finish_import_transaction(false).await.unwrap();
+        let queries = server.await.unwrap();
+        assert_eq!(
+            queries.iter().filter(|sql| sql.starts_with("INSERT")).map(String::as_str).collect::<Vec<_>>(),
+            statements
+        );
     }
 
     #[tokio::test]
@@ -524,11 +589,7 @@ mod tests {
         let token = CancellationToken::new();
 
         executor.ensure_conn(&state, &token).await.unwrap();
-        assert!(
-            executor.insert_packet_limit.is_some(),
-            "expected insert_packet_limit after ensure_conn; disabled={}",
-            state.is_mysql_multi_statement_batch_disabled(conn_id).await
-        );
+        assert!(executor.batch_packet_limit().is_some());
 
         let mut affected = Vec::new();
         let mut on_result = |rows: u64| affected.push(rows);
@@ -540,7 +601,6 @@ mod tests {
         assert_eq!(affected, vec![1]);
         assert!(executor.insert_packet_limit.is_none());
         assert!(executor.session_interrupted);
-        assert!(state.is_mysql_multi_statement_batch_disabled(conn_id).await);
         let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(conn_id).await else {
             panic!("expected pool to remain observable for support flag check");
         };

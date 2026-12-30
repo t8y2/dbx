@@ -199,6 +199,20 @@ impl MySqlMetadataCapabilities {
     }
 }
 
+/// A sticky downgrade shared by the pools for one saved connection generation.
+#[derive(Clone, Debug, Default)]
+pub struct MySqlMultiStatementBatchGate(std::sync::Arc<AtomicBool>);
+
+impl MySqlMultiStatementBatchGate {
+    fn is_disabled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn disable(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// DBX-owned MySQL pool handle. The driver does not expose its configured
 /// maximum, so retain that value beside the driver pool for checkout phase
 /// classification instead of guessing it from aggregate metrics.
@@ -210,6 +224,7 @@ pub struct MySqlPool {
     data_charset: Option<MySqlDataCharset>,
     checkout_verifications: std::sync::Arc<MySqlCheckoutVerifications>,
     metadata_capabilities: std::sync::Arc<MySqlMetadataCapabilities>,
+    multi_statement_batch_gate: MySqlMultiStatementBatchGate,
     /// Budget for checking a connection out of this pool.
     ///
     /// The connection-level "connect timeout" setting is threaded down to the
@@ -244,6 +259,7 @@ impl MySqlPool {
             data_charset: None,
             checkout_verifications: Default::default(),
             metadata_capabilities: Default::default(),
+            multi_statement_batch_gate: Default::default(),
             checkout_timeout: checkout_timeout.max(Duration::from_secs(1)),
             stateless_http_tunnel: false,
             shared_across_tabs: false,
@@ -298,16 +314,23 @@ impl MySqlPool {
 
     /// Cached support for multi-statement `COM_QUERY` DML pipelining on this pool.
     pub fn multi_statement_batch_support(&self) -> MySqlMultiStatementBatchSupport {
-        if self.stateless_http_tunnel {
+        if self.stateless_http_tunnel || self.multi_statement_batch_gate.is_disabled() {
             return MySqlMultiStatementBatchSupport::Unsupported;
         }
         self.metadata_capabilities.multi_statement_batch_support()
     }
 
     /// Records whether multi-statement `COM_QUERY` DML pipelining is supported.
-    /// Once marked unsupported, the downgrade sticks for the lifetime of the pool.
+    /// An unsupported result disables batching across pools attached to the same connection.
     pub fn record_multi_statement_batch_support(&self, supported: bool) {
+        if !supported {
+            self.multi_statement_batch_gate.disable();
+        }
         self.metadata_capabilities.record_multi_statement_batch_support(supported);
+    }
+
+    pub fn set_multi_statement_batch_gate(&mut self, gate: MySqlMultiStatementBatchGate) {
+        self.multi_statement_batch_gate = gate;
     }
 
     pub fn data_charset(&self) -> Option<MySqlDataCharset> {
@@ -10052,7 +10075,12 @@ pub async fn table_open_metadata(
                 // Never interpret a missing result as an empty index list.
                 capabilities.separate_table_metadata.store(true, Ordering::Relaxed);
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                if is_mysql_packets_out_of_sync_error(&error) {
+                    pool.record_multi_statement_batch_support(false);
+                }
+                return Err(error.to_string());
+            }
         }
     }
     let (rows, indexes) = if let Some((rows, index_rows)) = paired {

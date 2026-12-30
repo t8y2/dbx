@@ -1,4 +1,7 @@
 import type { Extension } from "@codemirror/state";
+import { isMacOS } from "@/lib/backend/platform";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { withMacSqlTokenColors } from "./macSqlTokenColors";
 import type { EditorTheme, CustomThemeColors } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/app/appFonts";
 import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "./sqlEditorLineHeight";
@@ -874,10 +877,11 @@ const SQL_ACTIVE_LINE_COLORS: Record<Exclude<EditorTheme, "app" | "custom">, str
 export async function loadSqlEditorTheme(...args: Parameters<typeof loadEditorTheme>): Promise<Extension> {
   const [theme, appearance = "dark", , palette] = args;
   const resolved = resolveEditorTheme(theme, appearance, palette);
-  const base = await loadEditorTheme(...args);
+  const loadedTheme = await loadEditorTheme(...args);
+  const { EditorView } = await import("@codemirror/view");
+  const base = isTauriRuntime() && isMacOS() ? withMacSqlTokenColors(EditorView, loadedTheme) : loadedTheme;
   if (resolved === "custom") return base;
 
-  const { EditorView } = await import("@codemirror/view");
   const activeLine = cachedEditorTheme(EditorView, `sql-active-line:${resolved}`, () =>
     EditorView.theme({
       ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: SQL_ACTIVE_LINE_COLORS[resolved] },

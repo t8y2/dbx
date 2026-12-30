@@ -426,9 +426,15 @@ function saveTableFilter() {
   filterDialogOpen.value = false;
 }
 
+function defaultTargetName(table: string) {
+  if (targetTableNameCase.value === "lower") return table.toLowerCase();
+  if (targetTableNameCase.value === "upper") return table.toUpperCase();
+  return table;
+}
+
 function openTableRename(table: string) {
   renameEditingTable.value = table;
-  renameDraft.value = targetTableNames.value[table] ?? table;
+  renameDraft.value = targetTableNames.value[table] ?? defaultTargetName(table);
   renameDialogOpen.value = true;
 }
 
@@ -443,14 +449,14 @@ function clearTableRename(table: string) {
 const renameDraftCollision = computed(() => {
   const name = renameDraft.value.trim();
   if (!name) return "";
-  return selectedTableList.value.find((table) => table !== renameEditingTable.value && (targetTableNames.value[table] ?? table) === name) ?? "";
+  return selectedTableList.value.find((table) => table !== renameEditingTable.value && (targetTableNames.value[table] ?? defaultTargetName(table)) === name) ?? "";
 });
 
 function saveTableRename() {
   const table = renameEditingTable.value;
   const value = renameDraft.value.trim();
   if (!table || !value || renameDraftCollision.value) return;
-  if (value === table) clearTableRename(table);
+  if (value === defaultTargetName(table)) clearTableRename(table);
   else targetTableNames.value = { ...targetTableNames.value, [table]: value };
   renameDialogOpen.value = false;
 }
@@ -543,6 +549,28 @@ function databaseOptionLabel(connectionId: string, option: string): string {
 
 const sourceDatabaseName = computed(() => decodedDatabase(sourceConnectionId.value, sourceDatabase.value));
 const targetDatabaseName = computed(() => decodedDatabase(targetConnectionId.value, targetDatabase.value));
+const renameOptions = shallowRef<string[]>([]);
+const loadingRenameOptions = ref(false);
+const canPickTargetTable = computed(() => !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && !pendingDatabase.value && !isMongoConnection(targetConnectionId.value));
+watch([renameDialogOpen, canPickTargetTable, targetConnectionId, targetDatabaseName, targetSchema, targetCatalog], async ([visible, available, connectionId, database, schema, catalog], _, onCleanup) => {
+  renameOptions.value = [];
+  loadingRenameOptions.value = visible && available;
+  if (!visible || !available) return;
+  let stale = false;
+  onCleanup(() => (stale = true));
+  try {
+    await store.ensureConnected(connectionId);
+    if (stale) return;
+    const tables = await api.listTables(connectionId, database, schema || database, undefined, undefined, undefined, undefined, catalog || undefined);
+    // 传输请求会去除首尾空格，不能将这类表名误选成另一张表。
+    if (!stale) renameOptions.value = tables.filter((table) => (table.table_type === "TABLE" || table.table_type === "BASE TABLE") && table.name.trim() === table.name).map((table) => table.name);
+  } catch (error) {
+    if (!stale) toast(t("userAdmin.loadTablesFailed", { message: String(error) }), 5000);
+  } finally {
+    if (!stale) loadingRenameOptions.value = false;
+  }
+});
+
 watch([targetConnectionId, targetDatabaseName, showTargetForeignKeyChecks], () => {
   skipTargetForeignKeyChecks.value = false;
 });
@@ -2519,6 +2547,22 @@ watch(
         <DialogTitle>{{ t("transfer.tableRenameTitle", { table: renameEditingTable }) }}</DialogTitle>
         <DialogDescription>{{ t("transfer.tableRenameHint") }}</DialogDescription>
       </DialogHeader>
+      <div v-if="canPickTargetTable" class="space-y-1.5">
+        <Label class="text-xs">{{ t("dataCompare.targetTable") }}</Label>
+        <SearchableSelect
+          object-kind="TABLE"
+          :model-value="renameOptions.includes(renameDraft) ? renameDraft : ''"
+          :options="renameOptions"
+          :loading="loadingRenameOptions"
+          :loading-text="t('common.loading')"
+          :placeholder="t('dataCompare.selectTable')"
+          :search-placeholder="t('dataCompare.searchTable')"
+          :empty-text="t('common.noResults')"
+          trigger-class="h-8 w-full justify-between text-xs"
+          content-class="w-[var(--reka-popover-trigger-width)]"
+          @update:model-value="(name) => (renameDraft = name)"
+        />
+      </div>
       <Input v-model="renameDraft" spellcheck="false" class="font-mono text-xs" :placeholder="renameEditingTable" @keydown.enter.prevent="saveTableRename" />
       <p v-if="renameDraftCollision" class="text-xs text-destructive">{{ t("transfer.tableRenameCollision", { table: renameDraftCollision }) }}</p>
       <DialogFooter class="gap-2">

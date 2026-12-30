@@ -1,3 +1,4 @@
+import { validColumnRuleTemplate } from "@/lib/dataGrid/columnFormatRules";
 import { computed, ref, type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
 import dayjs from "dayjs";
@@ -454,6 +455,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
   }
 
   async function saveColumnFormatter(columnIndex: number) {
+    if (!formatterDraftIsSavable()) return;
     const key = formatterKeyForColumn(columnIndex);
     if (!key) return;
     try {
@@ -461,7 +463,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
       if (!formatter) return;
       if (formatterKind.value === "custom-template" && formatterCustomName.value.trim()) {
         const id = formatterCustomId.value === CUSTOM_FORMATTER_NEW ? `fmt_${uuid()}` : formatterCustomId.value;
-        const saved = await settingsStore.upsertCustomColumnFormatter({ id, name: formatterCustomName.value, template: formatterCustomTemplate.value }, formatterCustomCapturedDeleteVersion.value);
+        const saved = await settingsStore.upsertCustomColumnFormatter({ id, name: formatterCustomName.value, template: formatterCustomTemplate.value.trim().startsWith("@rules ") ? formatterCustomTemplate.value.trim() : formatterCustomTemplate.value }, formatterCustomCapturedDeleteVersion.value);
         if (!saved) {
           selectCustomFormatter(CUSTOM_FORMATTER_NEW);
           return;
@@ -490,6 +492,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
   }
 
   function formatterDraftIsSavable(): boolean {
+    if (formatterKind.value === "custom-template" && !validColumnRuleTemplate(formatterCustomTemplate.value)) return false;
     const formatter = normalizeColumnFormatter(currentFormatterDraft());
     if (!formatter || formatter.kind !== "foreign-key-display" || formatter.referenceMode !== "manual") return !!formatter;
     return formatterForeignKeyReferenceValidation.value === "valid";

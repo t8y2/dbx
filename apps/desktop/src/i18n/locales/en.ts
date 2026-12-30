@@ -3943,6 +3943,8 @@ export default {
     formatterCustomNamePlaceholder: "Example: User label",
     formatterCustomTemplateInput: "Template",
     formatterCustomTemplateHint: "Available variables: ${value}, ${upper}, ${lower}, ${length}. Give it a name to save it to the list.",
+    ruleFormatInvalid: "Invalid rules. Check JSON, string mappings and the 500-character limit.",
+    ruleFormatHelp: "Use JSON rules. Exact map entries take precedence over the longest prefix, then else or the original value.",
     formatterPreview: "Preview",
     saveFormatter: "Save",
     clearFormatter: "Clear",

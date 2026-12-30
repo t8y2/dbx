@@ -19064,10 +19064,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   <span class="text-xs font-medium text-muted-foreground">
                                     {{ t("grid.formatterCustomTemplateInput") }}
                                   </span>
-                                  <input v-model="formatterCustomTemplate" autocapitalize="off" autocorrect="off" spellcheck="false" class="h-8 w-full rounded border bg-background px-2 font-mono text-xs outline-none focus:border-primary" placeholder="ID-${value}" />
+                                  <textarea v-model="formatterCustomTemplate" rows="3" autocapitalize="off" autocorrect="off" spellcheck="false" class="w-full rounded border bg-background px-2 py-1 font-mono text-xs outline-none focus:border-primary" placeholder="ID-${value}" />
                                 </label>
                                 <div class="text-[11px] leading-4 text-muted-foreground">
                                   {{ t("grid.formatterCustomTemplateHint") }}
+                                  <p>{{ t("grid.ruleFormatHelp") }}</p>
+                                  <code v-pre class="block select-text break-all">@rules {"map":{"0":"Off","1":"On"},"prefix":{"ERR":"! ${value}"},"else":"${value}"}</code>
+                                  <p v-if="!formatterDraftIsSavable()" role="alert" class="text-destructive">{{ t("grid.ruleFormatInvalid") }}</p>
                                 </div>
                               </div>
 

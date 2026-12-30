@@ -3867,6 +3867,8 @@ export default withEnglishFallback({
     formatterCustomNamePlaceholder: "例如：用户标签",
     formatterCustomTemplateInput: "模板",
     formatterCustomTemplateHint: "可用变量：${value}、${upper}、${lower}、${length}。填写名称后会保存到列表。",
+    ruleFormatInvalid: "规则无效，检查 JSON 和映射值，长度不超过 500 个字符。",
+    ruleFormatHelp: "可用 JSON 定义规则。先查 map，再匹配最长 prefix，未命中使用 else 或原值。",
     formatterPreview: "预览",
     saveFormatter: "保存",
     clearFormatter: "清除",

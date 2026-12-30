@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { MetadataResultCache } from "@/lib/metadata/metadataResultCache";
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
@@ -75,7 +76,7 @@ import { useTransferTaskStore, TransferTaskNameConflictError, nextTransferTaskCo
 import { useToast } from "@/composables/useToast";
 import type { CatalogInfo } from "@/types/database";
 import { createTransferDatabaseSql } from "./transferDatabase";
-import { DatabasePlus, ArrowRightLeft, ArrowLeftRight, Loader2, X } from "@lucide/vue";
+import { RefreshCw, DatabasePlus, ArrowRightLeft, ArrowLeftRight, Loader2, X } from "@lucide/vue";
 
 const { t } = useI18n();
 const { tasks, startDataTransferTask } = useExportTracker();
@@ -122,14 +123,60 @@ const trackedTransferTask = computed(() => {
   return tasks.value.find((task) => task.exportId === id && task.kind === "data-transfer");
 });
 
-const transferDialogStyle = {
+const dragOffset = ref({ x: 0, y: 0 });
+let drag: { pointer: number; x: number; y: number; maxX: number; maxY: number } | undefined;
+
+function startDialogDrag(event: PointerEvent) {
+  if (event.button !== 0 || drag) return;
+  const header = event.currentTarget as HTMLElement;
+  const bounds = header.closest(".dbx-transfer-dialog")!.getBoundingClientRect();
+  header.setPointerCapture(event.pointerId);
+  drag = {
+    pointer: event.pointerId,
+    x: event.clientX - dragOffset.value.x,
+    y: event.clientY - dragOffset.value.y,
+    maxX: Math.max(0, (window.innerWidth - bounds.width) / 2),
+    maxY: Math.max(0, (window.innerHeight - bounds.height) / 2),
+  };
+}
+
+function moveDialog(event: PointerEvent) {
+  if (!drag || drag.pointer !== event.pointerId) return;
+  dragOffset.value = {
+    x: Math.max(-drag.maxX, Math.min(drag.maxX, event.clientX - drag.x)),
+    y: Math.max(-drag.maxY, Math.min(drag.maxY, event.clientY - drag.y)),
+  };
+}
+
+function endDialogDrag(event: PointerEvent) {
+  if (drag?.pointer === event.pointerId) drag = undefined;
+}
+
+function resetDialogPosition() {
+  drag = undefined;
+  dragOffset.value = { x: 0, y: 0 };
+}
+
+watch(
+  open,
+  (visible, _, onCleanup) => {
+    resetDialogPosition();
+    if (!visible) return;
+    window.addEventListener("resize", resetDialogPosition);
+    onCleanup(() => window.removeEventListener("resize", resetDialogPosition));
+  },
+  { immediate: true },
+);
+
+const transferDialogStyle = computed(() => ({
+  transform: dragOffset.value.x || dragOffset.value.y ? `translate(${dragOffset.value.x}px, ${dragOffset.value.y}px)` : undefined,
   width: "min(1120px, calc(100vw - 2rem))",
   height: "min(80vh, calc(var(--dbx-viewport-height) - 2rem))",
   minWidth: "min(780px, calc(100vw - 2rem))",
   minHeight: "min(480px, calc(var(--dbx-viewport-height) - 2rem))",
   maxWidth: "calc(100vw - 2rem)",
   maxHeight: "calc(var(--dbx-viewport-height) - 2rem)",
-} as const;
+}));
 
 const store = useConnectionStore();
 const DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS = 600;
@@ -568,7 +615,7 @@ const operationTimeoutHint = computed(() => {
 });
 
 const canStart = computed(() => {
-  if (restoringTaskScopes.value) return false;
+  if (restoringTaskScopes.value || loadingObjects.value) return false;
   if (mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId.value))) return false;
   const effectiveSourceSchema = sourceSchema.value || sourceDatabaseName.value;
   const effectiveTargetSchema = targetSchema.value || targetDatabaseName.value;
@@ -783,7 +830,11 @@ function applyPendingObjectSelection() {
   }
 }
 
-async function loadObjects(isCancelled: () => boolean = () => false) {
+const objectCache = new MetadataResultCache<Partial<Record<TransferObjectKind, string[]>>>({ ttlMs: 30_000, maxEntries: 8 });
+let objectLoadId = 0;
+
+async function loadObjects(isCancelled: () => boolean = () => false, refresh = false) {
+  const loadId = ++objectLoadId;
   const connectionId = sourceConnectionId.value;
   const databaseOption = sourceDatabase.value;
   const database = sourceDatabaseName.value;
@@ -795,26 +846,46 @@ async function loadObjects(isCancelled: () => boolean = () => false) {
   // 旧请求的对象列表回调直接丢弃，不覆盖新选择对应的状态。
   const catalog = sourceCatalog.value || undefined;
   const schemaValue = sourceSchema.value;
-  const isStale = () => isCancelled() || sourceConnectionId.value !== connectionId || sourceDatabase.value !== databaseOption || (sourceCatalog.value || undefined) !== catalog || sourceSchema.value !== schemaValue;
+  const generation = store.metadataGenerationFor(connectionId, database);
+  const scope = { kind: "transferObjects", connectionId, database, schema: schemaValue, extra: { catalog, generation } };
+  const isStale = () => loadId !== objectLoadId || isCancelled() || sourceConnectionId.value !== connectionId || sourceDatabase.value !== databaseOption || (sourceCatalog.value || undefined) !== catalog || sourceSchema.value !== schemaValue;
+  const publish = (groups: Partial<Record<TransferObjectKind, string[]>>) => {
+    objectGroups.value = groups;
+    if (refresh) {
+      for (const [kind, selected] of Object.entries(selectedObjects.value)) {
+        const available = new Set(groups[kind as TransferObjectKind] ?? []);
+        for (const name of selected) {
+          if (available.has(name)) continue;
+          selected.delete(name);
+          if (kind === "TABLE") {
+            clearTableFilter(name);
+            clearTableRename(name);
+          }
+        }
+      }
+    }
+    applyPendingTableSelection();
+    applyPendingObjectSelection();
+  };
   loadingObjects.value = true;
   try {
-    if (isMongoConnection(connectionId)) {
-      const collections = await api.mongoListCollections(connectionId, database);
-      if (isStale()) return;
-      objectGroups.value = { TABLE: collections.map((c) => c.name) };
-      applyPendingTableSelection();
-      applyPendingObjectSelection();
+    const cached = objectCache.get(scope);
+    if (cached && !refresh) {
+      if (!isStale()) publish(cached.value);
       return;
     }
     const config = store.getConfig(connectionId);
-    const needsSchema = isSchemaAware(config?.db_type);
-    const schema = needsSchema && schemaValue ? schemaValue : database;
-    const kinds = transferObjectKindsForDatabase(transferDatabaseTypeForConnection(config));
+    const schema = isSchemaAware(config?.db_type) && schemaValue ? schemaValue : database;
+    const mongo = isMongoConnection(connectionId);
+    const kinds: TransferObjectKind[] = mongo ? ["TABLE"] : transferObjectKindsForDatabase(transferDatabaseTypeForConnection(config));
     const groups: Partial<Record<TransferObjectKind, string[]>> = {};
-    const xuguLoadFailures: string[] = [];
+    const failures: string[] = [];
     for (const kind of kinds) {
+      if (isStale()) return;
       try {
-        if (kind === "TABLE") {
+        if (mongo) {
+          groups.TABLE = (await api.mongoListCollections(connectionId, database)).map((c) => c.name);
+        } else if (kind === "TABLE") {
           const tables = await api.listTables(connectionId, database, schema, undefined, undefined, undefined, undefined, catalog);
           groups.TABLE = tables.filter((t) => t.table_type === "TABLE" || t.table_type === "BASE TABLE").map((t) => t.name);
         } else {
@@ -823,16 +894,19 @@ async function loadObjects(isCancelled: () => boolean = () => false) {
         }
       } catch (error) {
         groups[kind] = [];
-        if (transferDatabaseTypeForConnection(config) === "xugu") xuguLoadFailures.push(`${kind}: ${String(error)}`);
+        failures.push(`${kind}: ${String(error)}`);
       }
     }
-    if (isStale()) return;
-    if (xuguLoadFailures.length) toast(xuguLoadFailures.join("\n"), 8000);
-    objectGroups.value = groups;
-    applyPendingTableSelection();
-    applyPendingObjectSelection();
-  } catch {
-    if (!isStale()) objectGroups.value = {};
+    if (isStale() || generation !== store.metadataGenerationFor(connectionId, database)) return;
+    if (failures.length) {
+      objectCache.invalidate({ connectionId, database, schema: schemaValue });
+      if (refresh || mongo || transferDatabaseTypeForConnection(config) === "xugu") toast(failures.join("\n"), 8000);
+      // 刷新失败时保留原选择与条件，避免把读取失败当作对象已删除。
+      if (refresh) return;
+    } else {
+      objectCache.set(scope, groups);
+    }
+    publish(groups);
   } finally {
     if (!isStale()) loadingObjects.value = false;
   }
@@ -2009,7 +2083,7 @@ watch(
   <DataTransferProgressDialog v-if="trackedTransferTask" v-model:open="open" :task="trackedTransferTask" @reexecute="handleReexecuteTask(trackedTransferTask)" />
   <Dialog v-else v-model:open="open">
     <DialogContent class="dbx-transfer-dialog sm:max-w-[1120px] max-h-[80vh] flex flex-col overflow-hidden resize" :style="transferDialogStyle" @interact-outside.prevent>
-      <DialogHeader class="shrink-0">
+      <DialogHeader class="shrink-0 cursor-move touch-none select-none" @pointerdown="startDialogDrag" @pointermove="moveDialog" @lostpointercapture="endDialogDrag">
         <DialogTitle class="flex items-center gap-2">
           <ArrowRightLeft class="w-4 h-4" />
           {{ t("transfer.title") }}
@@ -2186,6 +2260,18 @@ watch(
                 <div class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
                   {{ t("transfer.objects") }}
                   <span v-if="objectSelectionSummary.total" class="text-muted-foreground/60">({{ objectSelectionSummary.selected }}/{{ objectSelectionSummary.total }})</span>
+                  <Button
+                    v-if="sourceConnectionId && sourceDatabase"
+                    variant="ghost"
+                    size="icon"
+                    class="ml-1 h-6 w-6"
+                    :disabled="loadingObjects || !!restoringTaskScopes || isSubmitting"
+                    :title="t('common.refresh')"
+                    :aria-label="t('common.refresh')"
+                    @click="loadObjects(taskLoadTracker.watchGuard(), true)"
+                  >
+                    <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingObjects }" />
+                  </Button>
                 </div>
                 <span v-if="tableFilterSupported && transferContent !== 'structureOnly' && activeTableFilterCount" class="text-xs text-primary">{{ t("transfer.tableFilterSection") }} ({{ activeTableFilterCount }})</span>
               </div>

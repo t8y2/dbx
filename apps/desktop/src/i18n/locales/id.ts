@@ -13729,4 +13729,14 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Diagnosis SQL terbaru",
     sessionChanged: "Identitas sesi yang dipilih tidak dapat dikonfirmasi lagi. Diagnosis dihentikan alih-alih menggunakan ulang kursor yang di-cache; muat ulang daftar sesi dan buka kembali diagnosis.",
   },
+  nativeJobs: {
+    runCount: "Jumlah eksekusi",
+    failureCount: "Jumlah kegagalan",
+    lastRunDate: "Eksekusi terakhir",
+    lastRunDuration: "Durasi eksekusi terakhir",
+    logDate: "Waktu log",
+    logId: "ID log",
+    jobId: "ID pekerjaan",
+    additionalInfo: "Informasi tambahan",
+  },
 });

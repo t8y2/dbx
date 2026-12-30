@@ -12,6 +12,7 @@ import { useToast } from "@/composables/useToast";
 import type { ConnectionConfig } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
+import { nativeJobColumnLabel } from "@/lib/database/nativeJobColumnLabel";
 import { useNativeJobExecution } from "@/composables/useNativeJobExecution";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import {
@@ -61,7 +62,11 @@ interface RetainedJobDraft {
   anchor?: { engine: NativeJobContext["engine"]; sessionUser: string; actualDatabase: string | null; details: NativeJobDetails };
 }
 
-const { t } = useI18n();
+const { t, te } = useI18n();
+
+function columnLabel(column: string) {
+  return nativeJobColumnLabel(column, t, te);
+}
 const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const context = shallowRef<NativeJobContext>();
@@ -1072,20 +1077,20 @@ onScopeDispose(() => {
           </div>
           <dl v-if="!detailError && detailTab === 'definition' && detailRows[0]" class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
             <div v-for="column in detailColumns" :key="column" class="min-w-0 border-b pb-3" :class="['JOB_ACTION', 'WHAT', 'COMMAND'].includes(column) ? 'sm:col-span-2' : ''">
-              <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ column }}</dt>
+              <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ columnLabel(column) }}</dt>
               <dd class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-sm">{{ detailRows[0][column] === null ? "NULL" : cellText(detailRows[0][column]) }}</dd>
             </div>
           </dl>
           <dl v-else-if="!detailError && detailTab === 'definition' && summaryPreviewRow" data-job-summary-preview class="grid gap-x-8 gap-y-4 opacity-80 sm:grid-cols-2">
             <div v-for="(value, column) in summaryPreviewRow" :key="column" class="min-w-0 border-b pb-3">
-              <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ column }}</dt>
+              <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ columnLabel(column) }}</dt>
               <dd class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-sm">{{ value === null ? "NULL" : cellText(value) }}</dd>
             </div>
           </dl>
           <table v-else-if="!detailError && detailRows.length" class="w-full min-w-max border-collapse text-xs">
             <thead>
               <tr class="border-b bg-muted/40">
-                <th v-for="column in detailColumns" :key="column" class="px-2 py-2 text-left font-medium">{{ column }}</th>
+                <th v-for="column in detailColumns" :key="column" class="px-2 py-2 text-left font-medium">{{ columnLabel(column) }}</th>
               </tr>
             </thead>
             <tbody>
@@ -1100,7 +1105,7 @@ onScopeDispose(() => {
             <h3 class="text-sm font-medium">{{ t("nativeJobs.kinds.legacy") }} · DBMS_JOB</h3>
             <dl v-if="activeDisplayDetails.legacyDefinition.status === 'available'" class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
               <div v-for="(value, column) in activeDisplayDetails.legacyDefinition.value" :key="column" class="min-w-0 border-b pb-3" :class="column === 'WHAT' ? 'sm:col-span-2' : ''">
-                <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ column }}</dt>
+                <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ columnLabel(column) }}</dt>
                 <dd class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-sm">{{ value === null ? "NULL" : cellText(value) }}</dd>
               </div>
             </dl>

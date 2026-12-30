@@ -12733,4 +12733,14 @@ export default withEnglishFallback({
     diagnoseLatestSql: "En son SQL'i tanıla",
     sessionChanged: "Seçilen oturumun kimliği artık doğrulanamıyor. Tanılama, önbelleğe alınmış imleçleri yeniden kullanmak yerine durduruldu; oturum listesini yenileyip tanılamayı yeniden açın.",
   },
+  nativeJobs: {
+    runCount: "Çalıştırma sayısı",
+    failureCount: "Başarısız çalıştırma sayısı",
+    lastRunDate: "Son çalıştırma",
+    lastRunDuration: "Son çalıştırma süresi",
+    logDate: "Günlük kayıt zamanı",
+    logId: "Günlük kayıt kimliği",
+    jobId: "İş kimliği",
+    additionalInfo: "Ek bilgiler",
+  },
 });

@@ -12829,4 +12829,14 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Ən son SQL-i diaqnostika et",
     sessionChanged: "Seçilmiş sessiyanın kimliyi artıq təsdiqlənə bilmir. Diaqnostika keşlənmiş kursorları təkrar istifadə etmədən dayandırıldı; sessiya siyahısını yeniləyin və diaqnostikanı yenidən açın.",
   },
+  nativeJobs: {
+    runCount: "İcra sayı",
+    failureCount: "Uğursuz icraların sayı",
+    lastRunDate: "Son icra",
+    lastRunDuration: "Son icranın müddəti",
+    logDate: "Jurnal qeydinin vaxtı",
+    logId: "Jurnal qeydinin ID-si",
+    jobId: "Tapşırıq ID-si",
+    additionalInfo: "Əlavə məlumat",
+  },
 });

@@ -13784,4 +13784,14 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Diagnozuj najnowszy SQL",
     sessionChanged: "Nie można już potwierdzić tożsamości wybranej sesji. Diagnostyka została zatrzymana zamiast ponownego użycia buforowanych kursorów; odśwież listę sesji i otwórz diagnostykę ponownie.",
   },
+  nativeJobs: {
+    runCount: "Liczba uruchomień",
+    failureCount: "Liczba niepowodzeń",
+    lastRunDate: "Ostatnie uruchomienie",
+    lastRunDuration: "Czas trwania ostatniego uruchomienia",
+    logDate: "Czas wpisu w dzienniku",
+    logId: "Identyfikator wpisu w dzienniku",
+    jobId: "Identyfikator zadania",
+    additionalInfo: "Dodatkowe informacje",
+  },
 });

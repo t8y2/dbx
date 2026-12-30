@@ -567,6 +567,7 @@ export default withEnglishFallback({
     copyMongoShell: "Oluşturulan shell'i kopyala",
     mongoShellCopied: "Mongo shell komutu kopyalandı",
     multiDbExecute: "Çoklu veritabanı yürütme",
+    uploadSnippet: "Seç ve kod parçacığına yükle (kimlik bilgileri hariç)",
   },
   multiDbExecute: {
     scriptRequired: "Bağlantı yönergeleri içeren betiğin tamamını çoklu veritabanı yürütme ile inceleyin.",
@@ -10413,6 +10414,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    snippetReviewRequired: "Yükleme tamamlanmadı; kod parçacığı ayarlarını veya uzak tarafın değişip değişmediğini kontrol edin.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

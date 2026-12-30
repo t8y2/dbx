@@ -888,6 +888,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Libellés de la barre d'outils de droite",
     saveRoutineToDatabase: "Enregistrer dans la base de données",
     showRightToolbarLabels: "Afficher les libellés de la barre d'outils de droite",
+    uploadSnippet: "Sélectionner et téléverser vers les extraits de code (sans identifiants)",
   },
   multiDbExecute: {
     scriptRequired: "Utilisez l’exécution multi-bases pour vérifier le script entier et ses directives de connexion.",
@@ -12693,6 +12694,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Dans DuckDB, développe les références $name via des déclarations de variables en ligne.",
     dataGridAutoLoadTableText: "Charger automatiquement le texte complet de la page actuelle",
     dataGridAutoLoadTableTextDescription: "Lorsque vous parcourez les données d'une table, charge automatiquement le contenu intégral des textes longs de la page actuelle. Pour les pages volumineuses, cela peut augmenter le temps de chargement et la consommation de mémoire.",
+    snippetReviewRequired: "Le téléversement est incomplet. Vérifiez les paramètres des extraits de code ou si le distant a été modifié.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

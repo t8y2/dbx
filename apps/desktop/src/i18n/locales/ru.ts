@@ -999,6 +999,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Подписи правой панели инструментов",
     showRightToolbarLabels: "Показать подписи правой панели инструментов",
     hideRightToolbarLabels: "Скрыть подписи правой панели инструментов",
+    uploadSnippet: "Выбрать и загрузить в сниппет (без учётных данных)",
   },
   multiDbExecute: {
     scriptRequired: "Чтобы проверить весь скрипт с директивами подключения, используйте выполнение в нескольких БД.",
@@ -13621,6 +13622,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "В DuckDB ссылки $name раскрываются через встроенные объявления переменных.",
     dataGridAutoLoadTableText: "Автоматически загружать полный текст текущей страницы",
     dataGridAutoLoadTableTextDescription: "При просмотре данных таблицы автоматически загружать полное содержимое длинных текстов на текущей странице. На больших страницах это может увеличить время загрузки и потребление памяти.",
+    snippetReviewRequired: "Загрузка не завершена. Проверьте настройки сниппета или не изменилась ли удалённая сторона.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

@@ -1008,6 +1008,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "右側工具列文字",
     showRightToolbarLabels: "顯示右側工具列文字",
     hideRightToolbarLabels: "隱藏右側工具列文字",
+    uploadSnippet: "選擇並上傳至程式碼片段（不含憑證）",
   },
   multiDbExecute: {
     scriptRequired: "腳本含連線指令，請用「多庫執行」預覽整份腳本。",
@@ -11110,6 +11111,7 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    snippetReviewRequired: "上傳未完成，請檢查程式碼片段設定或遠端是否已變更。",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

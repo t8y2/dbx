@@ -720,6 +720,7 @@ export default withEnglishFallback({
     copyMongoShell: "Salin shell yang dibuat",
     mongoShellCopied: "Perintah mongo shell disalin",
     multiDbExecute: "Eksekusi multi-database",
+    uploadSnippet: "Pilih dan unggah ke cuplikan kode (tanpa kredensial)",
   },
   multiDbExecute: {
     scriptRequired: "Gunakan eksekusi multi-basis data untuk meninjau seluruh skrip dengan arahan koneksi.",
@@ -11350,6 +11351,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Di DuckDB, perluas referensi $name melalui deklarasi variabel inline.",
     dataGridAutoLoadTableText: "Muat otomatis teks lengkap halaman saat ini",
     dataGridAutoLoadTableTextDescription: "Saat menelusuri data tabel, muat otomatis konten lengkap teks panjang pada halaman saat ini. Pada halaman besar, ini dapat meningkatkan waktu pemuatan dan penggunaan memori.",
+    snippetReviewRequired: "Unggahan belum selesai; periksa pengaturan cuplikan kode atau apakah remote telah berubah.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

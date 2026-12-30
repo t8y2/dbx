@@ -1029,6 +1029,7 @@ export default withEnglishFallback({
     salesforceIdentityNonAdmin: "O perfil não tem “Modify All Data” — as permissões de campo e o compartilhamento de registros se aplicam",
     salesforceIdentityUnknownRights: "Não foi possível determinar se o perfil tem “Modify All Data”",
     salesforceIdentityUnknownProfile: "Perfil desconhecido",
+    uploadSnippet: "Selecionar e enviar para snippet de código (sem credenciais)",
   },
   multiDbExecute: {
     scriptRequired: "Use a execução em vários bancos para revisar todo o script com diretivas de conexão.",
@@ -12416,6 +12417,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "No DuckDB, expande referências $name por meio de declarações de variáveis inline.",
     dataGridAutoLoadTableText: "Carregar automaticamente o texto completo da página atual",
     dataGridAutoLoadTableTextDescription: "Ao navegar pelos dados da tabela, carrega automaticamente o conteúdo completo de textos longos da página atual. Em páginas grandes, isso pode aumentar o tempo de carregamento e o uso de memória.",
+    snippetReviewRequired: "O envio não foi concluído. Verifique as configurações de snippet de código ou se o remoto foi alterado.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

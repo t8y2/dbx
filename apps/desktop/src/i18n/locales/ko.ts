@@ -1027,6 +1027,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "오른쪽 도구 모음 텍스트",
     showRightToolbarLabels: "오른쪽 도구 모음 텍스트 표시",
     hideRightToolbarLabels: "오른쪽 도구 모음 텍스트 숨기기",
+    uploadSnippet: "코드 스니펫 선택 및 업로드(자격 증명 제외)",
   },
   multiDbExecute: {
     scriptRequired: "연결 지시문이 있는 전체 스크립트를 다중 DB 실행에서 검토하세요.",
@@ -12121,6 +12122,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB에서 인라인 변수 선언을 통해 $name 참조를 확장합니다.",
     dataGridAutoLoadTableText: "현재 페이지 전체 텍스트 자동 로드",
     dataGridAutoLoadTableTextDescription: "테이블 데이터를 탐색할 때 현재 페이지의 긴 텍스트 전체 내용을 자동으로 로드합니다. 페이지가 큰 경우 로드 시간과 메모리 사용량이 증가할 수 있습니다.",
+    snippetReviewRequired: "업로드가 완료되지 않았습니다. 코드 스니펫 설정 또는 원격 변경 여부를 확인하세요.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

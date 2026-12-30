@@ -567,6 +567,7 @@ export default withEnglishFallback({
     copyMongoShell: "Yaradılmış shell-i kopyala",
     mongoShellCopied: "Mongo shell əmri kopyalandı",
     multiDbExecute: "Bir neçə verilənlər bazasında icra et",
+    uploadSnippet: "Seçin və kod fraqmentlərinə yükləyin (etimad məlumatları olmadan)",
   },
   multiDbExecute: {
     scriptRequired: "Bağlantı göstərişləri olan skripti tam nəzərdən keçirmək üçün çoxbazalı icranı seçin.",
@@ -10518,6 +10519,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
+    snippetReviewRequired: "Yükləmə tamamlanmadı; kod fraqmenti parametrlərini və ya uzaq tərəfin dəyişdirilib-dəyişdirilmədiyini yoxlayın.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

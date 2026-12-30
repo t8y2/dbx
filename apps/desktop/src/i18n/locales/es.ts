@@ -3588,6 +3588,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Algunos valores largos de texto/JSON están truncados para su visualización; la búsqueda solo cubre el contenido cargado y puede encontrar menos coincidencias que la consulta SQL.",
     searchOrWhere: "Buscar, o ingresar una cláusula WHERE...",
     applyWhere: "Aplicar WHERE",
+    resultRowFilterPlaceholder: "Filtrar las filas cargadas por todas las columnas visibles",
     filterRows: "Filtrar filas",
     filterAllRows: "Todas las filas",
     filterChangedRows: "Modificadas",

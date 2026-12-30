@@ -3741,6 +3741,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Некоторые длинные текстовые значения и JSON обрезаются для отображения; поиск охватывает только загруженный текст ячеек и может пропускать совпадения.",
     searchOrWhere: "Поиск или введите условие WHERE...",
     applyWhere: "Применить WHERE",
+    resultRowFilterPlaceholder: "Фильтр загруженных строк по всем видимым столбцам",
     filterRows: "Фильтровать строки",
     filterAllRows: "Все строки",
     filterChangedRows: "Изменённые",

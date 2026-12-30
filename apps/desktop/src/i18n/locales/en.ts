@@ -4097,6 +4097,7 @@ export default {
     searchTruncatedValuesHint: "Some long text/JSON values are truncated for display; the search only covers loaded cell text and may miss matches.",
     searchOrWhere: "Search, or enter a WHERE clause...",
     applyWhere: "Apply WHERE",
+    resultRowFilterPlaceholder: "Filter loaded rows across all visible columns",
     filterRows: "Filter rows",
     filterAllRows: "All rows",
     filterChangedRows: "Changed",

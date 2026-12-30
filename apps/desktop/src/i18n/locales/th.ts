@@ -3892,6 +3892,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "ค่า Text/JSON ยาวบางรายการถูกตัดเพื่อแสดงผล การค้นหาครอบคลุมเฉพาะข้อความเซลล์ที่โหลดและอาจพลาดรายการที่ตรงกัน",
     searchOrWhere: "ค้นหา หรือป้อน WHERE Clause...",
     applyWhere: "ใช้ WHERE",
+    resultRowFilterPlaceholder: "กรองแถวที่โหลดแล้วในทุกคอลัมน์ที่มองเห็น",
     filterRows: "กรองแถว",
     filterAllRows: "แถวทั้งหมด",
     filterChangedRows: "เปลี่ยนแปลงแล้ว",

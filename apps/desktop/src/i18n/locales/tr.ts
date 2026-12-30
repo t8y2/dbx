@@ -2889,6 +2889,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Bazı uzun metin/JSON değerleri görüntülenirken kısaltılır; arama yalnızca yüklenmiş hücre metnini kapsar ve bazı eşleşmeleri kaçırabilir.",
     searchOrWhere: "Arayın veya bir WHERE yan tümcesi girin...",
     applyWhere: "WHERE Uygula",
+    resultRowFilterPlaceholder: "Yüklenen satırları tüm görünür sütunlarda filtrele",
     filterRows: "Satırları filtrele",
     filterAllRows: "Tüm satırlar",
     filterChangedRows: "Değişen",

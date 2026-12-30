@@ -3255,6 +3255,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Niektóre długie wartości tekstowe lub JSON są skrócone na ekranie; wyszukiwanie obejmuje tylko wczytaną zawartość komórek i może pomijać dopasowania.",
     searchOrWhere: "Wyszukaj lub wpisz warunek WHERE...",
     applyWhere: "Zastosuj WHERE",
+    resultRowFilterPlaceholder: "Filtruj wczytane wiersze we wszystkich widocznych kolumnach",
     filterRows: "Filtruj wiersze",
     filterAllRows: "Wszystkie wiersze",
     filterChangedRows: "Zmieniono",

@@ -3613,6 +3613,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "일부 긴 텍스트/JSON 값은 표시를 위해 잘렸습니다. 검색은 로드된 표시 내용만 대상으로 하며 SQL 쿼리보다 일치 수가 적을 수 있습니다.",
     searchOrWhere: "검색 또는 WHERE 절 입력...",
     applyWhere: "WHERE 적용",
+    resultRowFilterPlaceholder: "표시된 모든 열에서 로드한 행 필터링",
     filterRows: "행 필터",
     filterAllRows: "전체 행",
     filterChangedRows: "변경됨",

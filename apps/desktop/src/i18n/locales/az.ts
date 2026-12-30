@@ -2896,6 +2896,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Bəzi uzun mətn/JSON dəyərləri göstərilərkən qısaldılır; axtarış yalnız yüklənmiş xana mətnini əhatə edir və bəzi uyğunluqları tapmaya bilər.",
     searchOrWhere: "Axtarın və ya WHERE ifadəsi daxil edin...",
     applyWhere: "WHERE ifadəsini tətbiq et",
+    resultRowFilterPlaceholder: "Yüklənmiş sətirləri bütün görünən sütunlar üzrə süz",
     filterRows: "Sətirləri süz",
     filterAllRows: "Bütün sətirlər",
     filterChangedRows: "Dəyişdirilmiş",

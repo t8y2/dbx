@@ -3474,6 +3474,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "部分長文字/JSON 值已截斷顯示，搜尋僅涵蓋已載入的顯示內容，符合數可能少於 SQL 查詢。",
     searchOrWhere: "搜尋，或輸入 WHERE 條件……",
     applyWhere: "套用 WHERE",
+    resultRowFilterPlaceholder: "在已載入的資料列中篩選所有可見欄位",
     filterRows: "篩選列",
     filterAllRows: "全部列",
     filterChangedRows: "變更列",

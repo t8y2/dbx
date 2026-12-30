@@ -3197,6 +3197,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Beberapa nilai teks/JSON yang panjang dipotong untuk tampilan; pencarian hanya mencakup teks sel yang dimuat dan mungkin melewatkan kecocokan.",
     searchOrWhere: "Cari, atau masukkan klausa WHERE...",
     applyWhere: "Terapkan WHERE",
+    resultRowFilterPlaceholder: "Filter baris yang dimuat di semua kolom yang terlihat",
     filterRows: "Filter baris",
     filterAllRows: "Semua baris",
     filterChangedRows: "Berubah",

@@ -142,6 +142,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("moves through visible search results without taking over inputs or changing checked keys", async () => {
+  await openBrowser();
+  await searchOrders();
+  const pane = await waitElement(".redis-key-pane");
+  const press = (target: HTMLElement, key: string, shiftKey = false) => target.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+  (await waitElement(rowSelector("order-string"))).click();
+  await waitElement(detail);
+  const filter = await waitElement<HTMLInputElement>(secondary);
+  type(filter, "order");
+  await nextTick();
+  expect(press(filter, "ArrowDown")).toBe(true);
+  expect(press(pane, "ArrowDown", true)).toBe(true);
+  expect(press(pane, "ArrowDown")).toBe(false);
+  await vi.waitFor(() => expect(host.querySelector(detail)?.textContent).toContain("order-hash"));
+  expect(press(pane, "ArrowUp")).toBe(false);
+  await vi.waitFor(() => expect(host.querySelector(detail)?.textContent).toContain("order-string"));
+  press(pane, "ArrowUp");
+  await nextTick();
+  expect(host.querySelector(detail)?.textContent).toContain("order-string");
+  type(filter, "other");
+  await vi.waitFor(() => expect(host.querySelector(rowSelector("order-string"))).toBeNull());
+  press(pane, "ArrowDown");
+  await vi.waitFor(() => expect(host.querySelector(detail)?.textContent).toContain("order-other"));
+  expect(host.querySelector("[data-redis-batch-delete]")).toBeNull();
+});
+
 it.each(["string", "hash"] as const)("keeps a %s draft when the result filter hides its key", async (kind) => {
   await openBrowser();
   await searchOrders();

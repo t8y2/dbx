@@ -440,7 +440,7 @@ function startTtlCapabilityRefresh() {
   stopTtlCapabilityRefresh();
   const refreshAccessAndTtl = async () => {
     try {
-      await connectionStore.ensureEtcdAccessCapabilities(props.connectionId, { force: true, verifyHealth: false });
+      await connectionStore.ensureEtcdAccessCapabilities(props.connectionId, { force: true, verifyHealth: false, passive: true });
     } catch {
       // The Key browser surfaces connection failures through its own requests.
     }

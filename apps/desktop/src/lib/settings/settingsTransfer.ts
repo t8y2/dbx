@@ -319,6 +319,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "colorizeDataGridCellTypes",
     "dataGridTypeColorSchemes",
     "activeDataGridTypeColorSchemeId",
+    "dataGridThemeTypeColorSchemeIds",
     "showIndexIndicatorsInHeader",
     "compactColumnHeaderActions",
     "queryResultHeaderClickOpensFilter",
@@ -335,6 +336,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "multiStatementDefaultView",
     "defaultExplainView",
     "dataGridAutoTransposeSingleRow",
+    "dataGridAutoLoadTableText",
     "dataGridCellDetailButtonVisible",
     "dataGridCellDetailDialogDefault",
     "dataGridSqlPreviewDialogDefault",
@@ -705,7 +707,7 @@ const SQL_VARIABLE_SYNTAX_KEY_SET = new Set<string>(SQL_VARIABLE_SYNTAX_KEYS);
  * because the version boundary is known; nothing is inferred about which
  * style the user meant. Every future formatter option must be added here.
  */
-const SQL_FORMATTER_KEYS_ADDED_AFTER_TRANSFER_FORMAT = new Set<keyof SqlFormatterOptionSettings>(["commaPosition", "layoutStyle", "autoCaseKeywordsOnSpace", ...(Object.keys(DEFAULT_SQL_FORMATTER_RULE_SETTINGS) as (keyof SqlFormatterRuleSettings)[])]);
+const SQL_FORMATTER_KEYS_ADDED_AFTER_TRANSFER_FORMAT = new Set<keyof SqlFormatterOptionSettings>(["commaPosition", "layoutStyle", "autoCaseKeywordsOnSpace", "caseWhenLayout", ...(Object.keys(DEFAULT_SQL_FORMATTER_RULE_SETTINGS) as (keyof SqlFormatterRuleSettings)[])]);
 
 /**
  * Complete-schema check that tolerates the absence of the post-transfer
@@ -728,6 +730,10 @@ function isSqlVariableSyntaxOverridesShape(value: unknown, isAllowedToggle: (tog
   return Object.values(value).every((entry) => isPlainObject(entry) && Object.entries(entry).every(([key, toggle]) => SQL_VARIABLE_SYNTAX_KEY_SET.has(key) && isAllowedToggle(toggle)));
 }
 
+function isDataGridThemeTypeColorSchemeIds(value: unknown): boolean {
+  return isPlainObject(value) && typeof value.light === "string" && typeof value.dark === "string";
+}
+
 /**
  * Full nested-schema checks for the structured (array/object) fields, run on
  * the normalized value. The store normalizer only sanitizes some of them —
@@ -739,6 +745,7 @@ function isSqlVariableSyntaxOverridesShape(value: unknown, isAllowedToggle: (tog
 const NESTED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: unknown) => boolean>> = {
   customThemes: (value) => isArrayOfShape(value, isCustomThemeItem),
   dataGridTypeColorSchemes: (value) => isArrayOfShape(value, isDataGridTypeColorSchemeItem),
+  dataGridThemeTypeColorSchemeIds: isDataGridThemeTypeColorSchemeIds,
   tableColumnTemplateFields: isNonEmptyStringArray,
   shortcuts: isShortcutSettingsShape,
   sqlFormatter: isTransferableSqlFormatterSettings,
@@ -765,6 +772,7 @@ const RAW_STRUCTURED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (v
   preferredTableAlias: (value) => typeof value === "string" && (!value.trim() || !!normalizePreferredTableAlias(value)),
   customThemes: (value) => isArrayOfShape(value, isCustomThemeItem),
   dataGridTypeColorSchemes: (value) => isArrayOfShape(value, isDataGridTypeColorSchemeItem),
+  dataGridThemeTypeColorSchemeIds: isDataGridThemeTypeColorSchemeIds,
   tableColumnTemplateFields: isStringArray,
   shortcuts: isRawShortcutSettingsShape,
   toolbarItems: isRawToolbarItemsShape,

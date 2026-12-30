@@ -36,7 +36,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import type { SqlExecutionDangerRequest } from "@/stores/sqlExecutionDangerStore";
 import type { ConnectionConfig, DatabaseType, QueryResult, QueryTab } from "@/types/database";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution, MultiDbTargetExecutionResult, MultiDbManualTransaction } from "@/types/sqlExecution";
-import { codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, jdbcStatementRangeDialect, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, isKyuubiTrinoConnection, jdbcStatementRangeDialect, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import type { SqlExecutionTargetContext } from "@/lib/database/sqlExecutionTargetRegistry";
 import { MULTI_SOURCE_MAX_ROWS_PER_SOURCE } from "@/lib/query/multiSourceResult";
@@ -857,7 +857,7 @@ export function useSqlExecution(deps: {
       }
     } else if (currentTab.result && !currentTab.result.columns.length && !currentTab.results?.some((result) => result.columns.length > 0)) {
       if (executionTabStillActive && deps.activeOutputView.value !== "messages") {
-        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result) : "summary";
+        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, sql) : "summary";
       }
     } else if (currentTab.uiState?.autoSwitchedToMessagesDuringExecution) {
       const hasTabularData =
@@ -1240,7 +1240,9 @@ export function useSqlExecution(deps: {
       // 跳动（闪烁/竞态）。worker 结果已由 captureMultiDbExecutionWorkerResult 记录
       // 到 source tab 的 result run 并通过 projectResultRun 投影显示，无需再切主视图。
       if (!workerId && deps.activeTab.value?.id === tab.id) {
-        deps.activeOutputView.value = success && latest.result?.server_message === true ? "messages" : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length)) ? "result" : "summary";
+        // 末尾不再写死 summary：没有网格可显示时交给 defaultViewForResult，它会从结果自带的
+        // 语句认出过程块，把块自己写的输出显示出来（#16539）。没有消息时结果仍是 summary。
+        deps.activeOutputView.value = success && latest.result?.server_message === true ? "messages" : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length)) ? "result" : latest.result ? defaultViewForResult(latest.result) : "summary";
       }
       // A target that ran inside a manual transaction keeps its own worker and
       // session alive, and reports the transaction the merged view settles.
@@ -1569,7 +1571,7 @@ export function requiresDatabaseSelection(tab: QueryTab, connection: ConnectionC
   if (!connection) return false;
   const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
   if (tab.database) return false;
-  if (tab.database === "" && usesTreeSchemaMode(databaseType)) return false;
+  if (tab.database === "" && (usesTreeSchemaMode(databaseType) || isKyuubiTrinoConnection(connection))) return false;
   if (isSingleDatabase(databaseType)) return false;
   // MySQL-compatible servers decide per statement whether a default database is required.
   // Keep interactive execution connection-scoped instead of rejecting valid qualified or constant queries.

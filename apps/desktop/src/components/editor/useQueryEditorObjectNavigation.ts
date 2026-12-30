@@ -10,6 +10,7 @@ import { MAX_ALIAS_HIGHLIGHT_SQL_LENGTH, sqlAliasHighlightGroups } from "@/lib/s
 import { resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
 import { isSqlStringOrCommentAt } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { extractQualifiedIdentifierAt, isSqlKeyword, matchSqlObject, matchTable, resolveSqlObjectNavigationIdentity, sqlObjectNavigationTarget, sqlObjectNavigationTargetFromIdentity, sqlObjectNavigationTypeFromCompletionObjectType, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { hoverTableMatchesScope, scopeHoverTables } from "@/lib/editor/hoverTableSql";
 import { matchHoverTableCandidates, pickHoverObjectMatch, resolveHoverTableLookupTarget } from "@/lib/editor/hoverTableLookup";
 import { stabilizeUnfocusedQueryEditorPointerDown } from "@/lib/editor/queryEditorUnfocusedPointer";
 import { usesQueryEditorObjectNavigationModifier } from "@/lib/editor/queryEditorPointerSelection";
@@ -231,7 +232,8 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           identifierParts,
           mode: settingsStore.editorSettings.tableHoverLookupMode,
         });
-        const tableLookupSchema = tableLookup.preferGlobalFirst ? undefined : (tableLookup.schema ?? props.schema);
+        const tableLookupSchema = tableLookup.preferGlobalFirst ? undefined : tableLookup.schema;
+        const scopedTablesForLookup = (tables: SqlCompletionTable[]) => scopeHoverTables(tables, { database: tableLookup.database, catalog: tableLookup.catalog });
         const matchNavigationTable = (tables: typeof completionMetadata.cachedTables) =>
           matchHoverTableCandidates(tables, {
             lookups: [identifier],
@@ -303,7 +305,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
 
         // 1. Local table lookup with the resolved scope (do not trust stale editor cache alone —
         // completion/hover may have filled cachedTables with the current schema only).
-        const localScopedTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, tableLookupSchema, props.catalog);
+        const localScopedTables = scopedTablesForLookup(connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, tableLookupSchema, tableLookup.catalog));
         completionMetadata.cachedTables = mergeCompletionTables(localScopedTables, completionMetadata.cachedTables);
         let matchedTable = matchNavigationTable(localScopedTables);
         if (matchedTable) {
@@ -312,7 +314,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         }
 
         if (!matchedTable && tableLookup.allowGlobalFallback && !tableLookup.preferGlobalFirst) {
-          const localGlobalTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, undefined, props.catalog);
+          const localGlobalTables = scopedTablesForLookup(connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, undefined, tableLookup.catalog));
           completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, localGlobalTables);
           matchedTable = matchNavigationTable(localGlobalTables);
           if (matchedTable) {
@@ -432,7 +434,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         const tryOpenRemoteTable = async (limit: number): Promise<boolean> => {
           if (usesLocalOnlyCompletionMetadata()) return false;
           try {
-            const scopedTables = await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, tableLookupSchema, tableLookup.preferGlobalFirst, props.schema, props.catalog);
+            const scopedTables = scopedTablesForLookup(await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, tableLookupSchema, tableLookup.preferGlobalFirst, props.schema, tableLookup.catalog));
             if (generation !== completionMetadata.generation) return true;
             completionMetadata.cachedTables = mergeCompletionTables(scopedTables, completionMetadata.cachedTables);
             matchedTable = matchNavigationTable(scopedTables);
@@ -441,7 +443,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
               return true;
             }
             if (tableLookup.allowGlobalFallback && !tableLookup.preferGlobalFirst) {
-              const globalTables = await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, undefined, true, props.schema, props.catalog);
+              const globalTables = scopedTablesForLookup(await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, undefined, true, props.schema, tableLookup.catalog));
               if (generation !== completionMetadata.generation) return true;
               completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, globalTables);
               matchedTable = matchNavigationTable(globalTables);
@@ -487,7 +489,12 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         // Enrich referenced tables with schema from cachedTables
         referencedTables = referencedTables.map((rt) => {
           if (usesOracleSessionCompletionColumns(rt.schema)) return rt;
-          const cached = completionMetadata.cachedTables.find((ct) => (ct.database == null || ct.database === (rt.database ?? props.database)) && ct.name.toLowerCase() === rt.name.toLowerCase() && (!rt.schema || !ct.schema || ct.schema.toLowerCase() === rt.schema.toLowerCase()));
+          const scope = completionMetadata.supportsCatalogDatabaseQualifierCompletion() ? completionMetadataTarget(rt) : null;
+          const cached = completionMetadata.cachedTables.find((ct) => {
+            if (ct.name.toLowerCase() !== rt.name.toLowerCase()) return false;
+            if (scope) return hoverTableMatchesScope(ct, scope);
+            return (ct.database == null || ct.database === (rt.database ?? props.database)) && (!rt.schema || !ct.schema || ct.schema.toLowerCase() === rt.schema.toLowerCase());
+          });
           if (!cached) return rt;
           return {
             ...rt,
@@ -520,6 +527,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
                 ? sqlObjectNavigationTarget({
                     name: fallbackCandidate.tableName,
                     database: fallbackCandidate.database,
+                    ...(fallbackCandidate.catalogFromQualifier ? { catalog: fallbackCandidate.catalog, catalogFromQualifier: true } : {}),
                     schema: fallbackCandidate.schema,
                     ...(matchedRef.type ? { type: matchedRef.type } : {}),
                   })
@@ -558,7 +566,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
             try {
               const target = completionMetadataTarget(refTable);
               if (!target) continue;
-              cols = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog, refTable);
+              cols = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog ?? null, refTable);
               if (generation !== completionMetadata.generation) return;
               if (cols.length) completionMetadata.cachedColumnsByTable.set(cacheKey, cols);
             } catch {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canEditStructuredTriggerDraft,
+  canEditKingbaseAutoIncrement,
   cloneColumnDraftAsNew,
   combineDataTypeForDatabase,
   combineDataTypeForDatabaseWithLengthUnit,
@@ -601,6 +602,28 @@ describe("tableStructureEditorState", () => {
     expect(source?.extra.onUpdateCurrentTimestamp).toBe(true);
   });
 
+  it("round trips a Kingbase MySQL primary key without inferring AUTO_INCREMENT from defaults", () => {
+    const [key, other] = createColumnDrafts(
+      [
+        { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: "AUTO_INCREMENT" },
+        { name: "code", data_type: "bigint", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      ],
+      "kingbase",
+    );
+    expect(key!.extra).toEqual({ autoIncrement: true });
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!])).toBe(true);
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    key!.extra.autoIncrement = false;
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(true);
+    other!.name = "renamed_code";
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!], other!)).toBe(true);
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!], other!)).toBe(false);
+    other!.defaultValue = "nextval('code_seq')";
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(false);
+    expect(parseExtraToColumnExtra("auto_increment", "postgres")).toEqual({});
+  });
+
   it("parses Kingbase SQLServer compatibility identity metadata", () => {
     expect(parseExtraToColumnExtra("identity(10, 2)", "kingbase")).toEqual({
       autoIncrement: true,
@@ -1101,6 +1124,48 @@ describe("tableStructureEditorState", () => {
     expect(isSqlServerIdentityCompatibleDataType("decimal(10)")).toBe(true);
     expect(isSqlServerIdentityCompatibleDataType("varchar(255)")).toBe(false);
     expect(isSqlServerIdentityCompatibleDataType("numeric(18, 2)")).toBe(false);
+  });
+
+  it("hydrates SQL Server identity seed, increment, and current value cleanly without dirty drift", () => {
+    const [populated, fresh] = createColumnDrafts(
+      [
+        {
+          name: "id",
+          data_type: "bigint",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: true,
+          extra: "identity(10,2)",
+          identity_seed: "10",
+          identity_increment: "2",
+          identity_current: "42",
+        },
+        {
+          name: "seq_id",
+          data_type: "int",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: false,
+          extra: "identity(1,1)",
+          identity_seed: "1",
+          identity_increment: "1",
+          identity_current: null,
+        },
+      ],
+      "sqlserver",
+    );
+
+    expect(populated!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 10, increment: 2, currentValue: "42" },
+    });
+    expect(JSON.stringify(populated!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(populated!.original!.extra, "sqlserver", populated!.original)));
+
+    expect(fresh!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 1, increment: 1 },
+    });
+    expect(JSON.stringify(fresh!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(fresh!.original!.extra, "sqlserver", fresh!.original)));
   });
 
   it("limits Dameng identity columns to supported data types", () => {

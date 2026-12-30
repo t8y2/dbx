@@ -1392,6 +1392,27 @@ test("normalizes tabMenuPreferences allowing closeAll promotion and reordering w
   });
 });
 
+test("defaults legacy DDL preferences to qualified names and persists an explicit opt-out (#15020)", async () => {
+  const defaults = normalizeEditorSettings({});
+  assert.equal(defaults.includeDdlStorage, false);
+  assert.equal(defaults.compactDdlSql, true);
+  assert.equal(defaults.separateDdlIndexes, false);
+  assert.equal(defaults.includeDdlSchema, true);
+  assert.equal(normalizeEditorSettings({ includeDdlSchema: false }).includeDdlSchema, false);
+  assert.equal(normalizeEditorSettings({ includeDdlSchema: "false" as unknown as boolean }).includeDdlSchema, true);
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ includeDdlSchema: false });
+    await store.persistEditorSettings();
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.includeDdlSchema, false);
+  });
+});
+
 test("normalizes and updates the default DDL display mode (#16751)", () => {
   assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
   assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");

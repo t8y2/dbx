@@ -13,3 +13,4 @@ pub mod prompt_template;
 pub mod sidebar_groups;
 pub mod skill_tools;
 pub mod tool_approval;
+pub mod web_search;

@@ -289,7 +289,7 @@ async function fetchSnapshot(options: { silent?: boolean } = {}) {
   if (!options.silent) loading.value = true;
   error.value = "";
   try {
-    await connectionStore.ensureConnected(connectionId, { skipIfClosedByUser: true });
+    await connectionStore.ensureConnected(connectionId, { skipIfClosedByUser: true, ...(options.silent === true ? { passive: true } : {}) });
     const value = await api.nacosGetDashboard(connectionId, { namespace });
     if (requestId !== latestRequestId) return;
     samples.value = appendDashboardSample(samples.value, { at: Date.now(), snapshot: value });

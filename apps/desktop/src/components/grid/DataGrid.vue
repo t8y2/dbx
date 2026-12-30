@@ -5655,7 +5655,9 @@ const revertSavedConfirmDetails = computed(() => {
 
 let resyncDetailEditOnDiscard: (() => void) | undefined;
 
+let activeForeignKeyPicker: ForeignKeyLookup | undefined;
 const editor = useDataGridEditor({
+  canFocusCellEditor: () => !activeForeignKeyPicker,
   result: computed(() => props.result),
   editable: computed(() => effectiveEditable.value),
   databaseType: computed(() => props.databaseType),
@@ -16178,7 +16180,6 @@ const foreignKeyLookup = computed<ForeignKeyLookup | undefined>(() => {
   };
 });
 
-let activeForeignKeyPicker: ForeignKeyLookup | undefined;
 function setForeignKeyPickerActive(source: ForeignKeyLookup, active: boolean) {
   if (active && source === foreignKeyLookup.value) activeForeignKeyPicker = source;
   else if (!active && source === activeForeignKeyPicker) activeForeignKeyPicker = undefined;

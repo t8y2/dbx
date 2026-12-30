@@ -191,6 +191,8 @@ export interface UseDataGridEditorOptions {
   /** `生成 SQL 时为标识符添加引号` — false omits optional identifier quotes in saved statements (#17794). */
   quoteIdentifiersInSaveSql?: ComputedRef<boolean>;
   initialEditColumn?: ComputedRef<number>;
+  /** A picker may take focus during the initial editor focus retries. */
+  canFocusCellEditor?: () => boolean;
   /** Converts a grid value to the text presented by the cell editor. */
   cellEditorText?: (value: CellValue, columnIndex: number) => string;
   /** Normalizes user-entered editor text before cell type coercion. */
@@ -732,13 +734,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     // moving the caret immediately after the editor opens is not clobbered by
     // a second select-all on a later frame.
     const focusInput = (selectText?: boolean) => {
-      if (typeof document === "undefined") return;
+      if (typeof document === "undefined" || options.canFocusCellEditor?.() === false) return;
       const scroller = getScrollerElement();
       const root = scroller?.closest("[data-grid-root]");
-      const input = (root ?? document).querySelector(".cell-edit-input") as HTMLInputElement | HTMLTextAreaElement | null;
+      const input = (root ?? document).querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>(".cell-edit-input");
       if (input) focusDataGridEditorWithoutScrolling(input, scroller);
-      if (selectText === undefined) return;
-      if (selectText && input) {
+      // Enum cells use a button trigger, which accepts focus but has no text selection.
+      if (selectText === undefined || !input || !("select" in input)) return;
+      if (selectText) {
         if (input instanceof HTMLTextAreaElement && input.dataset.expandedCellEditor === "true") {
           // Expanded editors must match single-line editors: a double-click selects the whole value.
           input.select();
@@ -748,7 +751,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
           input.select();
           input.setSelectionRange?.(0, input.value.length);
         }
-      } else if (input) {
+      } else {
         input.setSelectionRange?.(input.value.length, input.value.length);
       }
     };

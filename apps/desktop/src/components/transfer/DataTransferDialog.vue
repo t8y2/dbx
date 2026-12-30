@@ -68,7 +68,9 @@ import { formatDatabaseLabel } from "@/lib/database/defaultDatabase";
 import { DEFAULT_QUERY_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import { databaseOptionsForConnection, fetchCatalogNamespaceOptions, fetchNamespaceOptionsForConnection, namespaceOptionsAreSchemas } from "@/composables/useDatabaseOptions";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
-import { openDataTransferTask, openSchemaDiffSession } from "@/composables/useDialogSources";
+import { supportsDatabaseCompare } from "@/lib/database/databaseCompareCapabilities";
+import { startDataCompareSession } from "@/composables/useDataCompareSession";
+import { openDataCompareSession, openDataTransferTask, openSchemaDiffSession } from "@/composables/useDialogSources";
 import { startSchemaDiffSession } from "@/composables/useSchemaDiffSession";
 import { createSchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableList";
 import { useTransferTaskStore, TransferTaskNameConflictError, nextTransferTaskCopyName } from "@/stores/transferTaskStore";
@@ -595,6 +597,59 @@ const canStart = computed(() => {
     !sameSourceAndTarget
   );
 });
+
+// 数据比较按整表和公共列读取，无法表达传输筛选条件、外部目录或字段名转换。
+const compareSupported = computed(
+  () =>
+    transferContent.value === "dataOnly" &&
+    canStart.value &&
+    !pendingDatabase.value &&
+    !sourceCatalog.value &&
+    !targetCatalog.value &&
+    targetColumnNameCase.value === "preserve" &&
+    supportsDatabaseCompare(store.getConfig(sourceConnectionId.value), "data") &&
+    supportsDatabaseCompare(store.getConfig(targetConnectionId.value), "data"),
+);
+
+function canCompareTable(table: string) {
+  return compareSupported.value && selectedTables.value.has(table) && (!Object.prototype.hasOwnProperty.call(tableFilters.value, table) || !tableFilters.value[table]?.trim());
+}
+
+function compareTransferTable(sourceTable: string) {
+  if (!canCompareTable(sourceTable) || isSubmitting.value) return;
+  const explicitName = Object.prototype.hasOwnProperty.call(targetTableNames.value, sourceTable) ? targetTableNames.value[sourceTable]?.trim() : undefined;
+  const targetTable = explicitName || (targetTableNameCase.value === "upper" ? sourceTable.toUpperCase() : targetTableNameCase.value === "lower" ? sourceTable.toLowerCase() : sourceTable);
+  const source = sourceDatabaseName.value;
+  const target = targetDatabaseName.value;
+  // 仅传入本行对应的两张表，缺失目标时由元数据读取报错，避免生成补建表计划。
+  const session = startDataCompareSession(
+    {
+      sourceConnectionId: sourceConnectionId.value,
+      sourceDatabase: source,
+      sourceSchema: sourceSchema.value || source,
+      sourceDatabases: [source],
+      sourceSchemas: [...sourceSchemas.value],
+      sourceTables: [sourceTable],
+      selectedSourceTables: [sourceTable],
+      targetConnectionId: targetConnectionId.value,
+      targetDatabase: target,
+      targetSchema: targetSchema.value || target,
+      targetDatabases: [target],
+      targetSchemas: [...targetSchemas.value],
+      targetTables: [targetTable],
+      targetTable,
+      keyColumnsByTable: {},
+      label: `${source}.${sourceTable} → ${target}.${targetTable}`,
+    },
+    [{ sourceTable, targetTable }],
+    {
+      ensureConnected: (id) => store.ensureConnected(id),
+      getConfig: (id) => store.getConfig(id),
+      formatError: (kind, columns) => t(`dataCompare.${kind}`, { columns: columns ?? "" }),
+    },
+  );
+  openDataCompareSession(session.id);
+}
 
 async function loadCatalogs(connectionId: string, side: "source" | "target", isCancelled: () => boolean = () => false) {
   if (!connectionId || !isCatalogCapable(connectionId)) {
@@ -2204,6 +2259,9 @@ watch(
                       <X class="h-3 w-3" />
                     </Button>
                   </div>
+                  <Button v-if="kind === 'TABLE' && selected && canCompareTable(item)" variant="outline" size="sm" class="mr-1 h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled || isSubmitting" @click="compareTransferTable(item)">
+                    {{ t("dataCompare.title") }}
+                  </Button>
                   <div v-if="kind === 'TABLE' && selected && tableFilterSupported && transferContent !== 'structureOnly'" class="flex shrink-0 items-center gap-1 pr-1">
                     <span v-if="tableFilters[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="tableFilters[item]">
                       {{ tableFilters[item] }}

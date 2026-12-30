@@ -94,6 +94,7 @@ export interface QueryEditorContextMenuActions {
   toggleCommentFromContextMenu: () => void;
   toggleBlockCommentFromContextMenu: () => void;
   formatCurrentSql: () => void;
+  openLocalFormatter?: () => void;
   compressCurrentSql: () => void;
   copySelectedSqlFromContextMenu: () => void;
   copySelectedSqlAsRichTextFromContextMenu: () => void;
@@ -354,6 +355,16 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       icon: AlignLeft,
       shortcut: shortcuts.formatSql,
     },
+    ...(actions.openLocalFormatter
+      ? [
+          {
+            label: t("toolbar.localFormatter"),
+            action: () => actions.openLocalFormatter?.(),
+            disabled: state.readOnly || !state.hasContent || !canFormatSqlForDatabaseType(state.databaseType),
+            icon: AlignLeft,
+          },
+        ]
+      : []),
     {
       sidebarActionId: "editor.contextMenu.compressSelectionSql",
       label: t("editor.contextMenu.compressSelectionSql"),

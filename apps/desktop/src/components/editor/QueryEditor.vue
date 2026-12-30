@@ -17,6 +17,10 @@ let vimClipboardConfigured = false;
 </script>
 
 <script setup lang="ts">
+import { localFormatSourceCurrent, localFormatterOptions, localFormatRange, localFormatChange } from "@/lib/sql/localSqlFormatter";
+import { resolveWindowContext } from "@/lib/app/windowContext";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { recordSqlDocumentChange } from "@/lib/sql/sqlWorkerDocument";
 import { recordSqlRegionDocumentChange } from "@/lib/editor/sqlRegionFoldRanges";
@@ -1794,6 +1798,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   toggleCommentFromContextMenu,
   toggleBlockCommentFromContextMenu,
   formatCurrentSql,
+  openLocalFormatter: isTauriRuntime() && resolveWindowContext().kind === "main" ? openLocalFormatter : undefined,
   compressCurrentSql,
   copySelectedSqlFromContextMenu,
   copySelectedSqlAsRichTextFromContextMenu,
@@ -2476,6 +2481,67 @@ const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnos
       isMissingTableMetadataError,
     },
   });
+
+// Session-only options. Never run this command during format-on-save or read
+// executable names/arguments from imported, synced or project preferences.
+const localFormatterOpen = ref(false);
+const localFormatterBusy = ref(false);
+const localFormatterArguments = ref("[]");
+const localFormatterTimeout = ref(2000);
+let localFormatterRequest: (() => Promise<void>) | undefined;
+let formatterGeneration = 0;
+function invalidateLocalFormatter() {
+  formatterGeneration++;
+  localFormatterOpen.value = false;
+  localFormatterRequest = undefined;
+}
+onDeactivated(invalidateLocalFormatter);
+onBeforeUnmount(invalidateLocalFormatter);
+watch([() => props.tabId, () => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.databaseType, () => props.readOnly], invalidateLocalFormatter, { flush: "sync" });
+function openLocalFormatter() {
+  const editor = view.value;
+  if (!editor || !editorIsActive || props.readOnly || localFormatterBusy.value || !isTauriRuntime() || !canFormatSqlForDatabaseType(props.databaseType)) return;
+  const { doc, selection } = editor.state;
+  if (selection.ranges.length !== 1) {
+    toast(t("toolbar.localFormatterSingle"), 4000);
+    return;
+  }
+  const range = localFormatRange(doc.toString(), selection.main.from, selection.main.to);
+  if (!range) return;
+  const generation = ++formatterGeneration;
+  const currentView = () => editorIsActive && view.value === editor && !props.readOnly && formatterGeneration === generation;
+  const current = () => currentView() && localFormatSourceCurrent({ doc, selection }, editor.state);
+  localFormatterRequest = async () => {
+    const options = localFormatterOptions(localFormatterArguments.value, localFormatterTimeout.value);
+    if (!options) {
+      toast(t("toolbar.localFormatterInvalid"), 4000);
+      return;
+    }
+    if (localFormatterBusy.value) return;
+    localFormatterOpen.value = false;
+    localFormatterRequest = undefined;
+    localFormatterBusy.value = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!current()) return;
+      const result = await invoke<string | null>("format_sql_with_local_program", { sql: range.sql, ...options });
+      if (!current()) return;
+      const changes = localFormatChange(range, result);
+      if (changes) editor.dispatch({ changes, selection: { anchor: range.from, head: range.from + changes.insert.length } });
+    } catch (error) {
+      if (current())
+        toast(t(error === "timeout" ? "toolbar.localFormatterTimeoutError" : error === "output" ? "toolbar.localFormatterOutputError" : error === "launch" ? "toolbar.localFormatterLaunchError" : error === "invalid" ? "toolbar.localFormatterInvalid" : "toolbar.localFormatterFailure"), 5000);
+    } finally {
+      localFormatterBusy.value = false;
+      if (currentView() && document.activeElement === document.body) focusEditorView(editor);
+    }
+  };
+  localFormatterOpen.value = true;
+}
+
+function runLocalFormatter() {
+  void localFormatterRequest?.();
+}
 
 async function formatCurrentSql() {
   if (props.readOnly) return;
@@ -4010,6 +4076,20 @@ defineExpose({
       />
     </div>
     <SqlExecutionTargetPicker v-if="pickerVisible" :candidates="pickerCandidates" :active-index="pickerActiveIndex" :anchor="pickerAnchor" @update:active-index="onPickerActiveIndexChange" @confirm="onPickerConfirm" @cancel="closePicker" />
+    <Dialog v-if="localFormatterOpen" :open="true" @update:open="!$event && invalidateLocalFormatter()">
+      <DialogContent class="sm:max-w-[480px]">
+        <DialogHeader
+          ><DialogTitle>{{ t("toolbar.localFormatter") }}</DialogTitle
+          ><DialogDescription>{{ t("toolbar.localFormatterHint") }}</DialogDescription></DialogHeader
+        >
+        <label class="space-y-2 text-sm">{{ t("toolbar.localFormatterArgs") }}<input v-model="localFormatterArguments" class="block w-full rounded border bg-background p-2 font-mono" spellcheck="false" /></label>
+        <label class="space-y-2 text-sm">{{ t("toolbar.localFormatterTimeout") }}<input type="number" min="100" max="30000" v-model.number="localFormatterTimeout" class="block w-full rounded border bg-background p-2" /></label>
+        <DialogFooter
+          ><Button variant="outline" @click="invalidateLocalFormatter">{{ t("dangerDialog.cancel") }}</Button
+          ><Button @click="runLocalFormatter">{{ t("toolbar.localFormatterPick") }}</Button></DialogFooter
+        >
+      </DialogContent>
+    </Dialog>
     <DelimitedListDialog v-model:open="delimitedListOpen" :selected-text="delimitedListSelectedText" @confirm="applyDelimitedListResult" />
     <TableStructurePeekDialog
       v-for="panel in structurePeekPanels"

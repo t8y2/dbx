@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, test, vi } from "vitest";
-import type { ConnectionConfig, SavedSqlFile, SavedSqlFolder } from "../../apps/desktop/src/types/database.ts";
+import type { ConnectionConfig, SavedSqlFile, SavedSqlFolder, SavedSqlLibrary } from "../../apps/desktop/src/types/database.ts";
 import { useSavedSqlStore } from "../../apps/desktop/src/stores/savedSqlStore.ts";
 import { useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
@@ -10,7 +10,8 @@ import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStor
 const toastMock = vi.hoisted(() => vi.fn());
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: toastMock }) }));
 const apiMock = vi.hoisted(() => ({
-  loadSavedSqlLibrary: vi.fn(async () => ({ folders: [], files: [] })),
+  loadSavedSqlLibrary: vi.fn(async (): Promise<SavedSqlLibrary> => ({ folders: [], files: [] })),
+  loadSavedSqlFile: vi.fn<(id: string) => Promise<SavedSqlFile | null>>(),
   saveSavedSqlFolder: vi.fn(async (folder: SavedSqlFolder) => folder),
   saveSavedSqlFile: vi.fn(async (file: SavedSqlFile) => file),
 }));
@@ -133,6 +134,46 @@ test("does not produce duplicate backups just because a copy was opened and keep
     await vi.advanceTimersByTimeAsync(60000);
     assert.equal(useSavedSqlStore().listFolders("demo").length, 2);
     assert.equal(apiMock.saveSavedSqlFile.mock.calls.length, 5);
+  } finally {
+    store.$dispose();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["unchanged", "edited", "switched"])("checks the saved SQL body after a library summary refresh (%s)", async (scenario) => {
+  vi.useFakeTimers();
+  useSettingsStore().updateEditorSettings({ sqlDraftBackupMinutes: 1 });
+  const store = useQueryStore();
+  const library = useSavedSqlStore();
+  try {
+    const id = store.createTab("demo", "shop", "orders");
+    store.updateSql(id, "SELECT 1");
+    await vi.advanceTimersByTimeAsync(60000);
+    const first = apiMock.saveSavedSqlFile.mock.calls[0][0];
+    apiMock.loadSavedSqlLibrary.mockResolvedValueOnce({ folders: library.listFolders("demo"), files: [{ ...first, sql: "", sqlLoaded: false }] });
+    await library.refreshFromStorage();
+    await vi.advanceTimersByTimeAsync(60000);
+    assert.equal(apiMock.loadSavedSqlFile.mock.calls.length, 0);
+    assert.equal(apiMock.saveSavedSqlFile.mock.calls.length, 1);
+
+    apiMock.loadSavedSqlFile.mockImplementationOnce(async () => {
+      if (scenario === "switched") store.tabs[0].database = "another";
+      return { ...first, sql: scenario === "edited" ? "SELECT 99" : first.sql, sqlLoaded: true };
+    });
+    store.updateSql(id, "SELECT 2");
+    await vi.advanceTimersByTimeAsync(60000);
+    if (scenario === "switched") {
+      assert.equal(apiMock.saveSavedSqlFile.mock.calls.length, 1);
+    } else if (scenario === "edited") {
+      assert.equal(library.getFile(first.id)?.sql, "SELECT 99");
+      assert.equal(library.allFiles.length, 2);
+      assert.notEqual(apiMock.saveSavedSqlFile.mock.calls[1][0].id, first.id);
+    } else {
+      assert.equal(library.allFiles.length, 1);
+      assert.equal(apiMock.saveSavedSqlFile.mock.calls[1][0].id, first.id);
+      assert.equal(library.getFile(first.id)?.sql, "SELECT 2");
+    }
+    assert.deepEqual(apiMock.loadSavedSqlFile.mock.calls, [[first.id]]);
   } finally {
     store.$dispose();
     vi.useRealTimers();

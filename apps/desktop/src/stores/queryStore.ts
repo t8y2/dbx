@@ -4783,15 +4783,16 @@ export const useQueryStore = defineStore("query", () => {
     const target = savedSqlExecutionTargetFromTab(tab);
     if (!target) return;
     const folderId = await library.ensureDatabaseFolder(target.connectionId, folder);
-    if (!active() || !tabs.value.includes(tab) || !canBackUpDraft(tab)) return;
     const scope = savedSqlDatabaseScopeKey(target);
-    if (savedSqlDatabaseScopeKey(tab) !== scope || tab.schema !== target.schema) return;
-
     const previous = draftCopies.get(tab);
     const sameTarget = previous && previous.folderId === folderId && savedSqlDatabaseScopeKey(previous) === scope && previous.schema === target.schema;
     if (sameTarget && previous.sql === tab.sql) return;
+    // SQL库刷新后只保留摘要，比较副本前按需加载正文，等待结束后再核对草稿和目标。
+    const file = sameTarget ? await library.ensureFileContent(previous.id) : undefined;
+    if (!active() || !tabs.value.includes(tab) || !canBackUpDraft(tab)) return;
+    if (savedSqlDatabaseScopeKey(tab) !== scope || tab.schema !== target.schema) return;
+
     // 用户另行修改、移动或打开副本后，下一次写入使用新文件。
-    const file = sameTarget ? library.getFile(previous.id) : undefined;
     const reusable =
       previous && file && file.folderId === folderId && savedSqlDatabaseScopeKey(file) === scope && file.schema === target.schema && file.updatedAt === previous.updatedAt && file.name === previous.name && file.sql === previous.sql && !tabs.value.some((item) => item.savedSqlId === file.id);
     const name = reusable ? file.name : uniqueSavedSqlExportFileName(tab.title, new Set(library.listFiles(target.connectionId, folderId).map((item) => item.name)));

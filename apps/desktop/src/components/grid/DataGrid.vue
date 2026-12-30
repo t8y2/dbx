@@ -98,6 +98,8 @@ import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
+import DataGridResultExpressionFilter from "@/components/grid/DataGridResultExpressionFilter.vue";
+import { compileResultExpression } from "@/lib/dataGrid/dataGridResultExpression";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
 import DataGridVirtualRowIdentifier from "@/components/grid/DataGridVirtualRowIdentifier.vue";
 import DataGridExtractorDialog from "@/components/grid/DataGridExtractorDialog.vue";
@@ -1521,6 +1523,10 @@ const filterBuilderColumns = computed(() =>
 );
 const conditionColumns = computed(() => dataGridConditionColumnOptions(props.tableMeta ? filterBuilderColumns.value.map((column) => ({ name: column.name, dataType: column.columnInfo?.data_type, comment: column.columnInfo?.comment ?? undefined })) : props.result.columns, resolvedDatabaseType.value));
 const conditionIdentifierQuote = computed(() => dataGridConditionIdentifierQuote(resolvedDatabaseType.value, connectionStore.connectionIdentifierQuote?.(props.connectionId)));
+const resultExpressionOpen = ref(false);
+const resultExpression = ref("");
+const resultExpressionMatcher = computed(() => (resultExpression.value ? compileResultExpression(resultExpression.value, resultExpressionColumns.value, allColumnTypes.value) : null));
+
 const conditionHistoryScope = computed(() => ({
   connectionId: props.connectionId,
   database: props.database,
@@ -5240,6 +5246,7 @@ function checkInfiniteScroll(scroller: HTMLElement) {
   infiniteScrollCheckScheduled = true;
   requestAnimationFrame(() => {
     infiniteScrollCheckScheduled = false;
+    if (resultExpressionMatcher.value) return;
     // Only trigger when near bottom AND page has changed since last trigger
     if (!paginationBlocked.value && isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
       lastInfiniteScrollPage = currentPage.value;
@@ -7044,11 +7051,13 @@ watch(
 // filter pipeline, so empty states, the funnel, the local-filter chip and the
 // Ctrl+F row filter all observe the same narrowed row set (#13419).
 const clientFilteredRows = computed(() => {
-  if (!hasResultClientFilters.value) return localFilteredRows.value;
+  const match = resultExpressionMatcher.value;
+  if (!match && !hasResultClientFilters.value) return localFilteredRows.value;
   const filters = Object.values(resultClientFilters.value);
   const rows = props.result.rows;
   return filterGridRowOrder(localFilteredRows.value, (sourceIndex) => {
     const row = rows[sourceIndex];
+    if (match && !match(getGridRowData(row, sourceIndex))) return false;
     return filters.every((filter) => matchesResultClientFilter(row ?? [], filter, allColumnTypes.value[filter.colIndex]));
   });
 });
@@ -9684,6 +9693,26 @@ const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
 const statisticsColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
+const resultExpressionColumns = computed(() => {
+  // 保留结果原始下标，不向表达式提供隐藏或脱敏的列。
+  const available = new Set(statisticsColumnIndexes.value);
+  return props.result.columns.map((name, index) => (available.has(index) ? name : ""));
+});
+watch([() => props.viewGeneration, () => props.connectionId, () => props.database, () => props.context], () => {
+  resultExpression.value = "";
+  resultExpressionOpen.value = false;
+});
+watch(resultExpressionMatcher, (match) => {
+  if (!match) resultExpression.value = "";
+});
+// 追加结果会更新列元数据和匹配函数，只有用户切换筛选条件时才重置选区和位置。
+watch(resultExpression, () => {
+  clearCellSelection();
+  clearRowSelection();
+  invalidateContextMenuTarget();
+  resetGridVerticalScroll();
+});
+
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
 const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
@@ -17114,7 +17143,7 @@ function buildExtractorContextItems(destination: "copy" | "export" = "copy"): Co
           const wholeQueryResult = extractor === "sql-updates" && isResultsContext.value && props.databaseType === "mysql" && props.fullExportResult && !hasCompleteLocalResult.value && isSelectingAll.value && selectedCellCount.value === displayRowCount.value * visibleColumns.value.length;
           const scope = wholeQueryResult ? "result" : "selection";
           const fieldOrder = destination === "export" && extractor === "markdown" && isTransposeMode.value ? transposeRows.value.map((row) => row.columnIndex) : undefined;
-          void (destination === "copy" ? copyWithExtractor(extractor) : exportWithExtractor(extractor, undefined, scope, fieldOrder));
+          void (destination === "copy" ? copyWithExtractor(extractor) : exportWithExtractor(extractor, undefined, resultExpressionMatcher.value ? "selection" : scope, fieldOrder));
         },
         disabled: !canCopyWithExtractor(extractor),
       });
@@ -17828,6 +17857,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   </SelectContent>
                 </Select>
               </div>
+              <div v-if="resultExpression && !resultExpressionOpen" class="flex min-w-0 items-center gap-1 px-2 text-xs">
+                <button type="button" class="truncate font-mono text-primary" :title="resultExpression" @click="resultExpressionOpen = true">{{ resultExpression }}</button>
+                <button type="button" class="shrink-0 rounded p-1 hover:bg-muted" :aria-label="t('grid.clearFilter')" @click="resultExpression = ''"><X class="size-3" /></button>
+              </div>
               <template v-if="hasLocalColumnFilters && !canShowWhereSearch && !hasSearchBarSlot">
                 <div class="flex items-center gap-1 px-2 py-0.5 min-w-0">
                   <button type="button" class="flex shrink-0 items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/15" :title="t('grid.clearLocalFilters')" @click="clearLocalFilter()">
@@ -17957,6 +17990,20 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             @wheel="onDataGridTopbarFixedActionWheel"
           >
             <template #leading>
+              <LightTooltip v-if="isResultsContext && hasResultToolbarActionsSlot" :text="resultExpression || t('grid.resultExpression')" side="bottom">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs"
+                  :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions, 'bg-primary/10 text-primary': resultExpressionOpen || resultExpression }"
+                  :aria-label="t('grid.resultExpression')"
+                  :aria-expanded="resultExpressionOpen"
+                  @click="resultExpressionOpen = !resultExpressionOpen"
+                >
+                  <ListTree class="data-grid-topbar-action-icon h-3 w-3" />
+                  <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.resultExpression") }}</span>
+                </Button>
+              </LightTooltip>
               <!-- Once the banner is silenced for good, the full-text entry moves
                    into the existing action row rather than keeping an empty
                    banner line of its own. -->
@@ -18162,6 +18209,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           @clear="clearStructuredSortRules"
           @copy-sql="copySortSqlPreview"
           @apply="applyStructuredSortRules"
+        />
+        <DataGridResultExpressionFilter
+          v-if="resultExpressionOpen && isResultsContext && hasResultToolbarActionsSlot"
+          :expression="resultExpression"
+          :columns="resultExpressionColumns"
+          :column-types="allColumnTypes"
+          :history-scope="conditionHistoryScope"
+          :loaded-rows="result.rows.length"
+          :shown-rows="displayRowCount"
+          @apply="resultExpression = $event"
+          @close="resultExpressionOpen = false"
         />
         <!-- Large table preview notice: explicit opt-in instead of guessing from column width (#12289).
              Once "don't show again" is used the banner disappears and the full-text entry moves into the
@@ -19152,12 +19210,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     <div class="h-full min-h-[220px]" :style="{ width: 'max(100%, var(--total-w))' }" />
                   </div>
                   <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-muted-foreground">
-                    <component :is="hasActiveFilter ? SearchX : Inbox" class="h-8 w-8 text-muted-foreground/50" aria-hidden="true" />
+                    <component :is="hasActiveFilter || resultExpression ? SearchX : Inbox" class="h-8 w-8 text-muted-foreground/50" aria-hidden="true" />
                     <div class="space-y-1">
                       <div class="text-sm font-medium text-foreground">
-                        {{ emptyTitle }}
+                        {{ resultExpression ? t("grid.noFilteredRows") : emptyTitle }}
                       </div>
-                      <div class="text-xs">{{ emptyDescription }}</div>
+                      <div class="text-xs">{{ resultExpression ? t("grid.noFilteredRowsDescription") : emptyDescription }}</div>
                     </div>
                   </div>
                 </div>

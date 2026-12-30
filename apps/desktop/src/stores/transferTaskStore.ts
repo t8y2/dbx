@@ -123,6 +123,7 @@ function normalizeTask(raw: unknown): TransferTask | null {
       ...(config.createTargetDatabase === true ? { createTargetDatabase: true } : {}),
       targetSchema: config.targetSchema || undefined,
       objects,
+      ...(config.oracleViewsAsTables === true ? { oracleViewsAsTables: true } : {}),
       oraclePackageDrafts: normalizePackageDrafts(config.oraclePackageDrafts),
       content: config.content ?? "structureAndData",
       ...transferStrategyOptions(resolveTransferStrategy(config)),

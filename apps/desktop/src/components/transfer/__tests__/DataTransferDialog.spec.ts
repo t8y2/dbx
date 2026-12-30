@@ -13,6 +13,7 @@ vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () 
 vi.mock("@/stores/transferTaskStore", () => ({ useTransferTaskStore: () => ({ initFromStorage: vi.fn() }) }));
 vi.mock("@/stores/connectionStore", () => {
   const connections = ["source", "target"].map((id) => ({ id, name: id, db_type: "mysql" }));
+  connections.push({ id: "oracle", name: "oracle", db_type: "oracle" }, { id: "kingbase", name: "kingbase", db_type: "kingbase" });
   connections.push({ id: "pg", name: "pg", db_type: "postgres" });
   return { useConnectionStore: () => ({ connections, getConfig: (id: string) => connections.find((c) => c.id === id), ensureConnected: vi.fn() }) };
 });
@@ -20,7 +21,7 @@ vi.mock("@/composables/useDatabaseOptions", () => ({ fetchNamespaceOptionsForCon
 vi.mock("@/lib/backend/api", () => ({
   listSchemas: vi.fn(async () => ["public"]),
   listTables: vi.fn(async (_id: string, database: string) => [{ name: database === "archive" ? "history" : "orders", table_type: "TABLE" }]),
-  listObjects: async () => [],
+  listObjects: async (id: string, _database: string, _schema: string, kinds: string[]) => (id === "oracle" && kinds[0] === "VIEW" ? [{ name: "ACTIVE_ORDERS" }] : []),
   previewTransferOwnership: preview,
 }));
 vi.mock("@/components/transfer/DataTransferProgressDialog.vue", () => ({ default: () => null }));
@@ -48,7 +49,7 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 let app: App;
-function mountDialog(source = "source", prefillSchema?: string) {
+function mountDialog(source = "source", prefillSchema?: string, target = "target") {
   const open = ref(true);
   app = createApp(() =>
     h(DataTransferDialog, {
@@ -56,9 +57,10 @@ function mountDialog(source = "source", prefillSchema?: string) {
       "onUpdate:open": (value: boolean) => (open.value = value),
       prefillConnectionId: source,
       prefillSchema,
-      prefillDatabase: source === "pg" ? "db" : undefined,
-      prefillTargetConnectionId: "target",
-      prefillTables: ["orders"],
+      prefillDatabase: source === "pg" || source === "oracle" ? "db" : undefined,
+      prefillTargetConnectionId: target,
+      prefillTables: source === "oracle" ? undefined : ["orders"],
+      prefillViews: source === "oracle" ? ["ACTIVE_ORDERS"] : undefined,
     }),
   );
   app.mount(document.body.appendChild(document.createElement("div")));
@@ -169,4 +171,30 @@ it("shows preview progress and cancels only the pending review when closed", asy
   finish();
   await nextTick();
   expect(startDataTransferTask).not.toHaveBeenCalled();
+});
+
+it("requires opt-in and transfers Oracle views as ordinary tables without view DDL for Kingbase", async () => {
+  mountDialog("oracle", "public", "kingbase");
+  const switchButton = () => document.querySelector<HTMLButtonElement>("#transfer-oracle-views-as-tables")!;
+  await vi.waitFor(() => expect(switchButton()?.getAttribute("aria-checked")).toBe("false"));
+  expect(startButtons()[0].disabled).toBe(true);
+  switchButton().click();
+  await vi.waitFor(() => expect(startButtons()[0].disabled).toBe(false));
+  switchButton().click();
+  await nextTick();
+  expect(startButtons()[0].disabled).toBe(true);
+  switchButton().click();
+  await startTransfer();
+  expect(startDataTransferTask).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceConnectionId: "oracle", targetConnectionId: "kingbase", tables: ["ACTIVE_ORDERS"], content: "structureAndData", createTable: true, objects: [] }),
+    expect.any(String),
+    expect.objectContaining({ oracleViewsAsTables: ["ACTIVE_ORDERS"] }),
+  );
+});
+
+it("does not enable view copying for unrelated target databases", async () => {
+  mountDialog("oracle", "public");
+  await vi.waitFor(() => expect(document.querySelector("output")?.textContent).toBe("orders"));
+  expect(document.querySelector("#transfer-oracle-views-as-tables")).toBeNull();
+  expect(startButtons()[0].disabled).toBe(true);
 });

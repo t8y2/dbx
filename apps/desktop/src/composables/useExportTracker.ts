@@ -33,6 +33,8 @@ export interface SqlFileFailureContext {
 }
 
 export interface DataTransferTaskOptions {
+  /** Preserve the source kind for re-execution without sending view DDL to the server. */
+  oracleViewsAsTables?: string[];
   sourceSnapshotWarning?: boolean;
   onStarted?: () => void;
   onDone?: () => void | Promise<void>;

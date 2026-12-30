@@ -2348,6 +2348,7 @@ async fn do_execute_typed(
                 return Err("Use a manual transaction when the MySQL connection limit is enabled. A standalone BEGIN cannot span shared checkouts.".into());
             }
             let p = p.clone();
+            let generation = state.mysql_pool_generation_for_pool(pool_key, &p).await.ok_or("Connection not found")?;
             let bare = *mode == crate::connection::MysqlMode::Bare;
             let max_rows = options.max_rows;
             let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
@@ -2362,7 +2363,7 @@ async fn do_execute_typed(
                 Ok(conn) => conn,
                 Err(err) if err == QUERY_CANCELED => {
                     if !p.shared_across_tabs() {
-                        state.remove_mysql_pool_if_current(pool_key, &p, None).await;
+                        state.remove_mysql_pool_if_generation_current(pool_key, &p, &generation, None).await;
                     }
                     return Err(err.into());
                 }
@@ -2468,7 +2469,7 @@ async fn do_execute_typed(
                             error
                         );
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                        state.remove_mysql_pool_if_current(pool_key, &p, Some(&marker)).await;
+                        state.remove_mysql_pool_if_generation_current(pool_key, &p, &generation, Some(&marker)).await;
                         let statement_error = statement_result.as_ref().err().map(String::as_str);
                         return Err(mysql_session_lost_message(statement_error, &error).into());
                     }
@@ -4842,7 +4843,10 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     let mysql_pool = {
         let pool_handle = state.pool_handle(&pool_key).await;
         match pool_handle.as_ref() {
-            Some(PoolKind::Mysql(pool, mode)) => Some((pool.clone(), *mode)),
+            Some(PoolKind::Mysql(pool, mode)) => state
+                .mysql_pool_generation_for_pool(&pool_key, pool)
+                .await
+                .map(|generation| (pool.clone(), *mode, generation)),
             _ => None,
         }
     };
@@ -4876,7 +4880,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             result,
             table_data_preview,
             transaction,
-            mysql_pool.as_ref().and_then(|(pool, _)| pool.data_charset()),
+            mysql_pool.as_ref().and_then(|(pool, _, _)| pool.data_charset()),
         );
     }
 
@@ -4908,7 +4912,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     // before the first statement) never reach the progress callback, so the
     // batch terminal is published here for every exit path.
     let cancel_token_for_observation = cancel_token.clone();
-    let outcome: Result<Vec<ExecuteMultiResult>, QueryExecutionError> = if let Some((pool, mode)) = mysql_pool {
+    let outcome: Result<Vec<ExecuteMultiResult>, QueryExecutionError> = if let Some((pool, mode, generation)) = mysql_pool {
         // Read-only check for MySQL batch path
         match check_read_only_for_connection_multi(state, &pool_key, &statements).await {
             Err(error) => Err(error.into()),
@@ -4920,6 +4924,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     &pool_key,
                     db_type,
                     &pool,
+                    &generation,
                     mode,
                     mysql_dialect,
                     mysql_catalog_dialect,
@@ -4957,22 +4962,28 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                             .await;
                         match reconnected {
                             Ok(new_key) => match state.pool_handle(&new_key).await {
-                                Some(PoolKind::Mysql(new_pool, new_mode)) => execute_multi_mysql(
-                                    state,
-                                    &new_key,
-                                    db_type,
-                                    &new_pool,
-                                    new_mode,
-                                    mysql_dialect,
-                                    mysql_catalog_dialect,
-                                    database,
-                                    &statements,
-                                    cancel_token,
-                                    options,
-                                    None,
-                                )
-                                .await
-                                .map_err(Into::into),
+                                Some(PoolKind::Mysql(new_pool, new_mode)) => {
+                                    let Some(new_generation) = state.mysql_pool_generation_for_pool(&new_key, &new_pool).await else {
+                                        return Ok(results);
+                                    };
+                                    execute_multi_mysql(
+                                        state,
+                                        &new_key,
+                                        db_type,
+                                        &new_pool,
+                                        &new_generation,
+                                        new_mode,
+                                        mysql_dialect,
+                                        mysql_catalog_dialect,
+                                        database,
+                                        &statements,
+                                        cancel_token,
+                                        options,
+                                        None,
+                                    )
+                                    .await
+                                    .map_err(Into::into)
+                                }
                                 _ => Ok(results),
                             },
                             Err(_) => Ok(results),
@@ -5809,6 +5820,7 @@ async fn execute_multi_mysql(
     pool_key: &str,
     db_type: Option<DatabaseType>,
     pool: &db::mysql::MySqlPool,
+    generation: &crate::connection::MysqlPoolGeneration,
     mode: crate::connection::MysqlMode,
     dialect: db::mysql::MySqlQueryDialect,
     catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
@@ -5858,7 +5870,7 @@ async fn execute_multi_mysql(
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
                 || (err == QUERY_CANCELED && !pool.shared_across_tabs())
             {
-                state.remove_mysql_pool_if_current(pool_key, pool, None).await;
+                state.remove_mysql_pool_if_generation_current(pool_key, pool, &generation, None).await;
             }
             return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(err))]);
         }
@@ -5918,7 +5930,7 @@ async fn execute_multi_mysql(
                     Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
                     Err(error) => {
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                        state.remove_mysql_pool_if_current(pool_key, pool, transaction_marker.as_ref()).await;
+                        state.remove_mysql_pool_if_generation_current(pool_key, pool, &generation, transaction_marker.as_ref()).await;
                         return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(error))]);
                     }
                 }
@@ -6035,7 +6047,7 @@ async fn execute_multi_mysql(
                 // the connection instead of returning it to the session pool.
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                state.remove_mysql_pool_if_current(pool_key, pool, transaction_marker.as_ref()).await;
+                state.remove_mysql_pool_if_generation_current(pool_key, pool, &generation, transaction_marker.as_ref()).await;
                 let statement_error =
                     results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
                 return Err(mysql_session_lost_message(statement_error, &error));
@@ -6055,7 +6067,7 @@ async fn execute_multi_mysql(
     );
 
     if matches!(error_action, Some(PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)) {
-        state.remove_mysql_pool_if_current(pool_key, pool, transaction_marker.as_ref()).await;
+        state.remove_mysql_pool_if_generation_current(pool_key, pool, &generation, transaction_marker.as_ref()).await;
     }
 
     Ok(results)
@@ -9348,6 +9360,34 @@ pub async fn rollback_manual_transaction(state: &AppState, txn_session_id: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn mysql_cancelled_batch_checkout_preserves_republished_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let state =
+            AppState::new(crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap());
+        let key = "conn:session:cancelled";
+        let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        let mode = crate::connection::MysqlMode::Normal;
+        let publish = || state.update_connection_pools(|pools| pools.insert(key.into(), PoolKind::Mysql(pool.clone(), mode)));
+        publish().await;
+        let Some(PoolKind::Mysql(old_pool, _)) = state.pool_handle(key).await else { panic!() };
+        let old_generation = state.mysql_pool_generation(key).await.unwrap();
+        // The old request has a handle but has not acquired a connection or a transaction marker yet.
+        publish().await;
+        let (_, current) = state.mysql_client_session_checkout(key, &pool, 42, Some("app"), true).await.unwrap();
+        current.set_preserved(true);
+        drop(current);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let results = execute_multi_mysql(
+            &state, key, Some(DatabaseType::Mysql), &old_pool, &old_generation, mode, Default::default(), None,
+            "app", &["SELECT 1".into()], Some(cancel), QueryExecutionOptions::default(), None,
+        ).await.unwrap();
+        assert!(results[0].execution_error);
+        assert_eq!(results[0].result.rows[0][0].as_str(), Some(QUERY_CANCELED));
+        assert!(state.has_preserved_explicit_transaction(key).await, "old cancellation evicted the new pool");
+    }
+
     use crate::query_cancel::RunningTaskMetadata;
     use tokio::time::timeout;
 

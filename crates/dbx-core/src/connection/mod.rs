@@ -194,6 +194,15 @@ pub(crate) struct MysqlTransactionMarker {
     pending: Option<Arc<()>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct MysqlPoolGeneration(Arc<()>);
+
+impl MysqlPoolGeneration {
+    fn owns(&self, publication: &PoolPublication) -> bool {
+        Arc::ptr_eq(&self.0, &publication.identity)
+    }
+}
+
 impl MysqlTransactionMarker {
     pub(crate) fn is_preserved(&self) -> bool {
         self.preserved.load(Ordering::Acquire)
@@ -229,6 +238,10 @@ impl PoolPublication {
 
     fn owns_mysql_transaction(&self, marker: &MysqlTransactionMarker) -> bool {
         self.mysql_transaction.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &marker.preserved))
+    }
+
+    fn mysql_generation(&self) -> MysqlPoolGeneration {
+        MysqlPoolGeneration(self.identity.clone())
     }
 
     fn has_preserved_transaction(&self) -> bool {
@@ -6719,6 +6732,41 @@ impl AppState {
             }
         }
         self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
+    }
+
+    pub(crate) async fn remove_mysql_pool_if_generation_current(
+        &self,
+        pool_key: &str,
+        pool: &db::mysql::MySqlPool,
+        generation: &MysqlPoolGeneration,
+        marker: Option<&MysqlTransactionMarker>,
+    ) -> bool {
+        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+            || !generation.owns(&snapshot.publication)
+        {
+            return false;
+        }
+        if let Some(marker) = marker {
+            if !snapshot.publication.owns_mysql_transaction(marker) {
+                return false;
+            }
+        }
+        self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
+    }
+
+    pub(crate) async fn mysql_pool_generation(&self, pool_key: &str) -> Option<MysqlPoolGeneration> {
+        self.pool_publication_snapshot(pool_key).await.map(|snapshot| snapshot.publication.mysql_generation())
+    }
+
+    pub(crate) async fn mysql_pool_generation_for_pool(
+        &self,
+        pool_key: &str,
+        pool: &db::mysql::MySqlPool,
+    ) -> Option<MysqlPoolGeneration> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await?;
+        matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+            .then(|| snapshot.publication.mysql_generation())
     }
 
     async fn remove_stale_pool_if_current(&self, pool_key: &str, checked_publication: &PoolPublication) -> bool {

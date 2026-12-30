@@ -1176,7 +1176,7 @@ async function toggle(requestId = beginNavigationRequest()) {
   }
 
   if (node.type === "table-vgroup") {
-    if (!node.children?.length) return;
+    if (!node.children?.length && !node.hasMembers) return;
     node.isExpanded = !node.isExpanded;
     if (!node.isExpanded) collapseSubtreeDescendants(node);
     if (node.vgroupId) connectionStore.toggleTableVGroupCollapsed(node, node.vgroupId);

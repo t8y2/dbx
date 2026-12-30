@@ -218,6 +218,7 @@ export function canSidebarTreeNodeShowExpander(
 ): boolean {
   if (node.type === "connection" && options?.databaseType === "mqtt") return false;
   if (isUnavailableSqlServerDatabase(node)) return false;
+  if (node.type === "table-vgroup" && node.hasMembers) return true;
   const childCount = node.children?.length ?? 0;
   const childrenLoaded = Boolean(options?.childrenLoaded) && !node.isLoading && !options?.hasActiveChildSearch;
   // PostgreSQL-family custom types: only show the expander when the type has

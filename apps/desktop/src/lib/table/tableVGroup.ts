@@ -74,13 +74,15 @@ export function matchesTableNameFilter(name: string, filter?: TableNameFilter): 
 }
 
 /** Only real group members need supplementary metadata, never ungrouped order entries. */
-export function missingTableVGroupMemberNames(layout: TableVGroupLayout | null | undefined, loadedNames: ReadonlySet<string>, filter?: TableNameFilter): string[] {
+export function missingTableVGroupMemberNames(layout: TableVGroupLayout | null | undefined, loadedNames: ReadonlySet<string>, filter?: TableNameFilter, expandedOnly?: { groupId?: string }): string[] {
   if (!layout || !tableVGroupsEnabled(layout)) return [];
   const names = new Set<string>();
+  const collapsed = expandedOnly && new Set(layout.groups.filter((group) => group.collapsed).map((group) => group.id));
   const visit = (entries: TableVGroupOrderEntry[], inGroup: boolean) => {
     for (const entry of entries) {
       if (entry.type === "group") {
-        visit(entry.children ?? [], true);
+        if (collapsed?.has(entry.id)) continue;
+        visit(entry.children ?? [], inGroup || !expandedOnly?.groupId || expandedOnly.groupId === entry.id);
       } else if (inGroup && (!entry.rowType || entry.rowType === "table") && !loadedNames.has(entry.name)) {
         if (!matchesTableNameFilter(entry.name, filter)) continue;
         names.add(entry.name);
@@ -537,6 +539,7 @@ interface TableVGroupFlatRow {
 
 /** 双索引成员行查找：rowType 精确键 O(1)；无 rowType（历史条目与表）走同名首行索引 O(1)。 */
 interface TableVGroupRowLookup {
+  pagedTables: boolean;
   byKey: Map<string, TableVGroupFlatRow>;
   byLabel: Map<string, TableVGroupFlatRow>;
 }
@@ -626,6 +629,7 @@ function buildVGroupChildNodes(entries: TableVGroupOrderEntry[], layout: TableVG
       vgroupId: entry.id,
       vgroupKind: scope.objectType ?? "tables",
       isExpanded: !group.collapsed,
+      ...(lookup.pagedTables && entryChildren(entry).length ? { hasMembers: true } : {}),
       children: buildVGroupChildNodes(entryChildren(entry), layout, lookup, scope),
     });
   }
@@ -661,6 +665,7 @@ function buildVGroupRootNodes(entries: TableVGroupOrderEntry[], layout: TableVGr
         vgroupId: entry.id,
         vgroupKind: scope.objectType ?? "tables",
         isExpanded: !group.collapsed,
+        ...(lookup.pagedTables && entryChildren(entry).length ? { hasMembers: true } : {}),
         children: buildVGroupChildNodes(entryChildren(entry), layout, lookup, scope),
       },
       // -1e6 keeps every group above flat rows while preserving layout order among groups.
@@ -693,7 +698,7 @@ export function applyTableVGroupsToChildren(children: TreeNode[], layout: TableV
 
   // scope.objectType 决定哪些行参与分组；缺省 tables 维持既有表分组行为。
   const rowTypes = TABLE_VGROUP_KIND_ROW_TYPES[scope.objectType ?? "tables"];
-  const rows: TableVGroupRowLookup = { byKey: new Map(), byLabel: new Map() };
+  const rows: TableVGroupRowLookup = { byKey: new Map(), byLabel: new Map(), pagedTables: (scope.objectType ?? "tables") === "tables" && hasTableTreeLoadMore(flatChildren) };
   const passthrough: Array<{ node: TreeNode; sortIndex: number }> = [];
   for (let i = 0; i < flatChildren.length; i++) {
     const node = flatChildren[i]!;

@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import DataGridColumnOptionLabel from "@/components/grid/DataGridColumnOptionLabel.vue";
 import DataGridDistinctValuePopover from "@/components/grid/DataGridDistinctValuePopover.vue";
 import DataGridFilterDateTimePicker from "@/components/grid/DataGridFilterDateTimePicker.vue";
-import { filterModeNeedsValue, filterModeUsesList, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
+import { filterModeSupportsLiteralType, filterModeNeedsValue, filterModeUsesList, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { resolveDataGridFilterRuleDropPlacement } from "@/lib/dataGrid/dataGridFilterRuleDrag";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
@@ -997,7 +997,7 @@ function blurValueRule(id: string) {
           </div>
           <div class="flex items-center gap-0.5" :class="props.layout === 'text' ? 'col-start-6 row-start-1' : usesExpandedLayout(rule.mode) ? 'col-start-5 row-start-2 self-start' : 'col-start-5 row-start-1'">
             <select
-              v-if="filterModeNeedsValue(rule.mode)"
+              v-if="filterModeSupportsLiteralType(rule.mode)"
               :value="rule.valueType ?? 'auto'"
               class="h-6 max-w-20 rounded border bg-background text-xs"
               :disabled="props.disabled || rule.disabled"

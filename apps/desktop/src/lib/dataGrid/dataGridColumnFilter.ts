@@ -183,6 +183,12 @@ export function combineWhereInputs(manualWhereInput?: string, structuredWhereInp
   return manual || structured || undefined;
 }
 
+export const literalLikeModes = new Set<DataGridContextFilterMode>(["like", "not-like", "ilike", "not-ilike", "begins-with", "not-begins-with", "ends-with", "not-ends-with"]);
+
+export function filterModeSupportsLiteralType(mode: DataGridContextFilterMode): boolean {
+  return filterModeNeedsValue(mode) && !literalLikeModes.has(mode) && !filterModeUsesLikePattern(mode);
+}
+
 export function filterModeNeedsValue(mode: DataGridContextFilterMode): boolean {
   return mode !== "is-null" && mode !== "is-not-null" && mode !== "is-blank" && mode !== "is-not-blank";
 }

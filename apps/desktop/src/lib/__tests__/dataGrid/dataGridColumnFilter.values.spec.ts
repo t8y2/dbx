@@ -1,4 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ref, computed } from "vue";
+import { useDataGridColumnFilters, type UseDataGridColumnFiltersOptions } from "@/composables/useDataGridColumnFilters";
+import { buildDataGridColumnValuesFilterCondition } from "@/lib/dataGrid/dataGridSql";
+vi.mock("@/lib/dataGrid/dataGridSql", () => ({ buildDataGridColumnValuesFilterCondition: vi.fn(async () => "condition") }));
+vi.mock("@/composables/useDataGridDistinctValueLoader", () => ({
+  DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT: 1000,
+  useDataGridDistinctValueLoader: () => ({ options: ref([]), reset: vi.fn(), schedule: vi.fn() }),
+}));
 import { initialFilterSuggestionValues, filterLiteralColumn, filterModeIsSupportedForDatabase, filterModeNeedsValue, filterModeUsesList, filterModeUsesRange, formatFilterRawValue, formatFilterRawValues, parseFilterValue, parseFilterValues } from "@/lib/dataGrid/dataGridColumnFilter";
 import { dataGridDistinctValueKey, dataGridNullSuggestionFilterMode, toggleAllDataGridDistinctValueOptions } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
@@ -137,4 +145,39 @@ describe("data grid filter candidate value serialization", () => {
       expect(filterModeUsesRange(mode)).toBe(false);
     }
   });
+});
+
+it.each(["local", "server"] as const)("applies a typed column header value literally in %s mode", async (mode) => {
+  const state = {
+    localColumnFilters: ref({}),
+    serverColumnFilters: ref({}),
+    localFilterSearch: ref(""),
+    localFilterDraft: ref(null),
+    localFilterOpenColumn: ref(null),
+  };
+  const runtime = useDataGridColumnFilters({
+    state,
+    canUseWhereSearch: computed(() => true),
+    canUseServerColumnFilter: computed(() => true),
+    resolvedDatabaseType: computed(() => "postgres"),
+    getResult: () => ({ columns: ["code"], column_types: ["int"], rows: [[1]] }),
+    getConnectionId: () => undefined,
+    getTableMeta: () => undefined,
+    getNewRows: () => [],
+    getRowData: (row: unknown[]) => row,
+    getIdentifierQuote: () => undefined,
+    getCompatibilityMode: () => undefined,
+    formatValue: String,
+    whereFilterInput: ref(""),
+    applyWhereFilter: vi.fn(),
+    emitLocalFiltersChange: vi.fn(),
+  } as unknown as UseDataGridColumnFiltersOptions);
+  vi.mocked(buildDataGridColumnValuesFilterCondition).mockClear();
+  runtime.openLocalFilter(0, mode);
+  state.localFilterSearch.value = "001";
+  runtime.typedFilterAsString.value = true;
+  await runtime.applyLocalFilter();
+  expect(buildDataGridColumnValuesFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ values: ["001"], columnInfo: expect.objectContaining({ data_type: "text" }) }));
+  runtime.openLocalFilter(0, mode);
+  expect(runtime.typedFilterAsString.value).toBe(false);
 });

@@ -84,6 +84,7 @@ export const DATA_GRID_SERVER_COLUMN_FILTER_LIMIT = DATA_GRID_DISTINCT_VALUE_DEF
 
 export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOptions) {
   const { state } = options;
+  const typedFilterAsString = ref(false);
   const localFilterSort = ref<DataGridLocalFilterSort>({ field: "value", direction: "asc" });
   // The database list already arrives as COUNT(*) DESC, value. Keep that exact
   // order (DB collation / NULL placement) until the user clicks a header, so
@@ -220,12 +221,14 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   const canApplyTypedLocalFilterValue = computed(() => {
     const typed = localFilterTypedValue.value;
     if (!state.localFilterDraft.value || !typed || !options.canUseWhereSearch.value) return false;
+    if (typedFilterAsString.value) return true;
     if (parseDataGridLocalFilterCountQuery(typed)) return false;
     const normalized = typed.toLowerCase();
     return !localFilterAllOptions.value.some((option) => option.label.toLowerCase() === normalized);
   });
 
   function openLocalFilter(columnIndex: number, requestedMode: DataGridLocalFilterMode = "local") {
+    typedFilterAsString.value = false;
     options.onOpen?.();
     state.localFilterSearch.value = "";
     const mode = requestedMode === "server" && options.canUseServerColumnFilter.value ? "server" : "local";
@@ -328,6 +331,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   async function applyLocalFilter() {
     const draft = state.localFilterDraft.value;
     if (!draft) return;
+    if (typedFilterAsString.value && canApplyTypedLocalFilterValue.value && !draft.touched) return applyTypedLocalFilterValue();
     if (draft.mode === "server") {
       await applyServerColumnFilter(draft);
       return;
@@ -396,23 +400,24 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     if (!draft) return;
     const columnName = options.getResult().columns[draft.columnIndex];
     if (!columnName) return;
-    const columnInfo = resolveFilterColumnInfo(draft.columnIndex, columnName);
-    const condition = await buildColumnValueFilterCondition({
+    const rawValue = localFilterTypedValue.value;
+    const asString = typedFilterAsString.value;
+    const columnInfo = asString ? { data_type: "text" } : resolveFilterColumnInfo(draft.columnIndex, columnName);
+    const filter = {
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
       compatibilityMode: options.getCompatibilityMode(),
       columnName,
       columnInfo,
-      rawValue: localFilterTypedValue.value,
-    });
-    if (!condition) return;
+    };
+    const condition = asString ? await buildColumnValuesFilterCondition({ ...filter, values: [rawValue] }) : await buildColumnValueFilterCondition({ ...filter, rawValue });
+    if (!condition || state.localFilterDraft.value !== draft || localFilterTypedValue.value !== rawValue || typedFilterAsString.value !== asString) return;
     const next = { ...state.localColumnFilters.value };
     delete next[draft.columnIndex];
     state.localColumnFilters.value = next;
     if (draft.mode === "server") {
       const previousCondition = state.serverColumnFilters.value[draft.columnIndex]?.condition;
-      const rawValue = localFilterTypedValue.value.trim();
-      const value = (/^null$/i.test(rawValue) ? null : parseFilterValue(rawValue, columnInfo, options.resolvedDatabaseType.value)) as CellValue;
+      const value = (asString ? rawValue : /^null$/i.test(rawValue) ? null : parseFilterValue(rawValue, columnInfo, options.resolvedDatabaseType.value)) as CellValue;
       options.whereFilterInput.value = replaceColumnValueFilterCondition(options.whereFilterInput.value, previousCondition, condition);
       state.serverColumnFilters.value = {
         ...state.serverColumnFilters.value,
@@ -472,6 +477,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     localFilterOptions,
     localFilterSort,
     toggleLocalFilterSort,
+    typedFilterAsString,
     localFilterTypedValue,
     canApplyTypedLocalFilterValue,
     serverFilterLoading,

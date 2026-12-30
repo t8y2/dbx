@@ -25,6 +25,8 @@ interface DataGridColumnFilterPopoverProps {
   allOptionsCount: number;
   canApplyTypedValue: boolean;
   typedValue: string;
+  allowTypedFilter?: boolean;
+  typedAsString?: boolean;
   serverLoading: boolean;
   serverError: string;
   serverLimited: boolean;
@@ -40,6 +42,7 @@ const emit = defineEmits<{
   sort: [field: DataGridLocalFilterSort["field"]];
   toggleAll: [];
   toggleValue: [key: string];
+  "update:typedAsString": [value: boolean];
   applyTypedValue: [];
   clear: [];
   close: [];
@@ -78,6 +81,10 @@ const { t } = useI18n();
           :title="props.draftMode === 'local' ? t('grid.searchValuesOrCountTooltip') : undefined"
           @input="emit('update:search', ($event.target as HTMLInputElement).value)"
         />
+        <select v-if="props.allowTypedFilter" class="h-6 max-w-20 rounded border bg-background text-xs" :value="props.typedAsString ? 'string' : 'auto'" :aria-label="t('grid.filterLiteralType')" @change="emit('update:typedAsString', ($event.target as HTMLSelectElement).value === 'string')">
+          <option value="auto">{{ t("grid.filterBuilderValueTypeAuto") }}</option>
+          <option value="string">{{ t("grid.filterBuilderValueTypeString") }}</option>
+        </select>
         <template v-if="props.draftMode === 'local'">
           <div class="flex items-center gap-1 shrink-0">
             <button

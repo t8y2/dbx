@@ -362,6 +362,7 @@ import {
   filterModeIsSupportedForDatabase,
   filterModeNeedsValue,
   filterModeUsesLikePattern,
+  literalLikeModes,
   filterModeUsesList,
   filterModeUsesRange,
   parseFilterValue,
@@ -1662,8 +1663,6 @@ function isStructuredFilterRuleComplete(rule: StructuredFilterRule): boolean {
   return filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value) && filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue);
 }
 
-const literalLikeModes = new Set<FilterMode>(["like", "not-like", "ilike", "not-ilike", "begins-with", "not-begins-with", "ends-with", "not-ends-with"]);
-
 function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridColumnInfo | undefined) {
   if (filterModeUsesLikePattern(rule.mode)) return rule.rawValue;
   if (filterModeUsesList(rule.mode) || !filterModeNeedsValue(rule.mode)) return null;
@@ -1961,6 +1960,7 @@ const {
   localFilterOptions,
   localFilterSort,
   toggleLocalFilterSort,
+  typedFilterAsString,
   localFilterTypedValue,
   canApplyTypedLocalFilterValue,
   serverFilterLoading,
@@ -19121,6 +19121,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :all-options-count="localFilterAllOptions.length"
                           :can-apply-typed-value="canApplyTypedLocalFilterValue"
                           :typed-value="localFilterTypedValue"
+                          :allow-typed-filter="canUseWhereSearch"
+                          v-model:typed-as-string="typedFilterAsString"
                           :server-loading="serverFilterLoading"
                           :server-error="serverFilterError"
                           :server-limited="serverFilterLimited"

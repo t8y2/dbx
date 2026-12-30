@@ -12,6 +12,17 @@ class GenericJdbcDdlBuilderTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
+    void kingbaseMysqlQuotesIdentifiersWithoutRewritingLiteralText() {
+        ArrayNode columns = MAPPER.createArrayNode();
+        columns.addObject().put("name", "a`b").put("data_type", "int").put("is_primary_key", true)
+            .put("comment", "keep \"quotes\"");
+        String ddl = GenericJdbcDdlBuilder.buildTableDdl("app", "order", columns, MAPPER.createArrayNode(),
+            MAPPER.createArrayNode(), null, true);
+        assertEquals("CREATE TABLE `app`.`order` (\n  `a``b` int,\n  PRIMARY KEY (`a``b`)\n);\n"
+            + "\nCOMMENT ON COLUMN `app`.`order`.`a``b` IS 'keep \"quotes\"';\n", ddl);
+    }
+
+    @Test
     void buildTableDdlIncludesTableAndColumnCommentsWithEscaping() {
         ArrayNode columns = MAPPER.createArrayNode();
         ObjectNode id = MAPPER.createObjectNode();

@@ -2922,10 +2922,11 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     // still uses the openGauss splitter. A failed probe is recorded as `Unknown`
     // rather than `None` so the splitter keeps PL/SQL package bodies intact
     // instead of silently falling back to PostgreSQL statement semantics.
-    let compatibility_mode = if config.db_type == DatabaseType::Kingbase {
+    let db_type = crate::query::statement_split_database_type(&config);
+    let compatibility_mode = if db_type == DatabaseType::Kingbase {
         match state.get_or_create_pool(connection_id, Some(database)).await {
             Ok(pool_key) => {
-                match crate::query::connection_sql_compatibility_mode(state, &pool_key, Some(config.db_type)).await {
+                match crate::query::connection_sql_compatibility_mode(state, &pool_key, Some(db_type)).await {
                     Some(mode) => SqlCompatibilityMode::Resolved(mode),
                     None => SqlCompatibilityMode::Unknown,
                 }
@@ -2958,7 +2959,6 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     } else {
         SqlCompatibilityMode::NotApplicable
     };
-    let db_type = crate::query::statement_split_database_type(&config);
     Some(SqlFileImportTarget {
         // Split with the connection's statement-splitting dialect, not its
         // routing `db_type`: a JDBC SQL Server connection keeps control-flow

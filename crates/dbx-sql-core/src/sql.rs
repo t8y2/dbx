@@ -645,7 +645,12 @@ pub fn sql_file_parsing_dialect(
         .join("\n");
     let match_dialect = |url: &str| {
         let fields = format!("{metadata}\n{url}");
-        RULES.iter().find(|(pattern, _)| pattern.is_match(&fields)).map(|(_, db)| *db)
+        // An explicit Kingbase URL was resolved above. Ignore stale Kingbase
+        // driver metadata when a different protocol is configured.
+        RULES
+            .iter()
+            .find(|(pattern, db)| (*db != Kingbase || hidden_url) && pattern.is_match(&fields))
+            .map(|(_, db)| *db)
     };
     let mut dialect = match_dialect(url);
     if dialect == Some(Dameng) && !hidden_url {

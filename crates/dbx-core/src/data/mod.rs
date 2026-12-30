@@ -55,5 +55,5 @@ pub(crate) fn table_read_dialect(
             return DatabaseType::Tdengine;
         }
     }
-    config.db_type
+    crate::connection::sql_database_type(config)
 }

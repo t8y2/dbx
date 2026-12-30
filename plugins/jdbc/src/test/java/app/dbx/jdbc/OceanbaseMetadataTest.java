@@ -21,9 +21,14 @@ class OceanbaseMetadataTest {
     }
 
     private static JsonNode metadata(String product, String[][] values, boolean fail, AtomicInteger statements) throws Exception {
+        return metadata(product, null, true, values, fail, statements);
+    }
+
+    private static JsonNode metadata(String product, String url, boolean autoCommit, String[][] values, boolean fail, AtomicInteger statements) throws Exception {
         DatabaseMetaData jdbc = (DatabaseMetaData) Proxy.newProxyInstance(DatabaseMetaData.class.getClassLoader(), new Class<?>[]{DatabaseMetaData.class},
             (proxy, method, args) -> switch (method.getName()) {
                 case "getDatabaseProductName" -> product;
+                case "getURL" -> url;
                 case "getDatabaseProductVersion" -> "4.2.5.7";
                 default -> defaultValue(method.getReturnType());
             });
@@ -40,7 +45,7 @@ class OceanbaseMetadataTest {
                 case "setQueryTimeout" -> { timeout.set((Integer) args[0]); yield null; }
                 case "executeQuery" -> {
                     assertTrue(timeout.get() > 0 && timeout.get() <= 5);
-                    assertEquals(product.equals("KingbaseES") ? "SHOW database_mode" : "SHOW VARIABLES LIKE 'ob_compatibility_mode'", args[0]);
+                    assertEquals(product.equals("OceanBase") ? "SHOW VARIABLES LIKE 'ob_compatibility_mode'" : "SHOW database_mode", args[0]);
                     if (fail) throw new SQLException("isolated metadata unavailable");
                     yield rows;
                 }
@@ -49,7 +54,7 @@ class OceanbaseMetadataTest {
         Connection connection = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
             (proxy, method, args) -> switch (method.getName()) {
                 case "getMetaData" -> jdbc;
-                case "getAutoCommit" -> true;
+                case "getAutoCommit" -> autoCommit;
                 case "createStatement" -> { statements.incrementAndGet(); yield statement; }
                 case "commit", "rollback", "setAutoCommit" -> throw new AssertionError("Metadata must not change transactions");
                 default -> defaultValue(method.getReturnType());
@@ -97,6 +102,18 @@ class OceanbaseMetadataTest {
         assertFalse(metadata("KingbaseES", new String[][]{{"future"}}, false, new AtomicInteger()).has("compatibilityMode"));
         assertFalse(metadata("KingbaseES", new String[][]{{"pg"}, {"mysql"}}, false, new AtomicInteger()).has("compatibilityMode"));
         assertEquals("KingbaseES", metadata("KingbaseES", new String[0][], true, new AtomicInteger()).path("productName").asText());
+    }
+
+    @Test
+    void kingbaseModeRequiresAnExactUrlOrProductAndSkipsManualTransactions() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        String[][] mode = {{"MYSQL"}};
+        String url = "JDBC:KINGBASE8://localhost/demo";
+        assertFalse(metadata("KingbaseES", url, false, mode, false, calls).has("compatibilityMode"));
+        assertFalse(metadata("PostgreSQL", "jdbc:kingbaseother://localhost/demo", true, mode, false, calls).has("compatibilityMode"));
+        assertEquals(0, calls.get());
+        assertEquals("mysql", metadata("PostgreSQL", url, true, mode, false, calls).path("compatibilityMode").asText());
+        assertEquals(1, calls.get());
     }
 
     @Test

@@ -113,7 +113,8 @@ public final class DbxJdbcPlugin {
         "jdbc:starrocks:",
         "jdbc:doris:",
         "jdbc:postgresql:",
-        "jdbc:kingbase",
+        "jdbc:kingbase:",
+        "jdbc:kingbase8:",
         "jdbc:highgo:",
         "jdbc:uxdb:",
         "jdbc:vastbase:"
@@ -888,7 +889,10 @@ public final class DbxJdbcPlugin {
             case "connectionParameters" -> MAPPER.valueToTree(connectionParameters(connection));
             case "testConnection" -> connectionTestResult(openConnection(connection));
             case "connect" -> {
-                openConnection(connection);
+                Connection opened = openConnection(connection);
+                if (isKingbaseUrl(optionalText(connection, "connection_string"))) {
+                    yield connectionTestResult(opened);
+                }
                 ObjectNode result = MAPPER.createObjectNode();
                 result.put("ok", true);
                 yield result;
@@ -1121,7 +1125,8 @@ public final class DbxJdbcPlugin {
         "jdbc:starrocks:",
         "jdbc:doris:",
         "jdbc:clickhouse:",
-        "jdbc:kingbase",
+        "jdbc:kingbase:",
+        "jdbc:kingbase8:",
         "jdbc:gaussdb:",
         "jdbc:opengauss:",
         "jdbc:h2:",
@@ -3174,7 +3179,7 @@ public final class DbxJdbcPlugin {
     static JdbcDriverQuirks driverQuirks(JsonNode connection) {
         String url = optionalText(connection, "connection_string");
         for (JdbcDriverQuirkRule rule : DRIVER_QUIRK_RULES) {
-            if (urlMatchesPrefix(url, rule.urlPrefix())) {
+            if (rule.quirks() == KINGBASE_QUIRKS ? isKingbaseUrl(url) : urlMatchesPrefix(url, rule.urlPrefix())) {
                 return rule.quirks();
             }
         }
@@ -4674,7 +4679,7 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean isKingbaseUrl(String url) {
-        return urlMatchesPrefix(url, "jdbc:kingbase");
+        return urlMatchesPrefix(url, "jdbc:kingbase:") || urlMatchesPrefix(url, "jdbc:kingbase8:");
     }
 
     // --- Zenith (GaussDB 100) metadata methods ---
@@ -6029,6 +6034,21 @@ public final class DbxJdbcPlugin {
             throw new SQLException("Object source not found");
         }
 
+        if (isKingbaseUrl(optionalText(connection, "connection_string")) && "VIEW".equals(normalizeObjectType(objectType))) {
+            String owner = kingbaseEffectiveSchema(conn, schema);
+            try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT view_definition FROM information_schema.views WHERE table_schema = ? AND table_name = ?")) {
+                ps.setString(1, owner);
+                ps.setString(2, name);
+                try (ResultSet rows = ps.executeQuery()) {
+                    String definition = rows.next() ? rows.getString(1) : null;
+                    if (definition == null || definition.isBlank()) throw new SQLException("View definition unavailable");
+                    return MAPPER.createObjectNode().put("name", name).put("schema", owner)
+                        .put("object_type", objectType).put("source", definition);
+                }
+            }
+        }
+
         if (isSybaseConnection(connection) && "VIEW".equals(normalizeObjectType(objectType))) {
             return sybaseViewObjectSource(connection, conn, database, schema, name, objectType);
         }
@@ -6284,6 +6304,8 @@ public final class DbxJdbcPlugin {
      */
     private static JsonNode genericTableObjectSource(JsonNode connection, String database, String schema, String table)
         throws SQLException {
+        boolean kingbase = isKingbaseUrl(optionalText(connection, "connection_string"));
+        if (kingbase) schema = kingbaseEffectiveSchema(openConnection(connection), schema);
         JsonNode columns = getColumns(connection, database, schema, table);
         if (!columns.isArray() || columns.isEmpty()) {
             throw new SQLException("Object source not found");
@@ -6304,13 +6326,16 @@ public final class DbxJdbcPlugin {
             tableComment = findGenericTableComment(meta, catalog, schemaPattern, table, isSybaseConnection(connection));
         }
 
+        boolean backticks = kingbase && "mysql".equalsIgnoreCase(
+            connection.path("database_info").path("compatibilityMode").asText());
         String source = GenericJdbcDdlBuilder.buildTableDdl(
             emptyToNull(schema) != null ? schema : emptyToNull(database),
             table,
             columns,
             indexes,
             foreignKeys,
-            tableComment
+            tableComment,
+            backticks
         );
         ObjectNode item = MAPPER.createObjectNode();
         item.put("name", table);

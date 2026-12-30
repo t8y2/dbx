@@ -2824,7 +2824,7 @@ fn external_driver_statistics_dialect(config: &ConnectionConfig) -> Option<Exter
     if config.db_type == DatabaseType::Oracle || is_oracle_external_driver_config(config) {
         return Some(ExternalDriverStatisticsDialect::Oracle);
     }
-    match config.db_type {
+    match crate::connection::sql_database_type(config) {
         DatabaseType::Dameng => return Some(ExternalDriverStatisticsDialect::Dameng),
         DatabaseType::Kingbase => return Some(ExternalDriverStatisticsDialect::Kingbase),
         // Generic JDBC connections carry no vendor in `db_type`; sniff the URL.
@@ -2834,8 +2834,6 @@ fn external_driver_statistics_dialect(config: &ConnectionConfig) -> Option<Exter
     let url = config.connection_string.as_deref().map(str::trim).filter(|url| !url.is_empty())?.to_ascii_lowercase();
     if url.starts_with("jdbc:dm:") || url.starts_with("jdbc:dm6:") {
         Some(ExternalDriverStatisticsDialect::Dameng)
-    } else if url.starts_with("jdbc:kingbase") {
-        Some(ExternalDriverStatisticsDialect::Kingbase)
     } else {
         None
     }
@@ -5033,6 +5031,10 @@ done
 
         config.connection_string = Some("jdbc:kingbase8://127.0.0.1:54321/app".to_string());
         assert_eq!(external_driver_statistics_dialect(&config), Some(ExternalDriverStatisticsDialect::Kingbase));
+
+        assert!(external_driver_uses_generic_ddl(&config));
+        config.connection_string = Some("jdbc:kingbaseother://localhost/app".into());
+        assert_eq!(external_driver_statistics_dialect(&config), None);
 
         // Vendors without statistics SQL keep the previous "no statistics" behaviour.
         config.connection_string = Some("jdbc:hive2://127.0.0.1:10000/default".to_string());
@@ -13122,7 +13124,7 @@ async fn get_table_ddl_core_with_options(
             if is_oracle_external_driver_config(config) {
                 DatabaseType::Oracle
             } else {
-                config.db_type
+                crate::connection::sql_database_type(config)
             }
         });
         // Kingbase MySQL compatibility mode reports a backtick identifier
@@ -13157,7 +13159,7 @@ async fn get_table_ddl_core_with_options(
                 .await,
             ));
         }
-        if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
+        if database_type == Some(DatabaseType::Kingbase) {
             return Ok(sanitize_ddl_string(
                 enrich_kingbase_view_ddl_with_comments(
                     state,

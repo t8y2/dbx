@@ -3,6 +3,8 @@
   ["jdbc:kingbase://server/test", "jdbc", "kingbase"],
   ["", "jdbc", "kingbase", "com.kingbase8.Driver"],
   ["jdbc:postgresql://server/kingbase", "jdbc", "postgres"],
+  ["jdbc:postgresql://server/db", "jdbc", "postgres", "com.kingbase8.Driver"],
+  ["jdbc:h2:mem:test", "jdbc", "h2", "com.kingbase.Driver"],
   ["", "", "sqlserver", "net.sourceforge.jtds.jdbc.Driver"],
   ["__DBX_SAVED_CREDENTIAL__:connection", "", "sqlserver", " NET.SOURCEFORGE.JTDS.JDBC.DRIVER "],
   ["jdbc:jtds:sybase://db", "", "sqlserver", "net.sourceforge.jtds.jdbc.Driver"],

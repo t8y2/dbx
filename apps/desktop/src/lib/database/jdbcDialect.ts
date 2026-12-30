@@ -59,7 +59,8 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     .filter(Boolean)
     .join("\n");
   if (!haystack) return undefined;
-  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
+  // A driver class left over from editing a connection cannot override its explicit URL.
+  return JDBC_DIALECT_MATCHERS.find(({ type, pattern }) => pattern.test(type === "kingbase" && connectionString && !savedUrl ? connectionString : haystack))?.type;
 }
 
 // A missing or redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,

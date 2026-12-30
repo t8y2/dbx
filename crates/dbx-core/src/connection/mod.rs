@@ -1655,6 +1655,53 @@ pub fn prestosql_jdbc_config_for_endpoint(
     Ok(jdbc_config)
 }
 
+/// SQL semantics only. Pool creation, capabilities and error recovery still
+/// use the configured transport, including for a custom Kingbase JDBC driver.
+pub(crate) fn sql_database_type(config: &ConnectionConfig) -> DatabaseType {
+    use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
+    if config.db_type != DatabaseType::Jdbc
+        || config.driver_profile.as_deref().is_some_and(|p| p.trim().eq_ignore_ascii_case("gbase8s"))
+    {
+        return config.db_type;
+    }
+    let url = config.connection_string.as_deref().unwrap_or_default().trim();
+    if jdbc_dialect_hint(config) == Some(JdbcDialectHint::Kingbase)
+        || ((url.is_empty() || url.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+            && config.jdbc_driver_class.as_deref().is_some_and(|name| {
+                ["com.kingbase8.Driver", "com.kingbase.Driver"]
+                    .iter()
+                    .any(|class| name.trim().eq_ignore_ascii_case(class))
+            }))
+    {
+        DatabaseType::Kingbase
+    } else {
+        config.db_type
+    }
+}
+
+fn connected_external_driver_config(config: &ConnectionConfig, response: &serde_json::Value) -> Arc<ConnectionConfig> {
+    let mut current = config.clone();
+    if current.db_type == DatabaseType::Jdbc && sql_database_type(config) == DatabaseType::Kingbase {
+        // The saved mode may describe a different database. Older plugins
+        // return only {ok: true}, in which case use the unknown-mode profile.
+        current.database_info = database_info_from_protocol_value(response);
+    }
+    Arc::new(current)
+}
+
+pub(crate) fn kingbase_jdbc_identifier_quote(config: &ConnectionConfig) -> &'static str {
+    if config
+        .database_info
+        .as_ref()
+        .and_then(|info| info.compatibility_mode.as_deref())
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("mysql"))
+    {
+        "`"
+    } else {
+        "\""
+    }
+}
+
 pub fn gaussdb_uses_m_jdbc_driver(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Gaussdb
         && config
@@ -2962,9 +3009,9 @@ impl AppState {
             .invoke_with_timeout::<serde_json::Value>("connect", params, Some(external_driver_connect_timeout(config)))
             .await;
         match result {
-            Ok(_) => Ok(PoolKind::ExternalDriver {
+            Ok(response) => Ok(PoolKind::ExternalDriver {
                 driver_id: driver_id.to_string(),
-                config: Arc::new(config.clone()),
+                config: connected_external_driver_config(config, &response),
                 session,
             }),
             Err(error) => {
@@ -7939,6 +7986,9 @@ impl AppState {
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
+                if sql_database_type(&config) == DatabaseType::Kingbase {
+                    return Ok(Some(kingbase_jdbc_identifier_quote(&config).to_string()));
+                }
                 let response = session
                     .invoke_with_timeout::<db::QueryResult>(
                         "executeQuery",
@@ -11253,6 +11303,27 @@ mod tests {
 
         config.connect_timeout_secs = 45;
         assert_eq!(agent_connect_timeout(&config).as_secs(), 45);
+    }
+
+    #[test]
+    fn kingbase_jdbc_mode_is_bound_to_the_connected_pool() {
+        use super::{connected_external_driver_config, kingbase_jdbc_identifier_quote, DatabaseConnectionInfo};
+        let mut config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"kb", "name":"kb", "db_type":"jdbc", "host":"localhost", "port":54321,
+            "username":"", "password":"", "connection_string":"jdbc:kingbase8://localhost/demo"
+        }))
+        .unwrap();
+        config.database_info =
+            Some(DatabaseConnectionInfo { compatibility_mode: Some("pg".into()), ..Default::default() });
+        let mysql = connected_external_driver_config(
+            &config,
+            &serde_json::json!({"databaseInfo":{"compatibilityMode":"mysql"}}),
+        );
+        let older = connected_external_driver_config(&config, &serde_json::json!({"ok":true}));
+        assert_eq!(kingbase_jdbc_identifier_quote(&mysql), "`");
+        assert!(older.database_info.is_none());
+        assert_eq!(kingbase_jdbc_identifier_quote(&older), "\"");
+        assert_eq!(config.database_info.unwrap().compatibility_mode.as_deref(), Some("pg"));
     }
 
     #[test]

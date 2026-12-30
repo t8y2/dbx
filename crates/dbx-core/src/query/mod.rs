@@ -1036,8 +1036,12 @@ pub(crate) async fn manual_transaction_idle_timeout(state: &AppState, connection
 }
 
 async fn connection_database_type(state: &AppState, connection_id: &str) -> Option<DatabaseType> {
-    let configs = state.configs.read().await;
-    configs.get(connection_id).map(|config| config.db_type)
+    state.configs.read().await.get(connection_id).map(crate::connection::sql_database_type)
+}
+
+// Recovery and replay decisions depend on the actual driver, not the SQL grammar.
+async fn connection_transport_type(state: &AppState, connection_id: &str) -> Option<DatabaseType> {
+    state.configs.read().await.get(connection_id).map(|config| config.db_type)
 }
 
 async fn connection_statement_split_database_type(state: &AppState, connection_id: &str) -> Option<DatabaseType> {
@@ -1052,7 +1056,9 @@ async fn connection_statement_split_database_type(state: &AppState, connection_i
 /// keeps top-level control-flow batches whole (#13514). Both mappings only change
 /// statement-splitting semantics; the connection's `db_type` still routes the query.
 pub fn statement_split_database_type(config: &ConnectionConfig) -> DatabaseType {
-    if crate::schema::is_oracle_external_driver_config(config) {
+    if crate::connection::sql_database_type(config) == DatabaseType::Kingbase {
+        DatabaseType::Kingbase
+    } else if crate::schema::is_oracle_external_driver_config(config) {
         DatabaseType::Oracle
     } else if crate::schema::is_sqlserver_external_driver_config(config) {
         DatabaseType::SqlServer
@@ -1075,8 +1081,15 @@ pub(crate) async fn connection_sql_compatibility_mode(
     db_type: Option<DatabaseType>,
 ) -> Option<String> {
     if db_type == Some(DatabaseType::Kingbase) {
-        let Some(PoolKind::Agent(client)) = state.pool_handle(pool_key).await else { return None };
-        return client.compatibility_mode().map(str::to_owned);
+        return match state.pool_handle(pool_key).await {
+            Some(PoolKind::Agent(client)) => client.compatibility_mode().map(str::to_owned),
+            Some(PoolKind::ExternalDriver { config, .. })
+                if crate::connection::sql_database_type(&config) == DatabaseType::Kingbase =>
+            {
+                config.database_info.as_ref().and_then(|info| info.compatibility_mode.clone())
+            }
+            _ => None,
+        };
     }
     if db_type != Some(DatabaseType::OpenGauss) {
         return None;
@@ -1117,13 +1130,7 @@ async fn connection_mysql_catalog_dialect_for_pool_key(
 
 async fn connection_database_type_for_pool_key(state: &AppState, pool_key: &str) -> Option<DatabaseType> {
     let configs = state.configs.read().await;
-    configs
-        .iter()
-        .filter(|(connection_id, _)| {
-            pool_key.strip_prefix(connection_id.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
-        })
-        .max_by_key(|(connection_id, _)| connection_id.len())
-        .map(|(_, config)| config.db_type)
+    crate::connection::config_for_pool_key(pool_key, &configs).map(crate::connection::sql_database_type)
 }
 
 fn normalize_execution_schema(schema: Option<&str>) -> Option<&str> {
@@ -3424,6 +3431,21 @@ pub(crate) fn external_driver_query_params(
     schema: Option<&str>,
     options: &QueryExecutionOptions,
 ) -> serde_json::Value {
+    // Both ordinary queries and pinned transactions pass through here.
+    let qualified;
+    let sql = if config.db_type == DatabaseType::Jdbc
+        && crate::connection::sql_database_type(config) == DatabaseType::Kingbase
+    {
+        qualified = sql_for_execution_context_with_identifier_quote(
+            Some(DatabaseType::Kingbase),
+            sql,
+            schema,
+            Some(crate::connection::kingbase_jdbc_identifier_quote(config)),
+        );
+        qualified.as_str()
+    } else {
+        sql
+    };
     let mut params = serde_json::json!({
         "connection": config,
         "sql": sql,
@@ -3828,7 +3850,12 @@ async fn execute_sql_statement_with_options_typed_inner(
         }
     }
 
-    let action = result.as_ref().err().map(|error| query_execution_error_action(db_type, sql, error));
+    let transport = if result.is_err() && db_type == Some(DatabaseType::Kingbase) {
+        connection_transport_type(state, connection_id).await
+    } else {
+        db_type
+    };
+    let action = result.as_ref().err().map(|error| query_execution_error_action(transport, sql, error));
     if let Some(initial_error) = result.as_ref().err() {
         if let Some(recovered) = recover_postgres_create_table_after_connection_error(
             state,
@@ -3871,7 +3898,7 @@ async fn execute_sql_statement_with_options_typed_inner(
         Some(PoolErrorAction::Discard) => {
             // Agent execution owns structured quarantine/runtime replacement before
             // returning. Native drivers retain the existing caller-side cleanup.
-            if !db_type.is_some_and(|db_type| database_capabilities::is_agent_type(&db_type)) {
+            if !transport.is_some_and(|driver| database_capabilities::is_agent_type(&driver)) {
                 state.remove_pool_by_key(&pool_key).await;
             }
             with_sql_context(result)
@@ -5177,7 +5204,8 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     }
                 }
                 Err(error) => {
-                    let action = query_execution_error_action(db_type, stmt, &error);
+                    let transport = connection_transport_type(state, connection_id).await;
+                    let action = query_execution_error_action(transport, stmt, &error);
                     let result = error_query_result(error.clone().into_legacy_string());
                     let backend_error = error.into_backend_error();
                     report_execute_multi_progress(
@@ -6602,7 +6630,7 @@ async fn execute_statements_inner(
                 total_affected += result.affected_rows;
             }
             Err(e) => {
-                let db_type = connection_database_type(state, connection_id).await;
+                let db_type = connection_transport_type(state, connection_id).await;
                 match pool_error_action(db_type, &e) {
                     PoolErrorAction::ReconnectAndRetry => {
                         let db_opt = if database.is_empty() { None } else { Some(database) };
@@ -13770,6 +13798,61 @@ for line in sys.stdin:
         let plan = query_execution_plan(sql, Some(DatabaseType::SqlServer), true);
 
         assert_eq!(plan.statements, vec!["DECLARE @x TABLE (id INT);\nINSERT INTO @x VALUES (1);", "SELECT 2;"]);
+    }
+
+    #[tokio::test]
+    async fn kingbase_jdbc_uses_server_dialect_without_changing_transport() {
+        let directory = tempfile::tempdir().unwrap();
+        let state =
+            AppState::new(crate::persistence::test_storage::open(&directory.path().join("test.db")).await.unwrap());
+        let mut config = test_connection_config(DatabaseType::Jdbc);
+        config.connection_string = Some("JDBC:KINGBASE8://localhost/app".into());
+        config.driver_profile = Some("jdbc".into());
+        config.database_info = Some(crate::models::connection::DatabaseConnectionInfo {
+            compatibility_mode: Some("mysql".into()),
+            ..Default::default()
+        });
+        state.configs.write().await.insert(config.id.clone(), config.clone());
+        let kind = connection_database_type(&state, &config.id).await;
+        assert_eq!(kind, Some(DatabaseType::Kingbase));
+        assert_eq!(connection_transport_type(&state, &config.id).await, Some(DatabaseType::Jdbc));
+        assert_eq!(connection_database_type_for_pool_key(&state, "conn-1:app:session:tab").await, kind);
+        assert_eq!(crate::data::table_read_dialect(&config), DatabaseType::Kingbase);
+        assert_eq!(connection_statement_split_database_type(&state, &config.id).await, kind);
+        let opts = QueryExecutionOptions { page_size: Some(50), ..Default::default() };
+        let params = external_driver_query_params(&config, "SELECT * FROM t", "app", Some("sales-2026"), &opts);
+        assert_eq!(params["connection"]["db_type"], "jdbc");
+        assert_eq!(params["sql"], "SELECT * FROM `sales-2026`.t");
+        assert_eq!(params["pageSize"], 50);
+        let multiple = options_for_sequential_statements(&opts, 2, kind);
+        assert_eq!((multiple.page_size, multiple.max_rows), (None, Some(50)));
+    }
+
+    #[test]
+    fn kingbase_jdbc_mode_selects_the_same_script_boundaries_as_native() {
+        let mut config = test_connection_config(DatabaseType::Jdbc);
+        config.connection_string = Some("jdbc:kingbase://localhost/app".into());
+        let grammar = statement_split_database_type(&config);
+        for (mode, sql) in [
+            ("oracle", "BEGIN\n NULL;\n NULL;\nEND;\n/\nSELECT 1;"),
+            ("mysql", "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\nDELIMITER ;\nSELECT 3;"),
+            ("pg", "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; SELECT 2;"),
+            ("sqlserver", "CREATE PROCEDURE p AS\nBEGIN\n SELECT 1;\n SELECT 2;\nEND\nGO\nSELECT 3;"),
+        ] {
+            let plan = query_execution_plan_with_compatibility(sql, Some(grammar), false, Some(mode));
+            let native = crate::sql::split_sql_statements_for_database_with_compatibility(
+                sql,
+                DatabaseType::Kingbase,
+                Some(mode),
+            );
+            assert_eq!(plan.statements, native, "{mode}");
+            assert_eq!(plan.statements.len(), 2, "{mode}");
+        }
+        config.connection_string = Some("jdbc:h2:mem:kingbase".into());
+        config.jdbc_driver_class = Some("com.kingbase8.Driver".into());
+        assert_eq!(statement_split_database_type(&config), DatabaseType::Jdbc);
+        let params = external_driver_query_params(&config, "SELECT * FROM t", "app", Some("s"), &Default::default());
+        assert_eq!(params["sql"], "SELECT * FROM t");
     }
 
     #[test]

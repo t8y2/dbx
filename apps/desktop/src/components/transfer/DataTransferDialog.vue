@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { MetadataResultCache } from "@/lib/metadata/metadataResultCache";
+import { createObjectBrowserRowsCacheWriteToken } from "@/lib/table/objectBrowserRowsCache";
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
@@ -847,7 +848,9 @@ async function loadObjects(isCancelled: () => boolean = () => false, refresh = f
   const catalog = sourceCatalog.value || undefined;
   const schemaValue = sourceSchema.value;
   const generation = store.metadataGenerationFor(connectionId, database);
-  const scope = { kind: "transferObjects", connectionId, database, schema: schemaValue, extra: { catalog, generation } };
+  // 建删对象及刷新会使对应对象列表失效，但不一定改变连接的生命周期代次。
+  const objectToken = createObjectBrowserRowsCacheWriteToken({ connectionId, database, schema: schemaValue || database, catalog });
+  const scope = { kind: "transferObjects", connectionId, database, schema: schemaValue, extra: { catalog, generation, objectGeneration: objectToken.generation } };
   const isStale = () => loadId !== objectLoadId || isCancelled() || sourceConnectionId.value !== connectionId || sourceDatabase.value !== databaseOption || (sourceCatalog.value || undefined) !== catalog || sourceSchema.value !== schemaValue;
   const publish = (groups: Partial<Record<TransferObjectKind, string[]>>) => {
     objectGroups.value = groups;
@@ -897,7 +900,7 @@ async function loadObjects(isCancelled: () => boolean = () => false, refresh = f
         failures.push(`${kind}: ${String(error)}`);
       }
     }
-    if (isStale() || generation !== store.metadataGenerationFor(connectionId, database)) return;
+    if (isStale() || generation !== store.metadataGenerationFor(connectionId, database) || objectToken.generation !== createObjectBrowserRowsCacheWriteToken(objectToken.scope).generation) return;
     if (failures.length) {
       objectCache.invalidate({ connectionId, database, schema: schemaValue });
       if (refresh || mongo || transferDatabaseTypeForConnection(config) === "xugu") toast(failures.join("\n"), 8000);

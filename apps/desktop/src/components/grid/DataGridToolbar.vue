@@ -98,9 +98,12 @@ function actionLabelClass(action: DataGridToolbarActionKey) {
 
     <Tooltip v-if="isDataGridToolbarCapabilityVisible(refresh)">
       <TooltipTrigger as-child>
-        <Button data-toolbar-action="refresh" :aria-label="refresh?.label" variant="ghost" size="sm" :class="actionButtonClass('refresh')" :disabled="isDataGridToolbarCapabilityDisabled(refresh)" @click="void triggerDataGridToolbarAction(refresh)">
-          <Loader2 v-if="refresh.loading" class="data-grid-topbar-action-icon h-3 w-3 animate-spin" />
-          <RefreshCcw v-else class="data-grid-topbar-action-icon h-3 w-3" />
+        <Button data-toolbar-action="refresh" :aria-label="refresh?.label" :aria-busy="refresh.loading || undefined" variant="ghost" size="sm" :class="actionButtonClass('refresh')" :disabled="isDataGridToolbarCapabilityDisabled(refresh)" @click="void triggerDataGridToolbarAction(refresh)">
+          <!-- Keep the icon slot mounted so loading does not trigger toolbar overflow measurements. -->
+          <span class="data-grid-topbar-action-icon size-3.5 overflow-hidden" aria-hidden="true">
+            <Loader2 v-show="refresh.loading" class="size-full animate-spin" />
+            <RefreshCcw v-show="!refresh.loading" class="size-full" />
+          </span>
           <span class="data-grid-topbar-action-label" :class="actionLabelClass('refresh')">{{ refresh.label }}</span>
         </Button>
       </TooltipTrigger>

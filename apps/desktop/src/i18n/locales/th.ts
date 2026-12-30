@@ -2312,6 +2312,7 @@ export default withEnglishFallback({
     watermarkCustom: "กำหนดเอง",
     watermarkOff: "ปิด",
     watermarkAutoHint: "โหมดอัตโนมัติจะแสดงลายน้ำเริ่มต้นบนฐานข้อมูลที่ใช้ในสภาพแวดล้อมจริง",
+    watermarkUseNote: "ใช้บันทึกการเชื่อมต่อ",
     watermarkText: "ข้อความ",
     watermarkFontSize: "ขนาดตัวอักษร",
     watermarkPreview: "ตัวอย่าง",

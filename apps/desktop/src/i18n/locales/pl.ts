@@ -2163,6 +2163,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
     disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
     oraclePasswordExpiredHint: "Hasło tego konta Oracle wygasło (ORA-28001). Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
+    watermarkUseNote: "Użyj notatek połączenia",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

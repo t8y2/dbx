@@ -1928,6 +1928,7 @@ export default withEnglishFallback({
     watermarkCustom: "自訂",
     watermarkOff: "關閉",
     watermarkAutoHint: "自動模式會在正式環境資料庫顯示預設浮水印。",
+    watermarkUseNote: "使用連線備註",
     watermarkText: "文字",
     watermarkFontSize: "字級",
     watermarkPreview: "預覽",

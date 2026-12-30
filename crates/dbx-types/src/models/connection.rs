@@ -212,6 +212,8 @@ pub enum ConnectionWatermarkMode {
 pub struct ConnectionWatermark {
     pub mode: ConnectionWatermarkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_note: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<u16>,
@@ -3645,6 +3647,7 @@ mod tests {
         for watermark in [
             serde_json::json!({"mode": "auto"}),
             serde_json::json!({"mode": "custom", "text": "UAT", "font_size": 48, "color": "#4488aa"}),
+            serde_json::json!({"mode": "custom", "use_note": true}),
             serde_json::json!({"mode": "off"}),
         ] {
             value["watermark"] = watermark.clone();

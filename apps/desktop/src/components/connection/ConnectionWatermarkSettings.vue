@@ -2,18 +2,19 @@
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CONNECTION_WATERMARK_MAX_FONT_SIZE, CONNECTION_WATERMARK_MAX_TEXT_LENGTH, CONNECTION_WATERMARK_MIN_FONT_SIZE, resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
 import type { ConnectionWatermarkConfig, ConnectionWatermarkMode } from "@/types/database";
 
-const props = defineProps<{ connectionName: string }>();
+const props = defineProps<{ connectionName: string; connectionNote?: string }>();
 const watermark = defineModel<ConnectionWatermarkConfig>();
 const { t } = useI18n();
 const id = useId();
 const mode = computed(() => watermark.value?.mode ?? "auto");
-const preview = computed(() => resolveConnectionWatermark({ name: props.connectionName, watermark: watermark.value }, false));
+const preview = computed(() => resolveConnectionWatermark({ name: props.connectionName, note: props.connectionNote, watermark: watermark.value }, false));
 
 function updateMode(mode: ConnectionWatermarkMode) {
   watermark.value = { ...watermark.value, mode };
@@ -43,8 +44,12 @@ function updateCustom(patch: Partial<Omit<ConnectionWatermarkConfig, "mode">>) {
     </div>
     <template v-if="mode === 'custom' && preview">
       <div class="grid grid-cols-4 items-center gap-x-4 gap-y-3">
-        <Label :for="`${id}-text`" class="justify-self-end text-right">{{ t("connection.watermarkText") }}</Label>
-        <Input :id="`${id}-text`" class="col-span-3" :maxlength="CONNECTION_WATERMARK_MAX_TEXT_LENGTH" :model-value="watermark?.text ?? ''" :placeholder="connectionName.trim() || t('connection.name')" @update:model-value="updateCustom({ text: String($event) })" />
+        <Label :for="`${id}-note`" class="justify-self-end text-right">{{ t("connection.watermarkUseNote") }}</Label>
+        <Switch :id="`${id}-note`" class="col-span-3" :model-value="watermark?.use_note ?? false" @update:model-value="updateCustom({ use_note: $event })" />
+        <template v-if="!watermark?.use_note">
+          <Label :for="`${id}-text`" class="justify-self-end text-right">{{ t("connection.watermarkText") }}</Label>
+          <Input :id="`${id}-text`" class="col-span-3" :maxlength="CONNECTION_WATERMARK_MAX_TEXT_LENGTH" :model-value="watermark?.text ?? ''" :placeholder="connectionName.trim() || t('connection.name')" @update:model-value="updateCustom({ text: String($event) })" />
+        </template>
         <Label :for="`${id}-size`" class="justify-self-end text-right">{{ t("connection.watermarkFontSize") }}</Label>
         <div class="col-span-3 flex items-center gap-3">
           <input :id="`${id}-size`" type="range" class="min-w-0 flex-1 accent-primary" :min="CONNECTION_WATERMARK_MIN_FONT_SIZE" :max="CONNECTION_WATERMARK_MAX_FONT_SIZE" :value="preview.fontSize" @input="updateCustom({ font_size: ($event.target as HTMLInputElement).valueAsNumber })" />

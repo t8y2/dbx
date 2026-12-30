@@ -11598,7 +11598,7 @@ function openExternalUrl(url: string) {
                     <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.etcdGrpcMaxInboundHint") }}</p>
                   </div>
                 </section>
-                <ConnectionWatermarkSettings v-model="form.watermark" :connection-name="form.name" />
+                <ConnectionWatermarkSettings v-model="form.watermark" :connection-name="form.name" :connection-note="form.note" />
                 <section class="connection-advanced-section grid content-start gap-4 rounded-lg border p-4">
                   <h3 class="text-base font-bold">{{ t("connection.advancedOperationProtection") }}</h3>
                   <div class="grid grid-cols-4 items-center gap-4">

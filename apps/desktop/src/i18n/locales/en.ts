@@ -2546,6 +2546,7 @@ export default {
     watermarkCustom: "Custom",
     watermarkOff: "Off",
     watermarkAutoHint: "Automatic shows the default watermark for production databases.",
+    watermarkUseNote: "Use connection notes",
     watermarkText: "Text",
     watermarkFontSize: "Font size",
     watermarkPreview: "Preview",

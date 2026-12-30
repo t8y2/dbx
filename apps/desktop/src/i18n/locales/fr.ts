@@ -2411,6 +2411,7 @@ export default withEnglishFallback({
     watermarkMode: "Mode",
     watermarkOff: "Désactivé",
     watermarkPreview: "Aperçu",
+    watermarkUseNote: "Utiliser les notes de connexion",
     watermarkText: "Texte",
     writeTimeout: "Délai d'écriture (secondes)",
     writeTimeoutHint: "0 = sans limite (recommandé). Une fois défini, le client cesse d'attendre mais n'annule jamais l'instruction — vérifiez les données avant de réessayer.",

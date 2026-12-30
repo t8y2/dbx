@@ -2067,6 +2067,7 @@ export default withEnglishFallback({
     watermarkCustom: "사용자 지정",
     watermarkOff: "끄기",
     watermarkAutoHint: "자동 모드에서는 운영 데이터베이스에 기본 워터마크가 표시됩니다.",
+    watermarkUseNote: "연결 메모 사용",
     watermarkText: "텍스트",
     watermarkFontSize: "글꼴 크기",
     watermarkPreview: "미리보기",

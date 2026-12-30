@@ -2011,6 +2011,7 @@ export default withEnglishFallback({
     watermarkCustom: "Personalizado",
     watermarkOff: "Desactivado",
     watermarkAutoHint: "El modo automático muestra la marca de agua predeterminada en las bases de datos de producción.",
+    watermarkUseNote: "Usar notas de conexión",
     watermarkText: "Texto",
     watermarkFontSize: "Tamaño de fuente",
     watermarkPreview: "Vista previa",

@@ -1869,6 +1869,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",
     disconnectAllFailed: "Bağlantıların ayrılması uğursuz oldu: {failures}",
     oraclePasswordExpiredHint: "Bu Oracle hesabının parolu müddəti bitib (ORA-28001). Zəhmət olmasa açılan pəncərədə yeni parol təyin edin və ya serverdə parolu sıfırlayıb yenidən cəhd edin.",
+    watermarkUseNote: "Əlaqə qeydlərindən istifadə et",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

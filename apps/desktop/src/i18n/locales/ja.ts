@@ -2085,6 +2085,7 @@ export default withEnglishFallback({
     watermarkCustom: "カスタム",
     watermarkOff: "オフ",
     watermarkAutoHint: "自動モードでは本番データベースに既定の透かしが表示されます。",
+    watermarkUseNote: "接続メモを使用",
     watermarkText: "テキスト",
     watermarkFontSize: "フォントサイズ",
     watermarkPreview: "プレビュー",

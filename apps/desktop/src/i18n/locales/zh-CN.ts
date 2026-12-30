@@ -2480,6 +2480,7 @@ export default withEnglishFallback({
     watermarkCustom: "自定义",
     watermarkOff: "关闭",
     watermarkAutoHint: "自动模式会在生产数据库显示默认水印。",
+    watermarkUseNote: "使用连接备注",
     watermarkText: "文字",
     watermarkFontSize: "字号",
     watermarkPreview: "预览",

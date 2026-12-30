@@ -1,6 +1,6 @@
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { sqlDiagnosticsPolicy } from "@/lib/settings/sqlSemanticDiagnostics";
-import { onBeforeUnmount, type ShallowRef, type ComputedRef } from "vue";
+import { onBeforeUnmount, shallowRef, type ShallowRef, type ComputedRef } from "vue";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { useConnectionStore } from "@/stores/connectionStore";
 import type { QueryEditorProps, CompletionMetadataScope } from "./queryEditorTypes";
@@ -21,7 +21,7 @@ import { lineColumnToOffset, sqlErrorDecorationRange as resolveSqlErrorDecoratio
 import { sqlErrorEditorRange } from "@/lib/sql/errorPosition";
 import { analyzeMysqlRoutineSyntax, supportsMysqlRoutineSyntaxDiagnostics } from "@/lib/sql/mysqlRoutineSyntaxDiagnostics";
 import { duplicateResultColumns } from "@/lib/sql/duplicateResultColumns";
-import { buildOracleSyntaxDiagnostics } from "@/lib/sql/oracleSyntaxDiagnostics";
+import { buildOracleSyntaxDiagnostics, limitOracleInsertDiagnostics, oracleInsertDiagnostics, supportsOracleSyntaxDiagnostics, type OracleInsertIssue } from "@/lib/sql/oracleSyntaxDiagnostics";
 import { buildSqlServerRoutineSyntaxDiagnostics } from "@/lib/sql/sqlServerRoutineSyntaxDiagnostics";
 import { needsDiagnosticCaretReanchor } from "@/lib/editor/queryEditorDiagnosticCaretAnchor";
 import { metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
@@ -81,6 +81,7 @@ interface QueryEditorDiagnosticsOptions {
   sqlSyntaxDialect?: () => QueryEditorProps["syntaxDialect"];
   queryEditorSelectionLanguage: () => "sql" | "text";
   duplicateColumnMessage: (name: string) => string;
+  oracleInsertMessage: (issue: OracleInsertIssue, text: string) => string;
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
   unknownObjectHighlightEnabled: boolean;
@@ -97,6 +98,8 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
   const SQL_UNKNOWN_OBJECT_HIGHLIGHT_ENABLED = options.unknownObjectHighlightEnabled;
   const MAX_SEMANTIC_DIAGNOSTIC_COLUMN_TABLES = 4;
   let semanticDiagnostics: SqlSemanticDiagnostic[] = [];
+  const errorMarkers = shallowRef<{ from: number; top: number; message: string }[]>([]);
+  const insertLimited = shallowRef(false);
   let semanticDiagnosticTimer: ReturnType<typeof setTimeout> | null = null;
   let semanticDiagnosticRunId = 0;
   let pendingSemanticDiagnosticPreserveOutsideRanges = false;
@@ -216,10 +219,25 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
   function setSemanticDiagnostics(next: SqlSemanticDiagnostic[]) {
     if (areSqlSemanticDiagnosticsEqual(semanticDiagnostics, next)) return;
     semanticDiagnostics = next;
+    const doc = view.value?.state.doc;
+    if (doc && supportsOracleSyntaxDiagnostics(props.databaseType) && next.length) {
+      const markers = new Map<number, { from: number; top: number; message: string }>();
+      for (const diagnostic of next) {
+        const line = diagnostic.span.start_line;
+        if (diagnostic.severity !== "error" || markers.has(line)) continue;
+        const range = sqlTextSpanToDocRange(doc, diagnostic.span);
+        if (range) markers.set(line, { from: range.from, top: ((line - 0.5) / doc.lines) * 100, message: diagnostic.message });
+        if (markers.size >= 200) break;
+      }
+      errorMarkers.value = [...markers.values()];
+    } else if (errorMarkers.value.length) {
+      errorMarkers.value = [];
+    }
     reconfigureDiagnostics();
   }
 
   function clearScheduledSemanticDiagnostics() {
+    insertLimited.value = false;
     diagnosticAnalysisWorker.dispose();
     parserRequests.clear();
     semanticDiagnosticRunId++;
@@ -232,6 +250,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     diagnosticAnalysisWorker.cancel();
     semanticDiagnosticRunId++;
     semanticDiagnostics = [];
+    if (errorMarkers.value.length) errorMarkers.value = [];
   }
 
   function shouldSkipSqlSemanticDiagnostics() {
@@ -444,12 +463,15 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     const currentView = view.value;
     const runId = ++semanticDiagnosticRunId;
     if (!currentView || !props.connectionId || props.database == null) {
+      insertLimited.value = false;
       setSemanticDiagnostics([]);
       return;
     }
 
     const sql = sqlDocumentText(currentView.state.doc);
+    insertLimited.value = supportsOracleSyntaxDiagnostics(props.databaseType) && limitOracleInsertDiagnostics(sql);
     if (!sql.trim()) {
+      insertLimited.value = false;
       setSemanticDiagnostics([]);
       return;
     }
@@ -541,7 +563,21 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         span: { start_line: start.number, start_column: from - start.from + 1, end_line: end.number, end_column: to - end.from },
       };
     });
+    if (supportsOracleSyntaxDiagnostics(props.databaseType)) {
+      const issues = prepared?.oracleInsertIssues ?? oracleInsertDiagnostics(sql, props.databaseType, diagnosticRanges, runtime.executableStatementRangeCache?.ranges);
+      for (const issue of issues) {
+        // 增量刷新只替换视口内的诊断，避免重复累积已有的屏外错误。
+        if (refreshOptions.preserveOutsideRanges && !diagnosticRanges.some((range) => rangesOverlap(issue, range))) continue;
+        const line = currentView.state.doc.lineAt(issue.from);
+        nextDiagnostics.push({
+          severity: "error",
+          message: options.oracleInsertMessage(issue, sql.slice(issue.from, issue.to)),
+          span: { start_line: line.number, start_column: issue.from - line.from + 1, end_line: line.number, end_column: Math.min(issue.to, line.to) - line.from },
+        });
+      }
+    }
     // Auto mode only checks visible SELECT labels. No parser IPC or schema lookups.
+    // Oracle的INSERT检查同样只使用脚本文本，不读取远程元数据。
     if (duplicateColumnsOnly) {
       if (refreshOptions.preserveOutsideRanges) replaceSemanticDiagnosticsInRanges(nextDiagnostics, diagnosticRanges, sql);
       else setSemanticDiagnostics(nextDiagnostics);
@@ -841,6 +877,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
   return {
     sqlErrorDecorationRange,
     sqlSemanticDecorationRanges,
+    oracleHints: { errorMarkers, insertLimited },
     reconfigureDiagnostics,
     setSemanticDiagnostics,
     clearScheduledSemanticDiagnostics,

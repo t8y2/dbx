@@ -2420,9 +2420,10 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
   currentView.focus();
 }
 
-const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnostics, setSemanticDiagnostics, clearScheduledSemanticDiagnostics, invalidateSemanticDiagnosticsForDocumentChange, shouldSkipSqlSemanticDiagnostics, scheduleSemanticDiagnostics, loadSqlUnknownObjectSpans } =
+const { oracleHints, sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnostics, setSemanticDiagnostics, clearScheduledSemanticDiagnostics, invalidateSemanticDiagnosticsForDocumentChange, shouldSkipSqlSemanticDiagnostics, scheduleSemanticDiagnostics, loadSqlUnknownObjectSpans } =
   useQueryEditorDiagnostics({
     duplicateColumnMessage: (name) => t("grid.duplicateColumnHint", { name }),
+    oracleInsertMessage: (issue, column) => t(`settings.oracleInsert_${issue.code}`, { column, expected: issue.expected, actual: issue.actual }),
     props,
     view,
     settingsStore,
@@ -2476,6 +2477,8 @@ const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnos
       isMissingTableMetadataError,
     },
   });
+
+const { errorMarkers, insertLimited } = oracleHints;
 
 async function formatCurrentSql() {
   if (props.readOnly) return;
@@ -3965,6 +3968,7 @@ defineExpose({
         renameAliasPanelRef?.closeRenameAlias(false);
       "
     />
+    <div v-if="insertLimited" class="shrink-0 border-b bg-muted px-3 py-1 text-xs text-muted-foreground">{{ t("settings.oracleInsertLimited") }}</div>
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div
@@ -3988,6 +3992,18 @@ defineExpose({
           "
         />
       </QueryEditorContextMenu>
+      <div v-if="errorMarkers.length" class="pointer-events-none absolute inset-y-1 right-3 z-10 w-2">
+        <button
+          v-for="marker in errorMarkers"
+          :key="marker.from"
+          type="button"
+          class="pointer-events-auto absolute h-1 w-full -translate-y-1/2 cursor-pointer rounded-sm bg-destructive hover:h-2"
+          :style="{ top: marker.top + '%' }"
+          :title="marker.message"
+          :aria-label="marker.message"
+          @click="focusErrorPosition(marker.from)"
+        />
+      </div>
       <div v-show="queryEditorDropCaret" data-query-editor-drop-caret class="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary/70" :style="queryEditorDropCaretStyle" />
       <EditorGotoLinePanel
         ref="gotoLinePanelRef"

@@ -9817,7 +9817,7 @@ onUnmounted(() => {
                   <div class="flex min-w-0 items-center gap-1">
                     <Label for="editor-sql-semantic-diagnostics" class="truncate text-xs">{{ t("settings.sqlSemanticDiagnosticsEnabled") }}</Label>
                     <HelpTooltip :label="t('settings.sqlSemanticDiagnosticsEnabled')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
-                      {{ t("settings.sqlSemanticDiagnosticsEnabledDescription") }}
+                      {{ t("settings.sqlLocalDiagnosticsDescription") }}
                     </HelpTooltip>
                   </div>
                   <Switch id="editor-sql-semantic-diagnostics" :model-value="editSqlDiagnostics.active" size="sm" @update:model-value="onSqlSemanticDiagnosticsEnabledChange" />

@@ -147,6 +147,7 @@ import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { decodeMeilisearchDocumentPage, decodeMeilisearchSearchResult, type MeilisearchDocumentPage, type MeilisearchDocumentPageWire, type MeilisearchSearchResult, type MeilisearchSearchWireResult } from "@/lib/backend/meilisearchTransport";
 import type { XuguTablespaceInfo } from "@/types/database";
 import type { CreatedKey, EnqueuedTaskSummary, KeyCreateInput, KeyListItem, KeyPage, KeyUpdateInput, MeilisearchCreateIndexInput, MeilisearchSystemOverview, MeilisearchTask, TaskListInput, TaskPage, TaskSelector } from "@/types/meilisearchManagement";
+import type { CsvEncoding } from "@/lib/export/csvEncoding";
 import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { SqlExportColumnSelection, SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 
@@ -7270,7 +7271,7 @@ export interface TableExportRequest {
   format: "csv" | "xlsx" | "json" | "markdown" | "sql" | "txt";
   insertMode?: SqlInsertMode;
   insertDialect?: SqlInsertDialect;
-  csvWithoutBom?: boolean;
+  csvEncoding?: CsvEncoding;
   csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
@@ -7312,7 +7313,7 @@ export interface TableCsvExportOptions {
   columns?: string[];
   pageSize?: number;
   timeoutSecs?: number;
-  csvWithoutBom?: boolean;
+  csvEncoding?: CsvEncoding;
   csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
@@ -7342,7 +7343,7 @@ export interface QueryResultExportRequest {
   filePath: string;
   format: "csv" | "xlsx" | "json" | "txt" | "sql";
   insertMode?: SqlInsertMode;
-  csvWithoutBom?: boolean;
+  csvEncoding?: CsvEncoding;
   csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
@@ -7673,14 +7674,14 @@ export async function dropOracleDatapumpDirectory(connectionId: string, database
   await invoke("drop_oracle_datapump_directory", { connectionId, database, name });
 }
 
-export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvExportMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
+export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvExportMode = "all", nullLiteral?: string, csvEncoding: CsvEncoding = "utf8Bom"): Promise<void> {
   return invoke("export_query_result_csv", {
     request: {
       filePath,
       columns,
       rows,
       csvQuoteMode,
-      csvWithoutBom,
+      csvEncoding,
       ...(nullLiteral === undefined ? {} : { nullLiteral }),
     },
   });

@@ -12499,6 +12499,8 @@ export default withEnglishFallback({
     exportSection: "Экспорт",
     csvLongIntegerAsText: "Длинные целые числа как текст в CSV (Excel)",
     csvLongIntegerAsTextDescription: "Записывает целые числа от 12 цифр как текстовые формулы, чтобы избежать экспоненциальной записи и округления. Отключите для импорта в базу данных.",
+    csvEncoding: "Кодировка CSV",
+    csvGbkError: "В CSV есть символы, которые нельзя представить в GBK. Экспортируйте в UTF-8.",
     csvWithoutBom: "CSV UTF-8 без BOM",
     csvQuoteMode: "Кавычки в полях CSV",
     csvQuoteModeDescription: "Выберите, как поля CSV используют двойные кавычки.",

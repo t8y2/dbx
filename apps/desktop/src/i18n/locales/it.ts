@@ -10847,6 +10847,8 @@ export default withEnglishFallback({
     exportSection: "Esportazione",
     csvLongIntegerAsText: "Interi lunghi come testo in CSV (Excel)",
     csvLongIntegerAsTextDescription: "Salva gli interi di almeno 12 cifre come formule di testo per evitare la notazione scientifica e gli arrotondamenti. Disattiva per importare nel database.",
+    csvEncoding: "Codifica CSV",
+    csvGbkError: "Il CSV contiene caratteri non supportati da GBK. Esporta in UTF-8.",
     csvWithoutBom: "CSV UTF-8 senza BOM",
     csvQuoteMode: "Virgolette campi CSV",
     csvQuoteModeDescription: "Scegli come usare le virgolette doppie nei campi CSV.",

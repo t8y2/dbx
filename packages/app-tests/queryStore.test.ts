@@ -7533,12 +7533,14 @@ test("same-tab direct web exports poll and cancel isolated jobs, with manual gen
   });
 
   try {
-    await store.exportQuerySqlDirect(tabId, "SELECT 1", "csv", "/tmp/first.csv");
+    await store.exportQuerySqlDirect(tabId, "SELECT 1", "csv", "/tmp/first.csv", undefined, undefined, "gbk");
     await store.exportQuerySqlDirect(tabId, "SELECT 2", "csv", "/tmp/second.csv");
     await waitFor(() => startedRequests.length === 2);
 
     const first = startedRequests[0].request;
     const second = startedRequests[1].request;
+    assert.equal(first.csvEncoding, "gbk");
+    assert.equal(second.csvEncoding, useSettingsStore().editorSettings.csvEncoding);
     assert.equal(first.clientSessionId, `${tabId}:export:${first.exportId}`);
     assert.equal(second.clientSessionId, `${tabId}:export:${second.exportId}`);
     assert.notEqual(first.clientSessionId, second.clientSessionId);

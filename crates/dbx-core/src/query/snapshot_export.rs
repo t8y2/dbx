@@ -1,5 +1,6 @@
 use super::{is_canceled, request_large_value_internal, LargeValueOperationError, LargeValueRequest};
 use crate::connection::AppState;
+use crate::csv_export::CsvEncoding;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ pub struct SnapshotExportRequest {
     pub cells: Vec<SnapshotExportCell>,
     #[serde(default)]
     pub quote_mode: dbx_formats::csv_export::CsvQuoteMode,
+    pub csv_encoding: Option<CsvEncoding>,
     pub null_literal: Option<String>,
 }
 
@@ -77,8 +79,6 @@ where
     F: FnMut(LargeValueRequest) -> Fut,
     Fut: std::future::Future<Output = Result<Value, LargeValueOperationError>>,
 {
-    let mut buffered = std::io::BufWriter::new(output);
-    let output = &mut buffered;
     if request.format != "csv" && request.format != "json" {
         return Err("Unsupported snapshot export format".into());
     }
@@ -104,6 +104,10 @@ where
         }
     }
     let json = request.format == "json";
+    // 旧快照请求不带编码，保留其原有的无 BOM 行为。JSON 不接受 CSV 的编码选项。
+    let encoding = if json { CsvEncoding::Utf8 } else { request.csv_encoding.unwrap_or(CsvEncoding::Utf8) };
+    let mut buffered = encoding.writer(std::io::BufWriter::new(output))?;
+    let output = &mut buffered;
     if json {
         output.write_all(b"[").map_err(|e| e.to_string())?;
     } else {
@@ -463,6 +467,36 @@ mod tests {
             "format":format,"columns":["ID","PAYLOAD"],"rows":[[1,"preview"]],
             "cells":[{"rowIndex":0,"columnIndex":1,"valueRef":"original-locator"}],"nullLiteral":"\\N"
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn csv_encoding_snapshot_applies_to_escaped_lob_and_inline_values() {
+        for encoding in [CsvEncoding::Utf8Bom, CsvEncoding::Utf8, CsvEncoding::Gbk] {
+            let mut req = request("csv");
+            req.csv_encoding = Some(encoding);
+            req.columns[0] = "中".into();
+            req.rows[0][0] = Value::from("文");
+            let mut file = tempfile::tempfile().unwrap();
+            write_snapshot_export_with_fetch(req, &mut file, None, |chunk| {
+                let start = chunk.offset;
+                std::future::ready(Ok(serde_json::json!({
+                    "status":"ok", "data":"中\"文".repeat(1200), "next_offset":start+3600,
+                    "eof":start > 0, "value_kind":"text"
+                })))
+            })
+            .await
+            .unwrap();
+            file.rewind().unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            let prefix = if encoding == CsvEncoding::Utf8Bom { "\u{FEFF}" } else { "" };
+            let expected = format!("{prefix}\"中\",\"PAYLOAD\"\n\"文\",\"{}\"", "中\"\"文".repeat(2400));
+            if encoding == CsvEncoding::Gbk {
+                assert_eq!(bytes, encoding_rs::GBK.encode(&expected).0.as_ref());
+            } else {
+                assert_eq!(bytes, expected.as_bytes());
+            }
+        }
     }
 
     #[tokio::test]

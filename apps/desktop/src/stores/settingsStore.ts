@@ -69,6 +69,7 @@ import { normalizeCompletionTriggerMode, type SqlCompletionTriggerMode } from "@
 import { DEFAULT_SQL_COMPLETION_MATCH_MODE, normalizeCompletionMatchMode, type SqlCompletionMatchMode } from "@/lib/sql/sqlCompletionMatchMode";
 import { normalizeExcludedCompletionItems } from "@/lib/editor/excludedCompletions";
 import { DEFAULT_SQL_TABLE_COMPLETION_SCHEMA_QUALIFICATION, normalizeSqlTableCompletionSchemaQualification, type SqlTableCompletionSchemaQualification } from "@/lib/sql/sqlCompletionSchemaQualification";
+import { normalizeCsvEncoding, type CsvEncoding } from "@/lib/export/csvEncoding";
 import { DEFAULT_CSV_QUOTE_MODE, normalizeCsvQuoteMode, type CsvQuoteMode } from "@/lib/export/csvQuoteMode";
 import { DEFAULT_CSV_NULL_MODE, normalizeCsvNullMode, type CsvNullMode } from "@/lib/export/csvNullMode";
 import { DEFAULT_QUERY_RESULT_EXPORT_FILE_NAME_SOURCE, normalizeQueryResultExportFileNameSource, type QueryResultExportFileNameSource } from "@/lib/export/saveTextFile";
@@ -1452,7 +1453,7 @@ export interface EditorSettings {
   preferredExportPath: string;
   autoOpenExportFolder: boolean;
   applyColumnFormattersOnExport: boolean;
-  csvWithoutBom: boolean;
+  csvEncoding: CsvEncoding;
   csvLongIntegerAsText: boolean;
   csvQuoteMode: CsvQuoteMode;
   csvNullMode: CsvNullMode;
@@ -1917,7 +1918,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   preferredExportPath: "",
   autoOpenExportFolder: false,
   applyColumnFormattersOnExport: true,
-  csvWithoutBom: false,
+  csvEncoding: "utf8Bom",
   csvLongIntegerAsText: false,
   csvQuoteMode: DEFAULT_CSV_QUOTE_MODE,
   csvNullMode: DEFAULT_CSV_NULL_MODE,
@@ -2845,7 +2846,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     preferredExportPath: typeof settings.preferredExportPath === "string" ? settings.preferredExportPath.trim() : DEFAULT_EDITOR_SETTINGS.preferredExportPath,
     autoOpenExportFolder: typeof settings.autoOpenExportFolder === "boolean" ? settings.autoOpenExportFolder : DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder,
     applyColumnFormattersOnExport: typeof settings.applyColumnFormattersOnExport === "boolean" ? settings.applyColumnFormattersOnExport : DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport,
-    csvWithoutBom: settings.csvWithoutBom === true,
+    csvEncoding: normalizeCsvEncoding(settings.csvEncoding, (settings as { csvWithoutBom?: unknown }).csvWithoutBom),
     csvLongIntegerAsText: settings.csvLongIntegerAsText === true,
     csvQuoteMode: normalizeCsvQuoteMode(settings.csvQuoteMode),
     csvNullMode: normalizeCsvNullMode(settings.csvNullMode),
@@ -2892,8 +2893,9 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
  * from the returned patch so it never reaches apply/mark/save.
  */
 function migrateLegacyEditorSettingsPatch(partial: Partial<EditorSettings>): Partial<EditorSettings> {
-  const patch = partial as Partial<EditorSettings> & { dataGridAutoHideFilterBuilder?: unknown; excludeDdlStorage?: unknown; sidebarTableClickNavigation?: unknown };
-  const { dataGridAutoHideFilterBuilder: legacyAutoHide, excludeDdlStorage: legacyExcludeStorage, sidebarTableClickNavigation: legacyTableClickNavigation, ...current } = patch;
+  const patch = partial as Partial<EditorSettings> & { csvWithoutBom?: unknown; dataGridAutoHideFilterBuilder?: unknown; excludeDdlStorage?: unknown; sidebarTableClickNavigation?: unknown };
+  const { csvWithoutBom, dataGridAutoHideFilterBuilder: legacyAutoHide, excludeDdlStorage: legacyExcludeStorage, sidebarTableClickNavigation: legacyTableClickNavigation, ...current } = patch;
+  if (typeof csvWithoutBom === "boolean") current.csvEncoding = normalizeCsvEncoding(current.csvEncoding, csvWithoutBom);
   if (!Object.prototype.hasOwnProperty.call(patch, "dataGridKeepFilterEditorExpanded") && typeof legacyAutoHide === "boolean") {
     current.dataGridKeepFilterEditorExpanded = !legacyAutoHide;
   }
@@ -3916,7 +3918,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.preferredExportPath !== undefined) editorSettings.value.preferredExportPath = typeof partial.preferredExportPath === "string" ? partial.preferredExportPath.trim() : "";
     if (partial.autoOpenExportFolder !== undefined) editorSettings.value.autoOpenExportFolder = partial.autoOpenExportFolder === true;
     if (partial.applyColumnFormattersOnExport !== undefined) editorSettings.value.applyColumnFormattersOnExport = partial.applyColumnFormattersOnExport === true;
-    if (partial.csvWithoutBom !== undefined) editorSettings.value.csvWithoutBom = partial.csvWithoutBom === true;
+    if (partial.csvEncoding !== undefined) editorSettings.value.csvEncoding = normalizeCsvEncoding(partial.csvEncoding);
     if (partial.csvLongIntegerAsText !== undefined) editorSettings.value.csvLongIntegerAsText = partial.csvLongIntegerAsText === true;
     if (partial.csvQuoteMode !== undefined) editorSettings.value.csvQuoteMode = normalizeCsvQuoteMode(partial.csvQuoteMode);
     if (partial.csvNullMode !== undefined) editorSettings.value.csvNullMode = normalizeCsvNullMode(partial.csvNullMode);

@@ -38,7 +38,7 @@ pub async fn start_query_result_export(
     let export_id = req.export_id.clone();
 
     let (ext, mime) = match req.format.to_ascii_lowercase().as_str() {
-        "csv" => ("csv", "text/csv; charset=utf-8"),
+        "csv" => ("csv", dbx_core::csv_export::CsvEncoding::resolve(req.csv_encoding, req.csv_without_bom).mime_type()),
         "xlsx" => ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         "json" => ("json", "application/json; charset=utf-8"),
         "txt" => ("txt", "text/plain; charset=utf-8"),

@@ -233,6 +233,7 @@ import { elasticsearchProfileBodyForResult, parseElasticsearchProfile } from "@/
 import * as api from "@/lib/backend/api";
 import type { ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
+import { showCsvEncodingDialog } from "@/lib/export/csvEncodingDialog";
 import { joinExportPath, multiQueryExportFileNames, promptExportDirectory, promptExportSavePath } from "@/lib/export/exportPath";
 import { queryResultExportBaseName } from "@/lib/export/saveTextFile";
 import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDeleteId, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
@@ -2507,6 +2508,8 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
   const statements = payload.statements?.length ? payload.statements : [payload.sql];
   const queries = isMaxComputeJdbcConnection(connectionStore.getConfig(tab.connectionId)) ? planMaxComputeQueryExports(statements) : statements.map((sql) => ({ sql, setupSql: undefined }));
   if (queries.length === 0) return;
+  const csvEncoding = payload.format === "csv" ? await showCsvEncodingDialog(settingsStore.editorSettings.csvEncoding) : undefined;
+  if (csvEncoding === null || props.activeTab !== tab) return;
   if (queries.length > 1) {
     // One file per selected statement; every export goes through the same tracker as a single-query export.
     let directory = "";
@@ -2516,7 +2519,7 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
       directory = picked;
     }
     const fileNames = multiQueryExportFileNames(queries.length, payload.format);
-    for (const [index, query] of queries.entries()) await queryStore.exportQuerySqlDirect(tab.id, query.sql, payload.format, joinExportPath(directory, fileNames[index]!), undefined, query.setupSql);
+    for (const [index, query] of queries.entries()) await queryStore.exportQuerySqlDirect(tab.id, query.sql, payload.format, joinExportPath(directory, fileNames[index]!), undefined, query.setupSql, csvEncoding);
     return;
   }
   let filePath = `query-result.${payload.format}`;
@@ -2530,7 +2533,7 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
     if (!picked) return;
     filePath = picked;
   }
-  await queryStore.exportQuerySqlDirect(tab.id, queries[0]!.sql, payload.format, filePath, payload.columnComments, queries[0]!.setupSql);
+  await queryStore.exportQuerySqlDirect(tab.id, queries[0]!.sql, payload.format, filePath, payload.columnComments, queries[0]!.setupSql, csvEncoding);
 }
 
 function pasteClipboardAsSqlInCondition() {

@@ -11193,6 +11193,8 @@ export default withEnglishFallback({
     exportSection: "エクスポート",
     csvLongIntegerAsText: "CSV の長い整数をテキストとして出力（Excel）",
     csvLongIntegerAsTextDescription: "12 桁以上の整数を文字列の数式にし、指数表記や精度の低下を防ぎます。データベースへの再取込時はオフにしてください。",
+    csvEncoding: "CSV 出力の文字コード",
+    csvGbkError: "GBK で表現できない文字が含まれています。UTF-8 でエクスポートしてください。",
     csvWithoutBom: "CSV UTF-8（BOM なし）",
     csvQuoteMode: "CSV フィールドの引用符",
     csvQuoteModeDescription: "CSV フィールドを二重引用符で囲む方法を選択します。",

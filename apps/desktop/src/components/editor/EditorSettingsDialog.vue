@@ -63,6 +63,7 @@ import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import CsvEncodingSelect from "@/components/export/CsvEncodingSelect.vue";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
@@ -1226,7 +1227,7 @@ const editPreferredExportPath = ref(settingsStore.editorSettings.preferredExport
 const editDamengClientBinDir = ref(settingsStore.editorSettings.damengClientBinDir);
 const editAutoOpenExportFolder = ref(settingsStore.editorSettings.autoOpenExportFolder);
 const editApplyColumnFormattersOnExport = ref(settingsStore.editorSettings.applyColumnFormattersOnExport);
-const editCsvWithoutBom = ref(settingsStore.editorSettings.csvWithoutBom);
+const editCsvEncoding = ref(settingsStore.editorSettings.csvEncoding);
 const editCsvLongIntegerAsText = ref(settingsStore.editorSettings.csvLongIntegerAsText);
 const editCsvQuoteMode = ref<CsvQuoteMode>(settingsStore.editorSettings.csvQuoteMode);
 const editCsvNullMode = ref<CsvNullMode>(settingsStore.editorSettings.csvNullMode);
@@ -1688,7 +1689,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     damengClientBinDir: editDamengClientBinDir.value,
     autoOpenExportFolder: editAutoOpenExportFolder.value,
     applyColumnFormattersOnExport: editApplyColumnFormattersOnExport.value,
-    csvWithoutBom: editCsvWithoutBom.value,
+    csvEncoding: editCsvEncoding.value,
     csvLongIntegerAsText: editCsvLongIntegerAsText.value,
     csvQuoteMode: editCsvQuoteMode.value,
     csvNullMode: editCsvNullMode.value,
@@ -2586,7 +2587,7 @@ function syncEditorSettingsDraftFromStore() {
   editDamengClientBinDir.value = settingsStore.editorSettings.damengClientBinDir;
   editAutoOpenExportFolder.value = settingsStore.editorSettings.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = settingsStore.editorSettings.applyColumnFormattersOnExport;
-  editCsvWithoutBom.value = settingsStore.editorSettings.csvWithoutBom;
+  editCsvEncoding.value = settingsStore.editorSettings.csvEncoding;
   editCsvLongIntegerAsText.value = settingsStore.editorSettings.csvLongIntegerAsText;
   editCsvQuoteMode.value = settingsStore.editorSettings.csvQuoteMode;
   editCsvNullMode.value = settingsStore.editorSettings.csvNullMode;
@@ -2813,7 +2814,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   damengClientBinDir: editDamengClientBinDir,
   autoOpenExportFolder: editAutoOpenExportFolder,
   applyColumnFormattersOnExport: editApplyColumnFormattersOnExport,
-  csvWithoutBom: editCsvWithoutBom,
+  csvEncoding: editCsvEncoding,
   csvLongIntegerAsText: editCsvLongIntegerAsText,
   csvQuoteMode: editCsvQuoteMode,
   csvNullMode: editCsvNullMode,
@@ -3562,7 +3563,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
     editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
     editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
-    editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
+    editCsvEncoding.value = DEFAULT_EDITOR_SETTINGS.csvEncoding;
     editCsvLongIntegerAsText.value = DEFAULT_EDITOR_SETTINGS.csvLongIntegerAsText;
     editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
     editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
@@ -3794,7 +3795,7 @@ function resetAllDefaults() {
   editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
   editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
-  editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
+  editCsvEncoding.value = DEFAULT_EDITOR_SETTINGS.csvEncoding;
   editCsvLongIntegerAsText.value = DEFAULT_EDITOR_SETTINGS.csvLongIntegerAsText;
   editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
   editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
@@ -12724,10 +12725,7 @@ onUnmounted(() => {
                 <div class="text-sm font-medium text-muted-foreground">
                   {{ t("settings.exportSection") }}
                 </div>
-                <div class="flex items-center justify-between gap-4">
-                  <Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label>
-                  <Switch id="csv-without-bom" v-model="editCsvWithoutBom" />
-                </div>
+                <CsvEncodingSelect v-model="editCsvEncoding" />
                 <div class="flex items-start justify-between gap-4">
                   <div class="min-w-0 space-y-0.5">
                     <Label for="csv-long-integer-as-text">{{ t("settings.csvLongIntegerAsText") }}</Label>

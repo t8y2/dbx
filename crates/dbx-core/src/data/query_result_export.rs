@@ -105,6 +105,8 @@ pub struct QueryResultExportRequest {
     pub insert_mode: SqlInsertMode,
     #[serde(default)]
     pub csv_quote_mode: CsvQuoteMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csv_encoding: Option<crate::csv_export::CsvEncoding>,
     #[serde(default)]
     pub csv_without_bom: bool,
     /// CSV 里 NULL 写成什么。默认 `\N`；空字符串表示关闭该字面量，
@@ -2912,6 +2914,7 @@ mod tests {
             identifier_quote: None,
             insert_mode: SqlInsertMode::Batch,
             csv_quote_mode: Default::default(),
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             primary_key_mode: DataGridPrimaryKeyMode::Include,
@@ -3130,6 +3133,7 @@ mod tests {
             identifier_quote: None,
             insert_mode: Default::default(),
             csv_quote_mode: Default::default(),
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             primary_key_mode: DataGridPrimaryKeyMode::ExcludeAll,
@@ -3298,6 +3302,7 @@ mod tests {
             execution_id: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             export_table_name: None,
@@ -3895,6 +3900,46 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(destination).unwrap(), "original");
             }
         }
+    }
+
+    #[test]
+    fn csv_encoding_stream_writes_header_and_rows_and_leaves_txt_unchanged() {
+        use crate::csv_export::CsvEncoding;
+        let dir = tempfile::tempdir().unwrap();
+        for (format, encoding, expected) in [
+            ("csv", "gbk", b"\"\xD6\xD0\"\n\"\xCE\xC4\"".as_slice()),
+            ("csv", "utf8", "\"中\"\n\"文\"".as_bytes()),
+            ("csv", "utf8Bom", "\u{FEFF}\"中\"\n\"文\"".as_bytes()),
+            ("txt", "gbk", "\u{FEFF}中\n文".as_bytes()),
+        ] {
+            let mut req = request(format, None, None);
+            req.csv_encoding = Some(serde_json::from_value::<CsvEncoding>(json!(encoding)).unwrap());
+            req.csv_without_bom = true;
+            req.file_path = dir.path().join("rows").to_string_lossy().into_owned();
+            let mut writer = QueryResultExportWriter::new(&req, true).unwrap();
+            writer.set_columns(&["中".into()], &[], &[]).unwrap();
+            writer.write_row(&[json!("文")], None, None).unwrap();
+            writer.finish(None).unwrap();
+            assert_eq!(std::fs::read(req.file_path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn csv_encoding_failure_keeps_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("result.csv");
+        std::fs::write(&destination, "original").unwrap();
+        let target = StagedExportTarget::new(destination.to_str().unwrap()).unwrap();
+        let mut req = request("csv", None, None);
+        req.file_path = target.path_string().unwrap();
+        req.csv_encoding = Some(crate::csv_export::CsvEncoding::Gbk);
+        let mut writer = QueryResultExportWriter::new(&req, true).unwrap();
+        writer.set_columns(&["ID".into()], &[], &[]).unwrap();
+        writer.write_row(&[json!("😀")], None, None).unwrap();
+        assert!(writer.finish(None).unwrap_err().contains("GBK"));
+        target.discard().unwrap();
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

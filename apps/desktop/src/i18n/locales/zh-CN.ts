@@ -12402,6 +12402,8 @@ export default withEnglishFallback({
     exportSection: "导出",
     csvLongIntegerAsText: "CSV 长整数按文本导出（Excel）",
     csvLongIntegerAsTextDescription: "将 12 位及以上的整数写成文本公式，避免科学计数法和精度丢失。用于数据库回导时请关闭。",
+    csvEncoding: "CSV 导出编码",
+    csvGbkError: "部分字符无法用 GBK 表示，请改用 UTF-8 导出。",
     csvWithoutBom: "CSV UTF-8 无 BOM",
     csvQuoteMode: "CSV 字段引号",
     csvQuoteModeDescription: "选择 CSV 导出时字段使用双引号的方式。",

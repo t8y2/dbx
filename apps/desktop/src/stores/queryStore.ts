@@ -3,6 +3,7 @@ import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOw
 import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
 import { markNormalizedRowsRaw, markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
 import { createResultLifecycle } from "@/lib/query/results/resultLifecycle";
+import type { CsvEncoding } from "@/lib/export/csvEncoding";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { executionCompilerReport, firstCompilerErrorPosition, isOracleCompilationError, locateCompilerMessages } from "@/lib/query/routineCompilation";
@@ -11832,7 +11833,7 @@ export const useQueryStore = defineStore("query", () => {
         totalRows,
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
-        csvWithoutBom: settings.csvWithoutBom,
+        csvEncoding: settings.csvEncoding,
         csvQuoteMode: csvExportMode(settings),
         clientSessionId,
         ...(sourceClientSessionId ? { sourceClientSessionId, sourceClientSessionToken: sourceResult.mysql_source_session_token } : {}),
@@ -11853,7 +11854,7 @@ export const useQueryStore = defineStore("query", () => {
     return captureQueryResultExportRequest(id)?.(options);
   }
 
-  async function exportQuerySqlDirect(id: string, sql: string, format: "csv" | "xlsx" | "txt", filePath: string, columnComments?: (string | null)[], setupSql?: string[]) {
+  async function exportQuerySqlDirect(id: string, sql: string, format: "csv" | "xlsx" | "txt", filePath: string, columnComments?: (string | null)[], setupSql?: string[], csvEncoding?: CsvEncoding) {
     const source = tabs.value.find((item) => item.id === id);
     if (!source || source.mode !== "query" || !sql.trim()) return;
     const tab = source;
@@ -11884,7 +11885,7 @@ export const useQueryStore = defineStore("query", () => {
       totalRows: null,
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
-      csvWithoutBom: settings.csvWithoutBom,
+      csvEncoding: csvEncoding ?? settings.csvEncoding,
       csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),

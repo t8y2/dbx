@@ -554,6 +554,7 @@ pub(crate) async fn export_file_response(export_file: WebExportFile) -> Result<R
     let file = tokio::fs::File::open(&export_file.file_path).await.map_err(|e| AppError::from(e.to_string()))?;
     let content_type = match export_file.format.as_str() {
         "csv" => "text/csv; charset=utf-8",
+        "csv-gbk" => dbx_core::csv_export::CsvEncoding::Gbk.mime_type(),
         "ndjson" => "application/x-ndjson; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "bson.gz" | "archive.gz" => "application/gzip",

@@ -961,7 +961,12 @@ pub async fn prepare_snapshot_export(
     Json(req): Json<SnapshotExportDownloadRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let mut temporary = tempfile::NamedTempFile::new().map_err(|error| AppError::from(error.to_string()))?;
-    let format = req.request.format.clone();
+    let format =
+        if req.request.format == "csv" && req.request.csv_encoding == Some(dbx_core::csv_export::CsvEncoding::Gbk) {
+            "csv-gbk".to_string()
+        } else {
+            req.request.format.clone()
+        };
     dbx_core::query::snapshot_export::write_snapshot_export(&state.app, req.request, temporary.as_file_mut())
         .await
         .map_err(AppError::from)?;

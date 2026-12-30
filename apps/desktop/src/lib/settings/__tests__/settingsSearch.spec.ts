@@ -40,6 +40,11 @@ const translate = (key: string) => translations[key] ?? key;
 const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[]);
 
 describe("settings search", () => {
+  it.each(["UTF-8", "utf8", "GBK", "BOM", "无 BOM"])("可以通过 %s 搜索 CSV 导出编码", (keyword) => {
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => (key === "settings.csvWithoutBom" ? "CSV UTF-8 无 BOM" : key), categoryLabels);
+    expect(searchSettings(entries, keyword, "zh-CN")).toContainEqual(expect.objectContaining({ id: "data-csv-encoding", category: "data" }));
+  });
+
   it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],

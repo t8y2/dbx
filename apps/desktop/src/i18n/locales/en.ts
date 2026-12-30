@@ -12449,6 +12449,8 @@ export default {
     exportSection: "Export",
     csvLongIntegerAsText: "Export long integers as text in CSV (Excel)",
     csvLongIntegerAsTextDescription: "Write integers with 12 or more digits as text formulas to prevent scientific notation and precision loss. Turn off for database imports.",
+    csvEncoding: "CSV export encoding",
+    csvGbkError: "CSV contains characters not supported by GBK. Export as UTF-8 instead.",
     csvWithoutBom: "CSV UTF-8 without BOM",
     csvQuoteMode: "CSV field quotes",
     csvQuoteModeDescription: "Choose how CSV fields use double quotes.",

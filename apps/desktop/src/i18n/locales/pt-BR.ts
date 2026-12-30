@@ -11219,6 +11219,8 @@ export default withEnglishFallback({
     exportSection: "Exportar",
     csvLongIntegerAsText: "Inteiros longos como texto no CSV (Excel)",
     csvLongIntegerAsTextDescription: "Grava inteiros com 12 ou mais dígitos como fórmulas de texto para evitar notação científica e arredondamento. Desative para importar no banco de dados.",
+    csvEncoding: "Codificação do CSV",
+    csvGbkError: "O CSV contém caracteres incompatíveis com GBK. Exporte em UTF-8.",
     csvWithoutBom: "CSV UTF-8 sem BOM",
     csvQuoteMode: "Aspas dos campos CSV",
     csvQuoteModeDescription: "Escolha como usar aspas duplas nos campos CSV.",

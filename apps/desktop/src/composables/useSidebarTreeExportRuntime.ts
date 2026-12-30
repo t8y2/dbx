@@ -40,6 +40,7 @@ import {
   structurePreviewTitle,
   structurePreviewDdlStorageType,
 } from "@/components/sidebar/sidebarTreeDialogState";
+import type { CsvEncoding } from "@/lib/export/csvEncoding";
 import { csvExportMode, type CsvExportMode } from "@/lib/export/csvQuoteMode";
 import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
@@ -78,7 +79,7 @@ interface SidebarTableExportTarget {
   identifierQuote?: string;
   batchSize: number;
   rowLimit: number | null;
-  csvWithoutBom: boolean;
+  csvEncoding: CsvEncoding;
   csvQuoteMode: CsvExportMode;
   /** 导出 CSV 时 NULL 的字面量；空串表示关闭（旧行为）。 */
   nullLiteral: string;
@@ -546,7 +547,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       identifierQuote: connectionStore.connectionIdentifierQuote(connectionId),
       batchSize: editorSettings.exportBatchSize,
       rowLimit: editorSettings.exportRowLimitEnabled ? editorSettings.exportRowLimit : null,
-      csvWithoutBom: editorSettings.csvWithoutBom,
+      csvEncoding: editorSettings.csvEncoding,
       csvQuoteMode: csvExportMode(editorSettings),
       nullLiteral: csvNullLiteralForMode(editorSettings.csvNullMode),
       primaryKeyMode: editorSettings.dataGridExtractorOptions.sql.primaryKeyMode,
@@ -600,7 +601,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         if (operation) currentTask.canCancel = false;
         operation?.setActive(currentTask, undefined);
         if (format === "csv") {
-          await read(() => api.exportQueryResultCsv(outputPath, result.columns, result.rows, target.csvQuoteMode, target.nullLiteral, target.csvWithoutBom));
+          await read(() => api.exportQueryResultCsv(outputPath, result.columns, result.rows, target.csvQuoteMode, target.nullLiteral, target.csvEncoding));
         } else {
           const comments = result.columns.map((name) => exportColumnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
@@ -645,7 +646,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
               omitDatabaseQualifier: target.omitDatabaseQualifier,
             }
           : {}),
-        csvWithoutBom: target.csvWithoutBom,
+        csvEncoding: target.csvEncoding,
         csvQuoteMode: target.csvQuoteMode,
         nullLiteral: target.nullLiteral,
         columns: queryColumns,

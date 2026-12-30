@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cancelDatabaseExport, cancelTableExport, exportDatabaseSql, queryResultExportFileUrl, startQueryResultExport, startTableExport } from "../http";
+import { translateBackendError } from "@/i18n/backend-errors";
+import { CSV_GBK_ERROR, csvBlob } from "@/lib/export/csvEncoding";
+import { cancelDatabaseExport, cancelTableExport, exportDatabaseSql, exportQueryResultCsv, queryResultExportFileUrl, startQueryResultExport, startTableExport } from "../http";
 
 const fetchMock = vi.fn();
 const anchor = { href: "", click: vi.fn() };
@@ -30,6 +32,38 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("GBK 特殊字符与后端一致，编码失败能识别带写入上下文的错误", async () => {
+  const bytes = await csvBlob("€　\uE78D", "gbk").arrayBuffer();
+  expect(new Uint8Array(bytes)).toEqual(Uint8Array.of(0x80, 0xa1, 0xa1, 0xa6, 0xd9));
+  expect(() => csvBlob("\uE5E5", "gbk")).toThrow(CSV_GBK_ERROR);
+  expect(translateBackendError((key) => key, new Error(CSV_GBK_ERROR))).toBe("settings.csvGbkError");
+  expect(translateBackendError((key) => key, `Failed to flush text export file: ${CSV_GBK_ERROR}`)).toBe("settings.csvGbkError");
+});
+
+it("在浏览器内按指定编码生成 CSV，无法转换时不触发下载", async () => {
+  const files: Blob[] = [];
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL(blob: Blob) {
+        return String(files.push(blob));
+      }
+      static revokeObjectURL() {}
+    },
+  );
+  for (const encoding of [undefined, "utf8", "gbk"] as const) {
+    await exportQueryResultCsv("test.csv", ["中", "x"], [["文", null]], "necessary", "", encoding);
+  }
+  const bytes = await Promise.all(files.map(async (blob) => new Uint8Array(await blob.arrayBuffer())));
+  expect(bytes[0]).toEqual(new TextEncoder().encode("\uFEFF中,x\n文,"));
+  expect(bytes[1]).toEqual(new TextEncoder().encode("中,x\n文,"));
+  expect(bytes[2]).toEqual(Uint8Array.of(0xd6, 0xd0, 44, 120, 10, 0xce, 0xc4, 44));
+  expect(files[2].type).toBe("text/csv;charset=gbk");
+  await expect(exportQueryResultCsv("test.csv", ["x"], [["😀"]], "all", "", "gbk")).rejects.toThrow(/GBK.*UTF-8/);
+  expect(anchor.click).toHaveBeenCalledTimes(3);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
 
 it("binds database progress, cancellation and the single download to the accepted generation", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ exportId: "db", generation: "current" })).mockResolvedValueOnce(Response.json({ cancelled: false }));

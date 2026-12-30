@@ -844,6 +844,12 @@ pub fn decode_sql_file_bytes_with_encoding(bytes: &[u8], encoding: &str) -> Resu
     }
 }
 
+/// 无损转换；不允许以替代字符或数字引用静默改写原文。
+pub fn encode_gbk_strict(text: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let (encoded, _, had_errors) = encoding_rs::GBK.encode(text);
+    (!had_errors).then_some(encoded)
+}
+
 /// Encode editor text for an explicit file encoding. The returned bytes include
 /// a BOM for UTF-8 BOM and UTF-16 variants.
 pub fn encode_sql_file_text(content: &str, encoding: &str) -> Result<Vec<u8>, String> {
@@ -857,7 +863,7 @@ pub fn encode_sql_file_text(content: &str, encoding: &str) -> Result<Vec<u8>, St
     let (encoded, _, had_errors) = match encoding {
         "utf8" | "auto" | "" => encoding_rs::UTF_8.encode(content),
         "utf8Bom" => encoding_rs::UTF_8.encode(content),
-        "gbk" => encoding_rs::GBK.encode(content),
+        "gbk" => return encode_gbk_strict(content).map(|bytes| bytes.into_owned()).ok_or_else(sql_file_encoding_error),
         _ => return Err(format!("Unsupported SQL file encoding: {encoding}")),
     };
     if had_errors {

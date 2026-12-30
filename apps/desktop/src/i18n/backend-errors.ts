@@ -1,3 +1,4 @@
+import { CSV_GBK_ERROR } from "@/lib/export/csvEncoding";
 import { GENERIC_TRANSPORT_FAILURE_MESSAGE, LEGACY_BACKEND_ERROR_CODE, normalizeBackendError, sanitizeBackendErrorMessage, type BackendError } from "@/lib/backend/errorUtils";
 import { PHOENIX_DRIVER_NOT_INSTALLED_ERROR, PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR } from "@/lib/database/phoenixConnection";
 
@@ -272,6 +273,7 @@ function usableFallbackDetail(value: unknown): string | undefined {
  * not one the UI knows how to phrase.
  */
 function translateKnownMessage(t: BackendErrorTranslate, message: string): string | null {
+  if (message.endsWith(CSV_GBK_ERROR)) return t("settings.csvGbkError");
   const exactKey = exactMessageKeys[message];
   if (exactKey) return t(exactKey);
 

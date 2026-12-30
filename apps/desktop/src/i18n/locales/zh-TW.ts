@@ -10838,6 +10838,8 @@ export default withEnglishFallback({
     exportSection: "匯出",
     csvLongIntegerAsText: "CSV 長整數以文字匯出（Excel）",
     csvLongIntegerAsTextDescription: "將 12 位以上的整數寫成文字公式，避免科學記號及精度損失。匯回資料庫時請關閉。",
+    csvEncoding: "CSV 匯出編碼",
+    csvGbkError: "部分字元無法用 GBK 表示，請改用 UTF-8 匯出。",
     csvWithoutBom: "CSV UTF-8 無 BOM",
     csvQuoteMode: "CSV 欄位引號",
     csvQuoteModeDescription: "選擇 CSV 匯出時欄位使用雙引號的方式。",

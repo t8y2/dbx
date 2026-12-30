@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, type EditorSettings } from "@/stores/settingsStore";
+import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings, type EditorSettings } from "@/stores/settingsStore";
 import { EDITOR_SETTINGS_DRAFT_KEYS } from "../editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, mergeToolbarItemOrder, type ToolbarItemKey } from "../toolbarCustomization";
 import { buildSettingsTransferFilename, collectTransferCategories, parseSettingsTransferFile, pickTransferableDesktopSettings, serializeSettingsTransfer, SETTINGS_TRANSFER_FORMAT_VERSION, transferCategoryForKey } from "../settingsTransfer";
@@ -24,6 +24,24 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it("迁移 CSV 编码偏好，优先使用显式编码并拒绝无效枚举", () => {
+    expect(normalizeEditorSettings({}).csvEncoding).toBe("utf8Bom");
+    for (const [legacy, expected] of [
+      [true, "utf8"],
+      [false, "utf8Bom"],
+    ] as const) {
+      const settings = { csvWithoutBom: legacy, fontSize: 14 };
+      expect(normalizeEditorSettings(settings).csvEncoding).toBe(expected);
+      expect(parseSettingsTransferFile(fileWith(settings))).toMatchObject({ ok: true, value: { editorSettings: { csvEncoding: expected } } });
+      expect(normalizeEditorSettings({ ...settings, csvEncoding: "gbk" }).csvEncoding).toBe("gbk");
+      expect(parseSettingsTransferFile(fileWith({ ...settings, csvEncoding: "gbk" }))).toMatchObject({ ok: true, value: { editorSettings: { csvEncoding: "gbk" } } });
+    }
+    expect(parseSettingsTransferFile(fileWith({ csvEncoding: "unknown" })).ok).toBe(false);
+    const exported = serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, csvEncoding: "gbk" });
+    expect(exported).not.toContain("csvWithoutBom");
+    expect(parseSettingsTransferFile(exported)).toMatchObject({ ok: true, value: { editorSettings: { csvEncoding: "gbk" } } });
+  });
+
   it("preserves enabled caps from upstream and current exports", () => {
     const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
     expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });

@@ -12865,6 +12865,8 @@ export default withEnglishFallback({
     exportSection: "ส่งออก",
     csvLongIntegerAsText: "ส่งออกจำนวนเต็มยาวเป็นข้อความใน CSV (Excel)",
     csvLongIntegerAsTextDescription: "เขียนจำนวนเต็มตั้งแต่ 12 หลักเป็นสูตรข้อความเพื่อป้องกันการแสดงผลแบบวิทยาศาสตร์และการปัดเศษ ปิดเมื่อนำเข้าฐานข้อมูล",
+    csvEncoding: "การเข้ารหัส CSV",
+    csvGbkError: "CSV มีอักขระที่ GBK ไม่รองรับ โปรดส่งออกเป็น UTF-8",
     csvWithoutBom: "CSV UTF-8 ไม่มี BOM",
     csvQuoteMode: "เครื่องหมายคำพูดฟิลด์ CSV",
     csvQuoteModeDescription: "เลือกวิธีใช้เครื่องหมายคำพูดคู่กับฟิลด์ CSV",

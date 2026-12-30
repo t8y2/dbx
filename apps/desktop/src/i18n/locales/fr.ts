@@ -11975,6 +11975,8 @@ export default withEnglishFallback({
     crossWindowTabDragPreviewDescription: "Si activé, les onglets peuvent être glissés vers une autre fenêtre DBX ou vers une nouvelle fenêtre. Désactivez cette option pour désactiver cette fonctionnalité expérimentale.",
     csvLongIntegerAsText: "Entiers longs en texte dans le CSV (Excel)",
     csvLongIntegerAsTextDescription: "Écrit les entiers de 12 chiffres ou plus sous forme de formules texte pour éviter la notation scientifique et les arrondis. Désactiver pour réimporter en base.",
+    csvEncoding: "Encodage du CSV",
+    csvGbkError: "Le CSV contient des caractères non pris en charge par GBK. Exportez-le en UTF-8.",
     csvWithoutBom: "CSV UTF-8 sans BOM",
     dataGridOrderByVisible: "Afficher la saisie rapide ORDER BY",
     dataGridOrderByVisibleDescription: "Affiche la saisie rapide ORDER BY et le bouton de construction du tri dans la barre de requête de la grille de données. Si désactivé, le volet de tri est masqué et WHERE occupe toute la largeur.",

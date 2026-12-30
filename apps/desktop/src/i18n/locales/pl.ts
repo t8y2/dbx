@@ -10677,6 +10677,8 @@ export default withEnglishFallback({
     exportSection: "Eksportuj",
     csvLongIntegerAsText: "Długie liczby całkowite jako tekst w CSV (Excel)",
     csvLongIntegerAsTextDescription: "Zapisuje liczby całkowite o co najmniej 12 cyfrach jako formuły tekstowe, aby uniknąć notacji naukowej i zaokrągleń. Wyłącz przy imporcie do bazy.",
+    csvEncoding: "Kodowanie CSV",
+    csvGbkError: "Plik CSV zawiera znaki nieobsługiwane przez GBK. Wyeksportuj go w UTF-8.",
     csvWithoutBom: "CSV UTF-8 bez BOM",
     csvQuoteMode: "Cudzysłowy pól CSV",
     csvQuoteModeDescription: "Wybierz sposób stosowania podwójnych cudzysłowów w polach CSV.",

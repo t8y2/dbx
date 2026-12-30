@@ -9,6 +9,7 @@ use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::sql_dialect::{build_table_data_select_sql, TableDataSelectSqlOptions};
 use crate::types::QueryResult;
 
+pub use super::csv_encoding::{CsvEncoding, CsvWriter};
 pub use dbx_formats::csv_export::*;
 
 const TABLE_DATA_EXPORT_PAGE_SIZE: usize = 10_000;
@@ -30,6 +31,8 @@ pub struct TableCsvExportOptions {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub csv_quote_mode: CsvQuoteMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csv_encoding: Option<CsvEncoding>,
     #[serde(default)]
     pub csv_without_bom: bool,
     /// CSV 里 NULL 写成什么。默认 `\N`；空字符串表示关闭该字面量，
@@ -69,11 +72,9 @@ pub async fn export_table_data_csv_core(state: &AppState, options: TableCsvExpor
     if database_type == DatabaseType::Salesforce {
         return Err("Exporting a Salesforce object to CSV is not supported yet: SOQL pages through a QueryLocator, not LIMIT/OFFSET. Run a SOQL query and export its result instead.".to_string());
     }
+    let file = File::create(&options.file_path).map_err(|err| format!("Failed to write CSV file: {err}"))?;
     let mut writer =
-        BufWriter::new(File::create(&options.file_path).map_err(|err| format!("Failed to write CSV file: {err}"))?);
-    if !options.csv_without_bom {
-        writer.write_all("\u{FEFF}".as_bytes()).map_err(|err| err.to_string())?;
-    }
+        CsvEncoding::resolve(options.csv_encoding, options.csv_without_bom).writer(BufWriter::new(file))?;
     let client_session_id =
         (database_type == DatabaseType::Cassandra).then(|| format!("table-export:{}", uuid::Uuid::new_v4()));
     let export_options = &options;
@@ -217,6 +218,7 @@ mod tests {
             page_size: Some(page_size),
             timeout_secs: Some(30),
             csv_quote_mode: CsvQuoteMode::default(),
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
         }
@@ -652,6 +654,7 @@ mod tests {
                 page_size: None,
                 timeout_secs: None,
                 csv_quote_mode: CsvQuoteMode::default(),
+                csv_encoding: None,
                 csv_without_bom: false,
                 null_literal: String::new(),
             },

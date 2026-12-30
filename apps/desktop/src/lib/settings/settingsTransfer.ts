@@ -372,7 +372,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "damengClientBinDir",
     "autoOpenExportFolder",
     "applyColumnFormattersOnExport",
-    "csvWithoutBom",
+    "csvEncoding",
     "csvLongIntegerAsText",
     "csvQuoteMode",
     "csvNullMode",
@@ -860,6 +860,9 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
     }
   }
 
+  if (isPlainObject(editor) && !("csvEncoding" in editor) && typeof editor.csvWithoutBom === "boolean") {
+    editor.csvEncoding = editor.csvWithoutBom ? "utf8" : "utf8Bom";
+  }
   // Old exports used the inverse `dataGridAutoHideFilterBuilder` flag. Keep
   // accepting it, but normalize it into the single current preference before
   // applying the strict whitelist below.

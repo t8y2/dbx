@@ -10294,6 +10294,8 @@ export default withEnglishFallback({
     exportSection: "Ekspor",
     csvLongIntegerAsText: "Ekspor bilangan bulat panjang sebagai teks di CSV (Excel)",
     csvLongIntegerAsTextDescription: "Tulis bilangan bulat dengan minimal 12 digit sebagai rumus teks untuk menghindari notasi ilmiah dan pembulatan. Nonaktifkan untuk impor ke basis data.",
+    csvEncoding: "Enkode ekspor CSV",
+    csvGbkError: "CSV berisi karakter yang tidak didukung GBK. Ekspor dengan UTF-8.",
     csvWithoutBom: "CSV UTF-8 tanpa BOM",
     csvQuoteMode: "Tanda kutip bidang CSV",
     csvQuoteModeDescription: "Pilih bagaimana bidang CSV menggunakan tanda kutip ganda.",

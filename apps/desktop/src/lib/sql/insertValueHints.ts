@@ -638,6 +638,43 @@ export interface SqlTextSlice {
 }
 
 /**
+ * Explicit IN-list paste edits the document, so the two-agreeing-lookbacks
+ * heuristic used by completion is unsafe. Carry lexical state from offset
+ * zero without flattening the entire document or building a full syntax tree.
+ * A null result means the selection starts inside a literal or comment.
+ */
+export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: number, budget: number, dialectId = "mysql"): TextRange | null | "unresolved" {
+  const state: LexState = { depth: 0, inLineComment: false, inBlockComment: false, quote: null, dollarTag: null };
+  let start = 0;
+  let offset = 0;
+  while (offset < doc.length) {
+    const chunk = doc.sliceString(offset, Math.min(doc.length, offset + 64 * 1024));
+    let stop = chunk.length;
+    if (offset + stop < doc.length) {
+      // Leave one lookahead character for escapes, doubled quotes and
+      // comment delimiters. A partial $tag$ must be read as one token too.
+      stop--;
+      const dollar = chunk.lastIndexOf("$");
+      if (dollar >= 0 && /^\w*$/.test(chunk.slice(dollar + 1))) stop = dollar;
+      if (!stop) return "unresolved";
+    }
+    let index = 0;
+    while (index < stop) {
+      const pos = offset + index;
+      if (pos === from && (state.inBlockComment || state.inLineComment || state.quote || state.dollarTag)) return null;
+      if (pos >= to && pos - start > budget) return "unresolved";
+      if (chunk[index] === ";" && isLexStateClean(state)) {
+        if (pos >= to) return { from: start, to: pos };
+        if (pos < from) start = pos + 1;
+      }
+      index = stepLexState(chunk, index, state, dialectId, false);
+    }
+    offset += index;
+  }
+  return doc.length - start > budget ? "unresolved" : { from: start, to: doc.length };
+}
+
+/**
  * When `position` sits inside an unclosed PostgreSQL dollar-quoted body (`$tag$ ...`), return the
  * opening tag offset; otherwise `null`. Scans from document start so callers can advance a bounded
  * editor slice to start just past the opening delimiter (not include it) before statement-window

@@ -32,7 +32,18 @@ function editor(prefix: string, selected = "", multiline = true, suffix = "", st
   const settingsStore = useSettingsStore(createPinia());
   settingsStore.editorSettings.multilineInListPaste = multiline;
   Object.assign(settingsStore.editorSettings.sqlFormatter, { useTabs: false, tabWidth: 2, keywordCase: "lower" });
-  const actions = useQueryEditorTextActions({ view, settingsStore, props: { modelValue: doc, databaseType: "mysql" }, selectedSql: ref(selected), focusEditor: vi.fn(), sqlBehaviorDialect: () => "mysql", getEditorSelection: () => null, toggleLineComment: vi.fn(), toggleBlockComment: vi.fn() });
+  const actions = useQueryEditorTextActions({
+    view,
+    settingsStore,
+    props: { modelValue: doc, databaseType: "mysql" },
+    selectedSql: ref(selected),
+    focusEditor: vi.fn(),
+    sqlBehaviorDialect: () => "mysql",
+    parseSqlWindowTree: (text) => langSql.MySQL.language.parser.parse(text),
+    getEditorSelection: () => null,
+    toggleLineComment: vi.fn(),
+    toggleBlockComment: vi.fn(),
+  });
   return { paste: actions.pasteClipboardAsSqlInCondition, view, settingsStore, state: () => state };
 }
 it("keeps one line by default and transfers the preference through editor drafts", () => {
@@ -174,4 +185,132 @@ it("preserves item indentation and keeps trailing commas attached on partial pas
   const e = editor("WHERE id IN (1,\n  ", "x,y", true, ",\n  4\n)");
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString()).toBe("WHERE id IN (1,\n  'x',\n  'y',\n  4\n)");
+});
+
+it.each([true, false])("keeps a list wrapped when the full grammar is unavailable (stream=%s)", async (stream) => {
+  const head = stream ? "" : "SELECT 'data';\n".repeat(10000);
+  for (const prefix of ["WHERE id IN (", "WHERE id NOT IN /* options */ (1, -- next\n  ", "WHERE id IN (1,/* note */"]) {
+    const e = editor(head + prefix, "x,y", false, ")", stream);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(head.length)).toBe(prefix + "'x', 'y')");
+  }
+});
+
+it.each(["WHERE id IN (coalesce(1, ", "WHERE id IN (SELECT a, ", "WHERE id IN (VALUES (1), ", "WHERE id IN (WITH keys AS (SELECT 1), ", "WHERE id -- IN (\n  "])("does not infer a list from a nested expression or comment in the stream parser: %s", async (prefix) => {
+  const e = editor(prefix, "x,y", false, ")", true);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe(prefix + "in ('x', 'y'))");
+});
+
+it.each(["-- ", "SELECT '", "/* "])("does not use part of a long comment or string as a list wrapper: %s", async (opening) => {
+  const prefix = opening + "x".repeat(5000) + " IN (";
+  for (const stream of [true, false]) {
+    const e = editor(prefix, "x,y", false, ")", stream);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe("in ('x', 'y'))");
+  }
+});
+
+it.each([true, false])("finds a short IN list near the end of a long single line (stream=%s)", async (stream) => {
+  const prefix = "SELECT " + "a, ".repeat(50000) + "b FROM things WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", stream);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+});
+
+it("keeps the original closing parenthesis after replacing a selection larger than the parser window", async () => {
+  const values = Array.from({ length: 5000 }, (_, i) => "item_" + i);
+  const e = editor("WHERE id IN (", values.join(","), false, ") AND enabled = 1", true);
+  expect(await e.paste()).toBe(true);
+  const expected = "WHERE id IN ('" + values.join("', '") + "'";
+  expect(e.state().doc.toString().slice(0, 32)).toBe(expected.slice(0, 32));
+  expect(e.state().doc.toString().slice(expected.length)).toBe(") AND enabled = 1");
+  expect(e.state().selection.main.head).toBe(expected.length);
+});
+
+it.each([true, false])("does not parse a clipped comment or string as SQL beyond the parsed region (stream=%s)", async (stream) => {
+  const head = "SELECT 'data';\n".repeat(10000);
+  for (const opening of ["-- ", "SELECT '", "/* ", "/* \n", "SELECT '\n"]) {
+    const prefix = head + opening + "x".repeat(5000) + " IN (";
+    const e = editor(prefix, "x,y", false, ")", stream);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe("in ('x', 'y'))");
+  }
+});
+
+it.each([true, false])("finds both ends of an existing list beyond the initial parser window (stream=%s)", async (stream) => {
+  const head = "SELECT 'data';\n".repeat(10000);
+  for (const padding of ["1,".repeat(2400), "1,\n".repeat(1600)]) {
+    for (const [prefix, suffix] of [
+      ["WHERE id IN (" + padding, ")"],
+      ["WHERE id IN (1,", "," + padding + "4)"],
+    ] as const) {
+      const e = editor(head + prefix, "x,y", false, suffix, stream);
+      expect(await e.paste()).toBe(true);
+      expect(
+        e
+          .state()
+          .doc.toString()
+          .slice(head.length + prefix.length),
+      ).toBe("'x', 'y'" + suffix);
+    }
+  }
+});
+
+it("includes the matching parenthesis beyond a partially parsed tree", async () => {
+  const suffix = ",4" + ",a".repeat(2300) + ")";
+  const e = editor("WHERE id IN (1,", "x,y", false, suffix);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(0, -suffix.length)).toBe("WHERE id IN (1,'x', 'y'");
+});
+
+it("leaves the document intact when the list exceeds the fallback parsing budget", async () => {
+  const prefix = "WHERE id IN ('" + "x".repeat(1024 * 1024) + "',";
+  const e = editor(prefix, "x,y", false, ")", true);
+  const original = e.state().doc;
+  expect(await e.paste()).toBe(false);
+  expect(e.state().doc).toBe(original);
+});
+
+it.each([true, false])("resolves a short list when the previous scan boundary fell inside a quote (stream=%s)", async (stream) => {
+  const prefix = "SELECT 'data';\n".repeat(142000) + " ".repeat(14) + "WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", stream);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+});
+
+it.each([true, false])("does not trust semicolons inside a long comment or string (stream=%s)", async (stream) => {
+  for (const [opening, length, closing] of [
+    ["/* ", 140000, " */"],
+    ["SELECT '", 140000, "'"],
+    ["/* ", 1100000, " */"],
+  ] as const) {
+    const prefix = opening + "x".repeat(length) + "\n;\n WHERE id IN (";
+    const e = editor(prefix, "x,y", false, ")" + closing, stream);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe("in ('x', 'y'))" + closing);
+  }
+});
+
+it.each([
+  ["", "/*"],
+  ["", "--"],
+  ["SELECT '", "''"],
+  ["SELECT '", "\\'"],
+  ["SELECT ", "$payload$"],
+])("preserves lexical state when %s%s crosses two scanner chunks", async (start, marker) => {
+  const prefix = start.padEnd(64 * 1024 - Math.floor(marker.length / 2), "x") + marker + "; WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", true);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("in ('x', 'y'))");
+});
+
+it.each([
+  ["/*", "*/"],
+  ["$payload$", "$payload$"],
+])("recognizes the end of %s across scanner chunks", async (opening, closing) => {
+  const prefix = opening.padEnd(64 * 1024 - Math.floor(closing.length / 2), "x") + closing + "; WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", true);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
 });

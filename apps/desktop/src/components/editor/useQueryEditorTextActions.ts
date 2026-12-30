@@ -1,8 +1,10 @@
+import { inListPasteStatementWindow } from "@/lib/sql/insertValueHints";
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, computed, type ShallowRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
-import type { EditorState } from "@codemirror/state";
+import { language, StreamLanguage, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { EditorState, Text } from "@codemirror/state";
+import type { SqlWindowTree } from "@/lib/editor/codemirrorSqlWindowTree";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
@@ -11,7 +13,7 @@ import type { ClipboardCompareSnapshot } from "./ClipboardCompareDialog.vue";
 import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { blankLineDeletionChanges, replaceSelectedEditorText } from "@/lib/editor/queryEditorTextEdits";
 import { queryEditorClipboardPasteChange } from "@/lib/editor/queryEditorClipboardPaste";
-import { buildSqlInConditionFromPasteSource, insertTextForSqlInCondition, sqlInConditionNeedsListOnly } from "@/lib/sql/sqlInListPaste";
+import { buildSqlInConditionFromPasteSource, insertTextForSqlInCondition, sqlInConditionNeedsListOnly, SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH } from "@/lib/sql/sqlInListPaste";
 import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
 import { convertSqlSelectionCase, type SqlSelectionCaseMode } from "@/lib/sql/sqlSelectionCase";
 import { convertToNextNamingStyle } from "@/lib/naming/namingStyleConverter";
@@ -26,17 +28,17 @@ interface QueryEditorTextActionsOptions {
   settingsStore: ReturnType<typeof useSettingsStore>;
   sqlBehaviorDialect: () => QueryEditorProps["dialect"];
   focusEditor: () => void;
+  parseSqlWindowTree?: (text: string) => SqlWindowTree | undefined;
   getEditorSelection: () => typeof import("@codemirror/state").EditorSelection | null;
   toggleLineComment: (view: EditorViewType) => void;
   toggleBlockComment: (view: EditorViewType) => void;
 }
 
 // Skip comments without treating quoted text or unparsed input as SQL.
-function previousContent(state: EditorState, end: number) {
-  const tree = syntaxTree(state);
+function previousContent(doc: Text, tree: SqlWindowTree, end: number) {
   while (end > 0) {
-    const line = state.doc.lineAt(end);
-    const text = state.sliceDoc(line.from, end).trimEnd();
+    const line = doc.lineAt(end);
+    const text = doc.sliceString(line.from, end).trimEnd();
     if (!text) {
       end = line.from - 1;
       continue;
@@ -49,33 +51,60 @@ function previousContent(state: EditorState, end: number) {
   return null;
 }
 
-function inListPasteContext(state: EditorState) {
+function inListPasteContext(state: EditorState, parseWindow: QueryEditorTextActionsOptions["parseSqlWindowTree"], dialect: QueryEditorProps["dialect"]) {
   const { from, to } = state.selection.main;
-  if (!syntaxTreeAvailable(state, to)) {
-    // Do not force a parse of the whole document. Reuse an explicit IN
-    // on this line only, without inferring a surrounding list.
-    const line = state.sliceDoc(state.doc.lineAt(from).from, from);
-    if (sqlInConditionNeedsListOnly(line) && !/--|\/\*|#/.test(line)) return { from, to, prefix: line, wrapped: false };
-    return null;
+  const tree = syntaxTree(state);
+  if (syntaxTreeAvailable(state, to) && !(state.facet(language) instanceof StreamLanguage)) {
+    const range = parsedInListContext(state.doc, tree, from, to);
+    // Parsing up to the selection does not imply the closing ")" is available.
+    if (range || syntaxTreeAvailable(state, state.doc.length)) return range;
   }
-  const before = previousContent(state, from);
-  if (before && sqlInConditionNeedsListOnly(before)) return { from, to, prefix: before, wrapped: false };
+
+  // Stream highlighting has no Parens nodes. Use the statement scanner to
+  // avoid starting midway through a comment or dropping distant list items.
+  const leaf = tree.resolveInner(from, -1);
+  if (leaf.to > from && /comment|string|quotedidentifier/i.test(leaf.name)) return null;
+  if (parseWindow && to - from <= SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) {
+    const statement = inListPasteStatementWindow(state.doc, from, to, SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH, dialect);
+    if (!statement || statement === "unresolved") return statement;
+    let offset = statement.from;
+    const prefix = state.doc.sliceString(offset, from);
+    const firstIn = prefix.search(/\bin\b/i);
+    if (firstIn < 0) return null;
+    // A long plain column list cannot open a quoted token, comment or
+    // parenthesis. Avoid building syntax nodes for it on the UI thread.
+    if (firstIn > 4096 && /^[\w,.\s]+$/.test(prefix.slice(0, firstIn))) offset += firstIn;
+    const doc = state.doc.slice(offset, statement.to);
+    const parsed = parseWindow(doc.toString());
+    if (parsed) {
+      const range = parsedInListContext(doc, parsed, from - offset, to - offset);
+      return range && { ...range, from: offset + range.from, to: offset + range.to };
+    }
+  }
+  const line = state.sliceDoc(state.doc.lineAt(from).from, from);
+  if (sqlInConditionNeedsListOnly(line) && !/--|\/\*|#/.test(line)) return { from, to, prefix: line, wrapped: false, partial: false };
+  return null;
+}
+
+function parsedInListContext(doc: Text, tree: SqlWindowTree, from: number, to: number) {
+  const before = previousContent(doc, tree, from);
+  if (before && sqlInConditionNeedsListOnly(before)) return { from, to, prefix: before, wrapped: false, partial: false };
   if (!before || !/[,(]$/.test(before)) return null;
 
   // Only the nearest parentheses can own the current item. A subquery
   // or a nested function's arguments are not a list of literal values.
-  let group = syntaxTree(state).resolveInner(from, -1);
+  let group = tree.resolveInner(from, -1);
   while (group.name !== "Parens" && group.parent) group = group.parent;
   if (group.name !== "Parens" || group.lastChild?.name !== ")" || to > group.lastChild.from) return null;
-  const keyword = previousContent(state, group.from);
+  const keyword = previousContent(doc, tree, group.from);
   if (!keyword || !sqlInConditionNeedsListOnly(keyword)) return null;
   let first = group.firstChild?.nextSibling;
   while (first && /comment/i.test(first.name)) first = first.nextSibling;
-  if (first && /^(?:select|with|values)$/i.test(state.sliceDoc(first.from, first.to))) return null;
+  if (first && /^(?:select|with|values)$/i.test(doc.sliceString(first.from, first.to))) return null;
 
   const start = group.from + 1;
   const end = group.lastChild.from;
-  const whole = !state.sliceDoc(start, from).trim() && !state.sliceDoc(to, end).trim();
+  const whole = !doc.sliceString(start, from).trim() && !doc.sliceString(to, end).trim();
   return { from: whole ? start : from, to: whole ? end : to, prefix: keyword, wrapped: true, partial: !whole };
 }
 
@@ -316,7 +345,10 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     if (view.value !== currentView || props.readOnly) return false;
     const state = currentView.state;
     if (state.doc !== originalDoc || !state.selection.main.eq(selection)) return false;
-    const context = inListPasteContext(state);
+    const context = inListPasteContext(state, options.parseSqlWindowTree, sqlBehaviorDialect());
+    // A clipped statement could already own both the IN and the parentheses.
+    // Leave the document untouched rather than guessing a replacement.
+    if (context === "unresolved") return false;
     const { from, to } = context ?? selection;
     const line = state.doc.lineAt(from);
     const prefix = state.sliceDoc(line.from, from);

@@ -1,5 +1,5 @@
 import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, sqlFormatterOptions, type SqlFormatterIndentStyle, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
-import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
+import { formatSqlClassicCaseLayout, formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
@@ -934,6 +934,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     keywordCase: normalizedSettings.keywordCase,
     logicalOperatorNewline: normalizedSettings.logicalOperatorNewline,
     commaPosition: normalizedSettings.commaPosition,
+    caseWhenLayout: normalizedSettings.caseWhenLayout,
     newlineBeforeSemicolon: normalizedSettings.newlineBeforeSemicolon,
   };
   const usesLayoutPrinter = (normalizedSettings.layoutStyle === "dbx" || normalizedSettings.layoutStyle === "clauseNewline") && normalizedSettings.indentStyle === "standard";
@@ -962,6 +963,14 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
       if (primary !== null) return primary;
       if (normalizedSettings.layoutStyle === "clauseNewline" && language !== "postgresql") {
         const pgFallback = await formatSqlLayout({ sql: input, ...postgresFallback(), options: layoutOptions });
+        if (pgFallback !== null) return pgFallback;
+      }
+    }
+    if (normalizedSettings.caseWhenLayout !== "auto") {
+      const classicCaseLayout = await formatSqlClassicCaseLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+      if (classicCaseLayout !== null) return classicCaseLayout;
+      if (language !== "postgresql") {
+        const pgFallback = await formatSqlClassicCaseLayout({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
     }

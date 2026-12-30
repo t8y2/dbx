@@ -5804,6 +5804,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "Время устаревания должно быть целым числом секунд.",
     createMongoIndexFilterInvalid: 'Частичный фильтр должен быть объектом, например { "status": "active" }.',
     createMongoIndexBucketSizeInvalid: "Размер bucket должен быть целым числом.",
+    mongoStructureUnavailable: "Недостаточно метаданных для полного скрипта коллекции.",
     manageMongoIndexes: "Управление индексами",
     manageMongoIndexesTitle: "Индексы: «{collection}»",
     mongoIndexKeys: "Ключи",

@@ -5994,6 +5994,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "有効期限は秒単位の整数で指定してください。",
     createMongoIndexFilterInvalid: '部分フィルターはオブジェクトである必要があります。例: { "status": "active" }',
     createMongoIndexBucketSizeInvalid: "バケットサイズは整数である必要があります。",
+    mongoStructureUnavailable: "現在のメタデータでは完全なコレクションスクリプトを生成できません。",
     manageMongoIndexes: "インデックスを管理",
     manageMongoIndexesTitle: 'インデックス: "{collection}"',
     mongoIndexKeys: "キー",

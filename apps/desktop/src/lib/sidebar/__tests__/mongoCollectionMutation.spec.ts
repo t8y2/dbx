@@ -11,6 +11,7 @@ import {
   mergeExtraOptionsIntoRequest,
   mongoCollectionKindFromNode,
   mongoCollectionTableTypeFromNode,
+  mongoCollectionStructurePreview,
   mongoCloneCollectionPreview,
   mongoCreateCollectionPreview,
   mongoCreateDatabasePreview,
@@ -592,5 +593,32 @@ describe("buildMongoCreateCollectionRequest", () => {
 
   it("previews the options passed to createCollection", () => {
     expect(mongoCreateCollectionPreview("app", "logs", { capped: true, size: 10 })).toBe('db.getSiblingDB("app").createCollection("logs", {\n  "capped": true,\n  "size": 10\n});');
+  });
+});
+
+describe("mongoCollectionStructurePreview", () => {
+  const reply = { cursor: { firstBatch: [{ name: 'a"b', options: { validator: { score: { $gt: { $numberLong: "9007199254740993" } } } }, info: { uuid: "private" } }] } };
+  it("quotes names, retains typed options and compound index order, and skips primary indexes", () => {
+    const script = mongoCollectionStructurePreview("sample", 'a"b', reply, [
+      { name: "_id_", is_primary: true },
+      {
+        name: "z_a",
+        keys: [
+          { field: "z", direction: "-1" },
+          { field: "a", direction: "1" },
+        ],
+        is_unique: true,
+      },
+    ]);
+    expect(script).toContain(String.raw`createCollection("a\"b", EJSON.parse(`);
+    expect(script).toContain("9007199254740993");
+    expect(script).toContain('createIndex({"z":-1,"a":1}, {"name":"z_a","unique":true});');
+    expect(script).not.toMatch(/_id_|private/);
+  });
+  it("does not invent definitions for stale names or incomplete index metadata", () => {
+    expect(mongoCollectionStructurePreview("d", "missing", reply, [])).toBeUndefined();
+    expect(mongoCollectionStructurePreview("d", 'a"b', reply, [{ name: "legacy", keys: [{ field: "a", direction: "1" }], properties_complete: false }])).toBeUndefined();
+    expect(mongoCollectionStructurePreview("d", 'a"b', reply, [{ name: "text", keys: [{ field: "_fts", direction: "text" }] }])).toBeUndefined();
+    expect(mongoCollectionStructurePreview("d", "c", { cursor: { firstBatch: [{ name: "c", options: {} }] } }, [])).toBe('db.getSiblingDB("d").createCollection("c");');
   });
 });

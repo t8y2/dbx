@@ -6203,6 +6203,7 @@ export default {
     createMongoIndexTtlInvalid: "Expire after must be a whole number of seconds.",
     createMongoIndexFilterInvalid: 'Partial filter must be an object, for example { "status": "active" }.',
     createMongoIndexBucketSizeInvalid: "Bucket size must be a whole number.",
+    mongoStructureUnavailable: "Cannot generate a complete collection script with the available metadata.",
     manageMongoIndexes: "Manage Indexes",
     manageMongoIndexesTitle: 'Indexes: "{collection}"',
     mongoIndexKeys: "Keys",

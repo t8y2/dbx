@@ -4980,6 +4980,7 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Mövcud filtr qaydalarını kopyala",
     reconnectConnection: "Yenidən qoşul",
     reconnectConnectionConfirm: "「{name}」 yenidən qoşulsun? Bu, cari verilənlər bazası sessiyasını əvəz edəcək və təsdiqlənməmiş tranzaksiyaları geri qaytaracaq; açıq sorğu tabları və SQL qaralamaları saxlanılacaq.",
+    mongoStructureUnavailable: "Mövcud metadata ilə kolleksiyanın tam skriptini yaratmaq mümkün deyil.",
   },
   visibleDatabases: {
     title: "Görünən verilənlər bazaları",

@@ -5648,6 +5648,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "過期時間必須是整數秒。",
     createMongoIndexFilterInvalid: '部分索引篩選條件必須是物件，例如 { "status": "active" }。',
     createMongoIndexBucketSizeInvalid: "儲存桶大小必須是整數。",
+    mongoStructureUnavailable: "無法根據現有中繼資料完整產生集合指令碼。",
     manageMongoIndexes: "管理索引",
     manageMongoIndexesTitle: "索引：「{collection}」",
     mongoIndexKeys: "鍵",

@@ -5731,6 +5731,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "Le délai d'expiration doit être un nombre entier de secondes.",
     createMongoIndexFilterInvalid: 'Le filtre partiel doit être un objet, par exemple { "status": "active" }.',
     createMongoIndexBucketSizeInvalid: "La taille de bucket doit être un nombre entier.",
+    mongoStructureUnavailable: "Impossible de générer le script complet avec les métadonnées disponibles.",
     manageMongoIndexes: "Gérer les index",
     manageMongoIndexesTitle: "Index : « {collection} »",
     mongoIndexKeys: "Clés",

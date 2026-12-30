@@ -1,3 +1,4 @@
+import { mongoCollectionStructurePreview, mongoCollectionTableTypeFromNode } from "@/lib/sidebar/mongoCollectionMutation";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
@@ -237,6 +238,35 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     await loadStructurePreview(structureExportTargets());
   }
 
+  async function exportMongoStructure(node: TreeNode) {
+    const { connectionId, database, label } = node;
+    if (node.type !== "mongo-collection" || !connectionId || !database || !label) return;
+    invalidateStructureRequest();
+    const requestId = structureRequestId;
+    isLoadingStructurePreview.value = true;
+    structurePreviewDdlStorageType.value = undefined;
+    structurePreviewError.value = "";
+    structurePreviewSql.value = "";
+    structurePreviewTitle.value = t("contextMenu.exportStructurePreviewTitle", { name: label });
+    structurePreviewDefaultFileName.value = `${sanitizeExportBaseName(label)}.js`;
+    showStructurePreviewDialog.value = true;
+    try {
+      await connectionStore.ensureConnected(connectionId);
+      if (requestId !== structureRequestId) return;
+      const result = await api.mongoRunCommand(connectionId, database, JSON.stringify({ listCollections: 1, filter: { name: label }, nameOnly: false }));
+      if (requestId !== structureRequestId) return;
+      const indexes = mongoCollectionTableTypeFromNode(node) === "VIEW" ? [] : await api.mongoListIndexSpecs(connectionId, database, label);
+      if (requestId !== structureRequestId) return;
+      const script = mongoCollectionStructurePreview(database, label, result.extended_documents?.[0] ?? result.documents[0], indexes);
+      if (script) structurePreviewSql.value = script;
+      else structurePreviewError.value = t("contextMenu.mongoStructureUnavailable");
+    } catch (error) {
+      if (requestId === structureRequestId) structurePreviewError.value = translateBackendError(t, error);
+    } finally {
+      if (requestId === structureRequestId) isLoadingStructurePreview.value = false;
+    }
+  }
+
   function structurePreviewOptionType(types: Array<ReturnType<typeof effectiveDatabaseTypeForConnection>>) {
     return types.find(supportsDdlStoragePreference) ?? types.find(supportsDdlSchemaPreference);
   }
@@ -363,7 +393,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   async function saveStructurePreview() {
     if (!structurePreviewSql.value) return;
     try {
-      await saveFileContent(structurePreviewSql.value, structurePreviewDefaultFileName.value, "SQL", "sql");
+      const mongo = structurePreviewDefaultFileName.value.endsWith(".js");
+      await saveFileContent(structurePreviewSql.value, structurePreviewDefaultFileName.value, mongo ? "JavaScript" : "SQL", mongo ? "js" : "sql");
       toast(t("grid.exported"));
     } catch (error: any) {
       toast(t("grid.exportFailed", { message: error?.message || String(error) }), 5000);
@@ -1139,6 +1170,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     exportData,
     exportDataXlsx,
     exportMongoCollection,
+    exportMongoStructure,
     exportStructure,
     saveStructurePreview,
     selectTextareaContent,

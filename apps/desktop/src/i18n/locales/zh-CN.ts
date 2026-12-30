@@ -6123,6 +6123,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "过期时间必须是整数秒。",
     createMongoIndexFilterInvalid: '部分索引过滤器必须是对象，例如 { "status": "active" }。',
     createMongoIndexBucketSizeInvalid: "存储桶大小必须是整数。",
+    mongoStructureUnavailable: "无法根据现有元数据完整生成集合脚本。",
     manageMongoIndexes: "管理索引",
     manageMongoIndexesTitle: "索引：「{collection}」",
     mongoIndexKeys: "键",

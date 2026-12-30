@@ -5588,6 +5588,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "만료 시간은 초 단위의 정수여야 합니다.",
     createMongoIndexFilterInvalid: '부분 필터는 객체여야 합니다. 예: { "status": "active" }',
     createMongoIndexBucketSizeInvalid: "버킷 크기는 정수여야 합니다.",
+    mongoStructureUnavailable: "사용 가능한 메타데이터로 완전한 컬렉션 스크립트를 생성할 수 없습니다.",
     manageMongoIndexes: "인덱스 관리",
     manageMongoIndexesTitle: '인덱스: "{collection}"',
     mongoIndexKeys: "키",

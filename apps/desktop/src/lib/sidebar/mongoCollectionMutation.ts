@@ -487,6 +487,24 @@ export function mongoCreateIndexPreview(database: string, collection: string, ke
   return `db.getSiblingDB(${JSON.stringify(database)}).getCollection(${JSON.stringify(collection)}).createIndex(${args.join(", ")})`;
 }
 
+/** Render a portable mongosh script without replaying server metadata or touching data. */
+export function mongoCollectionStructurePreview(database: string, collection: string, reply: unknown, indexes: readonly MongoIndexSpecSource[]): string | undefined {
+  const batch = (reply as { cursor?: { firstBatch?: Array<{ name?: string; options?: Record<string, unknown> }> } } | null)?.cursor?.firstBatch;
+  const row = Array.isArray(batch) && batch.find((item) => item?.name === collection);
+  if (!row || !row.options || typeof row.options !== "object" || Array.isArray(row.options)) return;
+  // Extended JSON preserves BSON types in validators, view pipelines and capped collection limits.
+  const options = Object.keys(row.options).length ? `, EJSON.parse(${JSON.stringify(JSON.stringify(row.options))}, { relaxed: false })` : "";
+  const statements = [`db.getSiblingDB(${JSON.stringify(database)}).createCollection(${JSON.stringify(collection)}${options});`];
+  for (const index of indexes) {
+    if (isProtectedMongoIndex(index)) continue;
+    // Older agents omit index options. Server-internal full text keys cannot be replayed either.
+    if (index.properties_complete === false || !index.keys?.length || index.keys.some((key) => key.field === "_fts" && key.direction === "text")) return;
+    const { keysJson, optionsJson } = mongoCreateIndexRequestFromSpec(snapshotMongoIndexSpec(index));
+    statements.push(mongoCreateIndexPreview(database, collection, keysJson, optionsJson) + ";");
+  }
+  return statements.join("\n");
+}
+
 /** Render a key direction the way index management tools label it. */
 export function mongoIndexKeyLabel(value: unknown): string {
   if (value === 1 || value === "1") return "ASC";

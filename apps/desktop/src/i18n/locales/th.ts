@@ -5979,6 +5979,7 @@ export default withEnglishFallback({
     createMongoIndexTtlInvalid: "เวลาหมดอายุต้องเป็นจำนวนวินาทีเต็ม",
     createMongoIndexFilterInvalid: "Partial Filter ต้องเป็น Object เช่น {'{'} \"status\": \"active\" {'}'}",
     createMongoIndexBucketSizeInvalid: "ขนาด Bucket ต้องเป็นจำนวนเต็ม",
+    mongoStructureUnavailable: "ไม่สามารถสร้างสคริปต์คอลเลกชันที่สมบูรณ์ด้วยข้อมูลเมตาที่มีอยู่",
     manageMongoIndexes: "จัดการ Index",
     manageMongoIndexesTitle: "Index: “{collection}”",
     mongoIndexKeys: "Keys",

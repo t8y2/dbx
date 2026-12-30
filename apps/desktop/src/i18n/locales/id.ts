@@ -5302,6 +5302,7 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Salin aturan filter yang ada",
     reconnectConnection: "Hubungkan ulang",
     reconnectConnectionConfirm: 'Hubungkan ulang "{name}"? Ini akan mengganti sesi database saat ini dan membatalkan transaksi yang belum di-commit; tab kueri yang terbuka dan draf SQL akan tetap dipertahankan.',
+    mongoStructureUnavailable: "Metadata yang tersedia tidak cukup untuk membuat skrip koleksi lengkap.",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",

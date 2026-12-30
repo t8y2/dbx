@@ -1433,6 +1433,14 @@ export default withEnglishFallback({
     displayMode: "顯示方式",
     displayModeFolder: "按資料夾結構",
     displayModeConnection: "按連線分組",
+    webdavUpload: "將 SQL 庫上傳到 WebDAV",
+    webdavDownload: "從 WebDAV 拉取 SQL 庫",
+    webdavConfigure: "請先在同步設定中設定 WebDAV。",
+    webdavReplace: "將用 {count} 個已儲存的 SQL 檔案取代遠端獨立 SQL 庫快照 {path}。不會上傳其他設定。",
+    webdavMerge: "將從 {path} 合併 {count} 個 SQL 檔案，相同 ID 的本機內容將被取代。",
+    webdavBlocked: "請先關閉受影響的 SQL 庫分頁，並檢查路徑及檔案清單後重試。",
+    webdavFailed: "SQL 庫同步未完成，請檢查 WebDAV 設定和獨立快照路徑。",
+    webdavEmpty: "沒有可同步的 SQL 檔案。",
   },
 
   connection: {

@@ -1443,6 +1443,14 @@ export default withEnglishFallback({
     displayMode: "Modalità di visualizzazione",
     displayModeFolder: "Per struttura delle cartelle",
     displayModeConnection: "Per connessione",
+    webdavUpload: "Carica la libreria SQL su WebDAV",
+    webdavDownload: "Scarica la libreria SQL da WebDAV",
+    webdavConfigure: "Configura prima WebDAV nelle impostazioni di sincronizzazione.",
+    webdavReplace: "I {count} file SQL salvati sostituiranno l'istantanea remota indipendente della libreria SQL {path}. Non verranno caricate altre impostazioni.",
+    webdavMerge: "Verranno uniti {count} file SQL da {path}; i contenuti locali con lo stesso ID verranno sostituiti.",
+    webdavBlocked: "Chiudi prima le schede della libreria SQL interessate, controlla il percorso e l'elenco dei file, quindi riprova.",
+    webdavFailed: "La sincronizzazione della libreria SQL non è stata completata. Controlla la configurazione WebDAV e il percorso dell'istantanea indipendente.",
+    webdavEmpty: "Nessun file SQL da sincronizzare.",
   },
 
   connection: {

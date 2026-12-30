@@ -933,6 +933,14 @@ export default withEnglishFallback({
     collapseMatches: "Daralt",
     searchContentIncomplete: "Arama sonuçları eksik: {count} dosyanın içeriği yüklenemedi.",
     matchPreviewLimit: "Önizlemeler, eşleşen {total} satırın ilk {limit} satırıyla sınırlıdır.",
+    webdavUpload: "SQL kitaplığını WebDAV'a yükle",
+    webdavDownload: "WebDAV'dan SQL kitaplığını çek",
+    webdavConfigure: "Lütfen önce eşitleme ayarlarında WebDAV'ı yapılandırın.",
+    webdavReplace: "Uzak bağımsız SQL kitaplığı anlık görüntüsü {path}, kaydedilmiş {count} SQL dosyasıyla değiştirilecek. Diğer ayarlar yüklenmeyecek.",
+    webdavMerge: "{path} konumundan {count} SQL dosyası birleştirilecek; aynı ID'ye sahip yerel içerik değiştirilecek.",
+    webdavBlocked: "Lütfen önce etkilenen SQL kitaplığı sekmelerini kapatın, ardından yolu ve dosya listesini kontrol edip yeniden deneyin.",
+    webdavFailed: "SQL kitaplığı eşitlemesi tamamlanmadı; lütfen WebDAV yapılandırmasını ve bağımsız anlık görüntü yolunu kontrol edin.",
+    webdavEmpty: "Eşitlenecek SQL dosyası yok.",
   },
 
   connection: {

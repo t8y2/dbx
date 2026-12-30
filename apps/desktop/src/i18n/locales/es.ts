@@ -1454,6 +1454,14 @@ export default withEnglishFallback({
     displayMode: "Modo de visualización",
     displayModeFolder: "Por estructura de carpetas",
     displayModeConnection: "Agrupar por conexión",
+    webdavUpload: "Subir la biblioteca SQL a WebDAV",
+    webdavDownload: "Descargar la biblioteca SQL desde WebDAV",
+    webdavConfigure: "Configura primero WebDAV en la configuración de sincronización.",
+    webdavReplace: "Se reemplazará la instantánea remota independiente de la biblioteca SQL {path} con {count} archivos SQL guardados. No se subirán otras configuraciones.",
+    webdavMerge: "Se combinarán {count} archivos SQL desde {path}; el contenido local con el mismo ID se reemplazará.",
+    webdavBlocked: "Cierra primero las pestañas de la biblioteca SQL afectadas y, tras revisar la ruta y la lista de archivos, vuelve a intentarlo.",
+    webdavFailed: "La sincronización de la biblioteca SQL no se completó; revisa la configuración de WebDAV y la ruta de la instantánea independiente.",
+    webdavEmpty: "No hay archivos SQL para sincronizar.",
   },
 
   connection: {

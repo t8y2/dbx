@@ -1192,6 +1192,14 @@ export default withEnglishFallback({
     collapseMatches: "Zwiń",
     searchContentIncomplete: "Niepełne wyniki wyszukiwania: nie udało się wczytać treści {count} plików.",
     matchPreviewLimit: "Podgląd jest ograniczony do pierwszych {limit} z {total} pasujących wierszy.",
+    webdavUpload: "Prześlij bibliotekę SQL do WebDAV",
+    webdavDownload: "Pobierz bibliotekę SQL z WebDAV",
+    webdavConfigure: "Najpierw skonfiguruj WebDAV w ustawieniach synchronizacji.",
+    webdavReplace: "Zdalna samodzielna migawka biblioteki SQL {path} zostanie zastąpiona przez {count} zapisanych plików SQL. Inne ustawienia nie zostaną przesłane.",
+    webdavMerge: "Zostanie scalonych {count} plików SQL z {path}; lokalna zawartość o tym samym ID zostanie zastąpiona.",
+    webdavBlocked: "Najpierw zamknij dotknięte karty biblioteki SQL, sprawdź ścieżkę i listę plików, a następnie spróbuj ponownie.",
+    webdavFailed: "Synchronizacja biblioteki SQL nie została ukończona; sprawdź konfigurację WebDAV i ścieżkę niezależnego snapshotu.",
+    webdavEmpty: "Brak plików SQL do synchronizacji.",
   },
 
   connection: {

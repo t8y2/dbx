@@ -933,6 +933,14 @@ export default withEnglishFallback({
     collapseMatches: "Yığ",
     searchContentIncomplete: "Axtarış nəticələri natamamdır: {count} faylın məzmunu yüklənə bilmədi.",
     matchPreviewLimit: "Cəmi {total} uyğun sətirdən yalnız ilk {limit} sətir üçün önizləmə mövcuddur.",
+    webdavUpload: "SQL kitabxanasını WebDAV-a yükləyin",
+    webdavDownload: "SQL kitabxanasını WebDAV-dan çəkin",
+    webdavConfigure: "Zəhmət olmasa əvvəlcə sinxronizasiya ayarlarında WebDAV-ı konfiqurasiya edin。",
+    webdavReplace: "{count} saxlanılmış SQL faylı ilə uzaq müstəqil SQL kitabxanası snapshot-u {path} əvəz olunacaq. Digər ayarlar yüklənməyəcək.",
+    webdavMerge: "{path} yolundan {count} SQL faylı birləşdiriləcək, eyni ID-yə malik yerli məzmun əvəz olunacaq.",
+    webdavBlocked: "Zəhmət olmasa əvvəlcə təsirlənmiş SQL kitabxanası tablarını bağlayın, yol və fayl siyahısını yoxladıqdan sonra yenidən cəhd edin.",
+    webdavFailed: "SQL kitabxanası sinxronizasiyası tamamlanmadı; Zəhmət olmasa WebDAV konfiqurasiyasını və müstəqil snapshot yolunu yoxlayın.",
+    webdavEmpty: "Sinxronizasiya edilə bilən SQL faylı yoxdur.",
   },
 
   connection: {

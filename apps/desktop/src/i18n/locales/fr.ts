@@ -1315,6 +1315,14 @@ export default withEnglishFallback({
     matchPreviewLimit: "Les aperçus sont limités aux {limit} premières lignes correspondantes sur {total}.",
     searchContentIncomplete: "Les résultats de recherche sont incomplets : le contenu n'a pas pu être chargé pour {count} fichiers.",
     sortByDateCreated: "Trier par date de création",
+    webdavUpload: "Téléverser la bibliothèque SQL vers WebDAV",
+    webdavDownload: "Récupérer la bibliothèque SQL depuis WebDAV",
+    webdavConfigure: "Veuillez d'abord configurer WebDAV dans les paramètres de synchronisation.",
+    webdavReplace: "Remplacera l'instantané distant de la bibliothèque SQL autonome {path} par {count} fichiers SQL enregistrés. Aucun autre paramètre ne sera téléversé.",
+    webdavMerge: "Fusionnera {count} fichiers SQL depuis {path} ; le contenu local du même ID sera remplacé.",
+    webdavBlocked: "Veuillez d'abord fermer les onglets de bibliothèque SQL concernés, puis vérifier le chemin et la liste des fichiers avant de réessayer.",
+    webdavFailed: "La synchronisation de la bibliothèque SQL n'a pas abouti. Veuillez vérifier la configuration WebDAV et le chemin de l'instantané indépendant.",
+    webdavEmpty: "Aucun fichier SQL à synchroniser.",
   },
 
   connection: {

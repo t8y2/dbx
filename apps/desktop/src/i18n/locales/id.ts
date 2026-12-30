@@ -1129,6 +1129,14 @@ export default withEnglishFallback({
     sortDateAsc: "Tanggal Diubah (Terlama Dulu)",
     sortSuccess: "Berhasil diurutkan",
     collapseAll: "Ciutkan semua",
+    webdavUpload: "Unggah pustaka SQL ke WebDAV",
+    webdavDownload: "Tarik pustaka SQL dari WebDAV",
+    webdavConfigure: "Harap konfigurasikan WebDAV di pengaturan sinkronisasi terlebih dahulu.",
+    webdavReplace: "Akan mengganti snapshot pustaka SQL mandiri jarak jauh {path} dengan {count} file SQL yang tersimpan. Pengaturan lain tidak akan diunggah.",
+    webdavMerge: "Akan menggabungkan {count} file SQL dari {path}, konten lokal dengan ID yang sama akan diganti.",
+    webdavBlocked: "Tutup tab pustaka SQL yang terdampak terlebih dahulu, lalu periksa jalur dan daftar file sebelum mencoba lagi.",
+    webdavFailed: "Sinkronisasi pustaka SQL belum selesai, harap periksa konfigurasi WebDAV dan jalur snapshot mandiri.",
+    webdavEmpty: "Tidak ada file SQL yang dapat disinkronkan.",
   },
 
   connection: {

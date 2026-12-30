@@ -186,10 +186,42 @@ const reviewOpen = computed({
     if (!value) reviewMode.value = null;
   },
 });
+const replacementIndex = ref(-1);
+const replacementFrom = ref("");
+const replacementTo = ref("");
+const replacementColumns = computed(() => {
+  const hidden = new Set(props.result.hidden_column_indexes);
+  return props.result.columns
+    .map((name, index) => ({ name, index }))
+    .filter(({ index }) => !hidden.has(index) && /^(?:n?(?:var)?char2?|character(?: varying)?|(?:tiny|medium|long|n)?text|n?clob|string)(?:\s*\(\s*(?:\d+|max)\s*(?:char|byte)?\s*\))?$/i.test(props.result.column_types?.[index]?.trim() ?? ""));
+});
+const replacement = computed(() => {
+  const column = replacementColumns.value.find(({ index }) => index === replacementIndex.value);
+  if (!column) return null;
+  return { ...column, from: replacementFrom.value, to: replacementTo.value };
+});
+const loadedMatches = computed(() => {
+  const rule = replacement.value;
+  return rule ? props.result.rows.reduce((count, row) => count + Number(row[rule.index] === rule.from), 0) : 0;
+});
+watch([open, () => props.result, () => props.sourceSql, () => props.sourceConnectionId, () => props.sourceDatabase, () => props.sourceSchema, () => props.sourceTable], () => {
+  replacementIndex.value = -1;
+  replacementFrom.value = "";
+  replacementTo.value = "";
+});
+watch(
+  replacement,
+  () => {
+    reviewMode.value = null;
+  },
+  { flush: "sync" },
+);
+
 const compatibilityBlocked = computed(() => mysqlDataCharsetEnabled(connections.getConfig(props.sourceConnectionId)) || mysqlDataCharsetEnabled(targetConfig.value));
 const canTransfer = computed(
   () =>
     !compatibilityBlocked.value &&
+    (replacementIndex.value === -1 || (!!replacement.value && !!replacement.value.from && !!replacement.value.to && replacement.value.from !== replacement.value.to)) &&
     open.value &&
     !!targetConfig.value &&
     !!targetDatabaseType.value &&
@@ -332,6 +364,7 @@ async function transfer() {
   const target = { config: { ...config }, databaseType, database, schema, tableName, mode: mode.value, createTable: createTable.value };
   const source = { ...props };
   const revision = sourceRevision;
+  const rule = replacement.value;
   const identifierQuote = connections.connectionIdentifierQuote(config.id);
   const quote = (name: string) => (!identifierQuote ? quoteTableIdentifier(databaseType, name) : identifierQuote === "[" ? `[${name.replaceAll("]", "]]")}]` : `${identifierQuote}${name.replaceAll(identifierQuote, identifierQuote + identifierQuote)}${identifierQuote}`);
   const table = [schema, tableName].filter(Boolean).map(quote).join(".");
@@ -399,6 +432,10 @@ async function transfer() {
     const existingColumn = (name: string) => existingColumns?.find((item) => item.name === name) ?? (["mysql", "goldendb", "sqlserver"].includes(target.databaseType) ? existingColumns?.find((item) => item.name.toLowerCase() === name.toLowerCase()) : undefined);
     const columnNames = tableDdl ? visibleNames.map((name) => existingColumn(name)?.name ?? name) : uniqueColumnNames(visibleNames);
     const writableIndexes = columnNames.map((column, index) => ({ column, index: visibleIndexes[index]! })).filter(({ column }) => !nonInsertable.has(column));
+    // 以列序号区分同名列，全量重查后须确认所选字段仍然可写且未换列。
+    if (rule && (fullResult.columns[rule.index] !== rule.name || fullResult.column_types?.[rule.index] !== source.result.column_types?.[rule.index] || !writableIndexes.some(({ index }) => index === rule.index))) {
+      throw new Error(t("grid.exportDatabaseIncomplete"));
+    }
     if (!writableIndexes.length) throw new Error(t("grid.exportDatabaseNoWritableColumns"));
     const identityColumns = writableIndexes.filter(({ column }) => identity.has(column));
     const pgIdentity = ["postgres", "kingbase", "highgo", "vastbase"].includes(target.databaseType);
@@ -454,7 +491,8 @@ async function transfer() {
       const values = rows.map((row) => {
         if (row.length !== fullResult.columns.length) throw new Error(t("grid.exportDatabaseIncomplete"));
         const literals = writableIndexes.map(({ column, index }, columnIndex) => {
-          const literal = queryResultTransferSqlLiteral(row[index], target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
+          const value = rule && index === rule.index && row[index] === rule.from ? rule.to : row[index];
+          const literal = queryResultTransferSqlLiteral(value, target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
           if (literal === undefined) throw new Error(t("grid.exportDatabaseValueUnsupported", { column }));
           return literal;
         });
@@ -529,7 +567,7 @@ async function transfer() {
           <DialogDescription>{{ t("grid.exportDatabaseDescription", { database: sourceDatabase, columns: result.columns.length, rows: result.rows.length }) }}</DialogDescription>
         </div>
       </DialogHeader>
-      <div class="grid gap-3 py-2">
+      <div class="grid min-h-0 gap-3 overflow-y-auto py-2">
         <div class="space-y-1.5">
           <Label>{{ t("transfer.targetConnection") }}</Label>
           <ConnectionTreeSelect
@@ -589,6 +627,19 @@ async function transfer() {
           <label class="flex items-center gap-2"><input v-model="mode" :disabled="submitting" type="radio" value="append" />{{ t("transfer.modeAppend") }}</label>
           <label class="flex items-center gap-2"><input v-model="mode" :disabled="submitting" type="radio" value="overwrite" />{{ t("grid.exportDatabaseModeOverwrite") }}</label>
         </div>
+        <div v-if="replacementColumns.length" class="space-y-1.5 rounded-md border p-2">
+          <Label for="transfer-replace-column" class="text-xs">{{ t("grid.transferReplaceExact") }}</Label>
+          <div class="grid grid-cols-3 items-center gap-2">
+            <select id="transfer-replace-column" v-model="replacementIndex" :disabled="submitting" class="h-8 min-w-0 rounded-md border bg-background px-2 text-xs">
+              <option :value="-1">{{ t("grid.replaceChooseColumn") }}</option>
+              <option v-for="column in replacementColumns" :key="column.index" :value="column.index">{{ column.index + 1 }} · {{ column.name }}</option>
+            </select>
+            <template v-if="replacement">
+              <Input v-model="replacementFrom" :disabled="submitting" class="h-8 text-xs" :placeholder="t('grid.transferOriginalText')" :aria-label="t('grid.transferOriginalText')" />
+              <Input v-model="replacementTo" :disabled="submitting" class="h-8 text-xs" :placeholder="t('grid.replaceText')" :aria-label="t('grid.replaceText')" />
+            </template>
+          </div>
+        </div>
         <p v-if="progress" class="text-xs text-muted-foreground">{{ progress }}</p>
         <p v-if="compatibilityBlocked" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
       </div>
@@ -613,6 +664,13 @@ async function transfer() {
           <dd class="break-words font-medium">{{ targetLocation }}</dd>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseScope") }}</dt>
           <dd>{{ t("grid.exportDatabaseLoadedScope", { rows: result.rows.length, columns: result.columns.length }) }}</dd>
+          <template v-if="replacement">
+            <dt class="text-muted-foreground">{{ t("grid.transferReplaceExact") }}</dt>
+            <dd class="break-words">
+              {{ replacement.index + 1 }} · {{ replacement.name }} · {{ JSON.stringify(replacement.from) }} → {{ JSON.stringify(replacement.to) }}
+              <p class="text-xs text-muted-foreground">{{ t("grid.replaceLoadedResults") }} · {{ t("grid.replaceMatchedCells", { count: loadedMatches }) }}</p>
+            </dd>
+          </template>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseOperations") }}</dt>
           <dd>{{ operationSummary }}</dd>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseColumns") }}</dt>

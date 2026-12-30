@@ -10,18 +10,18 @@ import type { TreeNode } from "@/types/database";
 import SidebarTreeRuntimeHost from "../SidebarTreeRuntimeHost.vue";
 
 it.each([
-  { type: "database", schema: undefined, filter: undefined },
-  { type: "schema", schema: "public", filter: undefined },
-  { type: "group-tables", schema: "public", filter: "tables" },
-] as const)("opens objects from a $type row without requesting search focus", async ({ type, schema, filter }) => {
-  const node: TreeNode = { id: type, type, label: type, connectionId: "postgres", database: "shop", schema };
+  { type: "database", dbType: "mysql", schema: undefined, filter: undefined },
+  { type: "schema", dbType: "postgres", schema: "public", filter: undefined },
+  { type: "group-tables", dbType: "postgres", schema: "public", filter: "tables" },
+] as const)("opens objects from a $type row without requesting search focus", async ({ type, dbType, schema, filter }) => {
+  const node: TreeNode = { id: type, type, label: type, connectionId: dbType, database: "shop", schema };
   const pinia = createPinia();
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
   const app = createApp({ render: () => h(SidebarTreeRuntimeHost, { ref: host, node, depth: 0 }) })
     .use(pinia)
     .use(i18n);
   const connectionStore = useConnectionStore(pinia);
-  connectionStore.connections = [{ id: "postgres", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, username: "test", password: "" }];
+  connectionStore.connections = [{ id: dbType, name: dbType, db_type: dbType, host: "localhost", port: dbType === "mysql" ? 3306 : 5432, username: "test", password: "" }];
   vi.spyOn(connectionStore, "ensureConnected").mockResolvedValue(undefined);
   Object.assign(useSettingsStore(pinia).editorSettings, {
     sidebarActivation: "double",

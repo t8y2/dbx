@@ -11110,6 +11110,10 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    damengDownloads: "達夢用戶端下載指南",
+    damengConnecting: "正在連線資料庫",
+    damengResolving: "正在檢查達夢工具",
+    damengUseClient: "使用並儲存 {dir}",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

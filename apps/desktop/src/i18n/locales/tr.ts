@@ -10413,6 +10413,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    damengDownloads: "Dameng istemci indirme kılavuzu",
+    damengConnecting: "Veritabanına bağlanılıyor",
+    damengResolving: "Dameng araçları denetleniyor",
+    damengUseClient: "{dir} kullan ve kaydet",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

@@ -11412,6 +11412,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "W DuckDB rozwijaj odwołania $name za pomocą deklaracji zmiennej inline.",
     dataGridAutoLoadTableText: "Automatycznie wczytuj pełny tekst bieżącej strony",
     dataGridAutoLoadTableTextDescription: "Podczas przeglądania danych tabeli automatycznie ładuj pełną zawartość długiego tekstu na bieżącej stronie. W przypadku dużych stron może to zwiększyć czas ładowania i zużycie pamięci.",
+    damengDownloads: "Przewodnik pobierania klienta Dameng",
+    damengConnecting: "Łączenie z bazą danych",
+    damengResolving: "Sprawdzanie narzędzi Dameng",
+    damengUseClient: "Użyj i zapisz {dir}",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

@@ -3,14 +3,15 @@ import type { EditorView } from "@codemirror/view";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { computed, shallowRef } from "vue";
 import { describe, expect, it, vi } from "vitest";
+import { codeMirrorSqlDialect } from "@/lib/database/jdbcDialect";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
+function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks" | "hive" | "spark", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
-  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
+  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: codeMirrorSqlDialect(databaseType) };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
     getConfig: () => ({ db_type: databaseType }),
@@ -293,8 +294,8 @@ describe("unscoped and interactive table completion (#17168)", () => {
 });
 
 describe("片段中的自动表别名", () => {
-  async function expand(template: string, autoAliasTables = true, preferredTableAlias = "") {
-    const { completion, settings, runtime } = editor("mysql", [{ name: "bfm_priv", type: "table" }]);
+  async function expand(template: string, autoAliasTables = true, preferredTableAlias = "", databaseType: Parameters<typeof editor>[0] = "mysql") {
+    const { completion, settings, runtime } = editor(databaseType, [{ name: "bfm_priv", type: "table" }]);
     Object.assign(settings, { autoAliasTables, preferredTableAlias, snippets: [{ id: "row", prefix: "srow", label: "行查询", body: template }] });
     runtime.codeMirrorInsertCompletionText = insertCompletionText;
     let state = EditorState.create({ doc: "srow", selection: { anchor: 4 }, extensions: [EditorState.allowMultipleSelections.of(true)] });
@@ -328,6 +329,21 @@ describe("片段中的自动表别名", () => {
   it("复用首选别名，跳过字符串、注释与手写同名文本", async () => {
     const template = "SELECT ${2:DBX_ALIAS}.*, '${2:DBX_ALIAS}.x', DBX_ALIAS.y /* ${2:DBX_ALIAS}.z */ FROM ${1:table};";
     expect(await expand(template, true, "src")).toBe("SELECT src.*, 'DBX_ALIAS.x', DBX_ALIAS.y /* DBX_ALIAS.z */ FROM bfm_priv src;");
+  });
+
+  it.each(["starrocks", "hive", "spark"] as const)("%s转义引号后的字符串字段保持原文，只同步真实限定符", async (databaseType) => {
+    const template = "SELECT 'it\\'${2:DBX_ALIAS}.note', ${2:DBX_ALIAS}.id FROM ${1:table};";
+    expect(await expand(template, true, "", databaseType)).toBe("SELECT 'it\\'DBX_ALIAS.note', bp.id FROM bfm_priv bp;");
+  });
+
+  it.each(["mysql", "starrocks"] as const)("%s区分连续减号和行注释", async (databaseType) => {
+    const template = "SELECT 1--1, ${2:DBX_ALIAS}.id -- ${2:DBX_ALIAS}.note\nFROM ${1:table};";
+    expect(await expand(template, true, "", databaseType)).toBe("SELECT 1--1, bp.id -- DBX_ALIAS.note\nFROM bfm_priv bp;");
+  });
+
+  it("PostgreSQL普通字符串末尾的反斜杠不吞掉后续限定符", async () => {
+    const template = "SELECT * FROM ${1:table} WHERE path = 'C:\\' AND ${2:DBX_ALIAS}.id = 1;";
+    expect(await expand(template, true, "", "postgres")).toBe("SELECT * FROM bfm_priv bp WHERE path = 'C:\\' AND bp.id = 1;");
   });
 
   it("尊重关闭自动别名和普通联动字段", async () => {

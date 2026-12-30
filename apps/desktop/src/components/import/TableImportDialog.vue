@@ -95,6 +95,7 @@ export interface GeneratedColumnItem {
 }
 
 interface BatchImportTask {
+  targetMode: ImportTargetMode;
   id: string;
   selected: boolean;
   source: ImportSource;
@@ -201,6 +202,7 @@ let existingTablesRequestId = 0;
 let targetColumnsRequestId = 0;
 let previewRequestId = 0;
 let batchPreviewRequestId = 0;
+const pendingBatchChanges = ref(new Set<"text" | "rows">());
 // Triggers can ask for the same preview while the previous parse is still running (assigning a
 // source, editing an option, re-entering the options step). Request ids only discard the stale
 // result afterwards, so every duplicate used to start another full parse of the file on the
@@ -267,7 +269,8 @@ const targetSchema = computed(() => {
 const dataTypeOptions = computed(() => mergeDataTypeOptions(dynamicDataTypeOptions.value, getDataTypeOptions(structureDatabaseType.value), Object.values(columnDataTypes.value)));
 const hasExistingTarget = computed(() => !!props.prefillTable || loadingExistingTables.value || existingTableNames.value.length > 0);
 const targetTableName = computed(() => (targetMode.value === "create" ? newTableName.value.trim() : selectedExistingTable.value));
-const existingTargetMetadataReady = computed(() => targetMode.value !== "existing" || (!loadingTarget.value && !!selectedExistingTable.value && loadedTargetTableName.value === selectedExistingTable.value));
+const existingTargetLoaded = computed(() => !loadingTarget.value && !!selectedExistingTable.value && loadedTargetTableName.value === selectedExistingTable.value);
+const existingTargetMetadataReady = computed(() => targetMode.value !== "existing" || existingTargetLoaded.value);
 const targetColumnNames = computed(() => targetColumns.value.map((column) => column.name));
 const mappedColumns = computed<api.TableImportColumnMapping[]>(() => {
   const currentPreview = preview.value;
@@ -329,7 +332,46 @@ const requiredUnmappedColumns = computed(() =>
     mappedColumns.value.map((mapping) => mapping.targetColumn),
   ),
 );
-const isBatchImport = computed(() => targetMode.value === "create" && batchTasks.value.length > 1);
+const isBatchImport = computed(() => batchTasks.value.length > 1);
+
+function batchMapping(columns: string[], format: BatchImportTask["format"], mode = targetMode.value) {
+  if (mode === "create") return Object.fromEntries(columns.map((column) => [column, column]));
+  const headerless = titleRow.value === 0 && (isDelimitedFormat(format) || format === "excel");
+  return autoMapImportColumns(columns, targetColumnNames.value, headerless ? "position" : "name");
+}
+
+function resetBatchMappings() {
+  if (!isBatchImport.value) return;
+  for (const task of batchTasks.value) {
+    if (task.targetMode !== "existing") continue;
+    task.columnMapping = batchMapping(task.preview.columns, task.format, task.targetMode);
+    task.skippedTargets = undefined;
+    task.generatedColumns = [];
+    task.columnGenerators = {};
+  }
+  activateBatchTask(activeTaskIndex.value);
+}
+
+function batchMappings(task: BatchImportTask): api.TableImportColumnMapping[] {
+  const create = task.targetMode === "create";
+  const source = task.preview.columns
+    .map((sourceColumn) => ({
+      sourceColumn,
+      targetColumn: task.columnMapping[sourceColumn] ?? "",
+      generator: task.columnGenerators[sourceColumn] || undefined,
+      ...(create ? { targetDataType: String(task.columnDataTypes[sourceColumn] ?? "").trim() } : {}),
+    }))
+    .filter((mapping) => mapping.targetColumn);
+  const extras = task.generatedColumns
+    .filter((item) => item.targetColumn.trim())
+    .map((item) => ({
+      sourceColumn: "",
+      targetColumn: item.targetColumn.trim(),
+      generator: item.generator || "uuid",
+      ...(create ? { targetDataType: item.targetDataType || suggestDataTypeForGenerator(item.generator, structureDatabaseType.value) } : {}),
+    }));
+  return [...source, ...extras];
+}
 /**
  * The dialog is reachable from two entries: a table's own import (which lands on
  * that table, `prefillTable` set) and the database-level "Import data" entry,
@@ -339,32 +381,22 @@ const isBatchImport = computed(() => targetMode.value === "create" && batchTasks
 const dialogTitle = computed(() => (props.prefillTable ? t("tableImport.title") : t("tableImport.titleDatabase")));
 const selectedBatchTasks = computed(() => batchTasks.value.filter((task) => task.selected));
 const batchTargetNamesValid = computed(() => {
-  const tableNames = selectedBatchTasks.value.map((task) => task.tableName.trim().toLowerCase());
-  return tableNames.length > 0 && tableNames.every(Boolean) && new Set(tableNames).size === tableNames.length;
+  if (loadingPreview.value || pendingBatchChanges.value.size) return false;
+  const selected = selectedBatchTasks.value;
+  if (!selected.length) return false;
+  const tableNames = selected.filter((task) => task.targetMode === "create").map((task) => task.tableName.trim().toLowerCase());
+  if (selected.some((task) => task.targetMode === "existing") && (!existingTargetLoaded.value || tableNames.includes(selectedExistingTable.value.toLowerCase()))) return false;
+  return tableNames.every(Boolean) && new Set(tableNames).size === tableNames.length;
 });
 const canImport = computed(() => {
-  if (running.value || !props.prefillConnectionId || !existingTargetMetadataReady.value || conflictPolicyError.value) return false;
+  if (running.value || loadingPreview.value || !props.prefillConnectionId || !existingTargetMetadataReady.value || conflictPolicyError.value) return false;
   if (!isBatchImport.value) return !!preview.value?.rows.length && !!targetTableName.value && mappingValidation.value.valid;
   if (!batchTargetNamesValid.value) return false;
+  if (importMode.value !== "append" || conflictPolicy.value === "updateExisting" || !preview.value) return false;
   return selectedBatchTasks.value.every((task) => {
-    const sourceMappings = task.preview.columns
-      .map((sourceColumn) => ({
-        sourceColumn,
-        targetColumn: task.columnMapping[sourceColumn] ?? "",
-        generator: task.columnGenerators?.[sourceColumn] || undefined,
-        targetDataType: task.columnDataTypes[sourceColumn] ?? "",
-      }))
-      .filter((mapping) => mapping.targetColumn);
-    const extraMappings = (task.generatedColumns || [])
-      .filter((item) => item.targetColumn && item.targetColumn.trim())
-      .map((item) => ({
-        sourceColumn: "",
-        targetColumn: item.targetColumn.trim(),
-        generator: item.generator || "uuid",
-        targetDataType: item.targetDataType || suggestDataTypeForGenerator(item.generator, structureDatabaseType.value),
-      }));
-    const mappings = [...sourceMappings, ...extraMappings];
-    return task.preview.rows.length > 0 && !!task.tableName.trim() && validateImportMappings(mappings).valid;
+    const mappings = batchMappings(task);
+    if (task.targetMode === "existing" && mappings.some((mapping) => !targetColumnNames.value.includes(mapping.targetColumn))) return false;
+    return task.preview.rows.length > 0 && validateImportMappings(mappings).valid;
   });
 });
 const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | undefined>(() => {
@@ -635,6 +667,7 @@ function resetState() {
   newTableName.value = "";
   selectedSource.value = null;
   batchTasks.value = [];
+  pendingBatchChanges.value.clear();
   activeTaskIndex.value = 0;
   sourceFormat.value = "csv";
   delimitersByFormat.value = {};
@@ -986,14 +1019,14 @@ async function loadTargetColumns() {
     targetColumnsRequestId++;
     targetColumns.value = [];
     loadedTargetTableName.value = "";
-    columnMapping.value = {};
+    if (targetMode.value === "existing") columnMapping.value = {};
     loadingTarget.value = false;
     return;
   }
   const requestId = ++targetColumnsRequestId;
   targetColumns.value = [];
   loadedTargetTableName.value = "";
-  columnMapping.value = {};
+  if (targetMode.value === "existing") columnMapping.value = {};
   loadingTarget.value = true;
   errorMessage.value = "";
   try {
@@ -1016,12 +1049,13 @@ async function loadTargetColumns() {
     const columns = keyColumns.size > 0 ? loadedColumns.map((column) => (keyColumns.has(column.name.toLowerCase()) ? { ...column, is_unique: true } : column)) : loadedColumns;
     targetColumns.value = columns;
     loadedTargetTableName.value = tableName;
-    applyAutoMapping();
+    if (isBatchImport.value) resetBatchMappings();
+    else applyAutoMapping();
   } catch (e: any) {
     if (requestId === targetColumnsRequestId) {
       targetColumns.value = [];
       loadedTargetTableName.value = "";
-      columnMapping.value = {};
+      if (targetMode.value === "existing") columnMapping.value = {};
       errorMessage.value = e === TARGET_COLUMNS_TIMEOUT ? t("tableImport.targetColumnsTimeout") : String(e?.message || e);
     }
   } finally {
@@ -1130,6 +1164,7 @@ function activateBatchTask(index: number) {
   const task = batchTasks.value[index];
   if (!task || running.value) return;
   activeTaskIndex.value = index;
+  targetMode.value = task.targetMode;
   selectedSource.value = task.source;
   sourceFormat.value = task.format;
   selectedSheet.value = task.sheetName;
@@ -1154,10 +1189,19 @@ function saveActiveBatchTask() {
   task.columnDataTypes = { ...columnDataTypes.value };
 }
 
+function onBatchSelectionChange() {
+  if (running.value || batchTasks.value[activeTaskIndex.value]?.selected) return;
+  const next = batchTasks.value.findIndex((task) => task.selected);
+  if (next < 0) return;
+  saveActiveBatchTask();
+  activateBatchTask(next);
+}
+
 async function prepareBatchSources(sources: ImportSource[]) {
   const requestId = ++previewRequestId;
   loadingPreview.value = true;
   errorMessage.value = "";
+  const pendingRefs = new Set<string>();
   const tasks: BatchImportTask[] = [];
   const usedNames = new Set<string>();
   const formats = sources.map((source) => detectFormat(sourceName(source)));
@@ -1174,6 +1218,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
       previewingSource = source;
       const format = formats[index]!;
       const initialPreview = await previewSelectedImportFile(source, format, taskParseOptions(format), null);
+      if (initialPreview.sourceRef) pendingRefs.add(initialPreview.sourceRef);
       if (requestId !== previewRequestId) return;
       const sheets = format === "excel" && initialPreview.sheets?.length ? initialPreview.sheets : [""];
       for (const sheetName of sheets) {
@@ -1189,17 +1234,19 @@ async function prepareBatchSources(sources: ImportSource[]) {
               previewLimit: Math.max(1, Number(previewLimit.value) || 50),
             })
           : initialPreview;
+        if (taskPreview.sourceRef) pendingRefs.add(taskPreview.sourceRef);
         if (requestId !== previewRequestId) return;
         const tableBase = sheetName ? `${suggestedTableName(sourceName(source))}_${sheetName}` : sourceName(source);
         tasks.push({
           id: uuid(),
           selected: taskPreview.rows.length > 0,
+          targetMode: targetMode.value,
           source,
           format,
           sheetName: effectiveSheetName,
           tableName: uniqueTableName(tableBase, usedNames),
           preview: taskPreview,
-          columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
+          columnMapping: batchMapping(taskPreview.columns, format),
           columnGenerators: {},
           generatedColumns: [],
           columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value, taskPreview.fileType === "sql"),
@@ -1209,7 +1256,14 @@ async function prepareBatchSources(sources: ImportSource[]) {
         });
       }
     }
+    // Metadata may have arrived between the first and last preview.
+    for (const task of tasks) task.columnMapping = batchMapping(task.preview.columns, task.format, task.targetMode);
+    if (tasks.length > 1) {
+      importMode.value = "append";
+      if (conflictPolicy.value === "updateExisting") conflictPolicy.value = "error";
+    }
     batchTasks.value = tasks;
+    pendingRefs.clear();
     if (tasks.length) {
       const firstSelectedIndex = tasks.findIndex((task) => task.selected);
       activateBatchTask(Math.max(0, firstSelectedIndex));
@@ -1226,6 +1280,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
     if (previewingSource !== undefined && detectFormat(sourceName(previewingSource)) === "sql") sqlScriptFallbackSource.value = previewingSource;
   } finally {
     if (requestId === previewRequestId) loadingPreview.value = false;
+    await Promise.allSettled([...pendingRefs].map((ref) => api.releaseTableImportSource(ref)));
   }
 }
 
@@ -1236,7 +1291,7 @@ async function selectFile() {
   }
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({
-    multiple: targetMode.value === "create",
+    multiple: true,
     filters: [
       { name: "Data files", extensions: importFileExtensions.value },
       { name: "Text", extensions: ["csv", "tsv", "txt"] },
@@ -1263,8 +1318,29 @@ async function applySelectedSources(sources: ImportSource[]) {
   // A Navicat archive restores a whole database, so only a single-file selection may
   // take that path; a mixed batch must stay in the table-import flow for the other files.
   const navicatBackup = supportsNavicatBackupImport.value && sources.length === 1 ? sources.find((source) => sourceName(source).toLowerCase().endsWith(`.${NAVICAT_BACKUP_FORMAT}`)) : undefined;
-  if (navicatBackup) await openSqlFileExecutor(navicatBackup);
-  else if (targetMode.value === "create") await prepareBatchSources(sources);
+  if (navicatBackup) return openSqlFileExecutor(navicatBackup);
+  if (!sources.length || running.value) return;
+  // A rejected selection must never leave a previous source eligible for import.
+  previewRequestId++;
+  batchPreviewRequestId++;
+  if (previewReloadTimer) clearTimeout(previewReloadTimer);
+  previewReloadTimer = null;
+  void releaseTableImportSources();
+  selectedSource.value = null;
+  selectedSheet.value = "";
+  preview.value = null;
+  batchTasks.value = [];
+  pendingBatchChanges.value.clear();
+  activeTaskIndex.value = 0;
+  columnMapping.value = {};
+  columnGenerators.value = {};
+  skippedTargets.value = new Map();
+  generatedColumns.value = [];
+  columnDataTypes.value = {};
+  sqlScriptFallbackSource.value = null;
+  progress.value = null;
+  loadingPreview.value = false;
+  if (targetMode.value === "create" || sources.length > 1 || detectFormat(sourceName(sources[0])) === "excel") await prepareBatchSources(sources);
   else assignSelectedSource(sources[0]!);
 }
 
@@ -1730,7 +1806,7 @@ function canOpenStep(step: TableImportWizardStep) {
   if (loadingPreview.value) return false;
   if (step === "options") return !!selectedSource.value;
   if (isBatchImport.value) {
-    if (!preview.value) return false;
+    if (!preview.value || pendingBatchChanges.value.size) return false;
     if (step === "mapping") return selectedBatchTasks.value.length > 0;
     if (step === "review") return canImport.value;
   }
@@ -1948,35 +2024,14 @@ async function startBatchImport() {
   progress.value = { importId: importId.value, status: "running", phase: "preparing", rowsImported: 0, totalRows, totalRowsExact, bytesRead: 0, totalBytes, elapsedMs: 0 };
 
   try {
-    const tableNames = tasks.map(({ task }) => task.tableName.trim().toLowerCase());
-    if (new Set(tableNames).size !== tableNames.length) throw new Error("Target table names must be unique");
+    const existingTable = selectedExistingTable.value;
     for (const [queueIndex, { task, index }] of tasks.entries()) {
       activeTaskIndex.value = index;
       task.status = "running";
       importId.value = uuid();
-      const sourceMappings = task.preview.columns
-        .map((sourceColumn) => ({
-          sourceColumn,
-          targetColumn: task.columnMapping[sourceColumn] ?? "",
-          generator: task.columnGenerators?.[sourceColumn] || undefined,
-          targetDataType: String(task.columnDataTypes[sourceColumn] ?? "").trim(),
-        }))
-        .filter((mapping) => mapping.targetColumn);
-      const extraMappings = (task.generatedColumns || [])
-        .filter((item) => item.targetColumn && item.targetColumn.trim())
-        .map((item) => ({
-          sourceColumn: "",
-          targetColumn: item.targetColumn.trim(),
-          generator: item.generator || "uuid",
-          targetDataType: item.targetDataType || suggestDataTypeForGenerator(item.generator, structureDatabaseType.value),
-        }));
-      const mappings = [...sourceMappings, ...extraMappings];
-      const validation = validateImportMappings(mappings);
-      if (!task.tableName.trim() || !validation.valid) {
-        throw new Error(validation.errors[0] || "Target table name is required");
-      }
-
-      const target = { connectionId: props.prefillConnectionId, database: props.prefillDatabase || "", schema: targetSchema.value, table: task.tableName };
+      const createTable = task.targetMode === "create";
+      const mappings = batchMappings(task);
+      const target = { connectionId: props.prefillConnectionId, database: props.prefillDatabase || "", schema: targetSchema.value, table: createTable ? task.tableName : existingTable };
       const summary = await importTableFileAndRefresh(
         {
           importId: importId.value,
@@ -1987,7 +2042,7 @@ async function startBatchImport() {
           parseOptions: importParseOptions(task.format, task.preview, task.sheetName),
           mappings,
           mode: "append",
-          createTable: true,
+          createTable,
           batchSize: importBatchSize.value,
           conflictPolicy: conflictPolicy.value,
           skipDuplicateRows: conflictPolicy.value === "skip",
@@ -2043,9 +2098,10 @@ async function startBatchImport() {
       elapsedMs: liveElapsedMs.value,
     };
     toast(importSummaryMessage(completedRows, completedFailures), 2500);
-    store.refreshObjectListTreeNode(props.prefillConnectionId, props.prefillDatabase || "", targetSchema.value || undefined).catch((error) => {
-      console.warn("[DBX][table-import:refresh-created-table-failed]", error);
-    });
+    if (tasks.some(({ task }) => task.targetMode === "create"))
+      store.refreshObjectListTreeNode(props.prefillConnectionId, props.prefillDatabase || "", targetSchema.value || undefined).catch((error) => {
+        console.warn("[DBX][table-import:refresh-created-table-failed]", error);
+      });
   } catch (e: any) {
     const task = batchTasks.value[activeTaskIndex.value];
     const message = String(e?.message || e);
@@ -2114,13 +2170,15 @@ function schedulePreviewReloadForTextOptions() {
 
 async function reloadBatchPreviews(change: "text" | "rows") {
   if (!isBatchImport.value || running.value) return;
+  pendingBatchChanges.value.add(change);
   const requestId = ++batchPreviewRequestId;
+  const refreshed: Array<[BatchImportTask, api.TableImportPreview]> = [];
   loadingPreview.value = true;
   errorMessage.value = "";
   try {
     for (const task of batchTasks.value) {
       // SQL scripts also need a fresh preview after an encoding change.
-      if (!isDelimitedFormat(task.format) && task.format !== (change === "rows" ? "excel" : "sql")) continue;
+      if (!isDelimitedFormat(task.format) && !(task.format === "excel" && pendingBatchChanges.value.has("rows")) && !(task.format === "sql" && pendingBatchChanges.value.has("text"))) continue;
       const input = importPreviewInput(uploadedImportSourceFromPreview(task.preview), task.source);
       const nextPreview = await api.previewTableImportFile(input.fileOrPath, {
         connectionId: props.prefillConnectionId,
@@ -2131,15 +2189,21 @@ async function reloadBatchPreviews(change: "text" | "rows") {
         previewLimit: Math.max(1, Number(previewLimit.value) || 50),
       });
       if (requestId !== batchPreviewRequestId) return;
+      refreshed.push([task, nextPreview]);
+    }
+    // Publish the whole batch only after every affected source succeeded.
+    for (const [task, nextPreview] of refreshed) {
       task.preview = nextPreview;
+      if (!nextPreview.rows.length) task.selected = false;
       task.skippedTargets = undefined;
-      task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
+      task.columnMapping = batchMapping(nextPreview.columns, task.format, task.targetMode);
       task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value, nextPreview.fileType === "sql");
     }
-    activateBatchTask(activeTaskIndex.value);
+    pendingBatchChanges.value.clear();
+    const next = batchTasks.value.findIndex((task) => task.selected);
+    activateBatchTask(next >= 0 && !batchTasks.value[activeTaskIndex.value]?.selected ? next : activeTaskIndex.value);
   } catch (e: any) {
     if (requestId === batchPreviewRequestId) {
-      preview.value = null;
       errorMessage.value = String(e?.message || e);
     }
   } finally {
@@ -2157,6 +2221,7 @@ watch(
       void loadDataTypeOptions();
     } else {
       previewRequestId++;
+      batchPreviewRequestId++;
       minimized.value = false;
       backgroundMode.value = false;
       dialogDragOffset.value = { x: 0, y: 0 };
@@ -2174,6 +2239,7 @@ watch(
 
 onBeforeUnmount(() => {
   previewRequestId++;
+  batchPreviewRequestId++;
   closeDataTypePicker();
   closeGeneratorPicker();
   stopDialogDrag();
@@ -2211,7 +2277,34 @@ watch(wizardStep, (step) => {
     }
   }
 });
+function setTargetMode(mode: ImportTargetMode) {
+  if (running.value || mode === targetMode.value) return;
+  if (!isBatchImport.value) {
+    targetMode.value = mode;
+    return;
+  }
+  const task = batchTasks.value[activeTaskIndex.value];
+  if (!task) return;
+  saveActiveBatchTask();
+  task.targetMode = mode;
+  task.columnMapping = batchMapping(task.preview.columns, task.format, mode);
+  task.columnGenerators = {};
+  task.generatedColumns = [];
+  task.skippedTargets = undefined;
+  if (mode === "create") task.columnDataTypes = suggestImportTargetDataTypes(task.preview.columns, importInferenceSample(task.preview), structureDatabaseType.value, task.preview.fileType === "sql");
+  activateBatchTask(activeTaskIndex.value);
+}
+
 watch(targetMode, (mode) => {
+  if (isBatchImport.value) {
+    // All append tasks share the chosen destination. Merely switching focus
+    // between tasks must not invalidate it or overwrite an edited mapping.
+    if (mode === "existing") {
+      if (!existingTableNames.value.length) void loadExistingTables();
+      if (!existingTargetLoaded.value && !loadingTarget.value && selectedExistingTable.value) void loadTargetColumns();
+    } else void loadDataTypeOptions();
+    return;
+  }
   if (mode === "existing") {
     columnDataTypes.value = {};
     dynamicDataTypeOptions.value = [];
@@ -2263,7 +2356,7 @@ watch(rawProgressPercent, (percent) => {
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto py-2 pr-1">
         <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-          <input ref="fileInput" type="file" :accept="importFileExtensions.map((extension) => `.${extension}`).join(',')" :multiple="targetMode === 'create'" class="hidden" @change="handleFileInputChange" />
+          <input ref="fileInput" type="file" :accept="importFileExtensions.map((extension) => `.${extension}`).join(',')" multiple class="hidden" @change="handleFileInputChange" />
           <input v-if="supportsNavicatBackupImport" ref="navicatBackupInput" data-testid="table-import-nb3-input" type="file" :accept="`.${NAVICAT_BACKUP_FORMAT}`" class="hidden" @change="handleNavicatBackupInputChange" />
           <div class="flex h-10 min-w-0 items-center gap-2 rounded-md border bg-muted/20 px-3">
             <span class="shrink-0 text-xs text-muted-foreground">{{ t("tableImport.target") }}</span>
@@ -2285,11 +2378,11 @@ watch(rawProgressPercent, (percent) => {
           </div>
           <div class="flex max-h-32 flex-wrap gap-1.5 overflow-auto p-2">
             <div v-for="(task, index) in batchTasks" :key="task.id" class="flex max-w-[260px] items-center gap-1.5 rounded-md border pl-2 text-xs transition-colors" :class="index === activeTaskIndex ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted/60'">
-              <input v-model="task.selected" type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :aria-label="t('tableImport.selectTask', { name: task.tableName })" :disabled="running || !task.preview.rows.length" />
+              <input v-model="task.selected" @change="onBatchSelectionChange" type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :aria-label="t('tableImport.selectTask', { name: task.tableName })" :disabled="running || !task.preview.rows.length" />
               <button
                 type="button"
                 class="flex min-w-0 items-center gap-1.5 py-1 pr-2"
-                :disabled="running"
+                :disabled="running || !task.selected"
                 @click="
                   saveActiveBatchTask();
                   activateBatchTask(index);
@@ -2300,7 +2393,7 @@ watch(rawProgressPercent, (percent) => {
                 <AlertTriangle v-else-if="task.status === 'error'" class="h-3.5 w-3.5 shrink-0 text-destructive" />
                 <FileSpreadsheet v-else-if="task.format === 'excel'" class="h-3.5 w-3.5 shrink-0" />
                 <FileText v-else class="h-3.5 w-3.5 shrink-0" />
-                <span class="truncate">{{ task.tableName }}</span>
+                <span class="truncate">{{ task.tableName }} → {{ task.targetMode === "create" ? t("tableImport.createTable") : selectedExistingTable || t("tableImport.existingTable") }}</span>
                 <span v-if="!task.preview.rows.length" class="shrink-0 text-muted-foreground">{{ t("tableImport.rows") }}: 0</span>
                 <span v-else-if="task.rowsFailed > 0" class="shrink-0 text-amber-600 dark:text-amber-400">{{ t("tableImport.failedRows", { count: task.rowsFailed }) }}</span>
               </button>
@@ -2397,11 +2490,11 @@ watch(rawProgressPercent, (percent) => {
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.targetMode") }}</Label>
               <div class="grid grid-cols-2 gap-2">
-                <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'existing' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" :disabled="!hasExistingTarget" @click="targetMode = 'existing'">
+                <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'existing' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" :disabled="!hasExistingTarget" data-testid="import-mode-existing" @click="setTargetMode('existing')">
                   <div class="font-medium">{{ t("tableImport.existingTable") }}</div>
                   <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ selectedExistingTable || t("tableImport.noExistingTarget") }}</div>
                 </button>
-                <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'create' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" @click="targetMode = 'create'">
+                <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'create' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" data-testid="import-mode-create" @click="setTargetMode('create')">
                   <div class="font-medium">{{ t("tableImport.createTable") }}</div>
                   <div class="mt-1 text-[11px] text-muted-foreground">{{ t("tableImport.createTableHint") }}</div>
                 </button>
@@ -2589,7 +2682,7 @@ watch(rawProgressPercent, (percent) => {
             <select id="table-import-conflict-policy" v-model="conflictPolicy" data-testid="table-import-conflict-policy" class="flex h-8 w-full rounded-md border border-input bg-background text-foreground px-2 text-xs [color-scheme:light] dark:[color-scheme:dark]">
               <option value="error" class="bg-popover text-popover-foreground">{{ t("tableImport.conflictError") }}</option>
               <option value="skip" class="bg-popover text-popover-foreground">{{ t("tableImport.skipDuplicateRows") }}</option>
-              <option v-if="targetMode === 'existing'" value="updateExisting" :disabled="!canSelectUpdateExisting" class="bg-popover text-popover-foreground">
+              <option v-if="targetMode === 'existing' && !isBatchImport" value="updateExisting" :disabled="!canSelectUpdateExisting" class="bg-popover text-popover-foreground">
                 {{ t("tableImport.updateExistingRows") }}
               </option>
             </select>
@@ -2936,7 +3029,7 @@ watch(rawProgressPercent, (percent) => {
           <div class="grid grid-cols-3 gap-3">
             <div v-if="targetMode === 'existing'" class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.mode") }}</Label>
-              <Select :model-value="importMode" @update:model-value="(value: any) => (importMode = value)">
+              <Select :disabled="isBatchImport" :model-value="importMode" @update:model-value="(value: any) => (importMode = value)">
                 <SelectTrigger class="h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>

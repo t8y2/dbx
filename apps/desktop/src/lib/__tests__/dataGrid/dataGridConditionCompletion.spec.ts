@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { ref } from "vue";
+import { describe, expect, it, vi } from "vitest";
+import { useDataGridConditionEditor } from "@/composables/useDataGridConditionEditor";
 import { dataGridConditionColumnOptions, dataGridConditionIdentifierQuote, dataGridFilterColumns } from "@/lib/dataGrid/dataGridConditionCompletion";
 
 function column(name: string, dataType: string) {
@@ -11,6 +13,41 @@ function column(name: string, dataType: string) {
     extra: null,
   };
 }
+
+describe("PostgreSQL WHERE function completion", () => {
+  it.each([
+    ["lo", 2, "LOWER()", "LOWER()", 6],
+    ["id = ex", 7, "EXTRACT()", "id = EXTRACT()", 13],
+    ["lower(name)", 5, "LOWER()", "LOWER(name)", 5],
+    ["no", 2, "NOW()", "NOW()", 5],
+  ] as const)("completes %s at %d", async (input, position, functionLabel, expectedValue, expectedCaret) => {
+    const value = ref<string>(input);
+    const selectionStart = ref<number>(position);
+    const selectionEnd = ref<number>(position);
+    const editor = useDataGridConditionEditor({ kind: "where", value, selectionStart, selectionEnd, historyScope: {}, databaseType: "postgres", columns: ["id"] });
+    editor.scheduleSuggestions(value.value);
+
+    await vi.waitFor(() => expect(editor.suggestions.value.map((suggestion) => suggestion.value)).toContain(functionLabel));
+    expect(editor.highlightedIndex.value).toBe(-1);
+    expect(editor.accept(editor.suggestions.value.findIndex((suggestion) => suggestion.value === functionLabel))).toBe(true);
+    expect([value.value, selectionStart.value, selectionEnd.value]).toEqual([expectedValue, expectedCaret, expectedCaret]);
+  });
+
+  it.each([
+    ["where", "mysql", "lo"],
+    ["orderBy", "postgres", "lo"],
+    ["where", "postgres", '"lo'],
+    ["where", "postgres", "id = 'lo"],
+    ["where", "postgres", "array_a"],
+  ] as const)("keeps %s on %s free of function matches for %s", async (kind, databaseType, input) => {
+    const value = ref<string>(input);
+    const editor = useDataGridConditionEditor({ kind, value, historyScope: {}, databaseType, identifierQuote: '"', columns: ["location"] });
+    editor.scheduleSuggestions(value.value);
+
+    await vi.waitFor(() => expect(editor.replacementRange.value).toBeDefined());
+    expect(editor.suggestions.value.some((suggestion) => suggestion.value.endsWith("()"))).toBe(false);
+  });
+});
 
 describe("dataGridConditionColumnOptions", () => {
   it("reuses PostgreSQL completion quoting while preserving display metadata", () => {

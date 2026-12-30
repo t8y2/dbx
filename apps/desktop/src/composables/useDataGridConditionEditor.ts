@@ -3,6 +3,7 @@ import { forgetDataGridConditionHistory, loadDataGridConditionHistory, rememberD
 import { dataGridConditionValueSnippets } from "@/lib/dataGrid/dataGridConditionValueSnippets";
 import { pinyinAwareMatchScore } from "@/lib/common/pinyin";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
+import { POSTGRES_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/postgres";
 import type { DatabaseType } from "@/types/database";
 
 export type DataGridConditionSuggestionKind = "column" | "keyword" | "history";
@@ -20,6 +21,7 @@ export type DataGridConditionColumnOption = string | DataGridConditionColumnSugg
 export interface DataGridConditionSuggestion {
   value: string;
   insertText?: string;
+  caretOffset?: number;
   kind: DataGridConditionSuggestionKind;
   comment?: string;
 }
@@ -85,6 +87,10 @@ export const WHERE_IS_KEYWORDS: readonly DataGridConditionKeyword[] = [{ value: 
 export const WHERE_IS_NOT_KEYWORDS: readonly DataGridConditionKeyword[] = [{ value: "NULL" }, { value: "TRUE" }, { value: "FALSE" }];
 
 export const WHERE_AFTER_NOT_KEYWORDS: readonly DataGridConditionKeyword[] = [{ value: "BETWEEN", comment: "BETWEEN ... AND ..." }, { value: "IN" }, { value: "LIKE" }, { value: "ILIKE" }];
+
+// Common scalar functions for a WHERE expression. The editor's full catalog
+// also includes aggregates and set-returning functions that are invalid here.
+const POSTGRES_WHERE_FUNCTIONS = ["ABS", "AGE", "CAST", "CONCAT", "DATE_PART", "DATE_TRUNC", "EXTRACT", "LENGTH", "LOWER", "NOW", "REPLACE", "ROUND", "SPLIT_PART", "SUBSTRING", "TO_CHAR", "TO_DATE", "TRIM", "UPPER"];
 
 const ILIKE_SUPPORTED_DATABASES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "redshift", "duckdb", "snowflake", "clickhouse", "databend", "kingbase", "highgo", "uxdb", "vastbase", "gaussdb", "opengauss", "questdb", "vertica", "databricks", "kwdb", "h2"]);
 
@@ -521,6 +527,21 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
       .map((snippet) => ({ value: snippet, kind: "keyword" }));
   }
 
+  function postgresWhereFunctionSuggestions(target: DataGridConditionCompletionTarget, normalizedToken: string): DataGridConditionSuggestion[] {
+    if (options.kind !== "where" || toValue(options.databaseType) !== "postgres" || !normalizedToken || target.quotedIdentifier) return [];
+    const hasParentheses = target.value.slice(target.to).trimStart().startsWith("(");
+    return POSTGRES_WHERE_FUNCTIONS.filter((name) => name.toLowerCase().startsWith(normalizedToken)).map((name) => {
+      const signature = POSTGRES_FUNCTION_SIGNATURES.get(name);
+      return {
+        value: `${name}()`,
+        kind: "keyword",
+        comment: signature?.join(", ") || undefined,
+        insertText: hasParentheses ? name : `${name}()`,
+        caretOffset: hasParentheses ? name.length : name.length + (signature?.length ? 1 : 2),
+      };
+    });
+  }
+
   function defaultSuggestions(target: DataGridConditionCompletionTarget): DataGridConditionSuggestion[] {
     const columns = toValue(options.columns) ?? [];
     const role = options.kind === "where" ? whereSuggestionRole(target, toValue(options.identifierQuote), columns) : orderBySuggestionRole(target);
@@ -529,15 +550,20 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     const seen = new Set<string>();
     const isKeywordSupported = (keyword: string) => isConditionKeywordSupported(keyword, toValue(options.databaseType));
     if (role === "operator") return comparisonOperatorSuggestions(normalizedToken, toValue(options.databaseType));
-    if (role === "value") return valueSuggestions(target, columns);
+    if (role === "value") {
+      const values = valueSuggestions(target, columns);
+      const existingValues = new Set(values.map((suggestion) => suggestion.value.toLowerCase()));
+      return [...values, ...postgresWhereFunctionSuggestions(target, normalizedToken).filter((suggestion) => !existingValues.has(suggestion.value.toLowerCase()))];
+    }
     if (role === "field") {
-      return columnSuggestions(columns, normalizedToken, target, seen);
+      return [...columnSuggestions(columns, normalizedToken, target, seen), ...postgresWhereFunctionSuggestions(target, normalizedToken)];
     }
     if (role === "after_not") {
       const suggestions = columnSuggestions(columns, normalizedToken, target, seen);
       if (normalizedToken) {
         suggestions.push(...filterKeywordSuggestions(WHERE_AFTER_NOT_KEYWORDS, normalizedToken, isKeywordSupported));
       }
+      suggestions.push(...postgresWhereFunctionSuggestions(target, normalizedToken));
       return suggestions;
     }
     if (role === "is_value") {
@@ -652,7 +678,7 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
       if (!range || currentTarget.from !== range.from || currentTarget.to !== range.to) return false;
       const replacement = suggestion.insertText ?? suggestion.value;
       options.value.value = `${options.value.value.slice(0, range.from)}${replacement}${options.value.value.slice(range.to)}`;
-      caret = range.from + replacement.length;
+      caret = range.from + (suggestion.caretOffset ?? replacement.length);
     }
     // 运算符补全把光标送进值位置，应当立刻给出下一层候选（日期/布尔表达式）；
     // 其他补全仍然保持折叠，避免同一批候选再弹一次。

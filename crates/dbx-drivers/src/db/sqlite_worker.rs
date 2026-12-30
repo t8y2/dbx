@@ -1054,9 +1054,11 @@ mod tests {
         async fn channel_open_session(
             &mut self,
             _channel: russh::Channel<server::Msg>,
+            reply: server::ChannelOpenHandle,
             _session: &mut server::Session,
-        ) -> Result<bool, Self::Error> {
-            Ok(true)
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
         }
 
         async fn exec_request(
@@ -1091,7 +1093,9 @@ mod tests {
         let pem = openssl::rsa::Rsa::generate(2048).unwrap().private_key_to_pem().unwrap();
         let key = russh::keys::decode_secret_key(std::str::from_utf8(&pem).unwrap(), None).unwrap();
         let public_key = key.public_key().clone();
-        let config = Arc::new(server::Config { keys: vec![key], ..Default::default() });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        let config = Arc::new(config);
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let events = WorkerSshEvents {

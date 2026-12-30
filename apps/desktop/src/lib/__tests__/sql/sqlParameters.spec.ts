@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
 import { restoreMyBatisFragment, extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
 
 describe("extractSqlParameters", () => {
@@ -2109,6 +2110,18 @@ describe("explicit MyBatis paste (#5721)", () => {
     const restored = restoreMyBatisFragment(source, "oracle");
     expect(restored.trim()).toBe("where 1=1 AND a >= #{a} AND b<#{b}");
     expect(extractSqlParameters(restored)).toEqual(["a", "b"]);
+  });
+
+  it("skips empty if elements without undoing restoration of the rest of the fragment", () => {
+    const source = "select * from t where id <![CDATA[>=]]> 1<if test='x'/><if test='y'>and id <![CDATA[<]]> 9</if>";
+    expect(restoreMyBatisFragment(source, "oracle").trim().replace(/\s+/g, " ")).toBe("select * from t where id >= 1 and id < 9");
+  });
+
+  it("restores MyBatis syntax after joining source-code strings", () => {
+    const source = '"select * from t " + "where id <![CDATA[>=]]> 1<if test=\'x\'/>"';
+    const restored = restoreSqlFromSourcePaste(source);
+    expect(restored.changed).toBe(true);
+    expect(restoreMyBatisFragment(restored.sql, "oracle").trim()).toBe("select * from t where id >= 1");
   });
 
   it("preserves literals and comments including markers inside Oracle strings", () => {

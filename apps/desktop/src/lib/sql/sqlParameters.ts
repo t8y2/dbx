@@ -908,9 +908,9 @@ export function restoreMyBatisFragment(sql: string, databaseType?: DatabaseType)
           if (depth === 0 || sql.slice(i + 4, tag.end - 1).trim()) return sql;
           depth--;
         } else {
-          const attributes = parseXmlAttributes(sql.slice(i + 3, tag.end - 1));
+          const attributes = parseXmlAttributes(sql.slice(i + 3, tag.end - (tag.empty ? 2 : 1)));
           if (!attributes?.size) return sql;
-          depth++;
+          if (!tag.empty) depth++;
         }
         result += sql.slice(cursor, i) + " ";
         cursor = i = tag.end;
@@ -935,7 +935,7 @@ function findMatchingXmlTagClose(sql: string, start: number, tagName: string, da
     if (sql[i] === "<") {
       const tag = readXmlTagAt(sql, i, tagName);
       if (tag) {
-        depth += tag.closing ? -1 : 1;
+        if (!tag.empty) depth += tag.closing ? -1 : 1;
         if (depth === 0) return { start: i, end: tag.end };
         i = tag.end;
         continue;
@@ -946,14 +946,17 @@ function findMatchingXmlTagClose(sql: string, start: number, tagName: string, da
   return null;
 }
 
-function readXmlTagAt(sql: string, start: number, tagName: string): { closing: boolean; end: number } | null {
+function readXmlTagAt(sql: string, start: number, tagName: string): { closing: boolean; empty: boolean; end: number } | null {
   const closing = sql[start + 1] === "/";
   const nameStart = start + (closing ? 2 : 1);
   if (sql.slice(nameStart, nameStart + tagName.length).toLowerCase() !== tagName) return null;
   const boundary = sql[nameStart + tagName.length];
-  if (boundary !== ">" && !/\s/.test(boundary ?? "")) return null;
+  if (boundary !== ">" && boundary !== "/" && !/\s/.test(boundary ?? "")) return null;
   const tagEnd = findXmlTagEnd(sql, start);
-  return tagEnd === -1 ? null : { closing, end: tagEnd + 1 };
+  if (tagEnd === -1) return null;
+  const empty = !closing && sql[tagEnd - 1] === "/";
+  if (boundary === "/" && (!empty || tagEnd !== nameStart + tagName.length + 1)) return null;
+  return { closing, empty, end: tagEnd + 1 };
 }
 
 function isDuckDbCompactPrefixAliasSeparator(sql: string, index: number, databaseType?: DatabaseType): boolean {

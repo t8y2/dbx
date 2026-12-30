@@ -143,7 +143,7 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
       const text = await readTextFromClipboard();
       if (!text) return;
       const restored = restoreSqlFromSourcePaste(text);
-      const sql = restored.changed || text.length > SQL_SOURCE_PASTE_MAX_LENGTH ? restored.sql : restoreMyBatisFragment(text, props.databaseType);
+      const sql = text.length > SQL_SOURCE_PASTE_MAX_LENGTH ? restored.sql : restoreMyBatisFragment(restored.sql, props.databaseType);
       const result = { sql, changed: sql !== text };
       const selection = currentView.state.selection.main;
       currentView.dispatch({

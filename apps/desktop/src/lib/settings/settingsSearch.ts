@@ -939,6 +939,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.ddlDisplayModeFormatted", "settings.ddlDisplayModeOriginal"],
   },
   { id: "editor-regex-max-match-count", category: "editor", titleKey: "settings.regexMaxMatchCount", descriptionKey: "settings.regexMaxMatchCountDescription", targetId: "editor" },
+  { id: "editor-sql-global-variables", category: "editor", titleKey: "settings.sqlGlobalVariables", targetId: "editor" },
   { id: "editor-sql-variable-substitution-enabled", category: "editor", titleKey: "settings.sqlVariableSubstitutionEnabled", targetId: "editor" },
   {
     id: "editor-custom-theme-configure",

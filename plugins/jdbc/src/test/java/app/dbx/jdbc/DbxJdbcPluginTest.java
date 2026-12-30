@@ -1339,6 +1339,36 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void implicitOracleResultRecognizesQuotedCallsAndHashInIdentifiers() throws Exception {
+        for (String sql : List.of(
+            "BEGIN \"SYS\".\"DBMS_SQL\".\"RETURN_RESULT\"(c); END;",
+            "BEGIN v# := 1; DBMS_SQL /* cursor */ . \"RETURN_RESULT\"(c); END;",
+            "DECLARE v# NUMBER; BEGIN \"DBMS_SQL\".return_result(c); END;"
+        )) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("one", response.path("result").path("rows").path(0).path(0).asText(), sql);
+            assertEquals(List.of("execute", "getMoreResults", "getResultSet"), calls);
+        }
+    }
+
+    @Test
+    void implicitOracleResultDoesNotMatchQuotedTextOrPartOfAName() throws Exception {
+        for (String sql : List.of(
+            "BEGIN v := q'[it's DBMS_SQL.RETURN_RESULT(c)]'; END;",
+            "BEGIN v := \"DBMS_SQL.RETURN_RESULT(c)\"; END;",
+            "BEGIN custom#DBMS_SQL.RETURN_RESULT(c); END;",
+            "BEGIN \"dbms_sql\".\"RETURN_RESULT\"(c); END;"
+        )) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, false);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("execute"), calls, sql);
+        }
+    }
+
+    @Test
     void implicitOracleResultIgnoresCommentsStringsAndDml() throws Exception {
         for (String sql : List.of("BEGIN NULL; -- DBMS_SQL.RETURN_RESULT(c);\nEND;",
                 "BEGIN v := 'dbms_sql.return_result(c)'; END;", "UPDATE t SET n = 2")) {

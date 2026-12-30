@@ -89,7 +89,7 @@ public final class DbxJdbcPlugin {
         Pattern.CASE_INSENSITIVE | Pattern.DOTALL
     );
     private static final Pattern ORACLE_RETURN_RESULT = Pattern.compile(
-        "\\bDBMS_SQL\\s*\\.\\s*RETURN_RESULT\\s*\\(", Pattern.CASE_INSENSITIVE
+        "(?<![\\w$#])DBMS_SQL\\s*\\.\\s*RETURN_RESULT\\s*\\(", Pattern.CASE_INSENSITIVE
     );
     private static final Pattern ORACLE_PLSQL_BLOCK_END = Pattern.compile("\\bEND\\s*;\\s*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern ORACLE_NAMED_PLSQL_BLOCK_END = Pattern.compile(
@@ -1745,7 +1745,7 @@ public final class DbxJdbcPlugin {
     ) throws SQLException {
         try {
             if (isOracleConnection(connection) && isAnonymousOracleBlock(sql)
-                && ORACLE_RETURN_RESULT.matcher(stripCommentsAndLiterals(sql)).find()) {
+                && ORACLE_RETURN_RESULT.matcher(stripCommentsAndLiterals(sql, true)).find()) {
                 // 匿名块可能先返回更新计数，沿用原语句读取第一个隐式游标，避免重复执行过程。
                 boolean hasResult = statement.execute(sql);
                 int count = hasResult ? -1 : statement.getUpdateCount();
@@ -3048,6 +3048,10 @@ public final class DbxJdbcPlugin {
     }
 
     private static String stripCommentsAndLiterals(String sql) {
+        return stripCommentsAndLiterals(sql, false);
+    }
+
+    private static String stripCommentsAndLiterals(String sql, boolean oracle) {
         StringBuilder output = new StringBuilder(sql.length());
         boolean inLineComment = false;
         boolean inBlockComment = false;
@@ -3097,7 +3101,27 @@ public final class DbxJdbcPlugin {
                 inLineComment = true;
                 continue;
             }
-            if (ch == '#') {
+            if (oracle && (ch == 'q' || ch == 'Q')) {
+                int end = skipOracleAlternativeQuotedSql(sql, i);
+                if (end != i) {
+                    i = end;
+                    output.append(' ');
+                    continue;
+                }
+            }
+            if (oracle && ch == '"') {
+                // 仅保留完整匹配的系统标识符，不能把其他引号名称里的文本当成调用。
+                int end = skipDoubleQuotedSql(sql, i);
+                String name = sql.substring(i, end + 1);
+                switch (name) {
+                    case "\"DBMS_SQL\"" -> output.append("DBMS_SQL");
+                    case "\"RETURN_RESULT\"" -> output.append("RETURN_RESULT");
+                    default -> output.append(' ');
+                }
+                i = end;
+                continue;
+            }
+            if (!oracle && ch == '#') {
                 inLineComment = true;
                 continue;
             }

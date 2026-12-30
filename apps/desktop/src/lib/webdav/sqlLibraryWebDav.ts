@@ -1,0 +1,75 @@
+import type { WebDavConfig, SyncSelection, SyncSnapshotCatalog } from "@/lib/backend/api";
+import { DEFAULT_WEB_DAV_REMOTE_PATH, webDavSyncTarget } from "./webdavAutoUploadConfig";
+
+type Catalog = Pick<SyncSnapshotCatalog, "savedSqlFiles" | "savedSqlFolders">;
+// The backend joins this path as a URL. Appending a suffix to a query
+// or fragment could otherwise overwrite the configured full backup.
+export function validLibraryTarget(config: WebDavConfig) {
+  const path = config.remotePath?.trim() || DEFAULT_WEB_DAV_REMOTE_PATH;
+  if (/[?#\\\p{Cc}]/u.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path.replace(/^\/+/, ""))) return false;
+  try {
+    const endpoint = new URL(config.endpoint);
+    return ["http:", "https:"].includes(endpoint.protocol) && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash;
+  } catch {
+    return false;
+  }
+}
+
+export function libraryTarget(config: WebDavConfig) {
+  const path = config.remotePath?.trim() || DEFAULT_WEB_DAV_REMOTE_PATH;
+  return { ...config, remotePath: path + ".sql-library.json" };
+}
+
+// A missing category can mean "all" in a snapshot, even on restore.
+// Name every category explicitly and use ID lists so restores merge.
+export function librarySelection(catalog: Catalog): SyncSelection {
+  return {
+    connections: [],
+    connectionSecrets: [],
+    tunnelProfiles: [],
+    tunnelSecrets: [],
+    desktopSettings: [],
+    editorSettings: [],
+    aiConfigs: [],
+    pluginUiStorage: [],
+    sidebarLayout: false,
+    pinnedTreeNodeIds: false,
+    includeSecrets: false,
+    syncCredentials: false,
+    savedSqlFolders: catalog.savedSqlFolders.map((item) => item.id),
+    savedSqlFiles: catalog.savedSqlFiles.map((item) => item.id),
+  };
+}
+
+export function libraryTransferReady(config: WebDavConfig | null, prepared: WebDavConfig, selection: SyncSelection, openFileIds: ReadonlySet<string>) {
+  return !!config && validLibraryTarget(config) && webDavSyncTarget(libraryTarget(config)) === webDavSyncTarget(prepared) && !!selection.savedSqlFiles?.length && !selection.savedSqlFiles.some((id) => openFileIds.has(id));
+}
+
+function onlySql(catalog: SyncSnapshotCatalog) {
+  return (
+    !catalog.hasEncryptedSecrets &&
+    !catalog.hasSidebarLayout &&
+    !catalog.hasPinnedTreeNodeIds &&
+    [catalog.connections, catalog.connectionSecrets, catalog.tunnelProfiles, catalog.tunnelSecrets, catalog.desktopSettings, catalog.editorSettings, catalog.aiConfigs, catalog.pluginUiStorage].every((items) => items.length === 0)
+  );
+}
+
+// Inspect twice, before showing the confirmation and again on acceptance.
+// A first upload may create the file. All other errors must block writes.
+export async function inspectLibraryTransfer(upload: boolean, inspect: () => Promise<SyncSnapshotCatalog>, readLocal: () => Promise<Catalog>) {
+  let remote: SyncSnapshotCatalog | null = null;
+  try {
+    remote = await inspect();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!upload || !/^WebDAV download failed with HTTP 404(?: Not Found)?$/.test(message)) throw error;
+  }
+  if (remote && !onlySql(remote)) throw new Error("Expected a SQL-only snapshot");
+  const local = await readLocal();
+  const source = upload ? local : remote;
+  if (!source) throw new Error("Missing SQL snapshot");
+  return {
+    selection: librarySelection(source),
+    revision: JSON.stringify([remote?.exportedAt, remote?.savedSqlFolders, remote?.savedSqlFiles, local.savedSqlFolders, local.savedSqlFiles]),
+  };
+}

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { libraryTarget, validLibraryTarget, inspectLibraryTransfer, libraryTransferReady } from "@/lib/webdav/sqlLibraryWebDav";
+import { readWebDavAutoUploadConfig } from "@/lib/webdav/webdavAutoUploadConfig";
+import { cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload, type SyncSelection, type WebDavConfig } from "@/lib/backend/api";
 import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -1580,6 +1583,71 @@ async function handleSortAllFolderFiles(mode: SavedSqlFileSortMode) {
   }
 }
 
+const librarySyncBusy = ref(false);
+const librarySyncPlan = ref<{ upload: boolean; config: WebDavConfig; selection: SyncSelection; revision: string; localVersion: number } | null>(null);
+async function prepareLibrarySync(upload: boolean) {
+  if (librarySyncBusy.value || librarySyncPlan.value) return;
+  const config = readWebDavAutoUploadConfig().webDavConfig;
+  if (!config || !validLibraryTarget(config)) {
+    toast(t("sqlLibrary.webdavConfigure"), 4000);
+    return;
+  }
+  const target = libraryTarget(config);
+  const localVersion = savedSqlStore.version;
+  librarySyncBusy.value = true;
+  try {
+    const { selection, revision } = await inspectLibraryTransfer(
+      upload,
+      () => webdavSyncInspect(target),
+      () => cloudSyncLocalCatalog(settingsStore.editorSettings),
+    );
+    if (!selection.savedSqlFiles?.length) {
+      toast(t("sqlLibrary.webdavEmpty"), 4000);
+      return;
+    }
+    if (localVersion !== savedSqlStore.version || !libraryTransferReady(readWebDavAutoUploadConfig().webDavConfig, target, selection, new Set())) {
+      toast(t("sqlLibrary.webdavBlocked"), 5000);
+      return;
+    }
+    librarySyncPlan.value = { upload, config: target, selection, revision, localVersion };
+  } catch {
+    toast(t("sqlLibrary.webdavFailed"), 5000);
+  } finally {
+    librarySyncBusy.value = false;
+  }
+}
+
+async function confirmLibrarySync() {
+  const plan = librarySyncPlan.value;
+  if (!plan || librarySyncBusy.value) return;
+  librarySyncPlan.value = null;
+  librarySyncBusy.value = true;
+  try {
+    const { upload, config, selection } = plan;
+    if (savedSqlStore.version !== plan.localVersion || !libraryTransferReady(readWebDavAutoUploadConfig().webDavConfig, config, selection, new Set())) {
+      toast(t("sqlLibrary.webdavBlocked"), 5000);
+      return;
+    }
+    const { revision } = await inspectLibraryTransfer(
+      upload,
+      () => webdavSyncInspect(config),
+      () => cloudSyncLocalCatalog(settingsStore.editorSettings),
+    );
+    const openFiles = new Set(queryStore.tabs.filter((tab) => !upload || queryStore.isTabDirty(tab)).map((tab) => tab.savedSqlId ?? ""));
+    if (savedSqlStore.version !== plan.localVersion || revision !== plan.revision || !libraryTransferReady(readWebDavAutoUploadConfig().webDavConfig, config, selection, openFiles)) {
+      toast(t("sqlLibrary.webdavBlocked"), 5000);
+      return;
+    }
+    const result = upload ? await webdavSyncUpload(config, undefined, undefined, false, selection) : (await webdavSyncDownload(config, undefined, false, selection)).summary;
+    if (!upload) await savedSqlStore.reloadFromStorage();
+    toast(t(upload ? "settings.syncUploadSuccess" : "settings.syncDownloadSuccess", { bytes: result.bytes, path: result.remotePath }), 3000);
+  } catch {
+    toast(t("sqlLibrary.webdavFailed"), 5000);
+  } finally {
+    librarySyncBusy.value = false;
+  }
+}
+
 const contextMenuItems = computed<CtxMenuItem[]>(() => {
   const target = contextTarget.value;
   if (!target) return [];
@@ -1635,6 +1703,8 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
       },
       { label: t("sqlLibrary.importDirectory"), action: () => importDirectoryIntoLibrary(), icon: Download },
       { label: t("sqlLibrary.exportLibrary"), action: () => exportFolderContents(), icon: Upload },
+      { label: t("sqlLibrary.webdavUpload"), action: () => prepareLibrarySync(true), icon: Upload, disabled: librarySyncBusy.value },
+      { label: t("sqlLibrary.webdavDownload"), action: () => prepareLibrarySync(false), icon: Download, disabled: librarySyncBusy.value },
       ...(hasSortOptions
         ? [
             { label: "", separator: true },
@@ -2322,6 +2392,18 @@ defineExpose({
       @save="saveInteractionSettings"
     />
 
+    <Dialog :open="!!librarySyncPlan" @update:open="!$event && (librarySyncPlan = null)">
+      <DialogContent v-if="librarySyncPlan" class="sm:max-w-[420px]">
+        <DialogHeader>
+          <DialogTitle>{{ t(librarySyncPlan.upload ? "sqlLibrary.webdavUpload" : "sqlLibrary.webdavDownload") }}</DialogTitle>
+          <DialogDescription class="break-all">{{ t(librarySyncPlan.upload ? "sqlLibrary.webdavReplace" : "sqlLibrary.webdavMerge", { count: librarySyncPlan.selection.savedSqlFiles?.length, path: librarySyncPlan.config.remotePath }) }}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter
+          ><Button variant="outline" @click="librarySyncPlan = null">{{ t("dangerDialog.cancel") }}</Button
+          ><Button @click="confirmLibrarySync">{{ t("common.confirm") }}</Button></DialogFooter
+        >
+      </DialogContent>
+    </Dialog>
     <Dialog v-model:open="showDeleteConfirm">
       <DialogContent class="sm:max-w-[380px]">
         <DialogHeader>

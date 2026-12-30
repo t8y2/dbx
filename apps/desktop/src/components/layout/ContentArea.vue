@@ -10,6 +10,7 @@ import { useNeo4jNodeTableResult } from "@/composables/useNeo4jNodeTableResult";
 import type { DataGridExportSheet } from "@/composables/useDataGridExport";
 import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type GraphNode, type GraphProperty, type GraphResult } from "@/lib/graph/graphResult";
 import { graphAdapterForDatabase } from "@/lib/graph/graphAdapters";
+import TableResultWarnings from "@/components/grid/TableResultWarnings.vue";
 import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
@@ -4219,6 +4220,7 @@ defineExpose({
             </PopoverContent>
           </Popover>
         </div>
+        <TableResultWarnings v-if="activeTab.result && !activeTab.isExecuting" :key="activeTab.id" :messages="activeTab.result.messages" />
         <DataGrid
           v-if="activeTab.result && (!activeTab.isExecuting || !isQueryExecutionErrorResult(activeTab.result))"
           ref="dataGridRef"

@@ -3373,6 +3373,7 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    tableServerWarnings: "Database warnings ({count}) — expand to view",
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",
     duplicateColumnTitle: "Duplicate column names",

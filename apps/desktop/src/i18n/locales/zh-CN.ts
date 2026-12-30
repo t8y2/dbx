@@ -3298,6 +3298,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
+    tableServerWarnings: "数据库返回 {count} 条警告，展开查看",
     formatterEnumMapping: "枚举映射",
     formatterEnumMappingInvalid: "请输入 JSON 对象，标签须为非空文本。",
     duplicateColumnTitle: "结果列重名",

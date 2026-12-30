@@ -131,3 +131,20 @@ describe("Oracle package boundaries #13650", () => {
     expect(await formatSqlText(result, "oracle", { tabWidth })).toBe(result);
   });
 });
+
+describe("过程块内的表格式右对齐", () => {
+  it.each(["oracle", "dameng"] as const)("按块对齐%s包体成员的查询、声明和赋值", async (dialect) => {
+    const source = "CREATE OR REPLACE PACKAGE BODY pkg IS PROCEDURE p IS x NUMBER; v_total NUMBER; BEGIN IF x > 0 THEN LOOP SELECT a.id, SUM(a.qty) INTO x, v_total FROM items a WHERE a.id > 0 AND a.code NOT LIKE 'Y%' GROUP BY a.id; x := 1; v_total := 2; END LOOP; END IF; END p; END pkg;";
+    const options = { indentStyle: "tabularRightFirstKeyword" as const };
+    const result = await formatSqlText(source, dialect, options);
+    expect(result).toContain("\n    x       NUMBER;\n    v_total NUMBER;");
+    expect(result).toContain("\n        SELECT");
+    expect(result).toContain("\n          FROM items a\n         WHERE");
+    expect(result).toContain("\n           AND");
+    expect(result).toContain("\n         GROUP BY");
+    expect(result).toContain("\n        x       := 1;\n        v_total := 2;");
+    expect(result).toContain("\n      END LOOP;\n    END IF;\n  END p;\nEND pkg;");
+    expect(tokenStream(result, dialect)).toEqual(tokenStream(source, dialect));
+    expect(await formatSqlText(result, dialect, options)).toBe(result);
+  });
+});

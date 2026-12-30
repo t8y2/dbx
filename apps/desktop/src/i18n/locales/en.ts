@@ -3792,6 +3792,8 @@ export default {
     conditionHistoryNoMatches: "No matching history",
     filterBuilder: "Filters",
     filterBuilderTitle: "Filters",
+    clipboardFilterEmpty: "Copy 1–1,000 non-empty lines, up to 65,536 characters.",
+    clipboardFilterSelect: "Finish editing WHERE and select one column first.",
     filterBuilderHint: "Build point-and-click conditions and combine them with the WHERE input.",
     filterView: "Filter view",
     filterQuickView: "Quick view",
@@ -13502,6 +13504,7 @@ export default {
     shortcutConvertNamingStyle: "Toggle naming style",
     shortcutConvertSelectionToDelimited: "Convert selection to delimited list",
     shortcutExPasteSqlInCondition: "ExPaste: paste as IN condition",
+    shortcutFilterFromClipboard: "Filter selected column using clipboard values",
   },
   driverStore: {
     jreDirRemoveFailed: "Failed to remove the old JRE directory: {path} (original error: {error})",

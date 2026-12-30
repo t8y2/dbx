@@ -8230,6 +8230,23 @@ export default withEnglishFallback({
       deleteFailed: "Gagal menghapus: {message}",
     },
     batchSizeAuto: "Otomatis",
+    dailyStatus: {
+      waiting: "Menunggu eksekusi",
+      changed: "Tugas atau koneksi berubah, jadwal dijeda",
+      busy: "Putaran sebelumnya masih berjalan, kali ini dilewati",
+      missed: "Eksekusi kali ini terlewat",
+      running: "Sedang berjalan",
+      success: "Berhasil",
+      failed: "Gagal",
+      partial: "Gagal sebagian",
+      cancelled: "Dibatalkan",
+    },
+    dailyTitle: "Jadwal harian",
+    dailyNext: "Berikutnya {time}",
+    dailyPause: "Jeda jadwal",
+    dailyReview: "Periksa tabel tujuan",
+    dailyEnable: "Konfirmasi penambahan data harian",
+    dailyHint: "Hanya berlaku selama jendela desktop saat ini terbuka. Perlu menyimpan tugas, menjaga kedua sisi MySQL tetap online, target harus basis data non-produksi yang dapat ditulis, hanya mendukung penambahan data murni tanpa filter dan tanpa mengganti nama. Penambahan berulang dapat menghasilkan baris duplikat.",
   },
 
   tableImport: {

@@ -2483,6 +2483,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Отключено {succeeded} подключений, {failed} не удалось: {failures}",
     disconnectAllFailed: "Ошибка отключения: {failures}",
     oraclePasswordExpiredHint: "Срок действия пароля этой учётной записи Oracle истёк (ORA-28001). Задайте новый пароль в диалоговом окне или сбросьте пароль на сервере и повторите попытку.",
+    elasticsearchSkipVerify: "Пропускать проверку сертификата",
+    elasticsearchSkipVerifyHint: "После включения проверка TLS-сертификата не выполняется — для адресов с самоподписанными сертификатами или частным CA (например, когда http-адрес перенаправляется кодом 30x на https). Включайте только в доверенных сетях.",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

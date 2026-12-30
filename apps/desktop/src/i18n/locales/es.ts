@@ -2573,6 +2573,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Se desconectaron {succeeded} conexiones, {failed} fallidas: {failures}",
     disconnectAllFailed: "Error al desconectar: {failures}",
     oraclePasswordExpiredHint: "La contraseña de esta cuenta de Oracle ha caducado (ORA-28001). Establezca una nueva contraseña en el cuadro de diálogo o restablézcala en el servidor y vuelva a intentarlo.",
+    elasticsearchSkipVerify: "Omitir verificación de certificado",
+    elasticsearchSkipVerifyHint: "Si se activa, no se verifica el certificado TLS; úsalo para direcciones con certificados autofirmados o CA privada (por ejemplo, cuando una entrada http se redirige con 30x a https). Actívalo solo en redes de confianza.",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",

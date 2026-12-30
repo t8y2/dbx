@@ -2466,6 +2466,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "已中斷 {succeeded} 個連線，{failed} 個失敗：{failures}",
     disconnectAllFailed: "中斷失敗：{failures}",
     oraclePasswordExpiredHint: "該 Oracle 帳號密碼已過期（ORA-28001），請在彈出視窗中設定新密碼，或在伺服器端重設密碼後重試。",
+    elasticsearchSkipVerify: "略過憑證驗證",
+    elasticsearchSkipVerifyHint: "開啟後不驗證 TLS 憑證——用於自簽憑證或私有 CA 的位址（例如 http 入口被 30x 重新導向至 https）。僅在可信網路下開啟。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",

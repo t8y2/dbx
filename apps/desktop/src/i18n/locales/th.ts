@@ -2634,6 +2634,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ: {failures}",
     disconnectAllFailed: "ตัดการเชื่อมต่อล้มเหลว: {failures}",
     oraclePasswordExpiredHint: "รหัสผ่านของบัญชี Oracle นี้หมดอายุแล้ว (ORA-28001) โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
+    elasticsearchSkipVerify: "ข้ามการตรวจสอบใบรับรอง",
+    elasticsearchSkipVerifyHint: "เมื่อเปิดใช้งานจะไม่ตรวจสอบใบรับรอง TLS — ใช้สำหรับที่อยู่ที่ใช้ใบรับรองที่ลงนามเองหรือ CA ส่วนตัว (เช่น ทางเข้า http ถูก redirect ด้วย 30x ไปยัง https) เปิดใช้งานเฉพาะในเครือข่ายที่เชื่อถือได้เท่านั้น",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",

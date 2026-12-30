@@ -2431,6 +2431,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Déconnecté {succeeded} connexions, {failed} échecs : {failures}",
     disconnectAllFailed: "Échec de la déconnexion : {failures}",
     oraclePasswordExpiredHint: "Le mot de passe de ce compte Oracle a expiré (ORA-28001). Veuillez définir un nouveau mot de passe dans la fenêtre contextuelle ou réinitialiser le mot de passe côté serveur, puis réessayer.",
+    elasticsearchSkipVerify: "Ignorer la vérification du certificat",
+    elasticsearchSkipVerifyHint: "Une fois activé, le certificat TLS n'est pas vérifié — à utiliser pour les adresses avec un certificat auto-signé ou une AC privée (par exemple, une entrée http redirigée par un code 30x vers https). À activer uniquement sur un réseau de confiance.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",

@@ -2129,6 +2129,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
     disconnectAllFailed: "Gagal memutus: {failures}",
     oraclePasswordExpiredHint: "Kata sandi akun Oracle ini telah kedaluwarsa (ORA-28001), silakan atur kata sandi baru di dialog pop-up atau reset kata sandi di server lalu coba lagi.",
+    elasticsearchSkipVerify: "Lewati verifikasi sertifikat",
+    elasticsearchSkipVerifyHint: "Jika diaktifkan, sertifikat TLS tidak diverifikasi—digunakan untuk alamat dengan sertifikat self-signed atau CA privat (misalnya entri http dialihkan oleh 30x ke https). Aktifkan hanya di jaringan tepercaya.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

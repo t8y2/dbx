@@ -2163,6 +2163,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
     disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
     oraclePasswordExpiredHint: "Hasło tego konta Oracle wygasło (ORA-28001). Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
+    elasticsearchSkipVerify: "Pomiń weryfikację certyfikatu",
+    elasticsearchSkipVerifyHint: "Po włączeniu certyfikat TLS nie jest weryfikowany — do użycia z adresami z certyfikatami samopodpisanymi lub prywatnym CA (np. gdy punkt wejścia http jest przekierowywany przez 30x na https). Włącz tylko w zaufanej sieci.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

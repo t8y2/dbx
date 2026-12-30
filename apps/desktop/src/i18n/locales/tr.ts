@@ -1867,6 +1867,8 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "{succeeded} bağlantı kesildi, {failed} başarısız oldu: {failures}",
     disconnectAllFailed: "Bağlantı kesilemedi: {failures}",
     oraclePasswordExpiredHint: "Bu Oracle hesabının parolasının süresi dolmuş (ORA-28001). Lütfen açılır pencerede yeni bir parola belirleyin veya parolayı sunucu tarafında sıfırladıktan sonra yeniden deneyin.",
+    elasticsearchSkipVerify: "Sertifika doğrulamasını atla",
+    elasticsearchSkipVerifyHint: "Etkinleştirildiğinde TLS sertifikası doğrulanmaz — kendinden imzalı sertifikalar veya özel CA kullanan adresler için (ör. http girişinin 30x ile https'e yönlendirildiği durumlar). Yalnızca güvenilir ağlarda etkinleştirin.",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

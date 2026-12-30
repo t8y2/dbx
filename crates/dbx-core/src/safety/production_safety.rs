@@ -117,9 +117,73 @@ const IDENTIFIER_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]
 const TARGET_NAME_PATTERN: &str = r"(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))*|\.(?:\s*\.)*\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))*)";
 const QUALIFIED_NAME_PATTERN: &str = r"(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))+|\.(?:\s*\.)*\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))*)";
 
-static DML_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?is)\b(?:FROM|JOIN|UPDATE|INTO|REFERENCES)\s+({TARGET_NAME_PATTERN})"))
-        .expect("valid DML target regex")
+static UPDATE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?is)\bUPDATE\s+(?:(?:LOW_PRIORITY|IGNORE|ONLY|OR\s+(?:ROLLBACK|ABORT|REPLACE|FAIL|IGNORE))\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*({TARGET_NAME_PATTERN})"
+    ))
+    .expect("valid UPDATE target regex")
+});
+static DELETE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?is)\bDELETE\s+(?:(?:LOW_PRIORITY|QUICK|IGNORE|ONLY)\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*(?:FROM\s+(?:ONLY\s+)?)?({TARGET_NAME_PATTERN})"
+    ))
+    .expect("valid DELETE target regex")
+});
+static INSERT_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?is)\b(?:INSERT|REPLACE)\s+(?:(?:LOW_PRIORITY|HIGH_PRIORITY|DELAYED|IGNORE|OR\s+(?:ROLLBACK|ABORT|REPLACE|FAIL|IGNORE))\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*(?:INTO\s+)?({TARGET_NAME_PATTERN})"
+    ))
+    .expect("valid INSERT target regex")
+});
+static MERGE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?is)\bMERGE\s+(?:TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)?(?:INTO\s+)?({TARGET_NAME_PATTERN})"
+    ))
+    .expect("valid MERGE target regex")
+});
+static CLAUSE_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?is)\b(?:FROM|JOIN|INTO|REFERENCES)\s+(?:ONLY\s+)?({TARGET_NAME_PATTERN})"))
+        .expect("valid clause target regex")
+});
+static USING_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?is)\bUSING\s+(?:ONLY\s+)?({TARGET_NAME_PATTERN})")).expect("valid USING target regex")
+});
+static MERGE_OR_DELETE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)\b(?:MERGE|DELETE)\b").expect("valid MERGE/DELETE regex"));
+static LEADING_TARGET_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?is)^\s*({TARGET_NAME_PATTERN})")).expect("valid leading target token regex")
+});
+static LEADING_IDENTIFIER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?is)^\s*({IDENTIFIER_PATTERN})")).expect("valid leading identifier regex"));
+static LEADING_UPDATE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)^\s*UPDATE\s+(?:(?:LOW_PRIORITY|IGNORE|ONLY|OR\s+(?:ROLLBACK|ABORT|REPLACE|FAIL|IGNORE))\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*")
+        .expect("valid leading UPDATE header regex")
+});
+static LEADING_DELETE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)^\s*DELETE\s+(?:(?:LOW_PRIORITY|QUICK|IGNORE|ONLY)\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*")
+        .expect("valid leading DELETE header regex")
+});
+static LEADING_INSERT_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)^\s*(?:INSERT|REPLACE)\s+(?:(?:LOW_PRIORITY|HIGH_PRIORITY|DELAYED|IGNORE|OR\s+(?:ROLLBACK|ABORT|REPLACE|FAIL|IGNORE))\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*")
+        .expect("valid leading INSERT header regex")
+});
+static LEADING_MERGE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)^\s*MERGE\s+(?:TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)?")
+        .expect("valid leading MERGE header regex")
+});
+static UPDATE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)\bUPDATE\s+(?:(?:LOW_PRIORITY|IGNORE|ONLY|OR\s+(?:ROLLBACK|ABORT|REPLACE|FAIL|IGNORE))\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*")
+        .expect("valid UPDATE header regex")
+});
+static DELETE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)\bDELETE\s+(?:(?:LOW_PRIORITY|QUICK|IGNORE|ONLY)\s+|TOP\s*(?:\(\s*[^()]*\s*\)|[0-9]+)(?:\s+PERCENT)?\s+)*")
+        .expect("valid DELETE header regex")
+});
+static SET_KEYWORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\bSET\b").expect("valid SET regex"));
+static FROM_KEYWORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\bFROM\b").expect("valid FROM regex"));
+static WHERE_KEYWORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\bWHERE\b").expect("valid WHERE regex"));
+static SQLSERVER_REMOTE_ROWSET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)\b(OPENQUERY|OPENDATASOURCE|OPENROWSET)\s*\(").expect("valid remote rowset regex")
 });
 static APPLY_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?is)\b(?:CROSS|OUTER)\s+APPLY\s+({TARGET_NAME_PATTERN})")).expect("valid APPLY target regex")
@@ -127,7 +191,7 @@ static APPLY_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
 static APPLY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)\b(?:CROSS|OUTER)\s+APPLY\b").expect("valid APPLY regex"));
 static FROM_CLAUSE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)\bFROM\s+(.+?)(?:\b(?:WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|FETCH|FOR|UNION|EXCEPT|INTERSECT|JOIN)\b|$)")
+    Regex::new(r"(?is)\bFROM\s+(.+?)(?:\b(?:WHERE|USING|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|FETCH|FOR|UNION|EXCEPT|INTERSECT|JOIN)\b|$)")
         .expect("valid FROM clause regex")
 });
 static LEADING_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -136,7 +200,7 @@ static LEADING_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DDL_OBJECT_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?is)\b(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|SEQUENCE|FUNCTION|PROCEDURE|ROUTINE|TRIGGER|EVENT|TYPE|SYNONYM|PACKAGE(?:\s+BODY)?)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?({TARGET_NAME_PATTERN})"
+        r"(?is)\b(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:(?:TEMP|TEMPORARY|UNLOGGED)\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|SEQUENCE|FUNCTION|PROCEDURE|ROUTINE|TRIGGER|EVENT|TYPE|SYNONYM|PACKAGE(?:\s+BODY)?)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?({TARGET_NAME_PATTERN})"
     ))
     .expect("valid DDL object target regex")
 });
@@ -199,7 +263,7 @@ static GLOBAL_DDL_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid global DDL target regex")
 });
 static MULTI_TARGET_MUTATION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)^\s*(?:DROP\s+(?:TEMPORARY\s+)?TABLE\b.*,|RENAME\s+TABLE\b.*,)")
+    Regex::new(r"(?is)^\s*(?:DROP\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b.*,|RENAME\s+TABLE\b.*,)")
         .expect("valid multi-target mutation regex")
 });
 static FIRST_KEYWORD_RE: LazyLock<Regex> =
@@ -499,7 +563,11 @@ fn referenced_databases_with_case(
             &mut statement_databases,
             &mut statement_linked_servers,
             &[
-                &DML_TARGET_RE,
+                &UPDATE_TARGET_RE,
+                &DELETE_TARGET_RE,
+                &INSERT_TARGET_RE,
+                &MERGE_TARGET_RE,
+                &CLAUSE_TARGET_RE,
                 &APPLY_TARGET_RE,
                 &DDL_OBJECT_TARGET_RE,
                 &INDEX_ON_TARGET_RE,
@@ -512,8 +580,80 @@ fn referenced_databases_with_case(
         ) {
             assessment.uncertain = true;
         }
+        if MERGE_OR_DELETE_RE.is_match(statement)
+            && collect_qualified_target_database_groups(
+                statement,
+                db_type,
+                &cleaned.quoted_identifiers,
+                current_database,
+                fold_case,
+                &mut statement_databases,
+                &mut statement_linked_servers,
+                &USING_TARGET_RE,
+                &[1],
+            )
+        {
+            assessment.uncertain = true;
+        }
+        let mut statement_uncertain = false;
+        if (statement_is_mutation || (include_read_references && !static_postgres_query))
+            && analyze_statement_completeness(
+                statement,
+                db_type,
+                &cleaned.quoted_identifiers,
+                current_database,
+                fold_case,
+                &mut statement_databases,
+                &mut statement_linked_servers,
+                statement_is_mutation,
+            )
+        {
+            statement_uncertain = true;
+        }
+        if collect_comma_separated_update_databases(
+            statement,
+            db_type,
+            &cleaned.quoted_identifiers,
+            current_database,
+            fold_case,
+            &mut statement_databases,
+            &mut statement_linked_servers,
+        ) {
+            assessment.uncertain = true;
+        }
+        if collect_comma_separated_delete_databases(
+            statement,
+            db_type,
+            &cleaned.quoted_identifiers,
+            current_database,
+            fold_case,
+            &mut statement_databases,
+            &mut statement_linked_servers,
+        ) {
+            assessment.uncertain = true;
+        }
+        if matches!(db_type, DatabaseType::SqlServer) {
+            // Remote rowset functions (`OPENQUERY`, `OPENDATASOURCE`, `OPENROWSET`)
+            // can route reads or mutations to external/linked servers that local
+            // catalog verification cannot inspect.
+            for capture in SQLSERVER_REMOTE_ROWSET_RE.captures_iter(statement) {
+                if let Some(func) = capture.get(1) {
+                    statement_linked_servers.insert(func.as_str().to_string());
+                }
+            }
+        }
+        let skip_legacy_comma_from_scan = statement_is_mutation
+            && peel_leading_with_clause(statement)
+                .ok()
+                .flatten()
+                .map(|(_, main_body)| main_body)
+                .unwrap_or(statement)
+                .split_whitespace()
+                .next()
+                .is_some_and(|kw| !kw.eq_ignore_ascii_case("SELECT"));
         if include_read_references
             && !static_postgres_query
+            && !skip_legacy_comma_from_scan
             && collect_comma_separated_from_databases(
                 statement,
                 db_type,
@@ -545,16 +685,24 @@ fn referenced_databases_with_case(
             assessment.uncertain = true;
         }
         for capture in DATABASE_TARGET_RE.captures_iter(statement) {
-            if let Some(database) = capture
-                .get(1)
-                .filter(|kind| database_target_kind_means_database(kind.as_str(), db_type))
-                .and_then(|_| capture.get(2))
-                .map(|value| {
-                    normalize_target_database_name_with_case(value.as_str(), &cleaned.quoted_identifiers, fold_case)
-                })
-                .filter(|value| !value.is_empty())
-            {
-                statement_databases.insert(database);
+            let Some(kind) = capture.get(1).map(|value| value.as_str()) else {
+                continue;
+            };
+            if database_target_kind_means_database(kind, db_type) {
+                if let Some(database) = capture
+                    .get(2)
+                    .map(|value| {
+                        normalize_target_database_name_with_case(value.as_str(), &cleaned.quoted_identifiers, fold_case)
+                    })
+                    .filter(|value| !value.is_empty())
+                {
+                    statement_databases.insert(database);
+                }
+            } else if kind.eq_ignore_ascii_case("schema") && !current_database.is_empty() {
+                // On schema-first engines (PostgreSQL, SQL Server, etc.),
+                // CREATE/ALTER/DROP SCHEMA operates within the active database
+                // rather than creating or dropping another database.
+                statement_databases.insert(current_database.to_string());
             }
         }
         for capture in PRIVILEGE_DATABASE_TARGET_RE.captures_iter(statement) {
@@ -592,7 +740,10 @@ fn referenced_databases_with_case(
         assessment.linked_servers.extend(statement_linked_servers);
         // The target regexes intentionally extract one object at a time. Until all
         // list forms are parsed, never let a resolved first target disable fallback.
+        // Sticky `statement_uncertain` ensures an unresolved target/relation in a
+        // compound mutation statement is never masked by another resolved clause.
         assessment.uncertain = assessment.uncertain
+            || statement_uncertain
             || GLOBAL_PRIVILEGE_TARGET_RE.is_match(statement)
             || MULTI_TARGET_MUTATION_RE.is_match(statement)
             || is_ambiguous_production_target_statement(statement, has_resolved_target);
@@ -849,27 +1000,52 @@ fn collect_comma_separated_from_databases(
             continue;
         }
         for factor in factors {
-            let Some(raw_target) = LEADING_TARGET_RE.captures(factor).and_then(|target| target.get(1)) else {
+            if let Some(raw_target) = LEADING_TARGET_RE.captures(factor).and_then(|target| target.get(1)) {
+                let target = database_from_qualified_name(
+                    raw_target.as_str(),
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                );
+                if target.uncertain {
+                    uncertain = true;
+                }
+                if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+                    databases.insert(database);
+                } else if target.linked_server.is_none() {
+                    uncertain = true;
+                }
+                if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+                    linked_servers.insert(linked_server);
+                }
+            } else if factor.trim_start().starts_with('(') {
+                // Keep derived-table comma factors (e.g. `FROM (SELECT ...) a, b`)
+                // conservative under the legacy comma-FROM scan.
                 uncertain = true;
-                continue;
-            };
-            let target = database_from_qualified_name(
-                raw_target.as_str(),
-                db_type,
-                quoted_identifiers,
-                current_database,
-                fold_case,
-            );
-            if target.uncertain {
-                uncertain = true;
-            }
-            if let Some(database) = target.database.filter(|value| !value.is_empty()) {
-                databases.insert(database);
-            } else if target.linked_server.is_none() {
-                uncertain = true;
-            }
-            if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
-                linked_servers.insert(linked_server);
+            } else {
+                // Allow mixed comma + JOIN chains or safe inline row-constructor
+                // table functions (such as `FROM tmp t, JSON_TABLE(...) AS jt`)
+                // when every table factor and remainder in the chain is verified.
+                if scan_join_chain(
+                    factor,
+                    RelationSlotOptions {
+                        allow_trailing_paren_column_list: false,
+                        allow_subquery: false,
+                        allow_grouped_join: false,
+                        allow_table_function: true,
+                        allow_catalog_qualified_apply_tvf: false,
+                    },
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    0,
+                ) {
+                    uncertain = true;
+                }
             }
         }
     }
@@ -895,6 +1071,2141 @@ fn split_top_level_comma_separated_targets(value: &str) -> Vec<&str> {
     targets
 }
 
+/// Collects every table factor in a comma-separated MySQL multi-table `UPDATE`
+/// target list (`UPDATE t1, db2.t2 SET ...`). Ignores `MERGE ... UPDATE SET`
+/// where nothing appears between `UPDATE` and `SET`.
+fn collect_comma_separated_update_databases(
+    statement: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+) -> bool {
+    let mut uncertain = false;
+    for header in UPDATE_HEADER_RE.find_iter(statement) {
+        let rest = &statement[header.end()..];
+        let Some(set_match) = SET_KEYWORD_RE.find(rest) else {
+            continue;
+        };
+        let target_list = rest[..set_match.start()].trim();
+        if target_list.is_empty() {
+            continue;
+        }
+        let factors = split_top_level_comma_separated_targets(target_list);
+        if factors.len() < 2 {
+            continue;
+        }
+        for factor in factors {
+            if factor.is_empty()
+                || scan_join_chain(
+                    factor,
+                    RelationSlotOptions {
+                        allow_trailing_paren_column_list: false,
+                        allow_subquery: false,
+                        allow_grouped_join: true,
+                        allow_table_function: false,
+                        allow_catalog_qualified_apply_tvf: false,
+                    },
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    0,
+                )
+            {
+                uncertain = true;
+            }
+        }
+    }
+    uncertain
+}
+
+/// Collects every target in a comma-separated multi-table `DELETE` target list
+/// (`DELETE t1, db2.t2 FROM ...`).
+fn collect_comma_separated_delete_databases(
+    statement: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+) -> bool {
+    let mut uncertain = false;
+    for header in DELETE_HEADER_RE.find_iter(statement) {
+        let rest = &statement[header.end()..];
+        let Some(from_match) = FROM_KEYWORD_RE.find(rest) else {
+            continue;
+        };
+        if WHERE_KEYWORD_RE.find(rest).is_some_and(|where_match| where_match.start() < from_match.start()) {
+            continue;
+        }
+        let target_list = rest[..from_match.start()].trim();
+        if target_list.is_empty() {
+            continue;
+        }
+        let factors = split_top_level_comma_separated_targets(target_list);
+        if factors.len() < 2 {
+            continue;
+        }
+        for factor in factors {
+            let trimmed = factor.trim().trim_end_matches(".*").trim();
+            let Some(raw_target) = LEADING_TARGET_RE.captures(trimmed).and_then(|target| target.get(1)) else {
+                uncertain = true;
+                continue;
+            };
+            if is_unquoted_dml_keyword(raw_target.as_str()) {
+                uncertain = true;
+                continue;
+            }
+            let target = database_from_qualified_name(
+                raw_target.as_str(),
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+            );
+            if target.uncertain {
+                uncertain = true;
+            }
+            if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+                databases.insert(database);
+            } else if target.linked_server.is_none() {
+                uncertain = true;
+            }
+            if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+                linked_servers.insert(linked_server);
+            }
+        }
+    }
+    uncertain
+}
+
+/// Unquoted SQL modifier/clause keywords that must never be mistaken for a
+/// resolved local table or database name when captured after a DML verb (quoted
+/// identifiers have already been substituted with `__dbxqN__` tokens).
+fn is_unquoted_dml_keyword(raw_target: &str) -> bool {
+    matches!(
+        raw_target.trim().to_ascii_uppercase().as_str(),
+        "SET"
+            | "TOP"
+            | "PERCENT"
+            | "LOW_PRIORITY"
+            | "HIGH_PRIORITY"
+            | "DELAYED"
+            | "QUICK"
+            | "IGNORE"
+            | "ONLY"
+            | "OR"
+            | "INTO"
+            | "FROM"
+            | "WHERE"
+            | "VALUES"
+            | "SELECT"
+            | "USING"
+            | "OUTPUT"
+            | "WHEN"
+            | "MATCHED"
+            | "THEN"
+            | "TABLE"
+            | "DEFAULT"
+            | "RETURNING"
+            | "LATERAL"
+            | "UNNEST"
+            | "OPENQUERY"
+            | "OPENDATASOURCE"
+            | "OPENROWSET"
+            | "FUNCTION"
+            | "ALL"
+            | "FIRST"
+            | "MATERIALIZED"
+    )
+}
+
+const MAX_MUTATION_SCAN_DEPTH: usize = 32;
+
+const POSTGRES_SAFE_TABLE_FUNCTIONS: &[&str] = &[
+    "generate_series",
+    "generate_subscripts",
+    "unnest",
+    "json_each",
+    "json_each_text",
+    "json_array_elements",
+    "json_array_elements_text",
+    "json_object_keys",
+    "json_to_record",
+    "json_to_recordset",
+    "jsonb_each",
+    "jsonb_each_text",
+    "jsonb_array_elements",
+    "jsonb_array_elements_text",
+    "jsonb_object_keys",
+    "jsonb_to_record",
+    "jsonb_to_recordset",
+    "jsonb_path_query",
+    "jsonb_path_query_tz",
+    "json_table",
+    "regexp_matches",
+    "regexp_split_to_table",
+    "string_to_table",
+    "xmltable",
+];
+
+const MYSQL_SAFE_TABLE_FUNCTIONS: &[&str] = &["json_table"];
+const SQLSERVER_SAFE_TABLE_FUNCTIONS: &[&str] = &["openjson", "string_split", "generate_series"];
+const SQLITE_SAFE_TABLE_FUNCTIONS: &[&str] = &["json_each", "json_tree", "generate_series"];
+
+/// Returns whether `raw_target` names a built-in local row-constructor table
+/// function for `db_type` that cannot access external databases except through
+/// argument subqueries (which are separately scanned).
+fn is_safe_inline_table_function(
+    raw_target: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+) -> bool {
+    let parts: Vec<String> = raw_target
+        .split('.')
+        .map(|part| normalize_target_database_name_with_case(part, quoted_identifiers, true))
+        .collect();
+    if parts.iter().any(String::is_empty) {
+        return false;
+    }
+    match db_type {
+        DatabaseType::Postgres
+        | DatabaseType::Redshift
+        | DatabaseType::Gaussdb
+        | DatabaseType::OpenGauss
+        | DatabaseType::Kingbase
+        | DatabaseType::Highgo
+        | DatabaseType::Uxdb
+        | DatabaseType::Vastbase
+        | DatabaseType::Gbase8c
+        | DatabaseType::Kwdb => match parts.as_slice() {
+            [name] => POSTGRES_SAFE_TABLE_FUNCTIONS.contains(&name.as_str()),
+            [schema, name] if schema == "pg_catalog" => POSTGRES_SAFE_TABLE_FUNCTIONS.contains(&name.as_str()),
+            _ => false,
+        },
+        DatabaseType::Mysql
+        | DatabaseType::Doris
+        | DatabaseType::StarRocks
+        | DatabaseType::Goldendb
+        | DatabaseType::ManticoreSearch => {
+            matches!(parts.as_slice(), [name] if MYSQL_SAFE_TABLE_FUNCTIONS.contains(&name.as_str()))
+        }
+        DatabaseType::SqlServer => {
+            matches!(parts.as_slice(), [name] if SQLSERVER_SAFE_TABLE_FUNCTIONS.contains(&name.as_str()))
+        }
+        DatabaseType::Sqlite | DatabaseType::CloudflareD1 => {
+            matches!(parts.as_slice(), [name] if SQLITE_SAFE_TABLE_FUNCTIONS.contains(&name.as_str()))
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `raw_target` is an explicitly three-part catalog-qualified
+/// SQL Server TVF (`catalog.schema.func(...)`) in `CROSS/OUTER APPLY` (not a
+/// remote four-part linked server or an unresolvable 1/2-part user TVF).
+fn is_catalog_qualified_sqlserver_apply_tvf(
+    raw_target: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+) -> bool {
+    if !matches!(db_type, DatabaseType::SqlServer) {
+        return false;
+    }
+    let slots: Vec<String> = raw_target
+        .split('.')
+        .map(|part| normalize_target_database_name_with_case(part, quoted_identifiers, true))
+        .collect();
+    slots.len() == 3 && !slots[0].is_empty() && !slots[2].is_empty()
+}
+
+/// Validates every DML target and relation clause in a statement (mutations and
+/// read queries alike), peeling leading `WITH [RECURSIVE]` CTEs, splitting set
+/// operations (`UNION`/`INTERSECT`/`EXCEPT`), and recursing into grouped table
+/// expressions and nested subqueries inside any parenthesized expression.
+/// Returns `true` (sticky uncertain) whenever any primary target, relation
+/// slot, or nested query cannot be cleanly resolved.
+#[allow(clippy::too_many_arguments)]
+fn analyze_statement_completeness(
+    statement: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    is_top_level_mutation: bool,
+) -> bool {
+    analyze_statement_unit(
+        statement,
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        0,
+        is_top_level_mutation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_statement_unit(
+    unit: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+    is_top_level_mutation: bool,
+) -> bool {
+    if depth >= MAX_MUTATION_SCAN_DEPTH {
+        return true;
+    }
+    let trimmed = unit.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !has_balanced_parens(trimmed) {
+        return true;
+    }
+    // Strip a leading PL/SQL `BEGIN` wrapper only when followed by an inline DML/DDL
+    // statement (e.g. `BEGIN INSERT INTO tbl VALUES (1)`), preserving bare
+    // `BEGIN NULL` blocks as transaction/block headers.
+    let trimmed = strip_leading_keyword(trimmed, "BEGIN")
+        .filter(|rest| {
+            first_keyword(rest).as_deref().is_some_and(|kw| {
+                matches!(
+                    kw,
+                    "insert" | "replace" | "update" | "delete" | "merge" | "create" | "alter" | "drop" | "truncate"
+                )
+            })
+        })
+        .unwrap_or(trimmed);
+    let trimmed = if let Some(after_explain) = strip_leading_keyword(trimmed, "EXPLAIN") {
+        let after_analyze = strip_leading_keyword(after_explain, "ANALYZE").unwrap_or(after_explain);
+        if after_analyze.is_empty() {
+            trimmed
+        } else {
+            after_analyze
+        }
+    } else {
+        trimmed
+    };
+
+    let mut uncertain = false;
+    let body = match peel_leading_with_clause(trimmed) {
+        Ok(Some((cte_bodies, remainder))) => {
+            for cte_body in cte_bodies {
+                uncertain |= analyze_statement_unit(
+                    cte_body,
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth + 1,
+                    crate::query_execution_sql::is_write_sql(cte_body),
+                );
+            }
+            remainder
+        }
+        Ok(None) => trimmed,
+        Err(()) => return true,
+    };
+
+    // Handle parenthesized query branches such as `(SELECT * FROM a) UNION (SELECT * FROM b)`.
+    let set_branches = split_top_level_set_operations(body);
+    if set_branches.len() > 1 {
+        for branch in set_branches {
+            let branch = branch.trim();
+            if branch.is_empty() {
+                uncertain = true;
+                continue;
+            }
+            let inner = strip_outer_matching_parens(branch).unwrap_or(branch);
+            uncertain |= analyze_statement_unit(
+                inner,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                crate::query_execution_sql::is_write_sql(inner),
+            );
+        }
+        return uncertain;
+    }
+
+    if let Some(unwrapped) = strip_outer_matching_parens(body) {
+        return uncertain
+            || analyze_statement_unit(
+                unwrapped,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                is_top_level_mutation || crate::query_execution_sql::is_write_sql(unwrapped),
+            );
+    }
+
+    let head = first_keyword(body);
+    let head_str = head.as_deref().unwrap_or("");
+    if is_transaction_keyword(head_str) {
+        return uncertain;
+    }
+
+    // Check primary DML verb target slots so an unresolved primary target
+    // (such as `UPDATE fn_target() SET ...`, `UPDATE (SELECT ...) SET ...`,
+    // `DELETE FROM tvf(1) USING ...`, or `INSERT INTO FUNCTION ...`) sets
+    // sticky uncertainty even if a `FROM`/`USING` clause resolves cleanly.
+    if is_top_level_mutation || matches!(head_str, "update" | "delete" | "insert" | "replace" | "merge") {
+        uncertain |= match head_str {
+            "update" => validate_update_primary_targets(
+                body,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            ),
+            "delete" => validate_delete_primary_targets(
+                body,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            ),
+            "insert" | "replace" => validate_insert_primary_target(
+                body,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            ),
+            "merge" => validate_merge_primary_target(
+                body,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            ),
+            "create" | "alter" | "drop" | "truncate" | "rename" | "copy" | "grant" | "revoke" | "deny" | "analyze"
+            | "optimize" | "repair" | "check" | "comment" | "call" | "exec" | "execute" | "select" | "values"
+            | "table" | "use" => false,
+            _ => is_top_level_mutation,
+        };
+    }
+
+    let skip_from_clause = matches!(head_str, "copy" | "revoke" | "grant" | "deny");
+    let skip_using_clause = matches!(head_str, "create" | "alter" | "drop");
+    let words = top_level_words(body);
+    let mut visited_paren_starts: HashSet<usize> = HashSet::new();
+    let mut covered_clause_ranges: Vec<(usize, usize)> = Vec::new();
+    let is_covered = |pos: usize, ranges: &[(usize, usize)]| ranges.iter().any(|&(s, e)| pos >= s && pos < e);
+    let mut hint_skip_until = 0usize;
+
+    for (idx, word) in words.iter().enumerate() {
+        if idx < hint_skip_until || is_covered(word.start, &covered_clause_ranges) {
+            continue;
+        }
+        if let Some(hint_end) = mysql_index_hint_header_end(&words, idx) {
+            hint_skip_until = hint_end;
+            continue;
+        }
+        let prev = idx.checked_sub(1).map(|i| words[i].text.as_str()).unwrap_or("");
+        let rest = &body[word.end..];
+        match word.text.to_ascii_uppercase().as_str() {
+            "FROM" if !skip_from_clause => {
+                // Covers every comma-separated join/apply chain in the FROM clause,
+                // including mixed `FROM a, b JOIN c ON ...` and `FROM a JOIN b ON ..., c`.
+                let (clause_uncertain, clause_end) = validate_comma_separated_relation_clause(
+                    body,
+                    word.end,
+                    false,
+                    None,
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth,
+                    &mut visited_paren_starts,
+                );
+                uncertain |= clause_uncertain;
+                covered_clause_ranges.push((word.end, clause_end));
+            }
+            "JOIN" | "STRAIGHT_JOIN" => {
+                // Fallback for JOINs outside FROM/USING (for example standalone
+                // join clauses). Pass `initial_op` so the RHS of this JOIN is
+                // permitted to carry its `ON`/`USING` predicate when allowed by
+                // the join kind and dialect.
+                let prev_upper = prev.to_ascii_uppercase();
+                let is_natural = prev_upper == "NATURAL";
+                let is_cross = prev_upper == "CROSS";
+                let allows_predicate = !is_natural && (!is_cross || is_mysql_family_dialect(db_type));
+                let (clause_uncertain, clause_end) = validate_comma_separated_relation_clause(
+                    body,
+                    word.end,
+                    false,
+                    Some(JoinChainOp::Join { allows_predicate }),
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth,
+                    &mut visited_paren_starts,
+                );
+                uncertain |= clause_uncertain;
+                covered_clause_ranges.push((word.end, clause_end));
+            }
+            "USING" if !skip_using_clause => {
+                if head_str == "merge" && !matches!(prev.to_ascii_uppercase().as_str(), "JOIN" | "STRAIGHT_JOIN") {
+                    let (clause_uncertain, clause_end) = validate_merge_using_clause(
+                        body,
+                        word.end,
+                        db_type,
+                        quoted_identifiers,
+                        current_database,
+                        fold_case,
+                        databases,
+                        linked_servers,
+                        depth,
+                        &mut visited_paren_starts,
+                    );
+                    uncertain |= clause_uncertain;
+                    covered_clause_ranges.push((word.end, clause_end));
+                    continue;
+                }
+                // `JOIN ... USING (col1, col2)` specifies join columns, not a
+                // relation. Only skip `(` when its body is not a query/VALUES.
+                let trimmed_rest = rest.trim_start();
+                if trimmed_rest.starts_with('(') {
+                    let open_abs = word.end + (rest.len() - trimmed_rest.len());
+                    if let Some(close_abs) = find_matching_paren(body, open_abs) {
+                        let inner = body[open_abs + 1..close_abs].trim();
+                        if looks_like_subquery_body(inner) {
+                            visited_paren_starts.insert(open_abs);
+                            uncertain |= analyze_statement_unit(
+                                inner,
+                                db_type,
+                                quoted_identifiers,
+                                current_database,
+                                fold_case,
+                                databases,
+                                linked_servers,
+                                depth + 1,
+                                crate::query_execution_sql::is_write_sql(inner),
+                            );
+                        } else if !matches!(head_str, "merge" | "delete")
+                            || matches!(prev.to_ascii_uppercase().as_str(), "JOIN" | "STRAIGHT_JOIN")
+                        {
+                            // Benign `JOIN ... USING (col)` column list.
+                            continue;
+                        } else {
+                            // `DELETE USING (grouped join)` or unclassified parenthesized source.
+                            visited_paren_starts.insert(open_abs);
+                            uncertain |= scan_grouped_table_reference(
+                                inner,
+                                true,
+                                db_type,
+                                quoted_identifiers,
+                                current_database,
+                                fold_case,
+                                databases,
+                                linked_servers,
+                                depth + 1,
+                            );
+                        }
+                    } else {
+                        uncertain = true;
+                    }
+                } else if matches!(head_str, "merge" | "delete")
+                    || words
+                        .iter()
+                        .any(|w| w.text.eq_ignore_ascii_case("MERGE") || w.text.eq_ignore_ascii_case("DELETE"))
+                {
+                    let (clause_uncertain, clause_end) = validate_comma_separated_relation_clause(
+                        body,
+                        word.end,
+                        false,
+                        None,
+                        db_type,
+                        quoted_identifiers,
+                        current_database,
+                        fold_case,
+                        databases,
+                        linked_servers,
+                        depth,
+                        &mut visited_paren_starts,
+                    );
+                    uncertain |= clause_uncertain;
+                    covered_clause_ranges.push((word.end, clause_end));
+                }
+            }
+            "INTO" => {
+                // Covers `INSERT [ALL] INTO`, `MERGE INTO`, `SELECT ... INTO`,
+                // and T-SQL `OUTPUT ... INTO <target> [(cols)]`.
+                uncertain |= scan_relation_target_expression(
+                    body,
+                    word.end,
+                    RelationSlotOptions {
+                        allow_trailing_paren_column_list: true,
+                        allow_subquery: false,
+                        allow_grouped_join: false,
+                        allow_table_function: false,
+                        allow_catalog_qualified_apply_tvf: false,
+                    },
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth,
+                    &mut visited_paren_starts,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // Recursively scan every remaining parenthesized expression anywhere in
+    // the statement (for example `SET col = COALESCE((SELECT ...), 0)`,
+    // `VALUES ((SELECT ...))`, `WHERE (a = 1 OR id IN (SELECT ...))`,
+    // `SELECT (SELECT ...) FROM ...`, etc.) so nested subqueries at any depth
+    // are always classified.
+    uncertain |= scan_expression_subqueries(
+        body,
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth + 1,
+        Some(&visited_paren_starts),
+    );
+
+    uncertain
+}
+
+fn has_balanced_parens(sql: &str) -> bool {
+    let mut depth = 0usize;
+    for &b in sql.as_bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+fn strip_outer_matching_parens(sql: &str) -> Option<&str> {
+    let trimmed = sql.trim();
+    if !trimmed.starts_with('(') || !trimmed.ends_with(')') {
+        return None;
+    }
+    let close = find_matching_paren(trimmed, 0)?;
+    if close == trimmed.len() - 1 {
+        Some(trimmed[1..close].trim())
+    } else {
+        None
+    }
+}
+
+fn split_top_level_set_operations(sql: &str) -> Vec<&str> {
+    let words = top_level_words(sql);
+    let mut branches = Vec::new();
+    let mut start = 0usize;
+    let mut idx = 0usize;
+    while idx < words.len() {
+        if matches!(words[idx].text.to_ascii_uppercase().as_str(), "UNION" | "INTERSECT" | "EXCEPT") {
+            branches.push(sql[start..words[idx].start].trim());
+            let mut next_pos = words[idx].end;
+            if let Some(modifier) = words.get(idx + 1) {
+                if matches!(modifier.text.to_ascii_uppercase().as_str(), "ALL" | "DISTINCT") {
+                    next_pos = modifier.end;
+                    idx += 1;
+                }
+            }
+            start = next_pos;
+        }
+        idx += 1;
+    }
+    branches.push(sql[start..].trim());
+    branches
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_expression_subqueries(
+    expr: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+    skip_starts: Option<&HashSet<usize>>,
+) -> bool {
+    let ranges = top_level_paren_ranges(expr);
+    if ranges.is_empty() {
+        return false;
+    }
+    if depth >= MAX_MUTATION_SCAN_DEPTH {
+        return true;
+    }
+    let mut uncertain = false;
+    for (open_abs, close_abs) in ranges {
+        if skip_starts.is_some_and(|skip| skip.contains(&open_abs)) {
+            continue;
+        }
+        let inner = expr[open_abs + 1..close_abs].trim();
+        if looks_like_subquery_body(inner) {
+            uncertain |= analyze_statement_unit(
+                inner,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+                crate::query_execution_sql::is_write_sql(inner),
+            );
+        } else {
+            uncertain |= scan_expression_subqueries(
+                inner,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                None,
+            );
+        }
+    }
+    uncertain
+}
+
+#[derive(Debug)]
+struct TopLevelWord {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+fn top_level_words(sql: &str) -> Vec<TopLevelWord> {
+    let mut words = Vec::new();
+    let bytes = sql.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b if depth == 0 && is_word_byte(b) => {
+                let start = i;
+                while i < bytes.len() && is_word_byte(bytes[i]) {
+                    i += 1;
+                }
+                words.push(TopLevelWord { start, end: i, text: sql[start..i].to_string() });
+            }
+            _ => i += 1,
+        }
+    }
+    words
+}
+
+fn top_level_paren_ranges(sql: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let bytes = sql.as_bytes();
+    let mut depth = 0usize;
+    let mut open_start = None;
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => {
+                if depth == 0 {
+                    open_start = Some(idx);
+                }
+                depth += 1;
+            }
+            b')' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(start) = open_start.take() {
+                        ranges.push((start, idx));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ranges
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'$' | b'#')
+}
+
+fn find_matching_paren(sql: &str, open_idx: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if bytes.get(open_idx) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (offset, &b) in bytes[open_idx..].iter().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open_idx + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_leading_keyword<'a>(input: &'a str, keyword: &str) -> Option<&'a str> {
+    let trimmed = input.trim_start();
+    if trimmed.len() < keyword.len() {
+        return None;
+    }
+    let prefix = trimmed.get(..keyword.len())?;
+    if !prefix.eq_ignore_ascii_case(keyword) {
+        return None;
+    }
+    let rest = &trimmed[keyword.len()..];
+    if rest.as_bytes().first().is_some_and(|&b| is_word_byte(b)) {
+        return None;
+    }
+    Some(rest.trim_start())
+}
+
+fn looks_like_subquery_body(inner: &str) -> bool {
+    let Some(first) = first_keyword(inner) else {
+        return false;
+    };
+    matches!(first.as_str(), "select" | "with" | "values" | "table" | "update" | "delete" | "insert" | "merge")
+}
+
+/// Peels a leading `WITH [RECURSIVE] name [(cols)] AS [(NOT) MATERIALIZED] (body) [, ...]`
+/// clause using balanced parentheses. Returns `Err(())` on malformed/unbalanced CTE headers.
+fn peel_leading_with_clause(statement: &str) -> Result<Option<(Vec<&str>, &str)>, ()> {
+    let Some(mut rest) = strip_leading_keyword(statement, "WITH") else {
+        return Ok(None);
+    };
+    if let Some(after_recursive) = strip_leading_keyword(rest, "RECURSIVE") {
+        rest = after_recursive;
+    }
+    let mut bodies = Vec::new();
+    loop {
+        let Some(name_match) = LEADING_IDENTIFIER_RE.find(rest) else {
+            return Err(());
+        };
+        rest = rest[name_match.end()..].trim_start();
+        // Optional CTE column list: `cte(a, b)`
+        if rest.starts_with('(') {
+            let Some(close) = find_matching_paren(rest, 0) else {
+                return Err(());
+            };
+            rest = rest[close + 1..].trim_start();
+        }
+        let Some(after_as) = strip_leading_keyword(rest, "AS") else {
+            return Err(());
+        };
+        rest = after_as;
+        if let Some(after_not) = strip_leading_keyword(rest, "NOT") {
+            let Some(after_mat) = strip_leading_keyword(after_not, "MATERIALIZED") else {
+                return Err(());
+            };
+            rest = after_mat;
+        } else if let Some(after_mat) = strip_leading_keyword(rest, "MATERIALIZED") {
+            rest = after_mat;
+        }
+        if !rest.starts_with('(') {
+            return Err(());
+        }
+        let Some(close) = find_matching_paren(rest, 0) else {
+            return Err(());
+        };
+        let body = rest[1..close].trim();
+        if body.is_empty() {
+            return Err(());
+        }
+        bodies.push(body);
+        rest = rest[close + 1..].trim_start();
+        if let Some(after_comma) = rest.strip_prefix(',') {
+            rest = after_comma.trim_start();
+            continue;
+        }
+        break;
+    }
+    if rest.is_empty() {
+        return Err(());
+    }
+    Ok(Some((bodies, rest)))
+}
+
+#[derive(Clone, Copy)]
+struct RelationSlotOptions {
+    allow_trailing_paren_column_list: bool,
+    allow_subquery: bool,
+    allow_grouped_join: bool,
+    allow_table_function: bool,
+    allow_catalog_qualified_apply_tvf: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_update_primary_targets(
+    body: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    let Some(header) = LEADING_UPDATE_HEADER_RE.find(body) else {
+        return true;
+    };
+    let rest = &body[header.end()..];
+    // `MERGE ... WHEN MATCHED THEN UPDATE SET ...` has no target before `SET`.
+    if strip_leading_keyword(rest, "SET").is_some() {
+        return false;
+    }
+    let words = top_level_words(rest);
+    let Some(set_word) = words.iter().find(|w| w.text.eq_ignore_ascii_case("SET")) else {
+        return true;
+    };
+    let target_region = rest[..set_word.start].trim();
+    if target_region.is_empty() {
+        return true;
+    }
+    let mut uncertain = false;
+    for factor in split_top_level_comma_separated_targets(target_region) {
+        if factor.is_empty()
+            || scan_join_chain(
+                factor,
+                RelationSlotOptions {
+                    allow_trailing_paren_column_list: false,
+                    allow_subquery: false,
+                    allow_grouped_join: true,
+                    allow_table_function: false,
+                    allow_catalog_qualified_apply_tvf: false,
+                },
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            )
+        {
+            uncertain = true;
+        }
+    }
+    uncertain
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_delete_primary_targets(
+    body: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    let Some(header) = LEADING_DELETE_HEADER_RE.find(body) else {
+        return true;
+    };
+    let rest = &body[header.end()..];
+    let mut visited = HashSet::new();
+    let delete_target_opts = RelationSlotOptions {
+        allow_trailing_paren_column_list: false,
+        allow_subquery: false,
+        allow_grouped_join: false,
+        allow_table_function: false,
+        allow_catalog_qualified_apply_tvf: false,
+    };
+    if let Some(after_from) = strip_leading_keyword(rest, "FROM") {
+        let from_offset = rest.len() - after_from.len();
+        return scan_relation_target_expression(
+            rest,
+            from_offset,
+            delete_target_opts,
+            db_type,
+            quoted_identifiers,
+            current_database,
+            fold_case,
+            databases,
+            linked_servers,
+            depth,
+            &mut visited,
+        );
+    }
+    let words = top_level_words(rest);
+    let from_pos = words.iter().find(|w| w.text.eq_ignore_ascii_case("FROM")).map(|w| w.start);
+    let where_pos = words.iter().find(|w| w.text.eq_ignore_ascii_case("WHERE")).map(|w| w.start);
+    if let Some(from_start) = from_pos.filter(|&fp| where_pos.is_none_or(|wp| fp < wp)) {
+        let target_list = rest[..from_start].trim();
+        if target_list.is_empty() {
+            return true;
+        }
+        let mut uncertain = false;
+        for factor in split_top_level_comma_separated_targets(target_list) {
+            let trimmed = factor.trim().trim_end_matches(".*").trim();
+            if trimmed.is_empty()
+                || scan_table_factor_full(
+                    trimmed,
+                    delete_target_opts,
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth,
+                )
+            {
+                uncertain = true;
+            }
+        }
+        return uncertain;
+    }
+    // Single-target `DELETE invoices WHERE ...` (T-SQL form without `FROM`).
+    let end_pos = where_pos.unwrap_or(rest.len());
+    scan_table_factor_full(
+        rest[..end_pos].trim(),
+        delete_target_opts,
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_insert_primary_target(
+    body: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    let Some(header) = LEADING_INSERT_HEADER_RE.find(body) else {
+        return true;
+    };
+    let rest = body[header.end()..].trim_start();
+    // Oracle multi-table `INSERT ALL INTO ...` / `INSERT FIRST WHEN ... THEN INTO ...`
+    // delegates every `INTO` slot to the universal `INTO` clause validator.
+    if let Some(after_multi) = strip_leading_keyword(rest, "ALL").or_else(|| strip_leading_keyword(rest, "FIRST")) {
+        if strip_leading_keyword(after_multi, "INTO").is_some() || strip_leading_keyword(after_multi, "WHEN").is_some()
+        {
+            return false;
+        }
+        return true;
+    }
+    let target_slice = strip_leading_keyword(rest, "INTO").unwrap_or(rest);
+    let mut visited = HashSet::new();
+    scan_relation_target_expression(
+        target_slice,
+        0,
+        RelationSlotOptions {
+            allow_trailing_paren_column_list: true,
+            allow_subquery: false,
+            allow_grouped_join: false,
+            allow_table_function: false,
+            allow_catalog_qualified_apply_tvf: false,
+        },
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+        &mut visited,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_merge_primary_target(
+    body: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    let Some(header) = LEADING_MERGE_HEADER_RE.find(body) else {
+        return true;
+    };
+    let rest = body[header.end()..].trim_start();
+    let target_slice = strip_leading_keyword(rest, "INTO").unwrap_or(rest);
+    let mut visited = HashSet::new();
+    scan_relation_target_expression(
+        target_slice,
+        0,
+        RelationSlotOptions {
+            allow_trailing_paren_column_list: false,
+            allow_subquery: false,
+            allow_grouped_join: false,
+            allow_table_function: false,
+            allow_catalog_qualified_apply_tvf: false,
+        },
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+        &mut visited,
+    )
+}
+
+/// Returns the word index immediately after a MySQL index hint header
+/// `{USE|IGNORE|FORCE} {INDEX|KEY} [FOR {JOIN|ORDER BY|GROUP BY}]` starting
+/// at `words[idx]`, if one is present.
+fn mysql_index_hint_header_end(words: &[TopLevelWord], idx: usize) -> Option<usize> {
+    let first = words.get(idx)?.text.to_ascii_uppercase();
+    if !matches!(first.as_str(), "USE" | "IGNORE" | "FORCE") {
+        return None;
+    }
+    let second = words.get(idx + 1)?.text.to_ascii_uppercase();
+    if !matches!(second.as_str(), "INDEX" | "KEY") {
+        return None;
+    }
+    let mut next = idx + 2;
+    if words.get(next).is_some_and(|w| w.text.eq_ignore_ascii_case("FOR")) {
+        next += 1;
+        if words.get(next).is_some_and(|w| w.text.eq_ignore_ascii_case("JOIN")) {
+            next += 1;
+        } else if words
+            .get(next)
+            .is_some_and(|w| w.text.eq_ignore_ascii_case("ORDER") || w.text.eq_ignore_ascii_case("GROUP"))
+            && words.get(next + 1).is_some_and(|w| w.text.eq_ignore_ascii_case("BY"))
+        {
+            next += 2;
+        }
+    }
+    Some(next)
+}
+
+/// Returns `true` only when a top-level `FOR` begins a genuine query-level
+/// row-locking or output clause (`FOR UPDATE`, `FOR SHARE`, `FOR NO KEY UPDATE`,
+/// `FOR KEY SHARE`, `FOR XML`, `FOR JSON`, `FOR BROWSE`). Temporal clauses like
+/// `FOR SYSTEM_TIME ...` and MySQL index hints stay inside the relation region
+/// so they are never silently cut off early.
+fn is_query_level_for_clause(words: &[TopLevelWord], idx: usize) -> bool {
+    let Some(next) = words.get(idx + 1).map(|w| w.text.to_ascii_uppercase()) else {
+        return false;
+    };
+    match next.as_str() {
+        "UPDATE" | "SHARE" | "XML" | "JSON" | "BROWSE" => true,
+        "NO" => {
+            words.get(idx + 2).is_some_and(|w| w.text.eq_ignore_ascii_case("KEY"))
+                && words.get(idx + 3).is_some_and(|w| w.text.eq_ignore_ascii_case("UPDATE"))
+        }
+        "KEY" => words.get(idx + 2).is_some_and(|w| w.text.eq_ignore_ascii_case("SHARE")),
+        _ => false,
+    }
+}
+
+/// Validates a `MERGE ... USING <table_source> ON <merge_search_condition> WHEN ...`
+/// clause. Slices up to the top-level `WHEN` keyword (marking `uncertain = true`
+/// if `WHEN` or the final `MERGE` `ON <cond>` is missing/malformed), parses the
+/// full joined `<table_source>` join/apply chain, and scans both join predicates
+/// and the `MERGE` search condition for nested subqueries.
+#[allow(clippy::too_many_arguments)]
+fn validate_merge_using_clause(
+    body: &str,
+    clause_start: usize,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+    visited_paren_starts: &mut HashSet<usize>,
+) -> (bool, usize) {
+    let rest = &body[clause_start..];
+    let words = top_level_words(rest);
+    let mut when_pos: Option<usize> = None;
+    let mut fallback_stop: Option<usize> = None;
+    let mut idx = 0usize;
+    while idx < words.len() {
+        if let Some(hint_end) = mysql_index_hint_header_end(&words, idx) {
+            idx = hint_end;
+            continue;
+        }
+        let upper = words[idx].text.to_ascii_uppercase();
+        if upper == "WHEN" {
+            when_pos = Some(words[idx].start);
+            break;
+        }
+        if fallback_stop.is_none()
+            && (matches!(upper.as_str(), "OUTPUT" | "RETURNING")
+                || (upper == "OPTION" && rest[words[idx].end..].trim_start().starts_with('(')))
+        {
+            fallback_stop = Some(words[idx].start);
+        }
+        idx += 1;
+    }
+
+    let missing_when = when_pos.is_none();
+    let clause_end_rel = when_pos.or(fallback_stop).unwrap_or(rest.len());
+    let clause_slice = &rest[..clause_end_rel];
+    for (open_rel, _) in top_level_paren_ranges(clause_slice) {
+        visited_paren_starts.insert(clause_start + open_rel);
+    }
+
+    let using_and_on = clause_slice.trim();
+    if using_and_on.is_empty() || !has_balanced_parens(using_and_on) {
+        return (true, clause_start + clause_end_rel);
+    }
+
+    let merge_source_opts = RelationSlotOptions {
+        allow_trailing_paren_column_list: false,
+        allow_subquery: true,
+        allow_grouped_join: true,
+        allow_table_function: true,
+        allow_catalog_qualified_apply_tvf: false,
+    };
+
+    let splits = find_top_level_join_splits(using_and_on, db_type);
+    let last_seg_start = splits.last().map_or(0, |s| s.op_end);
+    let last_seg_expects_predicate = splits.last().is_some_and(|s| s.expects_predicate_in_merge);
+    let last_seg = &using_and_on[last_seg_start..];
+    let last_seg_words = top_level_words(last_seg);
+    let Some(merge_on_word) = last_seg_words.iter().rev().find(|w| w.text.eq_ignore_ascii_case("ON")) else {
+        // Malformed MERGE missing `ON <merge_cond>`: still scan the source so
+        // any cross-database targets are extracted, and fail closed.
+        let _ = scan_join_chain(
+            using_and_on,
+            merge_source_opts,
+            db_type,
+            quoted_identifiers,
+            current_database,
+            fold_case,
+            databases,
+            linked_servers,
+            depth,
+        );
+        return (true, clause_start + clause_end_rel);
+    };
+
+    let merge_on_abs = last_seg_start + merge_on_word.start;
+    let merge_on_end_abs = last_seg_start + merge_on_word.end;
+    let source_part = using_and_on[..merge_on_abs].trim();
+    let merge_cond_part = using_and_on[merge_on_end_abs..].trim();
+
+    let mut uncertain = missing_when || source_part.is_empty() || merge_cond_part.is_empty();
+    if last_seg_expects_predicate {
+        let last_source_seg = using_and_on[last_seg_start..merge_on_abs].trim();
+        let has_join_predicate = top_level_words(last_source_seg)
+            .iter()
+            .any(|w| matches!(w.text.to_ascii_uppercase().as_str(), "ON" | "USING"));
+        if !has_join_predicate {
+            uncertain = true;
+        }
+    }
+
+    if !source_part.is_empty() {
+        uncertain |= scan_join_chain(
+            source_part,
+            merge_source_opts,
+            db_type,
+            quoted_identifiers,
+            current_database,
+            fold_case,
+            databases,
+            linked_servers,
+            depth,
+        );
+    }
+    if !merge_cond_part.is_empty() {
+        uncertain |= scan_expression_subqueries(
+            merge_cond_part,
+            db_type,
+            quoted_identifiers,
+            current_database,
+            fold_case,
+            databases,
+            linked_servers,
+            depth + 1,
+            None,
+        );
+    }
+
+    (uncertain, clause_start + clause_end_rel)
+}
+
+/// Validates a full `FROM` or `USING` relation clause containing comma-separated
+/// join/apply chains (e.g. `FROM a, b JOIN c ON ..., d CROSS APPLY fn(d.id)`).
+/// Returns `(uncertain, clause_end_abs_in_body)`.
+#[allow(clippy::too_many_arguments)]
+fn validate_comma_separated_relation_clause(
+    body: &str,
+    clause_start: usize,
+    stop_at_on: bool,
+    initial_op: Option<JoinChainOp>,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+    visited_paren_starts: &mut HashSet<usize>,
+) -> (bool, usize) {
+    let rest = &body[clause_start..];
+    let words = top_level_words(rest);
+    let mut stop = rest.len();
+    let mut idx = 0usize;
+    while idx < words.len() {
+        if let Some(hint_end) = mysql_index_hint_header_end(&words, idx) {
+            idx = hint_end;
+            continue;
+        }
+        let upper = words[idx].text.to_ascii_uppercase();
+        let is_terminator = (stop_at_on && upper == "ON")
+            || (upper == "FOR" && is_query_level_for_clause(&words, idx))
+            || (upper == "OPTION" && rest[words[idx].end..].trim_start().starts_with('('))
+            || matches!(
+                upper.as_str(),
+                "WHERE"
+                    | "GROUP"
+                    | "HAVING"
+                    | "ORDER"
+                    | "LIMIT"
+                    | "OFFSET"
+                    | "FETCH"
+                    | "UNION"
+                    | "EXCEPT"
+                    | "INTERSECT"
+                    | "SET"
+                    | "OUTPUT"
+                    | "RETURNING"
+                    | "VALUES"
+                    | "SELECT"
+                    | "WHEN"
+                    | "WINDOW"
+                    | "QUALIFY"
+                    | "INTO"
+            );
+        if is_terminator {
+            stop = words[idx].start;
+            break;
+        }
+        idx += 1;
+    }
+    let clause = &rest[..stop];
+    // Mark all top-level parens inside this clause as visited because
+    // `scan_join_chain` scans every factor, hint, ON expression, and subquery.
+    for (open_rel, _) in top_level_paren_ranges(clause) {
+        visited_paren_starts.insert(clause_start + open_rel);
+    }
+    let mut uncertain = false;
+    let factors = split_top_level_comma_separated_targets(clause);
+    for (factor_idx, factor) in factors.into_iter().enumerate() {
+        let factor_initial_op = if factor_idx == 0 { initial_op } else { None };
+        if factor.is_empty()
+            || scan_join_chain_with_initial_op(
+                factor,
+                factor_initial_op,
+                RelationSlotOptions {
+                    allow_trailing_paren_column_list: false,
+                    allow_subquery: true,
+                    allow_grouped_join: true,
+                    allow_table_function: true,
+                    allow_catalog_qualified_apply_tvf: false,
+                },
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            )
+        {
+            uncertain = true;
+        }
+    }
+    (uncertain, clause_start + stop)
+}
+
+fn is_mysql_family_dialect(db_type: &DatabaseType) -> bool {
+    matches!(
+        db_type,
+        DatabaseType::Mysql
+            | DatabaseType::Doris
+            | DatabaseType::StarRocks
+            | DatabaseType::ManticoreSearch
+            | DatabaseType::Goldendb
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JoinChainOp {
+    Join { allows_predicate: bool },
+    Apply,
+}
+
+struct JoinSplit {
+    op_start: usize,
+    op_end: usize,
+    op: JoinChainOp,
+    expects_predicate_in_merge: bool,
+}
+
+fn find_top_level_join_splits(trimmed: &str, db_type: &DatabaseType) -> Vec<JoinSplit> {
+    let words = top_level_words(trimmed);
+    let mut splits: Vec<JoinSplit> = Vec::new();
+    let mut idx = 0usize;
+    while idx < words.len() {
+        if let Some(hint_end) = mysql_index_hint_header_end(&words, idx) {
+            idx = hint_end;
+            continue;
+        }
+        let upper = words[idx].text.to_ascii_uppercase();
+        if upper == "STRAIGHT_JOIN" || upper == "JOIN" {
+            // Walk back over any immediately preceding join modifiers
+            // (`LEFT [OUTER]`, `RIGHT [OUTER]`, `FULL [OUTER]`, `INNER`, `CROSS`, `NATURAL`).
+            let mut op_start = words[idx].start;
+            let mut back = idx;
+            let mut is_cross = false;
+            let mut is_natural = false;
+            while back > 0 {
+                let prev_upper = words[back - 1].text.to_ascii_uppercase();
+                if matches!(prev_upper.as_str(), "INNER" | "LEFT" | "RIGHT" | "FULL" | "OUTER" | "CROSS" | "NATURAL") {
+                    if prev_upper == "CROSS" {
+                        is_cross = true;
+                    } else if prev_upper == "NATURAL" {
+                        is_natural = true;
+                    }
+                    op_start = words[back - 1].start;
+                    back -= 1;
+                } else {
+                    break;
+                }
+            }
+            // In MySQL-family dialects, `CROSS JOIN` is syntactically interchangeable
+            // with `INNER JOIN` / `JOIN` and accepts optional `ON` or `USING`.
+            // `NATURAL JOIN` never accepts `ON`/`USING` in any dialect, and non-MySQL
+            // dialects (including SQL Server/Postgres `MERGE`) treat `CROSS JOIN` as
+            // taking zero join predicates.
+            let allows_predicate = !is_natural && (!is_cross || is_mysql_family_dialect(db_type));
+            let expects_predicate_in_merge = !is_natural && !is_cross;
+            splits.push(JoinSplit {
+                op_start,
+                op_end: words[idx].end,
+                op: JoinChainOp::Join { allows_predicate },
+                expects_predicate_in_merge,
+            });
+        } else if upper == "APPLY" && idx > 0 {
+            let prev_upper = words[idx - 1].text.to_ascii_uppercase();
+            if matches!(prev_upper.as_str(), "CROSS" | "OUTER") {
+                splits.push(JoinSplit {
+                    op_start: words[idx - 1].start,
+                    op_end: words[idx].end,
+                    op: JoinChainOp::Apply,
+                    expects_predicate_in_merge: false,
+                });
+            }
+        }
+        idx += 1;
+    }
+    splits
+}
+
+/// Scans a single comma-separated relation item that may itself be a chain of
+/// `JOIN`, `STRAIGHT_JOIN`, `CROSS APPLY`, and `OUTER APPLY` table factors with
+/// `ON <expr>` / `USING (...)` join conditions.
+#[allow(clippy::too_many_arguments)]
+fn scan_join_chain(
+    chain: &str,
+    base_options: RelationSlotOptions,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    scan_join_chain_with_initial_op(
+        chain,
+        None,
+        base_options,
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_join_chain_with_initial_op(
+    chain: &str,
+    initial_op: Option<JoinChainOp>,
+    base_options: RelationSlotOptions,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_MUTATION_SCAN_DEPTH {
+        return true;
+    }
+    let trimmed = chain.trim();
+    if trimmed.is_empty() || !has_balanced_parens(trimmed) {
+        return true;
+    }
+
+    let splits = find_top_level_join_splits(trimmed, db_type);
+    let mut uncertain = false;
+    let mut seg_start = 0usize;
+    let mut seg_op: Option<JoinChainOp> = initial_op;
+    for split in splits.into_iter().map(Some).chain(std::iter::once(None)) {
+        let (seg_end, next_start, next_op) = match split {
+            Some(s) => (s.op_start, s.op_end, Some(s.op)),
+            None => (trimmed.len(), trimmed.len(), None),
+        };
+        let segment = trimmed[seg_start..seg_end].trim();
+        if segment.is_empty() {
+            uncertain = true;
+        } else {
+            let seg_options = match seg_op {
+                Some(JoinChainOp::Apply) => RelationSlotOptions {
+                    allow_trailing_paren_column_list: false,
+                    allow_subquery: true,
+                    allow_grouped_join: true,
+                    allow_table_function: true,
+                    allow_catalog_qualified_apply_tvf: true,
+                },
+                Some(JoinChainOp::Join { .. }) => RelationSlotOptions {
+                    allow_trailing_paren_column_list: false,
+                    allow_subquery: true,
+                    allow_grouped_join: true,
+                    allow_table_function: true,
+                    allow_catalog_qualified_apply_tvf: false,
+                },
+                None => base_options,
+            };
+            // Separate trailing `ON <expr>` or `USING (...)` join predicate from the table factor.
+            let seg_words = top_level_words(segment);
+            let pred_matches: Vec<&TopLevelWord> =
+                seg_words.iter().filter(|w| matches!(w.text.to_ascii_uppercase().as_str(), "ON" | "USING")).collect();
+            if pred_matches.len() > 1 {
+                uncertain = true;
+            }
+            let predicate_word = pred_matches.first().copied();
+            if predicate_word.is_some() && !matches!(seg_op, Some(JoinChainOp::Join { allows_predicate: true })) {
+                uncertain = true;
+            }
+            let (factor_part, predicate_part) = match predicate_word {
+                Some(pred) => (segment[..pred.start].trim(), Some((pred.text.as_str(), segment[pred.end..].trim()))),
+                None => (segment, None),
+            };
+            uncertain |= scan_table_factor_full(
+                factor_part,
+                seg_options,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth,
+            );
+            if let Some((pred_kw, pred_body)) = predicate_part {
+                if pred_body.is_empty() {
+                    uncertain = true;
+                } else if pred_kw.eq_ignore_ascii_case("USING") {
+                    if let Some(inner) = strip_outer_matching_parens(pred_body) {
+                        if looks_like_subquery_body(inner) {
+                            uncertain |= analyze_statement_unit(
+                                inner,
+                                db_type,
+                                quoted_identifiers,
+                                current_database,
+                                fold_case,
+                                databases,
+                                linked_servers,
+                                depth + 1,
+                                crate::query_execution_sql::is_write_sql(inner),
+                            );
+                        }
+                    } else {
+                        uncertain = true;
+                    }
+                } else {
+                    uncertain |= scan_expression_subqueries(
+                        pred_body,
+                        db_type,
+                        quoted_identifiers,
+                        current_database,
+                        fold_case,
+                        databases,
+                        linked_servers,
+                        depth + 1,
+                        None,
+                    );
+                }
+            }
+        }
+        seg_start = next_start;
+        seg_op = next_op;
+    }
+    uncertain
+}
+
+/// Validates a grouped table-reference expression inside parentheses such as
+/// `(t1 JOIN t2 ON t1.id = t2.id)` or `((t1 LEFT JOIN t2 ON ...))`.
+#[allow(clippy::too_many_arguments)]
+fn scan_grouped_table_reference(
+    inner: &str,
+    allow_subquery: bool,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_MUTATION_SCAN_DEPTH {
+        return true;
+    }
+    let trimmed = inner.trim();
+    if trimmed.is_empty() || !has_balanced_parens(trimmed) {
+        return true;
+    }
+    let mut uncertain = false;
+    for factor in split_top_level_comma_separated_targets(trimmed) {
+        if factor.is_empty()
+            || scan_join_chain(
+                factor,
+                RelationSlotOptions {
+                    allow_trailing_paren_column_list: false,
+                    allow_subquery,
+                    allow_grouped_join: true,
+                    allow_table_function: allow_subquery,
+                    allow_catalog_qualified_apply_tvf: false,
+                },
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+            )
+        {
+            uncertain = true;
+        }
+    }
+    uncertain
+}
+
+/// Validates an entire `<table_factor>` segment (its primary relation AND every
+/// trailing alias/hint/partition/tablesample token up to the segment boundary).
+/// Any unexpected or unclassified trailing token marks `uncertain = true`.
+#[allow(clippy::too_many_arguments)]
+fn scan_table_factor_full(
+    segment: &str,
+    options: RelationSlotOptions,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() || !has_balanced_parens(trimmed) {
+        return true;
+    }
+    let mut visited = HashSet::new();
+    let (primary_uncertain, consumed_end) = scan_relation_target_expression_with_end(
+        trimmed,
+        0,
+        options,
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+        &mut visited,
+    );
+    let remainder_uncertain = validate_table_factor_remainder(
+        trimmed[consumed_end..].trim(),
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+    );
+    primary_uncertain || remainder_uncertain
+}
+
+/// Validates trailing syntax permitted after a `<table_factor>` primary relation:
+/// optional `PARTITION (...)`, `TABLESAMPLE <method> (...) [REPEATABLE (...)]`,
+/// `WITH ORDINALITY`, `[AS] <alias> [(col1, col2, ...)]`, T-SQL `WITH (...)`
+/// table hints, and MySQL `{USE|IGNORE|FORCE} {INDEX|KEY} [FOR ...] (...)`.
+/// Returns `true` (`uncertain`) if any unexpected/unclassified token remains.
+#[allow(clippy::too_many_arguments)]
+fn validate_table_factor_remainder(
+    remainder: &str,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+) -> bool {
+    let mut rest = remainder.trim();
+    let mut saw_alias = false;
+    let mut uncertain = false;
+
+    while !rest.is_empty() {
+        // 1) MySQL `PARTITION (p0, p1)`
+        if let Some(after_part) = strip_leading_keyword(rest, "PARTITION") {
+            if !after_part.starts_with('(') {
+                return true;
+            }
+            let Some(close) = find_matching_paren(after_part, 0) else {
+                return true;
+            };
+            uncertain |= scan_expression_subqueries(
+                &after_part[1..close],
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                None,
+            );
+            rest = after_part[close + 1..].trim_start();
+            continue;
+        }
+
+        // 2) `TABLESAMPLE <method> (...) [REPEATABLE (...)]`
+        if let Some(after_ts) = strip_leading_keyword(rest, "TABLESAMPLE") {
+            let Some(method_match) = LEADING_IDENTIFIER_RE.find(after_ts) else {
+                return true;
+            };
+            let after_method = after_ts[method_match.end()..].trim_start();
+            if !after_method.starts_with('(') {
+                return true;
+            }
+            let Some(close) = find_matching_paren(after_method, 0) else {
+                return true;
+            };
+            uncertain |= scan_expression_subqueries(
+                &after_method[1..close],
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                None,
+            );
+            rest = after_method[close + 1..].trim_start();
+            if let Some(after_rep) = strip_leading_keyword(rest, "REPEATABLE") {
+                if !after_rep.starts_with('(') {
+                    return true;
+                }
+                let Some(rep_close) = find_matching_paren(after_rep, 0) else {
+                    return true;
+                };
+                uncertain |= scan_expression_subqueries(
+                    &after_rep[1..rep_close],
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth + 1,
+                    None,
+                );
+                rest = after_rep[rep_close + 1..].trim_start();
+            }
+            continue;
+        }
+
+        // 3) `WITH ORDINALITY` (Postgres) or T-SQL `WITH (<table_hints>)`
+        if let Some(after_with) = strip_leading_keyword(rest, "WITH") {
+            if let Some(after_ord) = strip_leading_keyword(after_with, "ORDINALITY") {
+                rest = after_ord;
+                continue;
+            }
+            if after_with.starts_with('(') {
+                let Some(close) = find_matching_paren(after_with, 0) else {
+                    return true;
+                };
+                uncertain |= scan_expression_subqueries(
+                    &after_with[1..close],
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                    databases,
+                    linked_servers,
+                    depth + 1,
+                    None,
+                );
+                rest = after_with[close + 1..].trim_start();
+                continue;
+            }
+            return true;
+        }
+
+        // 4) MySQL index hints: `{USE|IGNORE|FORCE} {INDEX|KEY} [FOR {JOIN|ORDER BY|GROUP BY}] (...)`
+        if let Some(after_hint) = strip_leading_keyword(rest, "USE")
+            .or_else(|| strip_leading_keyword(rest, "IGNORE"))
+            .or_else(|| strip_leading_keyword(rest, "FORCE"))
+        {
+            let Some(after_kind) =
+                strip_leading_keyword(after_hint, "INDEX").or_else(|| strip_leading_keyword(after_hint, "KEY"))
+            else {
+                return true;
+            };
+            let mut next = after_kind;
+            if let Some(after_for) = strip_leading_keyword(next, "FOR") {
+                if let Some(after_join) = strip_leading_keyword(after_for, "JOIN") {
+                    next = after_join;
+                } else if let Some(after_order) = strip_leading_keyword(after_for, "ORDER") {
+                    let Some(after_by) = strip_leading_keyword(after_order, "BY") else {
+                        return true;
+                    };
+                    next = after_by;
+                } else if let Some(after_group) = strip_leading_keyword(after_for, "GROUP") {
+                    let Some(after_by) = strip_leading_keyword(after_group, "BY") else {
+                        return true;
+                    };
+                    next = after_by;
+                } else {
+                    return true;
+                }
+            }
+            if !next.starts_with('(') {
+                return true;
+            }
+            let Some(close) = find_matching_paren(next, 0) else {
+                return true;
+            };
+            let hint_body = next[1..close].trim();
+            if looks_like_subquery_body(hint_body) {
+                return true;
+            }
+            uncertain |= scan_expression_subqueries(
+                hint_body,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                None,
+            );
+            rest = next[close + 1..].trim_start();
+            continue;
+        }
+
+        // 5) Optional table alias: `[AS] <alias> [(col1, col2, ...)]` (at most once)
+        if !saw_alias {
+            let (explicit_as, candidate) =
+                if let Some(after_as) = strip_leading_keyword(rest, "AS") { (true, after_as) } else { (false, rest) };
+            let Some(alias_match) = LEADING_IDENTIFIER_RE.find(candidate) else {
+                return true;
+            };
+            let alias_token = candidate[..alias_match.end()].trim();
+            if !explicit_as && is_unquoted_dml_keyword(alias_token) {
+                return true;
+            }
+            if matches!(alias_token.to_ascii_uppercase().as_str(), "PIVOT" | "UNPIVOT" | "LATERAL") {
+                return true;
+            }
+            saw_alias = true;
+            rest = candidate[alias_match.end()..].trim_start();
+            // Optional column-alias list `(c1, c2)` right after the table alias.
+            if rest.starts_with('(') {
+                let Some(close) = find_matching_paren(rest, 0) else {
+                    return true;
+                };
+                if looks_like_subquery_body(rest[1..close].trim()) {
+                    return true;
+                }
+                rest = rest[close + 1..].trim_start();
+            }
+            continue;
+        }
+
+        // Any remaining token after alias/hints is unrecognized: fail closed.
+        return true;
+    }
+
+    uncertain
+}
+
+/// Validates a single relation expression starting at `body[offset..]`.
+/// Returns `true` when the relation cannot be resolved cleanly (sticky uncertain).
+#[allow(clippy::too_many_arguments)]
+fn scan_relation_target_expression(
+    body: &str,
+    offset: usize,
+    options: RelationSlotOptions,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+    visited_paren_starts: &mut HashSet<usize>,
+) -> bool {
+    scan_relation_target_expression_with_end(
+        body,
+        offset,
+        options,
+        db_type,
+        quoted_identifiers,
+        current_database,
+        fold_case,
+        databases,
+        linked_servers,
+        depth,
+        visited_paren_starts,
+    )
+    .0
+}
+
+/// Validates a single relation expression starting at `body[offset..]` and also
+/// returns the byte offset immediately after the consumed primary relation.
+#[allow(clippy::too_many_arguments)]
+fn scan_relation_target_expression_with_end(
+    body: &str,
+    offset: usize,
+    options: RelationSlotOptions,
+    db_type: &DatabaseType,
+    quoted_identifiers: &HashMap<String, String>,
+    current_database: &str,
+    fold_case: bool,
+    databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
+    depth: usize,
+    visited_paren_starts: &mut HashSet<usize>,
+) -> (bool, usize) {
+    if depth >= MAX_MUTATION_SCAN_DEPTH {
+        return (true, body.len());
+    }
+    let mut pos = offset;
+    let slice_from = |p: usize| body.get(p..).unwrap_or("");
+    let advance_ws = |p: &mut usize| {
+        let s = body.get(*p..).unwrap_or("");
+        *p += s.len() - s.trim_start().len();
+    };
+    advance_ws(&mut pos);
+    if let Some(after_only) = strip_leading_keyword(slice_from(pos), "ONLY") {
+        pos = body.len() - after_only.len();
+    }
+    let mut saw_lateral = false;
+    if let Some(after_lateral) = strip_leading_keyword(slice_from(pos), "LATERAL") {
+        pos = body.len() - after_lateral.len();
+        saw_lateral = true;
+    }
+    if slice_from(pos).starts_with('(') {
+        let Some(close_abs) = find_matching_paren(body, pos) else {
+            return (true, body.len());
+        };
+        visited_paren_starts.insert(pos);
+        let inner = body[pos + 1..close_abs].trim();
+        if inner.is_empty() {
+            return (true, close_abs + 1);
+        }
+        if looks_like_subquery_body(inner) {
+            let sub_uncertain = analyze_statement_unit(
+                inner,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+                crate::query_execution_sql::is_write_sql(inner),
+            );
+            return (!options.allow_subquery || sub_uncertain, close_abs + 1);
+        }
+        if options.allow_grouped_join && !saw_lateral {
+            let grouped_uncertain = scan_grouped_table_reference(
+                inner,
+                options.allow_subquery,
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+                databases,
+                linked_servers,
+                depth + 1,
+            );
+            return (grouped_uncertain, close_abs + 1);
+        }
+        return (true, close_abs + 1);
+    }
+
+    let rest = slice_from(pos);
+    let Some(capture) = LEADING_TARGET_TOKEN_RE.captures(rest) else {
+        return (true, body.len());
+    };
+    let Some(raw_target) = capture.get(1) else {
+        return (true, body.len());
+    };
+    let target_end_abs = pos + raw_target.end();
+    let after_target_ws = &rest[raw_target.end()..];
+    let after_target = after_target_ws.trim_start();
+    if after_target.starts_with('(') && !options.allow_trailing_paren_column_list {
+        let open_abs = pos + raw_target.end() + (after_target_ws.len() - after_target.len());
+        let Some(close_abs) = find_matching_paren(body, open_abs) else {
+            return (true, body.len());
+        };
+        visited_paren_starts.insert(open_abs);
+        let args_inner = &body[open_abs + 1..close_abs];
+        let args_uncertain = scan_expression_subqueries(
+            args_inner,
+            db_type,
+            quoted_identifiers,
+            current_database,
+            fold_case,
+            databases,
+            linked_servers,
+            depth + 1,
+            None,
+        );
+        // Extract any qualified database/linked-server from the function name too.
+        let target =
+            database_from_qualified_name(raw_target.as_str(), db_type, quoted_identifiers, current_database, fold_case);
+        let mut resolved = false;
+        if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+            databases.insert(database);
+            resolved = true;
+        }
+        if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+            linked_servers.insert(linked_server);
+            resolved = true;
+        }
+        if options.allow_table_function
+            && (is_safe_inline_table_function(raw_target.as_str(), db_type, quoted_identifiers)
+                || (options.allow_catalog_qualified_apply_tvf
+                    && is_catalog_qualified_sqlserver_apply_tvf(raw_target.as_str(), db_type, quoted_identifiers)))
+        {
+            return (args_uncertain || target.uncertain || !resolved, close_abs + 1);
+        }
+        // Unverified table-valued function or remote rowset call in a relation
+        // or DML write target slot fails closed.
+        return (true, close_abs + 1);
+    }
+    if is_unquoted_dml_keyword(raw_target.as_str()) {
+        return (true, target_end_abs);
+    }
+    if saw_lateral {
+        return (true, target_end_abs);
+    }
+    let target =
+        database_from_qualified_name(raw_target.as_str(), db_type, quoted_identifiers, current_database, fold_case);
+    let mut resolved = false;
+    if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+        databases.insert(database);
+        resolved = true;
+    }
+    if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+        linked_servers.insert(linked_server);
+        resolved = true;
+    }
+    (target.uncertain || !resolved, target_end_abs)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_qualified_target_database_groups(
     statement: &str,
@@ -911,6 +3222,9 @@ fn collect_qualified_target_database_groups(
     for capture in pattern.captures_iter(statement) {
         for capture_index in capture_indexes {
             if let Some(raw_target) = capture.get(*capture_index) {
+                if is_unquoted_dml_keyword(raw_target.as_str()) {
+                    continue;
+                }
                 let target = database_from_qualified_name(
                     raw_target.as_str(),
                     db_type,
@@ -2210,6 +4524,533 @@ mod tests {
         );
         assert!(!mysql_cte.uncertain);
         assert_eq!(mysql_cte.databases, HashSet::from(["dev_orders".to_string(), "DEV_ORDERS".to_string()]));
+
+        // P0 modifier / MERGE / multi-table UPDATE / remote rowset bypass checks:
+        let mssql_top = sql_referenced_databases_exact_for_connection(
+            "UPDATE TOP (10) OtherDb..invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_top.uncertain);
+        assert_eq!(mssql_top.databases, HashSet::from(["OtherDb".to_string()]));
+
+        let mssql_top_bare = sql_referenced_databases_exact_for_connection(
+            "UPDATE TOP 10 [OtherDb].[dbo].[invoices] SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_top_bare.uncertain);
+        assert_eq!(mssql_top_bare.databases, HashSet::from(["OtherDb".to_string()]));
+
+        let mssql_merge = sql_referenced_databases_exact_for_connection(
+            "MERGE OtherDb..invoices AS t USING appdb.dbo.src AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_merge.uncertain);
+        assert!(mssql_merge.databases.contains("OtherDb"), "{mssql_merge:?}");
+
+        let mssql_openquery = sql_referenced_databases_exact_for_connection(
+            "UPDATE OPENQUERY(LinkedProd, 'SELECT status FROM invoices') SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_openquery.linked_servers.contains("OPENQUERY"), "{mssql_openquery:?}");
+
+        let mysql_modifiers = sql_referenced_databases_exact_for_connection(
+            "UPDATE LOW_PRIORITY IGNORE dev_users.invoices SET status = 'VOID'",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_modifiers.uncertain);
+        assert_eq!(mysql_modifiers.databases, HashSet::from(["dev_users".to_string()]));
+
+        let mysql_multi_update = sql_referenced_databases_exact_for_connection(
+            "UPDATE dev_orders.invoices i, dev_users.accounts a SET i.status = 'VOID', a.balance = 0",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_multi_update.uncertain);
+        assert_eq!(mysql_multi_update.databases, HashSet::from(["dev_orders".to_string(), "dev_users".to_string()]));
+
+        let mysql_create_schema =
+            sql_referenced_databases_exact_for_connection("CREATE SCHEMA dev_users", &mysql, "dev_orders");
+        assert!(!mysql_create_schema.uncertain);
+        assert_eq!(mysql_create_schema.databases, HashSet::from(["dev_users".to_string()]));
+
+        // P1 valid Target-only DML/DDL forms resolve cleanly to Target without uncertain fallback:
+        for local_mssql_sql in [
+            "DELETE invoices WHERE invoice_id = 'INV-9001'",
+            "INSERT invoices (invoice_id) VALUES ('INV-9002')",
+            "UPDATE TOP (10) invoices SET status = 'VOID'",
+            "MERGE invoices AS t USING source_tbl AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+            "CREATE SCHEMA app_schema",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(local_mssql_sql, &mssql, "appdb");
+            assert!(!parsed.uncertain, "valid Target-only SQL must not be uncertain: {local_mssql_sql}");
+            assert!(parsed.linked_servers.is_empty(), "{local_mssql_sql}: {parsed:?}");
+            assert_eq!(parsed.databases, HashSet::from(["appdb".to_string()]), "{local_mssql_sql}");
+        }
+
+        for local_mysql_sql in [
+            "UPDATE LOW_PRIORITY IGNORE invoices SET status = 'VOID'",
+            "UPDATE dev_orders.invoices i, dev_orders.audit a SET i.status = 'VOID', a.updated = 1",
+            "CREATE TEMPORARY TABLE IF NOT EXISTS staging_ids (id INT)",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(local_mysql_sql, &mysql, "dev_orders");
+            assert!(!parsed.uncertain, "valid Target-only SQL must not be uncertain: {local_mysql_sql}");
+            assert_eq!(parsed.databases, HashSet::from(["dev_orders".to_string()]), "{local_mysql_sql}");
+        }
+
+        let mut pg = config();
+        pg.db_type = DatabaseType::Postgres;
+        for local_pg_sql in [
+            "CREATE TEMP TABLE staging_ids (id INT)",
+            "CREATE TEMPORARY TABLE IF NOT EXISTS staging_ids (id INT)",
+            "CREATE SCHEMA app_schema",
+            "CREATE SCHEMA IF NOT EXISTS app_schema",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(local_pg_sql, &pg, "dev_orders");
+            assert!(!parsed.uncertain, "valid Target-only Postgres SQL must not be uncertain: {local_pg_sql}");
+            assert_eq!(parsed.databases, HashSet::from(["dev_orders".to_string()]), "{local_pg_sql}");
+        }
+    }
+
+    #[test]
+    fn compound_mutation_targets_and_ctes_preserve_sticky_uncertainty() {
+        let mut mssql = config();
+        mssql.db_type = DatabaseType::SqlServer;
+        let mut mysql = config();
+        mysql.db_type = DatabaseType::Mysql;
+
+        // Leading WITH CTE mutations must scan both CTE bodies and main DML targets.
+        let with_other_update = sql_referenced_databases_exact_for_connection(
+            "WITH s AS (SELECT * FROM appdb.dbo.src) UPDATE OtherDb..invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(with_other_update.databases.contains("OtherDb"), "{with_other_update:?}");
+
+        let with_cte_target_other = sql_referenced_databases_exact_for_connection(
+            "WITH target_cte AS (SELECT * FROM OtherDb..invoices) UPDATE target_cte SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(with_cte_target_other.databases.contains("OtherDb"), "{with_cte_target_other:?}");
+
+        let with_cte_target_local = sql_referenced_databases_exact_for_connection(
+            "WITH target_cte AS (SELECT * FROM invoices) UPDATE target_cte SET status = 'VOID', updated_at = GETDATE()",
+            &mssql,
+            "appdb",
+        );
+        assert!(!with_cte_target_local.uncertain, "{with_cte_target_local:?}");
+        assert_eq!(with_cte_target_local.databases, HashSet::from(["appdb".to_string()]));
+
+        let with_cte_unresolved = sql_referenced_databases_exact_for_connection(
+            "WITH target_cte AS (SELECT * FROM fn_remote()) UPDATE target_cte SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(with_cte_unresolved.uncertain, "{with_cte_unresolved:?}");
+
+        let with_delete_using = sql_referenced_databases_exact_for_connection(
+            "WITH s AS (SELECT id FROM appdb.dbo.src) DELETE FROM invoices USING OtherDb..src WHERE invoices.id = src.id",
+            &mssql,
+            "appdb",
+        );
+        assert!(with_delete_using.databases.contains("OtherDb"), "{with_delete_using:?}");
+
+        let with_merge_using = sql_referenced_databases_exact_for_connection(
+            "WITH s AS (SELECT id FROM appdb.dbo.src) MERGE invoices AS t USING OtherDb..src AS u ON t.id = u.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(with_merge_using.databases.contains("OtherDb"), "{with_merge_using:?}");
+
+        // Join-based multi-table UPDATE and derived/LATERAL JOIN targets.
+        for join_sql in [
+            "UPDATE dev_orders.invoices i JOIN dev_users.accounts a ON i.aid = a.id SET a.balance = 0",
+            "UPDATE dev_orders.invoices i LEFT JOIN (SELECT * FROM dev_users.accounts) a ON i.aid = a.id SET i.status = 'VOID'",
+            "UPDATE dev_orders.invoices i JOIN LATERAL (SELECT * FROM dev_users.accounts) a ON true SET i.status = 'VOID'",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(join_sql, &mysql, "dev_orders");
+            assert!(
+                parsed.databases.contains("dev_orders") && parsed.databases.contains("dev_users"),
+                "{join_sql}: {parsed:?}"
+            );
+        }
+
+        // T-SQL OUTPUT ... INTO targets and local table variables.
+        let output_other = sql_referenced_databases_exact_for_connection(
+            "UPDATE invoices SET status = 'VOID' OUTPUT deleted.id INTO OtherDb.dbo.audit_log",
+            &mssql,
+            "appdb",
+        );
+        assert!(output_other.databases.contains("OtherDb"), "{output_other:?}");
+
+        let output_local_var = sql_referenced_databases_exact_for_connection(
+            "UPDATE invoices SET status = 'VOID' OUTPUT deleted.id INTO @audit_log (id)",
+            &mssql,
+            "appdb",
+        );
+        assert!(!output_local_var.uncertain, "{output_local_var:?}");
+        assert_eq!(output_local_var.databases, HashSet::from(["appdb".to_string()]));
+
+        let output_unclassified = sql_referenced_databases_exact_for_connection(
+            "UPDATE invoices SET status = 'VOID' OUTPUT deleted.id INTO (SELECT id FROM audit_log)",
+            &mssql,
+            "appdb",
+        );
+        assert!(output_unclassified.uncertain, "{output_unclassified:?}");
+
+        // Partially resolved + partially unclassified compound statements must stay
+        // uncertain (a resolved FROM/USING source must never mask an unresolved target).
+        for unresolved_sql in [
+            "UPDATE fn_target() SET x = 1 FROM appdb.dbo.src",
+            "DELETE FROM tvf_target(1) USING appdb.dbo.src",
+            "UPDATE (SELECT * FROM OtherDb..invoices) SET status = 'VOID'",
+            "INSERT INTO FUNCTION foo() SELECT * FROM appdb.dbo.src",
+            "UPDATE t SET t.status = 'VOID' FROM fn_remote(1) t",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(unresolved_sql, &mssql, "appdb");
+            assert!(parsed.uncertain, "must fail closed as uncertain: {unresolved_sql} -> {parsed:?}");
+        }
+
+        // Benign Target-only mutations with subqueries and EXTRACT(... FROM ...) resolve cleanly.
+        for benign_sql in [
+            "UPDATE invoices SET status = 'VOID' WHERE id IN (SELECT id FROM customers)",
+            "UPDATE invoices SET status = 'VOID' WHERE EXTRACT(YEAR FROM created_at) = 2025",
+            "UPDATE t SET t.status = 'VOID' FROM invoices t JOIN (SELECT id FROM customers) c ON t.cid = c.id",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(benign_sql, &mssql, "appdb");
+            assert!(!parsed.uncertain, "benign Target-only mutation must stay certain: {benign_sql} -> {parsed:?}");
+            assert_eq!(parsed.databases, HashSet::from(["appdb".to_string()]), "{benign_sql}");
+        }
+
+        let cross_db_subquery = sql_referenced_databases_exact_for_connection(
+            "UPDATE invoices SET status = 'VOID' WHERE id IN (SELECT id FROM OtherDb..customers)",
+            &mssql,
+            "appdb",
+        );
+        assert!(cross_db_subquery.databases.contains("OtherDb"), "{cross_db_subquery:?}");
+    }
+
+    #[test]
+    fn nested_expression_subqueries_set_ops_grouped_joins_and_postgres_table_functions() {
+        let mut mssql = config();
+        mssql.db_type = DatabaseType::SqlServer;
+        let mut mysql = config();
+        mysql.db_type = DatabaseType::Mysql;
+        let mut pg = config();
+        pg.db_type = DatabaseType::Postgres;
+
+        // Nested scalar/expression subqueries inside COALESCE, arithmetic, VALUES, and SELECT lists.
+        for sql in [
+            "UPDATE invoices SET total = (SELECT SUM(x) FROM OtherDb..items) WHERE id = 1",
+            "UPDATE invoices SET total = COALESCE((SELECT SUM(x) FROM OtherDb..items), 0) WHERE id = 1",
+            "INSERT INTO invoices (total) VALUES ((SELECT SUM(x) FROM OtherDb..items))",
+            "UPDATE invoices SET x = 1 WHERE (a = 1 OR id IN (SELECT id FROM OtherDb..items))",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(sql, &mssql, "appdb");
+            assert!(parsed.databases.contains("OtherDb"), "{sql}: {parsed:?}");
+        }
+        let select_scalar_other = sql_referenced_databases_exact_for_connection(
+            "SELECT (SELECT 1 FROM dev_users.items) FROM dev_orders.invoices",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(select_scalar_other.databases.contains("dev_users"), "{select_scalar_other:?}");
+        for unresolved_nested in [
+            "UPDATE invoices SET total = COALESCE((SELECT SUM(x) FROM fn_remote()), 0) WHERE id = 1",
+            "SELECT (SELECT 1 FROM fn_remote()) FROM dev_orders.invoices",
+            "SELECT id FROM dev_orders.invoices UNION SELECT id FROM fn_remote()",
+            "INSERT INTO invoices SELECT id FROM appdb.dbo.src UNION ALL SELECT id FROM fn_remote()",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(unresolved_nested, &mssql, "appdb");
+            assert!(parsed.uncertain, "unresolved nested query must fail closed: {unresolved_nested} -> {parsed:?}");
+        }
+
+        // Set operations (UNION / INTERSECT / EXCEPT) must inspect every branch.
+        for set_op_sql in [
+            "INSERT INTO invoices SELECT id FROM appdb.dbo.a UNION SELECT id FROM OtherDb..b",
+            "(SELECT id FROM appdb.dbo.a) INTERSECT (SELECT id FROM OtherDb..b)",
+            "SELECT id FROM appdb.dbo.a EXCEPT SELECT id FROM OtherDb..b",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(set_op_sql, &mssql, "appdb");
+            assert!(parsed.databases.contains("OtherDb"), "{set_op_sql}: {parsed:?}");
+        }
+
+        // Grouped ANSI/MySQL table references in FROM and UPDATE.
+        let grouped_select = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM (dev_orders.t1 JOIN dev_orders.t2 ON t1.id = t2.id)",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!grouped_select.uncertain, "{grouped_select:?}");
+        assert_eq!(grouped_select.databases, HashSet::from(["dev_orders".to_string()]));
+
+        let grouped_select_cross = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM (dev_users.t1 JOIN dev_orders.t2 ON t1.id = t2.id)",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(grouped_select_cross.databases.contains("dev_users"), "{grouped_select_cross:?}");
+
+        let grouped_update_cross = sql_referenced_databases_exact_for_connection(
+            "UPDATE (dev_orders.t1 JOIN dev_users.t2 ON t1.id = t2.id) SET t1.x = 1",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(
+            grouped_update_cross.databases.contains("dev_orders")
+                && grouped_update_cross.databases.contains("dev_users"),
+            "{grouped_update_cross:?}"
+        );
+
+        let grouped_update_local = sql_referenced_databases_exact_for_connection(
+            "UPDATE (dev_orders.t1 JOIN dev_orders.t2 ON t1.id = t2.id) SET t1.x = 1",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!grouped_update_local.uncertain, "{grouped_update_local:?}");
+        assert_eq!(grouped_update_local.databases, HashSet::from(["dev_orders".to_string()]));
+
+        // PostgreSQL built-in table functions in FROM/JOIN classify cleanly,
+        // while unknown functions (e.g. dblink) and DML write targets fail closed.
+        for pg_ok in [
+            "SELECT * FROM generate_series(1, 5)",
+            "SELECT * FROM pg_catalog.generate_series(1, 5)",
+            "SELECT * FROM unnest(ARRAY[1, 2])",
+            "INSERT INTO staging SELECT x FROM generate_series(1, 5) AS g(x)",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(pg_ok, &pg, "dev_orders");
+            assert!(!parsed.uncertain, "safe Postgres table function should resolve cleanly: {pg_ok} -> {parsed:?}");
+            assert_eq!(parsed.databases, HashSet::from(["dev_orders".to_string()]), "{pg_ok}");
+        }
+        let pg_dblink = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM dblink('dbname=other', 'SELECT 1') AS t(id int)",
+            &pg,
+            "dev_orders",
+        );
+        assert!(pg_dblink.uncertain, "{pg_dblink:?}");
+
+        // MySQL JSON_TABLE (including exact query_execution_sql.rs:3019 shape and comma form).
+        let mysql_json_table_join = "with tmp as (\n  select 'a,b,c' as `names`\n)\nSELECT jt.name\nFROM tmp t\nJOIN JSON_TABLE(\n    CONCAT('[\"',REPLACE(t.`names`,',','\",\"'),'\"]'),\n    '$[*]' COLUMNS(name VARCHAR(50) PATH '$')\n) jt";
+        let parsed_jt_join = sql_referenced_databases_exact_for_connection(mysql_json_table_join, &mysql, "dev_orders");
+        assert!(!parsed_jt_join.uncertain, "{parsed_jt_join:?}");
+        assert!(!sql_references_disallowed_database(
+            mysql_json_table_join,
+            &DatabaseType::Mysql,
+            "dev_orders",
+            &["dev_orders".to_string()],
+        ));
+
+        let mysql_json_table_comma =
+            "SELECT jt.name FROM tmp t, JSON_TABLE(t.doc, '$[*]' COLUMNS(name VARCHAR(50) PATH '$')) AS jt";
+        let parsed_jt_comma =
+            sql_referenced_databases_exact_for_connection(mysql_json_table_comma, &mysql, "dev_orders");
+        assert!(!parsed_jt_comma.uncertain, "{parsed_jt_comma:?}");
+        assert!(!sql_references_disallowed_database(
+            mysql_json_table_comma,
+            &DatabaseType::Mysql,
+            "dev_orders",
+            &["dev_orders".to_string()],
+        ));
+
+        // Mixed comma + JOIN / CROSS APPLY lists and full table-factor remainder validation.
+        let mixed_select_cross = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM dev_orders.t1, dev_orders.t2 JOIN dev_users.t3 ON t2.id = t3.id",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(mixed_select_cross.databases.contains("dev_users"), "{mixed_select_cross:?}");
+
+        let mixed_select_trailing_comma = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM dev_orders.t1 JOIN dev_orders.t2 ON t1.id = t2.id, dev_users.t3",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(mixed_select_trailing_comma.databases.contains("dev_users"), "{mixed_select_trailing_comma:?}");
+
+        let mixed_update_cross = sql_referenced_databases_exact_for_connection(
+            "UPDATE dev_orders.t1, dev_orders.t2 JOIN dev_users.t3 ON t2.id = t3.id SET t1.x = 1",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(mixed_update_cross.databases.contains("dev_users"), "{mixed_update_cross:?}");
+
+        let mixed_update_local = sql_referenced_databases_exact_for_connection(
+            "UPDATE dev_orders.t1, dev_orders.t2 JOIN dev_orders.t3 ON t2.id = t3.id SET t1.x = 1",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mixed_update_local.uncertain, "{mixed_update_local:?}");
+        assert_eq!(mixed_update_local.databases, HashSet::from(["dev_orders".to_string()]));
+
+        let mixed_unknown_tvf = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM t1, t2 JOIN unknown_tvf(1) ON t2.id = 1",
+            &mssql,
+            "appdb",
+        );
+        assert!(mixed_unknown_tvf.uncertain, "{mixed_unknown_tvf:?}");
+
+        let trailing_unclassified = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM invoices alias1 unexpected_extra_token",
+            &mssql,
+            "appdb",
+        );
+        assert!(trailing_unclassified.uncertain, "{trailing_unclassified:?}");
+
+        // SQL Server built-in OPENJSON vs cross-DB TVF vs unknown TVF in CROSS APPLY.
+        let mssql_openjson = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS APPLY OPENJSON(orders.payload) AS j",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_openjson.uncertain, "{mssql_openjson:?}");
+        assert_eq!(mssql_openjson.databases, HashSet::from(["appdb".to_string()]));
+
+        let mssql_apply_other_db = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS APPLY OtherDb.dbo.fn_items(orders.id) AS j",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_apply_other_db.databases.contains("OtherDb"), "{mssql_apply_other_db:?}");
+
+        let mssql_apply_unknown = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS APPLY fn_unknown(orders.id) AS j",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_apply_unknown.uncertain, "{mssql_apply_unknown:?}");
+
+        // SQLite built-in json_each / json_tree stay local.
+        let mut sqlite = config();
+        sqlite.db_type = DatabaseType::Sqlite;
+        let sqlite_json_each = sql_referenced_databases_exact_for_connection(
+            "SELECT value FROM orders, json_each(orders.payload) AS j",
+            &sqlite,
+            "main",
+        );
+        assert!(!sqlite_json_each.uncertain, "{sqlite_json_each:?}");
+    }
+
+    #[test]
+    fn mysql_index_hints_and_joined_merge_sources_preserve_full_target_scanning() {
+        let mut mysql = config();
+        mysql.db_type = DatabaseType::Mysql;
+        let mut mssql = config();
+        mssql.db_type = DatabaseType::SqlServer;
+
+        let mysql_for_order_by = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM invoices USE INDEX FOR ORDER BY (idx_created), OtherDb.customers",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_for_order_by.uncertain, "{mysql_for_order_by:?}");
+        assert!(mysql_for_order_by.databases.contains("OtherDb"), "{mysql_for_order_by:?}");
+
+        let mysql_for_join = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM invoices FORCE INDEX FOR JOIN (idx_cid) JOIN OtherDb.customers c ON invoices.cid = c.id",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_for_join.uncertain, "{mysql_for_join:?}");
+        assert!(mysql_for_join.databases.contains("OtherDb"), "{mysql_for_join:?}");
+
+        let mysql_update_for_group_by = sql_referenced_databases_exact_for_connection(
+            "UPDATE dev_orders.invoices IGNORE INDEX FOR GROUP BY (idx_g), dev_users.accounts SET dev_orders.invoices.status = 'done'",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_update_for_group_by.uncertain, "{mysql_update_for_group_by:?}");
+        assert!(mysql_update_for_group_by.databases.contains("dev_orders"), "{mysql_update_for_group_by:?}");
+        assert!(mysql_update_for_group_by.databases.contains("dev_users"), "{mysql_update_for_group_by:?}");
+
+        // Temporal `FOR SYSTEM_TIME ...` must NOT prematurely terminate the FROM clause.
+        let mssql_system_time_cross = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM invoices FOR SYSTEM_TIME AS OF '2026-01-01', OtherDb.dbo.customers",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_system_time_cross.databases.contains("OtherDb"), "{mssql_system_time_cross:?}");
+        assert!(mssql_system_time_cross.uncertain, "{mssql_system_time_cross:?}");
+
+        // Joined MERGE source with multiple joins across databases.
+        let mssql_joined_merge_cross = sql_referenced_databases_exact_for_connection(
+            "MERGE INTO invoices AS t USING staging_a AS a JOIN OtherDb.dbo.staging_b AS b ON a.id = b.id JOIN OtherDb2.dbo.staging_c AS c ON b.id = c.id ON t.id = a.id WHEN MATCHED THEN UPDATE SET t.status = b.status",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_joined_merge_cross.uncertain, "{mssql_joined_merge_cross:?}");
+        assert!(mssql_joined_merge_cross.databases.contains("OtherDb"), "{mssql_joined_merge_cross:?}");
+        assert!(mssql_joined_merge_cross.databases.contains("OtherDb2"), "{mssql_joined_merge_cross:?}");
+
+        // Joined MERGE source with only local tables stays non-uncertain and local-only.
+        let mssql_joined_merge_local = sql_referenced_databases_exact_for_connection(
+            "MERGE INTO invoices AS t USING staging_a AS a JOIN staging_b AS b ON a.id = b.id ON t.id = a.id WHEN MATCHED THEN UPDATE SET t.status = b.status",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_joined_merge_local.uncertain, "{mssql_joined_merge_local:?}");
+        assert_eq!(mssql_joined_merge_local.databases, HashSet::from(["appdb".to_string()]));
+
+        // Malformed / incomplete MERGE USING sources must fail closed (uncertain = true).
+        let mssql_merge_missing_when = sql_referenced_databases_exact_for_connection(
+            "MERGE INTO invoices AS t USING staging_a AS a JOIN OtherDb.dbo.staging_b AS b ON a.id = b.id ON t.id = a.id",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_merge_missing_when.uncertain, "{mssql_merge_missing_when:?}");
+        assert!(mssql_merge_missing_when.databases.contains("OtherDb"), "{mssql_merge_missing_when:?}");
+
+        let mssql_merge_missing_join_on = sql_referenced_databases_exact_for_connection(
+            "MERGE INTO invoices AS t USING staging_a AS a JOIN staging_b AS b ON t.id = a.id WHEN MATCHED THEN DELETE",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_merge_missing_join_on.uncertain, "{mssql_merge_missing_join_on:?}");
+
+        // Dialect-aware MySQL `CROSS JOIN ... ON / USING` support vs non-MySQL dialects.
+        let mysql_cross_join_on = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS JOIN order_items ON orders.id = order_items.order_id",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_cross_join_on.uncertain, "{mysql_cross_join_on:?}");
+        assert_eq!(mysql_cross_join_on.databases, HashSet::from(["dev_orders".to_string()]));
+
+        let mysql_cross_join_using = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS JOIN order_items USING (order_id)",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_cross_join_using.uncertain, "{mysql_cross_join_using:?}");
+        assert_eq!(mysql_cross_join_using.databases, HashSet::from(["dev_orders".to_string()]));
+
+        let mysql_cross_join_cross_db = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS JOIN OtherDb.order_items ON orders.id = order_items.order_id",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_cross_join_cross_db.uncertain, "{mysql_cross_join_cross_db:?}");
+        assert!(mysql_cross_join_cross_db.databases.contains("OtherDb"), "{mysql_cross_join_cross_db:?}");
+
+        // Non-MySQL dialects keep `CROSS JOIN ... ON` rejected while `MERGE ... CROSS JOIN ... ON` assigns `ON` to `MERGE`.
+        let mssql_cross_join_on = sql_referenced_databases_exact_for_connection(
+            "SELECT * FROM orders CROSS JOIN order_items ON orders.id = order_items.order_id",
+            &mssql,
+            "appdb",
+        );
+        assert!(mssql_cross_join_on.uncertain, "{mssql_cross_join_on:?}");
+
+        let mssql_merge_cross_join = sql_referenced_databases_exact_for_connection(
+            "MERGE INTO invoices AS t USING staging_a AS a CROSS JOIN staging_b AS b ON t.id = a.id WHEN MATCHED THEN UPDATE SET t.status = b.status",
+            &mssql,
+            "appdb",
+        );
+        assert!(!mssql_merge_cross_join.uncertain, "{mssql_merge_cross_join:?}");
+        assert_eq!(mssql_merge_cross_join.databases, HashSet::from(["appdb".to_string()]));
     }
 
     #[test]

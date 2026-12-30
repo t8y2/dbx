@@ -727,6 +727,74 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         assert!(result_text(&rejected).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&rejected));
     })
     .await;
+
+    // MySQL modifier / multi-table UPDATE / CREATE SCHEMA cross-DB bypasses fail closed,
+    // while valid Target-only modifier / multi-table / TEMP TABLE / Postgres CREATE SCHEMA succeed.
+    storage
+        .save_mcp_global_policy(&McpGlobalPolicy { allow_dangerous_sql: true, ..McpGlobalPolicy::default() })
+        .await
+        .expect("enable dangerous sql for DDL target checks");
+    for disallowed_mysql_sql in [
+        "UPDATE LOW_PRIORITY IGNORE dev_users.invoices SET status = 'VOID'",
+        "UPDATE dev_orders.invoices i, dev_users.accounts a SET i.status = 'VOID', a.balance = 0",
+        "CREATE SCHEMA dev_users",
+    ] {
+        let opts = CliAgentRunOptions {
+            allow_dangerous: true,
+            confirmed_write_sql: Some(disallowed_mysql_sql.into()),
+            ..mysql_write_opts.clone()
+        };
+        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&opts), |peer| async move {
+            let rejected = peer
+                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                    "connection_id": "mysql-shared",
+                    "sql": disallowed_mysql_sql
+                }))))
+                .await
+                .expect("disallowed mysql confirmed write");
+            assert_eq!(rejected.is_error, Some(true), "{disallowed_mysql_sql}: {}", result_text(&rejected));
+            assert!(result_text(&rejected).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&rejected));
+        })
+        .await;
+    }
+    for allowed_mysql_sql in [
+        "UPDATE LOW_PRIORITY IGNORE invoices SET status = 'VOID'",
+        "UPDATE dev_orders.invoices i, dev_orders.audit a SET i.status = 'VOID', a.updated = 1",
+    ] {
+        let opts =
+            CliAgentRunOptions { confirmed_write_sql: Some(allowed_mysql_sql.into()), ..mysql_write_opts.clone() };
+        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&opts), |peer| async move {
+            let ok = peer
+                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                    "connection_id": "mysql-shared",
+                    "sql": allowed_mysql_sql
+                }))))
+                .await
+                .expect("allowed mysql confirmed write");
+            assert_ne!(ok.is_error, Some(true), "{allowed_mysql_sql}: {}", result_text(&ok));
+        })
+        .await;
+    }
+    for allowed_pg_ddl in ["CREATE TEMP TABLE staging_ids (id INT)", "CREATE SCHEMA IF NOT EXISTS app_schema"] {
+        let pg_ddl_opts = CliAgentRunOptions {
+            allow_writes: true,
+            allow_dangerous: true,
+            confirmed_write_sql: Some(allowed_pg_ddl.into()),
+            ..pg_read_opts.clone()
+        };
+        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&pg_ddl_opts), |peer| async move {
+            let ok = peer
+                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                    "connection_id": "pg-shared",
+                    "sql": allowed_pg_ddl
+                }))))
+                .await
+                .expect("allowed pg DDL confirmed write");
+            assert_ne!(ok.is_error, Some(true), "{allowed_pg_ddl}: {}", result_text(&ok));
+        })
+        .await;
+    }
+    storage.save_mcp_global_policy(&McpGlobalPolicy::default()).await.expect("reset default policy");
     backend.take_calls();
 
     // 4. Persisted DatabaseScope::Selected for SQL, Redis, and MongoDB.
@@ -884,7 +952,7 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
     assert_eq!(ci_calls[0].schema.as_deref(), Some("app_schema"));
     assert_eq!(ci_calls[1].kind, "execute_query");
 
-    // Local omitted-schema and schema-qualified writes on Target succeed on CI SQL Server.
+    // Local omitted-schema and schema-qualified writes on Target succeed under safe-write policy.
     for allowed_local_sql in [
         "UPDATE AppDb..invoices SET status = 'VOID' WHERE id = 1",
         "UPDATE [AppDb]..[invoices] SET status = 'VOID' WHERE id = 1",
@@ -907,31 +975,40 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
     }
     assert_eq!(backend.take_calls().len(), 3);
 
-    // Leading-dot `..invoices` is also treated as local Target (never DATABASE_OUT_OF_SCOPE);
-    // sqlparser flags it as high-risk syntax, so allow high-risk SQL to exercise full execution.
-    let leading_dot_sql = "UPDATE ..invoices SET status = 'VOID' WHERE id = 1";
+    // Local omitted FROM/INTO, TOP, MERGE, CREATE SCHEMA, and leading-dot `..invoices`
+    // writes pass Target database scope checks (never DATABASE_OUT_OF_SCOPE); enable
+    // allow_dangerous_sql to exercise full execution through high-risk SQL policy.
     storage
         .save_mcp_global_policy(&McpGlobalPolicy { allow_dangerous_sql: true, ..McpGlobalPolicy::default() })
         .await
         .expect("allow high-risk sql");
-    let leading_dot_opts = CliAgentRunOptions {
-        allow_dangerous: true,
-        confirmed_write_sql: Some(leading_dot_sql.into()),
-        ..mssql_ci_opts.clone()
-    };
-    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&leading_dot_opts), |peer| async move {
-        let ok = peer
-            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                "connection_id": "mssql-shared",
-                "database": "AppDb",
-                "sql": leading_dot_sql
-            }))))
-            .await
-            .expect("mssql leading-dot local write");
-        assert_ne!(ok.is_error, Some(true), "{leading_dot_sql}: {}", result_text(&ok));
-    })
-    .await;
-    assert_eq!(backend.take_calls().len(), 1);
+    for allowed_high_risk_local_sql in [
+        "DELETE invoices WHERE invoice_id = 'INV-9001'",
+        "INSERT invoices (invoice_id) VALUES ('INV-9002')",
+        "UPDATE TOP (10) invoices SET status = 'VOID'",
+        "MERGE invoices AS t USING source_tbl AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+        "CREATE SCHEMA app_schema",
+        "UPDATE ..invoices SET status = 'VOID' WHERE id = 1",
+    ] {
+        let local_opts = CliAgentRunOptions {
+            allow_dangerous: true,
+            confirmed_write_sql: Some(allowed_high_risk_local_sql.into()),
+            ..mssql_ci_opts.clone()
+        };
+        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&local_opts), |peer| async move {
+            let ok = peer
+                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                    "connection_id": "mssql-shared",
+                    "database": "AppDb",
+                    "sql": allowed_high_risk_local_sql
+                }))))
+                .await
+                .expect("mssql local high-risk target write");
+            assert_ne!(ok.is_error, Some(true), "{allowed_high_risk_local_sql}: {}", result_text(&ok));
+        })
+        .await;
+    }
+    assert_eq!(backend.take_calls().len(), 6);
     storage.save_mcp_global_policy(&McpGlobalPolicy::default()).await.expect("reset default policy");
 
     // Four-part SQL Server linked-server writes (including omitted-component
@@ -945,6 +1022,10 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         "UPDATE LinkedProd...invoices SET status = 'VOID' WHERE id = 1",
         "UPDATE OtherDb..invoices SET status = 'VOID' WHERE id = 1",
         "UPDATE [OtherDb]..[invoices] SET status = 'VOID' WHERE id = 1",
+        "UPDATE TOP (10) OtherDb..invoices SET status = 'VOID'",
+        "UPDATE TOP 10 [OtherDb].[dbo].[invoices] SET status = 'VOID'",
+        "MERGE OtherDb..invoices AS t USING appdb.dbo.src AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+        "UPDATE OPENQUERY(LinkedProd, 'SELECT status FROM invoices') SET status = 'VOID'",
     ] {
         let disallowed_opts =
             CliAgentRunOptions { confirmed_write_sql: Some(disallowed_sql.into()), ..mssql_ci_opts.clone() };

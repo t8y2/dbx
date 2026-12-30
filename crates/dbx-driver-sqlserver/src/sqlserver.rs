@@ -1348,7 +1348,8 @@ async fn collect_first_result_limited(
     progress_clock: Option<&crate::execution::StreamProgressClock>,
     stop_at_row_limit: bool,
 ) -> Result<(QueryResult, bool), String> {
-    let row_limit = query_result_row_limit(max_rows);
+    let mut row_limit = query_result_row_limit(max_rows);
+    let mut budget = dbx_driver_support::db::QuerySnapshotBudget::current();
     let mut remaining_offset = result_offset;
     let mut columns: Vec<String> = vec![];
     let mut column_types: Vec<String> = vec![];
@@ -1367,6 +1368,9 @@ async fn collect_first_result_limited(
                 columns = columns_from_metadata(&metadata);
                 column_types = column_types_from_metadata(&metadata);
                 restore_sqlserver_unsafe_column_types(&mut column_types, query);
+                if let Some(limit) = budget.as_mut() {
+                    row_limit = limit.include_columns(&columns, &column_types);
+                }
             }
             QueryItem::Metadata(_) => {}
             QueryItem::Row(row) if row.result_index() == 0 => {
@@ -1374,11 +1378,29 @@ async fn collect_first_result_limited(
                     remaining_offset -= 1;
                     continue;
                 }
-                if rows.len() < row_limit {
+                if !truncated && rows.len() < row_limit {
                     let (values, srids) =
                         row_to_json_with_spatial_metadata(&row, &query.spatial_columns, |column_index, srid| {
                             spatial_values_builder.observe(column_index, srid);
                         });
+                    if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &[], &[])) {
+                        truncated = true;
+                        if stop_at_row_limit {
+                            return collect_first_result_finish(
+                                columns,
+                                column_types,
+                                rows,
+                                spatial_values,
+                                spatial_values_builder,
+                                query,
+                                sql,
+                                start,
+                                true,
+                                true,
+                            );
+                        }
+                        continue;
+                    }
                     rows.push(values);
                     spatial_values.push(srids);
                 } else {

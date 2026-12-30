@@ -1143,6 +1143,826 @@ fn schema_for_execution_context(db_type: Option<DatabaseType>, schema: Option<&s
     }
 }
 
+/// Explicit outcome of rewriting SQL to apply an execution schema on engines
+/// without a session-level schema switch (such as SQL Server).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SqlExecutionSchemaOutcome {
+    /// Every statement and unqualified relation was verified or rewritten for
+    /// the requested schema.
+    Qualified(String),
+    /// The SQL cannot be guaranteed to resolve under the requested schema
+    /// without relying on the connection's active default schema.
+    Unsupported { reason: String },
+}
+
+/// Strictly qualify unqualified SQL relations for `schema` without silently
+/// falling back to unmodified SQL on parse failure, span lookup failure, or
+/// default-schema-dependent statements (`ALTER TABLE`, `OBJECT_ID`, TVFs, etc.).
+pub fn try_qualify_sql_for_execution_schema(
+    db_type: DatabaseType,
+    sql: &str,
+    schema: Option<&str>,
+) -> SqlExecutionSchemaOutcome {
+    let Some(schema) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+        return SqlExecutionSchemaOutcome::Qualified(sql.to_string());
+    };
+    let (dialect, schema_identifier): (&dyn Dialect, String) = match db_type {
+        DatabaseType::SqlServer => {
+            (&MsSqlDialect {}, crate::sql_dialect::quote_table_identifier(Some(db_type), schema))
+        }
+        DatabaseType::Iris => (&GenericDialect {}, quote_iris_identifier(schema, None)),
+        DatabaseType::Kingbase => {
+            let escaped = schema.replace('"', "\"\"");
+            (&PostgreSqlDialect {}, format!("\"{escaped}\""))
+        }
+        _ => {
+            return SqlExecutionSchemaOutcome::Unsupported {
+                reason: format!("dialect {db_type:?} does not support SQL schema qualification"),
+            };
+        }
+    };
+    let statements = match Parser::parse_sql(dialect, sql) {
+        Ok(statements) if !statements.is_empty() => statements,
+        Ok(_) => {
+            return SqlExecutionSchemaOutcome::Unsupported {
+                reason: "empty SQL statement cannot be qualified".to_string(),
+            };
+        }
+        Err(error) => {
+            return SqlExecutionSchemaOutcome::Unsupported {
+                reason: format!("unable to parse SQL to apply schema \"{schema}\": {error}"),
+            };
+        }
+    };
+
+    let mut starts = Vec::new();
+    let mut qualifier = StrictLexicalSchemaQualifier { db_type, starts: &mut starts };
+    let empty_ctes = ScopedIdentifierSet::default();
+    for statement in &statements {
+        if let Err(reason) = qualifier.visit_statement(statement, &empty_ctes) {
+            return SqlExecutionSchemaOutcome::Unsupported { reason };
+        }
+    }
+
+    if starts.is_empty() {
+        return SqlExecutionSchemaOutcome::Qualified(sql.to_string());
+    }
+    match insert_schema_prefixes(sql, &schema_identifier, starts) {
+        Some(rewritten) => SqlExecutionSchemaOutcome::Qualified(rewritten),
+        None => SqlExecutionSchemaOutcome::Unsupported {
+            reason: format!("failed to resolve source spans while qualifying SQL for schema \"{schema}\""),
+        },
+    }
+}
+
+fn sqlserver_non_dml_statement_is_schema_explicit(statement: &Statement) -> bool {
+    let Statement::AlterTable(alter) = statement else {
+        return false;
+    };
+    if alter.name.0.len() < 2 {
+        return false;
+    }
+    struct UnqualifiedRelationCheck {
+        found_unqualified: bool,
+    }
+    impl Visitor for UnqualifiedRelationCheck {
+        type Break = ();
+
+        fn post_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+            if relation.0.len() < 2 {
+                self.found_unqualified = true;
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut check = UnqualifiedRelationCheck { found_unqualified: false };
+    let _ = statement.visit(&mut check);
+    !check.found_unqualified
+}
+
+/// Tracks exact unquoted identifier spellings in a lexical scope so identifier
+/// matching never silently folds case across catalogs whose collation may be
+/// case-sensitive (`CS`/`BIN`) or case-insensitive (`CI`).
+#[derive(Clone, Default)]
+struct ScopedIdentifierSet {
+    exact_names: Vec<String>,
+}
+
+enum ScopedIdentifierMatch {
+    /// Identical spelling — matches under every collation.
+    Exact,
+    /// Differs only in letter case — ambiguous between `CI` and `CS`/`BIN`.
+    CaseOnlyMismatch,
+    /// Distinct even when case-folded — definitely not in this scope.
+    None,
+}
+
+impl ScopedIdentifierSet {
+    fn insert(&mut self, name: &str) -> Result<(), String> {
+        let folded = name.to_lowercase();
+        for existing in &self.exact_names {
+            if existing == name {
+                return Ok(());
+            }
+            if existing.to_lowercase() == folded {
+                return Err(format!(
+                    "scoped identifier \"{name}\" differs only by case from \"{existing}\" and is collation-dependent"
+                ));
+            }
+        }
+        self.exact_names.push(name.to_string());
+        Ok(())
+    }
+
+    fn lookup(&self, name: &str) -> ScopedIdentifierMatch {
+        if self.exact_names.iter().any(|existing| existing == name) {
+            return ScopedIdentifierMatch::Exact;
+        }
+        let folded = name.to_lowercase();
+        if self.exact_names.iter().any(|existing| existing.to_lowercase() == folded) {
+            return ScopedIdentifierMatch::CaseOnlyMismatch;
+        }
+        ScopedIdentifierMatch::None
+    }
+}
+
+/// Flattens a left- or right-associated tree of `SetExpr::SetOperation` nodes
+/// into left-to-right branches so multi-member recursive CTEs
+/// (`anchor UNION ALL rec1 UNION ALL rec2`) expose the CTE across every
+/// recursive branch `1..=k` while keeping branch 0 strictly non-self-referencing.
+fn flatten_set_operation_branches<'a>(
+    expr: &'a sqlparser::ast::SetExpr,
+    branches: &mut Vec<&'a sqlparser::ast::SetExpr>,
+) {
+    match expr {
+        sqlparser::ast::SetExpr::SetOperation { left, right, .. } => {
+            flatten_set_operation_branches(left, branches);
+            flatten_set_operation_branches(right, branches);
+        }
+        other => branches.push(other),
+    }
+}
+
+fn set_expr_contains_unqualified_relation_case_insensitive(expr: &sqlparser::ast::SetExpr, target_name: &str) -> bool {
+    struct SelfRefCheck {
+        target_folded: String,
+        found: bool,
+    }
+    impl Visitor for SelfRefCheck {
+        type Break = ();
+
+        fn post_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+            if let [ObjectNamePart::Identifier(ident)] = relation.0.as_slice() {
+                if ident.value.to_lowercase() == self.target_folded {
+                    self.found = true;
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut check = SelfRefCheck { target_folded: target_name.to_lowercase(), found: false };
+    let _ = expr.visit(&mut check);
+    check.found
+}
+
+/// Lexically scoped SQL AST qualifier for strict schema application.
+///
+/// Unlike flat statement-wide alias/CTE collectors, this walker:
+/// - Propagates `WITH` CTE names strictly top-down and sequentially (sibling
+///   CTEs are not visible before they are declared, and inner derived-table
+///   CTEs never leak to outer queries);
+/// - Never lets a `SELECT` table alias suppress qualification of a base table
+///   elsewhere in the query;
+/// - Scopes `UPDATE`/`DELETE` target aliases strictly to the top-level `FROM`
+///   or `USING` clause of that exact DML statement;
+/// - Uses collation-safe identifier matching (exact match skips qualification;
+///   case-only mismatch or colliding declarations fail closed as `Unsupported`);
+/// - Exhaustively walks `Select`, `Query`, `Insert`, `Update`, `Delete`, and
+///   `TableFactor::Table` AST fields (including `Select.top` and `OUTPUT INTO`);
+/// - Fails closed (`Err(...)`) on unhandled statement/table-factor variants,
+///   unqualified TVFs, unqualified `OBJECT_ID`/`COL_LENGTH` lookups, or missing
+///   source spans.
+struct StrictLexicalSchemaQualifier<'a> {
+    db_type: DatabaseType,
+    starts: &'a mut Vec<Location>,
+}
+
+impl StrictLexicalSchemaQualifier<'_> {
+    fn visit_statement(&mut self, statement: &Statement, visible_ctes: &ScopedIdentifierSet) -> Result<(), String> {
+        match statement {
+            Statement::Query(query) => self.visit_query(query, visible_ctes),
+            Statement::Insert(insert) => {
+                let sqlparser::ast::Insert {
+                    insert_token: _,
+                    optimizer_hints: _,
+                    or: _,
+                    ignore: _,
+                    into: _,
+                    table,
+                    table_alias: _,
+                    columns: _,
+                    overwrite: _,
+                    source,
+                    assignments,
+                    partitioned,
+                    after_columns: _,
+                    has_table_keyword: _,
+                    on,
+                    returning,
+                    output,
+                    replace_into: _,
+                    priority: _,
+                    insert_alias: _,
+                    settings,
+                    format_clause,
+                    multi_table_insert_type,
+                    multi_table_into_clauses,
+                    multi_table_when_clauses,
+                    multi_table_else_clause,
+                } = insert;
+                if settings.is_some()
+                    || format_clause.is_some()
+                    || multi_table_insert_type.is_some()
+                    || !multi_table_into_clauses.is_empty()
+                    || !multi_table_when_clauses.is_empty()
+                    || multi_table_else_clause.is_some()
+                {
+                    return Err("unsupported INSERT clause cannot be schema-qualified safely".to_string());
+                }
+                match table {
+                    sqlparser::ast::TableObject::TableName(name) => self.qualify_object_name(name, visible_ctes)?,
+                    _ => return Err("INSERT into table function or query cannot be schema-qualified".to_string()),
+                }
+                if let Some(source) = source {
+                    self.visit_query(source, visible_ctes)?;
+                }
+                self.visit_expr_node(assignments, visible_ctes)?;
+                self.visit_expr_node(partitioned, visible_ctes)?;
+                self.visit_expr_node(returning, visible_ctes)?;
+                self.visit_output_clause(output, visible_ctes)?;
+                self.visit_expr_node(on, visible_ctes)?;
+                Ok(())
+            }
+            Statement::Update(update) => {
+                let sqlparser::ast::Update {
+                    update_token: _,
+                    optimizer_hints: _,
+                    table,
+                    assignments,
+                    from,
+                    selection,
+                    returning,
+                    output,
+                    or: _,
+                    order_by,
+                    limit,
+                } = update;
+                let mut from_aliases = ScopedIdentifierSet::default();
+                if let Some(from) = from {
+                    let tables = match from {
+                        sqlparser::ast::UpdateTableFromKind::BeforeSet(tables)
+                        | sqlparser::ast::UpdateTableFromKind::AfterSet(tables) => tables,
+                    };
+                    collect_top_level_table_aliases(tables, &mut from_aliases)?;
+                }
+                match &table.relation {
+                    TableFactor::Table {
+                        name,
+                        alias: _,
+                        args: None,
+                        with_hints,
+                        version,
+                        with_ordinality: _,
+                        partitions: _,
+                        json_path: _,
+                        sample,
+                        index_hints: _,
+                    } if matches!(name.0.as_slice(), [ObjectNamePart::Identifier(_)]) => {
+                        let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
+                            unreachable!();
+                        };
+                        match from_aliases.lookup(&ident.value) {
+                            ScopedIdentifierMatch::Exact => {
+                                self.visit_expr_node(with_hints, visible_ctes)?;
+                                self.visit_expr_node(version, visible_ctes)?;
+                                self.visit_expr_node(sample, visible_ctes)?;
+                            }
+                            ScopedIdentifierMatch::CaseOnlyMismatch => {
+                                return Err(format!(
+                                    "UPDATE target \"{}\" differs only by case from a FROM alias and cannot be schema-qualified without catalog collation",
+                                    ident.value
+                                ));
+                            }
+                            ScopedIdentifierMatch::None => {
+                                self.visit_table_factor(&table.relation, visible_ctes)?;
+                            }
+                        }
+                    }
+                    other => self.visit_table_factor(other, visible_ctes)?,
+                }
+                for join in &table.joins {
+                    self.visit_join(join, visible_ctes)?;
+                }
+                if let Some(from) = from {
+                    let tables = match from {
+                        sqlparser::ast::UpdateTableFromKind::BeforeSet(tables)
+                        | sqlparser::ast::UpdateTableFromKind::AfterSet(tables) => tables,
+                    };
+                    for twj in tables {
+                        self.visit_table_with_joins(twj, visible_ctes)?;
+                    }
+                }
+                self.visit_expr_node(assignments, visible_ctes)?;
+                self.visit_expr_node(selection, visible_ctes)?;
+                self.visit_expr_node(returning, visible_ctes)?;
+                self.visit_output_clause(output, visible_ctes)?;
+                self.visit_expr_node(order_by, visible_ctes)?;
+                self.visit_expr_node(limit, visible_ctes)?;
+                Ok(())
+            }
+            Statement::Delete(delete) => {
+                let sqlparser::ast::Delete {
+                    delete_token: _,
+                    optimizer_hints: _,
+                    tables,
+                    from,
+                    using,
+                    selection,
+                    returning,
+                    output,
+                    order_by,
+                    limit,
+                } = delete;
+                let from_tables = match from {
+                    sqlparser::ast::FromTable::WithFromKeyword(tables)
+                    | sqlparser::ast::FromTable::WithoutKeyword(tables) => tables,
+                };
+                let mut from_aliases = ScopedIdentifierSet::default();
+                collect_top_level_table_aliases(from_tables, &mut from_aliases)?;
+                if let Some(using_tables) = using {
+                    collect_top_level_table_aliases(using_tables, &mut from_aliases)?;
+                }
+                for target_name in tables {
+                    if let [ObjectNamePart::Identifier(ident)] = target_name.0.as_slice() {
+                        match from_aliases.lookup(&ident.value) {
+                            ScopedIdentifierMatch::Exact => continue,
+                            ScopedIdentifierMatch::CaseOnlyMismatch => {
+                                return Err(format!(
+                                    "DELETE target \"{}\" differs only by case from a FROM/USING alias and cannot be schema-qualified without catalog collation",
+                                    ident.value
+                                ));
+                            }
+                            ScopedIdentifierMatch::None => {}
+                        }
+                    }
+                    self.qualify_object_name(target_name, visible_ctes)?;
+                }
+                for twj in from_tables {
+                    self.visit_table_with_joins(twj, visible_ctes)?;
+                }
+                if let Some(using_tables) = using {
+                    for twj in using_tables {
+                        self.visit_table_with_joins(twj, visible_ctes)?;
+                    }
+                }
+                self.visit_expr_node(selection, visible_ctes)?;
+                self.visit_expr_node(order_by, visible_ctes)?;
+                self.visit_expr_node(limit, visible_ctes)?;
+                self.visit_expr_node(returning, visible_ctes)?;
+                self.visit_output_clause(output, visible_ctes)?;
+                Ok(())
+            }
+            Statement::Truncate(truncate) => {
+                for target in &truncate.table_names {
+                    self.qualify_object_name(&target.name, visible_ctes)?;
+                }
+                Ok(())
+            }
+            _ if self.db_type == DatabaseType::SqlServer
+                && sqlserver_non_dml_statement_is_schema_explicit(statement) =>
+            {
+                Ok(())
+            }
+            _ => Err("statement does not support automatic schema qualification".to_string()),
+        }
+    }
+
+    fn visit_output_clause(
+        &mut self,
+        output: &Option<sqlparser::ast::OutputClause>,
+        visible_ctes: &ScopedIdentifierSet,
+    ) -> Result<(), String> {
+        let Some(output) = output else {
+            return Ok(());
+        };
+        match output {
+            sqlparser::ast::OutputClause::Output { output_token: _, select_items, into_table } => {
+                self.visit_expr_node(select_items, visible_ctes)?;
+                if let Some(into) = into_table {
+                    self.qualify_object_name(&into.name, visible_ctes)?;
+                }
+                Ok(())
+            }
+            sqlparser::ast::OutputClause::Returning { returning_token: _, select_items } => {
+                self.visit_expr_node(select_items, visible_ctes)
+            }
+        }
+    }
+
+    fn validate_for_clause(for_clause: &Option<sqlparser::ast::ForClause>) -> Result<(), String> {
+        let Some(for_clause) = for_clause else {
+            return Ok(());
+        };
+        match for_clause {
+            sqlparser::ast::ForClause::Browse => Ok(()),
+            sqlparser::ast::ForClause::Json {
+                for_json: sqlparser::ast::ForJson::Auto | sqlparser::ast::ForJson::Path,
+                root: _,
+                include_null_values: _,
+                without_array_wrapper: _,
+            } => Ok(()),
+            sqlparser::ast::ForClause::Xml {
+                for_xml:
+                    sqlparser::ast::ForXml::Raw(_)
+                    | sqlparser::ast::ForXml::Auto
+                    | sqlparser::ast::ForXml::Explicit
+                    | sqlparser::ast::ForXml::Path(_),
+                elements: _,
+                binary_base64: _,
+                root: _,
+                r#type: _,
+            } => Ok(()),
+        }
+    }
+
+    fn visit_query(&mut self, query: &sqlparser::ast::Query, outer_ctes: &ScopedIdentifierSet) -> Result<(), String> {
+        let sqlparser::ast::Query {
+            with,
+            body,
+            order_by,
+            limit_clause,
+            fetch,
+            locks,
+            for_clause,
+            settings,
+            format_clause,
+            pipe_operators,
+        } = query;
+        Self::validate_for_clause(for_clause)?;
+        if settings.is_some() || format_clause.is_some() || !pipe_operators.is_empty() {
+            return Err("unsupported query clause cannot be schema-qualified safely".to_string());
+        }
+        if locks.iter().any(|lock| lock.of.is_some()) {
+            return Err("FOR UPDATE/SHARE OF table cannot be schema-qualified safely".to_string());
+        }
+        let mut local_ctes = outer_ctes.clone();
+        if let Some(with) = with {
+            for cte in &with.cte_tables {
+                if cte.from.is_some() {
+                    return Err("CTE FROM extension cannot be schema-qualified safely".to_string());
+                }
+                let cte_name = cte.alias.name.value.as_str();
+                let cte_allows_recursion = with.recursive || self.db_type == DatabaseType::SqlServer;
+                let mut branches = Vec::new();
+                flatten_set_operation_branches(cte.query.body.as_ref(), &mut branches);
+                if cte_allows_recursion && branches.len() >= 2 {
+                    Self::validate_for_clause(&cte.query.for_clause)?;
+                    if cte.query.with.is_some()
+                        || cte.query.settings.is_some()
+                        || cte.query.format_clause.is_some()
+                        || !cte.query.pipe_operators.is_empty()
+                        || cte.query.locks.iter().any(|lock| lock.of.is_some())
+                    {
+                        return Err("unsupported clause inside recursive CTE".to_string());
+                    }
+                    // Anchor branch (branch 0) must not self-reference the CTE;
+                    // all subsequent branches `1..=k` (including multiple anchor
+                    // or recursive members chained via UNION/UNION ALL) see it.
+                    if set_expr_contains_unqualified_relation_case_insensitive(branches[0], cte_name) {
+                        return Err(format!(
+                            "recursive CTE \"{cte_name}\" anchor member references \"{cte_name}\" and cannot be schema-qualified safely"
+                        ));
+                    }
+                    self.visit_set_expr(branches[0], &local_ctes)?;
+                    let mut recursive_ctes = local_ctes.clone();
+                    recursive_ctes.insert(cte_name)?;
+                    for branch in &branches[1..] {
+                        self.visit_set_expr(branch, &recursive_ctes)?;
+                    }
+                    self.visit_expr_node(&cte.query.order_by, &recursive_ctes)?;
+                    self.visit_expr_node(&cte.query.limit_clause, &recursive_ctes)?;
+                    self.visit_expr_node(&cte.query.fetch, &recursive_ctes)?;
+                    self.visit_expr_node(&cte.query.locks, &recursive_ctes)?;
+                } else {
+                    if cte_allows_recursion
+                        && set_expr_contains_unqualified_relation_case_insensitive(branches[0], cte_name)
+                    {
+                        return Err(format!(
+                            "single-branch CTE \"{cte_name}\" self-references \"{cte_name}\" and cannot be schema-qualified safely"
+                        ));
+                    }
+                    self.visit_query(&cte.query, &local_ctes)?;
+                }
+                local_ctes.insert(cte_name)?;
+            }
+        }
+        self.visit_set_expr(body, &local_ctes)?;
+        self.visit_expr_node(order_by, &local_ctes)?;
+        self.visit_expr_node(limit_clause, &local_ctes)?;
+        self.visit_expr_node(fetch, &local_ctes)?;
+        self.visit_expr_node(locks, &local_ctes)?;
+        Ok(())
+    }
+
+    fn visit_set_expr(
+        &mut self,
+        body: &sqlparser::ast::SetExpr,
+        visible_ctes: &ScopedIdentifierSet,
+    ) -> Result<(), String> {
+        match body {
+            sqlparser::ast::SetExpr::Select(select) => {
+                let sqlparser::ast::Select {
+                    select_token: _,
+                    optimizer_hints: _,
+                    distinct,
+                    select_modifiers: _,
+                    top,
+                    top_before_distinct: _,
+                    projection,
+                    exclude: _,
+                    into,
+                    from,
+                    lateral_views,
+                    prewhere,
+                    selection,
+                    connect_by,
+                    group_by,
+                    cluster_by,
+                    distribute_by,
+                    sort_by,
+                    having,
+                    named_window,
+                    qualify,
+                    window_before_qualify: _,
+                    value_table_mode,
+                    flavor: _,
+                } = select.as_ref();
+                if value_table_mode.is_some() {
+                    return Err("SELECT value table mode cannot be schema-qualified safely".to_string());
+                }
+                if let Some(top) = top {
+                    if let Some(sqlparser::ast::TopQuantity::Expr(expr)) = &top.quantity {
+                        self.visit_expr_node(expr, visible_ctes)?;
+                    }
+                }
+                self.visit_expr_node(distinct, visible_ctes)?;
+                if let Some(into) = into {
+                    self.qualify_object_name(&into.name, visible_ctes)?;
+                }
+                for twj in from {
+                    self.visit_table_with_joins(twj, visible_ctes)?;
+                }
+                self.visit_expr_node(projection, visible_ctes)?;
+                self.visit_expr_node(lateral_views, visible_ctes)?;
+                self.visit_expr_node(prewhere, visible_ctes)?;
+                self.visit_expr_node(selection, visible_ctes)?;
+                self.visit_expr_node(connect_by, visible_ctes)?;
+                self.visit_expr_node(group_by, visible_ctes)?;
+                self.visit_expr_node(cluster_by, visible_ctes)?;
+                self.visit_expr_node(distribute_by, visible_ctes)?;
+                self.visit_expr_node(sort_by, visible_ctes)?;
+                self.visit_expr_node(having, visible_ctes)?;
+                self.visit_expr_node(named_window, visible_ctes)?;
+                self.visit_expr_node(qualify, visible_ctes)?;
+                Ok(())
+            }
+            sqlparser::ast::SetExpr::Query(query) => self.visit_query(query, visible_ctes),
+            sqlparser::ast::SetExpr::SetOperation { left, right, .. } => {
+                self.visit_set_expr(left, visible_ctes)?;
+                self.visit_set_expr(right, visible_ctes)
+            }
+            sqlparser::ast::SetExpr::Values(values) => self.visit_expr_node(values, visible_ctes),
+            sqlparser::ast::SetExpr::Insert(stmt)
+            | sqlparser::ast::SetExpr::Update(stmt)
+            | sqlparser::ast::SetExpr::Delete(stmt) => self.visit_statement(stmt, visible_ctes),
+            sqlparser::ast::SetExpr::Merge(_) => {
+                Err("MERGE statement does not support automatic schema qualification".to_string())
+            }
+            sqlparser::ast::SetExpr::Table(table) => {
+                if table.schema_name.is_none() {
+                    if let Some(name) = &table.table_name {
+                        let _ = name;
+                        return Err("bare TABLE expression cannot be schema-qualified safely".to_string());
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn visit_table_with_joins(
+        &mut self,
+        twj: &sqlparser::ast::TableWithJoins,
+        visible_ctes: &ScopedIdentifierSet,
+    ) -> Result<(), String> {
+        self.visit_table_factor(&twj.relation, visible_ctes)?;
+        for join in &twj.joins {
+            self.visit_join(join, visible_ctes)?;
+        }
+        Ok(())
+    }
+
+    fn visit_join(&mut self, join: &sqlparser::ast::Join, visible_ctes: &ScopedIdentifierSet) -> Result<(), String> {
+        self.visit_table_factor(&join.relation, visible_ctes)?;
+        self.visit_expr_node(&join.join_operator, visible_ctes)?;
+        Ok(())
+    }
+
+    fn visit_table_factor(&mut self, factor: &TableFactor, visible_ctes: &ScopedIdentifierSet) -> Result<(), String> {
+        match factor {
+            TableFactor::Table {
+                name,
+                alias: _,
+                args,
+                with_hints,
+                version,
+                with_ordinality: _,
+                partitions: _,
+                json_path: _,
+                sample,
+                index_hints: _,
+            } => {
+                if let Some(args) = args {
+                    if self.db_type != DatabaseType::Iris && name.0.len() == 1 {
+                        return Err("unqualified table-valued function cannot be rewritten safely".to_string());
+                    }
+                    self.visit_expr_node(args, visible_ctes)?;
+                } else {
+                    self.qualify_object_name(name, visible_ctes)?;
+                }
+                self.visit_expr_node(with_hints, visible_ctes)?;
+                self.visit_expr_node(version, visible_ctes)?;
+                self.visit_expr_node(sample, visible_ctes)?;
+                Ok(())
+            }
+            TableFactor::Derived { subquery, .. } => self.visit_query(subquery, visible_ctes),
+            TableFactor::NestedJoin { table_with_joins, .. } => {
+                self.visit_table_with_joins(table_with_joins, visible_ctes)
+            }
+            _ => Err("unsupported table factor cannot be schema-qualified safely".to_string()),
+        }
+    }
+
+    fn qualify_object_name(&mut self, relation: &ObjectName, visible_ctes: &ScopedIdentifierSet) -> Result<(), String> {
+        match relation.0.as_slice() {
+            [ObjectNamePart::Identifier(table)] => {
+                if table.value.starts_with(['@', '#']) {
+                    return Ok(());
+                }
+                match visible_ctes.lookup(&table.value) {
+                    ScopedIdentifierMatch::Exact => Ok(()),
+                    ScopedIdentifierMatch::CaseOnlyMismatch => Err(format!(
+                        "relation \"{}\" differs only by case from an in-scope CTE and cannot be schema-qualified without catalog collation",
+                        table.value
+                    )),
+                    ScopedIdentifierMatch::None => {
+                        if table.span.start == Location::new(0, 0) {
+                            return Err(format!("missing source span for unqualified relation \"{}\"", table.value));
+                        }
+                        self.starts.push(table.span.start);
+                        Ok(())
+                    }
+                }
+            }
+            [_] => Err("unqualified non-identifier relation cannot be rewritten safely".to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Walks an expression/clause subtree to:
+    /// 1) Reject unqualified SQL Server `OBJECT_ID`/`COL_LENGTH` metadata calls;
+    /// 2) Collect outermost nested `Query` subqueries and recurse via
+    ///    `visit_query` so lexical CTE/alias scope is preserved at every depth.
+    fn visit_expr_node<T: Visit>(&mut self, node: &T, visible_ctes: &ScopedIdentifierSet) -> Result<(), String> {
+        struct OwnedOutermostQueryCollector {
+            db_type: DatabaseType,
+            query_depth: usize,
+            outermost_queries: Vec<sqlparser::ast::Query>,
+            unsupported_reason: Option<String>,
+        }
+        impl Visitor for OwnedOutermostQueryCollector {
+            type Break = ();
+
+            fn pre_visit_query(&mut self, query: &sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+                if self.query_depth == 0 {
+                    self.outermost_queries.push(query.clone());
+                }
+                self.query_depth += 1;
+                ControlFlow::Continue(())
+            }
+
+            fn post_visit_query(&mut self, _query: &sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+                self.query_depth = self.query_depth.saturating_sub(1);
+                ControlFlow::Continue(())
+            }
+
+            fn pre_visit_expr(&mut self, expr: &sqlparser::ast::Expr) -> ControlFlow<Self::Break> {
+                if self.query_depth > 0 || self.db_type != DatabaseType::SqlServer {
+                    return ControlFlow::Continue(());
+                }
+                let sqlparser::ast::Expr::Function(sqlparser::ast::Function {
+                    name,
+                    args: sqlparser::ast::FunctionArguments::List(args),
+                    ..
+                }) = expr
+                else {
+                    return ControlFlow::Continue(());
+                };
+                let [part] = name.0.as_slice() else {
+                    return ControlFlow::Continue(());
+                };
+                let Some(ident) = part.as_ident().filter(|ident| ident.quote_style.is_none()) else {
+                    return ControlFlow::Continue(());
+                };
+                if !matches!(ident.value.to_ascii_uppercase().as_str(), "OBJECT_ID" | "COL_LENGTH") {
+                    return ControlFlow::Continue(());
+                }
+                match args.args.first() {
+                    Some(sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(
+                        sqlparser::ast::Expr::Value(value),
+                    ))) if matches!(
+                        &value.value,
+                        sqlparser::ast::Value::SingleQuotedString(name)
+                            | sqlparser::ast::Value::NationalStringLiteral(name)
+                            if name.contains('.')
+                    ) =>
+                    {
+                        ControlFlow::Continue(())
+                    }
+                    _ => {
+                        self.unsupported_reason = Some(format!(
+                            "unqualified {}() metadata lookup depends on the login default schema",
+                            ident.value.to_ascii_uppercase()
+                        ));
+                        ControlFlow::Break(())
+                    }
+                }
+            }
+        }
+        let mut scanner = OwnedOutermostQueryCollector {
+            db_type: self.db_type,
+            query_depth: 0,
+            outermost_queries: Vec::new(),
+            unsupported_reason: None,
+        };
+        let _ = node.visit(&mut scanner);
+        if let Some(reason) = scanner.unsupported_reason {
+            return Err(reason);
+        }
+        for subquery in &scanner.outermost_queries {
+            self.visit_query(subquery, visible_ctes)?;
+        }
+        Ok(())
+    }
+}
+
+/// Collects ONLY explicit top-level table-factor aliases in a `FROM`/`USING`
+/// clause (never descending into derived subqueries) using exact spellings so
+/// T-SQL `UPDATE alias` and `DELETE alias` targets resolve collation-safely.
+fn collect_top_level_table_aliases(
+    tables: &[sqlparser::ast::TableWithJoins],
+    aliases: &mut ScopedIdentifierSet,
+) -> Result<(), String> {
+    fn collect_factor(factor: &TableFactor, aliases: &mut ScopedIdentifierSet) -> Result<(), String> {
+        match factor {
+            TableFactor::Table { alias: Some(alias), .. } | TableFactor::Derived { alias: Some(alias), .. } => {
+                aliases.insert(&alias.name.value)?;
+            }
+            TableFactor::NestedJoin { table_with_joins, alias } => {
+                if let Some(alias) = alias {
+                    aliases.insert(&alias.name.value)?;
+                }
+                collect_twj(table_with_joins, aliases)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn collect_twj(twj: &sqlparser::ast::TableWithJoins, aliases: &mut ScopedIdentifierSet) -> Result<(), String> {
+        collect_factor(&twj.relation, aliases)?;
+        for join in &twj.joins {
+            collect_factor(&join.relation, aliases)?;
+        }
+        Ok(())
+    }
+    for twj in tables {
+        collect_twj(twj, aliases)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 fn sql_for_execution_context(db_type: Option<DatabaseType>, sql: &str, schema: Option<&str>) -> String {
     sql_for_execution_context_with_identifier_quote(db_type, sql, schema, None)
@@ -15981,6 +16801,261 @@ done
         assert_eq!(
             sql_for_execution_context(Some(DatabaseType::SqlServer), "CREATE TABLE products (id INT)", Some("core")),
             "CREATE TABLE products (id INT)"
+        );
+    }
+
+    #[test]
+    fn strict_sqlserver_schema_qualification_reports_explicit_unsupported_outcomes() {
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT id FROM products",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified("SELECT id FROM [app_schema].products".to_string())
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.products ADD note INT",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified("ALTER TABLE app_schema.products ADD note INT".to_string())
+        );
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE products ADD note INT",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT OBJECT_ID('products')",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT * FROM (((( unparseable T-SQL",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+
+        // Lexical scoping: inner/sibling aliases and out-of-scope CTEs must never
+        // suppress qualification of real base relations.
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT (SELECT COUNT(*) FROM orders AS invoices), id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT (SELECT COUNT(*) FROM [app_schema].orders AS invoices), id FROM [app_schema].invoices"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT * FROM (SELECT 1 AS id) AS invoices UNION ALL SELECT id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT * FROM (SELECT 1 AS id) AS invoices UNION ALL SELECT id FROM [app_schema].invoices".to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT * FROM orders AS invoices JOIN invoices ON orders.id = invoices.id",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT * FROM [app_schema].orders AS invoices JOIN [app_schema].invoices ON orders.id = invoices.id"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "WITH c1 AS (SELECT * FROM c2), c2 AS (SELECT * FROM invoices) SELECT * FROM c1",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "WITH c1 AS (SELECT * FROM [app_schema].c2), c2 AS (SELECT * FROM [app_schema].invoices) SELECT * FROM c1"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT * FROM (WITH temp_cte AS (SELECT * FROM orders) SELECT * FROM temp_cte) AS sub JOIN temp_cte ON sub.id = temp_cte.id",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT * FROM (WITH temp_cte AS (SELECT * FROM [app_schema].orders) SELECT * FROM temp_cte) AS sub JOIN [app_schema].temp_cte ON sub.id = temp_cte.id"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "UPDATE invoices SET status = 'VOID' WHERE EXISTS (SELECT 1 FROM orders AS invoices WHERE invoices.id = 1)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "UPDATE [app_schema].invoices SET status = 'VOID' WHERE EXISTS (SELECT 1 FROM [app_schema].orders AS invoices WHERE invoices.id = 1)"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "UPDATE i SET i.status = 'VOID' FROM invoices AS i",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "UPDATE i SET i.status = 'VOID' FROM [app_schema].invoices AS i".to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "DELETE i FROM invoices AS i INNER JOIN customers AS c ON i.cid = c.id",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "DELETE i FROM [app_schema].invoices AS i INNER JOIN [app_schema].customers AS c ON i.cid = c.id"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "WITH r AS (SELECT id FROM seed UNION ALL SELECT r.id + 1 FROM r WHERE r.id < 5) SELECT * FROM r",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "WITH r AS (SELECT id FROM [app_schema].seed UNION ALL SELECT r.id + 1 FROM r WHERE r.id < 5) SELECT * FROM r"
+                    .to_string()
+            )
+        );
+
+        // Select.top expressions: subqueries must be qualified and unqualified metadata calls rejected.
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT TOP ((SELECT max_rows FROM limits)) id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT TOP ((SELECT max_rows FROM [app_schema].limits)) id FROM [app_schema].invoices".to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT TOP (1 + (SELECT max_rows FROM limits)) id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT TOP (1 + (SELECT max_rows FROM [app_schema].limits)) id FROM [app_schema].invoices".to_string()
+            )
+        );
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT TOP (SELECT max_rows FROM limits) id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT TOP (OBJECT_ID('invoices')) id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+
+        // Multi-recursive-member CTE (`A UNION ALL R1 UNION ALL R2`) exposes CTE in every recursive member.
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "WITH org_tree AS (SELECT id, parent_id, alt_parent_id FROM employees WHERE parent_id IS NULL UNION ALL SELECT e.id, e.parent_id, e.alt_parent_id FROM employees e JOIN org_tree t ON e.parent_id = t.id UNION ALL SELECT e.id, e.parent_id, e.alt_parent_id FROM employees e JOIN org_tree t ON e.alt_parent_id = t.id) SELECT id FROM org_tree",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "WITH org_tree AS (SELECT id, parent_id, alt_parent_id FROM [app_schema].employees WHERE parent_id IS NULL UNION ALL SELECT e.id, e.parent_id, e.alt_parent_id FROM [app_schema].employees e JOIN org_tree t ON e.parent_id = t.id UNION ALL SELECT e.id, e.parent_id, e.alt_parent_id FROM [app_schema].employees e JOIN org_tree t ON e.alt_parent_id = t.id) SELECT id FROM org_tree"
+                    .to_string()
+            )
+        );
+
+        // Collation-safe identifier matching: case-only mismatches fail closed as Unsupported.
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "WITH Invoices AS (SELECT id FROM orders) SELECT id FROM invoices",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "UPDATE I SET I.x = 1 FROM invoices AS i",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "DELETE I FROM invoices AS i",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        // OUTPUT ... INTO must qualify its unqualified target table.
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "UPDATE invoices SET status = 'done' OUTPUT inserted.id INTO audit_log",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "UPDATE [app_schema].invoices SET status = 'done' OUTPUT inserted.id INTO [app_schema].audit_log"
+                    .to_string()
+            )
+        );
+
+        // T-SQL FOR JSON / FOR XML formatting clauses carry no relation references and qualify cleanly.
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT id FROM invoices FOR JSON PATH, WITHOUT_ARRAY_WRAPPER",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT id FROM [app_schema].invoices FOR JSON PATH, WITHOUT_ARRAY_WRAPPER".to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "SELECT id FROM invoices FOR XML PATH('invoice'), ROOT('invoices')",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "SELECT id FROM [app_schema].invoices FOR XML PATH('invoice'), ROOT('invoices')".to_string()
+            )
         );
     }
 

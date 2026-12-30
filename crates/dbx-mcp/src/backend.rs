@@ -850,6 +850,11 @@ impl WebBackend {
             // Web接口没有逐行预算能力协商，远端只请求当前页，并在本地限制响应体大小。
             let mut body =
                 json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
+            if let Some(schema) =
+                arguments.get("schema").and_then(Value::as_str).map(str::trim).filter(|schema| !schema.is_empty())
+            {
+                body["schema"] = json!(schema);
+            }
             if let Some(bytes) = snapshot_byte_limit {
                 body["maxResultBytes"] = json!(bytes);
             }
@@ -1948,8 +1953,9 @@ impl DbxBackend for LocalBackend {
                 return Err(format!("Failed to acquire the fixed MySQL session connection: {error}"));
             }
         };
-        let owner = TransactionOwner::spawn_with_resource_permit(
-            MysqlTransactionIo::new(
+        let io = match tokio::time::timeout(
+            dbx_core::db::connection_timeout(),
+            MysqlTransactionIo::new_verified(
                 conn,
                 self.state.clone(),
                 connection.id.clone(),
@@ -1957,9 +1963,20 @@ impl DbxBackend for LocalBackend {
                 client_session_id.to_string(),
                 pool.data_charset(),
             ),
-            owner_config,
-            resource_permit,
-        );
+        )
+        .await
+        {
+            Ok(Ok(io)) => io,
+            Ok(Err(error)) => {
+                let _ = self.state.close_client_session_pool(&connection.id, pool_database, client_session_id).await;
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = self.state.close_client_session_pool(&connection.id, pool_database, client_session_id).await;
+                return Err("MySQL transaction session database verification timed out.".to_string());
+            }
+        };
+        let owner = TransactionOwner::spawn_with_resource_permit(io, owner_config, resource_permit);
         self.finalize_transaction_owner(&connection.id, lifecycle, owner).await
     }
 
@@ -6898,6 +6915,20 @@ mod tests {
         let later_default = backend_b.execute_query(&conn_b, "", "SELECT DB_NAME()", Some(1), Some(5)).await.unwrap();
         assert_eq!(later_default.rows, vec![vec![json!("configured_default")]]);
 
+        // Single-query Web agent tool forwards the resolved Target schema to `/api/query/execute`
+        // (matching `WebBackend::execute_batch`).
+        let tool_res = backend_b
+            .execute_agent_tool(
+                &conn_b,
+                "appdb",
+                "execute_query",
+                json!({ "sql": "SELECT DB_NAME()", "schema": "app_schema", "limit": 10 }),
+                AgentSqlPermissions { allow_writes: false, allow_dangerous: false, confirmed_write_sql: None },
+            )
+            .await;
+        assert!(!tool_res.is_error, "{}", tool_res.content);
+        assert!(tool_res.content.contains("appdb"), "{}", tool_res.content);
+
         // Default trait implementation on StubBackend fails closed.
         assert!(StubBackend.resolve_sqlserver_catalog_name(&conn_a, "appdb", "appdb").await.is_err());
 
@@ -6919,7 +6950,7 @@ mod tests {
         assert_eq!(sent_connects[2]["database"], json!("appdb"));
 
         let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 5);
+        assert_eq!(sent.len(), 6);
         assert_eq!(sent[0]["database"], json!("appdb"));
         assert_eq!(sent[0]["sql"], json!("SELECT DB_NAME(DB_ID(N'O''BrienDb'))"));
         assert_eq!(sent[1]["database"], json!("appdb"));
@@ -6927,6 +6958,8 @@ mod tests {
         assert_eq!(sent[2]["database"], json!(""));
         assert_eq!(sent[3]["database"], json!("appdb"));
         assert_eq!(sent[4]["database"], json!(""));
+        assert_eq!(sent[5]["database"], json!("appdb"));
+        assert_eq!(sent[5]["schema"], json!("app_schema"));
 
         http_server.abort();
     }

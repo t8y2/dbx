@@ -3840,7 +3840,7 @@ impl DbxMcpServer {
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
         let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
         let effective_schema = self.default_schema_for_database(connection, &database).await.map(str::to_string);
-        let cursor_owner = CursorOwnerContext {
+        let mut cursor_owner = CursorOwnerContext {
             connection_id: connection.id.clone(),
             database: database.clone(),
             tool_name: tool_name.to_string(),
@@ -3933,6 +3933,9 @@ impl DbxMcpServer {
                 return tool_error("SQL_BLOCKED", reason);
             }
 
+            let refreshed_effective_schema =
+                self.default_schema_for_database(&refreshed.connection, &database).await.map(str::to_string);
+            cursor_owner.schema = refreshed_effective_schema.clone();
             let history_sql = sql.clone();
             let started_at = Instant::now();
             let transaction_timeout = request
@@ -3940,8 +3943,15 @@ impl DbxMcpServer {
                 .or(refreshed.policy.query_timeout_secs)
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs);
-            let query = lease.query_with_timeout(sql, Some(page_size), transaction_timeout);
-            let execution = self.cursors.read_budget().scope(query).await;
+            let budget = self.cursors.read_budget();
+            let fetch_limit = budget.max_rows.max(page_size);
+            let query = lease.query_with_schema_and_timeout(
+                sql,
+                refreshed_effective_schema,
+                Some(fetch_limit),
+                transaction_timeout,
+            );
+            let execution = budget.scope(query).await;
             self.notify_desktop_metadata_changed(&refreshed.connection, &database, &history_sql).await;
             return match execution {
                 Ok(mut execution) => {
@@ -4403,6 +4413,8 @@ impl DbxMcpServer {
                 }
             }
 
+            let refreshed_effective_schema =
+                self.default_schema_for_database(&refreshed.connection, &database).await.map(str::to_string);
             let started_at = Instant::now();
             let transaction_timeout = request
                 .timeout_secs
@@ -4410,39 +4422,57 @@ impl DbxMcpServer {
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs);
             let executions = lease
-                .batch_with_timeout(
+                .batch_with_schema_and_timeout(
                     execution_plan.statements.clone(),
+                    refreshed_effective_schema,
                     Some(BATCH_MAX_ROWS),
                     request.continue_on_error.unwrap_or(false),
                     transaction_timeout,
                 )
                 .await;
             self.notify_desktop_metadata_changed(&refreshed.connection, &database, sql).await;
-            let mut results = Vec::with_capacity(executions.len());
+            let mut results = Vec::new();
             let mut failures = Vec::new();
-            for (index, execution) in executions.into_iter().enumerate() {
-                match execution {
-                    Ok(execution) => results.push(crate::backend::BatchStatementResult {
-                        result: execution.result,
-                        execution_error: false,
-                        statement_index: Some(index),
-                        error_message: None,
-                        merged: false,
-                        transaction_state: Some(execution.state),
-                        transaction_outcome: execution.outcome,
-                    }),
-                    Err(error) => {
-                        failures.push(error.message.clone());
-                        results.push(crate::backend::BatchStatementResult {
-                            result: empty_query_result(),
-                            execution_error: true,
-                            statement_index: Some(index),
-                            error_message: Some(error.message),
-                            merged: false,
-                            transaction_state: Some(error.state),
-                            transaction_outcome: error.outcome,
-                        });
+            match executions {
+                Ok(executions) => {
+                    results.reserve(executions.len());
+                    for (index, execution) in executions.into_iter().enumerate() {
+                        match execution {
+                            Ok(execution) => results.push(crate::backend::BatchStatementResult {
+                                result: execution.result,
+                                execution_error: false,
+                                statement_index: Some(index),
+                                error_message: None,
+                                merged: false,
+                                transaction_state: Some(execution.state),
+                                transaction_outcome: execution.outcome,
+                            }),
+                            Err(error) => {
+                                failures.push(error.message.clone());
+                                results.push(crate::backend::BatchStatementResult {
+                                    result: empty_query_result(),
+                                    execution_error: true,
+                                    statement_index: Some(index),
+                                    error_message: Some(error.message),
+                                    merged: false,
+                                    transaction_state: Some(error.state),
+                                    transaction_outcome: error.outcome,
+                                });
+                            }
+                        }
                     }
+                }
+                Err((failed_index, error)) => {
+                    failures.push(error.message.clone());
+                    results.push(crate::backend::BatchStatementResult {
+                        result: empty_query_result(),
+                        execution_error: true,
+                        statement_index: Some(failed_index),
+                        error_message: Some(error.message),
+                        merged: false,
+                        transaction_state: Some(error.state),
+                        transaction_outcome: error.outcome,
+                    });
                 }
             }
             // The batch has released its lease. A queued operation may already
@@ -10116,8 +10146,12 @@ mod tests {
     struct FakeTransactionIo {
         database_type: DatabaseType,
         verified_database: Option<String>,
+        default_schema: Option<String>,
+        query_result: Option<dbx_core::db::QueryResult>,
         in_transaction: bool,
         executed_sql: Arc<std::sync::Mutex<Vec<String>>>,
+        executed_schemas: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        executed_max_rows: Arc<std::sync::Mutex<Vec<Option<usize>>>>,
         block_next_sql: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
         disconnects: Arc<AtomicUsize>,
     }
@@ -10132,12 +10166,43 @@ mod tests {
             self.verified_database.as_deref()
         }
 
+        async fn prepare_sql_for_schema(
+            &mut self,
+            sql: &str,
+            schema: Option<&str>,
+        ) -> Result<String, crate::transaction::TransactionIoError> {
+            self.executed_schemas.lock().unwrap().push(schema.map(str::to_string));
+            match self.database_type {
+                DatabaseType::Mysql => {
+                    crate::transaction::validate_mysql_transaction_schema(self.verified_database(), schema)
+                        .map_err(crate::transaction::TransactionIoError::Policy)?;
+                    Ok(sql.to_string())
+                }
+                DatabaseType::SqlServer => {
+                    let default_matches = schema
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_some_and(|requested| self.default_schema.as_deref().is_some_and(|def| def == requested));
+                    crate::transaction::prepare_sqlserver_transaction_sql(sql, schema, default_matches)
+                        .map_err(crate::transaction::TransactionIoError::Policy)
+                }
+                _ => match schema.map(str::trim).filter(|s| !s.is_empty()) {
+                    None => Ok(sql.to_string()),
+                    Some(requested) => Err(crate::transaction::TransactionIoError::Policy(format!(
+                        "Pinned transaction sessions for {:?} do not support applying schema \"{requested}\".",
+                        self.database_type
+                    ))),
+                },
+            }
+        }
+
         async fn execute(
             &mut self,
             sql: &str,
-            _max_rows: Option<usize>,
+            max_rows: Option<usize>,
         ) -> Result<crate::transaction::TransactionIoSuccess, crate::transaction::TransactionIoError> {
             self.executed_sql.lock().unwrap().push(sql.to_string());
+            self.executed_max_rows.lock().unwrap().push(max_rows);
             let block = self.block_next_sql.lock().unwrap().take();
             if let Some(block) = block {
                 block.notified().await;
@@ -10147,8 +10212,8 @@ mod tests {
                 "COMMIT" | "ROLLBACK" => self.in_transaction = false,
                 _ => {}
             }
-            Ok(crate::transaction::TransactionIoSuccess {
-                result: dbx_core::db::QueryResult {
+            let mut result = if matches!(sql, "START TRANSACTION" | "BEGIN TRANSACTION" | "COMMIT" | "ROLLBACK") {
+                dbx_core::db::QueryResult {
                     columns: Vec::new(),
                     column_types: Vec::new(),
                     deferred_large_value_cells: Vec::new(),
@@ -10167,9 +10232,67 @@ mod tests {
                     has_more: false,
                     elasticsearch_raw_body: None,
                     messages: Vec::new(),
-                },
-                in_transaction: self.in_transaction,
-            })
+                }
+            } else {
+                self.query_result.clone().unwrap_or_else(|| dbx_core::db::QueryResult {
+                    columns: Vec::new(),
+                    column_types: Vec::new(),
+                    deferred_large_value_cells: Vec::new(),
+                    column_sortables: Vec::new(),
+                    spatial_columns: Vec::new(),
+                    raw_key_cells: Vec::new(),
+                    raw_blob_cells: None,
+                    spatial_values: Vec::new(),
+                    rows: Vec::new(),
+                    affected_rows: 0,
+                    execution_time_ms: 0,
+                    server_execute_time_us: None,
+                    query_timings_ms: None,
+                    truncated: false,
+                    session_id: None,
+                    has_more: false,
+                    elasticsearch_raw_body: None,
+                    messages: Vec::new(),
+                })
+            };
+            // Mirror native driver row limiting (QuerySnapshotBudget when scoped,
+            // otherwise the explicit max_rows cap) so mock pagination tests cannot
+            // hide driver truncation bugs.
+            if !result.rows.is_empty() {
+                let mut budget = dbx_core::db::QuerySnapshotBudget::current();
+                let effective_limit = budget
+                    .as_mut()
+                    .map(|limit| limit.include_columns(&result.columns, &result.column_types))
+                    .or(max_rows);
+                if let Some(limit) = effective_limit {
+                    let limit = limit.max(1);
+                    let mut kept_rows = Vec::with_capacity(result.rows.len().min(limit));
+                    let mut kept_spatial = Vec::new();
+                    let mut truncated = result.truncated;
+                    for (idx, row) in result.rows.into_iter().enumerate() {
+                        let spatial = result.spatial_values.get(idx).cloned().unwrap_or_default();
+                        if kept_rows.len() >= limit
+                            || budget.as_mut().is_some_and(|b| !b.accept_row(&row, &spatial, &[], &[]))
+                        {
+                            truncated = true;
+                            break;
+                        }
+                        kept_rows.push(row);
+                        if !result.spatial_values.is_empty() {
+                            kept_spatial.push(spatial);
+                        }
+                    }
+                    result.rows = kept_rows;
+                    if !result.spatial_values.is_empty() {
+                        result.spatial_values = kept_spatial;
+                    }
+                    if truncated {
+                        result.truncated = true;
+                        result.has_more = true;
+                    }
+                }
+            }
+            Ok(crate::transaction::TransactionIoSuccess { result, in_transaction: self.in_transaction })
         }
 
         async fn ping_in_transaction(&mut self) -> Result<bool, crate::transaction::TransactionIoError> {
@@ -10242,6 +10365,9 @@ mod tests {
         close_failures_remaining: std::sync::Mutex<usize>,
         transaction_owners_opened: AtomicUsize,
         transaction_owner_sql: Arc<std::sync::Mutex<Vec<String>>>,
+        transaction_owner_schemas: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        transaction_owner_max_rows: Arc<std::sync::Mutex<Vec<Option<usize>>>>,
+        transaction_default_schema: Option<String>,
         transaction_block_next_sql: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
         transaction_owner_disconnects: Arc<AtomicUsize>,
         transaction_owner_budget: Arc<tokio::sync::Semaphore>,
@@ -10305,6 +10431,9 @@ mod tests {
                 close_failures_remaining: std::sync::Mutex::new(0),
                 transaction_owners_opened: AtomicUsize::new(0),
                 transaction_owner_sql: Arc::new(std::sync::Mutex::new(Vec::new())),
+                transaction_owner_schemas: Arc::new(std::sync::Mutex::new(Vec::new())),
+                transaction_owner_max_rows: Arc::new(std::sync::Mutex::new(Vec::new())),
+                transaction_default_schema: None,
                 transaction_block_next_sql: Arc::new(std::sync::Mutex::new(None)),
                 transaction_owner_disconnects: Arc::new(AtomicUsize::new(0)),
                 transaction_owner_budget: Arc::new(tokio::sync::Semaphore::new(32)),
@@ -10891,7 +11020,7 @@ mod tests {
 
         async fn open_transaction_owner(
             &self,
-            _connection: &ConnectionConfig,
+            connection: &ConnectionConfig,
             _database: &str,
             _client_session_id: &str,
         ) -> Result<Arc<crate::transaction::TransactionOwner>, String> {
@@ -10910,10 +11039,14 @@ mod tests {
                 .map_err(|_| "Too many open transaction-enabled MCP sessions (max 32).".to_string())?;
             let owner = crate::transaction::TransactionOwner::spawn_with_resource_permit(
                 FakeTransactionIo {
-                    database_type: _connection.db_type,
+                    database_type: connection.db_type,
                     verified_database: self.transaction_database.clone(),
+                    default_schema: self.transaction_default_schema.clone(),
+                    query_result: self.query_result.clone(),
                     in_transaction: false,
                     executed_sql: self.transaction_owner_sql.clone(),
+                    executed_schemas: self.transaction_owner_schemas.clone(),
+                    executed_max_rows: self.transaction_owner_max_rows.clone(),
                     block_next_sql: self.transaction_block_next_sql.clone(),
                     disconnects: self.transaction_owner_disconnects.clone(),
                 },
@@ -15200,9 +15333,12 @@ mod tests {
         for qualified_write in [
             "UPDATE dev_users.invoices SET status = 'VOID'",
             "UPDATE DEV_ORDERS.invoices SET status = 'VOID'",
+            "UPDATE LOW_PRIORITY IGNORE dev_users.invoices SET status = 'VOID'",
+            "UPDATE dev_orders.invoices i, dev_users.accounts a SET i.status = 'VOID', a.balance = 0",
             "INSERT INTO prod_billing.audit VALUES (1)",
             "DELETE FROM prod_billing.invoices WHERE id = 1",
             "INSERT INTO dev_orders.invoices SELECT * FROM dev_users.invoices",
+            "CREATE SCHEMA dev_users",
         ] {
             let err = server
                 .confirmed_write_target_database_error(&mysql, "dev_orders", qualified_write, true)
@@ -15210,12 +15346,33 @@ mod tests {
                 .unwrap_or_else(|| panic!("qualified write must fail: {qualified_write}"));
             assert!(err.contains("target database \"dev_orders\""), "{err}");
         }
+        for valid_mysql_write in [
+            "UPDATE LOW_PRIORITY IGNORE invoices SET status = 'VOID'",
+            "UPDATE dev_orders.invoices i, dev_orders.audit a SET i.status = 'VOID', a.updated = 1",
+            "CREATE TEMPORARY TABLE IF NOT EXISTS staging_ids (id INT)",
+        ] {
+            assert!(
+                server
+                    .confirmed_write_target_database_error(&mysql, "dev_orders", valid_mysql_write, true)
+                    .await
+                    .is_none(),
+                "valid Target-only MySQL write should succeed: {valid_mysql_write}"
+            );
+        }
 
-        // PostgreSQL schema-qualified writes (2-part schema.table) stay within Target.
-        assert!(server
-            .confirmed_write_target_database_error(&pg, "dev_orders", "UPDATE app_schema.invoices SET a = 1", true)
-            .await
-            .is_none());
+        // PostgreSQL schema-qualified writes, TEMP TABLE, and CREATE SCHEMA stay within Target.
+        for valid_pg_write in [
+            "UPDATE app_schema.invoices SET a = 1",
+            "CREATE TEMP TABLE staging_ids (id INT)",
+            "CREATE TEMPORARY TABLE IF NOT EXISTS staging_ids (id INT)",
+            "CREATE SCHEMA app_schema",
+            "CREATE SCHEMA IF NOT EXISTS app_schema",
+        ] {
+            assert!(
+                server.confirmed_write_target_database_error(&pg, "dev_orders", valid_pg_write, true).await.is_none(),
+                "valid Target-only Postgres write should succeed: {valid_pg_write}"
+            );
+        }
 
         // SQL Server catalog equivalence is determined by the server's collation
         // probed through the admitted execution database (even when the saved
@@ -15272,6 +15429,11 @@ mod tests {
             "UPDATE [AppDb]..[invoices] SET status = 'VOID'",
             "UPDATE ..invoices SET status = 'VOID'",
             "UPDATE dbo.invoices SET status = 'VOID'",
+            "DELETE invoices WHERE invoice_id = 'INV-9001'",
+            "INSERT invoices (invoice_id) VALUES ('INV-9002')",
+            "UPDATE TOP (10) invoices SET status = 'VOID'",
+            "MERGE invoices AS t USING source_tbl AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+            "CREATE SCHEMA app_schema",
         ] {
             assert!(
                 ci_server
@@ -15290,6 +15452,10 @@ mod tests {
             "UPDATE LinkedProd...invoices SET status = 'VOID'",
             "UPDATE OtherDb..invoices SET status = 'VOID'",
             "UPDATE [OtherDb]..[invoices] SET status = 'VOID'",
+            "UPDATE TOP (10) OtherDb..invoices SET status = 'VOID'",
+            "UPDATE TOP 10 [OtherDb].[dbo].[invoices] SET status = 'VOID'",
+            "MERGE OtherDb..invoices AS t USING appdb.dbo.src AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
+            "UPDATE OPENQUERY(LinkedProd, 'SELECT status FROM invoices') SET status = 'VOID'",
             "UPDATE ...invoices SET status = 'VOID'",
             "UPDATE LinkedProd....invoices SET status = 'VOID'",
         ] {
@@ -15447,11 +15613,23 @@ mod tests {
             // Multi-DB Target mode pointing elsewhere ("dev_orders"): omitted
             // database on the pinned session must stay on the pinned session.
             McpScope { target_database: Some("dev_orders".into()), ..Default::default() },
+            // Multi-DB Target mode matching the pinned SQL Server session with
+            // target_schema set: execution stays on "AppDb" and cursor metadata
+            // keeps `target_schema` aligned with `default_schema_for_database`.
+            McpScope {
+                target_database: Some("appdb".into()),
+                target_schema: Some("app_schema".into()),
+                ..Default::default()
+            },
         ] {
             let backend = Arc::new(FakeBackend {
                 connections: vec![connection("sqlserver", "Shared SQL Server", "sqlserver", "master")],
                 policy: McpGlobalPolicy { read_only: true, ..Default::default() },
                 transaction_database: Some("AppDb".into()),
+                sqlserver_catalogs: Some(HashMap::from([
+                    ("appdb".into(), "AppDb".into()),
+                    ("AppDb".into(), "AppDb".into()),
+                ])),
                 ..Default::default()
             });
             let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
@@ -15514,6 +15692,381 @@ mod tests {
             let executed = backend.transaction_owner_sql.lock().unwrap();
             assert_eq!(executed.as_slice(), &["SELECT 1".to_string(), "SELECT 2".to_string()]);
         }
+    }
+
+    #[tokio::test]
+    async fn pinned_transaction_applies_schema_continues_cursor_page_and_rejects_unsupported_overrides() {
+        // 1) SQL Server pinned session with target_schema = "app_schema" and login
+        // default schema = "dbo": unqualified SELECT in both query and batch is
+        // rewritten to [app_schema].invoices, cursor metadata records "app_schema",
+        // and fetching page 2 via cursor continuation succeeds.
+        let three_rows = dbx_core::db::QueryResult {
+            columns: vec!["id".into()],
+            column_types: vec!["INT".into()],
+            deferred_large_value_cells: Vec::new(),
+            column_sortables: vec![true],
+            spatial_columns: Vec::new(),
+            raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(1)], vec![json!(2)], vec![json!(3)]],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            server_execute_time_us: None,
+            query_timings_ms: None,
+            truncated: false,
+            session_id: None,
+            has_more: false,
+            elasticsearch_raw_body: None,
+            messages: Vec::new(),
+        };
+        let mssql_backend = Arc::new(FakeBackend {
+            connections: vec![connection("sqlserver", "Shared SQL Server", "sqlserver", "master")],
+            policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+            transaction_database: Some("AppDb".into()),
+            transaction_default_schema: Some("dbo".into()),
+            query_result: Some(three_rows),
+            sqlserver_catalogs: Some(HashMap::from([
+                ("appdb".into(), "AppDb".into()),
+                ("AppDb".into(), "AppDb".into()),
+            ])),
+            ..Default::default()
+        });
+        let mssql_server = DbxMcpServer::with_runtime_options(
+            mssql_backend.clone(),
+            McpScope {
+                target_database: Some("appdb".into()),
+                target_schema: Some("app_schema".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let opened = mssql_server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: Some("appdb".into()),
+                enable_transactions: true,
+            }))
+            .await;
+        assert_ne!(opened.is_error, Some(true), "{}", result_text(&opened));
+        let session_id = result_text(&opened)
+            .lines()
+            .find_map(|line| line.strip_prefix("session_id: ").map(str::trim))
+            .expect("session_id")
+            .to_string();
+
+        // Page 1 on pinned transaction session with max_rows = 2 produces next_cursor
+        // because the pinned query requests the cursor buffer limit (> page_size).
+        let page1 = mssql_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: None,
+                sql: Some("SELECT id FROM invoices".into()),
+                cursor: None,
+                session_id: Some(session_id.clone()),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page1.is_error, Some(true), "{}", result_text(&page1));
+        let page1_meta = page1.structured_content.as_ref().expect("page1 structured content");
+        assert_eq!(page1_meta["result"]["rows"].as_array().map(Vec::len), Some(2));
+        let next_cursor = page1_meta["next_cursor"].as_str().expect("next_cursor on page1").to_string();
+        assert_eq!(
+            mssql_backend.transaction_owner_max_rows.lock().unwrap().first().copied(),
+            Some(Some(crate::cursor::CURSOR_MAX_BUFFER_ROWS))
+        );
+
+        // Page 2 continuation via cursor must succeed and return the remaining row (3)
+        // with no further next_cursor.
+        let page2 = mssql_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: None,
+                sql: None,
+                cursor: Some(next_cursor),
+                session_id: Some(session_id.clone()),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page2.is_error, Some(true), "page 2 cursor continuation failed: {}", result_text(&page2));
+        let page2_meta = page2.structured_content.as_ref().expect("page2 structured content");
+        assert_eq!(page2_meta["result"]["rows"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page2_meta["result"]["rows"][0][0], json!(3));
+        assert!(page2_meta.get("next_cursor").is_none());
+
+        // Batch on pinned transaction session also forwards target_schema and rewrites SQL.
+        let batch = mssql_server
+            .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                cell_window: CellWindowArgs::default(),
+                database: None,
+                sql: Some("SELECT id FROM invoices".into()),
+                sql_file: None,
+                session_id: Some(session_id.clone()),
+                continue_on_error: None,
+                use_transaction: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(batch.is_error, Some(true), "{}", result_text(&batch));
+
+        // Start a transaction so ALTER TABLE ADD is eligible; unqualified ALTER TABLE
+        // must be rejected when login default schema ("dbo") != target_schema ("app_schema")
+        // on BOTH execute_query and execute_batch, while schema-qualified ALTER TABLE succeeds.
+        let began = mssql_server
+            .begin_transaction(Parameters(TransactionSessionRequest { session_id: session_id.clone() }))
+            .await;
+        assert_ne!(began.is_error, Some(true), "{}", result_text(&began));
+
+        let bad_alter_query = mssql_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: None,
+                sql: Some("ALTER TABLE invoices ADD note INT".into()),
+                cursor: None,
+                session_id: Some(session_id.clone()),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(bad_alter_query.is_error, Some(true));
+        assert!(result_text(&bad_alter_query).contains("TRANSACTION_SQL_BLOCKED"), "{}", result_text(&bad_alter_query));
+
+        // Pre-validation: a 2-statement batch whose 2nd statement fails schema
+        // qualification must reject the ENTIRE batch before statement 1 executes.
+        let sql_count_before_bad_batch = mssql_backend.transaction_owner_sql.lock().unwrap().len();
+        let bad_alter_batch = mssql_server
+            .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                cell_window: CellWindowArgs::default(),
+                database: None,
+                sql: Some("SELECT id FROM invoices; ALTER TABLE invoices ADD note INT".into()),
+                sql_file: None,
+                session_id: Some(session_id.clone()),
+                continue_on_error: Some(true),
+                use_transaction: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert!(
+            result_text(&bad_alter_batch).contains("SQL Server pinned transactions cannot apply schema"),
+            "{}",
+            result_text(&bad_alter_batch)
+        );
+        let bad_batch_meta = bad_alter_batch.structured_content.as_ref().expect("bad batch structured content");
+        assert_eq!(bad_batch_meta["results"][0]["statement_index"], json!(1));
+        assert_eq!(
+            mssql_backend.transaction_owner_sql.lock().unwrap().len(),
+            sql_count_before_bad_batch,
+            "batch pre-validation must execute 0 statements when any statement fails schema check"
+        );
+
+        let good_alter = mssql_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: None,
+                sql: Some("ALTER TABLE app_schema.invoices ADD note INT".into()),
+                cursor: None,
+                session_id: Some(session_id),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(good_alter.is_error, Some(true), "{}", result_text(&good_alter));
+
+        let executed_sql = mssql_backend.transaction_owner_sql.lock().unwrap().clone();
+        assert_eq!(
+            executed_sql,
+            vec![
+                "SELECT id FROM [app_schema].invoices".to_string(),
+                "SELECT id FROM [app_schema].invoices".to_string(),
+                "BEGIN TRANSACTION".to_string(),
+                "ALTER TABLE app_schema.invoices ADD note INT".to_string(),
+            ]
+        );
+        let executed_schemas = mssql_backend.transaction_owner_schemas.lock().unwrap().clone();
+        assert!(executed_schemas.iter().all(|schema| schema.as_deref() == Some("app_schema")), "{executed_schemas:?}");
+
+        // 2) Limit-enforcing mock parity: with a tight cursor buffer (max_buffer_rows = 2)
+        // and page_size = 2 on a 3-row result, the mock truncates at 2 rows just like
+        // native SQL Server / MySQL drivers, so no cursor is issued and cursor_unsupported is true.
+        let tight_cursors = crate::cursor::QueryCursorStore::with_limits(
+            std::time::Duration::from_secs(60),
+            4,
+            2,
+            1024 * 1024,
+            1024 * 1024,
+        );
+        let tight_server = DbxMcpServer::with_runtime_options(
+            mssql_backend.clone(),
+            McpScope {
+                target_database: Some("appdb".into()),
+                target_schema: Some("app_schema".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .with_cursor_store(tight_cursors);
+        let tight_opened = tight_server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: Some("appdb".into()),
+                enable_transactions: true,
+            }))
+            .await;
+        let tight_sid = result_text(&tight_opened)
+            .lines()
+            .find_map(|line| line.strip_prefix("session_id: ").map(str::trim))
+            .expect("tight session_id")
+            .to_string();
+        let tight_page = tight_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                database: None,
+                sql: Some("SELECT id FROM invoices".into()),
+                cursor: None,
+                session_id: Some(tight_sid),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(tight_page.is_error, Some(true), "{}", result_text(&tight_page));
+        let tight_meta = tight_page.structured_content.as_ref().expect("tight structured content");
+        assert_eq!(tight_meta["result"]["rows"].as_array().map(Vec::len), Some(2));
+        assert!(tight_meta.get("next_cursor").is_none());
+        assert_eq!(tight_meta["cursor_unsupported"], json!(true));
+
+        // 3) MySQL pinned session checks schema against the server-verified active database
+        // (even when its spelling differs from the initial selector) on BOTH query and batch.
+        let mysql_backend = Arc::new(FakeBackend {
+            connections: vec![connection("mysql", "Shared MySQL", "mysql", "dev_orders")],
+            policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+            transaction_database: Some("Dev_Orders".into()),
+            ..Default::default()
+        });
+        let mysql_server = DbxMcpServer::with_runtime_options(
+            mysql_backend.clone(),
+            McpScope {
+                target_database: Some("Dev_Orders".into()),
+                target_schema: Some("dev_orders".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let mysql_opened = mysql_server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql".into()), connection_name: None },
+                database: Some("dev_orders".into()),
+                enable_transactions: true,
+            }))
+            .await;
+        assert_ne!(mysql_opened.is_error, Some(true), "{}", result_text(&mysql_opened));
+        let mysql_sid = result_text(&mysql_opened)
+            .lines()
+            .find_map(|line| line.strip_prefix("session_id: ").map(str::trim))
+            .expect("mysql session_id")
+            .to_string();
+
+        let mysql_query_err = mysql_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql".into()), connection_name: None },
+                database: None,
+                sql: Some("SELECT 1".into()),
+                cursor: None,
+                session_id: Some(mysql_sid.clone()),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(mysql_query_err.is_error, Some(true));
+        assert!(result_text(&mysql_query_err).contains("TRANSACTION_SQL_BLOCKED"), "{}", result_text(&mysql_query_err));
+
+        let mysql_batch_err = mysql_server
+            .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql".into()), connection_name: None },
+                cell_window: CellWindowArgs::default(),
+                database: None,
+                sql: Some("SELECT 1".into()),
+                sql_file: None,
+                session_id: Some(mysql_sid),
+                continue_on_error: None,
+                use_transaction: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert!(
+            result_text(&mysql_batch_err).contains("MySQL pinned transaction sessions cannot apply schema"),
+            "{}",
+            result_text(&mysql_batch_err)
+        );
+        assert!(mysql_backend.transaction_owner_sql.lock().unwrap().is_empty());
+
+        // 4) When SELECT DATABASE() returns NULL / blank / unverified (`verified_database: None`),
+        // MySQL pinned transaction sessions must fail closed on non-empty schema overrides instead
+        // of falling back to the unverified selector.
+        let mysql_unverified_backend = Arc::new(FakeBackend {
+            connections: vec![connection("mysql", "Shared MySQL", "mysql", "dev_orders")],
+            policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+            transaction_database: None,
+            ..Default::default()
+        });
+        let mysql_unverified_server = DbxMcpServer::with_runtime_options(
+            mysql_unverified_backend.clone(),
+            McpScope {
+                target_database: Some("dev_orders".into()),
+                target_schema: Some("dev_orders".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let unverified_opened = mysql_unverified_server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql".into()), connection_name: None },
+                database: Some("dev_orders".into()),
+                enable_transactions: true,
+            }))
+            .await;
+        assert_ne!(unverified_opened.is_error, Some(true), "{}", result_text(&unverified_opened));
+        let unverified_sid = result_text(&unverified_opened)
+            .lines()
+            .find_map(|line| line.strip_prefix("session_id: ").map(str::trim))
+            .expect("unverified mysql session_id")
+            .to_string();
+        let unverified_err = mysql_unverified_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql".into()), connection_name: None },
+                database: None,
+                sql: Some("SELECT 1".into()),
+                cursor: None,
+                session_id: Some(unverified_sid),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(unverified_err.is_error, Some(true));
+        assert!(result_text(&unverified_err).contains("TRANSACTION_SQL_BLOCKED"), "{}", result_text(&unverified_err));
+        assert!(
+            result_text(&unverified_err).contains("no verified active database"),
+            "{}",
+            result_text(&unverified_err)
+        );
+        assert!(mysql_unverified_backend.transaction_owner_sql.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::{TransactionIo, TransactionIoError, TransactionIoSuccess, Transaction
 pub(crate) struct SqlServerTransactionIo {
     client: OwnedMutexGuard<SqlServerClient>,
     database: String,
+    default_schema: Option<String>,
 }
 
 fn transaction_state(status: ManualTransactionStatus) -> Result<TransactionState, String> {
@@ -36,7 +37,10 @@ impl SqlServerTransactionIo {
         // case fold. Bind an unspecified login default to its actual DB_NAME
         // so it receives the same policy checks as an explicit database.
         let binding = client
-            .query("SELECT DB_NAME(), @@OPTIONS & 2, CASE WHEN DB_ID(@P1) = DB_ID() THEN 1 ELSE 0 END", &[&database])
+            .query(
+                "SELECT DB_NAME(), @@OPTIONS & 2, CASE WHEN DB_ID(@P1) = DB_ID() THEN 1 ELSE 0 END, SCHEMA_NAME()",
+                &[&database],
+            )
             .await
             .map_err(|e| e.to_string())?
             .into_row()
@@ -50,6 +54,11 @@ impl SqlServerTransactionIo {
             .ok_or("SQL Server did not report its current database.")?;
         let implicit = binding.try_get::<i32, _>(1).map_err(|e| e.to_string())?;
         let same_database = binding.try_get::<i32, _>(2).map_err(|e| e.to_string())?;
+        let default_schema = binding
+            .try_get::<&str, _>(3)
+            .map_err(|e| e.to_string())?
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
         if implicit != Some(0)
             || (!database.is_empty() && same_database != Some(1))
             || probe(&mut client).await? != TransactionState::Idle
@@ -58,7 +67,47 @@ impl SqlServerTransactionIo {
                 "SQL Server requires an idle session in the requested database with IMPLICIT_TRANSACTIONS OFF.".into(),
             );
         }
-        Ok(Self { client, database: actual.to_owned() })
+        Ok(Self { client, database: actual.to_owned(), default_schema })
+    }
+
+    async fn schema_matches_default(&mut self, schema: &str) -> Result<bool, TransactionIoError> {
+        if self.default_schema.as_deref() == Some(schema) {
+            return Ok(true);
+        }
+        let row = self
+            .client
+            .query("SELECT CASE WHEN SCHEMA_ID(@P1) = SCHEMA_ID() THEN 1 ELSE 0 END", &[&schema])
+            .await
+            .map_err(|e| TransactionIoError::Transport(e.to_string()))?
+            .into_row()
+            .await
+            .map_err(|e| TransactionIoError::Transport(e.to_string()))?;
+        Ok(row.and_then(|row| row.try_get::<i32, _>(0).ok().flatten()).is_some_and(|matched| matched == 1))
+    }
+}
+
+/// Apply `schema` to a validated SQL Server pinned-transaction statement by
+/// strictly qualifying unqualified DML/query relations (never silently falling
+/// back to unmodified SQL on parse failure, span failure, or default-schema-
+/// dependent DDL/metadata calls) unless the session's active default schema
+/// already matches `schema`.
+#[cfg(test)]
+pub(crate) fn prepare_sqlserver_transaction_sql(
+    sql: &str,
+    schema: Option<&str>,
+    default_schema_matches: bool,
+) -> Result<String, String> {
+    let Some(requested) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+        return Ok(sql.to_string());
+    };
+    if default_schema_matches {
+        return Ok(sql.to_string());
+    }
+    match dbx_core::query::try_qualify_sql_for_execution_schema(DatabaseType::SqlServer, sql, Some(requested)) {
+        dbx_core::query::SqlExecutionSchemaOutcome::Qualified(rewritten) => Ok(rewritten),
+        dbx_core::query::SqlExecutionSchemaOutcome::Unsupported { reason } => Err(format!(
+            "SQL Server pinned transactions cannot apply schema \"{requested}\" when the login default schema differs ({reason}); schema-qualify the object (for example [{requested}].table)."
+        )),
     }
 }
 
@@ -70,6 +119,24 @@ impl TransactionIo for SqlServerTransactionIo {
 
     fn verified_database(&self) -> Option<&str> {
         Some(&self.database)
+    }
+
+    async fn prepare_sql_for_schema(&mut self, sql: &str, schema: Option<&str>) -> Result<String, TransactionIoError> {
+        let Some(requested) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+            return Ok(sql.to_string());
+        };
+        match dbx_core::query::try_qualify_sql_for_execution_schema(DatabaseType::SqlServer, sql, Some(requested)) {
+            dbx_core::query::SqlExecutionSchemaOutcome::Qualified(rewritten) => Ok(rewritten),
+            dbx_core::query::SqlExecutionSchemaOutcome::Unsupported { reason } => {
+                if self.schema_matches_default(requested).await? {
+                    Ok(sql.to_string())
+                } else {
+                    Err(TransactionIoError::Policy(format!(
+                        "SQL Server pinned transactions cannot apply schema \"{requested}\" when the login default schema differs ({reason}); schema-qualify the object (for example [{requested}].table)."
+                    )))
+                }
+            }
+        }
     }
 
     async fn execute(
@@ -392,5 +459,53 @@ mod tests {
         for (count, value) in [(0, Some(1)), (1, Some(0)), (2, Some(1)), (0, None), (1, None)] {
             assert!(state(count, value).is_err());
         }
+    }
+
+    #[test]
+    fn prepares_sqlserver_transaction_schema_and_rejects_unqualified_default_dependent_ddl() {
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT id FROM invoices", Some("app_schema"), false).unwrap(),
+            "SELECT id FROM [app_schema].invoices"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("UPDATE invoices SET v = 2 WHERE id = 1", Some("app_schema"), false)
+                .unwrap(),
+            "UPDATE [app_schema].invoices SET v = 2 WHERE id = 1"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT id FROM dbo.invoices", Some("app_schema"), false).unwrap(),
+            "SELECT id FROM dbo.invoices"
+        );
+        assert_eq!(prepare_sqlserver_transaction_sql("SELECT 1", Some("app_schema"), false).unwrap(), "SELECT 1");
+        assert_eq!(
+            prepare_sqlserver_transaction_sql(
+                "ALTER TABLE app_schema.invoices ADD note INT",
+                Some("app_schema"),
+                false
+            )
+            .unwrap(),
+            "ALTER TABLE app_schema.invoices ADD note INT"
+        );
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("ALTER TABLE invoices ADD note INT", Some("app_schema"), true).unwrap(),
+            "ALTER TABLE invoices ADD note INT"
+        );
+        assert!(
+            prepare_sqlserver_transaction_sql("ALTER TABLE invoices ADD note INT", Some("app_schema"), false).is_err()
+        );
+        assert!(prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('invoices')", Some("app_schema"), false).is_err());
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT OBJECT_ID('app_schema.invoices')", Some("app_schema"), false)
+                .unwrap(),
+            "SELECT OBJECT_ID('app_schema.invoices')"
+        );
+        // Unparseable T-SQL must never silently fall back to unmodified SQL when
+        // the login default schema differs from the requested schema.
+        assert!(prepare_sqlserver_transaction_sql("SELECT * FROM (((( broken", Some("app_schema"), false).is_err());
+        // When the login default schema already matches, no rewrite is needed.
+        assert_eq!(
+            prepare_sqlserver_transaction_sql("SELECT id FROM invoices", Some("app_schema"), true).unwrap(),
+            "SELECT id FROM invoices"
+        );
     }
 }

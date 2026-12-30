@@ -5426,6 +5426,7 @@ export default withEnglishFallback({
     alterHint: "Zaktualizuj zapisane hasło zdalne dla {name}. Aby zmienić użytkownika lub ciąg połączenia, utwórz nowe łącze.",
     dropConfirm: "Usunąć łącze bazodanowe {owner} / {name}? Nie usunie to zdalnych danych.",
     manage: "Zarządzaj łączami bazodanowymi",
+    copyLink: "Kopiuj jako nowy link",
   },
   tree: {
     savedSql: "Biblioteka SQL",

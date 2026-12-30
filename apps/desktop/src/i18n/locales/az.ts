@@ -12829,4 +12829,7 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Ən son SQL-i diaqnostika et",
     sessionChanged: "Seçilmiş sessiyanın kimliyi artıq təsdiqlənə bilmir. Diaqnostika keşlənmiş kursorları təkrar istifadə etmədən dayandırıldı; sessiya siyahısını yeniləyin və diaqnostikanı yenidən açın.",
   },
+  databaseLinks: {
+    copyLink: "Yeni link kimi kopyala",
+  },
 });

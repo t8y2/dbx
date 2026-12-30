@@ -6389,6 +6389,7 @@ export default withEnglishFallback({
     alterHint: "{name} に保存されているリモート接続用パスワードを更新します。ユーザーや接続文字列を変更するには、新しいリンクを作成してください。",
     dropConfirm: "データベースリンク {owner} / {name} を削除しますか？リモートのデータは削除されません。",
     manage: "データベースリンクを管理",
+    copyLink: "新しいリンクとしてコピー",
   },
   tree: {
     nativeJobs: "ネイティブジョブ",

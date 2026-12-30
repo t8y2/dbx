@@ -5379,6 +5379,7 @@ export default withEnglishFallback({
     alterHint: "Perbarui kata sandi jarak jauh tersimpan untuk {name}. Untuk mengubah pengguna atau string koneksi, buat link baru.",
     dropConfirm: "Hapus link database {owner} / {name}? Ini tidak menghapus data jarak jauh.",
     manage: "Kelola link database",
+    copyLink: "Salin sebagai tautan baru",
   },
   tree: {
     savedSql: "Pustaka SQL",

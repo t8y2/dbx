@@ -6101,6 +6101,7 @@ export default withEnglishFallback({
     alterHint: "Mettez à jour le mot de passe distant enregistré pour {name}. Pour changer l'utilisateur ou la chaîne de connexion, créez un nouveau lien.",
     dropConfirm: "Supprimer le lien de base de données {owner} / {name} ? Cela ne supprime pas les données distantes.",
     manage: "Gérer les liens de base de données",
+    copyLink: "Copier comme nouveau lien",
   },
   tree: {
     savedSql: "Bibliothèque SQL",

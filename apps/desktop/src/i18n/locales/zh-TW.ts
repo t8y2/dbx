@@ -6007,6 +6007,7 @@ export default withEnglishFallback({
     alterHint: "Update the stored remote password for {name}. To change the user or connect string, create a new link.",
     dropConfirm: "Delete database link {owner} / {name}? This does not delete remote data.",
     manage: "Manage database links",
+    copyLink: "複製為新連結",
   },
   tree: {
     nativeJobs: "原生作業",

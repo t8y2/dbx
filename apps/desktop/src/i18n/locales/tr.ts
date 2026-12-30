@@ -12733,4 +12733,7 @@ export default withEnglishFallback({
     diagnoseLatestSql: "En son SQL'i tanıla",
     sessionChanged: "Seçilen oturumun kimliği artık doğrulanamıyor. Tanılama, önbelleğe alınmış imleçleri yeniden kullanmak yerine durduruldu; oturum listesini yenileyip tanılamayı yeniden açın.",
   },
+  databaseLinks: {
+    copyLink: "Yeni bağlantı olarak kopyala",
+  },
 });

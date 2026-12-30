@@ -6325,6 +6325,7 @@ export default withEnglishFallback({
     alterHint: "อัปเดต Password ระยะไกลที่บันทึกไว้สำหรับ {name} หากต้องการเปลี่ยน User หรือ Connect String ให้สร้างลิงก์ใหม่",
     dropConfirm: "ลบลิงก์ฐานข้อมูล {owner} / {name} หรือไม่ การดำเนินการนี้ไม่ลบข้อมูลระยะไกล",
     manage: "จัดการลิงก์ฐานข้อมูล",
+    copyLink: "คัดลอกเป็นลิงก์ใหม่",
   },
   tree: {
     nativeJobs: "งานเนทีฟ",

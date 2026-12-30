@@ -823,9 +823,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Yalnız seçilmiş verilənlər bazasında axtar",
     searchExpandedBranchesOnly: "Yalnız açılmış budaqlarda axtar",
     searchInSelectedDatabase: "Axtar: {name}",
-    splitFilter: "Yüklənmiş obyektləri baza adı və cədvəl adı üzrə filtrləyin, bir neçə açar sözü | ilə ayırın",
-    filterDbNames: "Baza adı A|B",
-    filterTableNames: "Cədvəl adı A|B",
+    splitFilter: "Yüklənmiş obyektləri baza adı və cədvəl adı üzrə filtrləyin, bir neçə açar sözü {'|'} ilə ayırın",
+    filterDbNames: "Baza adı A{'|'}B",
+    filterTableNames: "Cədvəl adı A{'|'}B",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL əvəzləmə skripti",

@@ -99,6 +99,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     showConnectedConnectionsOnly: ref(false),
     isTreeSearchFiltering: computed(() => !!searchQuery.value),
     displayedTreeNodes: computed(() => store.treeNodes),
+    splitFilter: ref(false),
     localTableSearchResults: ref({}),
     indexSearchConnectionIds: ref(new Set<string>()),
     connectionIndexSearchQueries: ref({}),
@@ -180,6 +181,14 @@ function addConnection(view: ReturnType<typeof fixture>, connectionId: string, c
   if (connected) view.store.connectedIds.add(connectionId);
   return database;
 }
+
+test("split filtering can be toggled independently of the search scope", () => {
+  const view = fixture();
+  view.selectSidebarListOption("split-filter");
+  expect(view.selectedSidebarListOptions.value).toContain("split-filter");
+  view.selectSidebarListOption("split-filter");
+  expect(view.selectedSidebarListOptions.value).not.toContain("split-filter");
+});
 
 test("expanded branches restrict global matches to visible rows and preserve the live tree when cleared", () => {
   const view = fixture();

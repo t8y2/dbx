@@ -1,9 +1,13 @@
 import type { TreeNode } from "@/types/database";
 function keywords(input: string) {
-  return input
-    .split(/(?<!\\)\|/u)
-    .map((s) => s.trim().replaceAll("\\|", "|").toLowerCase())
-    .filter(Boolean);
+  const terms = [""];
+  for (const char of input) {
+    const last = terms.length - 1;
+    if (char !== "|") terms[last] += char;
+    else if (terms[last].endsWith("\\")) terms[last] = terms[last].slice(0, -1) + "|";
+    else terms.push("");
+  }
+  return terms.map((term) => term.trim().toLowerCase()).filter(Boolean);
 }
 // Retain navigation rows, collapsed groups and pagination. New pages are
 // projected with the same terms when they arrive.

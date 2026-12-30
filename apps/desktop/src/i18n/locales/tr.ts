@@ -823,9 +823,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Yalnızca seçili veritabanında ara",
     searchExpandedBranchesOnly: "Yalnızca genişletilmiş dallarda ara",
     searchInSelectedDatabase: "{name} içinde ara",
-    splitFilter: "Yüklenen nesneleri veritabanı adına ve tablo adına göre filtreleyin; birden fazla anahtar sözcüğü | ile ayırın",
-    filterDbNames: "Veritabanı adı A|B",
-    filterTableNames: "Tablo adı A|B",
+    splitFilter: "Yüklenen nesneleri veritabanı adına ve tablo adına göre filtreleyin; birden fazla anahtar sözcüğü {'|'} ile ayırın",
+    filterDbNames: "Veritabanı adı A{'|'}B",
+    filterTableNames: "Tablo adı A{'|'}B",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL değiştirme betiği",

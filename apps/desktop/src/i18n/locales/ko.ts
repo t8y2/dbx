@@ -1338,9 +1338,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "선택한 데이터베이스만 검색",
     searchExpandedBranchesOnly: "펼쳐진 가지에서만 검색",
     searchInSelectedDatabase: "검색: {name}",
-    splitFilter: "데이터베이스 이름과 테이블 이름으로 로드된 개체를 필터링하며, 여러 키워드는 |로 구분합니다",
-    filterDbNames: "데이터베이스 이름 A|B",
-    filterTableNames: "테이블 이름 A|B",
+    splitFilter: "데이터베이스 이름과 테이블 이름으로 로드된 개체를 필터링하며, 여러 키워드는 {'|'}로 구분합니다",
+    filterDbNames: "데이터베이스 이름 A{'|'}B",
+    filterTableNames: "테이블 이름 A{'|'}B",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 교체 스크립트",

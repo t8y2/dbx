@@ -1319,9 +1319,9 @@ export default withEnglishFallback({
     locateTargetNotFound: "側邊欄中找不到對應項目，該項目可能已被刪除或隱藏。",
     locateSqlFile: "在 SQL 檔案清單中定位",
     locateActiveTab: "在側邊欄中定位",
-    splitFilter: "依資料庫名稱和資料表名稱篩選已載入的物件，以 | 分隔多個關鍵字",
-    filterDbNames: "資料庫名稱 A|B",
-    filterTableNames: "資料表名稱 A|B",
+    splitFilter: "依資料庫名稱和資料表名稱篩選已載入的物件，以 {'|'} 分隔多個關鍵字",
+    filterDbNames: "資料庫名稱 A{'|'}B",
+    filterTableNames: "資料表名稱 A{'|'}B",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 取代指令碼",

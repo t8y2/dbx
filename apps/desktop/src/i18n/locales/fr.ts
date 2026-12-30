@@ -1201,9 +1201,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Rechercher uniquement dans la base de données sélectionnée",
     searchExpandedBranchesOnly: "Rechercher uniquement dans les branches dépliées",
     searchInSelectedDatabase: "Rechercher {name}",
-    splitFilter: "Filtrer les objets chargés par nom de base et nom de table, séparez plusieurs mots-clés par |",
-    filterDbNames: "Nom de base A|B",
-    filterTableNames: "Nom de table A|B",
+    splitFilter: "Filtrer les objets chargés par nom de base et nom de table, séparez plusieurs mots-clés par {'|'}",
+    filterDbNames: "Nom de base A{'|'}B",
+    filterTableNames: "Nom de table A{'|'}B",
   },
   savedSql: {
     mysqlReplacementScript: "Script de remplacement MySQL",

@@ -865,6 +865,7 @@ export default withEnglishFallback({
     folderPlaceholder: "Bir klasör seçin",
     searchPlaceholder: "Klasörlerde ara...",
     createFolderFailed: "Klasör oluşturulamadı: {message}",
+    connectionRootFolder: "SQL kitaplığı (bağlantı kök dizini)",
   },
   sqlLibrary: {
     undoFileOperation: "Son dosya işlemini geri al",

@@ -1124,6 +1124,7 @@ export default withEnglishFallback({
     folderPlaceholder: "Wybierz folder",
     searchPlaceholder: "Szukaj folderów...",
     createFolderFailed: "Nie udało się utworzyć folderu: {message}",
+    connectionRootFolder: "Biblioteka SQL (katalog główny połączenia)",
   },
   sqlLibrary: {
     undoFileOperation: "Cofnij ostatnią operację na pliku",

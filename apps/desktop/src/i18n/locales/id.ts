@@ -1063,6 +1063,7 @@ export default withEnglishFallback({
     folderPlaceholder: "Pilih folder",
     searchPlaceholder: "Cari folder...",
     createFolderFailed: "Gagal membuat folder: {message}",
+    connectionRootFolder: "Pustaka SQL (folder utama koneksi)",
   },
   sqlLibrary: {
     undoFileOperation: "Urungkan operasi berkas terakhir",

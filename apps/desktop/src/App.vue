@@ -3436,7 +3436,7 @@ async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
 }
 
 function saveSqlFolderDisplayName(id: string) {
-  if (id === ROOT_SAVED_SQL_FOLDER) return t("savedSql.rootFolder");
+  if (id === ROOT_SAVED_SQL_FOLDER) return t("savedSql.connectionRootFolder");
   if (id === DATABASE_SAVED_SQL_FOLDER) {
     const context = saveSqlDialogFolderContext();
     return context ? (defaultSaveSqlFolderNameForContext(context) ?? t("savedSql.rootFolder")) : t("savedSql.rootFolder");

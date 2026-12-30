@@ -1431,6 +1431,7 @@ export default withEnglishFallback({
     saveFailed: "บันทึก SQL ไม่สำเร็จ: {message}",
     fileName: "ชื่อไฟล์",
     folder: "โฟลเดอร์",
+    connectionRootFolder: "ไลบรารี SQL (รากของการเชื่อมต่อ)",
     rootFolder: "ไลบรารี SQL",
     newQuery: "Query ใหม่",
     newFolder: "โฟลเดอร์ SQL ใหม่",

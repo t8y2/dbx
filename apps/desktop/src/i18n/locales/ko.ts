@@ -1355,6 +1355,7 @@ export default withEnglishFallback({
     saveFailed: "SQL 저장에 실패했습니다: {message}",
     fileName: "파일 이름",
     folder: "폴더",
+    connectionRootFolder: "SQL 라이브러리 (연결 루트)",
     rootFolder: "SQL 라이브러리",
     newQuery: "새 쿼리",
     newFolder: "새 SQL 폴더",

@@ -865,6 +865,7 @@ export default withEnglishFallback({
     folderPlaceholder: "Qovluq seçin",
     searchPlaceholder: "Qovluq axtarışı...",
     createFolderFailed: "Qovluğu yaratmaq mümkün olmadı: {message}",
+    connectionRootFolder: "SQL kitabxanası (əlaqənin kök qovluğu)",
   },
   sqlLibrary: {
     undoFileOperation: "Son fayl əməliyyatını geri al",

@@ -1530,6 +1530,7 @@ export default withEnglishFallback({
     saveFailed: "SQLの保存に失敗しました: {message}",
     fileName: "ファイル名",
     folder: "フォルダー",
+    connectionRootFolder: "SQL ライブラリ（接続のルート）",
     rootFolder: "SQLライブラリ",
     newQuery: "新規クエリ",
     newFolder: "新しいSQLフォルダー",

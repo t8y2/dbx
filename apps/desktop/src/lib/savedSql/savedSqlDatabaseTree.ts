@@ -38,10 +38,15 @@ export function savedSqlDatabaseScopeKey(scope: SavedSqlDatabaseScope): string {
 export function indexSavedSqlFilesByDatabase(files: readonly SavedSqlFile[]): SavedSqlDatabaseIndex {
   const index = new Map<string, SavedSqlFile[]>();
   for (const file of files) {
-    const key = savedSqlDatabaseScopeKey(file);
-    const scopedFiles = index.get(key);
-    if (scopedFiles) scopedFiles.push(file);
-    else index.set(key, [file]);
+    const keys = [savedSqlDatabaseScopeKey(file)];
+    // The SQL library's root is independent of execution targets. Keep the
+    // per-database projection intact, including default queries.
+    if (!file.folderId && !file.isDefaultQuery) keys.push(JSON.stringify([file.connectionId]));
+    for (const key of keys) {
+      const scopedFiles = index.get(key);
+      if (scopedFiles) scopedFiles.push(file);
+      else index.set(key, [file]);
+    }
   }
   for (const scopedFiles of index.values()) scopedFiles.sort(compareSavedSqlFiles);
   return index;
@@ -63,6 +68,23 @@ function savedSqlFileNode(rootId: string, file: SavedSqlFile): TreeNode {
     schema: file.schema,
     savedSqlId: file.id,
   };
+}
+
+export function withConnectionSavedSqlRoot(connectionId: string, children: TreeNode[], index: SavedSqlDatabaseIndex, previous?: TreeNode[]): TreeNode[] {
+  const files = index.get(JSON.stringify([connectionId]));
+  const old = (previous ?? children).find((child) => child.type === "saved-sql-root");
+  if (!files?.length) return old ? children.filter((child) => child.type !== "saved-sql-root") : children;
+  const id = `${connectionId}:__connection_queries`;
+  const root: TreeNode = {
+    ...old,
+    id,
+    connectionId,
+    type: "saved-sql-root",
+    label: "tree.queries",
+    isExpanded: old?.isExpanded ?? false,
+    children: files.map((file) => ({ ...savedSqlFileNode(id, file), comment: [file.catalog, file.database].filter(Boolean).join(".") })),
+  };
+  return children.some((child) => child.type === "saved-sql-root") ? children.map((child) => (child.type === "saved-sql-root" ? root : child)) : [...children, root];
 }
 
 export function buildDatabaseSavedSqlRootNode(databaseNode: Pick<TreeNode, "id" | "connectionId" | "catalog" | "database" | "schema">, source: SavedSqlDatabaseSource, existingRoot?: TreeNode): TreeNode | null {

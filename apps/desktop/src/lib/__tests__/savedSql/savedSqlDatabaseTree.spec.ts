@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDatabaseSavedSqlRootNode, decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, savedSqlFilesForDatabase, stripDatabaseSavedSqlTreeNodes, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
+import { buildDatabaseSavedSqlRootNode, decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, savedSqlFilesForDatabase, stripDatabaseSavedSqlTreeNodes, withConnectionSavedSqlRoot, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { expandSidebarLocatePath, findNodePathForTarget, findSidebarNodeForTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { flattenTree } from "@/composables/useFlatTree";
 import type { SavedSqlFile, TreeNode } from "@/types/database";
@@ -50,6 +50,20 @@ describe("savedSqlFilesForDatabase", () => {
     expect(savedSqlFilesForDatabase(index, { connectionId: "conn-1", catalog: "hive", database: "analytics" }).map((item) => item.id)).toEqual(["hive"]);
     expect(savedSqlFilesForDatabase(index, { connectionId: "conn-1", catalog: "iceberg", database: "analytics" }).map((item) => item.id)).toEqual(["iceberg"]);
   });
+});
+
+it("keeps root scripts available after dropping a database without changing execution targets", () => {
+  const script = file({ id: "root", name: "restore.sql", connectionId: "c", database: "old", catalog: "catalog" });
+  const entries = [script, { ...script, id: "other", connectionId: "another" }, { ...script, id: "nested", folderId: "folder" }, { ...script, id: "default", isDefaultQuery: true }];
+  const index = indexSavedSqlFilesByDatabase(entries);
+  const children = withConnectionSavedSqlRoot("c", [{ id: "db", type: "database", label: "old" }], index);
+  const root = children.find((child) => child.type === "saved-sql-root")!;
+  root.isExpanded = true;
+  const afterDrop = withConnectionSavedSqlRoot("c", [], index, children);
+  expect(afterDrop).toMatchObject([{ type: "saved-sql-root", isExpanded: true, children: [{ savedSqlId: "root", database: "old", catalog: "catalog", comment: "catalog.old" }] }]);
+  expect(withConnectionSavedSqlRoot("c", afterDrop, index)).toEqual(afterDrop);
+  expect(withConnectionSavedSqlRoot("c", afterDrop, indexSavedSqlFilesByDatabase(entries.slice(1)))).toEqual([]);
+  expect(stripDatabaseSavedSqlTreeNodes(afterDrop)).toEqual([]);
 });
 
 describe("database saved SQL tree", () => {

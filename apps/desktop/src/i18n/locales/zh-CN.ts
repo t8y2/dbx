@@ -1500,6 +1500,7 @@ export default withEnglishFallback({
     saveFailed: "保存 SQL 失败：{message}",
     fileName: "文件名",
     folder: "文件夹",
+    connectionRootFolder: "SQL 库（连接根目录）",
     rootFolder: "SQL 库",
     newQuery: "新建查询",
     newFolder: "新建 SQL 文件夹",

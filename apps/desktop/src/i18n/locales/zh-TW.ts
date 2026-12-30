@@ -1336,6 +1336,7 @@ export default withEnglishFallback({
     saveFailed: "儲存 SQL 失敗：{message}",
     fileName: "檔案名稱",
     folder: "資料夾",
+    connectionRootFolder: "SQL 庫（連線根目錄）",
     rootFolder: "SQL 庫",
     newQuery: "新建查詢",
     newFolder: "建立 SQL 資料夾",

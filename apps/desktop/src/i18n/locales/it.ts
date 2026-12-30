@@ -1346,6 +1346,7 @@ export default withEnglishFallback({
     saveFailed: "Impossibile salvare SQL: {message}",
     fileName: "Nome file",
     folder: "Cartella",
+    connectionRootFolder: "Libreria SQL (radice della connessione)",
     rootFolder: "Libreria SQL",
     newQuery: "Nuova query",
     newFolder: "Nuova Cartella SQL",

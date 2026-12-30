@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
 import type { ObjectDirective } from "vue";
+import { kingbaseIdentifierQuoteStyle, withKingbaseIdentifierQuoteStyle } from "@/lib/connection/kingbaseIdentifierQuote";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
@@ -809,11 +810,12 @@ const gaussdbDriverMode = computed<GaussdbConnectionMode>({
 });
 const isGaussdbMJdbcConnection = computed(() => gaussdbDriverMode.value === "m-jdbc");
 const isGaussdbDwsConnection = computed(() => gaussdbDriverMode.value === "dws");
-const showGaussdbIdentifierQuoteStyle = computed(() => supportsGaussdbIdentifierQuoteStyle(form.value));
-const gaussdbQuoteStyle = computed<GaussdbIdentifierQuoteStyle>({
-  get: () => gaussdbIdentifierQuoteStyle(form.value),
+const showIdentifierQuoteStyle = computed(() => form.value.db_type === "kingbase" || supportsGaussdbIdentifierQuoteStyle(form.value));
+const identifierQuoteStyle = computed<GaussdbIdentifierQuoteStyle>({
+  get: () => (form.value.db_type === "kingbase" ? kingbaseIdentifierQuoteStyle(form.value.url_params) : gaussdbIdentifierQuoteStyle(form.value)),
   set: (style) => {
-    setGaussdbIdentifierQuoteStyle(form.value, style);
+    if (form.value.db_type === "kingbase") form.value.url_params = withKingbaseIdentifierQuoteStyle(form.value.url_params, style);
+    else setGaussdbIdentifierQuoteStyle(form.value, style);
     resetTestState();
   },
 });
@@ -11382,10 +11384,10 @@ function openExternalUrl(url: string) {
                     </div>
                   </div>
                 </div>
-                <div v-if="showGaussdbIdentifierQuoteStyle" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                <div v-if="showIdentifierQuoteStyle" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                   <Label for="gaussdb-quote-style" :class="connectionLabelSmallClass">{{ t("connection.gaussdbIdentifierQuoteStyle") }}</Label>
                   <div class="col-span-3">
-                    <Select v-model="gaussdbQuoteStyle">
+                    <Select v-model="identifierQuoteStyle">
                       <SelectTrigger id="gaussdb-quote-style" class="h-9 w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
@@ -11396,7 +11398,7 @@ function openExternalUrl(url: string) {
                       </SelectContent>
                     </Select>
                   </div>
-                  <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.gaussdbIdentifierQuoteHint") }}</p>
+                  <p v-if="form.db_type !== 'kingbase'" class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.gaussdbIdentifierQuoteHint") }}</p>
                 </div>
                 <div v-if="isGaussdbMJdbcConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                   <Label for="gaussdb-target-server-type" :class="connectionLabelSmallClass">{{ t("connection.gaussdbTargetServerType") }}</Label>

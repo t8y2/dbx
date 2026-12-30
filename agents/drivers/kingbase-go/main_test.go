@@ -6088,3 +6088,32 @@ func TestKingbaseResultTypeNameUsesTheDdlSpelling(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaQuoteOverrideDoesNotChangeDatabaseMode(t *testing.T) {
+	for _, tc := range []struct {
+		params string
+		mysql  bool
+		want   string
+	}{
+		{"sslmode=prefer&dbxIdentifierQuote=double", true, `"a""b` + "`" + `c"`},
+		{"DBXIDENTIFIERQUOTE=backtick;connectTimeout=10", false, "`a\"b``c`"},
+		{"dbxIdentifierQuote=invalid", false, `"a""b` + "`" + `c"`},
+	} {
+		db, state := openFakeDB(t, 0)
+		server := newServer()
+		server.db = db
+		server.mode.mysqlCompat = tc.mysql
+		server.identifierQuoteOverride = identifierQuoteOverride(tc.params)
+		conn, err := server.schemaConn(context.Background(), "a\"b`c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if len(state.execStatements) != 1 || state.execStatements[0] != "SET search_path TO "+tc.want || server.mode.mysqlCompat != tc.mysql {
+			t.Fatalf("unexpected statements or mode: %v, %+v", state.execStatements, server.mode)
+		}
+		if strings.Contains(strings.ToLower(buildDSN(connectParams{URLParams: tc.params})), "dbxidentifierquote") {
+			t.Fatal("DBX parameter leaked into server DSN")
+		}
+	}
+}

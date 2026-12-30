@@ -26,6 +26,7 @@ const labels = {
   scale: "Scale",
   primaryKey: "Primary key",
   nullable: "Nullable",
+  notNull: "Not null",
   unique: "Unique",
   defaultValue: "Default",
   extra: "Extra",
@@ -293,12 +294,35 @@ describe("buildDataDictionaryPdf", () => {
     expect(textAt(pdf, "analytics.*")).toBe(-1);
   });
 
-  it("marks nullable columns with a check mark in the PDF preview", () => {
-    const nullable = table({ columns: [column({ name: "note", data_type: "text", is_nullable: true })] });
-    const nonNull = table({ columns: [column({ name: "id", data_type: "integer", is_primary_key: true, is_nullable: false })] });
+  it("marks only required columns under the non-null PDF heading", () => {
+    const nullable = table({ name: "notes", columns: [column({ name: "note", data_type: "text" })] });
+    const nonNull = table({ name: "orders", columns: [column({ name: "number", data_type: "integer", is_nullable: false })] });
     const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
-    expect(pdfText(buildDataDictionaryPdf([nullable], labels, layout))).toContain("1.15 w");
-    expect(pdfText(buildDataDictionaryPdf([nonNull], labels, layout))).not.toContain("1.15 w");
+    const pdf = pdfText(buildDataDictionaryPdf([nonNull], labels, layout));
+    expect(pdf).toContain("(Not null) Tj");
+    expect(pdf).not.toContain("(Nullable) Tj");
+    expect(pdf).toContain("1.15 w");
+    expect(pdfText(buildDataDictionaryPdf([nullable], labels, layout))).not.toContain("1.15 w");
+  });
+
+  it("uses matching section markers and leaves a blank line before the next table", () => {
+    const orders = table({
+      name: "orders",
+      indexes: [{ name: "orders_pkey", columns: ["id"], is_unique: true, is_primary: true, filter: null, index_type: "btree", included_columns: null, comment: null }],
+    });
+    const layout = { ...applyTemplate("compact", { title: "shop", introduction: "", detailedIntroduction: "", leftFooter: "" }), includeIndexesAndForeignKeys: true };
+    const pdf = pdfText(buildDataDictionaryPdf([orders, table({ name: "users" })], { ...labels, indexColumns: "Columns" }, layout));
+    expect(pdf.match(/18 2 re f/g)).toHaveLength(3);
+    const headingY = (title: string) =>
+      Number(
+        pdf
+          .split(" Tm (" + title + ") Tj")[0]
+          ?.split(" ")
+          .at(-1),
+      );
+    const lastRow = [...pdf.split("(Table: users)")[0]!.matchAll(/0\.7 w [\d.]+ ([\d.]+) [\d.]+ [\d.]+ re S/g)].at(-1);
+    expect(Number(lastRow?.[1]) - headingY("Table: users")).toBeGreaterThanOrEqual(layout.headingSize + layout.bodySize);
+    expect(headingY("Table: orders") - headingY("Columns")).toBeLessThan(layout.headingSize + layout.bodySize);
   });
 });
 

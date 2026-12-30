@@ -6541,6 +6541,7 @@ export default withEnglishFallback({
     sampleWindow: "采样窗口（本机时间）",
     stale: "当前执行已变化或暂时无法确认，以下仍为原 SQL／请求的采样。",
     sqlChanged: "会话已切换到其他 SQL 语句。会话级数据仍会保持最新，但原 SQL 快照的 SQL、执行计划和统计不可用。请选择“诊断最新 SQL”以替换当前快照。",
+    oracleBindSamples: "查看共享游标的历史绑定参数样本。采样值可能来自其他会话。",
     diagnoseLatestSql: "诊断最新 SQL",
     sessionChanged: "无法再确认所选会话身份。诊断已停止，不会复用缓存游标；请刷新会话列表后重新打开诊断。",
     cleanupFailed: "诊断连接清理未完成，采样结果已保留。",

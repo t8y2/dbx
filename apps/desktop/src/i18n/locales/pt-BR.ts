@@ -14284,6 +14284,7 @@ export default withEnglishFallback({
     sampleWindow: "Janela de amostragem (horário local)",
     stale: "A execução atual mudou ou não pode ser confirmada. Estes resultados ainda pertencem ao SQL/solicitação original.",
     sqlChanged: 'A sessão passou para outra instrução SQL. Os dados no nível da sessão continuam atuais, mas SQL, plano e estatísticas não estão disponíveis para o instantâneo SQL original. Escolha "Diagnosticar SQL mais recente" para substituir o instantâneo.',
+    oracleBindSamples: "Mostrar amostras históricas dos parâmetros vinculados ao cursor compartilhado. Os valores podem vir de outras sessões.",
     diagnoseLatestSql: "Diagnosticar SQL mais recente",
     sessionChanged: "A identidade da sessão selecionada não pode mais ser confirmada. O diagnóstico foi interrompido em vez de reutilizar cursores em cache; atualize a lista de sessões e reabra o diagnóstico.",
     cleanupFailed: "A limpeza da conexão de diagnóstico não foi concluída. As evidências coletadas foram preservadas.",

@@ -14368,6 +14368,7 @@ export default withEnglishFallback({
     sampleWindow: "Ventana de muestreo (hora local)",
     stale: "La ejecución actual cambió o no se puede confirmar. Estos resultados siguen correspondiendo al SQL o la solicitud originales.",
     sqlChanged: "La sesión cambió a otra instrucción SQL. Los datos de nivel de sesión siguen actualizados, pero el SQL, el plan y las estadísticas no están disponibles para la instantánea SQL original. Elija «Diagnosticar SQL actual» para reemplazar la instantánea.",
+    oracleBindSamples: "Ver muestras históricas de parámetros del cursor compartido. Los valores pueden proceder de otras sesiones.",
     diagnoseLatestSql: "Diagnosticar SQL actual",
     sessionChanged: "Ya no se puede confirmar la identidad de la sesión seleccionada. El diagnóstico se detuvo en lugar de reutilizar cursores en caché; actualice la lista de sesiones y vuelva a abrir el diagnóstico.",
     cleanupFailed: "No se completó la limpieza de la conexión de diagnóstico. Se conservaron las evidencias recopiladas.",

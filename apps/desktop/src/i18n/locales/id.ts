@@ -13726,6 +13726,7 @@ export default withEnglishFallback({
   },
   sessionDiagnostics: {
     sqlChanged: 'Sesi beralih ke pernyataan SQL lain. Data tingkat sesi tetap terbaru, tetapi SQL, rencana, dan statistik tidak tersedia untuk snapshot SQL asli. Pilih "Diagnosis SQL terbaru" untuk mengganti snapshot.',
+    oracleBindSamples: "Tampilkan sampel historis parameter terikat pada kursor bersama. Nilai dapat berasal dari sesi lain.",
     diagnoseLatestSql: "Diagnosis SQL terbaru",
     sessionChanged: "Identitas sesi yang dipilih tidak dapat dikonfirmasi lagi. Diagnosis dihentikan alih-alih menggunakan ulang kursor yang di-cache; muat ulang daftar sesi dan buka kembali diagnosis.",
   },

@@ -37,6 +37,7 @@ beforeEach(() => {
     if (sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL")) return result({ STARTS: "1", OUTPUT_ROWS: "1" });
     if (sql.includes("FROM GV$SQL_PLAN p")) return result({ ID: "0", PARENT_ID: null, OPERATION: "SELECT STATEMENT", COST: "0", ESTIMATED_ROWS: "1" });
     if (sql.includes("FROM GV$SESSION s")) return result({ SQL_ID: sqlId, CHILD_NUMBER: "1", SQL_EXEC_ID: "2", SQL_EXEC_START: "2026-10-21T20:00:00", STATE: "WAITING", EVENT: "fixture", WAIT_CLASS: "Other", SECONDS_IN_WAIT: "0" });
+    if (sql.includes("FROM GV$SQL_BIND_CAPTURE b")) return result({ NAME: ":code", VALUE_STRING: "sample" });
     if (sql.includes("FROM GV$SQL s")) return result({ SQL_ID: sqlId, CHILD_NUMBER: "1", CHILD_ADDRESS: "000000001234ABCD", FIRST_LOAD_TIME: "2026-10-21/19:00:00", PLAN_HASH: "9", SQL_TEXT: connectionId, SOURCE_LENGTH: String(connectionId.length), EXECUTIONS: "2" });
     throw new Error("Unexpected query");
   });
@@ -516,4 +517,32 @@ describe("session diagnostic sampling lifecycle", () => {
     await diagnostics.diagnoseLatestSql();
     expect(api.executeQuery.mock.calls.length).toBe(calls);
   });
+});
+
+it("loads captured values only on demand and discards them on refresh and connection changes", async () => {
+  const { current, diagnostics } = start();
+  await vi.waitFor(() => expect(diagnostics.busy.value).toBe(false));
+  const bindQueries = () => api.executeQuery.mock.calls.filter(([, , sql]) => sql.includes("GV$SQL_BIND_CAPTURE"));
+  expect(bindQueries()).toHaveLength(0);
+  await diagnostics.loadBindSamples();
+  expect(bindQueries()).toHaveLength(1);
+  expect(diagnostics.bindSamples.value?.data?.rows).toEqual([[":code", "sample"]]);
+  expect(JSON.stringify(diagnostics.snapshot.value)).not.toContain('"sample"');
+  await diagnostics.refresh();
+  expect(diagnostics.bindSamples.value).toBeUndefined();
+  expect(bindQueries()).toHaveLength(1);
+  await diagnostics.loadBindSamples();
+  current.value = context("other");
+  expect(diagnostics.bindSamples.value).toBeUndefined();
+  expect(api.closeClientConnectionSession).toHaveBeenCalledTimes(4);
+});
+
+it("confines missing capture privileges to the sample read", async () => {
+  const { diagnostics } = start();
+  await vi.waitFor(() => expect(diagnostics.busy.value).toBe(false));
+  api.executeQuery.mockRejectedValueOnce(new Error("ORA-01031"));
+  await diagnostics.loadBindSamples();
+  expect(diagnostics.bindSamples.value?.reason).toBe("permission_denied");
+  expect(diagnostics.snapshot.value.sql.data?.text).toBe("oracle");
+  expect(diagnostics.busy.value).toBe(false);
 });

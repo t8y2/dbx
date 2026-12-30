@@ -15793,6 +15793,7 @@ export default withEnglishFallback({
     },
     copyFragment: "Copier le fragment",
     copyText: "Copier le texte",
+    oracleBindSamples: "Afficher les valeurs historiques des paramètres liés au curseur partagé. Elles peuvent provenir d’autres sessions.",
     diagnoseLatestSql: "Diagnostiquer le dernier SQL",
     sessionChanged: "L'identité de la session sélectionnée ne peut plus être confirmée. Le diagnostic s'est arrêté au lieu de réutiliser des curseurs en cache ; actualisez la liste des sessions et rouvrez le diagnostic.",
     identity: {

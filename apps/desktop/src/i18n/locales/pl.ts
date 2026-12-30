@@ -13781,6 +13781,7 @@ export default withEnglishFallback({
   },
   sessionDiagnostics: {
     sqlChanged: "Sesja przeszła do innego polecenia SQL. Dane na poziomie sesji pozostają aktualne, ale SQL, plan i statystyki nie są dostępne dla pierwotnego zrzutu SQL. Wybierz „Diagnozuj najnowszy SQL”, aby zastąpić zrzut.",
+    oracleBindSamples: "Pokaż historyczne próbki parametrów współdzielonego kursora. Wartości mogą pochodzić z innych sesji.",
     diagnoseLatestSql: "Diagnozuj najnowszy SQL",
     sessionChanged: "Nie można już potwierdzić tożsamości wybranej sesji. Diagnostyka została zatrzymana zamiast ponownego użycia buforowanych kursorów; odśwież listę sesji i otwórz diagnostykę ponownie.",
   },

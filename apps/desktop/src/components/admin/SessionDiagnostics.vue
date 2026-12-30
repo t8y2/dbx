@@ -19,7 +19,7 @@ const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
 const { toast } = useToast();
 const context = computed(() => ({ connection: props.connection, row: props.row, engine: props.engine, database: props.database, versionMajor: props.versionMajor }));
-const { snapshot, busy, error, cleanupFailed, selection, refresh, diagnoseLatestSql, stop } = useSessionDiagnostics(context);
+const { snapshot, bindSamples, loadBindSamples, busy, error, cleanupFailed, selection, refresh, diagnoseLatestSql, stop } = useSessionDiagnostics(context);
 const activeTab = ref("sql");
 const section = computed<DiagnosticSection<unknown>>(() => (activeTab.value === "statistics" ? snapshot.value.metrics : activeTab.value === "longOperations" ? snapshot.value.longOperations : activeTab.value === "plan" ? snapshot.value.plan : snapshot.value.sql));
 const tabs = ["sql", "plan", "statistics", "longOperations"];
@@ -80,6 +80,9 @@ function sectionStatus(value: DiagnosticSection<unknown>, longOperations = false
 }
 function columnLabel(column: string) {
   return columnLabels[column] ? t(`sessionDiagnostics.columns.${columnLabels[column]}`) : column;
+}
+function dismissBindSamples() {
+  bindSamples.value = undefined;
 }
 async function copySql() {
   const text = snapshot.value.sql.data?.text;
@@ -162,6 +165,30 @@ function tableRows(result?: QueryResult) {
               ><Button variant="outline" size="sm" class="gap-1.5" :disabled="!snapshot.sql.data.text" @click="copySql"><Copy class="h-3.5 w-3.5" />{{ t(snapshot.sql.data.completeness === "fragment" ? "sessionDiagnostics.copyFragment" : "sessionDiagnostics.copyText") }}</Button>
             </div>
             <pre class="select-text whitespace-pre-wrap break-words rounded-md border bg-muted/20 p-4 font-mono text-xs leading-5" tabindex="0">{{ snapshot.sql.data.text }}</pre>
+            <section v-if="engine === 'oracle' && !snapshot.stale && snapshot.sql.state === 'ready'" class="mt-3 space-y-2 text-xs">
+              <Button variant="outline" size="sm" class="h-auto whitespace-normal text-left" :disabled="busy" @click="loadBindSamples">{{ t("sessionDiagnostics.oracleBindSamples") }}</Button>
+              <template v-if="bindSamples">
+                <Button variant="ghost" size="sm" @click="dismissBindSamples">{{ t("common.close") }}</Button>
+                <p class="font-mono text-muted-foreground">{{ bindSamples.source }} · {{ formattedTime(bindSamples.sampledAt) }}</p>
+                <p v-if="bindSamples.state === 'timeout' || bindSamples.state === 'cancelled'">{{ t(`sessionDiagnostics.states.${bindSamples.state}`) }}</p>
+                <p v-else-if="sectionStatus(bindSamples)">{{ sectionStatus(bindSamples) }}</p>
+                <p v-if="bindSamples.incomplete">{{ t("sessionDiagnostics.incomplete") }}</p>
+                <div v-if="bindSamples.data" class="overflow-x-auto">
+                  <table class="w-full select-text text-left font-mono">
+                    <thead>
+                      <tr>
+                        <th v-for="column in bindSamples.data.columns" :key="column" class="p-2">{{ column }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(row, i) in bindSamples.data.rows" :key="i" class="border-t">
+                        <td v-for="(cell, j) in row" :key="j" class="max-w-80 whitespace-pre-wrap break-words p-2">{{ cell ?? "—" }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </template>
+            </section>
           </template>
         </TabsContent>
         <TabsContent value="plan" class="flex min-h-0 flex-col overflow-hidden">

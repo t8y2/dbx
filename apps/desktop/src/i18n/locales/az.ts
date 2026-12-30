@@ -12826,6 +12826,7 @@ export default withEnglishFallback({
   },
   sessionDiagnostics: {
     sqlChanged: 'Sessiya başqa SQL bəyanatına keçdi. Sessiya səviyyəli məlumatlar cari qalır, lakin ilkin SQL snapshot-u üçün SQL, plan və statistika əlçatan deyil. Snapshot-u əvəz etmək üçün "Ən son SQL-i diaqnostika et" seçin.',
+    oracleBindSamples: "Ortaq kursorun bağlanmış parametrlərinin əvvəlki nümunələrini göstər. Dəyərlər digər sessiyalardan ola bilər.",
     diagnoseLatestSql: "Ən son SQL-i diaqnostika et",
     sessionChanged: "Seçilmiş sessiyanın kimliyi artıq təsdiqlənə bilmir. Diaqnostika keşlənmiş kursorları təkrar istifadə etmədən dayandırıldı; sessiya siyahısını yeniləyin və diaqnostikanı yenidən açın.",
   },

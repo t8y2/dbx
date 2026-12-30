@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/i18n/locales/fallback", () => ({ withEnglishFallback: (messages: Record<string, unknown>) => messages }));
 
 const locales = ["az", "en", "es", "fr", "id", "it", "ja", "ko", "pl", "pt-BR", "ru", "th", "tr", "zh-CN", "zh-TW"];
-const keys = ["sqlChanged", "diagnoseLatestSql", "sessionChanged"];
+const keys = ["oracleBindSamples", "sqlChanged", "diagnoseLatestSql", "sessionChanged"];
 const modules = import.meta.glob<{ default: { sessionDiagnostics?: Record<string, unknown> } }>("../locales/*.ts");
 
 describe("session diagnostics messages", () => {

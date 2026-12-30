@@ -13881,6 +13881,7 @@ export default withEnglishFallback({
     sampleWindow: "Finestra di campionamento (ora locale)",
     stale: "L'esecuzione corrente è cambiata o non è verificabile. Questi risultati si riferiscono ancora all'SQL/richiesta originale.",
     sqlChanged: "La sessione è passata a un'altra istruzione SQL. I dati a livello di sessione rimangono aggiornati, ma SQL, piano e statistiche non sono disponibili per l'istantanea SQL originale. Scegli «Diagnostica SQL più recente» per sostituire l'istantanea.",
+    oracleBindSamples: "Mostra i campioni storici dei parametri del cursore condiviso. I valori possono provenire da altre sessioni.",
     diagnoseLatestSql: "Diagnostica SQL più recente",
     sessionChanged: "Non è più possibile confermare l'identità della sessione selezionata. La diagnostica si è interrotta invece di riutilizzare cursori in cache; aggiorna l'elenco delle sessioni e riapri la diagnostica.",
     cleanupFailed: "La pulizia della connessione di diagnostica non è riuscita. Le evidenze raccolte sono conservate.",

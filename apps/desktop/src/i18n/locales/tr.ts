@@ -12730,6 +12730,7 @@ export default withEnglishFallback({
   },
   sessionDiagnostics: {
     sqlChanged: 'Oturum başka bir SQL ifadesine geçti. Oturum düzeyindeki veriler güncel kalır, ancak özgün SQL anlık görüntüsü için SQL, plan ve istatistikler kullanılamaz. Anlık görüntüyü değiştirmek için "En son SQL\'i tanıla" seçeneğini seçin.',
+    oracleBindSamples: "Paylaşılan imlecin geçmiş bağlama parametresi örneklerini göster. Değerler başka oturumlardan gelebilir.",
     diagnoseLatestSql: "En son SQL'i tanıla",
     sessionChanged: "Seçilen oturumun kimliği artık doğrulanamıyor. Tanılama, önbelleğe alınmış imleçleri yeniden kullanmak yerine durduruldu; oturum listesini yenileyip tanılamayı yeniden açın.",
   },

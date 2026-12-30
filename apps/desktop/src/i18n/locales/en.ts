@@ -6623,6 +6623,7 @@ export default {
     sampleWindow: "Sampling window (local clock)",
     stale: "The current execution changed or cannot be confirmed. These results still belong to the original SQL/request.",
     sqlChanged: "The session moved to a different SQL statement. Session-level data stays current, but SQL, plan, and statistics are unavailable for the original SQL snapshot. Choose Diagnose latest SQL to replace the snapshot.",
+    oracleBindSamples: "Show historical bind samples from this shared cursor. Values may come from other sessions.",
     diagnoseLatestSql: "Diagnose latest SQL",
     sessionChanged: "The selected session identity can no longer be confirmed. Diagnostics stopped instead of reusing cached cursors; refresh the session list and reopen diagnostics.",
     cleanupFailed: "Diagnostic connection cleanup is incomplete. Collected evidence is retained.",

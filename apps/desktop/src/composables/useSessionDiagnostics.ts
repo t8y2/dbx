@@ -2,7 +2,7 @@ import { onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import type { ConnectionConfig } from "@/types/database";
 import type { ProcessRow } from "@/lib/database/processListDrivers";
 import { captureOceanbaseDiagnosticTarget, collectOceanbaseSessionDiagnostics, type OceanbaseDiagnosticTarget } from "@/lib/database/oceanbaseSessionDiagnostics";
-import { captureOracleDiagnosticTarget, collectOracleSessionDiagnostics, invalidatedOracleSessionDiagnostics, OracleDiagnosticSessionChangedError, type OracleDiagnosticTarget } from "@/lib/database/oracleSessionDiagnostics";
+import { captureOracleDiagnosticTarget, collectOracleSessionDiagnostics, invalidatedOracleSessionDiagnostics, readOracleBindSamples, OracleDiagnosticSessionChangedError, type OracleDiagnosticTarget } from "@/lib/database/oracleSessionDiagnostics";
 import { createSessionDiagnosticReader, DiagnosticReadStopped, type SessionDiagnosticReader } from "@/lib/database/sessionDiagnosticReader";
 import { DIAGNOSTIC_SECTIONS, diagnosticFailure, emptySessionDiagnostics, mergeSessionDiagnostics, type DiagnosticEngine, type DiagnosticSelection, type SessionDiagnosticsSnapshot } from "@/lib/database/sessionDiagnostics";
 
@@ -17,6 +17,7 @@ export interface SessionDiagnosticsContext {
 export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsContext>>) {
   const snapshot = shallowRef(emptySessionDiagnostics(context.value.engine));
   const busy = ref(false);
+  const bindSamples = shallowRef<Awaited<ReturnType<typeof readOracleBindSamples>>>();
   const error = ref("");
   const cleanupFailed = ref(false);
   const selection = shallowRef<DiagnosticSelection>({});
@@ -45,6 +46,7 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
 
   async function run(options: { latest?: boolean; nextSelection?: DiagnosticSelection } = {}) {
     if (disposed || busy.value) return;
+    bindSamples.value = undefined;
     const frozen = context.value;
     if (options.latest && frozen.engine !== "oracle") return;
     const contextKey = JSON.stringify(frozen);
@@ -124,6 +126,38 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
     }
   }
 
+  async function loadBindSamples() {
+    if (disposed || busy.value || target?.engine !== "oracle" || snapshot.value.stale || snapshot.value.sql.state !== "ready") return;
+    const attempt = ++generation;
+    const contextKey = JSON.stringify(context.value);
+    const current = () => !disposed && generation === attempt && JSON.stringify(context.value) === contextKey;
+    const reader = createSessionDiagnosticReader({ connectionId: context.value.connection.id, database: context.value.database });
+    activeSample = { reader, previousSnapshot: snapshot.value };
+    busy.value = true;
+    bindSamples.value = undefined;
+    try {
+      const section = await readOracleBindSamples(target, reader);
+      if (current()) bindSamples.value = section;
+    } catch (cause) {
+      if (!current()) return;
+      const source = "GV$SQL_BIND_CAPTURE";
+      if (cause instanceof DiagnosticReadStopped) {
+        bindSamples.value = { state: cause.reason, source, sampledAt: new Date().toISOString() };
+      } else {
+        bindSamples.value = diagnosticFailure(source, cause);
+      }
+    } finally {
+      reader.close();
+      void reader.closed.catch(() => {
+        if (!disposed && JSON.stringify(context.value) === contextKey) cleanupFailed.value = true;
+      });
+      if (current()) {
+        activeSample = undefined;
+        busy.value = false;
+      }
+    }
+  }
+
   async function refresh(nextSelection?: DiagnosticSelection) {
     await run({ nextSelection });
   }
@@ -138,6 +172,7 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
     (_key, previousKey) => {
       stop();
       target = undefined;
+      bindSamples.value = undefined;
       selection.value = {};
       snapshot.value = emptySessionDiagnostics(context.value.engine);
       cleanupFailed.value = false;
@@ -149,7 +184,8 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
 
   onScopeDispose(() => {
     disposed = true;
+    bindSamples.value = undefined;
     stop();
   });
-  return { snapshot, busy, error, cleanupFailed, selection, refresh, diagnoseLatestSql, stop };
+  return { snapshot, bindSamples, loadBindSamples, busy, error, cleanupFailed, selection, refresh, diagnoseLatestSql, stop };
 }

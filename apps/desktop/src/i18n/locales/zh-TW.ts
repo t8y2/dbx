@@ -13851,6 +13851,7 @@ export default withEnglishFallback({
     sampleWindow: "取樣時段（本機時間）",
     stale: "目前執行已變更或無法確認。這些結果仍屬於原始 SQL／請求。",
     sqlChanged: "工作階段已切換到其他 SQL 陳述式。工作階段層級的資料仍會保持最新，但原始 SQL 快照的 SQL、執行計畫與統計無法使用。請選取「診斷最新 SQL」以取代目前的快照。",
+    oracleBindSamples: "查看共用游標的歷史繫結參數樣本。取樣值可能來自其他工作階段。",
     diagnoseLatestSql: "診斷最新 SQL",
     sessionChanged: "無法再確認所選工作階段身分。診斷已停止，不會重複使用快取的游標；請重新整理工作階段清單後再開啟診斷。",
     cleanupFailed: "診斷連線清理未完成。已保留收集到的證據。",

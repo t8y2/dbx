@@ -141,6 +141,7 @@ import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
 import { defaultKeymapForGlobalShortcuts } from "@/lib/editor/codemirrorDefaultKeymap";
 import { createQueryEditorFoldShortcutBindings, foldKeymapWithoutAllBindings } from "@/lib/editor/queryEditorFoldKeymap";
 import { createShowWhitespaceExtension } from "@/lib/editor/codemirrorShowWhitespace";
+import { createIndentGuides } from "@/lib/editor/codemirrorIndentGuides";
 
 import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomCommitScheduler, fontSizeFromGestureScale } from "@/lib/editor/editorZoom";
 import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
@@ -2343,7 +2344,10 @@ async function ensureCodeMirrorVim() {
 
 function indentExtension() {
   if (!codeMirrorRuntime.codeMirrorIndentUnit) return [];
-  return codeMirrorRuntime.codeMirrorIndentUnit.of(editorIndentUnit());
+  const { showIndentGuides, sqlFormatter } = settingsStore.editorSettings;
+  const unit = codeMirrorRuntime.codeMirrorIndentUnit.of(editorIndentUnit());
+  if (showIndentGuides && codeMirrorRuntime.editorViewModule) return [unit, createIndentGuides(codeMirrorRuntime.editorViewModule, sqlFormatter.tabWidth)];
+  return sqlFormatter.useTabs ? [unit, CodeMirrorEditorState.tabSize.of(sqlFormatter.tabWidth)] : unit;
 }
 
 function selectedSqlFromView(currentView: EditorViewType): string {
@@ -3625,7 +3629,7 @@ function applyEditorIndentExtension() {
 }
 
 watch(
-  () => [settingsStore.editorSettings.sqlFormatter.tabWidth, settingsStore.editorSettings.sqlFormatter.useTabs],
+  () => [settingsStore.editorSettings.sqlFormatter.tabWidth, settingsStore.editorSettings.sqlFormatter.useTabs, settingsStore.editorSettings.showIndentGuides],
   () => {
     applyEditorIndentExtension();
   },

@@ -19458,7 +19458,7 @@ mod ddl_tests {
 
     #[test]
     fn opengauss_interval_partition_snapshot_is_display_only_and_qualified() {
-        assert!(TableDdlOptions::DISPLAY.include_interval_snapshot);
+        const _: () = assert!(TableDdlOptions::DISPLAY.include_interval_snapshot);
         for options in [
             TableDdlOptions::SINGLE_RELATION,
             TableDdlOptions::TRANSFER,

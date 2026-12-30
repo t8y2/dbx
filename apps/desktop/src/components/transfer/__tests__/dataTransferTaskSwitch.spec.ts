@@ -77,10 +77,17 @@ vi.mock("@/lib/backend/api", async (importOriginal) => ({
     }),
   listTables: async (_connectionId: string, _database: string, schema: string) => (schema === "ld" ? ["tbq_cx_list_result", "other"] : ["addr_resource_rela"]).map((name) => ({ name, table_type: "BASE TABLE" })),
   listObjects: async () => [],
+  getColumns: vi.fn(async () => [{ name: "id", is_primary_key: true, data_type: "int" }]),
+  prepareDataCompareMissingTarget: vi.fn(),
+  prepareDataCompareFromTables: vi.fn(async () => ({ result: { added: [], removed: [], modified: [] }, syncEligible: true })),
+  buildDataCompareSyncPlan: vi.fn(async () => ({ syncStatements: [] })),
   loadTransferTaskLibrary: async () => null,
   saveTransferTaskLibrary: async () => undefined,
 }));
 
+import { getColumns, prepareDataCompareMissingTarget } from "@/lib/backend/api";
+import { useDataCompareConfig } from "@/composables/useDataCompareConfig";
+import { getDataCompareSession, startDataCompareSession as startCompare } from "@/composables/useDataCompareSession";
 import DataTransferDialog from "../DataTransferDialog.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 
@@ -159,6 +166,104 @@ function mountDialog(props: Partial<{ open: boolean; prefillConnectionId: string
 function databaseOption(options: string[], name: string) {
   return options.find((option) => option.includes(name));
 }
+
+const openCompare = vi.hoisted(() => vi.fn());
+vi.mock("@/composables/useDataCompareSession", async (original) => {
+  const session = await original<typeof import("@/composables/useDataCompareSession")>();
+  return { ...session, startDataCompareSession: vi.fn(session.startDataCompareSession) };
+});
+vi.mock("@/composables/useDialogSources", async (original) => ({ ...(await original<typeof import("@/composables/useDialogSources")>()), openDataCompareSession: openCompare }));
+
+describe("transfer data comparison", () => {
+  it("opens a separate comparison for the mapped table without changing the saved task", async () => {
+    const state = mountDialog();
+    const task = savedTask("compare", "spxtdb1");
+    task.config.targetTableNames = { tbq_cx_list_result: "other" };
+    task.config.targetTableNameCase = "upper";
+    const loading = state.loadTaskIntoForm(task);
+    await releaseAll();
+    expect(await loading).toBe(true);
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(true);
+    const config = useDataCompareConfig();
+    const saved = config.createConfig("previous", {
+      sourceConnectionId: "pg",
+      sourceDatabase: "old",
+      sourceSchema: "public",
+      selectedSourceTables: ["customers"],
+      targetConnectionId: "pg",
+      targetDatabase: "old_target",
+      targetSchema: "public",
+      targetTable: "customers",
+      detailPreviewLimit: "100",
+      keyColumnsByTable: {},
+      globalIgnoredColumns: [],
+      ignoredColumnsByTable: {},
+    });
+    expect(config.activeConfigId.value).toBe(saved.id);
+    state.compareTransferTable("tbq_cx_list_result");
+    expect(config.activeConfigId.value).toBe("");
+    expect(config.configs.value.find((item) => item.id === saved.id)).toEqual(saved);
+    config.deleteConfig(saved.id);
+    expect(startCompare).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceDatabase: "spxtdb1", targetDatabase: "spxtdb6", sourceSchema: "ld", targetSchema: "ld", selectedSourceTables: ["tbq_cx_list_result"], targetTable: "other" }),
+      [{ sourceTable: "tbq_cx_list_result", targetTable: "other" }],
+      expect.any(Object),
+    );
+    expect(openCompare).toHaveBeenCalledWith(expect.any(String));
+    expect(state.isConfigDirty).toBe(false);
+  });
+
+  it("applies case conversion and excludes filtered, unselected and structure-only tables", async () => {
+    const state = mountDialog();
+    const task = savedTask("compare", "spxtdb1");
+    task.config.targetTableNameCase = "upper";
+    const loading = state.loadTaskIntoForm(task);
+    await releaseAll();
+    await loading;
+    vi.mocked(startCompare).mockClear();
+    state.compareTransferTable("tbq_cx_list_result");
+    expect(startCompare).toHaveBeenCalledWith(expect.any(Object), [{ sourceTable: "tbq_cx_list_result", targetTable: "TBQ_CX_LIST_RESULT" }], expect.any(Object));
+    state.compareTransferTable("other");
+    state.targetColumnNameCase = "upper";
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(false);
+    state.targetColumnNameCase = "preserve";
+    state.sourceCatalog = "external";
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(false);
+    state.sourceCatalog = "";
+    state.targetCatalog = "external";
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(false);
+    state.targetCatalog = "";
+    const connection = useConnectionStore().connections[0]!;
+    connection.db_type = "mongodb";
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(false);
+    connection.db_type = "postgres";
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(true);
+    state.tableFilters = { tbq_cx_list_result: "id > 5" };
+    state.compareTransferTable("tbq_cx_list_result");
+    state.tableFilters = {};
+    state.transferContent = "structureOnly";
+    state.compareTransferTable("tbq_cx_list_result");
+    expect(startCompare).toHaveBeenCalledOnce();
+  });
+
+  it("does not plan a table creation if the mapped target is missing", async () => {
+    const state = mountDialog();
+    const task = savedTask("missing", "spxtdb1");
+    task.config.targetTableNames = { tbq_cx_list_result: "missing" };
+    const loading = state.loadTaskIntoForm(task);
+    await releaseAll();
+    await loading;
+    vi.mocked(getColumns)
+      .mockResolvedValueOnce([{ name: "id", data_type: "int", is_primary_key: true, is_nullable: false, column_default: null, extra: null }])
+      .mockRejectedValueOnce(new Error("table not found"));
+    state.compareTransferTable("tbq_cx_list_result");
+    const session = getDataCompareSession(openCompare.mock.calls.at(-1)?.[0]);
+    await vi.waitFor(() => expect(session?.batchResults[0]?.status).toBe("error"));
+    expect(session?.batchResults[0]?.error).toContain("table not found");
+    expect(prepareDataCompareMissingTarget).not.toHaveBeenCalled();
+    expect(session?.syncPlan.syncStatements).toEqual([]);
+  });
+});
 
 function formSummary(state: DialogState) {
   return [state.sourceDatabase, state.sourceSchema, state.targetDatabase, state.targetSchema, [...(state.selectedObjects.TABLE ?? [])]];
@@ -249,52 +354,5 @@ describe("DataTransferDialog saved task switching", () => {
     await releaseAll();
     expect(formSummary(state)).toEqual(loaded);
     expect(state.isConfigDirty).toBe(false);
-  });
-});
-
-const { startCompare, openCompare } = vi.hoisted(() => ({
-  startCompare: vi.fn(() => ({ id: "comparison" })),
-  openCompare: vi.fn(),
-}));
-vi.mock("@/composables/useDataCompareSession", () => ({ startDataCompareSession: startCompare }));
-vi.mock("@/composables/useDialogSources", async (original) => ({ ...(await original<typeof import("@/composables/useDialogSources")>()), openDataCompareSession: openCompare }));
-
-describe("transfer data comparison", () => {
-  it("opens a separate comparison for the mapped table without changing the saved task", async () => {
-    const state = mountDialog();
-    const task = savedTask("compare", "spxtdb1");
-    task.config.targetTableNames = { tbq_cx_list_result: "other" };
-    task.config.targetTableNameCase = "upper";
-    const loading = state.loadTaskIntoForm(task);
-    await releaseAll();
-    expect(await loading).toBe(true);
-    expect(state.canCompareTable("tbq_cx_list_result")).toBe(true);
-    state.compareTransferTable("tbq_cx_list_result");
-    expect(startCompare).toHaveBeenCalledWith(
-      expect.objectContaining({ sourceDatabase: "spxtdb1", targetDatabase: "spxtdb6", sourceSchema: "ld", targetSchema: "ld", selectedSourceTables: ["tbq_cx_list_result"], targetTable: "other" }),
-      [{ sourceTable: "tbq_cx_list_result", targetTable: "other" }],
-      expect.any(Object),
-    );
-    expect(openCompare).toHaveBeenCalledWith("comparison");
-    expect(state.isConfigDirty).toBe(false);
-  });
-
-  it("applies case conversion and excludes filtered, unselected and structure-only tables", async () => {
-    const state = mountDialog();
-    const task = savedTask("compare", "spxtdb1");
-    task.config.targetTableNameCase = "upper";
-    const loading = state.loadTaskIntoForm(task);
-    await releaseAll();
-    await loading;
-    startCompare.mockClear();
-    state.compareTransferTable("tbq_cx_list_result");
-    expect(startCompare).toHaveBeenCalledWith(expect.any(Object), [{ sourceTable: "tbq_cx_list_result", targetTable: "TBQ_CX_LIST_RESULT" }], expect.any(Object));
-    state.compareTransferTable("other");
-    state.tableFilters = { tbq_cx_list_result: "id > 5" };
-    state.compareTransferTable("tbq_cx_list_result");
-    state.tableFilters = {};
-    state.transferContent = "structureOnly";
-    state.compareTransferTable("tbq_cx_list_result");
-    expect(startCompare).toHaveBeenCalledOnce();
   });
 });

@@ -207,7 +207,7 @@ import {
   type TransposeScrollAlignment,
 } from "@/lib/dataGrid/dataGridTranspose";
 import { canApplyGridSelectionValue, canDeleteGridRowItem, canEditGridCellDetail, shouldShowQuickEntryDraftRow, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
-import { matchesResultClientFilter, type ResultClientFilter, type ResultClientFilterMode } from "@/lib/dataGrid/gridClientFilter";
+import { compileResultRowFilter, matchesResultClientFilter, type ResultClientFilter, type ResultClientFilterMode } from "@/lib/dataGrid/gridClientFilter";
 import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH, type CellValue } from "@/lib/dataGrid/cellValue";
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
 import { getApplicablePreviewActions, type PreviewAction } from "@/lib/dataGrid/resultPreviewRegistry";
@@ -1545,6 +1545,32 @@ const localColumnFilters = ref<Record<number, Set<string>>>(restoreDataGridLocal
 // (which keeps its server-side WHERE filtering). Keyed by column index so a
 // filter on a second column AND-composes with the first instead of replacing it.
 const resultClientFilters = ref<Record<number, ResultClientFilter>>({});
+const resultRowFilterOpen = ref(false);
+const resultRowFilterInput = ref<HTMLInputElement>();
+const resultRowFilterText = ref("");
+const resultRowFilterRegex = ref(false);
+const settledRowFilterText = ref("");
+watch(resultRowFilterText, (text, _, onCleanup) => {
+  if (!text) {
+    settledRowFilterText.value = "";
+    return;
+  }
+  const timer = setTimeout(() => (settledRowFilterText.value = text), 150);
+  onCleanup(() => clearTimeout(timer));
+});
+const resultRowMatcher = computed(() => (resultRowFilterOpen.value && isResultsContext.value ? compileResultRowFilter(settledRowFilterText.value, resultRowFilterRegex.value) : null));
+const resultRowFilterInvalid = computed(() => resultRowFilterRegex.value && !!settledRowFilterText.value.trim() && !resultRowMatcher.value);
+
+function toggleResultRowFilter() {
+  resultRowFilterOpen.value = !resultRowFilterOpen.value;
+  if (resultRowFilterOpen.value) {
+    nextTick(() => resultRowFilterInput.value?.focus());
+  } else {
+    resultRowFilterText.value = "";
+    focusGrid();
+  }
+}
+
 const canClientFilterResult = computed(() => !canUseWhereSearch.value);
 /** True while at least one in-memory cell filter actually narrows the rows. */
 const hasResultClientFilters = computed(() => canClientFilterResult.value && Object.keys(resultClientFilters.value).length > 0);
@@ -5241,7 +5267,7 @@ function checkInfiniteScroll(scroller: HTMLElement) {
   requestAnimationFrame(() => {
     infiniteScrollCheckScheduled = false;
     // Only trigger when near bottom AND page has changed since last trigger
-    if (!paginationBlocked.value && isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
+    if (!resultRowMatcher.value && !paginationBlocked.value && isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
       lastInfiniteScrollPage = currentPage.value;
       infiniteScrollNextPage();
     }
@@ -5905,6 +5931,9 @@ watch(
   () => props.viewGeneration,
   () => {
     resultClientFilters.value = {};
+    resultRowFilterText.value = "";
+    resultRowFilterRegex.value = false;
+    resultRowFilterOpen.value = false;
   },
 );
 // Watch for edits — auto-refresh preview when panel is open
@@ -7055,6 +7084,14 @@ const clientFilteredRows = computed(() => {
 
 const searchedRowOrder = computed(() => {
   let indices = clientFilteredRows.value;
+  const match = resultRowMatcher.value;
+  if (match) {
+    const rows = props.result.rows;
+    const columns = visibleColumnIndexes.value;
+    // 按显示格式匹配完整文本，保留脱敏和列格式，不受网格绘制长度上限影响。
+    const format = (value: CellValue, column: number) => formatCell(value, column, undefined, false);
+    indices = filterGridRowOrder(indices, (index) => match(rows[index], columns, format));
+  }
   const q = deferredClientSearchText.value;
   if (q && dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data") {
     // Preserve the legacy Ctrl+F behavior when the user chooses row filtering.
@@ -7597,7 +7634,14 @@ const deleteRowDetails = computed(() => {
 });
 
 const hasVisibleRows = computed(() => displayRowCount.value > 0);
-const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data" && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
+watch(resultRowMatcher, () => {
+  clearCellSelection();
+  clearRowSelection();
+  invalidateContextMenuTarget();
+  resetGridVerticalScroll();
+});
+
+const hasActiveFilter = computed(() => !!resultRowMatcher.value || (dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data" && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
 const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : t("grid.noRows")));
 // A TDengine super table is never read without a condition (the SQL builder returns an empty
 // page), so an empty grid there means "add a condition", not "no data".
@@ -17111,7 +17155,8 @@ function buildExtractorContextItems(destination: "copy" | "export" = "copy"): Co
         action: () => {
           // One-off use of the chosen format; do NOT persist it as the default —
           // the saved default stays controlled by the toolbar/settings dialog.
-          const wholeQueryResult = extractor === "sql-updates" && isResultsContext.value && props.databaseType === "mysql" && props.fullExportResult && !hasCompleteLocalResult.value && isSelectingAll.value && selectedCellCount.value === displayRowCount.value * visibleColumns.value.length;
+          const wholeQueryResult =
+            extractor === "sql-updates" && isResultsContext.value && props.databaseType === "mysql" && props.fullExportResult && !resultRowMatcher.value && !hasCompleteLocalResult.value && isSelectingAll.value && selectedCellCount.value === displayRowCount.value * visibleColumns.value.length;
           const scope = wholeQueryResult ? "result" : "selection";
           const fieldOrder = destination === "export" && extractor === "markdown" && isTransposeMode.value ? transposeRows.value.map((row) => row.columnIndex) : undefined;
           void (destination === "copy" ? copyWithExtractor(extractor) : exportWithExtractor(extractor, undefined, scope, fieldOrder));
@@ -17979,6 +18024,20 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <p class="whitespace-nowrap">{{ t("grid.tableDataPreviewLoadPageShortTitle") }}</p>
                 </TooltipContent>
               </Tooltip>
+              <LightTooltip v-if="isResultsContext && hasResultToolbarActionsSlot" :text="t('grid.filterRows')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs"
+                  :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions, 'bg-primary/10 text-primary': resultRowFilterOpen }"
+                  :aria-label="t('grid.filterRows')"
+                  :aria-pressed="resultRowFilterOpen"
+                  @click="toggleResultRowFilter"
+                >
+                  <Filter class="data-grid-topbar-action-icon h-3 w-3" />
+                  <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.filterRows") }}</span>
+                </Button>
+              </LightTooltip>
               <LightTooltip v-if="canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
                 <Button variant="ghost" size="sm" class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs" :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }" :aria-label="t('grid.resultStatistics')" @click="resultStatisticsOpen = true">
                   <ChartColumn class="data-grid-topbar-action-icon h-3 w-3" />
@@ -18040,6 +18099,34 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               </Tooltip>
             </template>
           </DataGridToolbar>
+        </div>
+        <div v-if="resultRowFilterOpen && isResultsContext" class="flex shrink-0 items-center gap-2 border-b bg-muted/20 px-2 py-1 text-xs" data-result-row-filter @keydown.stop @keydown.esc.prevent="toggleResultRowFilter">
+          <input
+            ref="resultRowFilterInput"
+            v-model="resultRowFilterText"
+            type="text"
+            class="h-6 min-w-0 flex-1 rounded border bg-background px-2 outline-none focus:border-primary"
+            :placeholder="t('grid.resultRowFilterPlaceholder')"
+            :aria-label="t('grid.resultRowFilterPlaceholder')"
+            :aria-invalid="resultRowFilterInvalid"
+          />
+          <span v-if="resultRowFilterInvalid" role="alert" class="text-destructive">{{ t("dataGenerate.invalidRegex") }}</span>
+          <span v-else class="hidden shrink-0 text-muted-foreground sm:inline">{{ t("grid.loadedRows", { count: result.rows.length }) }}</span>
+          <button type="button" class="shrink-0 rounded border px-1.5 py-0.5 hover:bg-muted" :class="{ 'border-primary bg-primary/10 text-primary': resultRowFilterRegex }" :aria-pressed="resultRowFilterRegex" @click="resultRowFilterRegex = !resultRowFilterRegex">
+            {{ t("dataGenerate.regex") }}
+          </button>
+          <button
+            type="button"
+            class="shrink-0 hover:text-primary disabled:opacity-50"
+            :disabled="!resultRowFilterText"
+            @click="
+              resultRowFilterText = '';
+              resultRowFilterInput?.focus();
+            "
+          >
+            {{ t("common.clear") }}
+          </button>
+          <button type="button" :aria-label="t('common.close')" class="shrink-0 rounded p-1 hover:bg-muted" @click="toggleResultRowFilter"><X class="h-3.5 w-3.5" /></button>
         </div>
         <slot name="query-workbenches" />
         <DataGridFilterWorkbench

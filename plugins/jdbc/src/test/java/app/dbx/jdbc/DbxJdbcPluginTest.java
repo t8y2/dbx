@@ -3142,6 +3142,7 @@ final class DbxJdbcPluginTest {
                     new String[] { "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "TABLE_TYPE", "REMARKS" },
                     new Object[][] {
                         { "DataLakeCatalog", "ads", "other", "TABLE", null },
+                        { "AnotherCatalog", "dim", "other_catalog", "TABLE", null },
                         { "DataLakeCatalog", "dim", "first", "TABLE", null },
                         { "DataLakeCatalog", "dim", "second", "TABLE", null }
                     }
@@ -3214,11 +3215,11 @@ final class DbxJdbcPluginTest {
             """;
         try {
             JsonNode response = request("getObjectSource", """
-                { "connection": %s, "database": "DataLakeCatalog", "schema": "dim",
+                { "connection": %s, "database": "ExternalCatalog", "schema": "dim",
                   "name": "daily`items", "object_type": "TABLE" }
                 """.formatted(connection));
             assertFalse(response.has("error"), response.toString());
-            assertEquals(List.of("SHOW CREATE TABLE `dim`.`daily``items`"), sql);
+            assertEquals(List.of("SHOW CREATE TABLE `ExternalCatalog`.`dim`.`daily``items`"), sql);
             assertEquals("CREATE TABLE demo (\nid INT)\n", response.path("result").path("source").asText());
         } finally {
             closeAndDeregister(connection, driver);
@@ -3246,7 +3247,7 @@ final class DbxJdbcPluginTest {
                 { "connection": %s, "database": "ods", "name": "daily", "object_type": "MATERIALIZED_VIEW" }
                 """.formatted(connection));
             assertTrue(materialized.has("error"));
-            assertEquals(List.of("SHOW CREATE VIEW `ods`.`active_users`"), sql);
+            assertEquals(List.of("SHOW CREATE VIEW `DataLakeCatalog`.`ods`.`active_users`"), sql);
         } finally {
             closeAndDeregister(connection, driver);
         }

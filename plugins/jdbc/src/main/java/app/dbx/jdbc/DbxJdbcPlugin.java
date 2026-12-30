@@ -3365,16 +3365,24 @@ public final class DbxJdbcPlugin {
             || "com.tencent.cloud.dlc.jdbc.DlcDriver".equalsIgnoreCase(optionalText(connection, "jdbc_driver_class"));
     }
 
-    private static String dlcDatabase(JsonNode connection, String database, String schema) {
+    private record DlcTableScope(String catalog, String database) {}
+
+    private static DlcTableScope dlcTableScope(JsonNode connection, String database, String schema) {
         if (!isDlcConnection(connection)) return null;
-        return emptyToNull(schema) != null ? schema : emptyToNull(database);
+        String selectedSchema = emptyToNull(schema);
+        if (selectedSchema != null) return new DlcTableScope(emptyToNull(database), selectedSchema);
+        String selectedDatabase = emptyToNull(database);
+        return selectedDatabase == null ? null : new DlcTableScope(null, selectedDatabase);
     }
 
-    private static boolean matchesDlcDatabase(ResultSet rs, String database) throws SQLException {
-        if (database == null) return true;
-        // DLC可能忽略筛选参数并返回整个目录，需在分页前核对每行所属库。
+    private static boolean matchesDlcTableScope(ResultSet rs, DlcTableScope scope) throws SQLException {
+        if (scope == null) return true;
+        // DLC can ignore JDBC metadata filters. Check the returned scope before paging.
         String schema = emptyToNull(rs.getString("TABLE_SCHEM"));
-        return database.equals(schema != null ? schema : rs.getString("TABLE_CAT"));
+        String catalog = emptyToNull(rs.getString("TABLE_CAT"));
+        if (schema == null) return scope.database().equals(catalog);
+        return scope.database().equals(schema)
+            && (scope.catalog() == null || catalog == null || scope.catalog().equals(catalog));
     }
 
     private static JsonNode listTables(
@@ -3433,7 +3441,7 @@ public final class DbxJdbcPlugin {
         }
         String catalog = metadataCatalog(database, quirks);
         String schemaPattern = resolveSchemaPattern(meta, database, schema, quirks);
-        String dlc = dlcDatabase(connection, database, schema);
+        DlcTableScope dlc = dlcTableScope(connection, database, schema);
         boolean catalogHadTables = appendTables(result, meta, catalog, schemaPattern, types, filter, limit, offset, dlc);
         if (!catalogHadTables && catalog != null) {
             appendTables(result, meta, null, schemaPattern, types, filter, limit, offset, dlc);
@@ -3541,7 +3549,7 @@ public final class DbxJdbcPlugin {
         if (!kingbase) {
             String[] tableTypes = constrainedJdbcTableTypes(jdbcTableTypes(meta), objectTypes);
             if (tableTypes.length > 0) {
-                String dlc = dlcDatabase(connection, database, schema);
+                DlcTableScope dlc = dlcTableScope(connection, database, schema);
                 appendTableObjects(result, meta, catalog, schemaPattern, schema, tableTypes, dlc);
                 if (result.isEmpty() && catalog != null) {
                     appendTableObjects(result, meta, null, schemaPattern, schema, tableTypes, dlc);
@@ -4059,7 +4067,7 @@ public final class DbxJdbcPlugin {
         String filter,
         int limit,
         int offset,
-        String dlc
+        DlcTableScope dlc
     ) throws SQLException {
         String normalizedFilter = filter == null ? "" : filter.trim().toLowerCase(Locale.ROOT);
         int skipped = 0;
@@ -4067,7 +4075,7 @@ public final class DbxJdbcPlugin {
         boolean found = false;
         try (ResultSet rs = meta.getTables(catalog, schema, "%", types)) {
             while (rs.next()) {
-                if (!matchesDlcDatabase(rs, dlc)) continue;
+                if (!matchesDlcTableScope(rs, dlc)) continue;
                 found = true;
                 String name = rs.getString("TABLE_NAME");
                 String comment = rs.getString("REMARKS");
@@ -4235,11 +4243,11 @@ public final class DbxJdbcPlugin {
         String schemaPattern,
         String schema,
         String[] tableTypes,
-        String dlc
+        DlcTableScope dlc
     ) throws SQLException {
         try (ResultSet rs = meta.getTables(catalog, schemaPattern, "%", tableTypes)) {
             while (rs.next()) {
-                if (!matchesDlcDatabase(rs, dlc)) continue;
+                if (!matchesDlcTableScope(rs, dlc)) continue;
                 ObjectNode item = MAPPER.createObjectNode();
                 item.put("name", rs.getString("TABLE_NAME"));
                 item.put("object_type", rs.getString("TABLE_TYPE"));
@@ -5977,9 +5985,19 @@ public final class DbxJdbcPlugin {
         if (isDlcConnection(connection)) {
             String type = normalizeObjectType(objectType);
             if ("TABLE".equals(type) || "VIEW".equals(type)) {
-                // 只访问所选库，避免失败后改查目录下的同名对象。
+                DlcTableScope scope = dlcTableScope(connection, database, schema);
+                if (scope == null) {
+                    throw new SQLException("Object source requires a DLC database");
+                }
+                // The JDBC URL can point at a different catalog from the selected object.
+                String qualifiedName = qualifiedHiveName(scope.database(), name);
+                if (scope.catalog() != null) {
+                    qualifiedName = quoteHiveBacktickIdentifier(scope.catalog()) + "." + qualifiedName;
+                }
                 String command = "VIEW".equals(type) ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ";
-                return showCreateObjectSource(conn, null, dlcDatabase(connection, database, schema), name, objectType, command);
+                JsonNode source = readShowCreateObjectSource(conn, command + qualifiedName, scope.database(), name, objectType);
+                if (source == null) throw new SQLException("Object source not found");
+                return source;
             }
         }
 
@@ -6440,31 +6458,10 @@ public final class DbxJdbcPlugin {
         SQLException lastError = null;
         for (String candidateSchema : candidates) {
             String sql = command + qualifiedHiveName(candidateSchema, name);
-            try (Statement statement = conn.createStatement();
-                 ResultSet rs = statement.executeQuery(sql)) {
-                StringBuilder source = new StringBuilder();
-                while (rs.next()) {
-                    String line = rs.getString(1);
-                    if (line == null || line.isBlank()) {
-                        continue;
-                    }
-                    if (!source.isEmpty()) {
-                        source.append('\n');
-                    }
-                    source.append(line);
-                }
-                if (source.isEmpty()) {
-                    continue;
-                }
-                if (source.charAt(source.length() - 1) != '\n') {
-                    source.append('\n');
-                }
-                ObjectNode item = MAPPER.createObjectNode();
-                item.put("name", name);
-                item.put("object_type", objectType);
-                putNullable(item, "schema", emptyToNull(schema) != null ? schema : candidateSchema);
-                putNullable(item, "source", source.toString());
-                return item;
+            try {
+                String sourceSchema = emptyToNull(schema) != null ? schema : candidateSchema;
+                JsonNode source = readShowCreateObjectSource(conn, sql, sourceSchema, name, objectType);
+                if (source != null) return source;
             } catch (SQLException error) {
                 lastError = error;
             }
@@ -6474,6 +6471,29 @@ public final class DbxJdbcPlugin {
             throw lastError;
         }
         throw new SQLException("Object source not found");
+    }
+
+    private static JsonNode readShowCreateObjectSource(
+        Connection conn, String sql, String schema, String name, String objectType
+    ) throws SQLException {
+        try (Statement statement = conn.createStatement();
+             ResultSet rs = statement.executeQuery(sql)) {
+            StringBuilder source = new StringBuilder();
+            while (rs.next()) {
+                String line = rs.getString(1);
+                if (line == null || line.isBlank()) continue;
+                if (!source.isEmpty()) source.append('\n');
+                source.append(line);
+            }
+            if (source.isEmpty()) return null;
+            if (source.charAt(source.length() - 1) != '\n') source.append('\n');
+            ObjectNode item = MAPPER.createObjectNode();
+            item.put("name", name);
+            item.put("object_type", objectType);
+            putNullable(item, "schema", schema);
+            putNullable(item, "source", source.toString());
+            return item;
+        }
     }
 
     private static LinkedHashSet<String> hive2DatabaseCandidates(String database, String schema) {

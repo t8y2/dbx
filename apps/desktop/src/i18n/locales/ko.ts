@@ -4624,6 +4624,7 @@ export default withEnglishFallback({
     moveToNewGroup: "새 그룹으로 이동",
     ungrouped: "그룹 없음",
     ungroupedLabel: "기본",
+    bySubnet: "IPv4 서브넷별 그룹화",
     newGroup: "새 그룹...",
     newGroupDefault: "새 그룹",
     deleteGroupConfirmTitle: "그룹 삭제",

@@ -462,6 +462,53 @@ export function moveConnectionToGroup(layout: SidebarLayout, connectionId: strin
   return { ...layout, order };
 }
 
+export function connectionSubnet(host: string, prefix: 8 | 16 | 24): string | undefined {
+  const parts = host.trim().split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) return;
+  return parts.fill("0", prefix / 8).join(".") + "/" + prefix;
+}
+
+/** Place the selected IPv4 connections in top-level folders in one layout update. */
+export function groupConnectionsBySubnet(layout: SidebarLayout, selected: readonly Pick<ConnectionConfig, "id" | "host">[], prefix: 8 | 16 | 24): SidebarLayout {
+  const names = new Map(layout.groups.map((group) => [group.id, group.name]));
+  const targets = new Map<string, string>();
+  for (const entry of layout.order) {
+    const name = names.get(entry.id);
+    if (entry.type === "group" && name && !targets.has(name)) targets.set(name, entry.id);
+  }
+  const groups = [...layout.groups];
+  const order = cloneEntries(layout.order);
+  const destinations = new Map<string, string>();
+  for (const { id, host } of selected) {
+    const subnet = connectionSubnet(host, prefix);
+    if (!subnet) continue;
+    let groupId = targets.get(subnet);
+    if (!groupId) {
+      groupId = uuid();
+      groups.push({ id: groupId, name: subnet, collapsed: false });
+      order.push({ type: "group", id: groupId, children: [] });
+      targets.set(subnet, groupId);
+    }
+    destinations.set(id, groupId);
+  }
+  const removeMoved = (entries: SidebarOrderEntry[], parentId?: string): SidebarOrderEntry[] =>
+    entries.filter((entry) => {
+      if (entry.type === "group") {
+        entry.children = removeMoved(entry.children ?? [], entry.id);
+        return true;
+      }
+      if (!destinations.has(entry.id)) return true;
+      if (destinations.get(entry.id) !== parentId) return false;
+      destinations.delete(entry.id);
+      return true;
+    });
+  const remaining = removeMoved(order);
+  if (!destinations.size) return layout;
+  const roots = new Map(remaining.filter((entry) => entry.type === "group").map((entry) => [entry.id, entry]));
+  for (const [id, groupId] of destinations) roots.get(groupId)!.children!.push({ type: "connection", id });
+  return { groups, order: remaining };
+}
+
 export type DropPosition = "before" | "after" | "inside";
 
 export interface ReorderEntriesOptions {

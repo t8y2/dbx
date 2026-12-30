@@ -46,6 +46,7 @@ import {
   collapseGroupSubtree as collapseGroupSubtreeOp,
   collapseAllGroups as collapseAllGroupsOp,
   moveConnectionToGroup as moveConnectionToGroupOp,
+  groupConnectionsBySubnet,
   mergeSidebarLayout,
   reorderEntry as reorderEntryOp,
   reorderEntries as reorderEntriesOp,
@@ -9846,6 +9847,13 @@ export const useConnectionStore = defineStore("connection", () => {
       expandGroup(group);
       const nextLayout = expandGroupsOp(sidebarLayout.value, expandedGroups);
       if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+    },
+    moveConnectionsBySubnet(ids: string[], prefix: 8 | 16 | 24) {
+      const selected = ids.flatMap((id) => getConfig(id) ?? []);
+      const next = groupConnectionsBySubnet(sidebarLayout.value, selected, prefix);
+      if (next === sidebarLayout.value) return;
+      markSidebarLayoutPlacementsEdited(ids);
+      updateLayoutAndRebuild(next);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

@@ -4660,6 +4660,7 @@ export default withEnglishFallback({
     moveToNewGroup: "Sposta in un Nuovo Gruppo",
     ungrouped: "Non raggruppati",
     ungroupedLabel: "Predefinito",
+    bySubnet: "Raggruppa per sottorete IPv4",
     newGroup: "Nuovo Gruppo...",
     newGroupDefault: "Nuovo Gruppo",
     deleteGroupConfirmTitle: "Elimina Gruppo",

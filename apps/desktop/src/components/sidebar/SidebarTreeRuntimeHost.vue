@@ -122,7 +122,8 @@ import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/dat
 import { canSidebarTreeNodeShowExpander, canTreeNodeExpand, canTreeNodePin } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
-import { connectionGroupDestinationRows } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupDestinationRows, connectionSubnet } from "@/lib/sidebar/sidebarLayout";
+import { releaseConnectionFromMultiSelection } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import {
   hasTableTreeLoadMore,
   isDatabaseVGroupMember,
@@ -8022,6 +8023,23 @@ routeDangerDialog(showDropSchemaConfirm, () =>
   }),
 );
 
+const subnetSelection = ref<string[]>([]);
+const subnetPrefix = ref<8 | 16 | 24>(24);
+const subnetPreview = computed(() =>
+  subnetSelection.value.flatMap((id) => {
+    const config = connectionStore.getConfig(id);
+    const subnet = config && connectionSubnet(config.host, subnetPrefix.value);
+    return config && subnet ? [{ id, name: config.name, subnet }] : [];
+  }),
+);
+
+function confirmSubnetGroups() {
+  const ids = subnetPreview.value.map((entry) => entry.id);
+  connectionStore.moveConnectionsBySubnet(ids, subnetPrefix.value);
+  for (const id of ids) releaseConnectionFromMultiSelection(connectionStore, id);
+  subnetSelection.value = [];
+}
+
 function moveToNewGroup() {
   moveToNewGroupName.value = "";
   showMoveToNewGroupDialog.value = true;
@@ -8568,6 +8586,15 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     }
     items.push({ label: "", separator: true });
     const moveTargets = selectedConnectionMoveTargets(node, selectedTreeNodesInVisibleOrder());
+    if (moveTargets.some((target) => connectionSubnet(connectionStore.getConfig(target.connectionId)?.host ?? "", 24))) {
+      items.push({
+        label: t("connectionGroup.bySubnet"),
+        icon: FolderInput,
+        action: () => {
+          subnetSelection.value = moveTargets.map((target) => target.connectionId);
+        },
+      });
+    }
     const allMoveTargetsInGroup = (groupId: string | null) => moveTargets.length > 0 && moveTargets.every((target) => connectionStore.groupIdForConnection(target.connectionId) === groupId);
     if (availableGroups.value.length > 0 || !allMoveTargetsInGroup(null)) {
       const groupChildren: ContextMenuItem[] = availableGroups.value.map((group) => ({
@@ -10524,6 +10551,35 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
+  <Dialog
+    :open="subnetSelection.length > 0"
+    @update:open="
+      (open) => {
+        if (!open) subnetSelection = [];
+      }
+    "
+  >
+    <DialogContent class="max-w-md">
+      <DialogHeader>
+        <DialogTitle>{{ t("connectionGroup.bySubnet") }}</DialogTitle>
+        <DialogDescription>{{ t("connectionGroup.moveToGroup") }} · {{ subnetPreview.length }} / {{ subnetSelection.length }}</DialogDescription>
+      </DialogHeader>
+      <select v-model.number="subnetPrefix" :aria-label="t('connectionGroup.bySubnet')" class="rounded-md border bg-background p-2 text-sm">
+        <option v-for="prefix in [8, 16, 24]" :key="prefix" :value="prefix">/{{ prefix }}</option>
+      </select>
+      <ul class="max-h-64 overflow-auto text-sm">
+        <li v-for="entry in subnetPreview" :key="entry.id" class="flex justify-between gap-3">
+          <span class="truncate" :title="entry.name">{{ entry.name }}</span
+          ><span class="font-mono">{{ entry.subnet }}</span>
+        </li>
+      </ul>
+      <DialogFooter>
+        <Button variant="outline" @click="subnetSelection = []">{{ t("common.cancel") }}</Button>
+        <Button :disabled="!subnetPreview.length" @click="confirmSubnetGroups">{{ t("common.save") }}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
   <Dialog
     :open="!!aliasDialog"
     @update:open="

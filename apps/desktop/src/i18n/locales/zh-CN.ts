@@ -5052,6 +5052,7 @@ export default withEnglishFallback({
     moveToNewGroup: "移至新分组",
     ungrouped: "取消分组",
     ungroupedLabel: "默认",
+    bySubnet: "按 IPv4 网段分组",
     newGroup: "新建分组...",
     newGroupDefault: "新分组",
     deleteGroupConfirmTitle: "删除分组",

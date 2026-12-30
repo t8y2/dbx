@@ -5131,6 +5131,7 @@ export default {
     moveToNewGroup: "Move to New Group",
     ungrouped: "Ungrouped",
     ungroupedLabel: "Default",
+    bySubnet: "Group by IPv4 subnet",
     newGroup: "New Group...",
     newGroupDefault: "New Group",
     deleteGroupConfirmTitle: "Delete Group",

@@ -4993,6 +4993,7 @@ export default withEnglishFallback({
     moveToNewGroup: "新しいグループに移動",
     ungrouped: "グループなし",
     ungroupedLabel: "既定",
+    bySubnet: "IPv4 サブネットでグループ化",
     newGroup: "新しいグループ...",
     newGroupDefault: "新しいグループ",
     deleteGroupConfirmTitle: "グループを削除",

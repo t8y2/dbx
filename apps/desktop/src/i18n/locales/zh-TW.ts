@@ -4645,6 +4645,7 @@ export default withEnglishFallback({
     moveToNewGroup: "移至新群組",
     ungrouped: "取消群組",
     ungroupedLabel: "預設",
+    bySubnet: "依 IPv4 網段分組",
     newGroup: "新增群組……",
     newGroupDefault: "新群組",
     deleteGroupConfirmTitle: "刪除群組",

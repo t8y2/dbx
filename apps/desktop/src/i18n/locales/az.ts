@@ -3819,6 +3819,7 @@ export default withEnglishFallback({
     selectGroup: "Qrup seç",
     deselectGroup: "Qrupun seçimini ləğv et",
     connectionCount: "Bağlı: {connected} / Cəmi: {total}",
+    bySubnet: "IPv4 alt şəbəkəsinə görə qruplaşdır",
   },
   databaseSearch: {
     title: "Verilənlər bazasında axtar",

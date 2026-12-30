@@ -4823,6 +4823,7 @@ export default withEnglishFallback({
     moveToNewGroup: "Mover para Novo Grupo",
     ungrouped: "Sem grupo",
     ungroupedLabel: "Padrão",
+    bySubnet: "Agrupar por sub-rede IPv4",
     newGroup: "Novo Grupo...",
     newGroupDefault: "Novo Grupo",
     deleteGroupConfirmTitle: "Excluir Grupo",

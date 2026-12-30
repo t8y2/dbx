@@ -4957,6 +4957,7 @@ export default withEnglishFallback({
     moveToNewGroup: "ย้ายไปกลุ่มใหม่",
     ungrouped: "ไม่มีกลุ่ม",
     ungroupedLabel: "ค่าเริ่มต้น",
+    bySubnet: "จัดกลุ่มตามเครือข่ายย่อย IPv4",
     newGroup: "กลุ่มใหม่...",
     newGroupDefault: "กลุ่มใหม่",
     deleteGroupConfirmTitle: "ลบกลุ่ม",

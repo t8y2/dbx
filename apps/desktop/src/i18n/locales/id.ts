@@ -4214,6 +4214,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "Detail SSH tidak dapat dibaca",
   },
   ai: {
+    askStandalone: "Tanya tanpa basis data",
+    askStandaloneHint: "Obrolan sementara. Hanya pesan di jendela ini yang dikirim ke model. SQL tidak dapat dijalankan. Obrolan dihapus saat jendela ditutup.",
     noConfig: "AI belum dikonfigurasi. Silakan atur provider AI Anda di Pengaturan > AI.",
     provider: "Provider",
     providerCustom: "Kustom",

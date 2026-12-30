@@ -5143,6 +5143,8 @@ export default withEnglishFallback({
     noConnections: "没有可选择的连接",
   },
   ai: {
+    askStandalone: "无库问答",
+    askStandaloneHint: "临时对话仅向模型发送本窗口的消息，不执行 SQL。关闭后清空对话。",
     noConfig: "AI 尚未配置。请在 设置 > AI 中配置你的 AI 服务。",
     provider: "提供商",
     providerCustom: "自定义",

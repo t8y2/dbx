@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveComposerDatabaseReset, toggleSelectedDatabase, withDatabaseSelected, type AiComposerScope } from "@/lib/ai/aiComposerDatabases";
+import { resolveComposerDatabaseReset, retargetComposerDatabases, toggleSelectedDatabase, withDatabaseSelected, type AiComposerScope } from "@/lib/ai/aiComposerDatabases";
 
 function scope(overrides: Partial<AiComposerScope> = {}): AiComposerScope {
   return { conversationId: "conv-1", connectionId: "conn-b", namespace: "appdb", ...overrides };
@@ -82,5 +82,25 @@ describe("withDatabaseSelected", () => {
 
   it("keeps the selection when the target is already selected", () => {
     expect(withDatabaseSelected(["appdb", "other"], "appdb")).toEqual(["appdb", "other"]);
+  });
+});
+
+describe("explicit database retargeting (#15272)", () => {
+  it("replaces a sole target on consecutive changes and keeps it through schema updates", () => {
+    const first = retargetComposerDatabases(["a"], "b");
+    expect(first).toEqual(["b"]);
+    const next = retargetComposerDatabases(first, "c");
+    expect(next).toEqual(["c"]);
+    expect(resolveComposerDatabaseReset(scope({ namespace: "b" }), scope({ namespace: "c" }), next)).toBeNull();
+    expect(toggleSelectedDatabase(next, "c", "c")).toBeNull();
+  });
+
+  it("keeps an explicitly selected multi-database context even when a new target is added", () => {
+    const selection = toggleSelectedDatabase(["a"], "b", "a")!;
+    expect(retargetComposerDatabases(selection, "b")).toEqual(["a", "b"]);
+    const expanded = retargetComposerDatabases(selection, "c");
+    expect(expanded).toEqual(["a", "b", "c"]);
+    expect(toggleSelectedDatabase(expanded, "a", "c")).toEqual(["b", "c"]);
+    expect(resolveComposerDatabaseReset(scope(), scope({ conversationId: "other", namespace: "c" }), expanded)).toEqual(["c"]);
   });
 });

@@ -5049,6 +5049,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "ไม่สามารถอ่านข้อมูล SSH ได้",
   },
   ai: {
+    askStandalone: "ถามโดยไม่ใช้ฐานข้อมูล",
+    askStandaloneHint: "แชตชั่วคราว ส่งเฉพาะข้อความในหน้าต่างนี้ให้โมเดล ไม่สามารถเรียกใช้ SQL ได้ เมื่อปิดหน้าต่าง ระบบจะล้างแชต",
     noConfig: "ยังไม่ได้กำหนดค่า AI ตั้งค่า AI Provider ใน Settings > AI",
     provider: "Provider",
     providerCustom: "กำหนดเอง",

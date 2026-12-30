@@ -4759,6 +4759,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "dettagli SSH illeggibili",
   },
   ai: {
+    askStandalone: "Chiedi senza database",
+    askStandaloneHint: "Chat temporanea. Al modello vengono inviati solo i messaggi di questa finestra. Non viene eseguito SQL. La chat viene cancellata alla chiusura.",
     noConfig: "L'AI non è configurata. Configura il tuo provider AI in Impostazioni > AI.",
     provider: "Provider",
     providerCustom: "Personalizzato",

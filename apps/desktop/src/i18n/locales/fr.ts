@@ -4805,6 +4805,8 @@ export default withEnglishFallback({
     searchPlaceholder: "Rechercher des groupes ou connexions",
   },
   ai: {
+    askStandalone: "Question sans base de données",
+    askStandaloneHint: "Discussion temporaire. Seuls les messages de cette fenêtre sont envoyés au modèle. Aucune exécution SQL. La fermeture efface la discussion.",
     noConfig: "L'IA n'est pas configurée. Veuillez configurer votre fournisseur d'IA dans Paramètres > IA.",
     provider: "Fournisseur",
     providerCustom: "Personnalisé",

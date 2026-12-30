@@ -4264,6 +4264,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "Nie można odczytać szczegółów SSH",
   },
   ai: {
+    askStandalone: "Zapytaj bez bazy danych",
+    askStandaloneHint: "Czat tymczasowy. Do modelu trafiają tylko wiadomości z tego okna. Wykonywanie SQL jest niedostępne. Zamknięcie usuwa czat.",
     noConfig: "Nie skonfigurowano AI. Ustaw dostawcę AI w Ustawienia > AI.",
     provider: "Dostawca",
     providerCustom: "Własne",

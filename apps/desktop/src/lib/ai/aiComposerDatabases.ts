@@ -58,3 +58,8 @@ export function withDatabaseSelected(selection: readonly string[], database: str
   if (!database || selection.includes(database)) return [...selection];
   return [...selection, database];
 }
+
+/** Explicit retarget only. Ordinary option refreshes must not discard context. */
+export function retargetComposerDatabases(selection: readonly string[], target: string): string[] {
+  return target && selection.length < 2 ? [target] : withDatabaseSelected(selection, target);
+}

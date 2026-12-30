@@ -4922,6 +4922,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "detalhes SSH ilegíveis",
   },
   ai: {
+    askStandalone: "Perguntar sem banco de dados",
+    askStandaloneHint: "Conversa temporária. Somente as mensagens desta janela são enviadas ao modelo. Não há execução de SQL. A conversa é apagada ao fechar.",
     noConfig: "A AI não está configurada. Configure seu provedor de AI em Configurações > AI.",
     provider: "Provedor",
     providerCustom: "Personalizado",

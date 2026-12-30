@@ -3892,6 +3892,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "SSH detalları oxuna bilmir",
   },
   ai: {
+    askStandalone: "Verilənlər bazası olmadan soruş",
+    askStandaloneHint: "Müvəqqəti söhbət. Modelə yalnız bu pəncərədəki mesajlar göndərilir. SQL icra edilmir. Pəncərə bağlandıqda söhbət silinir.",
     noConfig: "AI konfiqurasiya edilməyib. Lütfən, Parametrlər > AI bölməsində AI provayderinizi quraşdırın.",
     provider: "Provayder",
     providerCustom: "Fərdi",

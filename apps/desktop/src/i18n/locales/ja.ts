@@ -5091,6 +5091,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "SSH 詳細を読み取れません",
   },
   ai: {
+    askStandalone: "データベースなしで質問",
+    askStandaloneHint: "一時チャットです。このウィンドウのメッセージだけをモデルに送信します。SQL は実行できません。閉じると会話が消去されます。",
     noConfig: "AIが設定されていません。設定 > AIでAIプロバイダーを設定してください。",
     provider: "プロバイダー",
     providerCustom: "カスタム",

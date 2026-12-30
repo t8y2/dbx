@@ -4743,6 +4743,8 @@ export default withEnglishFallback({
     noConnections: "沒有可選擇的連線",
   },
   ai: {
+    askStandalone: "無資料庫問答",
+    askStandaloneHint: "臨時對話僅向模型傳送此視窗的訊息，不執行 SQL。關閉後清空對話。",
     noConfig: "AI 尚未設定。請在 設定 > AI 中設定你的 AI 服務。",
     provider: "供應商",
     providerCustom: "自訂",

@@ -4865,6 +4865,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "не удалось прочитать параметры SSH",
   },
   ai: {
+    askStandalone: "Спросить без базы данных",
+    askStandaloneHint: "Временный чат. Модель получает только сообщения из этого окна. Выполнение SQL недоступно. При закрытии чат очищается.",
     noConfig: "ИИ не настроен. Настройте провайдера ИИ в разделе «Настройки > ИИ».",
     provider: "Провайдер",
     providerCustom: "Свой",

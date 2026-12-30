@@ -5222,6 +5222,8 @@ export default {
     noConnections: "No connections available",
   },
   ai: {
+    askStandalone: "Ask without a database",
+    askStandaloneHint: "Temporary chat. Only messages in this window are sent to the model. SQL execution is unavailable. Closing clears the chat.",
     noConfig: "AI is not configured. Please set up your AI provider in Settings > AI.",
     provider: "Provider",
     providerCustom: "Custom",

@@ -4924,6 +4924,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "no se pueden leer los detalles de SSH",
   },
   ai: {
+    askStandalone: "Preguntar sin base de datos",
+    askStandaloneHint: "Chat temporal. Solo se envían al modelo los mensajes de esta ventana. No se ejecuta SQL. Al cerrar se borra el chat.",
     noConfig: "La IA no está configurada. Configura tu proveedor de IA en Ajustes > IA.",
     provider: "Proveedor",
     providerCustom: "Personalizado",

@@ -4716,6 +4716,8 @@ export default withEnglishFallback({
     importSqlarkSshReason_unreadable: "SSH 세부 정보를 읽을 수 없음",
   },
   ai: {
+    askStandalone: "데이터베이스 없이 질문",
+    askStandaloneHint: "임시 채팅입니다. 이 창의 메시지만 모델에 전송되며 SQL은 실행할 수 없습니다. 창을 닫으면 대화가 지워집니다.",
     noConfig: "AI가 구성되지 않았습니다. 설정 > AI에서 AI 공급자를 설정하세요.",
     provider: "공급자",
     providerCustom: "사용자 지정",

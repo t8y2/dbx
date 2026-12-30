@@ -165,7 +165,7 @@ import {
   type CustomPromptContext,
 } from "@/lib/ai/ai";
 import { activeAiRunBinding, aiContextTargetFor, bindingForSnapshot, resolveConversationBinding, resolveExternalSendTarget, sameConversationBinding, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
-import { resolveComposerDatabaseReset, toggleSelectedDatabase, withDatabaseSelected, type AiComposerScope } from "@/lib/ai/aiComposerDatabases";
+import { resolveComposerDatabaseReset, retargetComposerDatabases, toggleSelectedDatabase, withDatabaseSelected, type AiComposerScope } from "@/lib/ai/aiComposerDatabases";
 import type { AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import {
   AI_IMAGE_ATTACHMENT_MAX_BYTES,
@@ -1003,6 +1003,8 @@ const renamingConversationTitle = ref("");
 const renamingConversationInput = ref<HTMLInputElement | null>(null);
 const renamedConversationTitles = reactive(new Map<string, string>());
 const showTemplateSelector = ref(false);
+const AiStandaloneAsk = defineAsyncComponent(() => import("./AiStandaloneAsk.vue"));
+const standaloneAskOpen = ref(false);
 const modeActionOpen = ref(false);
 // A normal-send FIFO run recovered at startup as an editable pending draft.
 // When the user opens that conversation, the draft is loaded into the input
@@ -2926,7 +2928,7 @@ function setDatabaseTarget(database: string) {
   const connection = boundConnection.value;
   if (!connection || !database || isTargetNamespace(database)) return;
   clearContextReferences();
-  selectedDatabases.value = withDatabaseSelected(selectedDatabases.value, database);
+  selectedDatabases.value = retargetComposerDatabases(selectedDatabases.value, database);
   if (resolveAiNamespaceSelection({ database: boundDatabase.value, schema: boundSchema.value }, connection).kind === "schema") {
     void rebindConversation(connection, boundDatabase.value, database);
     return;
@@ -8090,6 +8092,16 @@ async function openExternalUrl(url: string) {
         <div class="resize-handle" @mousedown="startResize"></div>
         <div class="px-2 pb-2 pt-1">
           <div data-ai-composer-context-row :class="['ai-prompt-context-row mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground/80', showAiSchemaSelector && 'ai-prompt-context-row--schema', compactContextControls && 'ai-prompt-context-row--compact']">
+            <button
+              v-if="activeFullConfig && !isCliProvider(activeFullConfig.provider) && !pluginContext"
+              type="button"
+              class="shrink-0 rounded border px-1.5 py-0.5 text-xs hover:bg-muted disabled:opacity-50"
+              :title="t('ai.askStandaloneHint')"
+              :disabled="isGenerating || !!pendingApprovalSteps.length"
+              @click="standaloneAskOpen = true"
+            >
+              {{ t("ai.askStandalone") }}
+            </button>
             <div v-if="pluginContext && !connectionStore.connections.length" class="flex min-w-0 max-w-[14rem] items-center gap-1" data-ai-plugin-context :title="pluginContext.title">
               <ConnectionIcon v-if="pluginContextConnection" :connection="pluginContextConnection" class="h-3 w-3 shrink-0" />
               <Server v-else class="h-3 w-3 shrink-0" />
@@ -8909,6 +8921,7 @@ async function openExternalUrl(url: string) {
     </div>
   </div>
 
+  <AiStandaloneAsk v-if="standaloneAskOpen && activeFullConfig" :config="activeFullConfig" @close="standaloneAskOpen = false" />
   <Dialog
     :open="!!previewImageAttachment"
     @update:open="

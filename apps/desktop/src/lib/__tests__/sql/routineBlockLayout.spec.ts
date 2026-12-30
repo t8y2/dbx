@@ -238,3 +238,38 @@ it("声明对齐在游标和BEGIN处分组，不改执行块内的语句间距",
   expect(result).toMatch(/\n  b {5}items.*;\n  v_sum DECIMAL;\nBEGIN\n  OPEN cur;\n  CLOSE cur;/i);
   expect(await formatSqlText(result, "oracle", options)).toBe(result);
 });
+
+describe("首关键字右对齐的嵌套声明和语句设置", () => {
+  const options = { indentStyle: "tabularRightFirstKeyword" } as const;
+
+  it.each(["oracle", "dameng"] as const)("%s包体在子程序结束后恢复同层声明对齐", async (dialect) => {
+    const source = "CREATE PACKAGE BODY pkg IS PROCEDURE p IS a NUMBER; inner_qty INT; BEGIN NULL; END p; long_name NUMBER; b NUMBER; BEGIN NULL; END pkg;";
+    const result = await formatSqlText(source, dialect, options);
+    expect(result).toContain("\n    a         NUMBER;\n    inner_qty INT;");
+    expect(result).toContain("\n  END p;\n  long_name NUMBER;\n  b         NUMBER;\nBEGIN");
+    expect(tokenStream(result, dialect)).toEqual(tokenStream(source, dialect));
+    expect(await formatSqlText(result, dialect, options)).toBe(result);
+  });
+
+  it.each(["oracle", "dameng"] as const)("%s外层过程在嵌套子程序之后继续对齐声明", async (dialect) => {
+    const source = "CREATE PROCEDURE outer_p AS PROCEDURE inner_p IS x INT; inside_qty INT; BEGIN IF x > 0 THEN NULL; END IF; END inner_p; outer_qty INT; y INT; BEGIN OPEN cur; CLOSE cur; END outer_p;";
+    const result = await formatSqlText(source, dialect, options);
+    expect(result).toContain("\n    x          INT;\n    inside_qty INT;");
+    expect(result).toContain("\n  END inner_p;\n  outer_qty INT;\n  y         INT;\nBEGIN\n  OPEN cur;\n  CLOSE cur;");
+    expect(tokenStream(result, dialect)).toEqual(tokenStream(source, dialect));
+    expect(await formatSqlText(result, dialect, options)).toBe(result);
+  });
+
+  it.each(["oracle", "dameng"] as const)("%s内嵌查询的前置逗号与逻辑运算符换行和独立查询一致", async (dialect) => {
+    const settings = { ...options, commaPosition: "before", logicalOperatorNewline: "none" } as const;
+    const query = "SELECT id, qty FROM items@remote WHERE id > 0 AND qty > 1;";
+    const source = "CREATE PROCEDURE p IS BEGIN " + query + " END;";
+    const expected = await formatSqlText(query, dialect, settings);
+    expect(expected).toMatch(/\n +, qty/);
+    expect(expected).toContain("id > 0 AND qty > 1");
+    const result = await formatSqlText(source, dialect, settings);
+    expect(result).toContain("\n  " + expected.replaceAll("\n", "\n  "));
+    expect(tokenStream(result, dialect)).toEqual(tokenStream(source, dialect));
+    expect(await formatSqlText(result, dialect, settings)).toBe(result);
+  });
+});

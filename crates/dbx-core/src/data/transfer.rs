@@ -4722,24 +4722,29 @@ fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
             .expect("valid constant regex")
     });
     static NOW: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"\A(?:NOW\(\)|(?:CURRENT_TIMESTAMP|LOCALTIMESTAMP)(?:\([0-6]\))?)\z").expect("valid time regex")
+        Regex::new(r"\A(?:NOW\(\)|(?:CURRENT_TIMESTAMP|LOCALTIMESTAMP)(?:\(([0-6])\))?)\z").expect("valid time regex")
     });
     // An offset, `infinity` or a date before Christ would refuse the table.
     static MOMENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r"\A'(?:\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?|\d\d:\d\d:\d\d(?:\.\d+)?)'\z")
             .expect("valid moment regex")
     });
-    let (base, digits) = target_type.split_once('(').unwrap_or((target_type, ""));
+    let (base, precision) =
+        target_type.strip_suffix(')').and_then(|kind| kind.split_once('(')).unwrap_or((target_type, "0"));
     let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
         "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "BLOB" | "LONGBLOB" | "JSON" => None,
         "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
         "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
-        "DATETIME" if NOW.is_match(&value.to_ascii_uppercase()) => Some(match digits {
-            "" => "CURRENT_TIMESTAMP".into(),
-            digits => format!("CURRENT_TIMESTAMP({digits}"),
-        }),
-        "DATETIME" | "DATE" | "TIME" => constant.filter(|value| MOMENT.is_match(value)),
+        "DATETIME" => match NOW.captures(&value.to_ascii_uppercase()) {
+            // Native MySQL timestamp defaults must use the column precision. A
+            // different explicit source precision is an unsupported default.
+            Some(parts) if parts.get(1).is_some_and(|digits| digits.as_str() != precision) => None,
+            Some(_) if precision == "0" => Some("CURRENT_TIMESTAMP".into()),
+            Some(_) => Some(format!("CURRENT_TIMESTAMP({precision})")),
+            None => constant.filter(|value| MOMENT.is_match(value)),
+        },
+        "DATE" | "TIME" => constant.filter(|value| MOMENT.is_match(value)),
         // A backslash is an ordinary character in PostgreSQL's constants.
         _ => constant.map(|value| value.replace('\\', r"\\")),
     }
@@ -6002,25 +6007,6 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             }
         }
         serde_json::Value::String(s) => {
-            // PostgreSQL's text protocol spells bytes `\x…`. These targets know them as `0x…`; those
-            // that read `\x…` themselves, such as Kingbase, keep it.
-            let prefixed = column_type
-                .filter(|_| {
-                    matches!(
-                        db_type,
-                        DatabaseType::Mysql
-                            | DatabaseType::SqlServer
-                            | DatabaseType::Sqlite
-                            | DatabaseType::H2
-                            | DatabaseType::Db2
-                            | DatabaseType::Xugu
-                    )
-                })
-                .filter(|kind| is_binary_transfer_column_type(kind))
-                .and_then(|_| s.strip_prefix(r"\x"))
-                .filter(|hex| is_postgres_bytea_hex_payload(hex))
-                .map(|hex| format!("0x{hex}"));
-            let s = prefixed.as_ref().unwrap_or(s);
             if *db_type == DatabaseType::Db2 {
                 return db2::string_literal(s, column_type);
             }
@@ -15738,6 +15724,38 @@ fn xugu_transfer_projection(columns: &[db::ColumnInfo], clob_indexes: &[usize]) 
     projection.join(", ")
 }
 
+fn normalize_postgres_transfer_bytea(
+    rows: &mut [Vec<serde_json::Value>],
+    columns: &[db::ColumnInfo],
+    source: &DatabaseType,
+    target: &DatabaseType,
+) {
+    if !is_postgres_family_target(source)
+        || !matches!(
+            target,
+            DatabaseType::Mysql
+                | DatabaseType::SqlServer
+                | DatabaseType::Sqlite
+                | DatabaseType::H2
+                | DatabaseType::Db2
+                | DatabaseType::Xugu
+        )
+    {
+        return;
+    }
+    // Text protocol returns \x-prefixed bytea; these targets' binary literal
+    // formatters accept DBX's 0x form. Only source metadata identifies bytes.
+    for (index, _) in columns.iter().enumerate().filter(|(_, column)| column.data_type.eq_ignore_ascii_case("bytea")) {
+        for row in rows.iter_mut() {
+            if let Some(serde_json::Value::String(value)) = row.get_mut(index) {
+                if value.strip_prefix(r"\x").is_some_and(is_postgres_bytea_hex_payload) {
+                    value.replace_range(..2, "0x");
+                }
+            }
+        }
+    }
+}
+
 fn normalize_xugu_transfer_clobs(
     rows: &mut [Vec<serde_json::Value>],
     columns: &[db::ColumnInfo],
@@ -17713,6 +17731,7 @@ where
                     row.clear();
                 }
             }
+            normalize_postgres_transfer_bytea(&mut result.rows, &writable_columns, source_db_type, target_db_type);
             let write_rows = result.rows;
             let elapsed_encode = &mut elapsed_encode;
             let elapsed_write = &mut elapsed_write;
@@ -32045,6 +32064,10 @@ SELECT 1 FROM dual"#
             ("true", "TINYINT(1)", Some("1")),
             ("now()", "DATETIME(6)", Some("CURRENT_TIMESTAMP(6)")),
             ("CURRENT_TIMESTAMP", "DATETIME", Some("CURRENT_TIMESTAMP")),
+            ("CURRENT_TIMESTAMP(0)", "DATETIME", Some("CURRENT_TIMESTAMP")),
+            ("LOCALTIMESTAMP(3)", "DATETIME(3)", Some("CURRENT_TIMESTAMP(3)")),
+            ("LOCALTIMESTAMP(0)", "DATETIME(6)", None),
+            ("CURRENT_TIMESTAMP(6)", "DATETIME(3)", None),
             ("'2024-01-01 00:00:00'::timestamp(3) without time zone", "DATETIME(3)", Some("'2024-01-01 00:00:00'")),
             ("'12:30:00'::time(3) without time zone", "TIME(3)", Some("'12:30:00'")),
             ("'2024-01-01'::date", "DATE", Some("'2024-01-01'")),
@@ -32087,8 +32110,23 @@ SELECT 1 FROM dual"#
             (DatabaseType::Kingbase, "BYTEA", r"'\x00ff10'"),
             (DatabaseType::Mysql, "TEXT", r"'\\x00ff10'"),
         ] {
-            assert_eq!(escape_value_typed(&json!(r"\x00ff10"), &target, Some(kind)), literal, "{target:?}");
+            let columns = [test_column("data", if kind == "TEXT" { "text" } else { "bytea" })];
+            let mut rows = vec![vec![json!(r"\x00ff10")]];
+            normalize_postgres_transfer_bytea(&mut rows, &columns, &DatabaseType::Postgres, &target);
+            assert_eq!(escape_value_typed(&rows[0][0], &target, Some(kind)), literal, "{target:?}");
         }
+    }
+
+    #[test]
+    fn postgres_transfer_bytea_normalization_preserves_source_text_in_binary_targets() {
+        let columns = [test_column("bytes", "bytea"), test_column("text", "text"), test_column("empty", "bytea")];
+        let mut rows = vec![vec![json!(r"\x4142"), json!(r"\x4142"), json!(r"\x")]];
+        normalize_postgres_transfer_bytea(&mut rows, &columns, &DatabaseType::Postgres, &DatabaseType::SqlServer);
+        assert_eq!(rows[0], vec![json!("0x4142"), json!(r"\x4142"), json!("0x")]);
+        assert_eq!(
+            escape_value_typed(&rows[0][1], &DatabaseType::SqlServer, Some("VARBINARY(MAX)")),
+            r"CONVERT(VARBINARY(MAX), N'\x4142')"
+        );
     }
 
     #[test]

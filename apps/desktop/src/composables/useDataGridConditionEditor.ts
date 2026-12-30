@@ -377,19 +377,19 @@ function comparisonOperatorSuggestions(normalizedToken: string, databaseType: Da
   return [...keywordOperators, ...suggestions.filter((suggestion) => !seen.has(suggestion.value))];
 }
 
-function whereSuggestionRole(target: DataGridConditionCompletionTarget, identifierQuote: string | undefined, columns: readonly DataGridConditionColumnOption[]): "field" | "connector" | "operator" | "value" | "is_value" | "is_not_value" | "after_not" | "none" {
+function whereSuggestionRole(target: DataGridConditionCompletionTarget, identifierQuote: string | undefined, columns: readonly DataGridConditionColumnOption[]): "field" | "connector" | "operator" | "value" | "in_value" | "is_value" | "is_not_value" | "after_not" | "none" {
   if (target.insideString) return "none";
   if (target.quotedIdentifier) return "field";
   const prefix = target.value.slice(0, target.from).trimEnd();
   if (WHERE_IS_NOT_OPERATOR_PATTERN.test(prefix)) return "is_not_value";
   if (WHERE_IS_OPERATOR_PATTERN.test(prefix)) return "is_value";
-  // `mi_id IN (v` / `mi_id IN ('a', v` 是值列表，不能提示列名，也不提示单个表达式
+  // `IN` 后先输入左括号，再补全列表内的值。
   if (WHERE_IN_OPERATOR_PATTERN.test(prefix)) return "none";
   if (WHERE_VALUE_OPERATOR_PATTERN.test(prefix)) return "value";
   // 符号比较运算符之后是值位置：`v_id = v` 时不提示列名（issue #10595），
   // 改为按列类型提示日期/布尔表达式。
   if (WHERE_SYMBOLIC_COMPARISON_PATTERN.test(prefix)) return "value";
-  if (insideInValueList(target.value, target.from, identifierQuote)) return "none";
+  if (insideInValueList(target.value, target.from, identifierQuote)) return "in_value";
   if (!prefix || /(?:^|\s)(?:AND|OR)$/i.test(prefix) || /[,(+\-*/~]$/.test(prefix)) return "field";
   if (/(?:^|\s)NOT$/i.test(prefix)) return "after_not";
   if (isColumnReferencePosition(prefix, columns)) return "operator";
@@ -550,6 +550,7 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     const seen = new Set<string>();
     const isKeywordSupported = (keyword: string) => isConditionKeywordSupported(keyword, toValue(options.databaseType));
     if (role === "operator") return comparisonOperatorSuggestions(normalizedToken, toValue(options.databaseType));
+    if (role === "in_value") return postgresWhereFunctionSuggestions(target, normalizedToken);
     if (role === "value") {
       const values = valueSuggestions(target, columns);
       const existingValues = new Set(values.map((suggestion) => suggestion.value.toLowerCase()));

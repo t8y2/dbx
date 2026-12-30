@@ -18,16 +18,19 @@ describe("PostgreSQL WHERE function completion", () => {
   it.each([
     ["lo", 2, "LOWER()", "LOWER()", 6],
     ["id = ex", 7, "EXTRACT()", "id = EXTRACT()", 13],
+    ["id IN (ro", 9, "ROUND()", "id IN (ROUND()", 13],
+    ["id NOT IN (1, ro", 16, "ROUND()", "id NOT IN (1, ROUND()", 20],
     ["lower(name)", 5, "LOWER()", "LOWER(name)", 5],
     ["no", 2, "NOW()", "NOW()", 5],
   ] as const)("completes %s at %d", async (input, position, functionLabel, expectedValue, expectedCaret) => {
     const value = ref<string>(input);
     const selectionStart = ref<number>(position);
     const selectionEnd = ref<number>(position);
-    const editor = useDataGridConditionEditor({ kind: "where", value, selectionStart, selectionEnd, historyScope: {}, databaseType: "postgres", columns: ["id"] });
+    const editor = useDataGridConditionEditor({ kind: "where", value, selectionStart, selectionEnd, historyScope: {}, databaseType: "postgres", columns: ["id", "rounding"] });
     editor.scheduleSuggestions(value.value);
 
     await vi.waitFor(() => expect(editor.suggestions.value.map((suggestion) => suggestion.value)).toContain(functionLabel));
+    expect(editor.suggestions.value.some((suggestion) => suggestion.kind === "column")).toBe(false);
     expect(editor.highlightedIndex.value).toBe(-1);
     expect(editor.accept(editor.suggestions.value.findIndex((suggestion) => suggestion.value === functionLabel))).toBe(true);
     expect([value.value, selectionStart.value, selectionEnd.value]).toEqual([expectedValue, expectedCaret, expectedCaret]);
@@ -35,9 +38,11 @@ describe("PostgreSQL WHERE function completion", () => {
 
   it.each([
     ["where", "mysql", "lo"],
+    ["where", "mysql", "id IN (lo"],
     ["orderBy", "postgres", "lo"],
     ["where", "postgres", '"lo'],
     ["where", "postgres", "id = 'lo"],
+    ["where", "postgres", "id IN ('lo"],
     ["where", "postgres", "array_a"],
   ] as const)("keeps %s on %s free of function matches for %s", async (kind, databaseType, input) => {
     const value = ref<string>(input);

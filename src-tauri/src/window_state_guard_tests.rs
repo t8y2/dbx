@@ -305,7 +305,10 @@ fn restores_small_window_only_when_enabled() {
     assert_eq!(restore_geometry(None, Some(&state), &monitors, true), Some(stored));
     assert_eq!(sane_window_size((960, 720), 2.0, true), (960, 720));
     assert_eq!(sane_window_size((960, 720), 2.0, false), (2560, 1600));
-    assert_eq!(sane_window_size((0, 0), 2.0, true), (2560, 1600));
+    for minimized in [(0, 0), (160, 28), (440, 68), (1280, 0), (0, 800)] {
+        assert_eq!(sane_window_size(minimized, 1.0, true), (1280, 800));
+        assert_eq!(sane_window_size(minimized, 2.0, true), (2560, 1600));
+    }
 }
 
 #[test]

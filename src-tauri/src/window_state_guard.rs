@@ -104,7 +104,7 @@ impl WindowGeometry {
 /// The window-state plugin caches `Resized` events without a non-zero check, so
 /// a transient 0x0 or minimized-sized event can end up in the state file, and
 /// `set_size` does not enforce a minimum size. When the user opts out of the
-/// configured lower bound, still reject zero dimensions.
+/// configured lower bound, still reject minimized frames during recovery.
 pub(crate) fn sane_window_size(saved: (u32, u32), default_scale: f64, allow_small: bool) -> (u32, u32) {
     let scale = if default_scale.is_finite() && default_scale >= 1.0 { default_scale } else { 1.0 };
     let (width, height) =
@@ -217,8 +217,14 @@ fn restore_geometry(
 
 /// `sane_window_size` for a size already in points.
 fn sane_logical_size(width: f64, height: f64, allow_small: bool) -> (f64, f64) {
+    // A minimized frame can be a non-zero title strip. Apply this sanity check
+    // only on restore, never as a live constraint on a tiling manager.
+    const MIN_RESTORABLE_EDGE: f64 = 96.0;
+    if allow_small && (width < MIN_RESTORABLE_EDGE || height < MIN_RESTORABLE_EDGE) {
+        return (f64::from(DEFAULT_WINDOW_SIZE.0), f64::from(DEFAULT_WINDOW_SIZE.1));
+    }
     let sane = |value: f64, min: u32, default: u32| {
-        if value.is_finite() && (value >= f64::from(min) || (allow_small && value >= 1.0)) {
+        if value.is_finite() && (allow_small || value >= f64::from(min)) {
             value
         } else {
             f64::from(default)

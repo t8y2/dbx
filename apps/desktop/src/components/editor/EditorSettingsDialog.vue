@@ -13136,7 +13136,9 @@ onUnmounted(() => {
                       <X class="h-4 w-4" />
                     </Button>
                   </div>
-                  <p class="text-xs text-muted-foreground">{{ t("settings.damengClientBinDirDescription") }}</p>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.damengClientBinDirDescription") }} <button type="button" class="text-primary underline" @click="openExternalUrl('https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html')">{{ t("settings.damengDownloads") }}</button>
+                  </p>
                 </div>
                 <div v-if="!isWeb" data-settings-search-id="data-export-auto-open-folder" :class="['flex items-start justify-between gap-3', settingsSearchTargetClass('data-export-auto-open-folder')]">
                   <div class="space-y-0.5">

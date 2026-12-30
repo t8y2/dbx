@@ -6,19 +6,23 @@ import en from "@/i18n/locales/en";
 import DamengDumpDialog from "../DamengDumpDialog.vue";
 import OracleDatapumpDialog from "../OracleDatapumpDialog.vue";
 
-const { save } = vi.hoisted(() => ({ save: vi.fn() }));
+const { save, settings, resolveTool } = vi.hoisted(() => ({ save: vi.fn(), resolveTool: vi.fn(), settings: { editorSettings: { damengClientBinDir: "/opt/dmdbms/bin" }, requestSettingsNavigation: vi.fn(), updateEditorSettingsAndPersist: vi.fn() } }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save, open: vi.fn() }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/lib/backend/api", () => ({ listOracleDatapumpDirectories: async () => [] }));
+vi.mock("@/lib/backend/api", () => ({ resolveDamengDumpTool: resolveTool, listOracleDatapumpDirectories: async () => [] }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig: () => undefined, ensureConnected: async () => {} }) }));
-vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { damengClientBinDir: "/opt/dmdbms/bin" } }) }));
+vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => settings }));
 
 // The suite runs in Asia/Shanghai, where this instant is already 02:47 on the next day.
 beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T18:47:09Z") }));
 afterEach(() => {
   vi.useRealTimers();
   save.mockReset();
+  settings.editorSettings.damengClientBinDir = "/opt/dmdbms/bin";
+  settings.requestSettingsNavigation.mockClear();
+  settings.updateEditorSettingsAndPersist.mockClear();
+  resolveTool.mockReset();
 });
 
 function mountDialog(dialog: Component, mode: "export" | "import") {
@@ -42,4 +46,22 @@ it("suggests a Dameng dump file name in local time", async () => {
   });
   choose.click();
   await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "MONDATA-2026-12-28-02-47-09.dmp" })));
+});
+
+it.each(["export", "import"] as const)("checks candidates without saving and links directly to the %s tool setting", async (mode) => {
+  settings.editorSettings.damengClientBinDir = "";
+  resolveTool.mockResolvedValue("tool");
+  mountDialog(DamengDumpDialog, mode);
+  const choose = await vi.waitFor(() => {
+    const button = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.includes("Use and save"));
+    expect(button).toBeTruthy();
+    return button!;
+  });
+  expect(resolveTool).toHaveBeenCalledWith(expect.any(String), mode);
+  expect(settings.updateEditorSettingsAndPersist).not.toHaveBeenCalled();
+  choose.click();
+  await vi.waitFor(() => expect(settings.updateEditorSettingsAndPersist).toHaveBeenCalledOnce());
+  const jump = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.settings.damengClientBinDir);
+  jump!.click();
+  expect(settings.requestSettingsNavigation).toHaveBeenCalledWith("data", "data-dameng-client-bin-dir");
 });

@@ -29,6 +29,59 @@ const readonly = computed(() => !exporting.value && connectionIsEffectivelyReadO
 const binDir = computed(() => settingsStore.editorSettings.damengClientBinDir.trim());
 const toolMissing = computed(() => !binDir.value);
 
+const clients = ref<string[]>([]);
+const choosingClient = ref(false);
+const timeline = ref<{ stage: string; time: string }[]>([]);
+const elapsed = ref(0);
+function stage(label: string) {
+  timeline.value.push({ stage: label, time: dayjs().format("HH:mm:ss") });
+}
+function configureClient() {
+  if (running.value || confirming.value || choosingClient.value) return;
+  open.value = false;
+  settingsStore.requestSettingsNavigation("data", "data-dameng-client-bin-dir");
+}
+async function selectClient(path?: string) {
+  if (!open.value || running.value || confirming.value || choosingClient.value) return;
+  const current = generation;
+  choosingClient.value = true;
+  error.value = "";
+  try {
+    const chosen = path ?? (await (await import("@tauri-apps/plugin-dialog")).open({ directory: true, multiple: false, title: t("settings.damengClientBinDirChoose") }));
+    if (current !== generation || typeof chosen !== "string") return;
+    await api.resolveDamengDumpTool(chosen, props.mode);
+    if (current === generation) await settingsStore.updateEditorSettingsAndPersist({ damengClientBinDir: chosen });
+  } catch (cause) {
+    if (current === generation) error.value = String(cause instanceof Error ? cause.message : cause);
+  } finally {
+    choosingClient.value = false;
+  }
+}
+watch(
+  () => [open.value, props.mode, binDir.value] as const,
+  async ([visible, mode, configured], _, onCleanup) => {
+    clients.value = [];
+    if (!visible || !desktop || configured) return;
+    let stale = false;
+    onCleanup(() => {
+      stale = true;
+    });
+    // Check a small set of absolute local paths. Never execute a candidate or save it automatically.
+    const candidates = /Win/i.test(navigator.platform) ? ["C:/dmdbms/bin", "D:/dmdbms/bin", "C:/dm8/bin", "D:/dm8/bin"] : ["/opt/dmdbms/bin", "/opt/dm8/bin", "/dm8/bin", "/dmdbms/bin"];
+    const matches = await Promise.all(
+      candidates.map(async (dir) => {
+        try {
+          await api.resolveDamengDumpTool(dir, mode);
+          return dir;
+        } catch {
+          return "";
+        }
+      }),
+    );
+    if (!stale) clients.value = matches.filter(Boolean);
+  },
+  { immediate: true },
+);
 const filePath = ref("");
 const schemas = ref(props.database);
 const tables = ref("");
@@ -51,6 +104,7 @@ const canStart = computed(
   () =>
     desktop &&
     !toolMissing.value &&
+    !choosingClient.value &&
     !running.value &&
     !confirming.value &&
     !readonly.value &&
@@ -106,6 +160,7 @@ async function start() {
   if (!canStart.value) return;
   confirming.value = true;
   const current = ++generation;
+  let clock: ReturnType<typeof setInterval> | undefined;
   error.value = "";
   progress.value = null;
   try {
@@ -123,12 +178,22 @@ async function start() {
     running.value = true;
     confirming.value = false;
     step.value = "result";
+    timeline.value = [];
+    elapsed.value = 0;
+    const started = performance.now();
+    clock = setInterval(() => {
+      if (current !== generation) clearInterval(clock);
+      else elapsed.value = Math.floor((performance.now() - started) / 1000);
+    }, 1000);
+    stage(t("settings.damengConnecting"));
     taskId.value = uuid();
     await connectionStore.ensureConnected(props.connectionId);
     if (current !== generation) return;
+    stage(t("settings.damengResolving"));
     const toolPath = await api.resolveDamengDumpTool(binDir.value, props.mode);
     if (current !== generation) return;
     const remapSchema: [string, string] | null = !exporting.value && remapFrom.value.trim() ? [remapFrom.value.trim(), remapTo.value.trim() || remapFrom.value.trim()] : null;
+    stage(t("damengDump.running"));
     progress.value = await api.startDamengDump(
       {
         taskId: taskId.value,
@@ -148,8 +213,10 @@ async function start() {
   } catch (cause) {
     if (current === generation) error.value = String(cause instanceof Error ? cause.message : cause);
   } finally {
+    clearInterval(clock);
     confirming.value = false;
-    if (current === generation) {
+    if (current === generation && running.value) {
+      stage(t(progress.value?.status === "done" ? "damengDump.done" : progress.value?.status === "cancelled" ? "damengDump.cancelled" : "damengDump.failed"));
       running.value = false;
       cancelling.value = false;
     }
@@ -189,6 +256,16 @@ function close() {
         <div v-if="toolMissing" class="text-xs text-amber-600">
           {{ t("damengDump.binDirMissing") }}
           <span class="block text-muted-foreground">{{ t("damengDump.binDirSettingHint") }}</span>
+        </div>
+        <div v-if="desktop && step === 'configure'" class="space-y-2">
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" :disabled="choosingClient || confirming" @click="configureClient">{{ t("settings.damengClientBinDir") }}</Button>
+            <Button size="sm" variant="outline" :disabled="choosingClient || confirming" @click="selectClient()">{{ t("settings.damengClientBinDirChoose") }}</Button>
+          </div>
+          <p v-if="binDir" class="break-all font-mono text-xs text-muted-foreground">{{ binDir }}</p>
+          <div v-for="dir in clients" :key="dir">
+            <Button variant="outline" size="sm" :disabled="choosingClient || confirming" @click="selectClient(dir)">{{ t("settings.damengUseClient", { dir }) }}</Button>
+          </div>
         </div>
         <div class="flex items-start gap-2 text-xs text-muted-foreground">
           <ShieldAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{{ t("damengDump.passwordOnArgv") }}</span>
@@ -235,10 +312,12 @@ function close() {
           </div>
         </template>
         <template v-else>
-          <div class="flex items-center gap-2 font-medium">
-            <Loader2 v-if="running || !progress" class="h-4 w-4 animate-spin" />{{ running ? t("damengDump.running") : progress?.status === "done" ? t("damengDump.done") : progress?.status === "cancelled" ? t("damengDump.cancelled") : t("damengDump.failed") }}
-          </div>
+          <div class="flex items-center gap-2 font-medium"><Loader2 v-if="running" class="h-4 w-4 animate-spin" />{{ running ? t("damengDump.running") : progress?.status === "done" ? t("damengDump.done") : progress?.status === "cancelled" ? t("damengDump.cancelled") : t("damengDump.failed") }}</div>
           <div class="break-all text-xs text-muted-foreground">{{ filePath }}</div>
+          <p v-if="running" class="tabular-nums">{{ t("damengDump.elapsed") }} {{ elapsed }}s</p>
+          <ol class="space-y-1 text-xs text-muted-foreground" aria-live="polite">
+            <li v-for="(item, i) in timeline" :key="i">{{ item.time }} · {{ item.stage }}</li>
+          </ol>
           <dl v-if="progress" class="grid grid-cols-2 gap-3 border-y py-3 text-xs">
             <dt>{{ t("damengDump.elapsed") }}</dt>
             <dd class="text-right tabular-nums">{{ progress.elapsedSeconds ?? "-" }}</dd>

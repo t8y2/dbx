@@ -962,3 +962,15 @@ it.each([
 ] as const)("uses the effective Kyuubi engine in %s with %s", (connection_string, url_params, expected) => {
   expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", connection_string, url_params }, "app")).toBe(expected);
 });
+
+it("uses the reported Kingbase mode for custom JDBC without changing transport", () => {
+  const connection = { db_type: "jdbc" as const, connection_string: "jdbc:kingbase8://example.test/demo" };
+  expect(effectiveDatabaseTypeForConnection(connection)).toBe("kingbase");
+  expect(codeMirrorSqlDialectForConnection(connection)).toBe("postgres");
+  for (const mode of ["mysql", "oracle", "sqlserver", "postgres"] as const) {
+    const config = { ...connection, database_info: { compatibilityMode: mode } };
+    expect(kingbaseSqlDatabaseType(config)).toBe(mode);
+    expect(effectiveDatabaseTypeForConnection(config)).toBe("kingbase");
+    expect(config.db_type).toBe("jdbc");
+  }
+});

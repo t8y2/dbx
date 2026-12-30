@@ -1,4 +1,8 @@
 [
+  ["jdbc:kingbase8://server:54321/postgres", "jdbc", "kingbase"],
+  ["jdbc:kingbase://server/test", "jdbc", "kingbase"],
+  ["", "jdbc", "kingbase", "com.kingbase8.Driver"],
+  ["jdbc:postgresql://server/kingbase", "jdbc", "postgres"],
   ["", "", "sqlserver", "net.sourceforge.jtds.jdbc.Driver"],
   ["__DBX_SAVED_CREDENTIAL__:connection", "", "sqlserver", " NET.SOURCEFORGE.JTDS.JDBC.DRIVER "],
   ["jdbc:jtds:sybase://db", "", "sqlserver", "net.sourceforge.jtds.jdbc.Driver"],

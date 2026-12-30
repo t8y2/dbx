@@ -289,7 +289,7 @@ export function quoteFoldingDatabaseTypeForConnection(connection?: JdbcDialectCo
 
 /** SQL syntax only: never use this mapping for transport, catalogs or capabilities. */
 export function kingbaseSqlDatabaseType(connection?: JdbcDialectConnection): "mysql" | "postgres" | "oracle" | "sqlserver" | undefined {
-  if (connection?.db_type !== "kingbase") return undefined;
+  if (!connection || effectiveDatabaseTypeForConnection(connection) !== "kingbase") return undefined;
   const mode = connection.database_info?.compatibilityMode?.trim().toLowerCase();
   switch (mode) {
     case "pg":

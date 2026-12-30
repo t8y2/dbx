@@ -2889,6 +2889,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Bazı uzun metin/JSON değerleri görüntülenirken kısaltılır; arama yalnızca yüklenmiş hücre metnini kapsar ve bazı eşleşmeleri kaçırabilir.",
     searchOrWhere: "Arayın veya bir WHERE yan tümcesi girin...",
     applyWhere: "WHERE Uygula",
+    openProjectionQuery: "SELECT sütunlarını veya ifadelerini yeni bir sorguda aç",
     filterRows: "Satırları filtrele",
     filterAllRows: "Tüm satırlar",
     filterChangedRows: "Değişen",
@@ -3316,7 +3317,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
-    openProjectionQuery: "SELECT sütunlarını veya ifadelerini yeni bir sorguda aç",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

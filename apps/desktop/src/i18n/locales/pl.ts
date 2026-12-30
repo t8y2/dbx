@@ -3255,6 +3255,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Niektóre długie wartości tekstowe lub JSON są skrócone na ekranie; wyszukiwanie obejmuje tylko wczytaną zawartość komórek i może pomijać dopasowania.",
     searchOrWhere: "Wyszukaj lub wpisz warunek WHERE...",
     applyWhere: "Zastosuj WHERE",
+    openProjectionQuery: "Otwórz kolumny lub wyrażenia SELECT w nowym zapytaniu",
     filterRows: "Filtruj wiersze",
     filterAllRows: "Wszystkie wiersze",
     filterChangedRows: "Zmieniono",
@@ -3694,7 +3695,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
-    openProjectionQuery: "Otwórz kolumny lub wyrażenia SELECT w nowym zapytaniu",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

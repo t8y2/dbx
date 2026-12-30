@@ -3892,6 +3892,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "ค่า Text/JSON ยาวบางรายการถูกตัดเพื่อแสดงผล การค้นหาครอบคลุมเฉพาะข้อความเซลล์ที่โหลดและอาจพลาดรายการที่ตรงกัน",
     searchOrWhere: "ค้นหา หรือป้อน WHERE Clause...",
     applyWhere: "ใช้ WHERE",
+    openProjectionQuery: "เปิดคอลัมน์หรือนิพจน์ SELECT ในคิวรีใหม่",
     filterRows: "กรองแถว",
     filterAllRows: "แถวทั้งหมด",
     filterChangedRows: "เปลี่ยนแปลงแล้ว",
@@ -4439,7 +4440,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
-    openProjectionQuery: "เปิดคอลัมน์หรือนิพจน์ SELECT ในคิวรีใหม่",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

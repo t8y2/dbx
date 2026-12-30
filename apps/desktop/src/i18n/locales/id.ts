@@ -3197,6 +3197,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Beberapa nilai teks/JSON yang panjang dipotong untuk tampilan; pencarian hanya mencakup teks sel yang dimuat dan mungkin melewatkan kecocokan.",
     searchOrWhere: "Cari, atau masukkan klausa WHERE...",
     applyWhere: "Terapkan WHERE",
+    openProjectionQuery: "Buka kolom atau ekspresi SELECT dalam kueri baru",
     filterRows: "Filter baris",
     filterAllRows: "Semua baris",
     filterChangedRows: "Berubah",
@@ -3640,7 +3641,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
-    openProjectionQuery: "Buka kolom atau ekspresi SELECT dalam kueri baru",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

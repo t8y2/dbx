@@ -1373,6 +1373,17 @@ impl McpScope {
         self.group_ids.is_some() || self.group_paths.is_some()
     }
 
+    /// Apply the same launch restrictions to a connection selected outside the MCP router (e.g. CLI).
+    pub fn allows_connection(
+        &self,
+        layout: &dbx_core::mcp_policy::McpGroupLayout,
+        connection: &dbx_core::models::connection::ConnectionConfig,
+    ) -> bool {
+        self.validate_group_paths(layout).is_ok()
+            && self.matches_group(layout.connections.get(&connection.id))
+            && (!self.connection_scope_enabled() || self.matches(connection))
+    }
+
     fn validate_group_paths(&self, layout: &dbx_core::mcp_policy::McpGroupLayout) -> Result<(), String> {
         // Two sibling groups can have the same display name. Never silently
         // widen a path selector to both groups; stable IDs disambiguate them.
@@ -9570,7 +9581,7 @@ fn escape_cell(value: &str) -> String {
 /// actually present on this connection; if both exist, neither may widen the
 /// other. In particular a selected v1 database must not be checked against an
 /// empty dbIndex allowlist, nor may its per-database level be skipped.
-fn redis_database_access(
+pub fn redis_database_access(
     access: &dbx_core::mcp_access::McpAccessPolicy,
     group_ids: &[String],
     connection_id: &str,

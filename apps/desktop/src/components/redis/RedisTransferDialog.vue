@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { computed, onBeforeUnmount, watch, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowRight, Check, Database, FileArchive, FileJson, FileSpreadsheet, FolderOpen, Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { redisListDatabases, type RedisDatabaseInfo } from "@/lib/backend/api";
 import { quoteRedisKeyRaw } from "@/lib/redis/redisCommandPreview";
 import { redisDatabaseLabel } from "@/lib/redis/redisDatabaseAlias";
-import { parseRedisBackup, runRedisTransfer, TRANSFER_FILE_LIMIT, type BackupEntry, type TransferFormat, type TransferMode, type TransferSummary } from "@/lib/redis/redisTransfer";
+import { redisCopyRevision, redisCopyTarget, sameRedisEndpoint, parseRedisBackup, runRedisTransfer, TRANSFER_FILE_LIMIT, type BackupEntry, type TransferFormat, type TransferMode, type TransferSummary } from "@/lib/redis/redisTransfer";
 
 const props = defineProps<{ connectionId: string; db: number; aliases?: Record<string, string>; mode: TransferMode; keyRaws: string[]; readOnly: boolean }>();
 const emit = defineEmits<{ close: []; changed: [number[]] }>();
@@ -22,7 +23,18 @@ const formats = [
 const format = ref<TransferFormat>("backup");
 const databases = shallowRef<RedisDatabaseInfo[]>([]);
 const target = ref<string>();
+const store = useConnectionStore();
+const destinationId = ref(props.connectionId);
+const connections = computed(() => store.connections.filter((conn) => conn.id === props.connectionId || (redisCopyTarget(conn) && store.connectedIds.has(conn.id))));
+const remote = computed(() => props.mode === "copy" && destinationId.value !== props.connectionId);
+const destination = computed(() => connections.value.find((conn) => conn.id === destinationId.value));
+const destinationLabel = (db: number) => redisDatabaseLabel(db, remote.value ? destination.value?.redis_database_aliases : props.aliases);
+let generation = 0;
+let listedRevision: string | undefined;
+const copyRevision = () => (remote.value ? redisCopyRevision(store, props.connectionId, destinationId.value) : undefined);
 const replace = ref(false);
+const confirmedDestination = ref("");
+const targetLabel = computed(() => confirmedDestination.value || (remote.value ? (destination.value?.name ?? "") + " · " : "") + destinationLabel(Number(target.value)));
 const fileInput = ref<HTMLInputElement>();
 const fileName = ref("");
 const entries = shallowRef<BackupEntry[]>([]);
@@ -33,22 +45,51 @@ const progress = ref(0);
 const summary = ref<TransferSummary>();
 const controller = new AbortController();
 const count = computed(() => (props.mode === "restore" ? entries.value.length : props.keyRaws.length));
-const allowed = computed(() => !loading.value && !running.value && !summary.value && count.value > 0 && (!props.readOnly || props.mode === "export") && (!crossDb || target.value != null));
+const allowed = computed(() => !loading.value && !running.value && !summary.value && count.value > 0 && (!props.readOnly || props.mode === "export") && (!crossDb || (databases.value.some((item) => String(item.db) === target.value) && (!remote.value || !!destination.value))));
 const singleKey = computed(() => (props.keyRaws.length === 1 ? quoteRedisKeyRaw(props.keyRaws[0]) : undefined));
 const dbLabel = (db: number) => redisDatabaseLabel(db, props.aliases);
 
-onMounted(async () => {
-  if (!crossDb) return;
-  try {
-    databases.value = (await redisListDatabases(props.connectionId)).filter((item) => item.db !== props.db);
-    if (!databases.value.length) error.value = t("redisTransfer.unavailable");
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loading.value = false;
-  }
+watch(
+  [destinationId, copyRevision, () => props.db, () => props.connectionId],
+  async () => {
+    const run = ++generation;
+    if (!crossDb || running.value || summary.value) return;
+    const id = destinationId.value;
+    const revision = copyRevision();
+    listedRevision = undefined;
+    target.value = undefined;
+    databases.value = [];
+    error.value = "";
+    replace.value = false;
+    try {
+      if (remote.value && !revision) {
+        error.value = t("redisTransfer.unavailable");
+        return;
+      }
+      loading.value = true;
+      const list = await redisListDatabases(id);
+      if (generation !== run) return;
+      if (revision !== copyRevision()) {
+        error.value = t("redisTransfer.unavailable");
+        return;
+      }
+      listedRevision = revision;
+      const excludeSource = !remote.value || sameRedisEndpoint(store.getConfig(props.connectionId), destination.value);
+      databases.value = list.filter((item) => Number.isSafeInteger(item.db) && item.db >= 0 && (!excludeSource || item.db !== props.db));
+      if (!databases.value.length) error.value = t("redisTransfer.unavailable");
+    } catch (e) {
+      if (generation !== run) return;
+      error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (generation === run) loading.value = false;
+    }
+  },
+  { immediate: true, flush: "sync" },
+);
+onBeforeUnmount(() => {
+  generation++;
+  controller.abort();
 });
-onBeforeUnmount(() => controller.abort());
 
 async function pickFile() {
   const input = fileInput.value;
@@ -74,15 +115,31 @@ async function pickFile() {
 
 async function execute() {
   if (!allowed.value) return;
+  const run = generation;
+  const revision = listedRevision;
+  const targetDb = Number(target.value);
+  const dest = remote.value ? { id: destinationId.value, writable: () => run === generation && !!revision && revision === copyRevision() && !props.readOnly } : undefined;
+  if (dest && !dest.writable()) {
+    target.value = undefined;
+    replace.value = false;
+    databases.value = [];
+    error.value = t("redisTransfer.unavailable");
+    return;
+  }
+  if (crossDb) confirmedDestination.value = targetLabel.value;
   running.value = true;
-  const { mode, connectionId, db, keyRaws: keys } = props;
+  const { mode, connectionId, db } = props;
+  const keys = [...props.keyRaws];
   const options = { connectionId, db, signal: controller.signal, progress: (n: number) => (progress.value = n) };
   try {
     if (mode === "restore") summary.value = await runRedisTransfer({ ...options, mode, entries: entries.value, replace: replace.value });
     else if (mode === "export") summary.value = await runRedisTransfer({ ...options, mode, keys, format: format.value });
-    else summary.value = await runRedisTransfer({ ...options, mode, keys, target: Number(target.value), replace: replace.value });
+    else summary.value = await runRedisTransfer({ ...options, mode, keys, destination: dest, target: targetDb, replace: replace.value });
     if (mode !== "export" && (summary.value.applied || summary.value.error)) {
-      emit("changed", mode === "restore" ? [db] : mode === "move" ? [db, Number(target.value)] : [Number(target.value)]);
+      if (dest) {
+        store.invalidateCompletionCache(dest.id, String(targetDb));
+        void store.refreshRedisDbKeyCounts(dest.id);
+      } else emit("changed", mode === "restore" ? [db] : mode === "move" ? [db, targetDb] : [targetDb]);
     }
   } finally {
     running.value = false;
@@ -103,7 +160,7 @@ async function execute() {
             <span class="truncate font-medium" :title="dbLabel(db)">{{ dbLabel(db) }}</span>
             <template v-if="crossDb && target != null">
               <ArrowRight class="size-3.5 shrink-0 text-muted-foreground" />
-              <span class="truncate font-medium text-primary">{{ dbLabel(Number(target)) }}</span>
+              <span class="truncate font-medium text-primary">{{ targetLabel }}</span>
             </template>
           </div>
           <span class="shrink-0 tabular-nums text-muted-foreground">{{ mode === "restore" ? t("redisTransfer.target") : t("redisTransfer.selected", { count }) }}</span>
@@ -134,13 +191,20 @@ async function execute() {
         </div>
         <template v-else>
           <div v-if="crossDb" class="grid gap-2">
+            <label v-if="mode === 'copy' && (connections.length > 1 || remote)" class="grid gap-1"
+              >{{ t("common.connection") }}
+              <select class="w-full rounded border bg-background p-2" v-model="destinationId">
+                <option v-if="remote && !destination" :value="destinationId" disabled>{{ t("redisTransfer.unavailable") }}</option>
+                <option v-for="conn in connections" :key="conn.id" :value="conn.id">{{ conn.name }} · {{ conn.host }}:{{ conn.port }}</option>
+              </select>
+            </label>
             <span class="font-medium">{{ t("redisTransfer.target") }}</span>
             <Select v-model="target" :disabled="loading || !databases.length">
               <SelectTrigger data-redis-target class="h-9 w-full text-xs" :aria-label="t('redisTransfer.target')">
                 <SelectValue :placeholder="t(loading ? 'redisTransfer.loading' : 'redisTransfer.choose')" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="item in databases" :key="item.db" :value="String(item.db)" :data-target-db="item.db">{{ dbLabel(item.db) }}</SelectItem>
+                <SelectItem v-for="item in databases" :key="item.db" :value="String(item.db)" :data-target-db="item.db">{{ destinationLabel(item.db) }}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -181,6 +245,7 @@ async function execute() {
           </div>
           <div class="space-y-1 leading-5 text-muted-foreground">
             <p>{{ t("redisTransfer." + (mode === "export" ? "fileLimit" : mode === "restore" ? "trusted" : mode + "Hint")) }}</p>
+            <p v-if="remote">{{ t("redisTransfer.remoteHint") }}</p>
             <p v-if="replace" class="text-destructive">{{ t("redisTransfer.replaceHint") }}</p>
             <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
             <p v-if="readOnly && mode !== 'export'" class="text-destructive">{{ t("connection.readOnlyBadge") }}</p>

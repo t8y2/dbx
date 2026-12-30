@@ -1,3 +1,5 @@
+import type { ConnectionConfig } from "@/types/database";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import * as api from "@/lib/backend/api";
 import { saveTextFile } from "@/lib/export/saveTextFile";
 import { chunkRedisKeyRaws } from "./redisKeyBatch";
@@ -36,13 +38,32 @@ export function parseRedisBackup(text: string): BackupEntry[] {
   });
 }
 
+export function redisCopyTarget(config: ConnectionConfig) {
+  return config.db_type === "redis" && !config.read_only && !config.is_production && !config.production_databases?.length;
+}
+
+// The DB list and the user's overwrite choice apply to this exact connection pair.
+// Read connection revisions again before each write, even for a same-ID reconnect.
+export function redisCopyRevision(store: { getConfig(id: string): ConnectionConfig | undefined; connectedIds: ReadonlySet<string>; connectionStateRevision(id: string): number }, from: string, to: string) {
+  const source = store.getConfig(from);
+  const target = store.getConfig(to);
+  if (!source || !target || !from || !to || from === to || source.db_type !== "redis" || !redisCopyTarget(target) || !store.connectedIds.has(from) || !store.connectedIds.has(to)) return;
+  return [connectionConfigFingerprint(source), store.connectionStateRevision(from), connectionConfigFingerprint(target), store.connectionStateRevision(to)].join("/");
+}
+
+export function sameRedisEndpoint(source?: ConnectionConfig, target?: ConnectionConfig): boolean {
+  if (!source || !target) return false;
+  const direct = (config: ConnectionConfig) => (config.redis_connection_mode ?? "standalone") === "standalone" && !config.transport_layers?.length;
+  return source.id === target.id || (direct(source) && direct(target) && source.host.trim().toLowerCase() === target.host.trim().toLowerCase() && source.port === target.port);
+}
+
 interface TransferOptions {
   connectionId: string;
   db: number;
   signal: AbortSignal;
   progress: (count: number) => void;
 }
-type TransferRequest = TransferOptions & ({ mode: "copy" | "move"; keys: string[]; target: number; replace: boolean } | { mode: "restore"; entries: BackupEntry[]; replace: boolean } | { mode: "export"; keys: string[]; format: TransferFormat });
+type TransferRequest = TransferOptions & ({ mode: "copy" | "move"; destination?: { id: string; writable: () => boolean }; keys: string[]; target: number; replace: boolean } | { mode: "restore"; entries: BackupEntry[]; replace: boolean } | { mode: "export"; keys: string[]; format: TransferFormat });
 
 export interface TransferSummary {
   applied: number;
@@ -109,11 +130,11 @@ async function exportKeys(request: Extract<TransferRequest, { mode: "export" }>,
 export async function runRedisTransfer(request: TransferRequest): Promise<TransferSummary> {
   const { connectionId, db, signal, progress } = request;
   const summary: TransferSummary = { applied: 0, skipped: 0, failed: 0, details: [], cancelled: false };
-  async function submit(batch: string[], action: api.RedisTransfer) {
-    const results = await api.redisTransferKeys(connectionId, db, batch, action);
+  async function submit(batch: string[], action: api.RedisTransfer, id = connectionId, destinationDb = db) {
+    const results = await api.redisTransferKeys(id, destinationDb, batch, action);
     if (results.length !== batch.length) throw new Error("Incomplete Redis transfer response");
     results.forEach((result, index) => {
-      if (result.status === "dumped") throw new Error("Unexpected Redis transfer response");
+      if (result.status !== "applied" && result.status !== "failed" && result.status !== "skipped") throw new Error("Unexpected Redis transfer response");
       summary[result.status]++;
       if (result.status === "failed" && summary.details.length < 10) summary.details.push(quoteRedisKeyRaw(batch[index]) + " · " + result.message);
     });
@@ -126,6 +147,35 @@ export async function runRedisTransfer(request: TransferRequest): Promise<Transf
       for (const entry of request.entries) {
         if (signal.aborted) break;
         await submit([entry.key_raw], { kind: "restore", payload: entry.payload, ttl_ms: entry.ttl_ms, replace: request.replace });
+      }
+    } else if (request.destination) {
+      const destination = request.destination;
+      if (request.mode !== "copy" || !destination.id || destination.id === connectionId || !Number.isSafeInteger(request.target) || request.target < 0) throw new Error("Invalid Redis copy target");
+      for (const key of request.keys) {
+        if (signal.aborted) break;
+        if (!destination.writable()) throw new Error("Redis destination is no longer writable");
+        const start = performance.now();
+        const response = await api.redisTransferKeys(connectionId, db, [key], { kind: "dump" });
+        if (signal.aborted) break;
+        const entry = response[0];
+        if (response.length !== 1 || !entry || entry.status === "applied") throw new Error("Invalid Redis DUMP response");
+        if (entry.status === "failed") {
+          summary.failed++;
+          if (summary.details.length < 10) summary.details.push(quoteRedisKeyRaw(key) + " · " + entry.message);
+        } else if (entry.status === "skipped") summary.skipped++;
+        else {
+          if (entry.status !== "dumped" || typeof entry.payload !== "string" || entry.payload.length < 16 || !canonicalBase64(entry.payload)) throw new Error("Invalid Redis DUMP payload");
+          if (!Number.isSafeInteger(entry.ttl_ms) || entry.ttl_ms < -1) throw new Error("Invalid Redis TTL");
+          const persistent = entry.ttl_ms === -1;
+          const ttl = persistent ? -1 : entry.ttl_ms - Math.ceil(performance.now() - start);
+          if (!persistent && ttl <= 0) summary.skipped++;
+          else {
+            if (!destination.writable()) throw new Error("Redis destination changed");
+            await submit([key], { kind: "restore", payload: entry.payload, ttl_ms: ttl, replace: request.replace }, destination.id, request.target);
+            continue;
+          }
+        }
+        progress(summary.applied + summary.skipped + summary.failed);
       }
     } else {
       const { mode, target, replace } = request;

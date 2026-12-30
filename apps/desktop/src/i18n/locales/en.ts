@@ -9914,6 +9914,13 @@ export default {
     },
   },
   transfer: {
+    dailyStatus: { waiting: "Waiting", changed: "Task or connection changed. Schedule paused.", busy: "Previous run active. Skipped.", missed: "Missed run", running: "Running", success: "Completed", failed: "Failed", partial: "Partially failed", cancelled: "Cancelled" },
+    dailyTitle: "Daily schedule",
+    dailyNext: "Next run {time}",
+    dailyPause: "Pause schedule",
+    dailyReview: "Review targets",
+    dailyEnable: "Confirm daily append",
+    dailyHint: "Applies while this window stays open. Save first. Requires connected MySQL databases, writable non-production target, data-only append without filters or renaming. Repeated appends may duplicate rows.",
     selectOrCreateDatabase: "Select a database or enter a new name",
     createDatabaseHint: "Confirm to create the database before preview. Canceling the transfer will keep it.",
     preparingReview: "Preparing transfer review",

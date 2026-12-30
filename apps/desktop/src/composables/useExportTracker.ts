@@ -35,6 +35,7 @@ export interface SqlFileFailureContext {
 export interface DataTransferTaskOptions {
   sourceSnapshotWarning?: boolean;
   onStarted?: () => void;
+  onTransferProgress?: (progress: api.TransferProgress) => void;
   onDone?: () => void | Promise<void>;
   onOpen?: () => void;
   openTask?: (taskId: string) => void;
@@ -858,6 +859,7 @@ export function useExportTracker() {
           (progress) => {
             terminalStatus = isTerminalTransferProgress(progress) ? progress.status : terminalStatus;
             updateDataTransferTask(progress.transferId, progress);
+            options.onTransferProgress?.(progress);
           },
           acknowledgeStart,
         );

@@ -9870,6 +9870,13 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    dailyStatus: { waiting: "等待执行", changed: "任务或连接变化，计划已暂停", busy: "上一轮仍在执行，本次跳过", missed: "已错过本次执行", running: "正在执行", success: "成功", failed: "失败", partial: "部分失败", cancelled: "已取消" },
+    dailyTitle: "每日计划",
+    dailyNext: "下一次 {time}",
+    dailyPause: "暂停计划",
+    dailyReview: "检查目标表",
+    dailyEnable: "确认每天追加数据",
+    dailyHint: "仅当前桌面窗口开启期间生效。需保存任务，保持两端 MySQL 在线，目标为非生产可写库，仅支持无筛选、不改名的纯数据追加。重复追加可能产生重复行。",
     selectOrCreateDatabase: "选择数据库或输入新库名",
     createDatabaseHint: "确认后会在传输预览前建库。取消传输会保留新库。",
     preparingReview: "正在生成传输计划",

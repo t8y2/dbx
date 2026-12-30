@@ -163,7 +163,7 @@ import {
 } from "@/lib/database/oracleTriggerPlan";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
-import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
+import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind, type OracleInvalidObject } from "@/lib/database/oracleInvalidObjects";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern, isElasticsearchIndexRequestName } from "@/lib/sidebar/elasticsearchIndexActions";
 import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/lib/sidebar/databaseObjectTemplates";
@@ -342,7 +342,7 @@ import {
 import { executeWithProductionContextGuard, executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
-import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
+import { buildDamengCompileViewSql, damengInvalidObjectsTarget } from "@/lib/database/damengCompileSql";
 import { buildTriggerToggleSql, supportsTriggerToggle } from "@/lib/database/triggerToggleSql";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { createSidebarActionRequest, createSidebarActionTarget, findSidebarActionTarget, matchesSidebarActionTarget, releaseRemovedSidebarActionTarget, type SidebarActionRequest, type SidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
@@ -567,6 +567,22 @@ const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./Si
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
+const DamengInvalidObjectsDialog = defineAsyncComponent(() => import("@/components/objects/OracleInvalidObjectsDialog.vue"));
+const damengInvalidTarget = shallowRef<ReturnType<typeof damengInvalidObjectsTarget>>(null);
+const damengInvalidConnection = computed(() => {
+  const target = damengInvalidTarget.value;
+  const connection = target && connectionStore.getConfig(target.connectionId);
+  return connection?.db_type === "dameng" && !connectionIsEffectivelyReadOnly(connection) ? connection : undefined;
+});
+
+function openDamengInvalidSource(object: OracleInvalidObject) {
+  const target = damengInvalidTarget.value;
+  const objectType = oracleInvalidObjectSourceKind(object.type);
+  if (!target || !objectType || object.owner !== target.schema) return;
+  queryStore.openObjectSourceTabPending({ ...target, title: "Source - " + object.name, request: { name: object.name, objectType } });
+  damengInvalidTarget.value = null;
+}
+
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
@@ -8942,6 +8958,17 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ sidebarActionId: "diff.title", label: t("diff.title"), action: openSchemaDiff, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: openDataCompare, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: objectContextMenuIcons.exportDatabase });
+    const invalidTarget = node.connectionId && damengInvalidObjectsTarget(connectionStore.getConfig(node.connectionId), node);
+    if (invalidTarget) {
+      items.push({
+        sidebarActionId: "contextMenu.compileInvalidDameng",
+        label: t("contextMenu.compileInvalidDameng"),
+        action: () => {
+          damengInvalidTarget.value = invalidTarget;
+        },
+        icon: Wrench,
+      });
+    }
     // Native dexp/dimp (.dmp) shortcut — Dameng only; the dialog guides the user
     // to the client bin-dir setting when the tools are not installed.
     if (currentDatabaseType() === "dameng") {
@@ -10523,6 +10550,19 @@ defineExpose({
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
+  <DamengInvalidObjectsDialog
+    v-if="damengInvalidTarget && damengInvalidConnection"
+    :open="true"
+    :connection="damengInvalidConnection"
+    :database="damengInvalidTarget.database"
+    :schema="damengInvalidTarget.schema"
+    @update:open="
+      (open) => {
+        if (!open) damengInvalidTarget = null;
+      }
+    "
+    @open-source="openDamengInvalidSource"
+  />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog
     :open="!!aliasDialog"

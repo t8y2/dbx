@@ -45,8 +45,8 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
 
 const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly string[]>> = {
   connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
-  database: ["contextMenu.forceRefreshTableStructures", "contextMenu.exportDatabase", "sidebar.togglePinnedObject", "contextMenu.tableNameFilters", "visibleSchemas.title"],
-  schema: ["contextMenu.forceRefreshTableStructures", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
+  database: ["contextMenu.forceRefreshTableStructures", "contextMenu.exportDatabase", "contextMenu.compileInvalidDameng", "sidebar.togglePinnedObject", "contextMenu.tableNameFilters", "visibleSchemas.title"],
+  schema: ["contextMenu.forceRefreshTableStructures", "contextMenu.exportDatabase", "contextMenu.compileInvalidDameng", "sidebar.togglePinnedObject"],
   table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   view: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   "sql-editor": ["toolbar.explainPlan", "editor.contextMenu.executeCodeBlock", "editor.contextMenu.defineCodeBlock", "editor.contextMenu.uppercaseSelection", "editor.contextMenu.lowercaseSelection", "editor.contextMenu.screenshotSelection"],
@@ -112,6 +112,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.duplicateStructure",
     "contextMenu.renameObject",
     "contextMenu.compileObject",
+    "contextMenu.compileInvalidDameng",
     "diagram.open",
     "docs.title",
     "diff.title",

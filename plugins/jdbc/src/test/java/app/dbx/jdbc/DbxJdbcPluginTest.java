@@ -874,6 +874,8 @@ final class DbxJdbcPluginTest {
 
             assertTrue(response.has("error"), response.toString());
             assertEquals(1, java.util.Collections.frequency(calls, "rollback"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "statement.close"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "resultSet.close"), calls.toString());
             assertFalse(calls.contains("commit"), calls.toString());
         } finally {
             closeAndDeregister(connection, driver);
@@ -5661,13 +5663,15 @@ final class DbxJdbcPluginTest {
                                                 }
                                                 case "getMetaData" -> columnMeta(Types.INTEGER);
                                                 case "getObject" -> 1;
+                                                case "close" -> { calls.add("resultSet.close"); yield null; }
                                                 default -> defaultValue(method.getReturnType());
                                             };
                                         }
                                     }
                                 );
                                 case "getUpdateCount" -> -1;
-                                case "setMaxRows", "setFetchSize", "setQueryTimeout", "close" -> null;
+                                case "close" -> { calls.add("statement.close"); yield null; }
+                                case "setMaxRows", "setFetchSize", "setQueryTimeout" -> null;
                                 default -> defaultValue(method.getReturnType());
                             };
                         }

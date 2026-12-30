@@ -105,6 +105,11 @@ function firstUnobscuredRowIndex() {
   return api?.findItemIndex((api.getScroll().start ?? 0) + redisStickyHeight(sticky.value)) ?? 0;
 }
 defineExpose({
+  getDisplayedRows: () => source,
+  revealKey: (index: number) => {
+    if (index < firstUnobscuredRowIndex()) positionRow(index);
+    else scroller.value?.scrollToItem(index, { align: "nearest" });
+  },
   getScrollElement: () => scroller.value?.$el as HTMLElement | undefined,
   getKeyRawsInDisplayOrder: () => source.filter((row): row is Extract<RedisGroupedRow, { kind: "key" }> => row.kind === "key").map((row) => row.key.key_raw),
   getViewportAnchor: () => {

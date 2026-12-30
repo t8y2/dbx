@@ -4262,6 +4262,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
     postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
+    clipboardFilterEmpty: "Скопируйте от 1 до 1000 строк непустого текста, максимум 65536 символов.",
+    clipboardFilterSelect: "Сначала завершите редактирование WHERE и выберите столбец.",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",
@@ -13621,6 +13623,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "В DuckDB ссылки $name раскрываются через встроенные объявления переменных.",
     dataGridAutoLoadTableText: "Автоматически загружать полный текст текущей страницы",
     dataGridAutoLoadTableTextDescription: "При просмотре данных таблицы автоматически загружать полное содержимое длинных текстов на текущей странице. На больших страницах это может увеличить время загрузки и потребление памяти.",
+    shortcutFilterFromClipboard: "Фильтровать выбранный столбец по значению из буфера обмена",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

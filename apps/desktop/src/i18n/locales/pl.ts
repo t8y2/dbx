@@ -3694,6 +3694,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
+    clipboardFilterEmpty: "Skopiuj od 1 do 1000 wierszy niepustego tekstu, maksymalnie 65536 znaków.",
+    clipboardFilterSelect: "Najpierw dokończ edycję WHERE i wybierz kolumnę.",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",
@@ -11412,6 +11414,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "W DuckDB rozwijaj odwołania $name za pomocą deklaracji zmiennej inline.",
     dataGridAutoLoadTableText: "Automatycznie wczytuj pełny tekst bieżącej strony",
     dataGridAutoLoadTableTextDescription: "Podczas przeglądania danych tabeli automatycznie ładuj pełną zawartość długiego tekstu na bieżącej stronie. W przypadku dużych stron może to zwiększyć czas ładowania i zużycie pamięci.",
+    shortcutFilterFromClipboard: "Filtruj zaznaczoną kolumnę wartością ze schowka",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

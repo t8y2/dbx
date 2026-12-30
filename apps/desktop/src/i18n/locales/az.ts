@@ -3323,6 +3323,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
+    clipboardFilterEmpty: "Zəhmət olmasa 1-dən 1000-ə qədər boş olmayan mətn sətirlərini, maksimum 65536 simvol kopyalayın.",
+    clipboardFilterSelect: "Əvvəlcə WHERE redaktəsini tamamlayın və bir sütun seçin.",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",
@@ -10518,6 +10520,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
+    shortcutFilterFromClipboard: "Mübadilə buferi dəyəri ilə seçilmiş sütunu filtrləyin",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

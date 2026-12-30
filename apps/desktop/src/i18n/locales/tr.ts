@@ -3316,6 +3316,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    clipboardFilterEmpty: "Lütfen 1 ila 1000 satır boş olmayan metin kopyalayın, en fazla 65536 karakter.",
+    clipboardFilterSelect: "Lütfen önce WHERE düzenlemesini tamamlayın ve bir sütun seçin.",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",
@@ -10413,6 +10415,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    shortcutFilterFromClipboard: "Seçili sütunu pano değeriyle filtrele",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

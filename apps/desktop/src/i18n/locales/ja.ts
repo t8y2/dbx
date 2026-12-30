@@ -4483,6 +4483,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "表示される直接付与",
     postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
+    clipboardFilterEmpty: "1～1000 行の空でないテキストをコピーしてください。最大 65536 文字です。",
+    clipboardFilterSelect: "先に WHERE の編集を完了し、列を選択してください。",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",
@@ -12437,6 +12439,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB では、インライン変数宣言によって $name 参照を展開します。",
     dataGridAutoLoadTableText: "現在のページの全文を自動読み込み",
     dataGridAutoLoadTableTextDescription: "テーブルデータを閲覧する際、現在のページの長いテキストの全内容を自動的に読み込みます。ページが大きい場合、読み込み時間とメモリ使用量が増加する可能性があります。",
+    shortcutFilterFromClipboard: "選択した列をクリップボードの値でフィルター",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

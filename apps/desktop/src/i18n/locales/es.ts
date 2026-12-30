@@ -4311,6 +4311,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Concesiones directas visibles",
     postgresTablePrivilegesReview: "Confirme los cambios de permisos que se aplicarán a la tabla actual.",
     copyExtractorMultiColumnFormat: "Formato multicolumna para copia inteligente",
+    clipboardFilterEmpty: "Copie de 1 a 1000 filas de texto no vacío, como máximo 65536 caracteres.",
+    clipboardFilterSelect: "Primero complete la edición de WHERE y seleccione una columna.",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",
@@ -12300,6 +12302,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Expande referencias $name mediante declaraciones de variables en línea en DuckDB.",
     dataGridAutoLoadTableText: "Cargar automáticamente el texto completo de la página actual",
     dataGridAutoLoadTableTextDescription: "Al explorar los datos de una tabla, cargar automáticamente el contenido completo de los textos largos de la página actual. En páginas grandes, puede aumentar el tiempo de carga y el uso de memoria.",
+    shortcutFilterFromClipboard: "Filtrar la columna seleccionada con el valor del portapapeles",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

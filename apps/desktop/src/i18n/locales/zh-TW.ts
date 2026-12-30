@@ -4158,6 +4158,8 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    clipboardFilterEmpty: "請複製 1 至 1000 行非空文字，最多 65536 個字元。",
+    clipboardFilterSelect: "請先完成 WHERE 編輯並選擇一個欄位。",
   },
   exportProgress: {
     downloadResult: "下載結果",
@@ -11110,6 +11112,7 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    shortcutFilterFromClipboard: "用剪貼簿值篩選選取的欄位",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

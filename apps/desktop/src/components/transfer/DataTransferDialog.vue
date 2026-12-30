@@ -548,6 +548,60 @@ watch([targetConnectionId, targetDatabaseName, showTargetForeignKeyChecks], () =
 });
 const operationTimeoutValid = computed(() => operationTimeoutMode.value === "inherit" || (Number.isInteger(operationTimeoutSecs.value) && operationTimeoutSecs.value >= 0 && operationTimeoutSecs.value <= MAX_QUERY_TIMEOUT_SECS));
 
+const sqlSelectionKey = computed(() => {
+  if (!sourceConnectionId.value || !sourceDatabaseName.value || sourceCatalog.value || isMongoConnection(sourceConnectionId.value) || mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value))) return "";
+  return "dbx-transfer-sql-tables:" + JSON.stringify([sourceConnectionId.value, sourceDatabaseName.value, sourceSchema.value || sourceDatabaseName.value]);
+});
+const hasSavedSqlTables = ref(false);
+watch(sqlSelectionKey, (key) => {
+  hasSavedSqlTables.value = !!key && !!safeLocalStorageGet(key);
+});
+const sqlSelectionReady = computed(() => !!sqlSelectionKey.value && !loadingObjects.value && !restoringTaskScopes.value && !isSubmitting.value);
+const canExportSqlTables = computed(() => {
+  if (!sqlSelectionReady.value || !selectedTables.value.size || activeTableFilterCount.value) return false;
+  if (Object.entries(selectedObjects.value).some(([kind, names]) => kind !== "TABLE" && names.size)) return false;
+  const available = new Set(objectGroups.value.TABLE);
+  return selectedTableList.value.every((name) => available.has(name));
+});
+
+function saveSqlTables() {
+  if (!canExportSqlTables.value) return;
+  if (!safeLocalStorageSet(sqlSelectionKey.value, JSON.stringify(selectedTableList.value))) {
+    toast(t("transfer.sqlTablesUnavailable"), 5000);
+    return;
+  }
+  hasSavedSqlTables.value = true;
+  toast(t("dataCompare.configSaved"));
+}
+
+function restoreSqlTables() {
+  if (!sqlSelectionReady.value) return;
+  const available = new Set(objectGroups.value.TABLE);
+  let names: unknown;
+  try {
+    names = JSON.parse(safeLocalStorageGet(sqlSelectionKey.value) ?? "null");
+  } catch {
+    toast(t("transfer.sqlTablesUnavailable"), 5000);
+    return;
+  }
+  // 有表已被删除时保留当前选择，避免静默导出不完整的范围。
+  if (!Array.isArray(names) || !names.length || !names.every((name) => typeof name === "string" && available.has(name))) {
+    toast(t("transfer.sqlTablesUnavailable"), 5000);
+    return;
+  }
+  selectedObjects.value = { ...selectedObjects.value, TABLE: new Set(names) };
+}
+
+function openSqlExport() {
+  if (!canExportSqlTables.value) return;
+  store.databaseExportSource = {
+    connectionId: sourceConnectionId.value,
+    database: sourceDatabaseName.value,
+    schema: sourceSchema.value || sourceDatabaseName.value,
+    objects: selectedTableList.value.map((name) => ({ objectType: "TABLE", name })),
+  };
+}
+
 function connectionQueryTimeoutSecs(connectionId: string): number {
   const value = store.getConfig(connectionId)?.query_timeout_secs;
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : DEFAULT_QUERY_TIMEOUT_SECS;
@@ -2178,6 +2232,12 @@ watch(
                   />
                 </div>
               </div>
+            </div>
+
+            <div v-if="sqlSelectionKey" class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="!canExportSqlTables" @click="openSqlExport">{{ t("transfer.exportSourceSql") }}</Button>
+              <Button variant="ghost" size="sm" class="h-7 text-xs" :disabled="!canExportSqlTables" @click="saveSqlTables">{{ t("transfer.saveSqlTables") }}</Button>
+              <Button v-if="hasSavedSqlTables" variant="ghost" size="sm" class="h-7 text-xs" :disabled="!sqlSelectionReady" @click="restoreSqlTables">{{ t("transfer.restoreSqlTables") }}</Button>
             </div>
 
             <!-- Objects Section -->

@@ -12529,6 +12529,7 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "跳转到上次编辑位置",
     shortcutGoToObjectDefinition: "跳转到对象定义",
     shortcutReplace: "替换",
+    shortcutSaveGridChanges: "提交表格更改",
     shortcutSaveSql: "保存 SQL",
     shortcutAcceptCompletion: "接受补全",
     shortcutTriggerCompletion: "触发补全",

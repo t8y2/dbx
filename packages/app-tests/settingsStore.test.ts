@@ -1492,3 +1492,15 @@ test("normalizes, updates, and persists duplicateTabTitleMode including none (#1
     assert.equal(reloaded.editorSettings.duplicateTabTitleMode, "none");
   });
 });
+
+test("migrates a shared save key once and preserves independent grid bindings", () => {
+  const { shortcuts } = normalizeEditorSettings({});
+  const { saveGridChanges, ...legacy } = shortcuts;
+  assert.equal(saveGridChanges, "Mod+S");
+  const migrated = normalizeEditorSettings({ shortcuts: { ...legacy, saveSql: "Ctrl+Alt+S" } as typeof shortcuts });
+  assert.equal(migrated.shortcuts.saveGridChanges, "Ctrl+Alt+S");
+  const independent = normalizeEditorSettings({ shortcuts: { ...migrated.shortcuts, saveSql: "Mod+S" } });
+  assert.equal(independent.shortcuts.saveGridChanges, "Ctrl+Alt+S");
+  assert.equal(normalizeEditorSettings({ shortcuts: { ...shortcuts, saveGridChanges: "" } }).shortcuts.saveGridChanges, "");
+  assert.equal(normalizeEditorSettings({ shortcuts: { ...legacy, saveSql: "F2", editCell: "F2" } as typeof shortcuts }).shortcuts.saveGridChanges, "");
+});

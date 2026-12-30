@@ -55,6 +55,7 @@ export type ShortcutActionId =
   | "toggleFold"
   | "foldAll"
   | "unfoldAll"
+  | "saveGridChanges"
   | "editCell"
   | "openCellDetails"
   | "openRowDetails"
@@ -523,6 +524,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutUnfoldAll",
     scope: "editor",
     defaultShortcut: foldAllDefaultShortcut("unfoldAll"),
+  },
+  {
+    id: "saveGridChanges",
+    labelKey: "settings.shortcutSaveGridChanges",
+    scope: "grid",
+    defaultShortcut: "Mod+S",
   },
   {
     id: "editCell",
@@ -1203,13 +1210,16 @@ function computeNormalizedShortcutSettings(settings: Partial<ShortcutSettings> |
     }),
   ) as ShortcutSettings;
 
+  // 旧配置的保存键同时负责SQL和表格，仅在表格尚未单独绑定时继承。
+  if (!hasExplicitShortcut(settings, "saveGridChanges")) normalized.saveGridChanges = normalized.saveSql;
+
   if (settings?.copyCurrentRow === "" && settings?.editTableStructure === LEGACY_COPY_CURRENT_ROW_DEFAULT) {
     normalized.editTableStructure = EDIT_TABLE_STRUCTURE_DEFAULT;
     normalized.copyCurrentRow = LEGACY_COPY_CURRENT_ROW_DEFAULT;
   }
 
   // 新增动作的默认键可能已经被用户绑定到同作用域的其他动作。保留用户的绑定。
-  for (const actionId of [...TAB_NAVIGATION_HISTORY_ACTIONS, "gotoLine", "createSidebarTable", "createSidebarDatabase", "renameSqlAlias"] as ShortcutActionId[]) {
+  for (const actionId of [...TAB_NAVIGATION_HISTORY_ACTIONS, "saveGridChanges", "gotoLine", "createSidebarTable", "createSidebarDatabase", "renameSqlAlias"] as ShortcutActionId[]) {
     if (hasExplicitShortcut(settings, actionId)) continue;
     const definition = SHORTCUT_DEFINITIONS.find((item) => item.id === actionId);
     if (!definition) continue;

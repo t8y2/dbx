@@ -10032,6 +10032,7 @@ export default withEnglishFallback({
     shortcutFind: "尋找",
     shortcutGotoLine: "跳至行",
     shortcutReplace: "取代",
+    shortcutSaveGridChanges: "提交表格變更",
     shortcutSaveSql: "儲存 SQL",
     shortcutAcceptCompletion: "接受補全",
     shortcutTriggerCompletion: "觸發補全",

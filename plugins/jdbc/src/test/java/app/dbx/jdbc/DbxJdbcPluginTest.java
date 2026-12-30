@@ -848,7 +848,7 @@ final class DbxJdbcPluginTest {
             int commit = callIndex(calls, call -> call.equals("commit"));
             int restore = callIndex(calls, call -> call.equals("setAutoCommit:true"));
             assertTrue(begin >= 0 && begin < commit && commit < restore, calls.toString());
-            assertTrue(calls.contains("rollback"), "the broken transaction must be cleared: " + calls);
+            assertEquals(1, java.util.Collections.frequency(calls, "rollback"), "the broken transaction must be cleared once: " + calls);
         } finally {
             closeAndDeregister(connection, driver);
         }
@@ -873,7 +873,7 @@ final class DbxJdbcPluginTest {
                 """.formatted(connection));
 
             assertTrue(response.has("error"), response.toString());
-            assertTrue(calls.contains("rollback"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "rollback"), calls.toString());
             assertFalse(calls.contains("commit"), calls.toString());
         } finally {
             closeAndDeregister(connection, driver);

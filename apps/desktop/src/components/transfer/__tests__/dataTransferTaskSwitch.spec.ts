@@ -75,12 +75,14 @@ vi.mock("@/lib/backend/api", async (importOriginal) => ({
         release: () => resolve(["public", "ld"]),
       });
     }),
-  listTables: async (_connectionId: string, _database: string, schema: string) => (schema === "ld" ? ["tbq_cx_list_result", "other"] : ["addr_resource_rela"]).map((name) => ({ name, table_type: "BASE TABLE" })),
+  listTables: vi.fn(async (_connectionId: string, _database: string, schema: string) => (schema === "ld" ? ["tbq_cx_list_result", "other"] : ["addr_resource_rela"]).map((name) => ({ name, table_type: "BASE TABLE" }))),
   listObjects: async () => [],
   loadTransferTaskLibrary: async () => null,
   saveTransferTaskLibrary: async () => undefined,
 }));
 
+import { listTables } from "@/lib/backend/api";
+import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import DataTransferDialog from "../DataTransferDialog.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 
@@ -169,6 +171,52 @@ afterEach(() => {
   app = undefined;
   databaseOptionRequests.length = 0;
   schemaRequests.length = 0;
+});
+
+describe("transfer object invalidation", () => {
+  const prefill = { prefillConnectionId: "pg", prefillDatabase: "spxtdb1" };
+
+  it("reloads a new preselected table after metadata mutation but keeps unrelated scopes cached", async () => {
+    const state = mountDialog(prefill);
+    const store = useConnectionStore();
+    const tables = vi.mocked(listTables);
+    tables.mockClear();
+    await state.applyTransferPrefill();
+    await releaseAll();
+    expect(tables).toHaveBeenCalledOnce();
+    const generation = store.metadataGenerationFor("pg", "spxtdb1");
+    store.invalidateMetadataCache("pg", "spxtdb1", "ld", "other");
+    await state.applyTransferPrefill();
+    await releaseAll();
+    expect(tables).toHaveBeenCalledOnce();
+    store.invalidateMetadataCache("pg", "spxtdb1", "public", "new_orders");
+    expect(store.metadataGenerationFor("pg", "spxtdb1")).toBe(generation);
+    tables.mockResolvedValueOnce([{ name: "new_orders", table_type: "TABLE" }]);
+    await state.applyTransferPrefill();
+    state.pendingSelectedTablesPrefill = ["new_orders"];
+    await releaseAll();
+    expect(tables).toHaveBeenCalledTimes(2);
+    expect(state.selectedTableList).toEqual(["new_orders"]);
+  });
+
+  it("discards a read invalidated by the object browser while the request was pending", async () => {
+    const state = mountDialog(prefill);
+    const tables = vi.mocked(listTables);
+    tables.mockReset();
+    let release!: (rows: Awaited<ReturnType<typeof listTables>>) => void;
+    tables.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    await state.applyTransferPrefill();
+    await releaseAll();
+    expect(tables).toHaveBeenCalledOnce();
+    invalidateObjectBrowserRowsCache({ connectionId: "pg", database: "spxtdb1" });
+    release([{ name: "stale", table_type: "TABLE" }]);
+    await settle();
+    expect(state.objectGroups.TABLE).toBeUndefined();
+    tables.mockResolvedValueOnce([{ name: "fresh", table_type: "TABLE" }]);
+    await state.loadObjects();
+    expect(state.objectGroups.TABLE).toEqual(["fresh"]);
+    expect(tables).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("DataTransferDialog saved task switching", () => {

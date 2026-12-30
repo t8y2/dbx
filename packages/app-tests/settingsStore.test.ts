@@ -19,7 +19,7 @@ import {
   normalizeEditorSettings,
   useSettingsStore,
 } from "../../apps/desktop/src/stores/settingsStore.ts";
-import { DEFAULT_SHORTCUT_SETTINGS, tabNavigationHistoryDefaultShortcut, type ShortcutSettings } from "../../apps/desktop/src/lib/editor/shortcutRegistry.ts";
+import { DEFAULT_SHORTCUT_SETTINGS, findShortcutConflict, tabNavigationHistoryDefaultShortcut, type ShortcutSettings } from "../../apps/desktop/src/lib/editor/shortcutRegistry.ts";
 
 const saveEditorSettingsMock = vi.hoisted(() => vi.fn());
 vi.mock("../../apps/desktop/src/lib/backend/api", async (importOriginal) => {
@@ -551,11 +551,24 @@ test("defaults shortcut settings", () => {
   assert.equal(settings.shortcuts.resetUiZoom, "Mod+0");
   assert.equal(settings.shortcuts.refreshData, "F5");
   assert.equal(settings.shortcuts.toggleTranspose, "Tab");
+  assert.equal(settings.shortcuts.selectNextGridCell, "");
+  assert.equal(settings.shortcuts.selectPreviousGridCell, "");
   assert.equal(settings.shortcuts.copySidebarSelection, "Mod+C");
   assert.equal(settings.shortcuts.pasteSidebarSelection, "Mod+V");
   assert.equal(settings.shortcuts.editSidebarConnection, "Mod+E");
   assert.equal(settings.shortcuts.disconnectSidebarConnection, "Shift+Mod+E");
   assert.equal(settings.shortcuts.editSidebarTableStructure, "F4");
+});
+
+test("keeps same-row cell navigation separate from transpose and whole-column shortcuts", () => {
+  assert.equal(findShortcutConflict("selectNextGridCell", "Tab", DEFAULT_SHORTCUT_SETTINGS), "toggleTranspose");
+  const shortcuts = { ...DEFAULT_SHORTCUT_SETTINGS, toggleTranspose: "Alt+T", selectNextGridCell: "Tab", selectPreviousGridCell: "Shift+Tab" };
+  const saved = normalizeEditorSettings({ shortcuts }).shortcuts;
+  assert.equal(saved.selectNextGridCell, "Tab");
+  assert.equal(saved.selectPreviousGridCell, "Shift+Tab");
+  assert.equal(saved.toggleTranspose, "Alt+T");
+  assert.equal(saved.selectNextGridColumn, "");
+  assert.equal(saved.selectPreviousGridColumn, "");
 });
 
 test("keeps saved shortcut overrides", () => {

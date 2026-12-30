@@ -1321,6 +1321,125 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void implicitOracleResultFeedsDirectAndPagedReadersWithoutReplayingTheBlock() throws Exception {
+        for (String method : List.of("executeQuery", "executeQueryPage")) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery(method,
+                "/* demo */ DECLARE c SYS_REFCURSOR; BEGIN OPEN c FOR SELECT 1 FROM dual; dbms_sql.return_result(c); END;", calls, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("one", response.path("result").path("rows").path(0).path(0).asText());
+            assertEquals(List.of("execute", "getMoreResults", "getResultSet"), calls);
+            if (method.equals("executeQueryPage")) {
+                assertEquals("two", response.path("next").path("rows").path(0).path(0).asText());
+                assertFalse(response.path("next").path("has_more").asBoolean());
+            } else {
+                assertEquals("two", response.path("result").path("rows").path(1).path(0).asText());
+            }
+        }
+    }
+
+    @Test
+    void implicitOracleResultRecognizesQuotedCallsAndHashInIdentifiers() throws Exception {
+        for (String sql : List.of(
+            "BEGIN \"SYS\".\"DBMS_SQL\".\"RETURN_RESULT\"(c); END;",
+            "BEGIN v# := 1; DBMS_SQL /* cursor */ . \"RETURN_RESULT\"(c); END;",
+            "DECLARE v# NUMBER; BEGIN \"DBMS_SQL\".return_result(c); END;"
+        )) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("one", response.path("result").path("rows").path(0).path(0).asText(), sql);
+            assertEquals(List.of("execute", "getMoreResults", "getResultSet"), calls);
+        }
+    }
+
+    @Test
+    void implicitOracleResultDoesNotMatchQuotedTextOrPartOfAName() throws Exception {
+        for (String sql : List.of(
+            "BEGIN v := q'[it's DBMS_SQL.RETURN_RESULT(c)]'; END;",
+            "BEGIN v := \"DBMS_SQL.RETURN_RESULT(c)\"; END;",
+            "BEGIN custom#DBMS_SQL.RETURN_RESULT(c); END;",
+            "BEGIN \"dbms_sql\".\"RETURN_RESULT\"(c); END;"
+        )) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, false);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("execute"), calls, sql);
+        }
+    }
+
+    @Test
+    void implicitOracleResultIgnoresCommentsStringsAndDml() throws Exception {
+        for (String sql : List.of("BEGIN NULL; -- DBMS_SQL.RETURN_RESULT(c);\nEND;",
+                "BEGIN v := 'dbms_sql.return_result(c)'; END;", "UPDATE t SET n = 2")) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, false);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("execute"), calls);
+            assertEquals(1, response.path("result").path("affected_rows").asInt());
+        }
+    }
+
+    @Test
+    void implicitOracleResultPreservesCountWhenThereIsNoCursor() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = implicitOracleQuery("executeQuery", "BEGIN IF FALSE THEN DBMS_SQL.RETURN_RESULT(c); END IF; END;", calls, false);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(List.of("execute", "getMoreResults"), calls);
+        assertEquals(1, response.path("result").path("affected_rows").asInt());
+    }
+
+    private JsonNode implicitOracleQuery(String method, String sql, List<String> calls, boolean hasCursor) throws Exception {
+        Statement statement = (Statement) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Statement.class },
+            (proxy, action, args) -> switch (action.getName()) {
+                case "execute" -> {
+                    calls.add("execute");
+                    yield false;
+                }
+                case "executeQuery" -> throw new SQLException("unexpected replay");
+                case "getUpdateCount" -> calls.contains("getMoreResults") ? -1 : 1;
+                case "getMoreResults" -> {
+                    calls.add("getMoreResults");
+                    yield hasCursor;
+                }
+                case "getResultSet" -> {
+                    calls.add("getResultSet");
+                    yield rowsResultSet(new String[] { "VALUE" }, new Object[][] { { "one" }, { "two" } });
+                }
+                default -> defaultValue(action.getReturnType());
+            }
+        );
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, action, args) -> switch (action.getName()) {
+                case "createStatement" -> statement;
+                case "getAutoCommit", "isValid" -> true;
+                default -> defaultValue(action.getReturnType());
+            }
+        );
+        Driver driver = testDriver("jdbc:oracle:implicit:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:oracle:implicit:demo" }
+            """;
+        try {
+            JsonNode response = request(method, """
+                { "connection": %s, "sql": %s, "pageSize": 1, "maxRows": 10 }
+                """.formatted(connection, MAPPER.writeValueAsString(sql)));
+            if (response.path("result").path("has_more").asBoolean()) {
+                JsonNode next = request("fetchQueryPage", """
+                    { "connection": %s, "sessionId": "%s", "pageSize": 1 }
+                    """.formatted(connection, response.path("result").path("session_id").asText()));
+                ((ObjectNode) response).set("next", next.path("result"));
+            }
+            return response;
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
     void pagedQueryPreservesOracleDateTimeAcrossPages() throws Exception {
         List<String> calls = new ArrayList<>();
         Driver driver = new OracleDateDriver(

@@ -10092,6 +10092,9 @@ export default withEnglishFallback({
       compareCharset: "Comparar conjuntos de caracteres e collations",
       compareCharsetHelp: "Quando desativado: os campos existentes mantêm o conjunto de caracteres e a collation de destino, e os campos ou tabelas novos herdam as configurações padrão de destino.",
       charsetSyncDisabled: "A sincronização de conjunto de caracteres está desativada: os campos existentes mantêm as configurações de destino e os novos objetos herdam os valores padrão de destino.",
+      objectScopeHelp: "Compara as definições dos objetos selecionados sem os dados. Selecionar ou desmarcar tabelas também afeta as restrições. Um traço indica seleção parcial.",
+      tableStructureHelp: "Chaves primárias identificam linhas e chaves estrangeiras referenciam tabelas. Restrições de unicidade, verificação e exclusão limitam duplicatas, valores inválidos e combinações conflitantes. Comparar a ordem detecta mudanças apenas de posição.",
+      behaviorHelp: "Ignorar maiúsculas e minúsculas altera a comparação de nomes. A detecção de renomeações usa similaridade. Revise o SQL. CASCADE pode excluir objetos dependentes e a reversão pode não recuperar os dados.",
     },
   },
   tableMultiSelect: {

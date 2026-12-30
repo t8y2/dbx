@@ -104,6 +104,7 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
           <div class="mb-2 flex items-center gap-2 text-xs font-semibold">
             <ListChecks class="h-4 w-4 shrink-0 text-muted-foreground" />
             <h4>{{ t("schemaDiff.options.objectScopeSection") }}</h4>
+            <HelpTooltip :label="t('schemaDiff.options.objectScopeHelp')" side="right" />
           </div>
           <div class="grid grid-cols-2 gap-1">
             <button v-if="tableOption" type="button" role="checkbox" :aria-checked="getAriaChecked(tableOption)" :class="getItemRowClasses(tableOption)" @click="toggleItem(tableOption)">
@@ -126,6 +127,7 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
           <div class="mb-2 flex items-center gap-2 text-xs font-semibold">
             <TableProperties class="h-4 w-4 shrink-0 text-muted-foreground" />
             <h4>{{ t("schemaDiff.options.tableStructureSection") }}</h4>
+            <HelpTooltip :label="t('schemaDiff.options.tableStructureHelp')" side="right" />
           </div>
           <div class="grid grid-cols-2 gap-1">
             <button v-for="item in tableStructureOptions" :key="item.id" type="button" role="checkbox" :aria-checked="getAriaChecked(item)" :class="getItemRowClasses(item)" @click="toggleItem(item)">
@@ -144,6 +146,7 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
           <div class="mb-2 flex items-center gap-2 text-xs font-semibold">
             <Settings2 class="h-4 w-4 shrink-0 text-muted-foreground" />
             <h4>{{ t("schemaDiff.options.behaviorSection") }}</h4>
+            <HelpTooltip :label="t('schemaDiff.options.behaviorHelp')" side="right" />
           </div>
           <div class="grid grid-cols-2 gap-1">
             <button v-for="item in behaviorOptions" :key="item.id" type="button" role="checkbox" :aria-checked="getAriaChecked(item)" :class="getItemRowClasses(item)" @click="toggleItem(item)">

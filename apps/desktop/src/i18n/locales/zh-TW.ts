@@ -8821,6 +8821,9 @@ export default withEnglishFallback({
       refreshMetadata: "比較前重新整理中繼資料",
       compareCharsetHelp: "關閉後：現有欄位保留目標字元集與排序規則，新增欄位或資料表則繼承目標預設設定。",
       charsetSyncDisabled: "字元集同步已關閉：現有欄位保留目標設定，新增物件繼承目標預設值。",
+      objectScopeHelp: "只比對所選物件的定義，不含資料列。勾選或取消資料表時會連動限制條件。橫線表示部分選取。",
+      tableStructureHelp: "主鍵識別資料列，外鍵參照資料表。唯一、檢查及排除限制可避免重複、無效值及衝突的組合。比對欄位順序也會標示只有位置變動的差異。",
+      behaviorHelp: "忽略大小寫會改變名稱比對方式。重新命名是依相似度判斷，請檢查產生的 SQL。CASCADE 可能刪除相依物件，復原指令碼未必能救回資料。",
     },
   },
   tableMultiSelect: {

@@ -11100,6 +11100,9 @@ export default withEnglishFallback({
     tableFilterPriorityExclude: "排除优先",
     tableFilterPriorityInclude: "包含优先",
     options: {
+      objectScopeHelp: "只比较所选对象的定义，不比较表内数据。切换“表”会一起切换其下的约束选项，横线表示部分选中。",
+      tableStructureHelp: "主键标识行，外键引用其他表，唯一约束限制重复值，检查约束限制有效值，排除约束限制冲突组合。启用列顺序比较后，仅位置不同也会被标为差异。",
+      behaviorHelp: "忽略大小写会影响名称匹配。重命名检测按相似度推断，需检查生成的 SQL。级联删除可能连带删除依赖对象。回滚脚本不能保证恢复已删除的数据。",
       objectScopeSection: "对象范围",
       tableStructureSection: "表结构",
       behaviorSection: "比较行为",

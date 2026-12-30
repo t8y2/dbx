@@ -10301,6 +10301,10 @@ export default withEnglishFallback({
       charsetSyncDisabled: "La synchronisation du jeu de caractères est désactivée : les colonnes existantes conservent les paramètres de la cible ; les nouveaux objets héritent des valeurs par défaut de la cible.",
       compareCharsetHelp: "Lorsqu'elle est désactivée, les colonnes existantes conservent leur jeu de caractères et leur collation de la cible ; les nouvelles colonnes et tables héritent des valeurs par défaut de la cible.",
       refreshMetadata: "Actualiser les métadonnées avant la comparaison",
+      objectScopeHelp: "Comparez les définitions des objets sélectionnés, sans les données des lignes. Le choix des tables détermine aussi les options de contraintes. Un tiret indique une sélection partielle.",
+      tableStructureHelp:
+        "Les clés primaires identifient les lignes. Les clés étrangères référencent des tables. Les contraintes d’unicité, de vérification et d’exclusion limitent respectivement les doublons, les valeurs non valides et les combinaisons incompatibles. La comparaison de l’ordre des colonnes signale aussi les simples écarts de position.",
+      behaviorHelp: "Ignorer la casse modifie la correspondance des noms. La détection des renommages repose sur la similarité. Vérifiez le SQL généré. CASCADE peut supprimer les objets dépendants. Les scripts d’annulation ne permettent pas toujours de restaurer les données supprimées.",
     },
   },
   tableMultiSelect: {

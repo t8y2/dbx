@@ -9148,6 +9148,9 @@ export default withEnglishFallback({
       batchSection: "Batch",
       batchPatterns: "Pola tabel (dipisahkan koma)",
       dialectAuto: "otomatis",
+      objectScopeHelp: "Bandingkan definisi objek yang dipilih tanpa menyertakan data baris. Memilih atau membatalkan pilihan tabel juga mengubah pilihan batasannya. Tanda hubung menunjukkan bahwa hanya sebagian opsi yang dipilih.",
+      tableStructureHelp: "Kunci utama mengidentifikasi baris. Kunci asing merujuk ke tabel. Batasan unik, pemeriksaan, dan pengecualian mencegah duplikat, nilai tidak valid, dan kombinasi yang bertentangan. Perbandingan urutan kolom juga menandai perbedaan yang hanya menyangkut posisi.",
+      behaviorHelp: "Mengabaikan huruf besar dan kecil memengaruhi pencocokan nama. Deteksi perubahan nama didasarkan pada kemiripan, jadi periksa SQL yang dihasilkan. CASCADE dapat menghapus objek yang bergantung pada objek lain. Skrip pembatalan mungkin tidak dapat memulihkan data yang dihapus.",
     },
   },
   tableMultiSelect: {

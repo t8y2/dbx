@@ -9975,6 +9975,9 @@ export default withEnglishFallback({
       batchSection: "Lote",
       batchPatterns: "Patrones de tabla (separados por comas)",
       dialectAuto: "automático",
+      objectScopeHelp: "Compara definiciones de objetos seleccionados, sin datos. Al alternar tablas también se activan o desactivan sus restricciones. Un guion indica selección parcial.",
+      tableStructureHelp: "La clave primaria identifica filas y las foráneas enlazan tablas. Las restricciones de unicidad, comprobación y exclusión limitan duplicados, datos no válidos y combinaciones incompatibles. Comparar el orden detecta cambios de posición.",
+      behaviorHelp: "Ignorar mayúsculas cambia cómo se comparan nombres. La detección de nombres modificados usa similitud. Revise el SQL. CASCADE puede eliminar dependencias y la reversión podría no recuperar los datos.",
     },
   },
   tableMultiSelect: {

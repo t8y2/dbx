@@ -11145,6 +11145,9 @@ export default {
     tableFilterPriorityExclude: "Exclude wins",
     tableFilterPriorityInclude: "Include wins",
     options: {
+      objectScopeHelp: "Compare definitions of selected objects, excluding row data. Toggling tables also toggles their constraint options. A dash means some are selected.",
+      tableStructureHelp: "Primary keys identify rows. Foreign keys reference tables. Unique, check and exclusion constraints restrict duplicates, invalid values and conflicting combinations. Comparing column order flags differences in position alone.",
+      behaviorHelp: "Ignoring case changes name matching. Rename detection uses similarity, so review the generated SQL. CASCADE can drop dependent objects. Rollback scripts may not restore deleted data.",
       objectScopeSection: "Object scope",
       tableStructureSection: "Table structure",
       behaviorSection: "Comparison behavior",

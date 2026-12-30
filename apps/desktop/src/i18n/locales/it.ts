@@ -9721,6 +9721,9 @@ export default withEnglishFallback({
       refreshMetadata: "Aggiorna i metadati prima del confronto",
       compareCharsetHelp: "Se disattivato: i campi esistenti mantengono il set di caratteri e la collazione di destinazione; i nuovi campi o le tabelle ereditano le impostazioni predefinite di destinazione.",
       charsetSyncDisabled: "Sincronizzazione del set di caratteri disattivata: i campi esistenti mantengono le impostazioni di destinazione; i nuovi oggetti ereditano i valori predefiniti di destinazione.",
+      objectScopeHelp: "Confronta le definizioni degli oggetti scelti, escludendo i dati. La selezione delle tabelle controlla anche i vincoli. Un trattino indica una selezione parziale.",
+      tableStructureHelp: "Le chiavi primarie identificano le righe e quelle esterne collegano tabelle. I vincoli di unicità, controllo ed esclusione limitano duplicati, valori non validi e combinazioni incompatibili. Il confronto dell’ordine rileva anche i soli spostamenti.",
+      behaviorHelp: "Ignorare maiuscole e minuscole cambia il confronto dei nomi. Il rilevamento delle rinomine usa la somiglianza. Controlla il codice SQL. CASCADE può eliminare oggetti dipendenti e il rollback potrebbe non recuperare i dati.",
     },
   },
   tableMultiSelect: {

@@ -8402,6 +8402,10 @@ export default withEnglishFallback({
       batchSection: "Dəstə",
       batchPatterns: "Cədvəl şablonları (vergüllə ayrılmış)",
       dialectAuto: "avtomatik",
+      objectScopeHelp: "Seçilmiş obyektlərin təriflərini sətir məlumatları olmadan müqayisə edin. Cədvəllərin seçimini dəyişdikdə onların məhdudiyyət seçimləri də dəyişir. Tire qismən seçimi göstərir.",
+      tableStructureHelp: "Əsas açarlar sətirləri müəyyən edir. Xarici açarlar cədvəllərə istinad edir. Unikallıq, yoxlama və istisna məhdudiyyətləri təkrarlara, etibarsız dəyərlərə və ziddiyyətli birləşmələrə yol vermir. Sütun sırasının müqayisəsi yalnız mövqeyə görə fərqləri də göstərir.",
+      behaviorHelp:
+        "Böyük və kiçik hərflər arasındakı fərqin nəzərə alınmaması adların uyğunlaşdırılmasına təsir edir. Ad dəyişikliyi oxşarlığa əsasən müəyyən edilir, buna görə yaradılmış SQL kodunu yoxlayın. CASCADE asılı obyektləri silə bilər. Geri qaytarma skriptləri silinmiş məlumatları bərpa etməyə bilər.",
     },
   },
   tableMultiSelect: {

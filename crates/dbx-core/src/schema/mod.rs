@@ -19484,8 +19484,6 @@ mod ddl_tests {
 
     #[test]
     fn opengauss_snapshot_labels_initial_partitions_and_renders_maxvalue() {
-        let ddl = "CREATE TABLE t (d date) PARTITION BY RANGE (d) INTERVAL ('1 month') \
-                   (PARTITION p0 VALUES LESS THAN ('2024-03-01'));";
         let rows = vec![
             vec![serde_json::json!("p0"), serde_json::json!("2024-03-01")],
             vec![serde_json::json!("sys_p1"), serde_json::json!("2024-04-01 00:00:00+08")],

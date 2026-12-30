@@ -810,7 +810,7 @@ async fn statistics_sql_error_and_timeout_clean_up_without_replaying() {
 
         assert!(error.contains(&format!("fixture {failure}")), "{error}");
         let queries = fixture.requests("execute_query");
-        let plan = super::dameng_object_statistics_query_plan("APP");
+        let plan = super::dameng_object_statistics_query_plan("APP", false);
         let expected = if failure == "timeout" { 1 } else { plan.len() };
         assert_eq!(queries.len(), expected);
         for (query, (_, sql, _)) in queries.iter().zip(plan) {

@@ -11147,6 +11147,10 @@ export default withEnglishFallback({
     noTables: "没有可用表",
   },
   dataCompare: {
+    mappingReset: "重置本次映射",
+    mappingInvalid: "字段映射存在冲突或已失效，请重新选择。",
+    mapColumns: "本次单表比较的字段映射",
+    autoPair: "自动匹配",
     configSelect: "选择或保存配置",
     configNew: "保存为新配置",
     configRename: "重命名配置",

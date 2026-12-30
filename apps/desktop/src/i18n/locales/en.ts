@@ -11192,6 +11192,10 @@ export default {
     noTables: "No tables available",
   },
   dataCompare: {
+    mappingReset: "Reset mappings",
+    mappingInvalid: "Column mapping is conflicting or stale. Review the selection.",
+    mapColumns: "Column mapping for this single-table comparison",
+    autoPair: "Auto-match",
     configSelect: "Select or save a config",
     configNew: "Save as new config",
     configRename: "Rename config",

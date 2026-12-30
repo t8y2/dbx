@@ -19,6 +19,10 @@ import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import {
+  intersectCompareColumns,
+  compareTargetName,
+  compareProjectionSignature,
+  mappedCompareIgnoredColumns,
   auditColumnCandidates,
   ignoredColumnsWithoutMatch,
   inferCompareKeyColumns,
@@ -211,6 +215,43 @@ const compareTasksPreview = computed(() =>
     };
   }),
 );
+const columnPairs = ref<[string, string][]>([]);
+const mappingOptions = ref<string[]>([]);
+const mappingBusy = ref(false);
+const mappingError = ref("");
+let mappingId = 0;
+watch(
+  () => JSON.stringify([sourceConnectionId.value, sourceDatabase.value, sourceSchema.value, targetConnectionId.value, targetDatabase.value, targetSchema.value, compareTasksPreview.value]),
+  () => {
+    ++mappingId;
+    mappingOptions.value = [];
+    mappingBusy.value = false;
+    mappingError.value = "";
+    columnPairs.value = [];
+  },
+  { flush: "sync" },
+);
+async function loadMappingTargets() {
+  const request = ++mappingId;
+  const task = compareTasksPreview.value[0];
+  if (!task?.matched || compareTasksPreview.value.length !== 1) return;
+  mappingBusy.value = true;
+  mappingError.value = "";
+  try {
+    const columns = await tableReads.getColumns(targetConnectionId.value, targetDatabase.value, targetSchema.value, task.targetTable);
+    if (request === mappingId) mappingOptions.value = columns.map((c) => c.name);
+  } catch (err) {
+    if (request === mappingId) mappingError.value = String(err);
+  } finally {
+    if (request === mappingId) mappingBusy.value = false;
+  }
+}
+function mapTargetColumn(from: string, event: Event) {
+  if (comparing.value || executionLocked.value) return;
+  const value = (event.target as HTMLSelectElement).value;
+  columnPairs.value = columnPairs.value.filter(([source]) => source !== from);
+  if (value) columnPairs.value.push([from, value]);
+}
 const matchedTaskCount = computed(() => compareTasksPreview.value.filter((task) => task.matched).length);
 const missingTargetTables = computed(() => compareTasksPreview.value.filter((task) => !task.matched).map((task) => task.targetTable || task.sourceTable));
 
@@ -258,6 +299,19 @@ const singleTableNeedsKeyColumns = computed(() => {
   if (!isTableColumnsKnown(row.table)) return false;
   return row.columns.length === 0;
 });
+const mappedPreview = computed(() => {
+  const row = singleKeyColumnRow.value;
+  if (!row || !columnPairs.value.length || !mappingOptions.value.length || !columnsForTable(row.table).length) return undefined;
+  try {
+    return intersectCompareColumns(
+      columnsForTable(row.table),
+      mappingOptions.value.map((name) => ({ name })),
+      columnPairs.value,
+    );
+  } catch {
+    return undefined;
+  }
+});
 const canCompare = computed(
   () =>
     supportsDatabaseCompare(store.getConfig(sourceConnectionId.value), "data") &&
@@ -269,7 +323,8 @@ const canCompare = computed(
     targetConnectionId.value &&
     targetDatabase.value &&
     targetSchema.value &&
-    !singleTableNeedsKeyColumns.value,
+    !singleTableNeedsKeyColumns.value &&
+    (!columnPairs.value.length || !!mappedPreview.value),
 );
 const detailPreviewLimitNumber = computed(() => Number(detailPreviewLimit.value) || PREVIEW_LIMIT_OPTIONS[1]);
 
@@ -461,6 +516,12 @@ const globalIgnoredColumnOptions = computed<CompareKeyColumnOption[]>(() => {
 
 /** Effective ignored columns of a table (global ∪ per-table, minus match columns) for hints. */
 function effectiveTableIgnoredColumns(table: string): string[] {
+  if (columnPairs.value.length && singleKeyColumnRow.value?.table === table) {
+    const match = mappedPreview.value;
+    if (!match) return [];
+    const keys = effectiveKeyColumns(table).flatMap((name) => compareTargetName(name, match) ?? []);
+    return mappedCompareIgnoredColumns(match, globalIgnoredColumns.value, ignoredColumnOverrides.value[table], keys);
+  }
   const columns = columnsForTable(table).map((column) => column.name);
   if (columns.length === 0) return normalizeKeyColumns([...globalIgnoredColumns.value, ...(ignoredColumnOverrides.value[table] ?? [])]);
   return resolveEffectiveIgnoredColumns({
@@ -612,6 +673,8 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     targetSchemas.value = [...config.targetSchemas];
     targetTables.value = [...config.targetTables];
     targetTable.value = config.targetTable;
+    columnPairs.value = (config.columnPairs ?? []).map(([from, to]): [string, string] => [from, to]);
+    if (columnPairs.value.length) void loadMappingTargets();
     // Restore the per-table match columns so a reopened session keeps every
     // table's own selection instead of collapsing back to one global list.
     keyColumnOverrides.value = normalizeKeyColumnOverrides(config.keyColumnsByTable);
@@ -1122,6 +1185,8 @@ function startCompare(): void {
       keyColumnsByTable: buildSessionKeyColumnsByTable(),
       globalIgnoredColumns: [...globalIgnoredColumns.value],
       ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
+      columnProjection: mappedPreview.value ? compareProjectionSignature(mappedPreview.value) : undefined,
+      columnPairs: compareTasksPreview.value.length === 1 && compareTasksPreview.value[0].matched ? [...columnPairs.value] : [],
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value)}`,
     },
     tasks,
@@ -1129,6 +1194,7 @@ function startCompare(): void {
       ensureConnected: (connectionId) => store.ensureConnected(connectionId),
       getConfig: (connectionId) => store.getConfig(connectionId),
       formatError: (kind, columns) => {
+        if (kind === "mappingInvalid") return t("dataCompare.mappingInvalid");
         if (kind === "missingKeyColumns") return t("dataCompare.missingKeyColumns", { columns: columns ?? "" });
         return kind === "noCommonColumns" ? t("dataCompare.noCommonColumns") : t("dataCompare.noKeyColumns");
       },
@@ -1406,10 +1472,31 @@ watch(targetTable, () => {
   if (initializingPrefill) return;
   clearResult();
 });
+// Editing comparison criteria invalidates both the displayed diff and its SQL.
+watch(
+  () => JSON.stringify([globalIgnoredColumns.value, ignoredColumnOverrides.value, keyColumnOverrides.value, columnPairs.value]),
+  () => {
+    if (initializingPrefill || comparing.value || executionLocked.value) return;
+    activeSessionId.value = null;
+    clearResult();
+  },
+  { flush: "sync" },
+);
 // Keep the selected config in sync with the form so "saved" really means the
 // current selection. Debounced because table multi-select toggles fire rapidly.
 watch(
-  () => [sourceConnectionId.value, sourceDatabase.value, sourceSchema.value, sourceTableSelection.value.join("\u0000"), targetConnectionId.value, targetDatabase.value, targetSchema.value, targetTable.value, detailPreviewLimit.value, JSON.stringify(keyColumnOverrides.value)],
+  () => [
+    sourceConnectionId.value,
+    sourceDatabase.value,
+    sourceSchema.value,
+    sourceTableSelection.value.join("\u0000"),
+    targetConnectionId.value,
+    targetDatabase.value,
+    targetSchema.value,
+    targetTable.value,
+    detailPreviewLimit.value,
+    JSON.stringify([keyColumnOverrides.value, globalIgnoredColumns.value, ignoredColumnOverrides.value]),
+  ],
   () => {
     if (suppressConfigSave || initializingPrefill || !dataCompareConfigId.value) return;
     if (configSaveTimer) clearTimeout(configSaveTimer);
@@ -1658,6 +1745,38 @@ onBeforeUnmount(() => {
 
             <!-- Single table: pick match columns straight from the real database columns. -->
             <div v-else-if="singleKeyColumnRow" class="space-y-1">
+              <p v-if="columnPairs.length && !mappingBusy && !mappedPreview" role="alert" class="text-destructive text-xs">{{ t("dataCompare.mappingInvalid") }}</p>
+              <details
+                :key="JSON.stringify([targetConnectionId, targetDatabase, targetSchema, compareTasksPreview])"
+                v-if="compareTasksPreview[0]?.matched"
+                class="rounded border p-2 text-xs"
+                @toggle="($event.target as HTMLDetailsElement).open && !mappingBusy && !mappingOptions.length && loadMappingTargets()"
+              >
+                <summary class="cursor-pointer">{{ t("dataCompare.mapColumns") }} ({{ columnPairs.length }})</summary>
+                <p v-if="mappingBusy">{{ t("common.loading") }}</p>
+                <p v-if="mappingError" role="alert">{{ mappingError }}</p>
+                <Button
+                  v-if="columnPairs.length"
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  :disabled="comparing || executionLocked"
+                  @click="
+                    columnPairs = [];
+                    clearResult();
+                  "
+                  >{{ t("dataCompare.mappingReset") }}</Button
+                >
+                <div v-if="mappingOptions.length" class="max-h-48 overflow-auto">
+                  <label v-for="col in columnsForTable(singleKeyColumnRow.table)" :key="col.name" class="grid grid-cols-2 items-center gap-1 py-1">
+                    <span class="truncate" :title="col.name">{{ col.name }}</span>
+                    <select class="min-w-0 rounded border bg-background p-1" :value="columnPairs.find((pair) => pair[0] === col.name)?.[1] ?? ''" :disabled="comparing || executionLocked" @change="mapTargetColumn(col.name, $event)">
+                      <option value="">{{ t("dataCompare.autoPair") }} {{ mappingOptions.find((name) => name.toLowerCase() === col.name.toLowerCase()) ?? "—" }}</option>
+                      <option v-for="name in mappingOptions" :key="name" :value="name">{{ name }}</option>
+                    </select></label
+                  >
+                </div>
+              </details>
               <CompareKeyColumnsSelect
                 :model-value="singleKeyColumnRow.columns"
                 :columns="columnsForTable(singleKeyColumnRow.table)"

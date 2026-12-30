@@ -3,7 +3,19 @@ import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { openDataCompareSession } from "@/composables/useDialogSources";
 import { useExportTracker } from "@/composables/useExportTracker";
-import { inferCompareKeyColumns, intersectCompareColumns, matchColumnNameIgnoreCase, normalizeKeyColumns, resolveEffectiveIgnoredColumns, type DataCompareFromTablesPreparation, type DataCompareResult, type DataCompareSyncPlan, type DataCompareSyncPlanTableOptions } from "@/lib/dataGrid/dataCompare";
+import {
+  inferCompareKeyColumns,
+  intersectCompareColumns,
+  compareTargetName,
+  matchColumnNameIgnoreCase,
+  normalizeKeyColumns,
+  mappedCompareIgnoredColumns,
+  compareProjectionSignature,
+  type DataCompareFromTablesPreparation,
+  type DataCompareResult,
+  type DataCompareSyncPlan,
+  type DataCompareSyncPlanTableOptions,
+} from "@/lib/dataGrid/dataCompare";
 import { createDataCompareSelection, selectedCompareRows, type DataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -83,6 +95,9 @@ export interface DataCompareSessionConfig {
   globalIgnoredColumns?: string[];
   /** Additional ignored columns per source table, merged with the global list. */
   ignoredColumnsByTable?: Record<string, string[]>;
+  /** Transient single-table selection and the exact projection shown before execution. */
+  columnPairs?: [string, string][];
+  columnProjection?: string;
   label: string;
 }
 
@@ -93,7 +108,7 @@ export interface DataCompareSessionProgress {
 }
 
 export type DataCompareSessionStatus = "running" | "completed" | "failed";
-export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns";
+export type DataCompareSessionErrorKind = "mappingInvalid" | "noKeyColumns" | "missingKeyColumns" | "noCommonColumns";
 
 export interface DataCompareSession {
   id: string;
@@ -130,6 +145,7 @@ export function emptyDataCompareSyncPlan(): DataCompareSyncPlan {
 function cloneConfig(config: DataCompareSessionConfig): DataCompareSessionConfig {
   return {
     ...config,
+    columnPairs: config.columnPairs?.map(([from, to]): [string, string] => [from, to]),
     sourceDatabases: [...config.sourceDatabases],
     sourceSchemas: [...config.sourceSchemas],
     sourceTables: [...config.sourceTables],
@@ -177,6 +193,7 @@ function sessionError(error: unknown): string {
 }
 
 function fallbackCompareErrorMessage(kind: DataCompareSessionErrorKind, columns?: string): string {
+  if (kind === "mappingInvalid") return "Column mapping changed. Check the mapping and compare again.";
   if (kind === "missingKeyColumns") return `Missing key columns: ${columns ?? ""}`;
   if (kind === "noCommonColumns") return "No common columns";
   return "No key columns available";
@@ -377,13 +394,19 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
 
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const targetColumns = await loadColumnsWithCache(targetColumnCache, input.targetConnectionId, input.targetDatabase, input.targetSchema, task.targetTable);
-          const matched = intersectCompareColumns(sourceColumns, targetColumns);
+          let matched: ReturnType<typeof intersectCompareColumns>;
+          try {
+            matched = intersectCompareColumns(sourceColumns, targetColumns, tasks.length === 1 ? input.columnPairs : undefined);
+          } catch {
+            throw new Error(compareErrorMessage(dependencies, "mappingInvalid"));
+          }
+          if (input.columnProjection && compareProjectionSignature(matched) !== input.columnProjection) throw new Error(compareErrorMessage(dependencies, "mappingInvalid"));
           const columns = matched.columns;
           const columnInfo = columns.map((column) => targetColumns.find((target) => target.name === column)).filter((column): column is CompareColumn => !!column);
           const canonicalKeyColumns: string[] = [];
           const missingKeys: string[] = [];
           for (const key of resolvedKeys) {
-            const canonical = matchColumnNameIgnoreCase(key, columns);
+            const canonical = compareTargetName(key, matched);
             if (!canonical) missingKeys.push(key);
             else if (!canonicalKeyColumns.includes(canonical)) canonicalKeyColumns.push(canonical);
           }
@@ -403,12 +426,7 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             keyColumns: canonicalKeyColumns,
             // Ignored columns stay in `columns` (still read, kept by sync INSERTs);
             // the backend only drops them from the modified detection.
-            ignoredColumns: resolveEffectiveIgnoredColumns({
-              globalIgnoredColumns: input.globalIgnoredColumns ?? [],
-              tableIgnoredColumns: input.ignoredColumnsByTable?.[task.sourceTable],
-              columns,
-              keyColumns: canonicalKeyColumns,
-            }),
+            ignoredColumns: mappedCompareIgnoredColumns(matched, input.globalIgnoredColumns ?? [], input.ignoredColumnsByTable?.[task.sourceTable], canonicalKeyColumns),
             sourceColumns: matched.sourceColumns,
           });
           keyColumns = canonicalKeyColumns;

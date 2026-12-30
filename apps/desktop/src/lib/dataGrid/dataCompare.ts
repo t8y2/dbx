@@ -205,7 +205,12 @@ export interface CompareColumnIntersection {
  * migrated table's columns only match across engines when compared without
  * case. Target names are canonical because sync SQL runs against the target.
  */
-export function intersectCompareColumns(sourceColumns: Pick<ColumnInfo, "name">[], targetColumns: Pick<ColumnInfo, "name">[]): CompareColumnIntersection {
+export function intersectCompareColumns(sourceColumns: Pick<ColumnInfo, "name">[], targetColumns: Pick<ColumnInfo, "name">[], overrides: ReadonlyArray<readonly [string, string]> = []): CompareColumnIntersection {
+  const mapping = new Map(overrides);
+  if (overrides.length) {
+    const distinct = (items: Pick<ColumnInfo, "name">[]) => items.every(({ name }) => name.trim() !== "" && name.trim() === name) && new Set(items.map((item) => item.name.toLowerCase())).size === items.length;
+    if (!distinct(sourceColumns) || !distinct(targetColumns) || mapping.size !== overrides.length || overrides.some(([from, to]) => !sourceColumns.some((c) => c.name === from) || !targetColumns.some((c) => c.name === to))) throw new Error("Invalid or ambiguous column mapping");
+  }
   const targetNamesByLowerName = new Map<string, string>();
   for (const column of targetColumns) {
     const lowerName = column.name.toLowerCase();
@@ -217,13 +222,33 @@ export function intersectCompareColumns(sourceColumns: Pick<ColumnInfo, "name">[
   const matched = new Set<string>();
   for (const column of sourceColumns) {
     const lowerName = column.name.toLowerCase();
-    const targetName = targetNamesByLowerName.get(lowerName);
-    if (targetName === undefined || matched.has(lowerName)) continue;
-    matched.add(lowerName);
+    const targetName = mapping.get(column.name) ?? targetNamesByLowerName.get(lowerName);
+    if (targetName === undefined) continue;
+    const targetKey = targetName.toLowerCase();
+    if (matched.has(targetKey)) {
+      if (mapping.size) throw new Error("Duplicate target column: " + targetName);
+      continue;
+    }
+    matched.add(targetKey);
     columns.push(targetName);
     sourceNames.push(column.name);
   }
   return { columns, sourceColumns: sourceNames };
+}
+
+// The dialog selects source-side names. A stale ignored name must never
+// fall through and hide an unrelated column that now has that target name.
+export function mappedCompareIgnoredColumns(matched: CompareColumnIntersection, global: readonly string[], local: readonly string[] | undefined, canonicalKeys: readonly string[]): string[] {
+  const requested = new Set([...global, ...(local ?? [])].map((name) => name.trim().toLowerCase()));
+  const keys = new Set(canonicalKeys.map((key) => key.toLowerCase()));
+  return matched.columns.filter((name, i) => requested.has(matched.sourceColumns[i].toLowerCase()) && !keys.has(name.toLowerCase()));
+}
+export function compareProjectionSignature(matched: CompareColumnIntersection): string {
+  return JSON.stringify([matched.sourceColumns, matched.columns]);
+}
+export function compareTargetName(source: string, matched: CompareColumnIntersection): string | undefined {
+  const index = matched.sourceColumns.findIndex((name) => name.toLowerCase() === source.toLowerCase());
+  return index < 0 ? undefined : matched.columns[index];
 }
 
 /**

@@ -9655,7 +9655,8 @@ export default withEnglishFallback({
     oracleNotVisible: "Nessun record visibile trovato",
     oracleDifferenceCount: "Differenze visibili: {count}",
     oracleIncomplete: "I metadati non sono disponibili, sono incompleti o superano {limit} voci per lato; il confronto è stato interrotto. Verificare Schema e autorizzazioni di accesso.",
-    oracleVisibleScope: "Confronta i sinonimi o le autorizzazioni dirette alle tabelle visibili all'account corrente negli Schema selezionati su entrambi i lati. Indipendentemente dal filtro tabelle e dalla distribuzione, anche gli oggetti non visualizzati potrebbero dipendere da permessi insufficienti.",
+    oracleVisibleScope:
+      "Confronta i sinonimi o le autorizzazioni dirette alle tabelle visibili all'account corrente negli Schema selezionati su entrambi i lati. Indipendentemente dal filtro tabelle e dalla distribuzione, anche gli oggetti non visualizzati potrebbero dipendere da permessi insufficienti.",
     oracleReadCompare: "Confronto in sola lettura",
     oracleGrants: "Autorizzazioni tabelle",
     oracleSynonyms: "Sinonimi",

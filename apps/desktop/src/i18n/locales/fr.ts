@@ -10231,7 +10231,8 @@ export default withEnglishFallback({
     oracleNotVisible: "Aucun enregistrement visible trouvé",
     oracleDifferenceCount: "{count} différence(s) visible(s)",
     oracleIncomplete: "Les métadonnées sont indisponibles, incomplètes ou dépassent {limit} éléments par côté ; la comparaison a été arrêtée. Veuillez vérifier le schéma et les autorisations d'accès.",
-    oracleVisibleScope: "La comparaison porte sur les synonymes ou les autorisations de table directes visibles par le compte actuel dans les schémas sélectionnés des deux côtés. Indépendamment du filtrage et du déploiement des tables, les objets non affichés peuvent également être dus à des autorisations insuffisantes.",
+    oracleVisibleScope:
+      "La comparaison porte sur les synonymes ou les autorisations de table directes visibles par le compte actuel dans les schémas sélectionnés des deux côtés. Indépendamment du filtrage et du déploiement des tables, les objets non affichés peuvent également être dus à des autorisations insuffisantes.",
     oracleReadCompare: "Comparaison en lecture seule",
     oracleGrants: "Autorisations de table",
     oracleSynonyms: "Synonymes",

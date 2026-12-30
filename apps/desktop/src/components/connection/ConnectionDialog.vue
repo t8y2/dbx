@@ -4022,6 +4022,30 @@ async function browseOciClientDirectory() {
 const damengDriverMode = computed(() => damengDriverModeForConfig(form.value));
 const isDamengCustomDriver = computed(() => form.value.db_type === "dameng" && damengDriverMode.value === "custom");
 
+// The built-in Kingbase agent uses Go. A custom JDBC JAR must be loaded
+// by the JDBC plugin, never saved as an ignored property on a native profile.
+function useKingbaseJdbc() {
+  if (editingId.value || form.value.db_type !== "kingbase") return;
+  const config = form.value;
+  const params = config.url_params
+    ?.replace(/^\?/, "")
+    .split(/[;&]/)
+    .filter((part) => !/^\s*dbxIdentifierQuote\s*=/i.test(part))
+    .join("&");
+  const url = buildConnectionUrlCopy({ ...config, connection_string: undefined, url_params: params }, "jdbcUrl");
+  syncSelectedDbCategoryForOption("jdbc");
+  applyProfile("jdbc", true);
+  config.connection_string = url ?? "jdbc:kingbase8://";
+  config.url_params = "";
+  config.jdbc_driver_class = "";
+  config.jdbc_driver_paths = [];
+  selectedJdbcDriverPath.value = "";
+  jdbcDriverPathsInput.value = "";
+  jdbcManualClasspathOpen.value = true;
+  resetVisibleSchemasState();
+  resetTestState();
+}
+
 function setDamengDriverMode(mode: DamengDriverMode) {
   if (mode === "builtin") {
     form.value.driver_profile = DAMENG_BUILTIN_DRIVER_PROFILE;
@@ -10163,6 +10187,13 @@ function openExternalUrl(url: string) {
                             {{ t("connection.sqlServerLegacyCompatibilityModeHint") }}
                           </TooltipContent>
                         </Tooltip>
+                      </div>
+                    </div>
+
+                    <div v-if="form.db_type === 'kingbase' && !editingId" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.driverMode") }}</Label>
+                      <div class="col-span-3">
+                        <Button type="button" size="sm" variant="outline" :disabled="agentInstallRunning" @click="useKingbaseJdbc">JDBC · {{ t("connection.jdbcDriverPaths") }}</Button>
                       </div>
                     </div>
 

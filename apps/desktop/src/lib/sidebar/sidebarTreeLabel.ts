@@ -28,7 +28,7 @@ export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate,
 }
 
 export function sidebarTreeSecondaryValue(node: TreeNode, t: SidebarTreeTranslate, databaseType?: DatabaseType): string | undefined {
-  if (node.type === "database" || node.type === "schema") return sidebarDatabaseAlias(node);
+  if (node.type === "database" || node.type === "schema" || node.type === "table" || node.type === "column") return sidebarDatabaseAlias(node);
   if (node.type === "partition") {
     const count = (node.meta as PartitionInfo | undefined)?.estimated_rows;
     return count == null ? undefined : `~${t("grid.rowsCount", { count })}`;

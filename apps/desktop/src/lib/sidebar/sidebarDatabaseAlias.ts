@@ -2,10 +2,19 @@ import { shallowRef } from "vue";
 import type { TreeNode } from "@/types/database";
 
 const storageKey = "dbx-sidebar-database-aliases";
-const aliases = shallowRef<Record<string, string>>({});
+const aliases = shallowRef<Record<string, string>>();
 
 export function sidebarDatabaseAliasKey(node: TreeNode): string | undefined {
-  if (!node.connectionId || (node.type !== "database" && node.type !== "schema")) return;
+  if (!node.connectionId) return;
+  if (node.type === "table" || node.type === "column") {
+    const table = node.tableName ?? (node.type === "table" ? node.label : undefined);
+    const column = node.type === "column" && node.meta && "name" in node.meta ? node.meta.name : undefined;
+    if (node.database == null || !table || (node.type === "column" && !column)) return;
+    // Keep the original database/schema keys intact. Use real identifiers
+    // rather than mutable labels (e.g. a column label includes its type).
+    return JSON.stringify([node.connectionId, node.catalog ?? "", node.database, node.schema ?? "", node.linkedServer ?? "", node.type, table, column]);
+  }
+  if (node.type !== "database" && node.type !== "schema") return;
   if (node.type === "database" ? !node.database : !node.schema) return;
   return JSON.stringify([node.connectionId, node.catalog ?? "", node.database ?? "", node.type === "schema" ? node.schema : null]);
 }
@@ -19,15 +28,18 @@ function readAliases(): Record<string, string> {
 export function refreshSidebarDatabaseAliases(event?: StorageEvent) {
   if (event?.key && event.key !== storageKey) return;
   try {
-    aliases.value = readAliases();
+    const saved = readAliases();
+    aliases.value = Object.keys(saved).length ? saved : undefined;
   } catch {
-    aliases.value = {};
+    aliases.value = undefined;
   }
 }
 
 export function sidebarDatabaseAlias(node: TreeNode): string | undefined {
+  const current = aliases.value;
+  if (!current) return;
   const key = sidebarDatabaseAliasKey(node);
-  return key ? aliases.value[key] : undefined;
+  return key ? current[key] : undefined;
 }
 
 export function saveSidebarDatabaseAlias(key: string, value: string) {
@@ -38,5 +50,5 @@ export function saveSidebarDatabaseAlias(key: string, value: string) {
   else delete next[key];
   if (Object.keys(next).length) localStorage.setItem(storageKey, JSON.stringify(next));
   else localStorage.removeItem(storageKey);
-  aliases.value = next;
+  aliases.value = Object.keys(next).length ? next : undefined;
 }

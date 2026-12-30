@@ -8739,6 +8739,20 @@ function confirmSidebarAlias() {
   }
 }
 
+function appendSidebarAlias(node: TreeNode, items: ContextMenuItem[]) {
+  const aliasKey = sidebarDatabaseAliasKey(node);
+  if (aliasKey) {
+    items.push({
+      sidebarActionId: "contextMenu.setSidebarAlias",
+      label: t("contextMenu.setSidebarAlias"),
+      icon: Pencil,
+      action: () => {
+        aliasDialog.value = { key: aliasKey, name: node.label, value: sidebarDatabaseAlias(node) ?? "", error: false };
+      },
+    });
+  }
+}
+
 function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
   appendTableVGroupContainerItems(node, items);
@@ -8756,17 +8770,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       });
       return true;
     }
-    const aliasKey = sidebarDatabaseAliasKey(node);
-    if (aliasKey) {
-      items.push({
-        sidebarActionId: "contextMenu.setSidebarAlias",
-        label: t("contextMenu.setSidebarAlias"),
-        icon: Pencil,
-        action: () => {
-          aliasDialog.value = { key: aliasKey, name: node.label, value: sidebarDatabaseAlias(node) ?? "", error: false };
-        },
-      });
-    }
+    appendSidebarAlias(node, items);
     if (currentDatabaseType() === "hbase") {
       items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
       if (canCreateTable.value) {
@@ -9308,6 +9312,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 }
 
 function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
+  if (context.node.type === "table" || context.node.type === "column") appendSidebarAlias(context.node, context.items);
   const { node, items, deleteMenuLabel, deleteMenuAction, truncateMenuLabel, truncateMenuAction, emptyMenuLabel, emptyMenuAction, batchAutoIncrementCount, autoIncrementMenuLabel, autoIncrementMenuAction } = context;
   const sourceTarget = objectSourceTargetForTreeNode(node);
   const { connectionId, database, catalog } = node;

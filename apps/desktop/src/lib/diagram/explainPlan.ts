@@ -994,6 +994,10 @@ function parseQuestdbExplain(result: QueryResult): ParsedExplainPlan {
 function parseTextExplain(databaseType: "doris" | "spark", result: QueryResult): ParsedExplainPlan {
   const lines = result.rows.flatMap((row) => String(row[0] ?? "").split(/\r?\n/));
   const raw = lines.join("\n");
+  // Spark ExplainCommand returns planning failures as normal rows in the plan column.
+  if (databaseType === "spark" && lines.find((line) => line.trim())?.trim() === "Error occurred during query planning:") {
+    throw new Error(raw.trim());
+  }
   const nodes = lines
     .filter((line) => line.trim().length > 0)
     .map((line, index): ExplainPlanNode => {

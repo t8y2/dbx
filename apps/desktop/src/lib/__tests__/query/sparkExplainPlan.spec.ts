@@ -15,6 +15,14 @@ describe("Spark editor EXPLAIN", () => {
     expect(result.nodes.map((node) => node.title)).toEqual(["== Physical Plan ==", "*(1) Project", "+- Scan"]);
   });
 
+  it("reports server planning failures even when JDBC returns them as plan rows", () => {
+    const heading = "Error occurred during query planning: ";
+    const detail = "[TABLE_OR_VIEW_NOT_FOUND] The table or view missing_table cannot be found.";
+    for (const result of [plan(heading, detail), plan([heading, detail].join("\n"))]) {
+      expect(() => parseExplainResult("spark", result)).toThrow(detail);
+    }
+  });
+
   it("keeps empty plans empty and surfaces query errors", () => {
     expect(parseExplainResult("spark", plan()).nodes).toEqual([]);
     expect(() => parseExplainResult("spark", { ...plan("analysis failed"), execution_error: true })).toThrow("analysis failed");

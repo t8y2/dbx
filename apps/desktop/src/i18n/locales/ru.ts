@@ -1310,6 +1310,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Искать только в выбранной базе данных",
     searchExpandedBranchesOnly: "Искать только в развёрнутых ветках",
     searchInSelectedDatabase: "Поиск {name}",
+    foreignObjects: "Обёртки внешних данных, серверы и внешние таблицы",
+    noForeignTables: "Нет подходящих внешних объектов",
+    foreignLimit: "Результаты усечены, отображаются первые {count} записей",
   },
   savedSql: {
     mysqlReplacementScript: "Скрипт замены MySQL",

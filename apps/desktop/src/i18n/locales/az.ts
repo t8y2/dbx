@@ -823,6 +823,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Yalnız seçilmiş verilənlər bazasında axtar",
     searchExpandedBranchesOnly: "Yalnız açılmış budaqlarda axtar",
     searchInSelectedDatabase: "Axtar: {name}",
+    foreignObjects: "Xarici məlumat sarğıları, serverlər və xarici cədvəllər",
+    noForeignTables: "Uyğun xarici obyekt yoxdur",
+    foreignLimit: "Nəticələr kəsildi, hazırda ilk {count} qeyd göstərilir",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL əvəzləmə skripti",

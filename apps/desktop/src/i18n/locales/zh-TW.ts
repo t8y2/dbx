@@ -1319,6 +1319,9 @@ export default withEnglishFallback({
     locateTargetNotFound: "側邊欄中找不到對應項目，該項目可能已被刪除或隱藏。",
     locateSqlFile: "在 SQL 檔案清單中定位",
     locateActiveTab: "在側邊欄中定位",
+    foreignObjects: "外部資料包裝器、伺服器和外部表",
+    noForeignTables: "沒有符合的外部物件",
+    foreignLimit: "結果已截斷，目前顯示前 {count} 筆記錄",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 取代指令碼",

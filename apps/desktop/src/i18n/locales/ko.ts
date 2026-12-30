@@ -1338,6 +1338,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "선택한 데이터베이스만 검색",
     searchExpandedBranchesOnly: "펼쳐진 가지에서만 검색",
     searchInSelectedDatabase: "검색: {name}",
+    foreignObjects: "외부 데이터 래퍼, 서버 및 외부 테이블",
+    noForeignTables: "일치하는 외부 개체가 없습니다",
+    foreignLimit: "결과가 잘려 현재 처음 {count}개 레코드가 표시됩니다",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 교체 스크립트",

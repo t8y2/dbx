@@ -823,6 +823,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Yalnızca seçili veritabanında ara",
     searchExpandedBranchesOnly: "Yalnızca genişletilmiş dallarda ara",
     searchInSelectedDatabase: "{name} içinde ara",
+    foreignObjects: "Yabancı veri sarmalayıcıları, sunucular ve yabancı tablolar",
+    noForeignTables: "Eşleşen yabancı nesne yok",
+    foreignLimit: "Sonuçlar kısaltıldı, şu anda ilk {count} kayıt gösteriliyor",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL değiştirme betiği",

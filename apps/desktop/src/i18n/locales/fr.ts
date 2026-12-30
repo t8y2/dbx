@@ -1201,6 +1201,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Rechercher uniquement dans la base de données sélectionnée",
     searchExpandedBranchesOnly: "Rechercher uniquement dans les branches dépliées",
     searchInSelectedDatabase: "Rechercher {name}",
+    foreignObjects: "Wrappers de données externes, serveurs et tables externes",
+    noForeignTables: "Aucun objet externe correspondant",
+    foreignLimit: "Résultats tronqués ; affichage des {count} premiers enregistrements",
   },
   savedSql: {
     mysqlReplacementScript: "Script de remplacement MySQL",

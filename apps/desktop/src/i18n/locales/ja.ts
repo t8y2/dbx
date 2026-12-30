@@ -1513,6 +1513,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "選択したデータベースのみを検索",
     searchExpandedBranchesOnly: "展開中のブランチのみ検索",
     searchInSelectedDatabase: "{name} を検索",
+    foreignObjects: "外部データラッパー、サーバー、外部テーブル",
+    noForeignTables: "一致する外部オブジェクトがありません",
+    foreignLimit: "結果が切り詰められ、現在先頭の {count} 件のレコードを表示しています",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 置換スクリプト",

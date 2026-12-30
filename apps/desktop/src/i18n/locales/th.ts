@@ -1414,6 +1414,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "ค้นหาเฉพาะฐานข้อมูลที่เลือก",
     searchExpandedBranchesOnly: "ค้นหาเฉพาะในสาขาที่ขยายไว้",
     searchInSelectedDatabase: "ค้นหา {name}",
+    foreignObjects: "ตัวห่อหุ้มข้อมูลภายนอก เซิร์ฟเวอร์ และตารางภายนอก",
+    noForeignTables: "ไม่มีออบเจกต์ภายนอกที่ตรงกัน",
+    foreignLimit: "ผลลัพธ์ถูกตัดทอน ขณะนี้แสดง {count} รายการแรก",
   },
   savedSql: {
     mysqlReplacementScript: "สคริปต์แทนที่ MySQL",

@@ -140,7 +140,6 @@ import {
 } from "@/lib/table/tableVGroup";
 import { objectTypesForGroupNode } from "@/lib/table/tableTree";
 import { loadSidebarObjectGroup } from "@/lib/sidebar/sidebarObjectGroupRouting";
-import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { isXuguTypeMemberContainer } from "@/lib/sidebar/xuguTypeMembers";
 import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
 import { canBatchForceRefreshTreeNode } from "@/lib/sidebar/batchForceRefreshTableStructures";
@@ -2070,7 +2069,7 @@ function onDoubleClick(event: MouseEvent) {
   const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
     const requestId = beginNavigationRequest();
-    void openObjectBrowser(false, false, true, groupObjectFilter, requestId);
+    void openObjectBrowser(false, false, groupObjectFilter, requestId);
     if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
       void toggle(requestId);
     }
@@ -2343,7 +2342,7 @@ async function confirmDeleteSavedSqlFile() {
   releaseActiveNodeReference([node.id]);
 }
 
-async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter, requestId?: number) {
+async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, filterOverride?: import("@/types/database").ObjectBrowserFilter, requestId?: number) {
   const node = activeNode.value;
   if (!node.connectionId) return;
   try {
@@ -2363,16 +2362,14 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
     }
     if (hasTreeNodeDatabaseContext(node)) {
       const database = node.schema && connectionUsesVisibleSchemaFilter(connection) ? connection.database || node.database : node.database;
-      const tabId = queryStore.openObjectBrowser(node.connectionId, database, node.schema, node.catalog, eventName, eventReadOnly, objectFilter, eventCreateRequestId);
-      if (focusSearch) await nextTick(() => requestObjectBrowserSearchFocus(tabId));
+      queryStore.openObjectBrowser(node.connectionId, database, node.schema, node.catalog, eventName, eventReadOnly, objectFilter, eventCreateRequestId);
       return;
     }
     const options = await getDatabaseOptions(node.connectionId);
     if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     const database = resolveDefaultDatabase(connection, options);
     if (database) {
-      const tabId = queryStore.openObjectBrowser(node.connectionId, database, undefined, undefined, eventName, eventReadOnly, objectFilter, eventCreateRequestId);
-      if (focusSearch) await nextTick(() => requestObjectBrowserSearchFocus(tabId));
+      queryStore.openObjectBrowser(node.connectionId, database, undefined, undefined, eventName, eventReadOnly, objectFilter, eventCreateRequestId);
     } else {
       await toggle();
     }
@@ -9898,7 +9895,7 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
   if (isGroupLabel(node)) {
     const objectFilter = objectBrowserFilterForGroupNode(node.type, node.tableName);
     if (objectFilter && hasTreeNodeDatabaseContext(node) && supportsObjectBrowserTreeNode(rawDatabaseType(), node.schema != null ? "schema" : "database")) {
-      items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: () => openObjectBrowser(false, false, false, objectFilter), icon: TableProperties });
+      items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: () => openObjectBrowser(false, false, objectFilter), icon: TableProperties });
     }
     const objectTemplate = node.connectionId ? sidebarObjectTemplateForGroup(connectionStore.getConfig(node.connectionId), node) : null;
     const hasMongoCreateIndexAction = node.type === "group-indexes" && canCreateMongoIndex.value;

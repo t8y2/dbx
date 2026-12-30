@@ -1,3 +1,4 @@
+import { supportsTableDataLargeValuePreview } from "./dataGridLargeValues";
 import { createResultKeyLocator } from "./resultKeyLocator";
 import * as api from "@/lib/backend/api";
 import type { CellValue } from "./cellValue";
@@ -177,7 +178,7 @@ export async function resolveCapturedLegacyLargeValueCells(context: LegacyLargeV
         const indexes = context.sourceColumns.flatMap((column, index) => (column.toLocaleLowerCase() === name.toLocaleLowerCase() ? [index] : []));
         return context.requiresOriginalKeys && indexes.length !== 1 ? -1 : (indexes[0] ?? -1);
       }) ?? [];
-    if (!["mysql", "postgres", "oracle", "db2"].includes(context.databaseType ?? "") || !context.tableMeta?.tableName || !keyIndexes.length || keyIndexes.some((index) => index < 0)) throw new Error(options.translate("grid.largeValueNeedsRowIdentifier"));
+    if (!supportsTableDataLargeValuePreview(context.databaseType) || !context.tableMeta?.tableName || !keyIndexes.length || keyIndexes.some((index) => index < 0)) throw new Error(options.translate("grid.largeValueNeedsRowIdentifier"));
     const byColumn = new Map<number, LegacyLargeValueCellRequest[]>();
     for (const request of requests) {
       const column = byColumn.get(request.columnIndex) ?? [];

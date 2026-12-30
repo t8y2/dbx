@@ -186,6 +186,11 @@ function isOracleTableDataLobColumn(column: Pick<ColumnInfo, "data_type">): bool
   return /^(?:NCLOB|CLOB|BLOB)$/i.test(column.data_type.trim());
 }
 
+function isDamengLargeTextColumn(column: ColumnInfo): boolean {
+  const base = normalizedDataTypeBase(column.data_type);
+  return base === "text" || base === "clob";
+}
+
 export function canUseTableDataLargeValuePreview(databaseType: DatabaseType | undefined, columns: readonly ColumnInfo[], primaryKeys: readonly string[]): boolean {
   return (
     supportsTableDataLargeValuePreview(databaseType) &&
@@ -195,12 +200,13 @@ export function canUseTableDataLargeValuePreview(databaseType: DatabaseType | un
     // preview flag also reaches the Oracle agent as deferLobs, which must stay
     // off for tables the SQL preview cannot serve.
     (databaseType !== "oracle" || columns.some(isOracleTableDataLobColumn)) &&
+    (databaseType !== "dameng" || columns.some(isDamengLargeTextColumn)) &&
     !columns.some((column) => column.name.toLocaleUpperCase().startsWith(TABLE_DATA_LARGE_VALUE_MARKER_PREFIX))
   );
 }
 
 export function supportsTableDataLargeValuePreview(databaseType: DatabaseType | undefined): boolean {
-  return databaseType === "mysql" || databaseType === "postgres" || databaseType === "db2" || databaseType === "oracle";
+  return databaseType === "mysql" || databaseType === "postgres" || databaseType === "db2" || databaseType === "oracle" || databaseType === "dameng";
 }
 
 /**
@@ -224,6 +230,15 @@ export function tableDataLargeValuePreviewOptions(databaseType: DatabaseType | u
   if (databaseType === "oracle" && jdbcDeferredLobs) columns = columns.map((column) => (/^(?:CLOB|BLOB)$/i.test(column.data_type.trim()) ? { ...column, data_type: "" } : column));
   if (!canUseTableDataLargeValuePreview(databaseType, columns, primaryKeys)) return {};
   const keyColumns = new Set(primaryKeys.map((column) => column.toLocaleLowerCase()));
+  if (databaseType === "dameng") {
+    // 受限网络下仅取可见文本前缀，用户查看或复制时再按主键取回完整值。
+    const count = columns.filter((column) => !keyColumns.has(column.name.toLocaleLowerCase()) && isDamengLargeTextColumn(column)).length;
+    if (!count) return {};
+    return {
+      columnTypes: columns.map((column) => column.data_type),
+      largeValuePreviewSize: Math.min(TABLE_DATA_VISIBLE_PREVIEW_SIZE, previewSizeForColumnCount(pageSize, count)),
+    };
+  }
   const mysqlBudget = databaseType === "mysql" ? mysqlPreviewBudget(columns, keyColumns, pageSize) : null;
   // Oracle only ever truncates CLOB/NCLOB/BLOB columns, so budgeting over the
   // exact LOB column count keeps the per-cell preview from being spread thin

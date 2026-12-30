@@ -1,3 +1,4 @@
+import type { CustomSqlFunctions } from "./customSqlFunctions";
 import { collectMysqlRoutineVariables } from "@/lib/sql/mysqlRoutineVariables";
 import { Cassandra, MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLite, StandardSQL } from "@codemirror/lang-sql";
 import type { Completion, CompletionInfo } from "@codemirror/autocomplete";
@@ -2194,6 +2195,7 @@ export interface SqlCompletionProviderInput {
   tableCompletionSchemaQualification?: SqlTableCompletionSchemaQualification;
   quoteIdentifiers?: boolean;
   functionCompletionIncludeParams?: boolean;
+  customFunctions?: CustomSqlFunctions;
   sequenceCompletionEnabled?: boolean;
   snippetSingleLine?: boolean;
   completionMatchMode?: SqlCompletionMatchMode;
@@ -2224,6 +2226,7 @@ export function buildSqlCompletionItems(
     tableCompletionSchemaQualification?: SqlTableCompletionSchemaQualification;
     quoteIdentifiers?: boolean;
     functionCompletionIncludeParams?: boolean;
+    customFunctions?: CustomSqlFunctions;
     sequenceCompletionEnabled?: boolean;
     snippetSingleLine?: boolean;
     completionMatchMode?: SqlCompletionMatchMode;
@@ -2356,7 +2359,18 @@ class SqlCompletionProvider {
       if ((!preferReferencedColumns && !context.dataTypeContext) || context.suggestRoutines) {
         const functionItems = context.dataTypeContext
           ? []
-          : buildFunctionSnippetItems(context.prefix, getFunctionDescriptions(this.t), this.databaseType, context.openingParenAfterCursor, this.input.keywordCase, this.input.functionCase, this.input.functionCompletionIncludeParams, this.input.driverProfile, this.matchMode);
+          : buildFunctionSnippetItems(
+              context.prefix,
+              getFunctionDescriptions(this.t),
+              this.databaseType,
+              context.openingParenAfterCursor,
+              this.input.keywordCase,
+              this.input.functionCase,
+              this.input.functionCompletionIncludeParams,
+              this.input.driverProfile,
+              this.matchMode,
+              this.input.customFunctions,
+            );
         this.items.push(...(preferReferencedColumns ? functionItems.filter((item) => item.label.toLowerCase().startsWith(context.prefix.toLowerCase())) : functionItems));
         if (isOracleLikeDatabase(this.databaseType)) {
           this.items.push(...buildOracleSystemValueItems(context.prefix, this.input.keywordCase, this.matchMode));
@@ -3340,15 +3354,17 @@ export function buildSqlProcedureSignatureHelp(call: NonNullable<ReturnType<type
   return overloads.length ? { name: call.name, overloads, activeOverload: 0 } : null;
 }
 
-export function getSqlFunctionSignatureHelp(sql: string, cursor: number, databaseType?: DatabaseType, driverProfile?: string, options?: { truncatedPrefix?: boolean }): SqlFunctionSignatureHelp | null {
+export function getSqlFunctionSignatureHelp(sql: string, cursor: number, databaseType?: DatabaseType, driverProfile?: string, options?: { truncatedPrefix?: boolean; customFunctions?: CustomSqlFunctions }): SqlFunctionSignatureHelp | null {
   const beforeCursor = sql.slice(0, cursor);
   const call = findActiveFunctionCall(beforeCursor, options?.truncatedPrefix === true);
   if (!call) return null;
 
   const observedParameter = countTopLevelCommas(call.groupText);
-  if (databaseType !== "clickhouse") {
-    const lookupName = call.name.toUpperCase();
+  const lookupName = call.name.toUpperCase();
+  const custom = databaseType && options?.customFunctions?.get(databaseType)?.get(lookupName);
+  if (databaseType !== "clickhouse" || custom) {
     const parameters =
+      custom ??
       activeFunctionSignatures(databaseType, driverProfile).get(lookupName) ??
       WINDOW_FUNCTION_SIGNATURES.get(lookupName) ??
       (lookupName === "JSON_TABLE" && (supportsJsonTableFunction(databaseType) || isOracleLikeDatabase(databaseType)) ? ["expr", "path COLUMNS (...)"] : undefined) ??
@@ -8823,15 +8839,20 @@ function buildFunctionSnippetItems(
   includeParams = true,
   driverProfile?: string,
   matchMode: SqlCompletionMatchMode = "fuzzy",
+  customFunctions?: CustomSqlFunctions,
 ): SqlCompletionItem[] {
-  if (databaseType === "clickhouse") return buildClickHouseFunctionItems(prefix, omitOpeningParen, undefined, includeParams, matchMode);
-  const items: SqlCompletionItem[] = [];
+  const custom = databaseType ? customFunctions?.get(databaseType) : undefined;
+  const items = databaseType === "clickhouse" ? buildClickHouseFunctionItems(prefix, omitOpeningParen, undefined, includeParams, matchMode).filter((item) => !custom?.has(item.label.toUpperCase())) : [];
+  const signatures = databaseType === "clickhouse" ? new Map<string, string[]>() : activeFunctionSignatures(databaseType, driverProfile);
+  if (custom) {
+    for (const [name, parameters] of custom) signatures.set(name, parameters);
+  }
 
-  for (const [name, parameters] of activeFunctionSignatures(databaseType, driverProfile).entries()) {
+  for (const [name, parameters] of signatures) {
     if (!matchesPrefix(name, prefix, matchMode)) continue;
     const functionName = applySqlFunctionCase(name, functionCase);
     const paramStr = parameters.length > 0 ? parameters.map((p) => `\${${applyGeneratedSqlTemplateKeywordCase(p, keywordCase)}}`).join(", ") : "";
-    const applyTemplate = functionApplyTemplate(databaseType, name);
+    const applyTemplate = custom?.has(name) ? undefined : functionApplyTemplate(databaseType, name);
     let apply: string;
     if (omitOpeningParen) {
       apply = functionName;
@@ -8845,14 +8866,17 @@ function buildFunctionSnippetItems(
     items.push({
       label: functionName,
       type: "function" as const,
-      detail: activeFunctionDescriptions(databaseType).get(name) ?? functionDescriptions.get(name) ?? "function",
+      detail: custom?.has(name) ? `${functionName}(${parameters.join(", ")})` : (activeFunctionDescriptions(databaseType).get(name) ?? functionDescriptions.get(name) ?? "function"),
       apply,
       boost: computeBoost(name, prefix, matchMode) + 300,
     });
   }
 
+  if (databaseType === "clickhouse") return items;
+
   // Window functions — complete with OVER() clause
   for (const name of WINDOW_FUNCTIONS) {
+    if (custom?.has(name)) continue;
     if (!matchesPrefix(name, prefix, matchMode)) continue;
     const functionName = applySqlFunctionCase(name, functionCase);
     const requiredParams = WINDOW_FUNCTION_REQUIRED_PARAMS.get(name) ?? [];

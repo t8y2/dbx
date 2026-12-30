@@ -1243,6 +1243,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
           sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+          customFunctions: settingsStore.sqlFunctionSignatures,
           snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
           completionMatchMode: settingsStore.editorSettings.completionMatchMode,
         });
@@ -1315,6 +1316,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
           sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+          customFunctions: settingsStore.sqlFunctionSignatures,
           snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
           completionMatchMode: settingsStore.editorSettings.completionMatchMode,
         });
@@ -1800,6 +1802,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+      customFunctions: settingsStore.sqlFunctionSignatures,
       snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
@@ -2553,6 +2556,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+      customFunctions: settingsStore.sqlFunctionSignatures,
       snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });

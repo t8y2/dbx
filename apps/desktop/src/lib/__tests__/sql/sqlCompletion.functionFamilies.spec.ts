@@ -364,3 +364,37 @@ describe("functionCompletionIncludeParams setting", () => {
     expect(itemsWithout.find((item) => item.label === "calculate_total")?.apply).toBe("calculate_total(${})");
   });
 });
+
+describe("custom SQL function signatures", () => {
+  const customFunctions = new Map<DatabaseType, Map<string, string[]>>([
+    [
+      "mysql",
+      new Map([
+        ["JSON_SCORE", ["doc", "path"]],
+        ["JSON_EXTRACT", ["payload", "key"]],
+        ["JSON_EMPTY", []],
+      ]),
+    ],
+  ]);
+  function items(sql: string, databaseType: DatabaseType = "mysql", includeParams = true) {
+    const cursor = sql.indexOf("|");
+    return buildSqlCompletionItems(sql.replace("|", ""), cursor, { tables: [], columnsByTable: new Map(), databaseType, customFunctions, functionCompletionIncludeParams: includeParams });
+  }
+
+  it("offers custom functions only in their SQL context without changing built-in defaults", () => {
+    expect(items("SELECT JSON_SCO|")).toContainEqual(expect.objectContaining({ label: "JSON_SCORE", apply: "JSON_SCORE(${doc}, ${path})" }));
+    expect(items("SELECT JSON_SCO|", "postgres").some((item) => item.label === "JSON_SCORE")).toBe(false);
+    expect(items("SELECT 'JSON_SCO|'")).toEqual([]);
+    expect(items("SELECT JSON_SCO|(", "mysql").find((item) => item.label === "JSON_SCORE")?.apply).toBe("JSON_SCORE");
+    expect(items("SELECT JSON_SCO|", "mysql", false).find((item) => item.label === "JSON_SCORE")?.apply).toBe("JSON_SCORE(${})");
+    expect(items("SELECT JSON_EMP|").find((item) => item.label === "JSON_EMPTY")?.apply).toBe("JSON_EMPTY()");
+    expect(functionItem("JSON_SCORE", "mysql")).toBeUndefined();
+  });
+
+  it("uses a single matching signature in the list and tracks the current argument", () => {
+    expect(items("SELECT JSON_EXTR|").filter((item) => item.label === "JSON_EXTRACT")).toMatchObject([{ apply: "JSON_EXTRACT(${payload}, ${key})" }]);
+    const sql = "SELECT JSON_EXTRACT(COALESCE(a, b), ";
+    expect(getSqlFunctionSignatureHelp(sql, sql.length, "mysql", undefined, { customFunctions })).toMatchObject({ signature: "JSON_EXTRACT(payload, key)", activeParameter: 1 });
+    expect(getSqlFunctionSignatureHelp(sql, sql.length, "mysql")?.parameters).not.toEqual(["payload", "key"]);
+  });
+});

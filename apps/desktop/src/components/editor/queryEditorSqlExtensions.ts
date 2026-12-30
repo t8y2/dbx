@@ -422,7 +422,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       const loaded = currentState.field(procedureSignatures);
       const signature = isGraphQueryDatabase(props.databaseType)
         ? getGraphFunctionSignatureHelp(source, source.length, props.databaseType, { truncatedPrefix })
-        : ((procedure && loaded?.name === procedure.call.name ? buildSqlProcedureSignatureHelp(procedure.call, loaded.signatures) : null) ?? getSqlFunctionSignatureHelp(source, source.length, options.sqlFunctionDatabaseType?.() ?? props.databaseType, sqlDriverProfile.value, { truncatedPrefix }));
+        : ((procedure && loaded?.name === procedure.call.name ? buildSqlProcedureSignatureHelp(procedure.call, loaded.signatures) : null) ??
+          getSqlFunctionSignatureHelp(source, source.length, options.sqlFunctionDatabaseType?.() ?? props.databaseType, sqlDriverProfile.value, { truncatedPrefix, customFunctions: settingsStore.sqlFunctionSignatures }));
       if (!signature) return null;
       return {
         pos: cursor,

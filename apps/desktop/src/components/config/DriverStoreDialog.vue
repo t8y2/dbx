@@ -475,9 +475,13 @@ async function chooseCustomJavaPath() {
   }
 }
 
-async function installDriver(dbType: string) {
+// A pinned release is explicit and must never fall back to a queued latest install.
+type DriverInstallTarget = string | { dbType: string; release: string };
+
+async function installDriver(dbType: DriverInstallTarget) {
   if (agentPackageBusy.value) return;
   if (installing.value !== null || preparingUpgradeAll.value || upgradingAll.value) {
+    if (typeof dbType !== "string") return;
     queueDriverInstall(dbType);
     return;
   }
@@ -485,7 +489,10 @@ async function installDriver(dbType: string) {
   await runQueuedDriverInstalls();
 }
 
-async function runDriverInstall(dbType: string) {
+async function runDriverInstall(target: DriverInstallTarget) {
+  const dbType = typeof target === "string" ? target : target.dbType;
+  const release = typeof target === "string" ? undefined : target.release;
+  if (release && (isWeb || isManagedJdbcBuiltinDriver(dbType))) return;
   const label = driverLabel(dbType);
   installing.value = dbType;
   resetAgentInstallProgress();
@@ -511,7 +518,7 @@ async function runDriverInstall(dbType: string) {
     const operationId = uuid();
     activeAgentOperationId.value = operationId;
     cancellableAgentInstallDbType.value = dbType;
-    await api.installAgent(dbType, operationId);
+    await api.installAgent(dbType, operationId, release);
     notifyComponentUpdatesChanged();
     await refreshAgents();
     toast(t("driverStore.driverInstallSuccess", { label }));
@@ -1652,6 +1659,7 @@ watch(driverStoreTab, (tab) => {
                 :key="driver.db_type"
                 v-bind="agentRowProps(driver)"
                 @install="installDriver(driver.db_type)"
+                @release="installDriver({ dbType: driver.db_type, release: $event })"
                 @uninstall="uninstallDriver(driver.db_type)"
                 @import-file="importDriverFile(driver)"
                 @cancel-install="cancelDriverInstall(driver.db_type)"
@@ -1724,6 +1732,7 @@ watch(driverStoreTab, (tab) => {
                         :key="driver.db_type"
                         v-bind="agentRowProps(driver, { showCategoryBadge: true })"
                         @install="installDriver(driver.db_type)"
+                        @release="installDriver({ dbType: driver.db_type, release: $event })"
                         @uninstall="uninstallDriver(driver.db_type)"
                         @import-file="importDriverFile(driver)"
                         @cancel-install="cancelDriverInstall(driver.db_type)"
@@ -1740,6 +1749,7 @@ watch(driverStoreTab, (tab) => {
                     :key="driver.db_type"
                     v-bind="agentRowProps(driver)"
                     @install="installDriver(driver.db_type)"
+                    @release="installDriver({ dbType: driver.db_type, release: $event })"
                     @uninstall="uninstallDriver(driver.db_type)"
                     @import-file="importDriverFile(driver)"
                     @cancel-install="cancelDriverInstall(driver.db_type)"

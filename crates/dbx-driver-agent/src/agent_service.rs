@@ -829,6 +829,88 @@ pub async fn install_agent_driver_from_claimed(
     install_agent_driver_with_batch(am, db_type, source, &progress, None, None, Some(cancellation)).await
 }
 
+fn versioned_registry_url(release: &str) -> Result<String, String> {
+    let mut parts = release.split('.');
+    if release.len() > 32
+        || !(0..3).all(|_| parts.next().is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+        || parts.next().is_some()
+    {
+        return Err("Expected an agent release number such as 0.2.181".to_owned());
+    }
+    Ok(format!("https://github.com/t8y2/dbx/releases/download/agents-v{release}/agent-registry.json"))
+}
+
+/// Install from an explicit official release. Do not read or overwrite the
+/// latest-registry cache and never fall back to a local or latest driver.
+pub async fn install_agent_release(
+    am: &AgentManager,
+    db_type: &str,
+    release: &str,
+    app_version: &str,
+    progress: impl Fn(AgentProgressEvent),
+    cancellation: &Arc<AgentInstallCancellation>,
+) -> Result<(), String> {
+    let url = versioned_registry_url(release)?;
+    let tokens = [cancellation.as_ref()];
+    let client =
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
+    let response = open_download_response(&client, &[url], "dbx-agent-manager", &tokens).await?;
+    let mut registry: AgentRegistry = tokio::select! {
+    result=response.json()=>result.map_err(|err|format!("Invalid agent registry: {err}"))?,
+    _=first_cancellation(&tokens)=>return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string()),
+    };
+    let driver =
+        agent_registry_driver(&registry, db_type).ok_or_else(|| "Driver unavailable in this release".to_owned())?;
+    ensure_driver_app_version(db_type, driver, app_version)?;
+    if AgentManager::is_sqlite_worker_driver(db_type) {
+        return Err("SQLite workers cannot be changed independently".into());
+    }
+    let artifact =
+        driver_download_artifact(driver).ok_or_else(|| "Unsupported platform for this release".to_owned())?;
+    if !artifact.url.starts_with("https://github.com/t8y2/dbx/releases/download/agents-v")
+        || !artifact.sha256.as_deref().is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("Release requires an official artifact and SHA-256".into());
+    }
+    // Never downgrade a shared runtime to match an older driver.
+    if !driver.native.contains_key(AgentManager::current_platform())
+        && am.load_state().java_runtime.mode == JavaRuntimeMode::Managed
+        && !am.is_jre_installed(&driver.jre)
+    {
+        return Err(format!("Install the required Java runtime first: {}", driver.jre));
+    }
+    registry.jres.clear();
+    registry.jre = None;
+    install_agent_driver_from_registry_locked(
+        am,
+        &registry,
+        DownloadSource::Official,
+        db_type,
+        &progress,
+        None,
+        None,
+        &tokens,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod pinned_release_tests {
+    use super::*;
+    #[test]
+    fn validates_and_scopes_official_release_tags() {
+        assert_eq!(
+            versioned_registry_url("0.2.181").unwrap(),
+            "https://github.com/t8y2/dbx/releases/download/agents-v0.2.181/agent-registry.json"
+        );
+        for s in
+            ["", "0.1", "0.1.", "1..2", "1.2.3.4", "agents-latest", "0.2.3/other", "https://example.org", "0.2.3?x"]
+        {
+            assert!(versioned_registry_url(s).is_err());
+        }
+    }
+}
+
 /// Cancel an in-flight single driver install/update. `operation_id` targets the
 /// exact install (a second same-db_type install registered under a different
 /// operation id is unaffected). Also covers a driver inside a batch upgrade

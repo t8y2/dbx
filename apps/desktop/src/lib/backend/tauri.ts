@@ -3855,8 +3855,8 @@ export async function restartDriverRuntime(runtimeId: string): Promise<void> {
   return invoke("restart_driver_runtime", { runtimeId });
 }
 
-export async function installAgent(dbType: string, source?: UpdateDownloadSource, operationId?: string): Promise<void> {
-  return invoke("install_agent", { dbType, source, operationId });
+export async function installAgent(dbType: string, source?: UpdateDownloadSource, operationId?: string, release?: string): Promise<void> {
+  return invoke("install_agent", { dbType, source, operationId, ...(release ? { release } : {}) });
 }
 
 export async function upgradeAllAgents(source?: UpdateDownloadSource, operationId?: string): Promise<UpgradeAllAgentDriversResult> {

@@ -13455,6 +13455,9 @@ export default withEnglishFallback({
     changelogSectionRemoved: "移除",
   },
   driverStore: {
+    historyRelease: "指定版本",
+    releaseNumber: "官方驱动包发布号 agents-v",
+    confirmRelease: "使用 GitHub 官方发布包 agents-v{release} 中的 {name} 驱动？旧版驱动可能与当前应用不兼容。建议先导出当前驱动作为备份。",
     jreDirRemoveFailed: "无法删除旧的 JRE 目录：{path}（原始错误：{error}）",
     jreDirRemoveFailedWindows: "无法删除旧的 JRE 目录：{path}\n可能的原因：\n  - 仍有 dbx Agent / java 进程占用该目录\n  - 防病毒软件正在扫描\n请关闭可能持有该目录的进程，或重启 dbx 后重试。\n（原始错误：{error}）",
     jreInUseByDrivers: "JRE {jre} 正在被以下驱动使用：{drivers}，请先卸载这些驱动。",

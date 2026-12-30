@@ -13504,6 +13504,9 @@ export default {
     shortcutExPasteSqlInCondition: "ExPaste: paste as IN condition",
   },
   driverStore: {
+    historyRelease: "Choose release",
+    releaseNumber: "Official agent release agents-v",
+    confirmRelease: "Install {name} from the official GitHub release agents-v{release}? Older drivers may be incompatible. Export your current driver first for recovery.",
     jreDirRemoveFailed: "Failed to remove the old JRE directory: {path} (original error: {error})",
     jreDirRemoveFailedWindows: "Failed to remove the old JRE directory: {path}\nPossible causes:\n  - a dbx Agent / java process still holds the directory\n  - antivirus software is scanning it\nClose any process that may hold the directory, or restart dbx and try again.\n(original error: {error})",
     jreInUseByDrivers: "JRE {jre} is in use by drivers: {drivers}. Uninstall them first.",

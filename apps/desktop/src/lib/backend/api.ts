@@ -174,7 +174,12 @@ export const clearDriverDownloadCache = forward("clearDriverDownloadCache");
 export const getDriverRuntimeSummary = forward("getDriverRuntimeSummary");
 export const stopDriverRuntime = forward("stopDriverRuntime");
 export const restartDriverRuntime = forward("restartDriverRuntime");
-export async function installAgent(dbType: string, operationId?: string) {
+export async function installAgent(dbType: string, operationId?: string, release?: string) {
+  if (release !== undefined) {
+    if (!isTauriRuntime(globalThis) || !release) throw new Error("Agent release installation requires the desktop app and a release number");
+    const desktop = await import("./tauri");
+    return desktop.installAgent(dbType, undefined, operationId, release);
+  }
   const backend = await getBackend();
   const { useSettingsStore } = await import("@/stores/settingsStore");
   return backend.installAgent(dbType, useSettingsStore().editorSettings.updateDownloadSource, operationId);

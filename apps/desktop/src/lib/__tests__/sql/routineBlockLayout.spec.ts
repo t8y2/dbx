@@ -197,6 +197,14 @@ describe("过程排版的方言与回退边界", () => {
     expect(await formatSqlText(result, dialect, options)).toBe(result);
   });
 
+  it.each(["oracle", "dameng"] as const)("自定义投影保留%s的限定链接与引号", async (dialect) => {
+    const source = 'CREATE PROCEDURE p IS BEGIN SELECT id, qty FROM sales.items@"Remote Link" WHERE qty > 0; END;';
+    const settings = { ...options, customRulesEnabled: true, collapseShortStatements: false, selectListLayout: "singleLine" as const };
+    const result = await formatSqlText(source, dialect, settings);
+    expect(result).toContain('\n  SELECT id, qty\n    FROM sales.items@"Remote Link"\n   WHERE qty > 0;');
+    expect(await formatSqlText(result, dialect, settings)).toBe(result);
+  });
+
   it.each(["oracle", "dameng"] as const)("触发器注释和字符串不改变%s的布局", async (dialect) => {
     const trigger = "CREATE TRIGGER trg BEFORE INSERT ON items BEGIN /* sample */ v := 'sample'; x := 1; v_total := 2; SELECT id FROM items WHERE id > 0; END;";
     const expected = await formatSqlText(trigger, dialect, options);

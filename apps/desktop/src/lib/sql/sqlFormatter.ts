@@ -839,7 +839,12 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
     cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
   });
-  const tabularRoutine = (dialect === "oracle" || dialect === "dameng") && normalizedSettings.indentStyle === "tabularRightFirstKeyword" && /\b(?:procedure|package|function)\b/i.test(sql);
+  let tabularRoutine = false;
+  if ((dialect === "oracle" || dialect === "dameng") && normalizedSettings.indentStyle === "tabularRightFirstKeyword" && /\bcreate\b/i.test(sql)) {
+    const tokens = tokenizeSqlSemantic(sql, "oracle");
+    const definition = tokens[routineDefinitionPosition(tokens)];
+    tabularRoutine = definition?.normalized === "procedure" || definition?.normalized === "function" || definition?.normalized === "package";
+  }
   const routineComments = dialect === "oracle" || tabularRoutine ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.
@@ -941,6 +946,12 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   const usesLayoutPrinter = (normalizedSettings.layoutStyle === "dbx" || normalizedSettings.layoutStyle === "clauseNewline") && normalizedSettings.indentStyle === "standard";
   const usesTabularRightFirstKeyword = normalizedSettings.indentStyle === "tabularRightFirstKeyword";
 
+  const formatTabular = async (input: string): Promise<string | null> => {
+    const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+    if (primary !== null || language === "postgresql") return primary;
+    return formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
+  };
+
   const formatOnce = async (input: string): Promise<string> => {
     if (normalizedSettings.customRulesEnabled) {
       const customLayout = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: { ...layoutOptions, rules: normalizedSettings } });
@@ -950,15 +961,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
       // empty-line markers or spacing overrides. The disabled flag bounds the retry.
       return formatSqlText(sql, dialect, { ...normalizedSettings, customRulesEnabled: false });
     }
-    if (usesTabularRightFirstKeyword) {
-      const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
-      if (primary !== null) return primary;
-      if (language !== "postgresql") {
-        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
-        if (pgFallback !== null) return pgFallback;
-      }
-      return formatWithFallback(input);
-    }
+    if (usesTabularRightFirstKeyword) return (await formatTabular(input)) ?? formatWithFallback(input);
     if (usesLayoutPrinter) {
       const primary = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
@@ -985,12 +988,11 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     let indented = indentRoutineBlocks(formatted, tabularRoutine ? "oracle" : dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs);
     if (tabularRoutine) {
       indented = await alignRoutineStatements(indented, async (statement) => {
-        const request = { sql: statement, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions };
-        if (normalizedSettings.customRulesEnabled) {
-          const custom = await formatSqlLayout({ ...request, options: { ...layoutOptions, rules: normalizedSettings } });
-          if (custom !== null) return custom;
-        }
-        return formatSqlTabularRightFirstKeyword(request);
+        // 外层已还原数据库链接，内嵌语句再次分词前需保护链接后缀。
+        const links = protectSqlDatabaseLinks(statement, dialect);
+        const custom = normalizedSettings.customRulesEnabled ? await formatSqlLayout({ sql: links.sql, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: { ...layoutOptions, rules: normalizedSettings } }) : null;
+        const aligned = custom ?? (await formatTabular(links.sql));
+        return aligned === null ? null : restoreSqlDatabaseLinks(aligned, links.markers);
       });
     }
     return routineComments?.restore(indented) ?? indented;

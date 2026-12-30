@@ -5974,16 +5974,20 @@ public final class DbxJdbcPlugin {
             }
         }
 
-        if (isDlcConnection(connection) && "TABLE".equals(normalizeObjectType(objectType))) {
-            // 只访问所选库，避免失败后改查目录下的同名对象。
-            return hive2ShowCreateObjectSource(conn, null, dlcDatabase(connection, database, schema), name, objectType);
+        if (isDlcConnection(connection)) {
+            String type = normalizeObjectType(objectType);
+            if ("TABLE".equals(type) || "VIEW".equals(type)) {
+                // 只访问所选库，避免失败后改查目录下的同名对象。
+                String command = "VIEW".equals(type) ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ";
+                return showCreateObjectSource(conn, null, dlcDatabase(connection, database, schema), name, objectType, command);
+            }
         }
 
         if (isHive2RoutinesConnection(connection)) {
             String routineName = stripRoutineSignature(name);
             String normalizedType = normalizeObjectType(objectType);
             if ("VIEW".equals(normalizedType) || "TABLE".equals(normalizedType) || "MATERIALIZED_VIEW".equals(normalizedType)) {
-                return hive2ShowCreateObjectSource(conn, database, schema, name, objectType);
+                return showCreateObjectSource(conn, database, schema, name, objectType, "SHOW CREATE TABLE ");
             }
 
             LinkedHashSet<String> candidates = new LinkedHashSet<>();
@@ -6420,12 +6424,13 @@ public final class DbxJdbcPlugin {
         return result;
     }
 
-    private static JsonNode hive2ShowCreateObjectSource(
+    private static JsonNode showCreateObjectSource(
         Connection conn,
         String database,
         String schema,
         String name,
-        String objectType
+        String objectType,
+        String command
     ) throws SQLException {
         LinkedHashSet<String> candidates = hive2DatabaseCandidates(database, schema);
         if (candidates.isEmpty()) {
@@ -6434,7 +6439,7 @@ public final class DbxJdbcPlugin {
 
         SQLException lastError = null;
         for (String candidateSchema : candidates) {
-            String sql = "SHOW CREATE TABLE " + qualifiedHiveName(candidateSchema, name);
+            String sql = command + qualifiedHiveName(candidateSchema, name);
             try (Statement statement = conn.createStatement();
                  ResultSet rs = statement.executeQuery(sql)) {
                 StringBuilder source = new StringBuilder();

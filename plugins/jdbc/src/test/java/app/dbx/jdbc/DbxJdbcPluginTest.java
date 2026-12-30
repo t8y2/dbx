@@ -3226,6 +3226,33 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void dlcReadsViewSourceWithTheViewCommandOnly() throws Exception {
+        List<String> sql = new ArrayList<>();
+        Connection conn = new Hive2ViewDdlDriver(sql).connect("jdbc:hive2://hive2-view-ddl-test:10000", new Properties());
+        Driver driver = testDriver("jdbc:dlc:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:dlc://view" }
+            """;
+        try {
+            JsonNode response = request("getObjectSource", """
+                { "connection": %s, "database": "DataLakeCatalog", "schema": "ods",
+                  "name": "active_users", "object_type": "VIEW" }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("VIEW", response.path("result").path("object_type").asText());
+            assertEquals("CREATE VIEW `ods`.`active_users` AS SELECT 1\n", response.path("result").path("source").asText());
+            JsonNode materialized = request("getObjectSource", """
+                { "connection": %s, "database": "ods", "name": "daily", "object_type": "MATERIALIZED_VIEW" }
+                """.formatted(connection));
+            assertTrue(materialized.has("error"));
+            assertEquals(List.of("SHOW CREATE VIEW `ods`.`active_users`"), sql);
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
     void getObjectSourceReturnsHive2ViewDdlFromShowCreateTable() throws Exception {
         List<String> executedSql = new ArrayList<>();
         Driver driver = new Hive2ViewDdlDriver(executedSql);

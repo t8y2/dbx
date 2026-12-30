@@ -10518,6 +10518,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
+    pinDatabaseColumnFilterDescription: "Verilənlər bazası filtrləməsini dəstəkləyən və kifayət qədər yer olan sütun başlıqlarında sürətli girişi göstər.",
+    pinDatabaseColumnFilter: "Verilənlər bazası filtrini sütun başlığına sabitlə",
+    pinLocalColumnFilterDescription: "Kifayət qədər yer olan sütun başlıqlarında yüklənmiş məlumatları birbaşa filtrələ.",
+    pinLocalColumnFilter: "Lokal filtri sütun başlığına sabitlə",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

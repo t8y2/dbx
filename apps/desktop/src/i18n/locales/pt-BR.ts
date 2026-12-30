@@ -12416,6 +12416,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "No DuckDB, expande referências $name por meio de declarações de variáveis inline.",
     dataGridAutoLoadTableText: "Carregar automaticamente o texto completo da página atual",
     dataGridAutoLoadTableTextDescription: "Ao navegar pelos dados da tabela, carrega automaticamente o conteúdo completo de textos longos da página atual. Em páginas grandes, isso pode aumentar o tempo de carregamento e o uso de memória.",
+    pinDatabaseColumnFilterDescription: "Exibir atalho nos cabeçalhos de coluna com suporte a filtragem de banco de dados e espaço suficiente.",
+    pinDatabaseColumnFilter: "Fixar filtro de banco de dados no cabeçalho da coluna",
+    pinLocalColumnFilterDescription: "Filtrar diretamente os dados carregados em cabeçalhos de coluna com espaço suficiente.",
+    pinLocalColumnFilter: "Fixar filtro local no cabeçalho da coluna",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

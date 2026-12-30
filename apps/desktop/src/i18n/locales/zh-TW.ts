@@ -11110,6 +11110,10 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    pinDatabaseColumnFilterDescription: "在支援資料庫篩選且空間足夠的欄位標頭顯示快速入口。",
+    pinDatabaseColumnFilter: "固定欄位標頭的資料庫篩選",
+    pinLocalColumnFilterDescription: "在空間足夠的欄位標頭直接篩選已載入的資料。",
+    pinLocalColumnFilter: "固定欄位標頭的本機篩選",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

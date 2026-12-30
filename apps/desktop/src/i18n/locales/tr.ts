@@ -10413,6 +10413,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    pinDatabaseColumnFilterDescription: "Veritabanı filtrelemeyi destekleyen ve yeterli alana sahip sütun başlıklarında hızlı erişim girişini göster.",
+    pinDatabaseColumnFilter: "Sütun başlığı veritabanı filtresini sabitle",
+    pinLocalColumnFilterDescription: "Yeterli alana sahip sütun başlıklarında yüklenen verileri doğrudan filtreleyin.",
+    pinLocalColumnFilter: "Sütun başlığı yerel filtresini sabitle",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

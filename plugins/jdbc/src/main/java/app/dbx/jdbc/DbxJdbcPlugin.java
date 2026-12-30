@@ -132,6 +132,7 @@ public final class DbxJdbcPlugin {
         StatementMaxRowsMode.READ_LOOP_ONLY
     );
     private static final JdbcDriverQuirks USE_CATALOG_QUIRKS = DEFAULT_QUIRKS.withUseCatalogFallbackSql(true);
+    private static final String WRAPPED_HIVE2_PREFIX = "jdbc:dualsecurity:hive2:";
     private static final JdbcDriverQuirks HIVE_QUIRKS = USE_CATALOG_QUIRKS.withSchemasAsDatabasesFallback(true);
     private static final JdbcDriverQuirks KINGBASE_QUIRKS = DEFAULT_QUIRKS.withIgnoreCatalogForSchemaMetadata(true);
     private static final JdbcDriverQuirks SQLSERVER_QUIRKS = DEFAULT_QUIRKS.withMergeEmptyCatalogSchemas(true);
@@ -180,6 +181,7 @@ public final class DbxJdbcPlugin {
         new JdbcDriverQuirkRule("jdbc:starrocks:", USE_CATALOG_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:doris:", USE_CATALOG_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:hive2:", HIVE_QUIRKS),
+        new JdbcDriverQuirkRule(WRAPPED_HIVE2_PREFIX, HIVE_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:kingbase", KINGBASE_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:sqlserver:", SQLSERVER_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:jtds:sqlserver:", SQLSERVER_QUIRKS),
@@ -1558,9 +1560,13 @@ public final class DbxJdbcPlugin {
         }
     }
 
+    private static boolean isHive2Url(String url) {
+        return urlMatchesPrefix(url, "jdbc:hive2:") || urlMatchesPrefix(url, WRAPPED_HIVE2_PREFIX);
+    }
+
     private static boolean isHive2Connection(JsonNode connection) {
         String url = jdbcUrl(connection);
-        if (urlMatchesPrefix(url, "jdbc:hive2:")) {
+        if (isHive2Url(url)) {
             return true;
         }
         String driverClass = optionalText(connection, "jdbc_driver_class");
@@ -3576,7 +3582,7 @@ public final class DbxJdbcPlugin {
 
     private static boolean isHive2RoutinesConnection(JsonNode connection) {
         String url = optionalText(connection, "connection_string");
-        if (url != null && urlMatchesPrefix(url, "jdbc:hive2:")) {
+        if (isHive2Url(url)) {
             return true;
         }
         String driverClass = optionalText(connection, "jdbc_driver_class");

@@ -3,7 +3,7 @@ import { formatSqlClassicCaseLayout, formatSqlLayout, formatSqlTabularRightFirst
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
-import { indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
+import { alignRoutineStatements, indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
 import { postgresParameterDialect } from "@/lib/sql/postgresParameterDialect";
@@ -839,7 +839,8 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
     cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
   });
-  const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
+  const tabularRoutine = (dialect === "oracle" || dialect === "dameng") && normalizedSettings.indentStyle === "tabularRightFirstKeyword" && /\b(?:procedure|package|function)\b/i.test(sql);
+  const routineComments = dialect === "oracle" || tabularRoutine ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.
   const commentProtection = protectBlockCommentLineEndings(routineComments?.sql ?? sql, dialect);
@@ -980,8 +981,18 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   // Routine bodies have no block nodes in sql-formatter's grammar, so the
   // clause layout prints their statements at column 0. Re-indent them once all
   // other passes have run, i.e. on text that is already the final SQL.
-  const applyRoutineBlockLayout = (formatted: string): string => {
-    const indented = indentRoutineBlocks(formatted, dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs);
+  const applyRoutineBlockLayout = async (formatted: string): Promise<string> => {
+    let indented = indentRoutineBlocks(formatted, tabularRoutine ? "oracle" : dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs);
+    if (tabularRoutine) {
+      indented = await alignRoutineStatements(indented, async (statement) => {
+        const request = { sql: statement, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions };
+        if (normalizedSettings.customRulesEnabled) {
+          const custom = await formatSqlLayout({ ...request, options: { ...layoutOptions, rules: normalizedSettings } });
+          if (custom !== null) return custom;
+        }
+        return formatSqlTabularRightFirstKeyword(request);
+      });
+    }
     return routineComments?.restore(indented) ?? indented;
   };
 

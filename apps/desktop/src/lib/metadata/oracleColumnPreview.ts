@@ -1,4 +1,5 @@
-import { quoteOracleIdentifier } from "@/lib/database/oracleInvalidObjects";
+import { executeQuery, getColumns } from "@/lib/backend/api";
+import { quoteOracleIdentifier, quoteOracleLiteral } from "@/lib/database/oracleInvalidObjects";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
 import type { ColumnInfo } from "@/types/database";
 
@@ -21,4 +22,23 @@ export function oracleColumnPreview(owner: string, table: string, columns: Colum
     .split(/\r\n?|\n/)
     .map((line) => "-- " + line)
     .join("\n");
+}
+
+export async function loadOracleColumnPreview(connectionId: string, database: string, owner: string, name: string, catalog: string | undefined, isCurrent: () => boolean) {
+  // 精确字段接口可能不返回对象种类，先确认唯一的表身份，避免将视图或同义词显示为表。
+  const candidates = (value: string) => (/^[a-zA-Z][a-zA-Z0-9_$#]*$/.test(value) && value.toUpperCase() !== value ? [value, value.toUpperCase()] : [value]);
+  const owners = candidates(owner);
+  const names = candidates(name);
+  const sql = `SELECT OWNER, OBJECT_NAME, OBJECT_TYPE FROM SYS.ALL_OBJECTS
+    WHERE OWNER IN (${owners.map(quoteOracleLiteral).join(", ")})
+      AND OBJECT_NAME IN (${names.map(quoteOracleLiteral).join(", ")})
+      AND OBJECT_TYPE IN ('TABLE','VIEW','MATERIALIZED VIEW','SYNONYM')
+      AND SUBOBJECT_NAME IS NULL`;
+  const result = await executeQuery(connectionId, database, sql, undefined, undefined, { maxRows: 2 });
+  if (!isCurrent() || result.execution_error || result.truncated || result.has_more || result.rows.length !== 1) return null;
+  const [schema, table, kind] = result.rows[0];
+  if (kind !== "TABLE" || typeof schema !== "string" || typeof table !== "string" || !owners.includes(schema) || !names.includes(table)) return null;
+  const exact = schema !== schema.trim().toUpperCase() || table !== table.trim().toUpperCase();
+  const columns = exact ? await getColumns(connectionId, database, schema, table, catalog, undefined, undefined, true) : await getColumns(connectionId, database, schema, table, catalog);
+  return oracleColumnPreview(schema, table, columns);
 }

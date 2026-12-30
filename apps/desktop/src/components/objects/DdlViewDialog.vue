@@ -23,8 +23,7 @@ import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHigh
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
-import { getColumns } from "@/lib/backend/api";
-import { oracleColumnPreview } from "@/lib/metadata/oracleColumnPreview";
+import { loadOracleColumnPreview } from "@/lib/metadata/oracleColumnPreview";
 import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import type { DdlViewerColumn } from "@/types/database";
 import { useQueryStore } from "@/stores/queryStore";
@@ -102,9 +101,8 @@ async function previewOracleColumns() {
   referenceLoading.value = true;
   referenceError.value = "";
   try {
-    const columns = await getColumns(connectionId, database, schema, tableName, catalog, undefined, undefined, true);
+    const preview = await loadOracleColumnPreview(connectionId, database, schema, tableName, catalog, () => requestId === ddlRequestId && props.open);
     if (requestId !== ddlRequestId || !props.open) return;
-    const preview = oracleColumnPreview(schema, tableName, columns);
     if (!preview) throw new Error(t("contextMenu.ddlReferenceUnavailable"));
     referenceSql.value = preview;
   } catch (error) {

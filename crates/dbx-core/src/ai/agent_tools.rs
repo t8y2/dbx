@@ -1150,7 +1150,7 @@ async fn execute_execute_query_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> Result<(String, Option<QueryResult>), String> {
-    execute_execute_query_with_result_inner(
+    Box::pin(execute_execute_query_with_result_inner(
         tool_call,
         state,
         connection_id,
@@ -1159,7 +1159,7 @@ async fn execute_execute_query_with_result(
         db_type,
         sql_permissions,
         None,
-    )
+    ))
     .await
 }
 

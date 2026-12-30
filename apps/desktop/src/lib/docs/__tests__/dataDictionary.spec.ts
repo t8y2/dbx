@@ -305,6 +305,28 @@ describe("buildDataDictionaryPdf", () => {
     expect(pdfText(buildDataDictionaryPdf([nullable], labels, layout))).not.toContain("1.15 w");
   });
 
+  it.each([
+    { count: 18, heading: labels.notNull, comment: "user information ".repeat(36) },
+    { count: 16, heading: "Not null ".repeat(12), comment: "name" },
+  ])("keeps the title with the header and first column after $count rows", ({ count, heading, comment }) => {
+    const layout = applyTemplate("compact", { title: "shop", introduction: "", detailedIntroduction: "", leftFooter: "" });
+    const first = table({ name: "orders", columns: Array.from({ length: count }, (_, i) => column({ name: "col" + i, data_type: "int" })) });
+    const second = table({ name: "users", note: "profile", columns: [column({ name: "display_name", data_type: "text", comment })] });
+    const pages = pdfText(buildDataDictionaryPdf([first, second], { ...labels, notNull: heading }, layout)).split("endstream");
+    expect(pages[0]).toContain("(Table: orders)");
+    expect(pages[0]).not.toContain("(Table: users)");
+    expect(pages[1]).toContain("(Table: users)");
+    expect(pages[1]).toContain("(display_name)");
+    expect(pages[1]).toContain("(profile)");
+  });
+
+  it("uses localized non-null headings for Turkish and Azerbaijani", async () => {
+    const { default: tr } = await import("@/i18n/locales/tr");
+    const { default: az } = await import("@/i18n/locales/az");
+    expect(tr.structureEditor.notNull).toBe("Boş olamaz");
+    expect(az.structureEditor.notNull).toBe("NULL deyil");
+  });
+
   it("uses matching section markers and leaves a blank line before the next table", () => {
     const orders = table({
       name: "orders",

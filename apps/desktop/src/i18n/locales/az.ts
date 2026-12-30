@@ -7565,7 +7565,8 @@ export default withEnglishFallback({
       done: "Tamamlandı",
     },
     sequenceTitle: "Əl ilə birləşdirilmiş tapşırıq",
-    sequenceHint: "Qoşulmuş MySQL yalnız məlumat əlavə etmə tapşırıqlarını seçin, onları ardıcıl olaraq transferə əlavə edin və ya hədəf bazasında UTF-8 SQL faylını icra edin (maksimum 1 MiB). Yalnız filtrlənməyən, adı dəyişdirilməyən, istehsal olmayan yazıla bilən hədəflər dəstəklənir. Hər addım təsdiqlənir, uğursuzluqda dayandırılır, icra edilmiş əməliyyatlar geri qaytarılmır.",
+    sequenceHint:
+      "Qoşulmuş MySQL yalnız məlumat əlavə etmə tapşırıqlarını seçin, onları ardıcıl olaraq transferə əlavə edin və ya hədəf bazasında UTF-8 SQL faylını icra edin (maksimum 1 MiB). Yalnız filtrlənməyən, adı dəyişdirilməyən, istehsal olmayan yazıla bilən hədəflər dəstəklənir. Hər addım təsdiqlənir, uğursuzluqda dayandırılır, icra edilmiş əməliyyatlar geri qaytarılmır.",
     pickSavedTask: "Saxlanmış tapşırığı seçin",
     addTransferStep: "Transfer əlavə edin",
     addFileStep: "SQL faylı əlavə edin",

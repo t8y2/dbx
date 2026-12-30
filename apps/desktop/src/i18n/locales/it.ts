@@ -8858,7 +8858,8 @@ export default withEnglishFallback({
       done: "Completato",
     },
     sequenceTitle: "Attività combinata manualmente",
-    sequenceHint: "Seleziona attività di aggiunta di soli dati MySQL connesse, aggiungi trasferimenti in sequenza o esegui file SQL UTF-8 nel loro database di destinazione (max 1 MiB). Supporta solo destinazioni scrivibili non di produzione senza filtri e senza rinomina. Conferma ogni passo, interrompi in caso di errore, le operazioni eseguite non vengono annullate.",
+    sequenceHint:
+      "Seleziona attività di aggiunta di soli dati MySQL connesse, aggiungi trasferimenti in sequenza o esegui file SQL UTF-8 nel loro database di destinazione (max 1 MiB). Supporta solo destinazioni scrivibili non di produzione senza filtri e senza rinomina. Conferma ogni passo, interrompi in caso di errore, le operazioni eseguite non vengono annullate.",
     pickSavedTask: "Seleziona attività salvata",
     addTransferStep: "Aggiungi trasferimento",
     addFileStep: "Aggiungi file SQL",

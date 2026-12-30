@@ -8237,7 +8237,8 @@ export default withEnglishFallback({
       done: "Selesai",
     },
     sequenceTitle: "Gabungkan tugas secara manual",
-    sequenceHint: "Pilih tugas penambahan data MySQL yang sudah terhubung, tambahkan transfer secara berurutan atau jalankan file SQL UTF-8 pada database targetnya (maks. 1 MiB). Hanya mendukung target non-produksi yang dapat ditulis tanpa filter dan tanpa penggantian nama. Konfirmasi setiap langkah, berhenti jika gagal, dan operasi yang sudah dijalankan tidak akan di-rollback.",
+    sequenceHint:
+      "Pilih tugas penambahan data MySQL yang sudah terhubung, tambahkan transfer secara berurutan atau jalankan file SQL UTF-8 pada database targetnya (maks. 1 MiB). Hanya mendukung target non-produksi yang dapat ditulis tanpa filter dan tanpa penggantian nama. Konfirmasi setiap langkah, berhenti jika gagal, dan operasi yang sudah dijalankan tidak akan di-rollback.",
     pickSavedTask: "Pilih tugas tersimpan",
     addTransferStep: "Tambah transfer",
     addFileStep: "Tambah file SQL",

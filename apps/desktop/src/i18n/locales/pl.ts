@@ -8271,7 +8271,8 @@ export default withEnglishFallback({
       done: "Ukończono",
     },
     sequenceTitle: "Ręcznie złożone zadanie",
-    sequenceHint: "Wybierz połączone zadania MySQL typu czyste dopisywanie danych, dodaj je po kolei do transferu lub wykonaj w ich docelowej bazie plik SQL w kodowaniu UTF-8 (maks. 1 MiB). Obsługiwane są wyłącznie nieprodukcyjne, zapisywalne cele bez filtrowania i zmiany nazw. Każdy krok wymaga potwierdzenia, błąd zatrzymuje sekwencję, a wykonanych operacji nie można cofnąć.",
+    sequenceHint:
+      "Wybierz połączone zadania MySQL typu czyste dopisywanie danych, dodaj je po kolei do transferu lub wykonaj w ich docelowej bazie plik SQL w kodowaniu UTF-8 (maks. 1 MiB). Obsługiwane są wyłącznie nieprodukcyjne, zapisywalne cele bez filtrowania i zmiany nazw. Każdy krok wymaga potwierdzenia, błąd zatrzymuje sekwencję, a wykonanych operacji nie można cofnąć.",
     pickSavedTask: "Wybierz zapisane zadanie",
     addTransferStep: "Dodaj transfer",
     addFileStep: "Dodaj plik SQL",

@@ -9160,7 +9160,8 @@ export default withEnglishFallback({
       done: "Concluído",
     },
     sequenceTitle: "Composição manual de tarefas",
-    sequenceHint: "Selecione tarefas de acréscimo somente de dados do MySQL já conectadas e adicione transferências em sequência ou execute arquivos SQL UTF-8 no banco de dados de destino (máximo de 1 MiB). Suporta apenas destinos não produtivos graváveis, sem filtros e sem renomeação. Confirme cada etapa; em caso de falha, pare; as operações já executadas não serão revertidas.",
+    sequenceHint:
+      "Selecione tarefas de acréscimo somente de dados do MySQL já conectadas e adicione transferências em sequência ou execute arquivos SQL UTF-8 no banco de dados de destino (máximo de 1 MiB). Suporta apenas destinos não produtivos graváveis, sem filtros e sem renomeação. Confirme cada etapa; em caso de falha, pare; as operações já executadas não serão revertidas.",
     pickSavedTask: "Selecionar tarefa salva",
     addTransferStep: "Adicionar transferência",
     addFileStep: "Adicionar arquivo SQL",

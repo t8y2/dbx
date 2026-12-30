@@ -9264,7 +9264,8 @@ export default withEnglishFallback({
       done: "Terminé",
     },
     sequenceTitle: "Tâche composée manuellement",
-    sequenceHint: "Sélectionnez des tâches MySQL connectées d'ajout de données uniquement, ajoutez-les dans l'ordre à la transmission ou exécutez un fichier SQL UTF-8 dans leur base cible (1 MiB maximum). Seules les cibles inscriptibles non-production, sans filtrage ni renommage, sont prises en charge. Confirmez chaque étape ; en cas d'échec, l'exécution s'arrête et les opérations déjà effectuées ne sont pas annulées.",
+    sequenceHint:
+      "Sélectionnez des tâches MySQL connectées d'ajout de données uniquement, ajoutez-les dans l'ordre à la transmission ou exécutez un fichier SQL UTF-8 dans leur base cible (1 MiB maximum). Seules les cibles inscriptibles non-production, sans filtrage ni renommage, sont prises en charge. Confirmez chaque étape ; en cas d'échec, l'exécution s'arrête et les opérations déjà effectuées ne sont pas annulées.",
     pickSavedTask: "Sélectionner une tâche enregistrée",
     addTransferStep: "Ajouter un transfert",
     addFileStep: "Ajouter un fichier SQL",

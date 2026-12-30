@@ -9072,7 +9072,8 @@ export default withEnglishFallback({
       done: "Completado",
     },
     sequenceTitle: "Tarea de combinación manual",
-    sequenceHint: "Seleccione tareas de solo datos append de MySQL conectadas, agréguelas en orden a la transferencia o ejecute archivos SQL UTF-8 en su base de datos de destino (máximo 1 MiB). Solo se admiten destinos no de producción que se puedan escribir, sin filtros ni renombrado. Confirme cada paso; si falla, se detiene; las operaciones ejecutadas no se revierten.",
+    sequenceHint:
+      "Seleccione tareas de solo datos append de MySQL conectadas, agréguelas en orden a la transferencia o ejecute archivos SQL UTF-8 en su base de datos de destino (máximo 1 MiB). Solo se admiten destinos no de producción que se puedan escribir, sin filtros ni renombrado. Confirme cada paso; si falla, se detiene; las operaciones ejecutadas no se revierten.",
     pickSavedTask: "Seleccionar tarea guardada",
     addTransferStep: "Agregar transferencia",
     addFileStep: "Agregar archivo SQL",

@@ -7452,7 +7452,8 @@ export default withEnglishFallback({
       done: "Tamamlandı",
     },
     sequenceTitle: "Manuel birleştirilmiş görev",
-    sequenceHint: "Bağlı MySQL saf veri ekleme görevlerini seçin; bunları sırayla aktarım olarak ekleyin veya hedef veritabanlarında UTF-8 SQL dosyası çalıştırın (en fazla 1 MiB). Yalnızca filtreleme yapılmayan, yeniden adlandırma yapılmayan, üretim dışı ve yazılabilir hedefler desteklenir. Her adımı onaylayın; hata durumunda durur, yürütülen işlemler geri alınmaz.",
+    sequenceHint:
+      "Bağlı MySQL saf veri ekleme görevlerini seçin; bunları sırayla aktarım olarak ekleyin veya hedef veritabanlarında UTF-8 SQL dosyası çalıştırın (en fazla 1 MiB). Yalnızca filtreleme yapılmayan, yeniden adlandırma yapılmayan, üretim dışı ve yazılabilir hedefler desteklenir. Her adımı onaylayın; hata durumunda durur, yürütülen işlemler geri alınmaz.",
     pickSavedTask: "Kayıtlı görevi seç",
     addTransferStep: "Aktarım ekle",
     addFileStep: "SQL dosyası ekle",

@@ -2930,6 +2930,119 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void wrappedHive2OmitsUnsupportedTimeoutProperties() throws Exception {
+        RecordingConnectDriver driver = new RecordingConnectDriver("jdbc:dualsecurity:hive2:");
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default", "connect_timeout_secs": 45 }
+            """;
+        int previousTimeout = DriverManager.getLoginTimeout();
+        DriverManager.registerDriver(driver);
+        try {
+            JsonNode response = request("testConnection", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(45, DriverManager.getLoginTimeout());
+            assertFalse(driver.properties.get(0).containsKey("loginTimeout"));
+            assertFalse(driver.properties.get(0).containsKey("connectTimeout"));
+        } finally {
+            DriverManager.setLoginTimeout(previousTimeout);
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2ReadsViewSourceFromSelectedDatabase() throws Exception {
+        List<String> sql = new ArrayList<>();
+        Connection conn = new Hive2ViewDdlDriver(sql).connect("jdbc:hive2://hive2-view-ddl-test:10000", new Properties());
+        Driver driver = testDriver("jdbc:dualsecurity:hive2:", conn);
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default" }
+            """;
+        DriverManager.registerDriver(driver);
+        try {
+            JsonNode response = request("getObjectSource", """
+                { "connection": %s, "database": "ods", "name": "active_users", "object_type": "VIEW" }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("SHOW CREATE TABLE `ods`.`active_users`"), sql);
+            assertEquals("CREATE VIEW `ods`.`active_users` AS SELECT 1\n", response.path("result").path("source").asText());
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2ListsSchemaDatabasesAndAppliesSelectedDatabase() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Connection base = hiveMetadataConnection(calls);
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> {
+                if (method.getName().equals("createStatement")) {
+                    return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Statement.class },
+                        (statement, action, values) -> {
+                            if (action.getName().equals("execute")) {
+                                calls.add((String) values[0]);
+                                return false;
+                            }
+                            return action.invoke(emptyQueryResultStatement(), values);
+                        });
+                }
+                return method.invoke(base, args);
+            }
+        );
+        Driver driver = testDriver("jdbc:dualsecurity:hive2:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default" }
+            """;
+        try {
+            JsonNode response = request("listDatabases", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(2, response.path("result").size());
+            assertEquals("warehouse", response.path("result").get(1).path("name").asText());
+            JsonNode query = request("executeQuery", """
+                { "connection": %s, "database": "warehouse", "sql": "SELECT 1" }
+                """.formatted(connection));
+            assertFalse(query.has("error"), query.toString());
+            assertEquals(List.of("getCatalogs", "getSchemas", "USE warehouse", "SELECT 1"), calls);
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2FallsBackToShowDatabasesWhenCatalogsAreUnsupported() throws Exception {
+        String url = "jdbc:dualsecurity:hive2://example.test/default";
+        Driver driver = new HiveCatalogsUnsupportedDriver(url);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "%s" }
+            """.formatted(url);
+        try {
+            JsonNode response = request("listDatabases", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertFalse(response.path("result").isEmpty());
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2DetectionDoesNotMatchUnrelatedDriversOrUrlParameters() throws Exception {
+        for (String url : List.of("jdbc:dualsecurity:mysql://demo", "jdbc:custom://demo?target=jdbc:dualsecurity:hive2:")) {
+            var quirks = DbxJdbcPlugin.driverQuirks(MAPPER.createObjectNode().put("connection_string", url));
+            assertFalse(quirks.schemasAsDatabasesFallback());
+            assertFalse(quirks.useCatalogFallbackSql());
+        }
+    }
+
+    @Test
     void listDatabasesFallsBackToSchemasForHiveJdbc() throws Exception {
         List<String> calls = new ArrayList<>();
         Driver driver = new HiveMetadataDriver(calls);

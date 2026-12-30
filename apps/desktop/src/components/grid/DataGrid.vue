@@ -1983,8 +1983,13 @@ watch([structuredFilterScopeKey, serverColumnFilters], () => {
   headerFilterInputs.value = {};
 });
 
+function cancelHeaderFilterInput(event: KeyboardEvent, columnIndex: number) {
+  if (isAiPromptImeCompositionEvent(event)) return;
+  delete headerFilterInputs.value[columnIndex];
+}
+
 async function applyHeaderFilterInputs(event?: KeyboardEvent) {
-  if (event?.isComposing || !canShowHeaderFilter.value || headerFilterBlocked.value || headerFilterBusy.value) return;
+  if ((event && isAiPromptImeCompositionEvent(event)) || !canShowHeaderFilter.value || headerFilterBlocked.value || headerFilterBusy.value) return;
   const isLatest = beginStructuredFilterApply();
   headerFilterBusy.value = true;
   try {
@@ -19201,7 +19206,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       :disabled="headerFilterBusy || headerFilterBlocked"
                       @input="headerFilterInputs[col.actualColIdx] = ($event.target as HTMLInputElement).value"
                       @keydown.enter="applyHeaderFilterInputs"
-                      @keydown.esc="delete headerFilterInputs[col.actualColIdx]"
+                      @keydown.esc="cancelHeaderFilterInput($event, col.actualColIdx)"
                     />
                   </div>
                   <div class="shrink-0" :style="{ width: `${horizontalColumnWindow.afterWidth}px` }" />

@@ -1106,7 +1106,7 @@ export default withEnglishFallback({
     localFormatter: "จัดรูปแบบ SQL ด้วยโปรแกรมในเครื่อง",
     localFormatterSingle: "กรุณาเลือกส่วน SQL เพียงส่วนเดียว หรือยกเลิกการเลือกแล้วจัดรูปแบบทั้งหมด",
     localFormatterHint: "เลือกโปรแกรมที่เรียกใช้งานได้ซึ่งเชื่อถือได้ในกล่องโต้ตอบของระบบแล้วยืนยัน ส่งข้อความที่เลือกหรือทั้งหมดผ่านอินพุตมาตรฐานแบบ UTF-8 และแทนที่ด้วยเอาต์พุตมาตรฐาน จะไม่ทำงานอัตโนมัติเมื่อบันทึก",
-    localFormatterArgs: "อาร์กิวเมนต์ (อาร์เรย์สตริง JSON เช่น [\"formatter.py\"])",
+    localFormatterArgs: 'อาร์กิวเมนต์ (อาร์เรย์สตริง JSON เช่น ["formatter.py"])',
     localFormatterTimeout: "หมดเวลา (100–30000 มิลลิวินาที)",
     localFormatterPick: "เลือกโปรแกรม",
     localFormatterTimeoutError: "การจัดรูปแบบในเครื่องหมดเวลาแล้ว เก็บข้อความต้นฉบับไว้",

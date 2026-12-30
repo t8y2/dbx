@@ -723,7 +723,7 @@ export default withEnglishFallback({
     localFormatter: "Format SQL dengan program lokal",
     localFormatterSingle: "Pilih satu fragmen SQL saja, atau hapus pilihan lalu format seluruh teks.",
     localFormatterHint: "Pilih dan konfirmasi program yang dapat dieksekusi dan tepercaya di dialog sistem. Teruskan pilihan atau seluruh teks melalui stdin UTF-8, lalu ganti dengan stdout. Tidak berjalan otomatis saat menyimpan.",
-    localFormatterArgs: "Argumen (array string JSON, misalnya [\"formatter.py\"])",
+    localFormatterArgs: 'Argumen (array string JSON, misalnya ["formatter.py"])',
     localFormatterTimeout: "Batas waktu (100–30000 milidetik)",
     localFormatterPick: "Pilih program",
     localFormatterTimeoutError: "Pemformatan lokal habis waktu; teks asli dipertahankan.",

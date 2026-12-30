@@ -570,7 +570,7 @@ export default withEnglishFallback({
     localFormatter: "SQL'yi yerel programla biçimlendir",
     localFormatterSingle: "Lütfen yalnızca bir SQL parçası seçin veya seçimi kaldırıp tüm metni biçimlendirin.",
     localFormatterHint: "Sistem iletişim kutusunda güvenilir bir çalıştırılabilir program seçip onaylayın. Seçim veya tüm metin UTF-8 standart girdiyle iletilir, standart çıktıyla değiştirilir. Kaydetme sırasında otomatik çalışmaz.",
-    localFormatterArgs: "Argümanlar (JSON dize dizisi, örn. [\"formatter.py\"])",
+    localFormatterArgs: 'Argümanlar (JSON dize dizisi, örn. ["formatter.py"])',
     localFormatterTimeout: "Zaman aşımı (100–30000 milisaniye)",
     localFormatterPick: "Program seç",
     localFormatterTimeoutError: "Yerel biçimlendirme zaman aşımına uğradı, özgün metin korundu.",

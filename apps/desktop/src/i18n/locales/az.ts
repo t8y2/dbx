@@ -570,7 +570,7 @@ export default withEnglishFallback({
     localFormatter: "SQL-i yerli proqramla formatla",
     localFormatterSingle: "Zəhmət olmasa yalnız bir SQL fraqmenti seçin və ya seçimi ləğv edib bütün mətni formatlayın.",
     localFormatterHint: "Sistem dialoq pəncərəsində etibarlı icra edilə bilən proqram seçin və təsdiqləyin. Seçim və ya bütün mətn UTF-8 standart girişi vasitəsilə ötürülür, standart çıxışla əvəz olunur. Yadda saxlandıqda avtomatik işə salınmır.",
-    localFormatterArgs: "Parametrlər (JSON sətir massivi, məsələn [\"formatter.py\"])",
+    localFormatterArgs: 'Parametrlər (JSON sətir massivi, məsələn ["formatter.py"])',
     localFormatterTimeout: "Vaxt aşımı (100–30000 millisaniyə)",
     localFormatterPick: "Proqram seçin",
     localFormatterTimeoutError: "Yerli formatlama vaxt aşımına uğradı, orijinal mətn saxlanıldı.",

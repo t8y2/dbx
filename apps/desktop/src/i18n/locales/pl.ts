@@ -785,7 +785,7 @@ export default withEnglishFallback({
     localFormatter: "Formatuj SQL lokalnym programem",
     localFormatterSingle: "Wybierz tylko jeden fragment SQL lub anuluj zaznaczenie, aby sformatować cały tekst.",
     localFormatterHint: "W oknie dialogowym systemu wybierz zaufany plik wykonywalny i potwierdź. Zaznaczenie lub cały tekst jest przekazywane przez standardowe wejście w UTF-8, a wynik zastępuje tekst przez standardowe wyjście. Nie uruchamia się automatycznie przy zapisie.",
-    localFormatterArgs: "Argumenty (tablica ciągów JSON, np. [\"formatter.py\"])",
+    localFormatterArgs: 'Argumenty (tablica ciągów JSON, np. ["formatter.py"])',
     localFormatterTimeout: "Limit czasu (100–30000 milisekund)",
     localFormatterPick: "Wybierz program",
     localFormatterTimeoutError: "Lokalne formatowanie przekroczyło limit czasu; zachowano oryginalny tekst.",

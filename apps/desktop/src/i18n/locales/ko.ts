@@ -1030,7 +1030,7 @@ export default withEnglishFallback({
     localFormatter: "로컬 프로그램으로 SQL 포맷",
     localFormatterSingle: "SQL 조각 하나만 선택하거나 선택 영역을 취소한 후 전체를 포맷하세요.",
     localFormatterHint: "시스템 대화상자에서 신뢰할 수 있는 실행 파일을 선택하고 확인하세요. UTF-8 표준 입력으로 선택 영역 또는 전체 텍스트를 전달하고 표준 출력으로 대체합니다. 저장 시 자동으로 실행되지 않습니다.",
-    localFormatterArgs: "인수(JSON 문자열 배열, 예: [\"formatter.py\"])",
+    localFormatterArgs: '인수(JSON 문자열 배열, 예: ["formatter.py"])',
     localFormatterTimeout: "시간 제한(100–30000밀리초)",
     localFormatterPick: "프로그램 선택",
     localFormatterTimeoutError: "로컬 포맷 시간이 초과되어 원문을 유지합니다.",

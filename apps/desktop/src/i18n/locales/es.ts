@@ -1031,7 +1031,7 @@ export default withEnglishFallback({
     localFormatter: "Formatear SQL con un programa local",
     localFormatterSingle: "Seleccione solo un fragmento de SQL o cancele la selección para formatear todo el texto.",
     localFormatterHint: "Seleccione un ejecutable de confianza en el diálogo del sistema y confirme. Pase la selección o todo el texto por la entrada estándar UTF-8 y reemplace con la salida estándar. No se ejecuta automáticamente al guardar.",
-    localFormatterArgs: "Argumentos (matriz de cadenas JSON, por ejemplo [\"formatter.py\"])",
+    localFormatterArgs: 'Argumentos (matriz de cadenas JSON, por ejemplo ["formatter.py"])',
     localFormatterTimeout: "Tiempo de espera (100–30000 milisegundos)",
     localFormatterPick: "Seleccionar programa",
     localFormatterTimeoutError: "El formateo local agotó el tiempo de espera; se conserva el texto original.",

@@ -1011,7 +1011,7 @@ export default withEnglishFallback({
     localFormatter: "使用本機程式格式化 SQL",
     localFormatterSingle: "請僅選取一個 SQL 片段，或取消選取範圍後格式化全文。",
     localFormatterHint: "在系統對話方塊中選擇可信任的可執行程式並確認。透過 UTF-8 標準輸入傳入選取範圍或全文，並使用標準輸出取代。不會隨儲存自動執行。",
-    localFormatterArgs: "參數（JSON 字串陣列，例如 [\"formatter.py\"]）",
+    localFormatterArgs: '參數（JSON 字串陣列，例如 ["formatter.py"]）',
     localFormatterTimeout: "逾時（100–30000 毫秒）",
     localFormatterPick: "選擇程式",
     localFormatterTimeoutError: "本機格式化已逾時，保留原文。",

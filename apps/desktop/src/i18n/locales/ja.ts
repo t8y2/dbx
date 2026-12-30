@@ -1205,7 +1205,7 @@ export default withEnglishFallback({
     localFormatter: "ローカルプログラムで SQL をフォーマット",
     localFormatterSingle: "SQL フラグメントを 1 つだけ選択するか、選択を解除して全文をフォーマットしてください。",
     localFormatterHint: "システムダイアログで信頼できる実行ファイルを選択して確認してください。UTF-8 の標準入力で選択範囲または全文を渡し、標準出力で置き換えます。保存時に自動実行されません。",
-    localFormatterArgs: "引数（JSON 文字列配列、例：[\"formatter.py\"]）",
+    localFormatterArgs: '引数（JSON 文字列配列、例：["formatter.py"]）',
     localFormatterTimeout: "タイムアウト（100～30000 ミリ秒）",
     localFormatterPick: "プログラムを選択",
     localFormatterTimeoutError: "ローカルフォーマッターがタイムアウトしました。元のテキストを保持します。",

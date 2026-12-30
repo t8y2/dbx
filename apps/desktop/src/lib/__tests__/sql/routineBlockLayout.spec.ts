@@ -148,3 +148,24 @@ describe("过程块内的表格式右对齐", () => {
     expect(await formatSqlText(result, dialect, options)).toBe(result);
   });
 });
+
+describe("过程内SQL的自定义规则与隔离", () => {
+  it.each(["oracle", "dameng"] as const)("保留%s注释和字符串，按已有选项合并投影", async (dialect) => {
+    const source = "CREATE PROCEDURE p IS BEGIN /* SELECT x FROM y; */ SELECT a.id, SUM(a.qty) FROM items a WHERE a.label = 'FROM x; END' AND a.qty > 0 GROUP BY a.id; END p;";
+    const options = { indentStyle: "tabularRightFirstKeyword", customRulesEnabled: true, selectListLayout: "singleLine" } as const;
+    const result = await formatSqlText(source, dialect, options);
+    expect(result).toContain("\n  SELECT a.id, SUM(a.qty)\n    FROM items a\n   WHERE");
+    expect(tokenStream(result, dialect)).toEqual(tokenStream(source, dialect));
+    expect(await formatSqlText(result, dialect, options)).toBe(result);
+  });
+
+  it("不跨注释对齐，默认布局与普通SQL维持原状", async () => {
+    const source = "CREATE FUNCTION f RETURN NUMBER IS v NUMBER; /* 注释 */ result_count NUMBER; BEGIN SELECT COUNT(*) INTO v FROM items WHERE id > 0; RETURN v; END f;";
+    const standard = await formatSqlText(source, "oracle");
+    expect(standard).toContain("\n  FROM items");
+    const result = await formatSqlText(source, "oracle", { indentStyle: "tabularRightFirstKeyword", useTabs: true });
+    expect(result).toContain("\n\tv NUMBER;");
+    expect(result).toContain("\n\t  FROM items");
+    expect(tokenStream(result, "oracle")).toEqual(tokenStream(source, "oracle"));
+  });
+});

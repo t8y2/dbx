@@ -210,6 +210,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "snippetCompletionSingleLine",
     "sqlServerSpaceConfirmsCompletion",
     "functionCompletionIncludeParams",
+    "customSqlFunctions",
     "sequenceCompletionEnabled",
     "sortCompletionColumnsAlphabetically",
     "selectFirstCompletionOnOpen",

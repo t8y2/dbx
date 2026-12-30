@@ -196,6 +196,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "editor-snippet-completion-single-line", category: "editor", titleKey: "settings.snippetCompletionSingleLine", descriptionKey: "settings.snippetCompletionSingleLineDescription", targetId: "editor" },
   { id: "editor-sqlserver-space-completion", category: "editor", titleKey: "settings.sqlServerSpaceConfirmsCompletion", descriptionKey: "settings.sqlServerSpaceConfirmsCompletionDescription", targetId: "editor", visible: sqlServerSpaceCompletionVisible },
   { id: "editor-function-completion-include-params", category: "editor", titleKey: "settings.functionCompletionIncludeParams", descriptionKey: "settings.functionCompletionIncludeParamsDescription", targetId: "editor" },
+  { id: "editor-custom-sql-functions", category: "editor", titleKey: "settings.customSqlFunctions", descriptionKey: "settings.customSqlFunctionsDescription", targetId: "editor" },
   { id: "editor-sequence-completion-enabled", category: "editor", titleKey: "settings.sequenceCompletionEnabled", descriptionKey: "settings.sequenceCompletionEnabledDescription", targetId: "editor" },
   {
     id: "editor-completion-trigger-mode",

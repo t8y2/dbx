@@ -704,6 +704,8 @@ async function applyAutoLayout(options?: { skipHistory?: boolean }) {
   const generation = diagramLoadGeneration;
   await nextTick();
   if (!open.value || generation !== diagramLoadGeneration) return;
+  // Lay out all members so expanding a date group cannot reveal stale positions.
+  collapsedDates.value.clear();
   const layoutTables = canvasVisibleTables.value;
   if (layoutTables.length === 0) return;
 

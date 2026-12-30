@@ -8743,9 +8743,9 @@ function confirmSidebarAlias() {
 
 function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
-  appendTableVGroupContainerItems(node, items);
   // 4. Database / Schema
   if (node.type === "database" || node.type === "schema") {
+    appendTableVGroupContainerItems(node, items);
     if (isXuguSyntheticTreeNode(currentDatabaseType(), node.type, node.schema)) {
       items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
       items.push({ label: "", separator: true });
@@ -10040,7 +10040,7 @@ function buildTableVGroupMoveMenuItems(node: TreeNode): ContextMenuItem[] {
 function appendTableVGroupContainerItems(node: TreeNode, items: ContextMenuItem[]) {
   if (!isTableVGroupContainerNode(node)) return;
   const layout = connectionStore.tableVGroupLayoutFor(node);
-  if (tableVGroupKindOfContainerNode(node) === "tables" && node.children && dateTableGroups(node.children, layout).size) {
+  if (!sidebarTreeContext?.isSearchProjectionActive?.() && !connectionStore.sidebarSearchQuery && tableVGroupKindOfContainerNode(node) === "tables" && node.children && dateTableGroups(node.children, layout).size) {
     items.push({ label: t("tableVGroup.groupByDate"), icon: FolderInput, action: () => connectionStore.groupLoadedDateTables(node) });
   }
   if (!hasTableVGroupEntries(layout)) return;

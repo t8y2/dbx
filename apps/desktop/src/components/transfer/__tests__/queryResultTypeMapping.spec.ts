@@ -16,6 +16,14 @@ describe("cross-database result type mapping", () => {
     expect(queryResultTransferTypeChoices("longtext", "dameng", "mysql")).toContain("JSON");
   });
 
+  it.each(["goldendb", "kingbase", "opengauss", "gaussdb", "highgo", "vastbase", "kwdb", "oracle", "oceanbase-oracle", "yashandb"] as const)("does not infer override support for %s from a shared dialect", (target) => {
+    expect(queryResultTransferTypeChoices("json", target, "mysql")).toEqual([]);
+    expect(queryResultTransferTypeChoices("bigint", target, "mysql")).toEqual([]);
+    expect(resolveTransferColumnType("json", target, "mysql", "JSON")).toBeUndefined();
+    expect(resolveTransferColumnType("json", target, "mysql", "JSONB")).toBeUndefined();
+    expect(resolveTransferColumnType("json", target, "mysql")).toBe(queryResultTransferTargetType("json", target, "mysql"));
+  });
+
   it("restricts overrides to supported built-in types for the source and target", () => {
     expect(queryResultTransferTypeChoices("varchar(100)", "postgres", "mysql")).toContain("JSONB");
     expect(queryResultTransferTypeChoices("json", "mysql", "postgres")).toContain("LONGTEXT");

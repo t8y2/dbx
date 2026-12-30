@@ -288,3 +288,13 @@ it("keeps the database total when the final typed page contains only known keys"
   expect(updates).toHaveBeenLastCalledWith(connectionId, 0, { loaded: 1, total: undefined });
   expect(more.disabled).toBe(true);
 });
+
+it.each([undefined, false, true])("defaults a new search to fuzzy and respects a restored choice of %s", async (saved) => {
+  if (saved !== undefined) saveRedisKeyBrowserState(stateKey, { searchPattern: "", searchMode: "key", fuzzyKeySearch: saved, noExpiryOnly: false, keyTypeFilter: "all" });
+  await openBrowser();
+  const button = (await waitElement(".redis-fuzzy-label")).closest("button")!;
+  expect(button.getAttribute("aria-pressed")).toBe(String(saved ?? true));
+  button.click();
+  await nextTick();
+  expect(button.getAttribute("aria-pressed")).toBe(String(!(saved ?? true)));
+});

@@ -955,7 +955,7 @@ fn open_under_root(grant: &GrantRoot, relative: &str, want_dir: bool) -> Result<
         return if want_dir { Ok(current) } else { Err("path is not a file".to_string()) };
     }
     for (index, part) in parts.iter().enumerate() {
-        let name = std::ffi::CString::new(*part).map_err(|_| "invalid path component".to_string())?;
+        let name = std::ffi::CString::new(part.as_str()).map_err(|_| "invalid path component".to_string())?;
         let last = index + 1 == parts.len();
         let mut flags = ::libc::O_RDONLY | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
         if !last || want_dir {
@@ -1037,8 +1037,15 @@ fn open_under_root(grant: &GrantRoot, relative: &str, want_dir: bool) -> Result<
 /// Splits a bridge-relative path into normal components. `join_under_root` has
 /// already rejected absolute paths and `..`, so this only drops empty and `.`
 /// segments; it never re-interprets the path.
-fn relative_components(relative: &str) -> Vec<&str> {
-    relative.split('/').filter(|part| !part.is_empty() && *part != ".").collect()
+fn relative_components(relative: &str) -> Vec<String> {
+    // The bridge contract uses '/', but Windows callers may naturally send '\\'.
+    // Treat both spellings as separators before any handle-relative lookup so a
+    // reparse point cannot hide inside one unsplit component.
+    #[cfg(windows)]
+    let parts = relative.split(['/', '\\']);
+    #[cfg(not(windows))]
+    let parts = relative.split('/');
+    parts.filter(|part| !part.is_empty() && *part != ".").map(str::to_string).collect()
 }
 
 /// One child of an anchored listing, already resolved without following links
@@ -1587,10 +1594,10 @@ fn open_write_parent_unix(grant: &GrantRoot, relative: &str, create: bool) -> Re
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let parts = relative_components(relative);
-    let name = parts.last().copied().ok_or_else(|| "path is not a file".to_string())?;
+    let name = parts.last().ok_or_else(|| "path is not a file".to_string())?;
     let mut current = grant.handle().try_clone().map_err(|_| "granted folder is no longer accessible".to_string())?;
     for part in &parts[..parts.len() - 1] {
-        let component = std::ffi::CString::new(*part).map_err(|_| "invalid path component".to_string())?;
+        let component = std::ffi::CString::new(part.as_str()).map_err(|_| "invalid path component".to_string())?;
         let flags = ::libc::O_RDONLY | ::libc::O_DIRECTORY | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
         // SAFETY: `current` owns a live descriptor and `component` is
         // NUL-terminated, so openat only reads them and returns a new one.
@@ -1613,7 +1620,7 @@ fn open_write_parent_unix(grant: &GrantRoot, relative: &str, create: bool) -> Re
     }
     // Inspect the leaf without following it: a link in the final position could
     // redirect the replace outside the grant.
-    let leaf = std::ffi::CString::new(name).map_err(|_| "invalid path component".to_string())?;
+    let leaf = std::ffi::CString::new(name.as_str()).map_err(|_| "invalid path component".to_string())?;
     let mut status: ::libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `status` is a plain out-parameter and the other two are live.
     let inspected =
@@ -1645,7 +1652,7 @@ fn open_write_parent_windows(grant: &GrantRoot, relative: &str, create: bool) ->
     };
 
     let parts = relative_components(relative);
-    let name = parts.last().copied().ok_or_else(|| "path is not a file".to_string())?;
+    let name = parts.last().ok_or_else(|| "path is not a file".to_string())?;
     let mut current = grant.handle().try_clone().map_err(|_| "granted folder is no longer accessible".to_string())?;
     // Missing parents may only be created when the write allows it.
     let disposition = if create { FILE_OPEN_IF } else { FILE_OPEN };
@@ -2782,6 +2789,12 @@ mod tests {
         }
         drop(reader);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_relative_components_split_backslashes() {
+        assert_eq!(relative_components(r"nested\link\file.sql"), vec!["nested", "link", "file.sql"]);
     }
 
     #[test]

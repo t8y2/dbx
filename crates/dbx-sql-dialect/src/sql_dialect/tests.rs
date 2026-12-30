@@ -1306,6 +1306,35 @@ fn builds_postgres_table_data_large_value_previews() {
 }
 
 #[test]
+fn dameng_previews_only_non_key_text_lobs_across_rownum_pages() {
+    let mut options = TableDataSelectSqlOptions {
+        database_type: Some(DatabaseType::Dameng),
+        schema: Some("APP".to_string()),
+        table_name: "LOGS".to_string(),
+        primary_keys: vec!["ID".to_string()],
+        columns: ["ID", "BODY", "DETAIL", "BINARY_DATA", "CODE"].map(String::from).to_vec(),
+        column_types: ["TEXT", "TEXT", "clob", "BLOB", "VARCHAR(64)"].map(String::from).to_vec(),
+        large_value_preview_size: Some(64),
+        limit: Some(100),
+        offset: Some(100),
+        ..Default::default()
+    };
+
+    let sql = build_table_data_select_sql(options.clone());
+    assert!(sql.contains("SUBSTR(\"BODY\", 1, 65) AS \"BODY\""), "{sql}");
+    assert!(sql.contains("SUBSTR(\"DETAIL\", 1, 65) AS \"DETAIL\""), "{sql}");
+    assert_eq!(sql.matches("SUBSTR(").count(), 2);
+    for marker in ["__DBX_LARGE_VALUE_BYTES_T_1", "__DBX_LARGE_VALUE_BYTES_T_2"] {
+        assert!(sql.contains(&format!("'T:64' AS \"{marker}\"")), "{sql}");
+        assert_eq!(sql.matches(marker).count(), 2, "{sql}");
+    }
+    options.primary_keys.clear();
+    let full = build_table_data_select_sql(options);
+    assert!(!full.contains("SUBSTR("));
+    assert!(!full.contains("__DBX_LARGE_VALUE_BYTES_"));
+}
+
+#[test]
 fn builds_db2_table_data_large_value_previews_with_bounded_substr() {
     let sql = build_table_data_select_sql(TableDataSelectSqlOptions {
         database_type: Some(DatabaseType::Db2),

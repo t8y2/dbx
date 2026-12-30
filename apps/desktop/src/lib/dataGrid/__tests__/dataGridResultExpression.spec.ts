@@ -88,6 +88,23 @@ describe("local result expressions", () => {
     expect(compileResultExpression("amount = '1\\2'", columns, types)).toBeNull();
   });
 
+  it.each(["=", "!=", "<", ">", "<=", ">="])("never orders malformed numeric cells as text for %s", (operator) => {
+    const match = compileResultExpression("amount " + operator + " 5", columns, types)!;
+    for (const bad of ["N/A", "", "  ", "5 units", null, false, NaN]) expect(match([1, bad, "ok"])).toBe(false);
+  });
+
+  it("keeps quoted identifiers as text on untyped and text columns", () => {
+    for (const type of [undefined, "varchar"]) {
+      const match = compileResultExpression("code = '007'", ["code"], [type])!;
+      expect(match([7])).toBe(false);
+      expect(match(["007"])).toBe(true);
+      expect(match(["7"])).toBe(false);
+      expect(compileResultExpression("code > '005'", ["code"], [type])!([7])).toBe(false);
+      expect(compileResultExpression("code > 5", ["code"], [type])!([7])).toBe(true);
+    }
+    expect(compileResultExpression("code = '007'", ["code"], ["int"])!([7])).toBe(true);
+  });
+
   it("supports exact quoted names, empty strings and booleans", () => {
     expect(compileResultExpression("\"Name\" = '' AND active = true", ["name", "Name", "active"], ["text", "text", "boolean"])!(["x", "", true])).toBe(true);
     expect(compileResultExpression("name = 'a'", ["name", "Name"], [])).toBeNull();

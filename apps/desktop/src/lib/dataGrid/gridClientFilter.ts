@@ -64,7 +64,7 @@ function valuesEqual(cell: CellValue, needle: CellValue, columnType: string | un
 }
 
 /** Ordering for less-than / greater-than; null means incomparable. */
-function compareValues(cell: CellValue, needle: CellValue, columnType: string | undefined): number | null {
+export function compareResultFilterValues(cell: CellValue, needle: CellValue, columnType: string | undefined): number | null {
   if (isNumericColumnType(columnType)) return compareNumericValues(cell, needle, columnType);
   if (typeof cell === "number" && typeof needle === "number") return Math.sign(cell - needle);
   // Text keeps its collation order; it is never parsed as a number (#13419).
@@ -104,7 +104,7 @@ export function matchesResultClientFilter(row: readonly CellValue[], filter: Res
     case "less-than":
     case "greater-than": {
       if (cellIsNull || needleIsNull) return false;
-      const compared = compareValues(cell, needle, columnType);
+      const compared = compareResultFilterValues(cell, needle, columnType);
       if (compared === null) return false;
       return filter.mode === "less-than" ? compared < 0 : compared > 0;
     }

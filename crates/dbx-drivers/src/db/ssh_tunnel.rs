@@ -204,6 +204,14 @@ impl SshClient {
 fn ssh_client_config() -> Config {
     let mut preferred = Preferred::default();
     let mut kex = preferred.kex.into_owned();
+    // russh 0.67 dropped group15..group18-sha512 from Preferred::DEFAULT.kex;
+    // restore them in russh 0.60's order (right ahead of group14-sha256) so
+    // servers that allow them do not regress or downgrade to group14-sha256.
+    let dh_sha512_groups = [kex::DH_G18_SHA512, kex::DH_G17_SHA512, kex::DH_G16_SHA512, kex::DH_G15_SHA512];
+    kex.retain(|algorithm| !dh_sha512_groups.contains(algorithm));
+    let insert_at = kex.iter().position(|algorithm| *algorithm == kex::DH_G14_SHA256).unwrap_or(kex.len());
+    kex.splice(insert_at..insert_at, dh_sha512_groups);
+
     // Appended after russh's safe defaults, so a modern server still negotiates
     // a modern algorithm. The SHA-1 group exchange and fixed-group entries are
     // the last resort for legacy OpenSSH (< 6.7) and appliance/bastion SSH
@@ -2942,6 +2950,12 @@ mod tests {
             .iter()
             .position(|algorithm| algorithm.as_ref() == "sntrup761x25519-sha512@openssh.com")
             .expect("missing sntrup761x25519-sha512@openssh.com");
+        let gex_sha256_index = kex.iter().position(|algorithm| *algorithm == russh::kex::DH_GEX_SHA256).unwrap();
+        let g18_index = kex
+            .iter()
+            .position(|algorithm| *algorithm == russh::kex::DH_G18_SHA512)
+            .expect("missing diffie-hellman-group18-sha512");
+        let g14_sha256_index = kex.iter().position(|algorithm| *algorithm == russh::kex::DH_G14_SHA256).unwrap();
         let ecdh_index = kex.iter().position(|algorithm| *algorithm == russh::kex::ECDH_SHA2_NISTP256).unwrap();
         let ext_info_index =
             kex.iter().position(|algorithm| *algorithm == russh::kex::EXTENSION_SUPPORT_AS_CLIENT).unwrap();
@@ -2949,6 +2963,25 @@ mod tests {
         assert!(sntrup_index < ecdh_index);
         assert!(sntrup_openssh_index < ecdh_index);
         assert!(sntrup_openssh_index < ext_info_index);
+
+        // Matches russh 0.60's order: group-exchange-sha256 -> group18..15-sha512 -> group14-sha256.
+        assert!(gex_sha256_index < g18_index);
+        assert_eq!(
+            &kex[g18_index..=g14_sha256_index],
+            &[
+                russh::kex::DH_G18_SHA512,
+                russh::kex::DH_G17_SHA512,
+                russh::kex::DH_G16_SHA512,
+                russh::kex::DH_G15_SHA512,
+                russh::kex::DH_G14_SHA256,
+            ]
+        );
+        for dh_sha512 in
+            [russh::kex::DH_G18_SHA512, russh::kex::DH_G17_SHA512, russh::kex::DH_G16_SHA512, russh::kex::DH_G15_SHA512]
+        {
+            assert_eq!(kex.iter().filter(|algorithm| **algorithm == dh_sha512).count(), 1);
+        }
+        assert!(g14_sha256_index < ecdh_index);
 
         for legacy in [
             russh::kex::ECDH_SHA2_NISTP256,

@@ -3168,6 +3168,7 @@ export default withEnglishFallback({
     copyExtractorExcludePrimaryKeys: "기본 키 처리 방식",
     copyExtractorIncludeDatabaseName: "데이터베이스 이름 포함",
     copyExtractorInsertMode: "INSERT 구문",
+    copyInsertIfMissing: "기본 키가 없는 행만 삽입",
     copyExtractorInsertMerged: "행 병합",
     copyExtractorInsertRowByRow: "행별 한 구문",
     copyExtractorPrettyJson: "JSON 보기 좋게",

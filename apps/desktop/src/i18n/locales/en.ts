@@ -3573,6 +3573,7 @@ export default {
     copyExtractorTemporalString: "Quoted string (YYYY-MM-DD HH:mm:ss)",
     copyExtractorTemporalStringHint: "Keeps the source date and time to seconds, without fractional seconds or a time zone.",
     copyExtractorInsertMode: "INSERT statements",
+    copyInsertIfMissing: "Insert only missing primary keys",
     copyExtractorInsertMerged: "Merge rows",
     copyExtractorInsertRowByRow: "One statement per row",
     copyExtractorPrettyJson: "Pretty-print JSON",

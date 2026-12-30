@@ -7,12 +7,21 @@ import {
   normalizeDataGridCopyPreference,
   normalizeDataGridExtractorOptions,
   normalizeDataGridSmartSingleColumnFormat,
+  supportsConditionalInsert,
   normalizeVisibleDataGridCopyExtractors,
   resolveDataGridCopyPreference,
   validateDataGridExtractorOptions,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 
 describe("data-grid extractor options", () => {
+  it("limits conditional inserts to compatible targets with a usable key", () => {
+    expect(supportsConditionalInsert("sql-inserts", "sqlite", true, "include")).toBe(true);
+    expect(supportsConditionalInsert("sql-inserts", "postgres", true, "include")).toBe(true);
+    expect(supportsConditionalInsert("sql-inserts", "mysql", true, "include")).toBe(false);
+    expect(supportsConditionalInsert("sql-inserts", "sqlite", false, "include")).toBe(false);
+    expect(supportsConditionalInsert("sql-deletes-inserts", "sqlite", true, "include")).toBe(false);
+  });
+
   it("preserves native SQL defaults and normalizes portable INSERT options", () => {
     for (const legacy of [undefined, {}, { sql: {} }, { sql: { insertMode: "row-by-row" } }]) {
       expect(normalizeDataGridExtractorOptions(legacy).sql).toMatchObject({ quoteIdentifiers: true, temporalFormat: "native" });

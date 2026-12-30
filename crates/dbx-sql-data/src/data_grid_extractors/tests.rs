@@ -403,6 +403,43 @@ fn sql_insert_portable_options_keep_insert_modes_and_type_fallbacks() {
 }
 
 #[test]
+fn conditional_inserts_are_repeatable_and_use_every_key() {
+    let mut input = request(DataGridExtractorId::SqlInserts);
+    input.database_type = Some(DatabaseType::Sqlite);
+    input.table_meta = Some(DataGridTableMeta {
+        catalog: None,
+        database: None,
+        schema: None,
+        table_name: "people".into(),
+        primary_keys: vec!["id".into(), "name".into()],
+        columns: None,
+    });
+    input.rows = vec![vec![json!(1), json!("Ada")], vec![json!(1), json!("O'Brien")]];
+    input.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::IfMissing;
+    let sql = extract_data_grid_selection(input.clone()).unwrap().text;
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE people (id INTEGER, name TEXT, PRIMARY KEY(id,name));").unwrap();
+    db.execute_batch(&sql).unwrap();
+    db.execute_batch(&sql).unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM people", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    let mut invalid = input.clone();
+    invalid.database_type = Some(DatabaseType::Mysql);
+    assert!(extract_data_grid_selection(invalid).is_err());
+    let mut invalid = input.clone();
+    invalid.extractor = DataGridExtractorId::SqlDeletesInserts;
+    assert!(extract_data_grid_selection(invalid).is_err());
+    let mut pg = input.clone();
+    pg.database_type = Some(DatabaseType::Postgres);
+    let sql = extract_data_grid_selection(pg).unwrap().text;
+    assert_eq!(sql.matches("WHERE NOT EXISTS").count(), 2);
+    input.rows[0][0] = json!(null);
+    assert!(extract_data_grid_selection(input.clone()).is_err());
+    input.rows[0][0] = json!(1);
+    input.selected_column_indexes = vec![0];
+    assert!(extract_data_grid_selection(input).is_err());
+}
+
+#[test]
 fn sql_insert_string_format_preserves_binary_timestamps_and_numeric_epochs() {
     for (database_type, data_type, value) in [
         (DatabaseType::SqlServer, "timestamp", "0x00000000000007D3"),

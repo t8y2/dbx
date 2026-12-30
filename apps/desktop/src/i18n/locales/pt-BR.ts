@@ -4096,6 +4096,7 @@ export default withEnglishFallback({
     copyExtractorExcludePrimaryKeys: "Tratamento das chaves primárias",
     copyExtractorIncludeDatabaseName: "Incluir nome do banco de dados",
     copyExtractorInsertMode: "Modo de instrução INSERT",
+    copyInsertIfMissing: "Inserir apenas se a chave primária não existir",
     copyExtractorInsertMerged: "Mesclar várias linhas",
     copyExtractorInsertRowByRow: "Uma instrução por linha",
     copyExtractorPrettyJson: "JSON formatado",

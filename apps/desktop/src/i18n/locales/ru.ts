@@ -3253,6 +3253,7 @@ export default withEnglishFallback({
     copyExtractorExcludePrimaryKeys: "Обработка первичных ключей",
     copyExtractorIncludeDatabaseName: "Включить имя базы данных",
     copyExtractorInsertMode: "Операторы INSERT",
+    copyInsertIfMissing: "Вставлять только при отсутствии первичного ключа",
     copyExtractorInsertMerged: "Объединять строки",
     copyExtractorInsertRowByRow: "По одному оператору на строку",
     copyExtractorPrettyJson: "Форматировать JSON",

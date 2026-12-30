@@ -4271,6 +4271,7 @@ export default withEnglishFallback({
     copyExtractorExcludePrimaryKeys: "主キーの扱い",
     copyExtractorIncludeDatabaseName: "データベース名を含める",
     copyExtractorInsertMode: "INSERT文モード",
+    copyInsertIfMissing: "主キーが存在しない行のみ挿入",
     copyExtractorInsertMerged: "複数行をマージ",
     copyExtractorInsertRowByRow: "1行ごとに1文",
     copyExtractorPrettyJson: "JSONを整形",

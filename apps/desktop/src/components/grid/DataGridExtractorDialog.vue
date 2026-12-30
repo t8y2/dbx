@@ -12,6 +12,7 @@ import {
   DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS,
   DATA_GRID_SMART_SINGLE_COLUMN_FORMATS,
   DATA_GRID_SMART_MULTI_COLUMN_FORMATS,
+  supportsConditionalInsert,
   normalizeVisibleDataGridCopyExtractors,
   normalizeDataGridExtractorOptions,
   validateDataGridExtractorOptions,
@@ -34,6 +35,7 @@ const props = defineProps<{
   multiColumnFormat?: DataGridSmartMultiColumnFormat;
   sourceTableName?: string;
   databaseType?: DatabaseType;
+  hasPrimaryKey?: boolean;
   visibleCopyExtractors: DataGridCopyExtractorId[];
   options: DataGridExtractorOptions;
   mode?: "configure" | "copy";
@@ -103,6 +105,15 @@ function separatorValue(value: string): string {
 function updateDsv<K extends keyof DataGridExtractorOptions["dsv"]>(key: K, value: DataGridExtractorOptions["dsv"][K]) {
   draftOptions.value = { ...draftOptions.value, dsv: { ...draftOptions.value.dsv, [key]: value } };
 }
+
+const conditionalInsertAvailable = computed(() => props.mode === "copy" && supportsConditionalInsert(draftExtractor.value, props.databaseType, props.hasPrimaryKey, draftOptions.value.sql.primaryKeyMode));
+watch(
+  [conditionalInsertAvailable, () => draftOptions.value.sql.insertMode],
+  ([available, mode]) => {
+    if (!available && mode === "if-missing") updateSql("insertMode", "merged");
+  },
+  { immediate: true },
+);
 
 function updateSql<K extends keyof DataGridExtractorOptions["sql"]>(key: K, value: DataGridExtractorOptions["sql"][K]) {
   draftOptions.value = { ...draftOptions.value, sql: { ...draftOptions.value.sql, [key]: value } };
@@ -514,6 +525,7 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="merged">{{ t("grid.copyExtractorInsertMerged") }}</SelectItem>
+                    <SelectItem v-if="conditionalInsertAvailable" value="if-missing">{{ t("grid.copyInsertIfMissing") }}</SelectItem>
                     <SelectItem value="row-by-row">{{ t("grid.copyExtractorInsertRowByRow") }}</SelectItem>
                   </SelectContent>
                 </Select>

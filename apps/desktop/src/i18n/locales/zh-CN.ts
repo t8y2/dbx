@@ -3496,6 +3496,7 @@ export default withEnglishFallback({
     copyExtractorTemporalString: "带引号字符串（YYYY-MM-DD HH:mm:ss）",
     copyExtractorTemporalStringHint: "保留原日期和时间到秒，不包含小数秒和时区。",
     copyExtractorInsertMode: "INSERT 语句模式",
+    copyInsertIfMissing: "仅插入主键不存在的行",
     copyExtractorInsertMerged: "合并多行",
     copyExtractorInsertRowByRow: "每行一条语句",
     copyExtractorPrettyJson: "格式化 JSON",

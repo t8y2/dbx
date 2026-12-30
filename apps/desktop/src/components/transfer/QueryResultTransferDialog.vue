@@ -40,7 +40,7 @@ import {
 import { postgresTransferSequenceSyncSql, queryResultTransferInsertSql, withSqlServerIdentityInsert } from "./queryResultTransferStatements";
 import { adaptMysqlDdlCollations, mysqlDdlCollations, temporalColumnTypesFromDdl } from "./queryResultTransferDdl";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
-import { queryResultTransferSqlLiteral, queryResultTransferTargetType } from "./queryResultTransferValues";
+import { queryResultTransferSqlLiteral, queryResultTransferTargetType, queryResultTransferTypeChoices, resolveTransferColumnType } from "./queryResultTransferValues";
 
 const open = defineModel<boolean>("open", { default: false });
 const props = defineProps<{
@@ -199,6 +199,32 @@ const canTransfer = computed(
     !submitting.value &&
     !databasesLoading.value,
 );
+const targetTypeOverrides = ref<Record<number, string>>({});
+const mappableColumns = computed(() => {
+  const databaseType = targetDatabaseType.value;
+  if (!createTable.value || !databaseType || !props.sourceDatabaseType || databaseType === props.sourceDatabaseType) return [];
+  const hidden = new Set(props.result.hidden_column_indexes);
+  return props.result.columns.flatMap((name, index) => {
+    if (hidden.has(index)) return [];
+    const sourceType = props.result.column_types?.[index];
+    const choices = queryResultTransferTypeChoices(sourceType, databaseType, props.sourceDatabaseType);
+    if (!choices.length) return [];
+    return [{ name, index, sourceType, choices, inferred: queryResultTransferTargetType(sourceType, databaseType, props.sourceDatabaseType) }];
+  });
+});
+const mappedColumns = computed(() => mappableColumns.value.filter(({ index }) => targetTypeOverrides.value[index]));
+
+watch([open, createTable, targetConnectionId, targetDatabaseType, () => props.sourceDatabaseType, () => props.result, () => props.sourceSql], () => {
+  targetTypeOverrides.value = {};
+});
+watch(
+  targetTypeOverrides,
+  () => {
+    reviewMode.value = null;
+  },
+  { deep: true, flush: "sync" },
+);
+
 const sourceLocation = computed(() => [connections.getConfig(props.sourceConnectionId)?.name || props.sourceConnectionId, props.sourceDatabase, props.sourceSchema, props.sourceTable || props.result.sourceLabel].filter(Boolean).join(" / "));
 const targetLocation = computed(() => [targetConfig.value?.name, targetDatabase.value.trim(), isSchemaAware(targetDatabaseType.value) ? targetSchema.value.trim() : undefined, targetTable.value.trim()].filter(Boolean).join(" / "));
 const operationSummary = computed(() => t(createTable.value ? "grid.exportDatabasePlanCreate" : mode.value === "overwrite" ? "grid.exportDatabasePlanOverwrite" : "grid.exportDatabasePlanAppend"));
@@ -331,6 +357,7 @@ async function transfer() {
   if (!config || !databaseType || (!database && !namespaceOptionsAreSchemas(config)) || !tableName || (isSchemaAware(databaseType) && !schema) || submitting.value) return;
   const target = { config: { ...config }, databaseType, database, schema, tableName, mode: mode.value, createTable: createTable.value };
   const source = { ...props };
+  const overrides = { ...targetTypeOverrides.value };
   const revision = sourceRevision;
   const identifierQuote = connections.connectionIdentifierQuote(config.id);
   const quote = (name: string) => (!identifierQuote ? quoteTableIdentifier(databaseType, name) : identifierQuote === "[" ? `[${name.replaceAll("]", "]]")}]` : `${identifierQuote}${name.replaceAll(identifierQuote, identifierQuote + identifierQuote)}${identifierQuote}`);
@@ -371,6 +398,16 @@ async function transfer() {
     if (rowLimit && fullResult.rows.length > rowLimit) throw new Error(t("grid.exportDatabaseRowLimit", { limit: rowLimit }));
     if (queryResultTransferIncomplete(fullResult, rowLimit)) throw new Error(t("grid.exportDatabaseIncomplete"));
 
+    // 全量读取可能重新执行查询，原列位置或类型变化时不能套用预览中的映射。
+    const jsonColumns: number[] = [];
+    for (const [key, value] of Object.entries(overrides)) {
+      if (!value) continue;
+      const index = Number(key);
+      if (value === "JSON" || value === "JSONB") jsonColumns.push(index);
+      if (fullResult.hidden_column_indexes?.includes(index) || fullResult.columns[index] !== source.result.columns[index] || fullResult.column_types?.[index] !== source.result.column_types?.[index]) {
+        throw new Error(t("grid.exportDatabaseIncomplete"));
+      }
+    }
     const analysis = analyzeEditableQuery(source.sourceSql || "");
     const canReuseSourceDdl = target.createTable && source.sourceDatabaseType === target.databaseType && !!source.sourceTable && !!analysis?.selectStar && !analysis.sources?.length;
     let tableDdl: string | undefined;
@@ -416,7 +453,9 @@ async function transfer() {
       }
       if (declaredTemporalType) return declaredTemporalType;
       if (canReuseSourceDdl && fullResult.column_types?.[index]) return fullResult.column_types[index]!;
-      return queryResultTransferTargetType(fullResult.column_types?.[index], target.databaseType, source.sourceDatabaseType);
+      const resolved = resolveTransferColumnType(fullResult.column_types?.[index], target.databaseType, source.sourceDatabaseType, overrides[index]);
+      if (!resolved) throw new Error(t("grid.exportDatabaseValueUnsupported", { column }));
+      return resolved;
     });
     const createStatements: string[] = [];
     const statements: string[] = [];
@@ -452,6 +491,16 @@ async function transfer() {
       checkCancelled();
       const rows = fullResult.rows.slice(offset, offset + 200);
       const values = rows.map((row) => {
+        for (const index of jsonColumns) {
+          const raw = row[index];
+          if (typeof raw !== "string") continue;
+          // 校验后仍写入原文本，避免重新序列化损失大整数精度。
+          try {
+            JSON.parse(raw);
+          } catch {
+            throw new Error(t("grid.exportDatabaseValueUnsupported", { column: fullResult.columns[index] }));
+          }
+        }
         if (row.length !== fullResult.columns.length) throw new Error(t("grid.exportDatabaseIncomplete"));
         const literals = writableIndexes.map(({ column, index }, columnIndex) => {
           const literal = queryResultTransferSqlLiteral(row[index], target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
@@ -529,7 +578,7 @@ async function transfer() {
           <DialogDescription>{{ t("grid.exportDatabaseDescription", { database: sourceDatabase, columns: result.columns.length, rows: result.rows.length }) }}</DialogDescription>
         </div>
       </DialogHeader>
-      <div class="grid gap-3 py-2">
+      <div class="grid min-h-0 gap-3 overflow-y-auto py-2">
         <div class="space-y-1.5">
           <Label>{{ t("transfer.targetConnection") }}</Label>
           <ConnectionTreeSelect
@@ -584,6 +633,22 @@ async function transfer() {
           <Label>{{ t("grid.exportDatabaseTable") }}</Label
           ><Input v-model="targetTable" :disabled="submitting" class="h-8 text-xs" />
         </div>
+        <details v-if="mappableColumns.length" class="rounded-md border p-2 text-xs">
+          <summary class="cursor-pointer font-medium">{{ t("diff.fieldMapping.title") }}</summary>
+          <div class="mt-2 grid max-h-40 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 overflow-y-auto">
+            <span>{{ t("tableImport.sourceColumn") }}</span>
+            <span>{{ t("diff.fieldMapping.sourceType") }}</span>
+            <span>{{ t("diff.fieldMapping.targetType") }}</span>
+            <template v-for="column in mappableColumns" :key="column.index">
+              <label :for="'transfer-type-' + column.index" class="truncate" :title="column.name">{{ column.index + 1 }} · {{ column.name }}</label>
+              <span class="truncate font-mono" :title="column.sourceType">{{ column.sourceType }}</span>
+              <select :id="'transfer-type-' + column.index" :value="targetTypeOverrides[column.index] || ''" :disabled="submitting" class="h-7 rounded-md border bg-background px-1" @change="targetTypeOverrides[column.index] = ($event.target as HTMLSelectElement).value">
+                <option value="">{{ column.inferred }}</option>
+                <option v-for="choice in column.choices" :key="choice" :value="choice">{{ choice }}</option>
+              </select>
+            </template>
+          </div>
+        </details>
         <div class="flex flex-wrap items-center gap-4 text-xs">
           <label class="flex items-center gap-2"><input v-model="createTable" :disabled="submitting" type="checkbox" />{{ t("grid.exportDatabaseCreateTable") }}</label>
           <label class="flex items-center gap-2"><input v-model="mode" :disabled="submitting" type="radio" value="append" />{{ t("transfer.modeAppend") }}</label>
@@ -615,6 +680,12 @@ async function transfer() {
           <dd>{{ t("grid.exportDatabaseLoadedScope", { rows: result.rows.length, columns: result.columns.length }) }}</dd>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseOperations") }}</dt>
           <dd>{{ operationSummary }}</dd>
+          <template v-if="mappedColumns.length">
+            <dt class="text-muted-foreground">{{ t("diff.fieldMapping.title") }}</dt>
+            <dd class="max-h-28 overflow-y-auto break-words">
+              <div v-for="column in mappedColumns" :key="column.index">{{ column.index + 1 }} · {{ column.name }} · {{ column.sourceType }} → {{ targetTypeOverrides[column.index] }}</div>
+            </dd>
+          </template>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseColumns") }}</dt>
           <dd class="max-h-28 overflow-y-auto break-words">{{ result.columns.join(", ") }}</dd>
         </dl>

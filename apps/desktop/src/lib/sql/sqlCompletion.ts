@@ -6832,6 +6832,7 @@ function buildTableItems(
         type: "table" as const,
         detail,
         apply: formatTableAliasApply(applyName, alias),
+        ...(alias ? { generatedTableAlias: alias } : {}),
         boost: computeTableBoost(table, prefix, matchMode) + 1000 + (table.boost ?? 0),
         comment,
         dedupeKey:
@@ -6906,6 +6907,7 @@ function buildForeignKeyRelatedTableItems(
         type: "table" as const,
         detail,
         apply: formatTableAliasApply(applyName, alias),
+        ...(alias ? { generatedTableAlias: alias } : {}),
         boost: computeTableBoost(table, context.prefix, matchMode) + 3600,
         comment,
         // Mirror buildTableItems' dedupeKey so an FK candidate and the regular

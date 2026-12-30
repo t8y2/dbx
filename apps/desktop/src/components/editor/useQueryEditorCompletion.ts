@@ -1,7 +1,7 @@
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { type RoutineCompletionTarget } from "./useQueryEditorCompletionMetadata";
 import { computed } from "vue";
-import { pickedCompletion, type CompletionContext } from "@codemirror/autocomplete";
+import { nextSnippetField, pickedCompletion, type CompletionContext } from "@codemirror/autocomplete";
 import { EditorSelection, EditorState, StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { type QueryCompletionItem, type BatchColumnSelectionActionItem } from "./useQueryEditorBatchSelection";
@@ -646,6 +646,31 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return item.type === "snippet" || item.type === "function";
   }
 
+  function snippetAliasChanges(state: EditorState, from: number, alias: string) {
+    const changes: { from: number; to: number; insert: string }[] = [];
+    if (state.selection.ranges.length !== 1) return changes;
+    // 仅查看片段的下一组联动字段，不移动实际光标，也不替换用户手写的同名文本。
+    nextSnippetField({
+      state,
+      dispatch(transaction) {
+        const ranges = transaction.newSelection.ranges.filter((range) => state.sliceDoc(range.from, range.to) === "DBX_ALIAS");
+        if (!ranges.length) return;
+        const statement = currentExecutableStatementRange(sqlDocumentText(state.doc), from, props.databaseType);
+        if (!statement) return;
+        const dialect = props.databaseType ?? props.dialect;
+        const tokens = tokenizeSqlSemantic(statement.sql, dialect, { mysqlBackslashEscape: dialect === "mysql" || dialect === "doris" });
+        const positions = new Set(ranges.map((range) => range.from));
+        for (const [index, token] of tokens.entries()) {
+          const start = statement.from + token.span.start;
+          if (token.kind === "word" && token.text === "DBX_ALIAS" && positions.has(start) && tokens[index + 1]?.text === ".") {
+            changes.push({ from: start, to: statement.from + token.span.end, insert: alias });
+          }
+        }
+      },
+    });
+    return changes;
+  }
+
   function completionOptionForItem(item: QueryCompletionItem | BatchColumnSelectionActionItem, routineScope?: CompletionMetadataScope) {
     const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
     const labelPresentation = completionLabelPresentation(item.label, filterText);
@@ -757,14 +782,14 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           // A key completion writes its own `: `; re-picking a key in front of an existing one must not double it.
           insert = foldMongoKeySeparator(insert, view.state.sliceDoc(replaceTo, view.state.doc.lineAt(replaceTo).to));
         }
-        if (runtime.codeMirrorInsertCompletionText) {
-          view.dispatch(runtime.codeMirrorInsertCompletionText(view.state, insert, from, replaceTo));
-        } else {
-          view.dispatch({
-            changes: { from, to: replaceTo, insert },
-            selection: { anchor: from + insert.length },
-          });
-        }
+        const replacement = runtime.codeMirrorInsertCompletionText?.(view.state, insert, from, replaceTo) ?? {
+          changes: { from, to: replaceTo, insert },
+          selection: { anchor: from + insert.length },
+        };
+        const aliases = item.type === "table" && "generatedTableAlias" in item && typeof item.generatedTableAlias === "string" ? snippetAliasChanges(view.state, from, item.generatedTableAlias) : [];
+        // 同一事务中应用表名和别名，让一次撤销即可恢复补全前的内容。
+        if (aliases.length) view.dispatch(replacement, { changes: aliases });
+        else view.dispatch(replacement);
         // Picking a table can insert both an alias and a trailing space. The
         // normal acceptance guard suppresses that edit's typing notification.
         if (item.type === "table" && insert.endsWith(" ") && settingsStore.editorSettings.completionTriggerMode === "positional") {

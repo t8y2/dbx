@@ -69,6 +69,7 @@ import { DEFAULT_QUERY_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connec
 import { databaseOptionsForConnection, fetchCatalogNamespaceOptions, fetchNamespaceOptionsForConnection, namespaceOptionsAreSchemas } from "@/composables/useDatabaseOptions";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { supportsDatabaseCompare } from "@/lib/database/databaseCompareCapabilities";
+import { useDataCompareConfig } from "@/composables/useDataCompareConfig";
 import { startDataCompareSession } from "@/composables/useDataCompareSession";
 import { openDataCompareSession, openDataTransferTask, openSchemaDiffSession } from "@/composables/useDialogSources";
 import { startSchemaDiffSession } from "@/composables/useSchemaDiffSession";
@@ -83,6 +84,7 @@ const { t } = useI18n();
 const { tasks, startDataTransferTask } = useExportTracker();
 const { toast } = useToast();
 const taskStore = useTransferTaskStore();
+const { clearActiveConfig: clearActiveCompareConfig } = useDataCompareConfig();
 const productionSafetyStore = useProductionSafetyStore();
 const open = defineModel<boolean>("open", { default: false });
 
@@ -648,6 +650,8 @@ function compareTransferTable(sourceTable: string) {
       formatError: (kind, columns) => t(`dataCompare.${kind}`, { columns: columns ?? "" }),
     },
   );
+  // 从传输页发起的是临时比较，后续调整预览或匹配字段不能写回上次选中的配置。
+  clearActiveCompareConfig();
   openDataCompareSession(session.id);
 }
 

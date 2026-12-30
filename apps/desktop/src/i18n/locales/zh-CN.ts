@@ -12363,7 +12363,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatch: "批量执行遇错继续",
     continueOnErrorOnBatchDescription: "开启后，多条 SQL 批量执行时遇到错误将继续执行后续语句，而非中断。",
     sqlDraftBackupMinutes: "定时保存SQL草稿副本（分钟）",
-    sqlDraftBackupDescription: "0为关闭，可设1至1440分钟。将已关联连接且有修改的普通草稿保存到各连接的SQL库，沿用库的同步设置。保留原草稿的未保存状态。",
+    sqlDraftBackupDescription: "设为0时关闭，开启后每1至1440分钟保存一次。普通查询草稿有改动时，副本会写入对应连接的SQL库并沿用库的同步设置，原草稿仍标为未保存。",
     sqlDraftBackupFolder: "SQL库顶层文件夹（不存在时创建）",
     confirmUnsavedSqlClose: "关闭未保存 SQL 前弹出确认",
     confirmUnsavedSqlCloseDescription: "关闭后，有未保存内容的 SQL 标签页会直接关闭或退出，不再弹出保存确认。",

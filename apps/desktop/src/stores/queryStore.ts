@@ -184,6 +184,8 @@ import { anySurfaceReferencesPluginConnection, pluginWorkbenchTitlesForConnectio
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
+import { uniqueSavedSqlExportFileName } from "@/lib/savedSql/savedSqlExport";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useExportTracker } from "@/composables/useExportTracker";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
@@ -4767,6 +4769,60 @@ export const useQueryStore = defineStore("query", () => {
     };
     return registerOpenTab(tab);
   }
+
+  // 副本仅归当前草稿所有，不改变手动保存目标或关闭确认状态。
+  const draftCopies = new WeakMap<QueryTab, SavedSqlFile>();
+  let draftBackupRunning = false;
+
+  function canBackUpDraft(tab: QueryTab) {
+    return tab.mode === "query" && !tab.savedSqlId && !tab.externalSqlPath && !tab.isDefaultQuery && !tab.objectSource && !tab.sourceView && !tab.sourceLoad && !tab.typeManagementDraft && isTabDirty(tab) && !!useConnectionStore().getConfig(tab.connectionId);
+  }
+
+  async function backUpDraft(tab: QueryTab, folder: string, active: () => boolean) {
+    const library = useSavedSqlStore();
+    const target = savedSqlExecutionTargetFromTab(tab);
+    if (!target) return;
+    const folderId = await library.ensureDatabaseFolder(target.connectionId, folder);
+    if (!active() || !tabs.value.includes(tab) || !canBackUpDraft(tab)) return;
+    const scope = savedSqlDatabaseScopeKey(target);
+    if (savedSqlDatabaseScopeKey(tab) !== scope || tab.schema !== target.schema) return;
+
+    const previous = draftCopies.get(tab);
+    const sameTarget = previous && previous.folderId === folderId && savedSqlDatabaseScopeKey(previous) === scope && previous.schema === target.schema;
+    if (sameTarget && previous.sql === tab.sql) return;
+    // 用户另行修改、移动或打开副本后，下一次写入使用新文件。
+    const file = sameTarget ? library.getFile(previous.id) : undefined;
+    const reusable =
+      previous && file && file.folderId === folderId && savedSqlDatabaseScopeKey(file) === scope && file.schema === target.schema && file.updatedAt === previous.updatedAt && file.name === previous.name && file.sql === previous.sql && !tabs.value.some((item) => item.savedSqlId === file.id);
+    const name = reusable ? file.name : uniqueSavedSqlExportFileName(tab.title, new Set(library.listFiles(target.connectionId, folderId).map((item) => item.name)));
+    const saved = await library.saveFile({ ...target, folderId, id: reusable ? file.id : undefined, name, sql: tab.sql });
+    draftCopies.set(tab, saved);
+  }
+
+  watch(
+    () => [settingsStore.editorSettings.sqlDraftBackupMinutes, settingsStore.editorSettings.sqlDraftBackupFolder] as const,
+    ([minutes, folder], _, onCleanup) => {
+      if (!minutes || isDetachedWindow() || isDetachedTabWindow()) return;
+      let active = true;
+      const timer = setInterval(async () => {
+        if (draftBackupRunning) return;
+        draftBackupRunning = true;
+        try {
+          for (const tab of tabs.value.filter(canBackUpDraft)) {
+            if (!active) break;
+            await backUpDraft(tab, folder, () => active).catch(reportDefaultQuerySaveError);
+          }
+        } finally {
+          draftBackupRunning = false;
+        }
+      }, minutes * 60000);
+      onCleanup(() => {
+        active = false;
+        clearInterval(timer);
+      });
+    },
+    { immediate: true },
+  );
 
   const defaultQuerySaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const defaultQuerySaves = new Map<string, Promise<void>>();

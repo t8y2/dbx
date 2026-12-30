@@ -23,6 +23,8 @@ import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHigh
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
+import { getColumns } from "@/lib/backend/api";
+import { oracleColumnPreview } from "@/lib/metadata/oracleColumnPreview";
 import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import type { DdlViewerColumn } from "@/types/database";
 import { useQueryStore } from "@/stores/queryStore";
@@ -89,6 +91,28 @@ const ddlWithoutAutoIncrement = computed(() => {
 const ddlLoading = ref(false);
 const ddlError = ref("");
 let ddlRequestId = 0;
+const referenceSql = ref("");
+const referenceLoading = ref(false);
+const referenceError = ref("");
+
+async function previewOracleColumns() {
+  const { connectionId, database, schema, tableName, catalog } = props;
+  if (referenceLoading.value || !schema || !ddlError.value) return;
+  const requestId = ddlRequestId;
+  referenceLoading.value = true;
+  referenceError.value = "";
+  try {
+    const columns = await getColumns(connectionId, database, schema, tableName, catalog, undefined, undefined, true);
+    if (requestId !== ddlRequestId || !props.open) return;
+    const preview = oracleColumnPreview(schema, tableName, columns);
+    if (!preview) throw new Error(t("contextMenu.ddlReferenceUnavailable"));
+    referenceSql.value = preview;
+  } catch (error) {
+    if (requestId === ddlRequestId) referenceError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (requestId === ddlRequestId) referenceLoading.value = false;
+  }
+}
 let editorInitId = 0;
 const ddlEditorContainer = ref<HTMLDivElement>();
 const ddlSearchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
@@ -327,6 +351,9 @@ async function loadDdl(force = false) {
     catalog: props.catalog,
     separateIndexes: (props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle") && ddlPreferences.value.separateDdlIndexes,
   };
+  referenceSql.value = "";
+  referenceLoading.value = false;
+  referenceError.value = "";
   ddlError.value = "";
   ddlLoading.value = true;
   ddlFormatting.value = false;
@@ -685,11 +712,22 @@ function onClose() {
           <span>{{ t("contextMenu.viewDdlLoading") }}</span>
         </div>
         <div v-else-if="ddlError" class="flex min-h-80 flex-1 flex-col items-center justify-center gap-3 text-sm">
-          <p class="text-destructive">{{ ddlError }}</p>
-          <Button variant="outline" size="sm" @click="retry">
-            <RefreshCw />
-            {{ t("common.retry") }}
-          </Button>
+          <p class="max-h-32 max-w-full overflow-auto break-all text-destructive">{{ ddlError }}</p>
+          <div class="flex gap-2">
+            <Button variant="outline" size="sm" @click="retry">
+              <RefreshCw />
+              {{ t("common.retry") }}
+            </Button>
+            <Button v-if="props.databaseType === 'oracle' && props.schema && !props.objectType && !props.column && !referenceSql" variant="outline" size="sm" :disabled="referenceLoading" @click="previewOracleColumns">
+              <Loader2 v-if="referenceLoading" class="size-3 animate-spin" />
+              {{ t("contextMenu.ddlReferencePreview") }}
+            </Button>
+          </div>
+          <p v-if="referenceError" role="alert" class="max-w-full break-all text-destructive">{{ referenceError }}</p>
+          <template v-if="referenceSql">
+            <p class="text-xs text-muted-foreground">{{ t("contextMenu.ddlReferenceWarning") }}</p>
+            <pre class="min-h-0 w-full flex-1 select-text overflow-auto rounded border bg-muted/30 p-3 text-xs">{{ referenceSql }}</pre>
+          </template>
         </div>
         <div v-else class="ddl-view-editor relative min-h-0 flex-1 overflow-hidden rounded border">
           <div ref="ddlEditorContainer" class="h-full" />

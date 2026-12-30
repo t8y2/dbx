@@ -81,3 +81,13 @@ test("forgets a single condition without clearing other scoped history", () => {
   assert.deepEqual(loadDataGridConditionHistory("where", scope), ["email LIKE '%@example.com'"]);
   assert.deepEqual(loadDataGridConditionHistory("orderBy", scope), ["created_at DESC"]);
 });
+
+test("isolates local result expressions from server WHERE history and preserves literal case", () => {
+  const scope = { connectionId: "c1", database: "app" };
+  rememberDataGridConditionHistory("resultFilter", scope, "name = 'abc'");
+  rememberDataGridConditionHistory("resultFilter", scope, "name = 'ABC'");
+  assert.deepEqual(loadDataGridConditionHistory("resultFilter", scope), ["name = 'ABC'", "name = 'abc'"]);
+  assert.deepEqual(loadDataGridConditionHistory("where", scope), []);
+  assert.deepEqual(loadDataGridConditionHistory("resultFilter", { ...scope, database: "other" }), []);
+  assert.deepEqual(forgetDataGridConditionHistory("resultFilter", scope, "name = 'ABC'"), ["name = 'abc'"]);
+});

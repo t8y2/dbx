@@ -15,6 +15,11 @@ export function validLibraryTarget(config: WebDavConfig) {
   }
 }
 
+// The menu can use a saved account or anonymous access, never the settings draft.
+export async function libraryCredentialsReady(config: WebDavConfig, status: (config: WebDavConfig) => Promise<{ hasSavedPassword: boolean }>) {
+  return !config.username?.trim() || (await status(config)).hasSavedPassword;
+}
+
 export function libraryTarget(config: WebDavConfig) {
   const path = config.remotePath?.trim() || DEFAULT_WEB_DAV_REMOTE_PATH;
   return { ...config, remotePath: path + ".sql-library.json" };

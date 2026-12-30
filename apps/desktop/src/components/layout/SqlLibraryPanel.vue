@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { libraryTarget, validLibraryTarget, inspectLibraryTransfer, libraryTransferReady } from "@/lib/webdav/sqlLibraryWebDav";
+import { libraryCredentialsReady, libraryTarget, validLibraryTarget, inspectLibraryTransfer, libraryTransferReady } from "@/lib/webdav/sqlLibraryWebDav";
 import { readWebDavAutoUploadConfig } from "@/lib/webdav/webdavAutoUploadConfig";
-import { cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload, type SyncSelection, type WebDavConfig } from "@/lib/backend/api";
+import { webdavPasswordStatus, cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload, type SyncSelection, type WebDavConfig } from "@/lib/backend/api";
 import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -1585,6 +1585,11 @@ async function handleSortAllFolderFiles(mode: SavedSqlFileSortMode) {
 
 const librarySyncBusy = ref(false);
 const librarySyncPlan = ref<{ upload: boolean; config: WebDavConfig; selection: SyncSelection; revision: string; localVersion: number } | null>(null);
+async function checkLibraryAccount(config: WebDavConfig) {
+  if (await libraryCredentialsReady(config, webdavPasswordStatus)) return true;
+  toast([t("sqlLibrary.webdavConfigure"), t("settings.syncRememberWebDavPassword")].join(" · "), 5000);
+  return false;
+}
 async function prepareLibrarySync(upload: boolean) {
   if (librarySyncBusy.value || librarySyncPlan.value) return;
   const config = readWebDavAutoUploadConfig().webDavConfig;
@@ -1596,6 +1601,7 @@ async function prepareLibrarySync(upload: boolean) {
   const localVersion = savedSqlStore.version;
   librarySyncBusy.value = true;
   try {
+    if (!(await checkLibraryAccount(target))) return;
     const { selection, revision } = await inspectLibraryTransfer(
       upload,
       () => webdavSyncInspect(target),
@@ -1628,6 +1634,7 @@ async function confirmLibrarySync() {
       toast(t("sqlLibrary.webdavBlocked"), 5000);
       return;
     }
+    if (!(await checkLibraryAccount(config))) return;
     const { revision } = await inspectLibraryTransfer(
       upload,
       () => webdavSyncInspect(config),

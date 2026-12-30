@@ -1,8 +1,15 @@
 import { expect, it } from "vitest";
 import type { SyncSnapshotCatalog } from "@/lib/backend/api";
-import { inspectLibraryTransfer, validLibraryTarget, libraryTarget, librarySelection, libraryTransferReady } from "../sqlLibraryWebDav";
+import { libraryCredentialsReady, inspectLibraryTransfer, validLibraryTarget, libraryTarget, librarySelection, libraryTransferReady } from "../sqlLibraryWebDav";
 const config = { endpoint: "https://example.org", username: "demo", remotePath: "backup.json" };
 const selection = librarySelection({ savedSqlFiles: [{ id: "one", label: "sample" }], savedSqlFolders: [{ id: "folder", label: "demo" }] });
+it("checks the saved account before a named transfer and permits anonymous endpoints", async () => {
+  const missing = async () => ({ hasSavedPassword: false });
+  expect(await libraryCredentialsReady(config, missing)).toBe(false);
+  expect(await libraryCredentialsReady(config, async () => ({ hasSavedPassword: true }))).toBe(true);
+  expect(await libraryCredentialsReady({ ...config, username: undefined }, missing)).toBe(true);
+});
+
 it("isolates SQL library uploads and never defaults missing categories to all", () => {
   expect(libraryTarget(config).remotePath).toBe("backup.json.sql-library.json");
   expect(config.remotePath).toBe("backup.json");

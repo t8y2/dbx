@@ -11140,6 +11140,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "文の実行ボタンのプレビュー",
     wordWrap: "折り返し",
     wordWrapDescription: "長い行をエディター幅内で折り返します",
+    showIndentGuides: "インデントガイドを表示",
+    showIndentGuidesDescription: "SQLフォーマッターのインデント幅に合わせて、ストアドプロシージャなどの入れ子の階層を表示します。",
     showWhitespace: "空白文字を表示",
     showWhitespaceDescription: "SQL エディターでスペースを ·、タブを → で表示します。表示のみ変わり、SQL テキストは変わりません。",
     ddlOpenMode: "DDLの開き方",

@@ -9303,6 +9303,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "İfade çalıştırma düğmesini önizle",
     wordWrap: "Sözcük kaydırma",
     wordWrapDescription: "Uzun satırları düzenleyici genişliğinde kaydır",
+    showIndentGuides: "Girinti kılavuzlarını göster",
+    showIndentGuidesDescription: "Saklı yordamlardaki iç içe blokları SQL biçimlendiricisinin girinti genişliğine göre gösterir.",
     showWhitespace: "Boşluk karakterlerini göster",
     showWhitespaceDescription: "SQL düzenleyicide boşlukları ·, sekmeleri → olarak gösterir. Yalnızca görünüm değişir, SQL metni değişmez.",
     ddlOpenMode: "DDL açılma modu",

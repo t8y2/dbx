@@ -10766,6 +10766,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Pulsante di esecuzione istruzione in anteprima",
     wordWrap: "A capo automatico",
     wordWrapDescription: "Manda a capo le righe lunghe entro la larghezza dell'editor",
+    showIndentGuides: "Mostra guide di rientro",
+    showIndentGuidesDescription: "Mostra i livelli di annidamento nelle procedure usando il rientro impostato per la formattazione SQL.",
     showWhitespace: "Mostra spazi bianchi",
     showWhitespaceDescription: "Mostra gli spazi come · e le tabulazioni come → nell'editor SQL. Cambia solo la visualizzazione, non il testo SQL.",
     ddlOpenMode: "Modalità di apertura DDL",

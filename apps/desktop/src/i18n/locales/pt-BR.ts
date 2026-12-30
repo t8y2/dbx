@@ -11139,6 +11139,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Botão de execução de instrução na prévia",
     wordWrap: "Quebra de linha",
     wordWrapDescription: "Quebrar linhas longas dentro da largura do editor",
+    showIndentGuides: "Mostrar guias de recuo",
+    showIndentGuidesDescription: "Mostra os níveis de aninhamento dos procedimentos com a largura de recuo do formatador SQL.",
     showWhitespace: "Mostrar espaços em branco",
     showWhitespaceDescription: "Mostrar espaços como · e tabulações como → no editor SQL. Altera apenas a exibição, não o texto SQL.",
     ddlOpenMode: "Modo de abertura do DDL",

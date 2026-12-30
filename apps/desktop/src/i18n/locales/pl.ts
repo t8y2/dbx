@@ -10606,6 +10606,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Podgląd przycisku uruchamiania instrukcji",
     wordWrap: "Zawijanie wierszy",
     wordWrapDescription: "Zawijaj długie linie w ramach szerokości edytora",
+    showIndentGuides: "Pokaż linie wcięć",
+    showIndentGuidesDescription: "Pokazuje poziomy zagnieżdżenia w procedurach zgodnie z szerokością wcięcia ustawioną w formaterze SQL.",
     showWhitespace: "Pokaż białe znaki",
     showWhitespaceDescription: "Pokazuj spacje jako · oraz tabulatory jako → w edytorze SQL. Zmienia się tylko sposób wyświetlania, tekst SQL pozostaje bez zmian.",
     ddlOpenMode: "Tryb otwierania DDL",

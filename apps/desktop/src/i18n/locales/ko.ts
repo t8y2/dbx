@@ -10947,6 +10947,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "구문 실행 버튼 미리보기",
     wordWrap: "자동 줄바꿈",
     wordWrapDescription: "편집기 너비 내에서 긴 줄을 줄바꿈합니다",
+    showIndentGuides: "들여쓰기 안내선 표시",
+    showIndentGuidesDescription: "SQL 포맷 설정의 들여쓰기 너비에 맞춰 저장 프로시저 등의 중첩 단계를 표시합니다.",
     showWhitespace: "공백 문자 표시",
     showWhitespaceDescription: "SQL 편집기에서 공백을 ·, 탭을 →로 표시합니다. 표시만 바뀌며 SQL 텍스트는 변경되지 않습니다.",
     ddlOpenMode: "DDL 열기 방식",

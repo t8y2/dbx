@@ -11038,6 +11038,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Botón de ejecución de sentencia en vista previa",
     wordWrap: "Ajuste de línea",
     wordWrapDescription: "Ajustar las líneas largas al ancho del editor",
+    showIndentGuides: "Mostrar guías de sangría",
+    showIndentGuidesDescription: "Muestra los niveles de anidamiento de los procedimientos con la sangría del formateador SQL.",
     showWhitespace: "Mostrar espacios en blanco",
     showWhitespaceDescription: "Mostrar espacios como · y tabulaciones como → en el editor SQL. Solo cambia la visualización, no el texto SQL.",
     ddlOpenMode: "Modo de apertura de DDL",

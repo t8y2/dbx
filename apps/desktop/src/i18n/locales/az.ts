@@ -9385,6 +9385,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Əmri işlətmə düyməsinə önbaxış",
     wordWrap: "Sətirləri bük",
     wordWrapDescription: "Uzun sətirləri redaktorun eninə uyğun bük",
+    showIndentGuides: "Girinti xətlərini göstər",
+    showIndentGuidesDescription: "Prosedurlarda iç-içə blokları göstərmək üçün SQL formatlayıcısının girinti enindən istifadə edilir.",
     showWhitespace: "Boşluq simvollarını göstər",
     showWhitespaceDescription: "SQL redaktorunda boşluqları ·, tabulyasiyaları → kimi göstərir. Yalnız görünüş dəyişir, SQL mətni dəyişmir.",
     ddlOpenMode: "DDL-in açılma rejimi",

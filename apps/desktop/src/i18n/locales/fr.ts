@@ -11258,6 +11258,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Aperçu du bouton d’exécution d’instruction",
     wordWrap: "Retour à la ligne automatique",
     wordWrapDescription: "Replier les lignes longues à la largeur de l’éditeur",
+    showIndentGuides: "Afficher les guides d’indentation",
+    showIndentGuidesDescription: "Affiche les niveaux imbriqués des procédures à l’aide du retrait défini pour le formatage SQL.",
     showWhitespace: "Afficher les espaces",
     showWhitespaceDescription: "Afficher les espaces par · et les tabulations par → dans l’éditeur SQL. Seul l’affichage change, pas le texte SQL.",
     ddlOpenMode: "Mode d’ouverture du DDL",

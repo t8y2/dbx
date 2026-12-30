@@ -10203,6 +10203,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Pratinjau tombol jalankan pernyataan",
     wordWrap: "Bungkus kata",
     wordWrapDescription: "Bungkus baris panjang dalam lebar editor",
+    showIndentGuides: "Tampilkan garis indentasi",
+    showIndentGuidesDescription: "Gunakan lebar indentasi pemformat SQL untuk menampilkan tingkat blok bersarang dalam prosedur.",
     showWhitespace: "Tampilkan spasi putih",
     showWhitespaceDescription: "Tampilkan spasi sebagai · dan tab sebagai → di editor SQL. Hanya tampilannya yang berubah, bukan teks SQL-nya.",
     ddlOpenMode: "Mode buka DDL",

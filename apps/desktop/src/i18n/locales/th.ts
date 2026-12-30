@@ -12768,6 +12768,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "ปุ่มแสดงตัวอย่างการเรียกใช้ Statement",
     wordWrap: "ตัดบรรทัด",
     wordWrapDescription: "ตัดบรรทัดยาวตามความกว้าง Editor",
+    showIndentGuides: "แสดงเส้นบอกระดับการเยื้อง",
+    showIndentGuidesDescription: "แสดงระดับการซ้อนในโพรซีเจอร์ตามความกว้างการเยื้องที่ตั้งไว้ในตัวจัดรูปแบบ SQL",
     showWhitespace: "แสดงช่องว่าง",
     showWhitespaceDescription: "แสดงช่องว่างเป็น · และแท็บเป็น → ใน SQL Editor เปลี่ยนเฉพาะการแสดงผล ไม่เปลี่ยนข้อความ SQL",
     ddlOpenMode: "โหมดเปิด DDL",

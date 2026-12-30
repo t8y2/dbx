@@ -12402,6 +12402,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "Кнопка предпросмотра запуска оператора",
     wordWrap: "Перенос строк",
     wordWrapDescription: "Переносить длинные строки по ширине редактора",
+    showIndentGuides: "Показывать направляющие отступов",
+    showIndentGuidesDescription: "Показывает уровни вложенности процедур с учётом ширины отступа в настройках форматирования SQL.",
     showWhitespace: "Показывать пробельные символы",
     showWhitespaceDescription: "Показывать пробелы как ·, а табуляции как → в SQL-редакторе. Меняется только отображение, а не текст SQL.",
     vimMode: "Режим Vim",

@@ -10,6 +10,7 @@ vi.mock("vue-i18n", async () => {
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
 
 let unmount: (() => void) | undefined;
@@ -67,4 +68,16 @@ it("shows the close button only on the active tab", async () => {
   await nextTick();
   expect(editorButtonsHidden()).toEqual([true, false]);
   expect(settingsButtonHidden()).toBe(true);
+
+  useSettingsStore().editorSettings.inactiveTabDoubleClickClose = true;
+  await nextTick();
+  const button = host.querySelector<HTMLButtonElement>("[data-tab-id] button.hover\\:opacity-100");
+  expect(button?.classList.contains("opacity-0")).toBe(true);
+  const close = vi.spyOn(store, "closeTab");
+  button?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  expect(close).not.toHaveBeenCalled();
+  expect(store.activeTabId).toBe(second);
+  button?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+  expect(close).toHaveBeenCalledExactlyOnceWith(first);
+  expect(store.activeTabId).toBe(second);
 });

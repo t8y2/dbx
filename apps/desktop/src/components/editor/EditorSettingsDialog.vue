@@ -972,6 +972,7 @@ const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroup
 const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMode);
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
+const editInactiveTabDoubleClickClose = ref(settingsStore.editorSettings.inactiveTabDoubleClickClose);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
@@ -1578,6 +1579,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabSortMode: editTabSortMode.value,
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
+    inactiveTabDoubleClickClose: editInactiveTabDoubleClickClose.value,
     tabGroupRows: editTabGroupRows.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
@@ -2478,6 +2480,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabSortMode.value = settingsStore.editorSettings.tabSortMode;
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
+  editInactiveTabDoubleClickClose.value = settingsStore.editorSettings.inactiveTabDoubleClickClose;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
@@ -2711,6 +2714,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabSortMode: editTabSortMode,
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
+  inactiveTabDoubleClickClose: editInactiveTabDoubleClickClose,
   tabGroupRows: editTabGroupRows,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
@@ -3455,6 +3459,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabSortMode.value = DEFAULT_EDITOR_SETTINGS.tabSortMode;
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
+    editInactiveTabDoubleClickClose.value = DEFAULT_EDITOR_SETTINGS.inactiveTabDoubleClickClose;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
@@ -11095,6 +11100,10 @@ onUnmounted(() => {
                       </SelectContent>
                     </Select>
                   </div>
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4">
+                  <Label for="inactive-tab-close">{{ t("settings.inactiveTabDoubleClickClose") }}</Label>
+                  <Switch id="inactive-tab-close" v-model="editInactiveTabDoubleClickClose" />
                 </div>
                 <div v-if="editTabGroupRows === 'two-row' && (editTabGroupMode === 'connection' || editTabGroupMode === 'sidebar') && (editTabPlacement === 'top' || editTabPlacement === 'bottom')" class="settings-item flex items-center justify-between gap-4">
                   <Label for="tab-group-follows-sidebar">{{ t("settings.tabGroupFollowsSidebar") }}</Label>

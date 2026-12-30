@@ -11589,6 +11589,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "控制是将连接颜色应用到所有标签页还是仅应用到当前激活的标签页。",
     colorizeConnectionTabsScopeAll: "所有标签页",
     colorizeConnectionTabsScopeActive: "仅激活标签页",
+    inactiveTabDoubleClickClose: "悬停显示非活动标签页的关闭按钮，双击关闭",
     tabGroupFollowsSidebar: "点击侧栏连接时切换到对应的已有标签组",
     tabPlacement: "标签栏位置",
     queryResultsOnRight: "在右侧显示查询结果",

@@ -259,6 +259,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabSortMode",
     "tabMaxWidth",
     "tabDoubleClickAction",
+    "inactiveTabDoubleClickClose",
     "tabGroupRows",
     "tabGroupFollowsSidebar",
     "sidebarActivation",

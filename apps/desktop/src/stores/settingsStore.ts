@@ -1226,6 +1226,7 @@ export interface EditorSettings {
   /** 水平标签页最大显示宽度（像素，0 表示不限制）。 */
   tabMaxWidth: number;
   tabDoubleClickAction: "default" | "close" | "none";
+  inactiveTabDoubleClickClose: boolean;
   /** 分组标签在水平标签栏中的行数：single 为分组与标签混排一行，two-row 为分组独占一行。 */
   tabGroupRows: TabGroupRowMode;
   tabGroupFollowsSidebar: boolean;
@@ -1734,6 +1735,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabSortMode: "manual",
   tabMaxWidth: 0,
   tabDoubleClickAction: "default",
+  inactiveTabDoubleClickClose: false,
   tabGroupRows: "single",
   tabGroupFollowsSidebar: false,
   appLayout: "classic",
@@ -2610,6 +2612,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabSortMode: normalizeTabSortMode(settings.tabSortMode),
     tabMaxWidth: normalizeTabMaxWidth(settings.tabMaxWidth),
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
+    inactiveTabDoubleClickClose: settings.inactiveTabDoubleClickClose === true,
     tabGroupRows: normalizeTabGroupRows(settings.tabGroupRows),
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
@@ -3715,6 +3718,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabSortMode !== undefined) editorSettings.value.tabSortMode = normalizeTabSortMode(partial.tabSortMode);
     if (partial.tabMaxWidth !== undefined) editorSettings.value.tabMaxWidth = normalizeTabMaxWidth(partial.tabMaxWidth);
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
+    if (partial.inactiveTabDoubleClickClose !== undefined) editorSettings.value.inactiveTabDoubleClickClose = partial.inactiveTabDoubleClickClose === true;
     if (partial.tabGroupRows !== undefined) editorSettings.value.tabGroupRows = normalizeTabGroupRows(partial.tabGroupRows);
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;

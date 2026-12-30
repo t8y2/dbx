@@ -11634,6 +11634,7 @@ export default {
     colorizeConnectionTabsScopeDescription: "Choose whether connection colors apply to all tabs or only the active tab.",
     colorizeConnectionTabsScopeAll: "All tabs",
     colorizeConnectionTabsScopeActive: "Active tab only",
+    inactiveTabDoubleClickClose: "Show the close button on inactive tabs on hover and double-click to close",
     tabGroupFollowsSidebar: "Switch to the existing tab group when clicking a sidebar connection",
     tabPlacement: "Tab bar position",
     queryResultsOnRight: "Show query results on the right",

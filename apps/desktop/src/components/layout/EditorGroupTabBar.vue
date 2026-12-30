@@ -3094,7 +3094,26 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                             >
                               <Pin class="h-3 w-3 fill-current" aria-hidden="true" />
                             </button>
-                            <button v-if="!isTabBarCollapsed" class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0" :class="{ invisible: !isTabActive(entry.tab) }" :aria-label="t('contextMenu.closeTab')" :title="t('contextMenu.closeTab')" @pointerdown.stop @click.stop="closeTab(entry.tab)">
+                            <button
+                              v-if="!isTabBarCollapsed && !isTabActive(entry.tab) && settingsStore.editorSettings.inactiveTabDoubleClickClose"
+                              class="rounded p-0.5 shrink-0 opacity-0 hover:opacity-100 focus-visible:opacity-100 hover:bg-muted-foreground/20"
+                              :aria-label="t('contextMenu.closeTab')"
+                              :title="t('settings.inactiveTabDoubleClickClose')"
+                              @pointerdown.stop
+                              @click.stop="$event.detail === 0 && closeTab(entry.tab)"
+                              @dblclick.stop.prevent="closeTab(entry.tab)"
+                            >
+                              <X class="h-3 w-3" />
+                            </button>
+                            <button
+                              v-else-if="!isTabBarCollapsed"
+                              class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0"
+                              :class="{ invisible: !isTabActive(entry.tab) }"
+                              :aria-label="t('contextMenu.closeTab')"
+                              :title="t('contextMenu.closeTab')"
+                              @pointerdown.stop
+                              @click.stop="closeTab(entry.tab)"
+                            >
                               <X class="h-3 w-3" />
                             </button>
                             <!-- The collapsed rail has no row width for the label or the trailing

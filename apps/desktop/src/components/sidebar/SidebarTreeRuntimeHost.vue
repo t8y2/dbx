@@ -565,6 +565,14 @@ const props = defineProps<{
 
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
+const Db2SequenceDialog = defineAsyncComponent(() => import("@/components/objects/Db2SequenceDialog.vue"));
+const db2SequenceTarget = shallowRef<{ connectionId: string; database: string; schema: string; catalog?: string }>();
+function previewDb2SequenceChange(sql: string) {
+  const target = db2SequenceTarget.value;
+  if (!target || connectionStore.getConfig(target.connectionId)?.db_type !== "db2") return;
+  openSqlTemplateTab(target.connectionId, target.database, target.schema, target.catalog, sql, t("postgresSequence.title"));
+  db2SequenceTarget.value = undefined;
+}
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
@@ -8812,6 +8820,16 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (node.type === "database" && node.connectionId && hasTreeNodeDatabaseContext(node) && (canOpenObjectBrowser.value || supportsObjectBrowserTreeNode(rawDatabaseType(), "schema")) && sidebarObjectKindsForDatabase(currentDatabaseType()).includes("TABLE")) {
       items.push({ sidebarActionId: "contextMenu.tableNameFilters", label: t("contextMenu.tableNameFilters"), action: () => emit("open-table-name-filters", node), icon: ListFilter });
     }
+    if (node.type === "schema" && node.schema && hasNodeDatabaseContext(node) && connectionStore.getConfig(node.connectionId)?.db_type === "db2") {
+      const target = { connectionId: node.connectionId, database: node.database, schema: node.schema, catalog: node.catalog };
+      items.push({
+        label: t("postgresSequence.title"),
+        icon: Pencil,
+        action: () => {
+          db2SequenceTarget.value = target;
+        },
+      });
+    }
     if (node.type === "schema" && node.schema && databaseTypeForNode(node) === "postgres") {
       items.push({
         sidebarActionId: "tree.aggregateFunctions",
@@ -10547,6 +10565,7 @@ defineExpose({
       </form>
     </DialogContent>
   </Dialog>
+  <Db2SequenceDialog v-if="db2SequenceTarget" :target="db2SequenceTarget" @close="db2SequenceTarget = undefined" @preview="previewDb2SequenceChange" />
   <Dialog
     :open="!!pluginDialog"
     @update:open="

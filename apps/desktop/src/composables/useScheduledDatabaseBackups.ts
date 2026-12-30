@@ -1,4 +1,5 @@
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { createBackupCompletionObserver, type BackupCompletion } from "@/lib/backup/databaseBackupCompletion";
 import * as api from "@/lib/backend/api";
 import { appendDebugLog } from "@/lib/backend/debugLog";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -19,6 +20,11 @@ const tracked = new Set<string>();
 let refreshing: Promise<void> | undefined;
 let subscribers = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
+
+// Observe the existing poller. Subscribers receive completion metadata only.
+export function onDatabaseBackupCompleted(notify: (events: readonly BackupCompletion[]) => void, onError: (reason: unknown) => void) {
+  return watch(runs, createBackupCompletionObserver(notify, onError));
+}
 
 export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = {}) {
   const tracker = useExportTracker();

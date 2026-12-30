@@ -13889,6 +13889,8 @@ export default {
     selectedRuns: "{count} selected",
     deleteSelected: "Delete selected",
     showFiles: "Show backup files",
+    notifyOnCompletion: "Notify me of scheduled backup results while the app is open",
+    completionNotice: "Scheduled backup “{name}” {status} ({count} files)",
     scheduledTrigger: "Scheduled",
     manualTrigger: "Manual",
     oneShotTrigger: "One-time",

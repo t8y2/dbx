@@ -87,7 +87,8 @@ import { useS3AutoUpload } from "@/composables/useS3AutoUpload";
 import { useSnippetAutoUpload } from "@/composables/useSnippetAutoUpload";
 import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, recordWebDavSyncSuccess, writeWebDavLastUploadAt, webDavSyncTarget } from "@/lib/webdav/webdavAutoUploadConfig";
 import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
-import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
+import { BACKUP_COMPLETION_NOTICES } from "@/lib/backup/databaseBackupCompletion";
+import { onDatabaseBackupCompleted, useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { shouldApplyWorkspaceMinimums, workspaceEditorClasses, workspacePanelClasses } from "@/lib/layout/workspaceMinimums";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
@@ -1703,6 +1704,15 @@ useWebDavAutoUpload();
 useS3AutoUpload();
 useSnippetAutoUpload();
 const { cancelQueuedBackups } = useScheduledDatabaseBackups({ scheduler: true });
+onDatabaseBackupCompleted(
+  (events) => {
+    if (safeLocalStorageGet(BACKUP_COMPLETION_NOTICES) !== "true") return;
+    // Manual runs already show a toast in the settings dialog.
+    const scheduled = events.filter((event) => event.trigger === "scheduled");
+    if (scheduled.length) toast(scheduled.map((event) => t("databaseBackup.completionNotice", { name: event.scheduleName, status: t(`databaseBackup.status.${event.status}`), count: event.fileCount })).join(" · "), 6000);
+  },
+  () => console.warn("[database-backup] Unable to show completion notification"),
+);
 
 const appVersion = ref("");
 const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");

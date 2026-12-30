@@ -13840,6 +13840,8 @@ export default withEnglishFallback({
     selectedRuns: "已选择 {count} 项",
     deleteSelected: "批量删除",
     showFiles: "显示备份文件",
+    notifyOnCompletion: "在应用打开时通知我定时备份结果",
+    completionNotice: "定时备份「{name}」{status}，共 {count} 个文件",
     scheduledTrigger: "定时执行",
     manualTrigger: "手动执行",
     oneShotTrigger: "一次性备份",

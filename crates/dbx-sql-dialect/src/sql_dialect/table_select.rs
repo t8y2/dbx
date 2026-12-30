@@ -248,6 +248,9 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({measured})) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Postgres) && kind == LargeValuePreviewKind::Binary {
             format!("'{marker_kind}:{preview_size}:' || octet_length({quoted})::text AS {marker_alias}")
+        } else if database_type == Some(DatabaseType::Dameng) {
+            // 回读按字节预算分批，缺少长度会使每个截断值独占一批。
+            format!("CONCAT('{marker_kind}:{preview_size}:', CAST(LENGTHB({quoted}) AS VARCHAR(20))) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Oracle) {
             // GETLENGTH reads LOB metadata only; a NULL LOB yields a NULL
             // marker, which the client treats as "nothing to load".

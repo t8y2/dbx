@@ -1324,13 +1324,16 @@ fn dameng_previews_only_non_key_text_lobs_across_rownum_pages() {
     assert!(sql.contains("SUBSTR(\"BODY\", 1, 65) AS \"BODY\""), "{sql}");
     assert!(sql.contains("SUBSTR(\"DETAIL\", 1, 65) AS \"DETAIL\""), "{sql}");
     assert_eq!(sql.matches("SUBSTR(").count(), 2);
-    for marker in ["__DBX_LARGE_VALUE_BYTES_T_1", "__DBX_LARGE_VALUE_BYTES_T_2"] {
-        assert!(sql.contains(&format!("'T:64' AS \"{marker}\"")), "{sql}");
+    assert_eq!(sql.matches("LENGTHB(").count(), 2);
+    for (column, marker) in [("BODY", "__DBX_LARGE_VALUE_BYTES_T_1"), ("DETAIL", "__DBX_LARGE_VALUE_BYTES_T_2")] {
+        let length_marker = format!("CONCAT('T:64:', CAST(LENGTHB(\"{column}\") AS VARCHAR(20))) AS \"{marker}\"");
+        assert!(sql.contains(&length_marker), "{sql}");
         assert_eq!(sql.matches(marker).count(), 2, "{sql}");
     }
     options.primary_keys.clear();
     let full = build_table_data_select_sql(options);
     assert!(!full.contains("SUBSTR("));
+    assert!(!full.contains("LENGTHB("));
     assert!(!full.contains("__DBX_LARGE_VALUE_BYTES_"));
 }
 

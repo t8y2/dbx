@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { resolveCapturedLegacyLargeValueCells, type LegacyLargeValueContext } from "@/lib/dataGrid/legacyLargeValueExport";
+import { chunkLegacyLargeValueRequests, resolveCapturedLegacyLargeValueCells, type LegacyLargeValueContext } from "@/lib/dataGrid/legacyLargeValueExport";
 
 const api = vi.hoisted(() => ({
   buildDataGridContextFilterCondition: vi.fn(async ({ value }: { value: number }) => `"ID" = ${value}`),
@@ -26,10 +26,11 @@ it("达梦导出按主键匹配乱序返回的全文，不会把预览当成原�
     includeRowId: false,
     timeoutSecs: 10,
   };
+  const fullValues = ["甲行全文".repeat(200), "乙行全文".repeat(300)];
   const read = () =>
     resolveCapturedLegacyLargeValueCells(
       context,
-      [0, 1].map((sourceIndex) => ({ rowId: sourceIndex + 10, sourceIndex, columnIndex: 1, originalBytes: 0 })),
+      fullValues.map((value, sourceIndex) => ({ rowId: sourceIndex + 10, sourceIndex, columnIndex: 1, originalBytes: new TextEncoder().encode(value).byteLength })),
       new AbortController().signal,
       { uuid: () => "request", translate: (key) => key, translateBackendError: String },
       () => {},
@@ -38,15 +39,27 @@ it("达梦导出按主键匹配乱序返回的全文，不会把预览当成原�
     {
       columns: ["ID", "BODY"],
       rows: [
-        [2, "乙行全文"],
-        [1, "甲行全文"],
+        [2, fullValues[1]],
+        [1, fullValues[0]],
       ],
     },
   ]);
   const values = await read();
-  expect(values.get(10)?.get(1)).toBe("甲行全文");
-  expect(values.get(11)?.get(1)).toBe("乙行全文");
+  expect(api.executeMulti).toHaveBeenCalledOnce();
+  expect(values.get(10)?.get(1)).toBe(fullValues[0]);
+  expect(values.get(11)?.get(1)).toBe(fullValues[1]);
   expect(api.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "dameng", schema: "APP", columns: ["ID", "BODY"], whereInput: '(("ID" = 1)) OR (("ID" = 2))' }));
   api.executeMulti.mockResolvedValueOnce([{ columns: ["ID", "BODY"], rows: [[1, "甲..."]], large_value_cells: [{ row_index: 0, column_index: 1 }] }]);
   await expect(read()).rejects.toThrow("grid.largeValueLoadFailed");
+});
+
+it("达梦按标记字节数合并小文本，未知长度和超预算时仍分批", () => {
+  const mib = 1024 * 1024;
+  const requests = (sizes: number[]) => sizes.map((originalBytes, sourceIndex) => ({ rowId: sourceIndex, sourceIndex, columnIndex: 1, originalBytes }));
+  const batchSizes = (sizes: number[]) => chunkLegacyLargeValueRequests(requests(sizes), "dameng").map((batch) => batch.length);
+
+  expect(batchSizes(Array(100).fill(2048))).toEqual([100]);
+  expect(batchSizes([32 * mib, 32 * mib, 2048])).toEqual([2, 1]);
+  // 兼容没有长度标记的旧预览，后端将未知长度计为整批预算。
+  expect(batchSizes(Array(100).fill(64 * mib))).toEqual(Array(100).fill(1));
 });

@@ -34,6 +34,14 @@ func queryClassificationCases() []struct {
 		{"cte_select_for_update", "WITH src AS (SELECT 1) SELECT * FROM src FOR UPDATE", true},
 		{"cte_nested_from_only", "WITH src AS (SELECT 1) UPDATE rows SET id = (SELECT id FROM src)", true},
 		{"cte_fake_from", "WITH src AS (SELECT 1) UPDATE rows SET name=' FROM src ' /* FROM src */", true},
+		{"cte_semicolon_in_literal", "WITH src AS (SELECT 1) UPDATE rows SET note='a;b' FROM src", false},
+		{"cte_delimiters_in_quoted_identifier", "WITH \"s;#[\" AS (SELECT 1) UPDATE rows SET id=42 FROM \"s;#[\"", false},
+		{"cte_delimiters_in_dollar_quote", "WITH src AS (SELECT 1) UPDATE rows SET note=$v$;#[ RETURNING $v$ FROM src", false},
+		{"cte_delimiters_in_comments", "WITH src AS (SELECT 1) /* ;#[ */ UPDATE rows SET id=42 FROM src -- ;#[]", false},
+		{"cte_semicolon_in_literal_with_returning", "WITH src AS (SELECT 1) UPDATE rows SET note='a;b' FROM src RETURNING id", true},
+		{"cte_ambiguous_quote_escape", "WITH src AS (SELECT 1) UPDATE rows SET id=1 FROM src WHERE note='\\' RETURNING id", true},
+		{"cte_single_terminated_statement", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src; -- done", false},
+		{"cte_unambiguous_backslash_in_literal", "WITH src AS (SELECT 1) UPDATE rows SET path='a\\b' FROM src", false},
 		{"cte_mixed_statements", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src; SELECT 1", true},
 		{"cte_incomplete", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM (SELECT 1", true},
 		{"cte_ambiguous_comment", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src /* outer /* inner */ RETURNING */", true},
@@ -291,6 +299,16 @@ func TestUpdateFromCounts(t *testing.T) {
 		if len(d.executions) != 3 || len(d.queries) != 0 {
 			t.Fatalf("unexpected replay: %+v", d)
 		}
+	}
+}
+
+func TestUpdateFromZeroRowsWithSemicolonInLiteral(t *testing.T) {
+	d := &queryRoutingDriver{result: driver.RowsAffected(0)}
+	s := newQueryRoutingServer(t, d)
+	sqlText := "UPDATE orders SET note='a;b' FROM items WHERE orders.id=items.id"
+	page, err := s.executeQueryPage(queryOptions{SQL: sqlText}, 10)
+	if err != nil || page.AffectedRows != 0 || len(page.Messages) != 1 || len(d.executions) != 1 {
+		t.Fatalf("expected a single update and a warning for the zero count: %+v %v", page, err)
 	}
 }
 

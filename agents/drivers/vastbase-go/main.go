@@ -1630,19 +1630,14 @@ func isQuerySQL(sqlText string) bool {
 // RETURNING. It never rewrites or retries the statement. Uncertain dialect
 // constructs stay on the established query path.
 func updateFrom(statement string) bool {
-	// Keep ambiguous comment, escape and array syntax on the query path.
-	if strings.ContainsAny(statement, "#\\[") {
-		return false
-	}
-	text := strings.TrimSpace(sanitizeSessionStateSQL(statement))
-	if strings.Contains(text, "*/") || strings.Contains(text, ";") {
+	// Quoted names, string literals and comments can contain punctuation
+	// that has no bearing on the executable statement.
+	text := strings.TrimRight(strings.TrimSpace(maskSQLText(statement, false)), "; \t\r\n")
+	if strings.Contains(text, "*/") || strings.ContainsAny(text, "#\\[;") {
 		return false
 	}
 	depth := 0
 	afterGroup, update, from := false, false, false
-	wordByte := func(b byte) bool {
-		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
-	}
 	for i := 0; i < len(text); {
 		switch text[i] {
 		case '(':
@@ -1658,9 +1653,9 @@ func updateFrom(statement string) bool {
 				afterGroup = false
 			}
 		default:
-			if depth == 0 && wordByte(text[i]) {
+			if depth == 0 && sqlIdentifierByte(text[i]) {
 				start := i
-				for i < len(text) && wordByte(text[i]) {
+				for i < len(text) && sqlIdentifierByte(text[i]) {
 					i++
 				}
 				word := strings.ToLower(text[start:i])
@@ -1687,6 +1682,10 @@ func updateFrom(statement string) bool {
 		i++
 	}
 	return depth == 0 && from
+}
+
+func sqlIdentifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
 }
 
 func quoteIdentifier(value string) string {

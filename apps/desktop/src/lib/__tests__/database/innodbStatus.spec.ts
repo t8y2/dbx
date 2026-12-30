@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { parseInnodbStatus } from "@/lib/database/mysqlServerStatus";
+import type { ConnectionConfig } from "@/types/database";
+import { connectionSupportsInnodbStatus, parseInnodbStatus } from "@/lib/database/mysqlServerStatus";
 
 describe("InnoDB 状态快照", () => {
   it.each([
@@ -10,6 +11,19 @@ describe("InnoDB 状态快照", () => {
   ])("兼容 MariaDB 和 MySQL 待写入队列：%s", (counters, expected) => {
     const raw = "----------------------\nBUFFER POOL AND MEMORY\n----------------------\nPending writes: " + counters + "\n";
     expect(parseInnodbStatus({ columns: ["Status"], rows: [[raw]], affected_rows: 0, execution_time_ms: 1 })?.writes).toBe(expected);
+  });
+
+  it("仅对可用的原生及 JDBC MySQL、MariaDB 连接开放快照", () => {
+    const supports = (config: Partial<ConnectionConfig>) => connectionSupportsInnodbStatus(config as ConnectionConfig);
+    expect(supports({ db_type: "mysql" })).toBe(true);
+    expect(supports({ db_type: "mysql", driver_profile: "mariadb" })).toBe(true);
+    expect(supports({ db_type: "jdbc", connection_string: "jdbc:mysql://localhost/demo" })).toBe(true);
+    expect(supports({ db_type: "jdbc", connection_string: "jdbc:mariadb://localhost/demo" })).toBe(true);
+    expect(supports({ db_type: "mysql", driver_profile: "tidb" })).toBe(false);
+    expect(supports({ db_type: "jdbc", driver_profile: "kyuubi", connection_string: "jdbc:hive2://localhost/default" })).toBe(false);
+    expect(supports({ db_type: "jdbc", driver_profile: "tidb", connection_string: "jdbc:mysql://localhost/demo" })).toBe(false);
+    expect(supports({ db_type: "mysql", driver_profile: "doris" })).toBe(false);
+    expect(connectionSupportsInnodbStatus(undefined)).toBe(false);
   });
 
   it("按列名定位，多行死锁记录不跨区，按实际分母换算命中率", () => {

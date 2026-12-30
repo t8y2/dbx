@@ -109,3 +109,11 @@ export function connectionSupportsServerDashboard(connection: ConnectionConfig |
   const profile = [connection.driver_profile, connection.connection_string, connection.jdbc_driver_class, ...(connection.jdbc_driver_paths ?? [])].filter(Boolean).join("\n");
   return !/(?:kyuubi|hive2|org\.apache\.hive\.jdbc\.HiveDriver|hive-jdbc)/i.test(profile);
 }
+
+export function connectionSupportsInnodbStatus(connection: ConnectionConfig | undefined): boolean {
+  if (!connection || !connectionSupportsServerDashboard(connection)) return false;
+  const profile = connection.driver_profile?.trim().toLowerCase();
+  if (profile && profile !== "mysql" && profile !== "mariadb" && !(connection.db_type === "jdbc" && profile === "jdbc")) return false;
+  if (connection.db_type === "mysql") return true;
+  return connection.db_type === "jdbc" && /^jdbc:(?:mysql|mariadb):/i.test(connection.connection_string?.trim() ?? "");
+}

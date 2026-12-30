@@ -14,6 +14,7 @@ import * as api from "@/lib/backend/api";
 import {
   computeQps,
   computeRate,
+  connectionSupportsInnodbStatus,
   formatBytes,
   formatBytesPerSec,
   formatNumber,
@@ -254,9 +255,7 @@ onUnmounted(stopAutoRefresh);
       <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
       <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
-        <Button v-if="connection?.db_type === 'mysql' && (!connection.driver_profile || ['mysql', 'mariadb'].includes(connection.driver_profile))" variant="outline" size="sm" class="h-7 text-xs" :disabled="innodbLoading" @click="fetchInnodb">
-          <Loader2 v-if="innodbLoading" class="size-3 animate-spin" />{{ t("serverDashboard.innodbStatus") }}
-        </Button>
+        <Button v-if="connectionSupportsInnodbStatus(connection)" variant="outline" size="sm" class="h-7 text-xs" :disabled="innodbLoading" @click="fetchInnodb"> <Loader2 v-if="innodbLoading" class="size-3 animate-spin" />{{ t("serverDashboard.innodbStatus") }} </Button>
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
           <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
             <Clock class="mr-1 size-3" />

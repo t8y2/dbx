@@ -37,6 +37,7 @@ func queryClassificationCases() []struct {
 		{"cte_mixed_statements", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src; SELECT 1", true},
 		{"cte_incomplete", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM (SELECT 1", true},
 		{"cte_ambiguous_comment", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src /* outer /* inner */ RETURNING */", true},
+		{"cte_array_returning", "WITH src AS (SELECT 1) UPDATE t SET x=ARRAY[1] FROM src RETURNING x", true},
 		{"cte_ambiguous_operator", "WITH src AS (SELECT 1) UPDATE rows SET info=foo #>> '{bar}' FROM src RETURNING id", true},
 		{"show", "SHOW search_path", true},
 		{"explain", "EXPLAIN SELECT 1", true},
@@ -273,7 +274,7 @@ func TestUpdateFromCounts(t *testing.T) {
 		count    int64
 		warnings int
 	}{
-		{driver.RowsAffected(0), 0, 0}, {driver.RowsAffected(3), 3, 0},
+		{driver.RowsAffected(0), 0, 1}, {driver.RowsAffected(3), 3, 0},
 		{driver.ResultNoRows, 0, 1}, {driver.RowsAffected(-1), 0, 1},
 	} {
 		d := &queryRoutingDriver{result: c.result}
@@ -290,5 +291,14 @@ func TestUpdateFromCounts(t *testing.T) {
 		if len(d.executions) != 3 || len(d.queries) != 0 {
 			t.Fatalf("unexpected replay: %+v", d)
 		}
+	}
+}
+
+func TestOrdinaryUpdateZeroRows(t *testing.T) {
+	d := &queryRoutingDriver{result: driver.RowsAffected(0)}
+	s := newQueryRoutingServer(t, d)
+	p, err := s.executeQueryPage(queryOptions{SQL: "UPDATE orders SET price = 0 WHERE false"}, 10)
+	if err != nil || p.AffectedRows != 0 || len(p.Messages) != 0 || len(d.executions) != 1 {
+		t.Fatalf("unexpected zero-row update: %+v %v", p, err)
 	}
 }

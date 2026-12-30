@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,12 +100,24 @@ type queryMessage struct {
 }
 
 // A successful Exec is not safe to replay just to recover a missing count.
-func affectedCount(result sql.Result) (int64, []queryMessage) {
+func affectedCount(result sql.Result, statement string) (int64, []queryMessage) {
 	rows, err := result.RowsAffected()
 	if err != nil || rows < 0 {
 		return 0, []queryMessage{{Severity: "WARNING", Message: "Affected row count unavailable for one or more statements. The displayed total includes only known counts."}}
 	}
+	if rows == 0 && updateFrom(trimStatementSQL(statement)) {
+		return 0, []queryMessage{{Severity: "WARNING", Message: "Vastbase reported zero rows for UPDATE FROM. Verify the result before retrying the update."}}
+	}
 	return rows, nil
+}
+
+func mergeCountWarnings(messages, warnings []queryMessage) []queryMessage {
+	for _, warning := range warnings {
+		if !slices.Contains(messages, warning) {
+			messages = append(messages, warning)
+		}
+	}
+	return messages
 }
 
 type queryResult struct {
@@ -732,7 +745,7 @@ func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
 	if err != nil {
 		return queryResult{}, err
 	}
-	affected, messages := affectedCount(execResult)
+	affected, messages := affectedCount(execResult, sqlText)
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, Messages: messages, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
@@ -1047,10 +1060,8 @@ func (s *server) executeTransaction(params map[string]json.RawMessage) (queryRes
 			_ = tx.Rollback()
 			return queryResult{}, execErr
 		}
-		rows, warning := affectedCount(result)
-		if len(warning) != 0 {
-			messages = warning
-		}
+		rows, warning := affectedCount(result, statement)
+		messages = mergeCountWarnings(messages, warning)
 		affected += rows
 	}
 	if err := tx.Commit(); err != nil {
@@ -1068,9 +1079,7 @@ func (s *server) executeBatch(params map[string]json.RawMessage) (queryResult, e
 		if err != nil {
 			return queryResult{}, err
 		}
-		if len(result.Messages) != 0 {
-			messages = result.Messages
-		}
+		messages = mergeCountWarnings(messages, result.Messages)
 		affected += result.AffectedRows
 	}
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, Messages: messages, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
@@ -1609,7 +1618,7 @@ func isQuerySQL(sqlText string) bool {
 	case "with":
 		// A row reader drops the driver's command tag for a CTE ending in
 		// UPDATE ... FROM. Preserve row-returning and ambiguous WITH forms.
-		return !withUpdateFrom(sqlText[end:])
+		return !updateFrom(sqlText)
 	case "select", "show", "explain":
 		return true
 	default:
@@ -1617,16 +1626,15 @@ func isQuerySQL(sqlText string) bool {
 	}
 }
 
-// withUpdateFrom recognizes only a top-level UPDATE ... FROM without
+// updateFrom recognizes only a top-level UPDATE ... FROM without
 // RETURNING. It never rewrites or retries the statement. Uncertain dialect
 // constructs stay on the established query path.
-func withUpdateFrom(tail string) bool {
-	// The session sanitizer treats # as a line comment and backslash as
-	// an escape in all modes. Don't let either hide a RETURNING clause.
-	if strings.ContainsAny(tail, "#\\") {
+func updateFrom(statement string) bool {
+	// Keep ambiguous comment, escape and array syntax on the query path.
+	if strings.ContainsAny(statement, "#\\[") {
 		return false
 	}
-	text := sanitizeSessionStateSQL(tail)
+	text := strings.TrimSpace(sanitizeSessionStateSQL(statement))
 	if strings.Contains(text, "*/") || strings.Contains(text, ";") {
 		return false
 	}
@@ -1656,7 +1664,9 @@ func withUpdateFrom(tail string) bool {
 					i++
 				}
 				word := strings.ToLower(text[start:i])
-				if update {
+				if start == 0 && word == "update" {
+					update = true
+				} else if update {
 					if word == "returning" {
 						return false
 					}

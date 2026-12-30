@@ -13701,6 +13701,8 @@ SELECT t.*
 FROM ${1:table} t
 WHERE t.del_flag = 0
 LIMIT 100;</pre>
+                <p class="mt-2">{{ t("settings.autoAliasTablesDescription") }}</p>
+                <pre class="mt-2 overflow-x-auto whitespace-pre-wrap rounded bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-foreground">SELECT ${2:DBX_ALIAS}.*, ${2:DBX_ALIAS}.id FROM ${1:table};</pre>
               </div>
 
               <div class="flex items-center gap-2">

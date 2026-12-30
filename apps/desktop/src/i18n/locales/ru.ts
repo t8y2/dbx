@@ -13572,6 +13572,8 @@ export default withEnglishFallback({
     connectionTabTitleFormatUserAtConnection: "Пользователь{'@'}Имя подключения",
     connectionTabTitleFormatUserAtConnectionDescription: "Отображает пользователь{'@'}подключение, например dev{'@'}order-db. Подключения без имени пользователя (например, SQLite) автоматически возвращаются к имени подключения.",
     shortcutConvertSelectionToDelimited: "Преобразовать выделение в список с разделителями",
+    shortcutSelectNextGridCell: "Выбрать ячейку справа",
+    shortcutSelectPreviousGridCell: "Выбрать ячейку слева",
     shortcutSelectNextGridColumn: "Выбрать следующий столбец данных таблицы",
     shortcutSelectPreviousGridColumn: "Выбрать предыдущий столбец данных таблицы",
     sidebarSimpleHideIndexes: "Скрыть индексы рядом с таблицами",

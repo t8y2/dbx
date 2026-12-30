@@ -11964,6 +11964,8 @@ export default withEnglishFallback({
     shortcutCopyResultColumn4: "Copia la colonna 4 del risultato della prima riga",
     shortcutCopyResultColumn5: "Copia la colonna 5 del risultato della prima riga",
     shortcutConvertSelectionToDelimited: "Converti il contenuto selezionato in un elenco delimitato",
+    shortcutSelectNextGridCell: "Seleziona la cella a destra",
+    shortcutSelectPreviousGridCell: "Seleziona la cella a sinistra",
     shortcutSelectNextGridColumn: "Seleziona la colonna successiva dei dati della tabella",
     shortcutSelectPreviousGridColumn: "Seleziona la colonna precedente dei dati della tabella",
     sidebarSimpleHideIndexes: "Nascondi gli indici affiancati alle tabelle",

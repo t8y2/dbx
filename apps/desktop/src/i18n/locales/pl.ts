@@ -10867,6 +10867,8 @@ export default withEnglishFallback({
     shortcutFocusResultGrid: "Przenieś fokus do tabeli wyników",
     shortcutFocusSqlEditor: "Przenieś fokus do edytora SQL",
     shortcutCopyActiveResult: "Kopiuj bieżący wynik",
+    shortcutSelectNextGridCell: "Zaznacz komórkę po prawej",
+    shortcutSelectPreviousGridCell: "Zaznacz komórkę po lewej",
     shortcutToggleTranspose: "Przełącz widok transpozycji",
     shortcutCancelSearch: "Anuluj wyszukiwanie",
     shortcutToggleSidebar: "Przełącz pasek boczny",

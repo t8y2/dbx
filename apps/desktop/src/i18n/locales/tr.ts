@@ -9594,6 +9594,8 @@ export default withEnglishFallback({
     shortcutFocusResultGrid: "Sonuç tablosuna odaklan",
     shortcutFocusSqlEditor: "SQL düzenleyicisine odaklan",
     shortcutCopyActiveResult: "Geçerli sonucu kopyala",
+    shortcutSelectNextGridCell: "Sağdaki hücreyi seç",
+    shortcutSelectPreviousGridCell: "Soldaki hücreyi seç",
     shortcutToggleTranspose: "Devrik görünümü aç/kapat",
     shortcutCancelSearch: "Aramayı iptal et",
     shortcutToggleSidebar: "Kenar çubuğunu aç/kapat",

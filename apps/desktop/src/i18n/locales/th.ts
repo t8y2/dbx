@@ -13929,6 +13929,8 @@ export default withEnglishFallback({
     connectionTabTitleFormatUserAtConnection: "ชื่อผู้ใช้{'@'}ชื่อการเชื่อมต่อ",
     connectionTabTitleFormatUserAtConnectionDescription: "แสดงเป็น ชื่อผู้ใช้{'@'}ชื่อการเชื่อมต่อ เช่น dev{'@'}order-db การเชื่อมต่อที่ไม่มีชื่อผู้ใช้ (เช่น SQLite) จะกลับไปแสดงชื่อการเชื่อมต่อโดยอัตโนมัติ",
     shortcutConvertSelectionToDelimited: "แปลงเนื้อหาที่เลือกเป็นรายการที่คั่นด้วยตัวคั่น",
+    shortcutSelectNextGridCell: "เลือกเซลล์ทางขวา",
+    shortcutSelectPreviousGridCell: "เลือกเซลล์ทางซ้าย",
     shortcutSelectNextGridColumn: "เลือกคอลัมน์ถัดไปของข้อมูลตาราง",
     shortcutSelectPreviousGridColumn: "เลือกคอลัมน์ก่อนหน้าของข้อมูลตาราง",
     sidebarSimpleHideIndexes: "ซ่อนดัชนีที่แสดงควบคู่กับตาราง",

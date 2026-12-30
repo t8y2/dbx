@@ -63,6 +63,8 @@ export type ShortcutActionId =
   | "deleteCurrentRow"
   | "focusWhere"
   | "goToColumn"
+  | "selectNextGridCell"
+  | "selectPreviousGridCell"
   | "selectNextGridColumn"
   | "selectPreviousGridColumn"
   | "goToFirstPage"
@@ -569,6 +571,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   {
     id: "goToColumn",
     labelKey: "settings.shortcutGoToColumn",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
+    id: "selectNextGridCell",
+    labelKey: "settings.shortcutSelectNextGridCell",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
+    id: "selectPreviousGridCell",
+    labelKey: "settings.shortcutSelectPreviousGridCell",
     scope: "grid",
     defaultShortcut: "",
   },

@@ -12388,6 +12388,8 @@ export default withEnglishFallback({
     mcpPiConfigPath: "まず pi install npm:pi-mcp-adapter でPi MCPアダプタープラグインをインストールしてください。次に ~/.pi/agent/mcp.json（グローバル）または .mcp.json（プロジェクト）に保存し、/mcp で確認してから /reload でPiに反映してください。",
     mcpNativeManagementBoundary: "DBXは既定でスタンドアロンのネイティブサーバーをインストールして管理します。既存のnpm版はフォールバックとして利用でき、自動削除されません。",
     feishuGroup: "飛書 (Feishu) グループ",
+    shortcutSelectNextGridCell: "右のセルを選択",
+    shortcutSelectPreviousGridCell: "左のセルを選択",
     shortcutSelectNextGridColumn: "テーブルデータの次の列を選択",
     shortcutSelectPreviousGridColumn: "テーブルデータの前の列を選択",
     sidebarSimpleHideIndexes: "テーブルと並んで表示されるインデックスを非表示",

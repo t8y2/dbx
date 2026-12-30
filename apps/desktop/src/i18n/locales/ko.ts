@@ -12072,6 +12072,8 @@ export default withEnglishFallback({
     shortcutCopyResultColumn4: "첫 번째 행 결과의 4열 복사",
     shortcutCopyResultColumn5: "첫 번째 행 결과의 5열 복사",
     shortcutConvertSelectionToDelimited: "선택한 내용을 구분 기호로 구분된 목록으로 변환",
+    shortcutSelectNextGridCell: "오른쪽 셀 선택",
+    shortcutSelectPreviousGridCell: "왼쪽 셀 선택",
     shortcutSelectNextGridColumn: "테이블 데이터의 다음 열 선택",
     shortcutSelectPreviousGridColumn: "테이블 데이터의 이전 열 선택",
     sidebarSimpleHideIndexes: "테이블과 함께 표시되는 인덱스 숨기기",

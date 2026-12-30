@@ -10494,6 +10494,8 @@ export default withEnglishFallback({
     shortcutFocusResultGrid: "Fokus ke tabel hasil",
     shortcutFocusSqlEditor: "Fokus ke editor SQL",
     shortcutCopyActiveResult: "Salin hasil aktif",
+    shortcutSelectNextGridCell: "Pilih sel di kanan",
+    shortcutSelectPreviousGridCell: "Pilih sel di kiri",
     shortcutToggleTranspose: "Aktifkan/nonaktifkan tampilan transpos",
     shortcutCancelSearch: "Batalkan pencarian",
     shortcutToggleSidebar: "Aktifkan/nonaktifkan bilah sisi",

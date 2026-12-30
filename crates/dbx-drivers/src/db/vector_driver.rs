@@ -936,6 +936,18 @@ async fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest:
         let endpoint = path.trim_end_matches('/');
         if method == "POST" && matches!(endpoint, "/v2/vectordb/entities/query" | "/v1/vector/query") {
             let json: Value = serde_json::from_str(body).map_err(|e| format!("Vector query body must be JSON: {e}"))?;
+            if endpoint == "/v2/vectordb/entities/query" {
+                let options = json.as_object().ok_or("Milvus query body must be a JSON object")?;
+                // The v1 server silently ignores unrecognized fields, including v2 partition and consistency options.
+                if let Some(option) = options.keys().find(|option| {
+                    !matches!(
+                        option.as_str(),
+                        "dbName" | "collectionName" | "filter" | "limit" | "offset" | "outputFields"
+                    )
+                }) {
+                    return Err(format!("Milvus query option '{option}' requires the Milvus v2 REST API"));
+                }
+            }
             return milvus_collection_query(client, json).await;
         }
         if endpoint.starts_with("/v2/vectordb/") {
@@ -1775,6 +1787,15 @@ mod tests {
         ])
         .await;
         client.milvus_v1.store(true, std::sync::atomic::Ordering::Relaxed);
+        for (option, value) in [("partitionNames", json!(["archive"])), ("consistencyLevel", json!("Strong"))] {
+            let mut body = json!({"dbName":"other","collectionName":"orders","filter":"key == \"abc\"","limit":7});
+            body[option] = value;
+            let error = execute_rest_query(&client, &format!("POST /v2/vectordb/entities/query\n{body}"))
+                .await
+                .err()
+                .expect("unsupported v2 query option must be rejected before sending the request");
+            assert_eq!(error, format!("Milvus query option '{option}' requires the Milvus v2 REST API"));
+        }
         for filter in ["", "key == \"abc\""] {
             let body = json!({"dbName":"other","collectionName":"orders","filter":filter,"limit":7});
             execute_rest_query(&client, &format!("POST /v2/vectordb/entities/query\n{body}")).await.unwrap();

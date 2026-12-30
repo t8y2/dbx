@@ -25,9 +25,11 @@ const connectionStore = useConnectionStore();
 const safetyStore = useProductionSafetyStore();
 const scopeId = uuid();
 
-const role = ref("");
+const selectedRoles = ref<string[]>([]);
+const search = ref("");
 const roles = ref<string[]>([]);
-const directGrants = ref<string[]>([]);
+const visibleRoles = computed(() => roles.value.filter((name) => name.toLowerCase().includes(search.value.trim().toLowerCase())));
+const grants = ref(new Map<string, string[]>());
 const privileges = ref<string[]>([]);
 const loading = ref(true);
 const applying = ref(false);
@@ -36,70 +38,87 @@ const applyError = ref("");
 const mutation = ref<{ sql: string; operation: "grant" | "revoke"; identity: string }>();
 const qualifiedTable = computed(() => `${quotePostgresIdentifier(props.schema)}.${quotePostgresIdentifier(props.table)}`);
 const connectionIdentity = computed(() => `${props.connection.id}:${connectionConfigFingerprint(props.connection)}`);
+const target = computed(() => JSON.stringify([connectionIdentity.value, props.database, props.schema, props.table]));
+let generation = 0;
 let closed = false;
 onBeforeUnmount(() => {
   closed = true;
   safetyStore.cancelScope(scopeId);
 });
 
-async function refresh() {
+async function refresh(confirmed: string[] = []) {
+  const request = ++generation;
+  const stale = () => closed || request !== generation;
   loading.value = true;
   loadError.value = "";
-  directGrants.value = [];
+  grants.value.clear();
   try {
     const { connection, database, schema, table } = props;
     await connectionStore.ensureConnected(connection.id);
-    if (closed) return;
+    if (stale()) return;
     if (!roles.value.length) {
       const users = await executeQuery(connection.id, database, postgresListRolesSql(), undefined, undefined, { maxRows: 10000 });
+      if (stale()) return;
       if (users.execution_error) throw new BackendErrorException(users.error ?? String(users.rows[0]?.[0] ?? ""));
       roles.value = usersFromPostgresRolesResult(users).map((identity) => identity.user);
     }
-    if (!role.value || closed) return;
     // Explicit escape strings preserve exact names regardless of standard_conforming_strings.
     const literal = (name: string) => `E${quoteSqlString(name.replaceAll("\\", "\\\\"))}`;
     const result = await executeQuery(
       connection.id,
       database,
-      `SELECT DISTINCT privilege_type FROM information_schema.table_privileges
-WHERE table_schema = ${literal(schema)} AND table_name = ${literal(table)} AND grantee = ${literal(role.value)}
-ORDER BY privilege_type`,
+      `SELECT grantee, string_agg(DISTINCT privilege_type, ',' ORDER BY privilege_type) FROM information_schema.table_privileges
+WHERE table_schema = ${literal(schema)} AND table_name = ${literal(table)}
+GROUP BY grantee`,
+      undefined,
+      undefined,
+      { maxRows: 10000 },
     );
+    if (stale()) return;
     if (result.execution_error) throw new BackendErrorException(result.error ?? String(result.rows[0]?.[0] ?? ""));
-    directGrants.value = result.rows.map(([privilege]) => String(privilege));
+    grants.value = new Map(result.rows.map(([name, values]) => [String(name), String(values).split(",")]));
+    // 只保留本次明确提交且所有选中角色都已读回的授权，已有权限不自动进入撤权范围。
+    privileges.value = confirmed.filter((privilege) => selectedRoles.value.every((name) => grants.value.get(name)?.includes(privilege)));
   } catch (error) {
-    loadError.value = formatError(error);
+    if (!stale()) loadError.value = formatError(error);
   } finally {
-    loading.value = false;
+    if (!stale()) loading.value = false;
   }
 }
 
+watch(selectedRoles, () => {
+  privileges.value = [];
+  applyError.value = "";
+});
+
 watch(
-  role,
+  target,
   () => {
-    privileges.value = [];
-    applyError.value = "";
+    mutation.value = undefined;
+    roles.value = [];
+    selectedRoles.value = [];
+    search.value = "";
     void refresh();
   },
   { immediate: true },
 );
 
 function preview(operation: "grant" | "revoke") {
-  if (!roles.value.includes(role.value) || loading.value || applying.value || loadError.value) return;
+  if (!selectedRoles.value.length || loading.value || applying.value || loadError.value) return;
   const selected = POSTGRES_TABLE_PRIVILEGES.filter((privilege) => privileges.value.includes(privilege));
   if (!selected.length) return;
   const clause = operation === "grant" ? "TO" : "FROM";
   mutation.value = {
     operation,
-    identity: connectionIdentity.value,
-    sql: `${operation.toUpperCase()} ${selected.join(", ")} ON TABLE ${qualifiedTable.value} ${clause} ${quotePostgresIdentifier(role.value)};`,
+    identity: target.value,
+    sql: `${operation.toUpperCase()} ${selected.join(", ")} ON TABLE ${qualifiedTable.value} ${clause} ${selectedRoles.value.map(quotePostgresIdentifier).join(", ")};`,
   };
 }
 
 async function apply() {
   const pending = mutation.value;
   if (!pending || applying.value) return;
-  if (pending.identity !== connectionIdentity.value) {
+  if (pending.identity !== target.value) {
     mutation.value = undefined;
     return;
   }
@@ -116,17 +135,20 @@ async function apply() {
       execute: async () => {
         if (closed) return undefined;
         await connectionStore.ensureConnected(connection.id);
-        if (closed || !open.value || mutation.value !== pending || pending.identity !== connectionIdentity.value) return undefined;
+        if (closed || !open.value || mutation.value !== pending || pending.identity !== target.value) return undefined;
         return executeMulti(connection.id, database, pending.sql, undefined, undefined, { continueOnError: false });
       },
     });
-    if (!results) return;
+    if (!results || closed || pending.identity !== target.value) return;
     const failed = results.find((result) => result.execution_error);
     if (failed) throw new BackendErrorException(failed.error ?? String(failed.rows[0]?.[0] ?? t("userAdmin.applyFailedUnknown")));
+    const confirmed = pending.operation === "grant" ? privileges.value : [];
     mutation.value = undefined;
     privileges.value = [];
-    await refresh();
+    await refresh(confirmed);
   } catch (error) {
+    if (closed || pending.identity !== target.value) return;
+    privileges.value = [];
     mutation.value = undefined;
     applyError.value = formatError(error);
     await refresh();
@@ -145,7 +167,7 @@ async function apply() {
       }
     "
   >
-    <DialogContent class="sm:max-w-[520px]">
+    <DialogContent class="sm:max-w-[680px]">
       <DialogHeader>
         <DialogTitle>{{ t("grid.postgresTablePrivileges") }}</DialogTitle>
         <DialogDescription class="break-all">{{ connection.name }} · {{ database }} · {{ qualifiedTable }}</DialogDescription>
@@ -160,31 +182,39 @@ async function apply() {
         </DialogFooter>
       </template>
       <template v-else>
-        <label class="grid gap-1.5 text-sm font-medium">
-          {{ t("userAdmin.roleName") }}
-          <select v-model="role" :disabled="loading || applying" class="h-8 w-full rounded border bg-background px-2 font-normal text-foreground">
-            <option value="" disabled>{{ t("grid.postgresTablePrivilegesChooseRole") }}</option>
-            <option v-for="name in roles" :key="name" :value="name">{{ name }}</option>
-          </select>
-        </label>
-
         <p v-if="loading" role="status" class="text-sm text-muted-foreground">{{ t("userAdmin.loadingGrants") }}</p>
         <div v-else-if="loadError" role="alert" class="space-y-2 text-sm text-destructive">
           <p>{{ loadError }}</p>
-          <Button variant="outline" size="sm" @click="refresh">{{ t("userAdmin.retry") }}</Button>
+          <Button variant="outline" size="sm" @click="refresh()">{{ t("userAdmin.retry") }}</Button>
         </div>
-        <template v-else-if="role">
-          <p class="text-sm text-muted-foreground">
-            {{ t("grid.postgresTablePrivilegesDirect") }} <span class="font-mono text-foreground">{{ directGrants.join(", ") || "—" }}</span>
-          </p>
-          <fieldset :disabled="applying" class="grid grid-cols-2 gap-2 rounded border p-3 text-sm sm:grid-cols-3">
-            <legend class="px-1">{{ t("userAdmin.privileges") }}</legend>
-            <label v-for="privilege in POSTGRES_TABLE_PRIVILEGES" :key="privilege" class="flex items-center gap-2">
-              <input v-model="privileges" type="checkbox" :value="privilege" />
-              {{ privilege }}
-            </label>
+        <div v-else class="grid min-w-0 gap-4 sm:grid-cols-2">
+          <fieldset :disabled="applying" class="min-w-0 space-y-2">
+            <legend class="text-sm font-medium">{{ t("userAdmin.roleName") }} · {{ selectedRoles.length }} / {{ roles.length }}</legend>
+            <input v-model="search" type="search" :aria-label="t('grid.postgresTablePrivilegesChooseRole')" :placeholder="t('grid.search')" class="h-8 w-full rounded border bg-background px-2 text-sm" />
+            <div class="max-h-56 overflow-auto rounded border p-1">
+              <label v-for="name in visibleRoles" :key="name" class="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted">
+                <input v-model="selectedRoles" type="checkbox" :value="name" />
+                <span class="break-all">{{ name }}</span>
+              </label>
+            </div>
           </fieldset>
-        </template>
+          <div class="min-w-0 space-y-3">
+            <fieldset :disabled="applying || !selectedRoles.length" class="grid grid-cols-2 gap-2 rounded border p-3 text-sm">
+              <legend class="px-1">{{ t("userAdmin.privileges") }}</legend>
+              <label v-for="privilege in POSTGRES_TABLE_PRIVILEGES" :key="privilege" class="flex items-center gap-2">
+                <input v-model="privileges" type="checkbox" :value="privilege" />
+                {{ privilege }}
+              </label>
+            </fieldset>
+            <p class="text-xs font-medium text-muted-foreground">{{ t("grid.postgresTablePrivilegesDirect") }}</p>
+            <div class="max-h-32 space-y-1 overflow-auto text-xs">
+              <p v-if="!selectedRoles.length" class="text-muted-foreground">{{ t("grid.postgresTablePrivilegesChooseRole") }}</p>
+              <p v-for="name in selectedRoles" :key="name" class="break-all">
+                <span class="font-medium">{{ name }}</span> · <span class="font-mono">{{ grants.get(name)?.join(", ") || "—" }}</span>
+              </p>
+            </div>
+          </div>
+        </div>
         <p v-if="applyError" role="alert" class="text-sm text-destructive">{{ applyError }}</p>
 
         <DialogFooter>

@@ -29,12 +29,9 @@ pub(super) async fn probe_packet_limit(conn: &mut mysql_async::Conn) -> MySqlIns
     let Ok(max_packet) = db::mysql::max_allowed_packet_on_conn(conn).await else {
         return MySqlInsertPacketProbe::Inconclusive;
     };
-    match db::mysql::mysql_sql_statement_hard_limit(max_packet)
-        .map(|bytes| bytes.min(crate::sql::SQL_FILE_INSERT_STATEMENT_MAX_BYTES))
-    {
-        Some(limit) => MySqlInsertPacketProbe::Supported(limit),
-        None => MySqlInsertPacketProbe::Inconclusive,
-    }
+    db::mysql::mysql_sql_statement_hard_limit(max_packet).map_or(MySqlInsertPacketProbe::Inconclusive, |bytes| {
+        MySqlInsertPacketProbe::Supported(bytes.min(crate::sql::SQL_FILE_INSERT_STATEMENT_MAX_BYTES))
+    })
 }
 
 fn is_batchable_insert(sql: &str) -> bool {
@@ -342,5 +339,216 @@ mod tests {
         plan[1].statement.kind = SqlFileImportStatementKind::Execute;
         plan[1].statement.source_statement_count = 2;
         assert_eq!(plan_packet(&plan, usize::MAX), None);
+    }
+
+    async fn mock_write_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        let len = payload.len();
+        let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
+        socket.write_all(&header).await.unwrap();
+        socket.write_all(payload).await.unwrap();
+    }
+
+    async fn mock_read_packet(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        let mut header = [0u8; 4];
+        if socket.read_exact(&mut header).await.is_err() {
+            return Vec::new();
+        }
+        let len = usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16);
+        let mut payload = vec![0u8; len];
+        socket.read_exact(&mut payload).await.unwrap();
+        payload
+    }
+
+    async fn spawn_sql_import_desync_server(desync_probe: bool) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let mut recorded_queries = Vec::new();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // Minimal MySQL 5.7/8.0 handshake with CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION |
+            // CLIENT_PLUGIN_AUTH | CLIENT_MULTI_STATEMENTS | CLIENT_MULTI_RESULTS | CLIENT_DEPRECATE_EOF.
+            let mut greeting = vec![10u8]; // protocol version
+            greeting.extend_from_slice(b"8.0.36\0");
+            greeting.extend_from_slice(&1u32.to_le_bytes()); // conn id
+            greeting.extend_from_slice(b"12345678"); // auth plugin data part 1
+            greeting.push(0); // filler
+            let caps: u32 = 0x0000_0200 | 0x0000_8000 | 0x0008_0000 | 0x0001_0000 | 0x0002_0000 | 0x0100_0000;
+            greeting.extend_from_slice(&(caps as u16).to_le_bytes()); // lower caps
+            greeting.push(33); // utf8mb3
+            greeting.extend_from_slice(&0x0002u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+            greeting.extend_from_slice(&((caps >> 16) as u16).to_le_bytes()); // upper caps
+            greeting.push(21); // auth plugin data len
+            greeting.extend_from_slice(&[0u8; 10]); // reserved
+            greeting.extend_from_slice(b"abcdefghijkl\0"); // auth plugin data part 2
+            greeting.extend_from_slice(b"mysql_native_password\0");
+            mock_write_packet(&mut socket, 0, &greeting).await;
+            let auth = mock_read_packet(&mut socket).await;
+            let client_caps = u32::from_le_bytes([
+                auth.first().copied().unwrap_or(0),
+                auth.get(1).copied().unwrap_or(0),
+                auth.get(2).copied().unwrap_or(0),
+                auth.get(3).copied().unwrap_or(0),
+            ]);
+            let deprecate_eof = (client_caps & 0x0100_0000) != 0;
+            mock_write_packet(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+
+            loop {
+                let command = mock_read_packet(&mut socket).await;
+                match command.first().copied() {
+                    None | Some(0x01) => break,
+                    Some(0x0e) => mock_write_packet(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await,
+                    Some(0x03) => {
+                        let sql = String::from_utf8_lossy(&command[1..]).to_string();
+                        recorded_queries.push(sql.clone());
+                        if sql == "DO 0\n;\nDO 0" {
+                            mock_write_packet(&mut socket, 1, &[0, 0, 0, 0x0a, 0, 0, 0]).await;
+                            let second_seq = if desync_probe { 1 } else { 2 };
+                            mock_write_packet(&mut socket, second_seq, &[0, 0, 0, 0x02, 0, 0, 0]).await;
+                            if desync_probe {
+                                break;
+                            }
+                        } else if sql.to_ascii_lowercase().contains("max_allowed_packet") {
+                            // Single-column, single-row text result set: max_allowed_packet = 4194304.
+                            mock_write_packet(&mut socket, 1, &[1]).await;
+                            let mut col = Vec::new();
+                            for field in ["def", "", "", "", "max_allowed_packet", ""] {
+                                col.push(field.len() as u8);
+                                col.extend_from_slice(field.as_bytes());
+                            }
+                            col.push(0x0c); // len of fixed fields
+                            col.extend_from_slice(&33u16.to_le_bytes()); // utf8_general_ci
+                            col.extend_from_slice(&255u32.to_le_bytes()); // column length
+                            col.push(0xfd); // MYSQL_TYPE_VAR_STRING
+                            col.extend_from_slice(&0u16.to_le_bytes()); // flags
+                            col.push(0); // decimals
+                            col.extend_from_slice(&[0u8; 2]); // filler
+                            mock_write_packet(&mut socket, 2, &col).await;
+                            let mut seq = 3u8;
+                            if !deprecate_eof {
+                                mock_write_packet(&mut socket, seq, &[0xfe, 0, 0, 0x02, 0]).await;
+                                seq += 1;
+                            }
+                            let val = b"4194304";
+                            let mut row = vec![val.len() as u8];
+                            row.extend_from_slice(val);
+                            mock_write_packet(&mut socket, seq, &row).await;
+                            seq += 1;
+                            if deprecate_eof {
+                                mock_write_packet(&mut socket, seq, &[0xfe, 0, 0, 0x02, 0, 0, 0]).await;
+                            } else {
+                                mock_write_packet(&mut socket, seq, &[0xfe, 0, 0, 0x02, 0]).await;
+                            }
+                        } else if sql.contains(';') {
+                            // Multi-statement INSERT batch: reset packet seq_id on second OK packet.
+                            mock_write_packet(&mut socket, 1, &[0, 1, 0, 0x0a, 0, 0, 0]).await;
+                            mock_write_packet(&mut socket, 1, &[0, 1, 0, 0x02, 0, 0, 0]).await;
+                            break;
+                        } else {
+                            mock_write_packet(&mut socket, 1, &[0, 1, 0, 0x02, 0, 0, 0]).await;
+                        }
+                    }
+                    _ => mock_write_packet(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await,
+                }
+            }
+            recorded_queries
+        });
+        (port, handle)
+    }
+
+    async fn setup_mysql_import_executor(port: u16, connection_id: &str) -> (AppState, tempfile::TempDir, MySqlSqlFileExecutor) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": connection_id,
+            "db_type": "mysql",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "test",
+            "password": "",
+            "connect_timeout_secs": 2,
+            "query_timeout_secs": 5,
+            "keepalive_interval_secs": 0,
+        }))
+        .unwrap();
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = db::mysql::connect_bare_with_pool_limit(&url, Duration::from_secs(2), 1).await.unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config.clone());
+        state
+            .insert_connection_pool(connection_id.to_string(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal), &config)
+            .await
+            .unwrap();
+        let executor = MySqlSqlFileExecutor {
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            pool_key: connection_id.to_string(),
+            db_type: Some(DatabaseType::Mysql),
+            bare: false,
+            dialect: db::mysql::MySqlQueryDialect::default(),
+            budget: DbOperationBudget::from_connection_config(&config),
+            conn: None,
+            constraints_disabled: false,
+            disable_autocommit: true,
+            session_interrupted: false,
+            insert_packet_limit: None,
+        };
+        (state, dir, executor)
+    }
+
+    #[tokio::test]
+    async fn ensure_conn_disables_batching_and_removes_pool_on_probe_protocol_desync() {
+        let (port, server) = spawn_sql_import_desync_server(true).await;
+        let conn_id = "mysql-import-probe-desync";
+        let (state, _dir, mut executor) = setup_mysql_import_executor(port, conn_id).await;
+        let token = CancellationToken::new();
+
+        let error = executor.ensure_conn(&state, &token).await.unwrap_err();
+        assert!(error.to_ascii_lowercase().contains("packets out of sync"), "{error}");
+        assert!(state.is_mysql_multi_statement_batch_disabled(conn_id).await);
+        assert!(executor.conn.is_none());
+        assert!(state.pool_handle(conn_id).await.is_none());
+
+        let queries = server.await.unwrap();
+        assert!(queries.iter().any(|sql| sql == "DO 0\n;\nDO 0"), "{queries:?}");
+        assert!(!queries.iter().any(|sql| sql.to_ascii_uppercase().starts_with("INSERT")), "{queries:?}");
+    }
+
+    #[tokio::test]
+    async fn execute_packet_inner_disables_batching_and_interrupts_session_on_protocol_desync() {
+        let (port, server) = spawn_sql_import_desync_server(false).await;
+        let conn_id = "mysql-import-batch-desync";
+        let (state, _dir, mut executor) = setup_mysql_import_executor(port, conn_id).await;
+        let token = CancellationToken::new();
+
+        executor.ensure_conn(&state, &token).await.unwrap();
+        assert!(
+            executor.insert_packet_limit.is_some(),
+            "expected insert_packet_limit after ensure_conn; disabled={}",
+            state.is_mysql_multi_statement_batch_disabled(conn_id).await
+        );
+
+        let mut affected = Vec::new();
+        let mut on_result = |rows: u64| affected.push(rows);
+        let sql = "INSERT INTO t VALUES (1)\n;\nINSERT INTO t VALUES (2)";
+        let mut packet = MySqlFilePacket { sql, expected: 2, on_result: &mut on_result };
+        let error = executor.execute_packet_inner(&state, &mut packet, &token, "exec-1", true).await.unwrap_err();
+
+        assert!(error.to_ascii_lowercase().contains("packets out of sync"), "{error}");
+        assert_eq!(affected, vec![1]);
+        assert!(executor.insert_packet_limit.is_none());
+        assert!(executor.session_interrupted);
+        assert!(state.is_mysql_multi_statement_batch_disabled(conn_id).await);
+        let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(conn_id).await else {
+            panic!("expected pool to remain observable for support flag check");
+        };
+        assert_eq!(pool.multi_statement_batch_support(), db::mysql::MySqlMultiStatementBatchSupport::Unsupported);
+
+        drop(executor);
+        let _ = state.drain_connection_pools(conn_id).await;
+        let queries = server.await.unwrap();
+        assert_eq!(queries.iter().filter(|q| q.as_str() == sql).count(), 1, "{queries:?}");
     }
 }

@@ -17204,10 +17204,7 @@ mod tests {
         });
         assert_eq!(classify_multi_statement_probe_error(&server_err), MySqlMultiStatementProbe::Unsupported);
 
-        let codec_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "Packets out of sync",
-        )));
+        let codec_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::other("Packets out of sync")));
         assert_eq!(classify_multi_statement_probe_error(&codec_err), MySqlMultiStatementProbe::ProtocolDesync);
 
         let disconnect_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::new(

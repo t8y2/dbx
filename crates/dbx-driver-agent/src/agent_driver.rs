@@ -1279,6 +1279,7 @@ pub struct AgentDriverClient {
 /// shared Agent runtime after the pool has been removed from routing.
 pub struct PooledAgentClient {
     client: tokio::sync::Mutex<AgentDriverClient>,
+    _tunnel_listener: Option<tokio_util::sync::DropGuard>,
     shared_runtime: Option<Arc<AgentRuntimeClient>>,
     agent_session_id: Option<String>,
     identifier_quote: Option<String>,
@@ -1292,11 +1293,18 @@ impl PooledAgentClient {
         let identifier_quote = client.identifier_quote.clone();
         Self {
             client: tokio::sync::Mutex::new(client),
+            _tunnel_listener: None,
             shared_runtime,
             agent_session_id,
             identifier_quote,
             compatibility_mode: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_tunnel_listener(mut self, listener: Option<tokio_util::sync::DropGuard>) -> Self {
+        self._tunnel_listener = listener;
+        self
     }
 
     pub fn with_compatibility_mode(mut self, mode: Option<String>) -> Self {

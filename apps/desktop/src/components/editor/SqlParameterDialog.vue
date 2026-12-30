@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
-import { clearSqlParameterHistory, loadSqlParameterHistory, rememberSqlParameterValues } from "@/lib/sql/sqlParameterHistory";
+import { clearSqlParameterHistory, loadSqlParameterHistories, rememberSqlParameterValues } from "@/lib/sql/sqlParameterHistory";
 import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
 import { useDialogEditorFocusRestore } from "@/composables/useDialogEditorFocusRestore";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
@@ -70,10 +70,9 @@ watch(
   ([isOpen]) => {
     if (!isOpen) return;
     const next: Record<string, SqlParameterInput> = {};
-    const nextHistories: Record<string, SqlParameterInput[]> = {};
+    const nextHistories = loadSqlParameterHistories(props.parameters.map(({ key }) => key));
     for (const parameter of props.parameters) {
-      const history = loadSqlParameterHistory(parameter.key);
-      nextHistories[parameter.key] = history;
+      const history = nextHistories[parameter.key];
       next[parameter.key] = values.value[parameter.key] ?? history[0] ?? { kind: "string", value: "" };
     }
     values.value = next;

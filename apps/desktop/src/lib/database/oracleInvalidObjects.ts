@@ -129,6 +129,8 @@ export function buildOracleObjectStatusSql(owner: string, object: OracleInvalidO
 export function oracleCompileUnsupportedReason(dbType: DatabaseType, objectType: string, options?: OracleCompileOptions): "unsupported-type" | "unsupported-on-engine" | null {
   const type = objectType.toUpperCase();
   if (!ORACLE_COMPILE_TYPES.has(type)) return "unsupported-type";
+  // 达梦批量编译仅处理独立视图和例程，触发器沿用带身份快照的专用入口。
+  if (dbType === "dameng" && !["VIEW", "PROCEDURE", "FUNCTION"].includes(type) && !(type === "TRIGGER" && options?.triggerProfile?.engine === "dm")) return "unsupported-on-engine";
   if (dbType === "oceanbase-oracle" && !OCEANBASE_COMPILE_TYPES.has(type)) {
     const profile = options?.triggerProfile;
     if (type === "TRIGGER" && profile?.contractVersion === 1 && profile.identityMode === "exact" && profile.engine === "oceanbase-oracle" && /(?:^|[^0-9])4\.2\.5\.7(?:[^0-9]|$)/.test(profile.engineVersion ?? "")) return null;

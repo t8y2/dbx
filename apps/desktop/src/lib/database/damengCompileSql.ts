@@ -1,3 +1,12 @@
+import { connectionIsEffectivelyReadOnly } from "./readOnlyWriteAccess";
+import type { ConnectionConfig, TreeNode } from "@/types/database";
+
+export function damengInvalidObjectsTarget(connection: ConnectionConfig | undefined, node: TreeNode) {
+  if (connection?.db_type !== "dameng" || connection.id !== node.connectionId || connectionIsEffectivelyReadOnly(connection)) return null;
+  if ((node.type !== "schema" && node.type !== "database") || !node.database) return null;
+  return { connectionId: connection.id, database: node.database, schema: node.type === "schema" && node.schema ? node.schema : node.database };
+}
+
 export interface DamengCompileViewSqlInput {
   schema?: string | null;
   name: string;

@@ -3690,6 +3690,7 @@ export default withEnglishFallback({
     columnActions: "การทำงานกับคอลัมน์",
     localFilter: "ตัวกรองค่าในเครื่อง",
     localFilterFor: "ค่าในเครื่องสำหรับ '{column}'",
+    headerFilterRow: "แถวตัวกรองคอลัมน์",
     databaseValueFilter: "ตัวกรองค่าฐานข้อมูล",
     databaseValueFilterFor: "ค่าฐานข้อมูลสำหรับ '{column}'",
     filterFromCurrentPage: "รับค่าจากหน้าปัจจุบัน",

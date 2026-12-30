@@ -2701,6 +2701,7 @@ export default withEnglishFallback({
     columnActions: "Sütun işlemleri",
     localFilter: "Yerel değer filtresi",
     localFilterFor: "'{column}' İçin Yerel Değerler",
+    headerFilterRow: "Sütun filtre satırı",
     databaseValueFilter: "Veritabanı değer filtresi",
     databaseValueFilterFor: "'{column}' İçin Veritabanı Değerleri",
     filterFromCurrentPage: "Geçerli sayfadan değerleri al",

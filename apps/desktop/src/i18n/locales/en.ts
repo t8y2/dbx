@@ -3879,6 +3879,7 @@ export default {
     columnActions: "Column actions",
     localFilter: "Local value filter",
     localFilterFor: "Local Values For '{column}'",
+    headerFilterRow: "Column filter row",
     databaseValueFilter: "Database value filter",
     databaseValueFilterFor: "Database Values For '{column}'",
     filterFromCurrentPage: "Get values from current page",

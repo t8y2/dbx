@@ -3292,6 +3292,7 @@ export default withEnglishFallback({
     columnActions: "欄位操作",
     localFilter: "本機值篩選",
     localFilterFor: "本機值篩選「{column}」",
+    headerFilterRow: "欄位篩選列",
     databaseValueFilter: "資料庫值篩選",
     databaseValueFilterFor: "資料庫值篩選「{column}」",
     filterFromCurrentPage: "從目前頁取值",

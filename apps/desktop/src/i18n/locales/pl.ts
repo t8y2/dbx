@@ -3067,6 +3067,7 @@ export default withEnglishFallback({
     columnActions: "Operacje na kolumnie",
     localFilter: "Lokalny filtr wartości",
     localFilterFor: "Wartości lokalne kolumny „{column}”",
+    headerFilterRow: "Wiersz filtrów kolumn",
     databaseValueFilter: "Filtr wartości bazy danych",
     databaseValueFilterFor: "Wartości z bazy danych dla kolumny „{column}”",
     columnFormatter: "Formatowanie kolumn",

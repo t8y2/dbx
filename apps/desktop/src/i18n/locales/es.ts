@@ -3412,6 +3412,7 @@ export default withEnglishFallback({
     columnActions: "Acciones de columna",
     localFilter: "Filtro local de valores",
     localFilterFor: "Valores locales para '{column}'",
+    headerFilterRow: "Fila de filtros de columna",
     databaseValueFilter: "Filtro de valores de base de datos",
     databaseValueFilterFor: "Valores de base de datos para '{column}'",
     filterFromCurrentPage: "Obtener valores de la página actual",

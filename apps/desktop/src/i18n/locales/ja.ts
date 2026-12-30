@@ -3567,6 +3567,7 @@ export default withEnglishFallback({
     columnActions: "列の操作",
     localFilter: "ローカル値フィルター",
     localFilterFor: "'{column}'のローカル値",
+    headerFilterRow: "列フィルター行",
     databaseValueFilter: "データベース値フィルター",
     databaseValueFilterFor: "'{column}'のデータベース値",
     filterFromCurrentPage: "現在のページから値を取得",

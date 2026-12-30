@@ -3437,6 +3437,7 @@ export default withEnglishFallback({
     columnActions: "컬럼 작업",
     localFilter: "로컬 값 필터",
     localFilterFor: "'{column}' 로컬 값",
+    headerFilterRow: "열 필터 행",
     databaseValueFilter: "데이터베이스 값 필터",
     databaseValueFilterFor: "'{column}' 데이터베이스 값",
     filterFromCurrentPage: "현재 페이지에서 값 가져오기",

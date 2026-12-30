@@ -1973,6 +1973,29 @@ const {
   clearLocalFilter,
 } = localColumnFilterRuntime;
 
+const headerFilterOpen = ref(false);
+const headerFilterInputs = ref<Record<number, string>>({});
+const headerFilterBusy = ref(false);
+const canShowHeaderFilter = computed(() => props.context === "table-data" && canUseServerColumnFilter.value && !isTransposeMode.value);
+const headerFilterBlocked = computed(() => gridSurfaceBusy.value || isApplyingWhere.value || !canReloadWithoutDiscardingEdits.value || !!typedWhereDraft.value || !!structuredWhereDraft.value);
+
+watch([structuredFilterScopeKey, serverColumnFilters], () => {
+  headerFilterInputs.value = {};
+});
+
+async function applyHeaderFilterInputs(event?: KeyboardEvent) {
+  if (event?.isComposing || !canShowHeaderFilter.value || headerFilterBlocked.value || headerFilterBusy.value) return;
+  const isLatest = beginStructuredFilterApply();
+  headerFilterBusy.value = true;
+  try {
+    await localColumnFilterRuntime.applyHeaderFilters(headerFilterInputs.value, () => isLatest() && !headerFilterBlocked.value && canShowHeaderFilter.value);
+  } catch (error) {
+    if (isLatest()) queryControlError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    headerFilterBusy.value = false;
+  }
+}
+
 function guardHeaderPanelDismiss() {
   headerPanelDismissGuardUntil.value = Date.now() + 350;
 }
@@ -6765,7 +6788,7 @@ async function requestDropColumns() {
 async function forgetDroppedColumnQueryState(names: string[]): Promise<boolean> {
   const dropped = new Set(names.map(dropColumnKey));
   let cleared = false;
-  const nextServerFilters = { ...serverColumnFilters.value };
+  const nextServerFilters = { ...toRaw(serverColumnFilters.value) };
   for (const [index, filter] of Object.entries(serverColumnFilters.value)) {
     const columnName = props.result.columns[Number(index)];
     if (!columnName || !dropped.has(dropColumnKey(columnName))) continue;
@@ -17986,6 +18009,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 </Button>
               </LightTooltip>
               <slot v-if="hasResultToolbarActionsSlot" name="result-toolbar-actions" :compact="compactDataGridToolbarActions" />
+              <LightTooltip v-if="canShowHeaderFilter" :text="t('grid.headerFilterRow')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs"
+                  :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions, 'bg-primary/10 text-primary': headerFilterOpen }"
+                  :aria-label="t('grid.headerFilterRow')"
+                  :aria-pressed="headerFilterOpen"
+                  :disabled="headerFilterBusy"
+                  @click="headerFilterOpen = !headerFilterOpen"
+                >
+                  <Filter class="data-grid-topbar-action-icon h-3 w-3" />
+                  <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.headerFilterRow") }}</span>
+                </Button>
+              </LightTooltip>
               <DataGridVirtualRowIdentifier
                 v-if="showVirtualRowIdentifierControl"
                 :columns="props.tableMeta!.columns"
@@ -19136,6 +19174,36 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       </span>
                     </template>
                   </DataGridColumnHeader>
+                  <div class="shrink-0" :style="{ width: `${horizontalColumnWindow.afterWidth}px` }" />
+                  <div v-if="gridScrollbarGutter > 0" class="shrink-0 border-l border-border w-(--grid-scrollbar-gutter)" />
+                </div>
+                <div v-if="canShowHeaderFilter && headerFilterOpen" data-header-filter-row class="flex w-(--header-total-w) border-t border-border text-xs" @keydown.stop @mousedown.stop @contextmenu.stop>
+                  <button
+                    type="button"
+                    class="data-grid-header-cell sticky left-0 z-20 flex w-(--row-num-w) shrink-0 items-center justify-center border-r hover:text-primary disabled:opacity-50"
+                    :title="t('grid.applyFilter') + ' (Enter)'"
+                    :aria-label="t('grid.applyFilter')"
+                    :disabled="headerFilterBusy || headerFilterBlocked || !Object.keys(headerFilterInputs).length"
+                    @click="applyHeaderFilterInputs()"
+                  >
+                    <Filter class="h-3.5 w-3.5" />
+                  </button>
+                  <div class="shrink-0" :style="{ width: `${horizontalColumnWindowBeforeWidth}px` }" />
+                  <div v-for="col in renderedGridColumns" :key="col.actualColIdx" class="data-grid-header-cell shrink-0 border-r border-border p-1" :style="columnHeaderStyle(col.visibleColIdx)">
+                    <input
+                      type="text"
+                      class="h-6 w-full min-w-0 rounded border bg-background px-1.5 outline-none focus:border-primary disabled:opacity-60"
+                      :class="{ 'border-primary/60': serverColumnFilters[col.actualColIdx] }"
+                      :value="headerFilterInputs[col.actualColIdx] ?? serverColumnFilters[col.actualColIdx]?.rawValue ?? ''"
+                      :placeholder="serverColumnFilters[col.actualColIdx]?.labels.join(', ') || t('grid.filter')"
+                      :aria-label="t('grid.databaseValueFilterFor', { column: col.name })"
+                      :title="t('grid.databaseValueFilterFor', { column: col.name }) + ' · ' + t('grid.applyFilter') + ' (Enter)'"
+                      :disabled="headerFilterBusy || headerFilterBlocked"
+                      @input="headerFilterInputs[col.actualColIdx] = ($event.target as HTMLInputElement).value"
+                      @keydown.enter="applyHeaderFilterInputs"
+                      @keydown.esc="delete headerFilterInputs[col.actualColIdx]"
+                    />
+                  </div>
                   <div class="shrink-0" :style="{ width: `${horizontalColumnWindow.afterWidth}px` }" />
                   <div v-if="gridScrollbarGutter > 0" class="shrink-0 border-l border-border w-(--grid-scrollbar-gutter)" />
                 </div>

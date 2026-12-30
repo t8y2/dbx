@@ -3803,6 +3803,7 @@ export default withEnglishFallback({
     columnActions: "字段操作",
     localFilter: "本地值筛选",
     localFilterFor: "本地值筛选“{column}”",
+    headerFilterRow: "列筛选行",
     databaseValueFilter: "数据库值筛选",
     databaseValueFilterFor: "数据库值筛选“{column}”",
     filterFromCurrentPage: "从当前页取值",

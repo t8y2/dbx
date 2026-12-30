@@ -3000,6 +3000,7 @@ export default withEnglishFallback({
     columnActions: "Aksi kolom",
     localFilter: "Filter nilai lokal",
     localFilterFor: "Nilai Lokal Untuk '{column}'",
+    headerFilterRow: "Baris filter kolom",
     databaseValueFilter: "Filter nilai database",
     databaseValueFilterFor: "Nilai Database Untuk '{column}'",
     filterFromCurrentPage: "Ambil nilai dari halaman saat ini",

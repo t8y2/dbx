@@ -2708,6 +2708,7 @@ export default withEnglishFallback({
     columnActions: "Sütun əməliyyatları",
     localFilter: "Yerli dəyər süzgəci",
     localFilterFor: "'{column}' üçün yerli dəyərlər",
+    headerFilterRow: "Sütun filtri sətri",
     databaseValueFilter: "Verilənlər bazası dəyərlərinin süzgəci",
     databaseValueFilterFor: "'{column}' üçün verilənlər bazası dəyərləri",
     filterFromCurrentPage: "Cari səhifədən dəyərləri al",

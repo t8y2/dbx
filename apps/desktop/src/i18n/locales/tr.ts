@@ -823,6 +823,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Yalnızca seçili veritabanında ara",
     searchExpandedBranchesOnly: "Yalnızca genişletilmiş dallarda ara",
     searchInSelectedDatabase: "{name} içinde ara",
+    hidePartitions: "Tablo bölüm düğümlerini gizle",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL değiştirme betiği",

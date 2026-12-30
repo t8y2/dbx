@@ -823,6 +823,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Yalnız seçilmiş verilənlər bazasında axtar",
     searchExpandedBranchesOnly: "Yalnız açılmış budaqlarda axtar",
     searchInSelectedDatabase: "Axtar: {name}",
+    hidePartitions: "Cədvəl bölmə qovşaqlarını gizlət",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL əvəzləmə skripti",

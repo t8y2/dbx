@@ -1329,6 +1329,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Cerca solo nel database selezionato",
     searchExpandedBranchesOnly: "Cerca solo nei rami espansi",
     searchInSelectedDatabase: "Cerca in {name}",
+    hidePartitions: "Nascondi i nodi delle partizioni della tabella",
   },
   savedSql: {
     mysqlReplacementScript: "Script di sostituzione MySQL",

@@ -1083,6 +1083,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Przeszukuj tylko wybraną bazę danych",
     searchExpandedBranchesOnly: "Szukaj tylko w rozwiniętych gałęziach",
     searchInSelectedDatabase: "Szukaj w {name}",
+    hidePartitions: "Ukryj węzeł partycji tabeli",
   },
   savedSql: {
     mysqlReplacementScript: "Skrypt zastąpienia MySQL",

@@ -1513,6 +1513,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "選択したデータベースのみを検索",
     searchExpandedBranchesOnly: "展開中のブランチのみ検索",
     searchInSelectedDatabase: "{name} を検索",
+    hidePartitions: "テーブルパーティションノードを非表示",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 置換スクリプト",

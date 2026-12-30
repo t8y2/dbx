@@ -1414,6 +1414,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "ค้นหาเฉพาะฐานข้อมูลที่เลือก",
     searchExpandedBranchesOnly: "ค้นหาเฉพาะในสาขาที่ขยายไว้",
     searchInSelectedDatabase: "ค้นหา {name}",
+    hidePartitions: "ซ่อนโหนดพาร์ติชันของตาราง",
   },
   savedSql: {
     mysqlReplacementScript: "สคริปต์แทนที่ MySQL",

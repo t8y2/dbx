@@ -1340,6 +1340,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Pesquisar somente no banco de dados selecionado",
     searchExpandedBranchesOnly: "Pesquisar apenas nas ramificações expandidas",
     searchInSelectedDatabase: "Pesquisar {name}",
+    hidePartitions: "Ocultar nós de partição da tabela",
   },
   savedSql: {
     mysqlReplacementScript: "Script de substituição MySQL",

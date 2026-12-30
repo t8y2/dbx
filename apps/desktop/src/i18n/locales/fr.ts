@@ -1201,6 +1201,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Rechercher uniquement dans la base de données sélectionnée",
     searchExpandedBranchesOnly: "Rechercher uniquement dans les branches dépliées",
     searchInSelectedDatabase: "Rechercher {name}",
+    hidePartitions: "Masquer les nœuds de partition de table",
   },
   savedSql: {
     mysqlReplacementScript: "Script de remplacement MySQL",

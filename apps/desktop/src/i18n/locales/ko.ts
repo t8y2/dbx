@@ -1338,6 +1338,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "선택한 데이터베이스만 검색",
     searchExpandedBranchesOnly: "펼쳐진 가지에서만 검색",
     searchInSelectedDatabase: "검색: {name}",
+    hidePartitions: "테이블 파티션 노드 숨기기",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 교체 스크립트",

@@ -1319,6 +1319,7 @@ export default withEnglishFallback({
     locateTargetNotFound: "側邊欄中找不到對應項目，該項目可能已被刪除或隱藏。",
     locateSqlFile: "在 SQL 檔案清單中定位",
     locateActiveTab: "在側邊欄中定位",
+    hidePartitions: "隱藏資料表分割區節點",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 取代指令碼",

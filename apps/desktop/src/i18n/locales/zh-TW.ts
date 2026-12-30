@@ -14334,6 +14334,8 @@ export default withEnglishFallback({
     oneShotName: "一次性備份",
     noSchedulesHint: "你可以建立定時備份計劃，或立即執行一次備份。",
     oneShotTrigger: "一次性備份",
+    notifyOnCompletion: "在應用程式開啟時通知我定時備份結果",
+    completionNotice: "定時備份「{name}」{status}，共 {count} 個檔案",
   },
   mqExchanges: {
     searchPlaceholder: "搜尋交換機",

@@ -14399,6 +14399,8 @@ export default withEnglishFallback({
       friday: "วันศุกร์",
       saturday: "วันเสาร์",
     },
+    notifyOnCompletion: "แจ้งผลการสำรองข้อมูลตามกำหนดเวลาเมื่อเปิดแอป",
+    completionNotice: "การสำรองข้อมูลตามกำหนดเวลา “{name}” {status} รวม {count} ไฟล์",
   },
   mqTopics: {
     title: "Topic",

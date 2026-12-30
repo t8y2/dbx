@@ -11762,6 +11762,8 @@ export default withEnglishFallback({
       friday: "Jumat",
       saturday: "Sabtu",
     },
+    notifyOnCompletion: "Beri tahu saya hasil pencadangan terjadwal saat aplikasi dibuka",
+    completionNotice: "Pencadangan terjadwal “{name}” {status}, total {count} file",
   },
   mqTopics: {
     title: "Topik",

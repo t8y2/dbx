@@ -15044,6 +15044,8 @@ export default withEnglishFallback({
     oneShotName: "Copia de seguridad única",
     noSchedulesHint: "Puede crear un plan de copia de seguridad programado o ejecutar una copia de seguridad inmediata.",
     oneShotTrigger: "Copia de seguridad única",
+    notifyOnCompletion: "Notificarme el resultado de la copia de seguridad programada al abrir la aplicación",
+    completionNotice: "Copia de seguridad programada «{name}» {status}, {count} archivos en total",
   },
   mqExchanges: {
     searchPlaceholder: "Buscar exchanges",

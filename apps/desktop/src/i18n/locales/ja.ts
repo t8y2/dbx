@@ -14812,6 +14812,8 @@ export default withEnglishFallback({
     oneShotName: "ワンタイムバックアップ",
     noSchedulesHint: "定期的なバックアップスケジュールを作成するか、今すぐバックアップを実行できます。",
     oneShotTrigger: "ワンタイムバックアップ",
+    notifyOnCompletion: "アプリを開いたときに定期バックアップの結果を通知する",
+    completionNotice: "定期バックアップ「{name}」{status}、合計 {count} 個のファイル",
   },
   mqExchanges: {
     searchPlaceholder: "エクスチェンジを検索",

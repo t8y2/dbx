@@ -11823,6 +11823,8 @@ export default withEnglishFallback({
       friday: "Piątek",
       saturday: "Sobota",
     },
+    notifyOnCompletion: "Powiadamiaj mnie o wynikach zaplanowanej kopii zapasowej po otwarciu aplikacji",
+    completionNotice: "Zaplanowana kopia zapasowa „{name}” {status}, łącznie {count} plików",
   },
   mqTopics: {
     title: "Tematy",

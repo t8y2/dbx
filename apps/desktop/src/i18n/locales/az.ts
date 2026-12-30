@@ -10915,6 +10915,8 @@ export default withEnglishFallback({
       friday: "Cümə",
       saturday: "Şənbə",
     },
+    notifyOnCompletion: "Tətbiq açıldıqda mənə zamanlanmış ehtiyat nüsxələmənin nəticəsi barədə bildiriş göndər",
+    completionNotice: "Zamanlanmış ehtiyat nüsxəsi «{name}» {status}, cəmi {count} fayl",
   },
   mqTopics: {
     title: "Mövzular",

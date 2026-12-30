@@ -14044,6 +14044,8 @@ export default withEnglishFallback({
       friday: "Пятница",
       saturday: "Суббота",
     },
+    notifyOnCompletion: "Уведомлять меня о результате запланированного резервного копирования при открытии приложения",
+    completionNotice: "Запланированное резервное копирование «{name}» {status}, всего файлов: {count}",
   },
   mqTopics: {
     title: "Топики",

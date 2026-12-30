@@ -14798,6 +14798,8 @@ export default withEnglishFallback({
     oneShotName: "Backup único",
     noSchedulesHint: "Você pode criar um agendamento de backup recorrente ou executar um backup imediatamente.",
     oneShotTrigger: "Backup único",
+    notifyOnCompletion: "Notifique-me sobre o resultado do backup agendado quando o aplicativo for aberto",
+    completionNotice: "Backup agendado “{name}” {status}, total de {count} arquivos",
   },
   mqExchanges: {
     searchPlaceholder: "Buscar exchanges",

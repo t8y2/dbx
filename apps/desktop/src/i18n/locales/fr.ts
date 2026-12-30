@@ -13115,6 +13115,8 @@ export default withEnglishFallback({
     selectedDatabasesList: "Bases de données sélectionnées",
     showOnlySelected: "Sélectionnées uniquement",
     showOnlySelectedHint: "Afficher uniquement les bases de données sélectionnées dans la liste",
+    notifyOnCompletion: "M'avertir du résultat des sauvegardes planifiées à l'ouverture de l'application",
+    completionNotice: "Sauvegarde planifiée « {name} » {status}, {count} fichiers au total",
   },
   mqTopics: {
     title: "Topics",

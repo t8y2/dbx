@@ -14354,6 +14354,8 @@ export default withEnglishFallback({
     oneShotName: "Backup una tantum",
     noSchedulesHint: "Puoi creare pianificazioni di backup periodiche o eseguire subito un backup.",
     oneShotTrigger: "Backup una tantum",
+    notifyOnCompletion: "Notificami i risultati del backup pianificato all'apertura dell'app",
+    completionNotice: "Backup pianificato «{name}» {status}, {count} file in totale",
   },
   mqExchanges: {
     searchPlaceholder: "Cerca exchange",

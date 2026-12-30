@@ -12531,6 +12531,8 @@ export default withEnglishFallback({
     selectRun: "{name} 선택",
     selectedRuns: "{count}개 선택됨",
     deleteSelected: "선택 항목 삭제",
+    notifyOnCompletion: "앱이 열려 있을 때 예약 백업 결과를 알려 주세요",
+    completionNotice: "예약 백업 「{name}」{status}, 총 {count}개 파일",
   },
   mqTopics: {
     title: "토픽",

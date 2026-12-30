@@ -1,5 +1,5 @@
 import { filterGridRowOrder } from "@/lib/dataGrid/gridDisplayRows";
-import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
+import { computed, ref, toRaw, watch, type ComputedRef, type Ref } from "vue";
 import { buildColumnValueFilterCondition, buildColumnValuesFilterCondition, parseFilterValue, removeColumnValueFilterCondition, replaceColumnValueFilterCondition, appendColumnValueFilterCondition } from "@/lib/dataGrid/dataGridColumnFilter";
 import {
   buildDataGridLocalFilterOptions,
@@ -384,9 +384,60 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const previousCondition = state.serverColumnFilters.value[draft.columnIndex]?.condition;
     options.whereFilterInput.value = replaceColumnValueFilterCondition(options.whereFilterInput.value, previousCondition, condition);
     state.serverColumnFilters.value = {
-      ...state.serverColumnFilters.value,
+      ...toRaw(state.serverColumnFilters.value),
       [draft.columnIndex]: { condition, keys: [...draft.values], labels: values.map((value) => localFilterLabel(value, draft.columnIndex)) },
     };
+    closeLocalFilter();
+    await options.applyWhereFilter();
+  }
+
+  async function buildTypedCondition(columnIndex: number, rawValue: string) {
+    const columnName = options.getResult().columns[columnIndex];
+    if (!columnName) return;
+    const columnInfo = resolveFilterColumnInfo(columnIndex, columnName);
+    const condition = await buildColumnValueFilterCondition({
+      databaseType: options.resolvedDatabaseType.value,
+      identifierQuote: options.getIdentifierQuote(),
+      compatibilityMode: options.getCompatibilityMode(),
+      columnName,
+      columnInfo,
+      rawValue,
+    });
+    return condition ? { condition, columnInfo } : undefined;
+  }
+
+  async function applyHeaderFilters(inputs: Record<number, string>, isCurrent = () => true) {
+    if (!options.canUseServerColumnFilter.value) return;
+    const scope = options.scopeIdentity.value;
+    const originalWhere = options.whereFilterInput.value;
+    const originalFilters = state.serverColumnFilters.value;
+    const nextFilters = { ...toRaw(originalFilters) };
+    let where = originalWhere;
+    const changed: number[] = [];
+    // 所有列的条件均生成成功后才一起应用，避免半条筛选或跨表写入。
+    for (const [key, input] of Object.entries(inputs)) {
+      const index = Number(key);
+      const previous = originalFilters[index];
+      const rawValue = input.trim();
+      if (!rawValue) {
+        if (!previous) continue;
+        where = removeColumnValueFilterCondition(where, previous.condition);
+        delete nextFilters[index];
+      } else {
+        const built = await buildTypedCondition(index, rawValue);
+        if (!built || scope !== options.scopeIdentity.value || !isCurrent()) return;
+        const value = (/^null$/i.test(rawValue) ? null : parseFilterValue(rawValue, built.columnInfo, options.resolvedDatabaseType.value)) as CellValue;
+        where = replaceColumnValueFilterCondition(where, previous?.condition, built.condition);
+        nextFilters[index] = { condition: built.condition, keys: [dataGridLocalFilterKey(value)], labels: [localFilterLabel(value, index)], rawValue };
+      }
+      changed.push(index);
+    }
+    if (!changed.length || !isCurrent() || options.whereFilterInput.value !== originalWhere || originalFilters !== state.serverColumnFilters.value || !options.canUseServerColumnFilter.value) return;
+    const local = { ...state.localColumnFilters.value };
+    for (const index of changed) delete local[index];
+    state.localColumnFilters.value = local;
+    options.whereFilterInput.value = where;
+    state.serverColumnFilters.value = nextFilters;
     closeLocalFilter();
     await options.applyWhereFilter();
   }
@@ -394,33 +445,17 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   async function applyTypedLocalFilterValue() {
     const draft = state.localFilterDraft.value;
     if (!draft) return;
-    const columnName = options.getResult().columns[draft.columnIndex];
-    if (!columnName) return;
-    const columnInfo = resolveFilterColumnInfo(draft.columnIndex, columnName);
-    const condition = await buildColumnValueFilterCondition({
-      databaseType: options.resolvedDatabaseType.value,
-      identifierQuote: options.getIdentifierQuote(),
-      compatibilityMode: options.getCompatibilityMode(),
-      columnName,
-      columnInfo,
-      rawValue: localFilterTypedValue.value,
-    });
-    if (!condition) return;
+    if (draft.mode === "server") {
+      if (!localFilterTypedValue.value) return;
+      await applyHeaderFilters({ [draft.columnIndex]: localFilterTypedValue.value });
+      return;
+    }
+    const built = await buildTypedCondition(draft.columnIndex, localFilterTypedValue.value);
+    if (!built) return;
     const next = { ...state.localColumnFilters.value };
     delete next[draft.columnIndex];
     state.localColumnFilters.value = next;
-    if (draft.mode === "server") {
-      const previousCondition = state.serverColumnFilters.value[draft.columnIndex]?.condition;
-      const rawValue = localFilterTypedValue.value.trim();
-      const value = (/^null$/i.test(rawValue) ? null : parseFilterValue(rawValue, columnInfo, options.resolvedDatabaseType.value)) as CellValue;
-      options.whereFilterInput.value = replaceColumnValueFilterCondition(options.whereFilterInput.value, previousCondition, condition);
-      state.serverColumnFilters.value = {
-        ...state.serverColumnFilters.value,
-        [draft.columnIndex]: { condition, keys: [dataGridLocalFilterKey(value)], labels: [localFilterLabel(value, draft.columnIndex)] },
-      };
-    } else {
-      options.whereFilterInput.value = appendColumnValueFilterCondition(options.whereFilterInput.value, condition);
-    }
+    options.whereFilterInput.value = appendColumnValueFilterCondition(options.whereFilterInput.value, built.condition);
     closeLocalFilter();
     await options.applyWhereFilter();
   }
@@ -441,7 +476,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       const serverFilter = state.serverColumnFilters.value[columnIndex];
       if (serverFilter) {
         removedServerFilter = true;
-        const nextServerFilters = { ...state.serverColumnFilters.value };
+        const nextServerFilters = { ...toRaw(state.serverColumnFilters.value) };
         delete nextServerFilters[columnIndex];
         state.serverColumnFilters.value = nextServerFilters;
         options.whereFilterInput.value = removeColumnValueFilterCondition(options.whereFilterInput.value, serverFilter.condition);
@@ -485,6 +520,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     toggleAllLocalFilterOptions,
     applyLocalFilter,
     applyTypedLocalFilterValue,
+    applyHeaderFilters,
     clearLocalFilter,
   };
 }

@@ -7,6 +7,7 @@ export type DataGridCachedServerColumnFilter = {
   condition: string;
   keys: string[];
   labels: string[];
+  rawValue?: string;
 };
 
 export type DataGridStructuredFilterCacheState = {
@@ -92,7 +93,7 @@ function sanitizeServerColumnFilter(value: unknown): DataGridCachedServerColumnF
   const keys = filter.keys.filter((key): key is string => typeof key === "string");
   const labels = filter.labels.filter((label): label is string => typeof label === "string");
   if (keys.length !== filter.keys.length || labels.length !== filter.labels.length) return undefined;
-  return { condition: filter.condition, keys, labels };
+  return { condition: filter.condition, keys, labels, ...(typeof filter.rawValue === "string" ? { rawValue: filter.rawValue } : {}) };
 }
 
 function sanitizeRules(rules: unknown[]): DataGridStructuredFilterRule[] {

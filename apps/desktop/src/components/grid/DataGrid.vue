@@ -13704,6 +13704,15 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
   }
   if (targetAllowsNativeClipboard || (event.target instanceof Element && Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))) return;
   if (handleGridDetailShortcut(event)) return;
+  if (target === gridRef.value && !editingCell.value && !isTransposeMode.value && hasCellSelection.value) {
+    const shortcuts = settingsStore.editorSettings.shortcuts;
+    const direction = matchesShortcut(event, shortcuts.selectNextGridCell) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridCell) ? -1 : 0;
+    if (direction && moveSelectedCell(0, direction)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
   if (target === gridRef.value && props.context === "table-data" && !editingCell.value && !isTransposeMode.value) {
     const shortcuts = settingsStore.editorSettings.shortcuts;
     const direction = matchesShortcut(event, shortcuts.selectNextGridColumn) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridColumn) ? -1 : 0;

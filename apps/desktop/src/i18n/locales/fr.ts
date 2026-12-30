@@ -2996,6 +2996,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    transferReplaceExact: "Remplacer le texte exact dans une colonne",
+    transferOriginalText: "Texte d’origine",
     paginationFailed: "Impossible de charger davantage de lignes. Les lignes déjà chargées restent disponibles. {message}",
     paginationSessionLost: "La session de résultats n’est plus disponible. Relancez la requête pour charger davantage de lignes.",
     paginationDisconnected: "La connexion à la base de données a été interrompue. Reconnectez-vous, puis relancez la requête pour charger davantage de lignes.",

@@ -3373,6 +3373,8 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    transferReplaceExact: "Replace exact text in a column",
+    transferOriginalText: "Original text",
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",
     duplicateColumnTitle: "Duplicate column names",

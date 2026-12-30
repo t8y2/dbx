@@ -2980,6 +2980,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "열 이름을 X축에 표시",
   },
   grid: {
+    transferReplaceExact: "열에서 정확히 일치하는 텍스트 바꾸기",
+    transferOriginalText: "원본 텍스트",
     formatterEnumMapping: "열거 값 매핑",
     formatterEnumMappingInvalid: "비어 있지 않은 텍스트 레이블을 가진 JSON 객체를 입력하세요.",
     duplicateColumnTitle: "중복된 열 이름",

@@ -3249,6 +3249,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名を横軸に表示",
   },
   grid: {
+    transferReplaceExact: "列内で完全一致するテキストを置換",
+    transferOriginalText: "元のテキスト",
     formatterEnumMapping: "列挙値のマッピング",
     formatterEnumMappingInvalid: "空でない文字列をラベルに持つ JSON オブジェクトを入力してください。",
     duplicateColumnTitle: "列名の重複",

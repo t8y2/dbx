@@ -3069,6 +3069,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    transferReplaceExact: "Заменить точное совпадение в столбце",
+    transferOriginalText: "Исходный текст",
     formatterEnumMapping: "Сопоставление значений",
     formatterEnumMappingInvalid: "Введите объект JSON с непустыми текстовыми метками.",
     duplicateColumnTitle: "Повторяющиеся имена столбцов",

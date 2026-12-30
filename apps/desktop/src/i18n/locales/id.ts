@@ -2601,6 +2601,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    transferReplaceExact: "Ganti teks yang sama persis dalam kolom",
+    transferOriginalText: "Teks asli",
     formatterEnumMapping: "Pemetaan Enum",
     formatterEnumMappingInvalid: "Masukkan objek JSON dengan label teks yang tidak kosong.",
     duplicateColumnTitle: "Nama kolom duplikat",

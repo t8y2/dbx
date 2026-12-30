@@ -2338,6 +2338,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    transferReplaceExact: "Sütunda tam eşleşen metni değiştir",
+    transferOriginalText: "Özgün metin",
     formatterEnumMapping: "Değer eşleme",
     formatterEnumMappingInvalid: "Etiketleri boş olmayan metinlerden oluşan bir JSON nesnesi girin.",
     duplicateColumnTitle: "Yinelenen sütun adları",

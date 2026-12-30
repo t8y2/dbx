@@ -3298,6 +3298,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
+    transferReplaceExact: "按列精确替换文本",
+    transferOriginalText: "原文本",
     formatterEnumMapping: "枚举映射",
     formatterEnumMappingInvalid: "请输入 JSON 对象，标签须为非空文本。",
     duplicateColumnTitle: "结果列重名",

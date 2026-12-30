@@ -2959,6 +2959,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "欄名作為橫軸",
   },
   grid: {
+    transferReplaceExact: "依欄位精確取代文字",
+    transferOriginalText: "原始文字",
     formatterEnumMapping: "列舉映射",
     formatterEnumMappingInvalid: "請輸入 JSON 物件，標籤須為非空文字。",
     duplicateColumnTitle: "結果欄位重名",

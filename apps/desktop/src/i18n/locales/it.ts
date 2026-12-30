@@ -2975,6 +2975,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {
+    transferReplaceExact: "Sostituisci il testo esatto in una colonna",
+    transferOriginalText: "Testo originale",
     formatterEnumMapping: "Mappatura dei valori",
     formatterEnumMappingInvalid: "Inserisci un oggetto JSON con etichette di testo non vuote.",
     duplicateColumnTitle: "Nomi di colonna duplicati",

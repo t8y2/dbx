@@ -3219,6 +3219,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    transferReplaceExact: "แทนที่ข้อความที่ตรงกันทั้งหมดในคอลัมน์",
+    transferOriginalText: "ข้อความเดิม",
     formatterEnumMapping: "การแมปค่า Enum",
     formatterEnumMappingInvalid: "ป้อนอ็อบเจ็กต์ JSON ที่มีป้ายกำกับเป็นข้อความที่ไม่ว่าง",
     duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",

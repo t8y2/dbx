@@ -251,3 +251,50 @@ describe("DataTransferDialog saved task switching", () => {
     expect(state.isConfigDirty).toBe(false);
   });
 });
+
+const { startCompare, openCompare } = vi.hoisted(() => ({
+  startCompare: vi.fn(() => ({ id: "comparison" })),
+  openCompare: vi.fn(),
+}));
+vi.mock("@/composables/useDataCompareSession", () => ({ startDataCompareSession: startCompare }));
+vi.mock("@/composables/useDialogSources", async (original) => ({ ...(await original<typeof import("@/composables/useDialogSources")>()), openDataCompareSession: openCompare }));
+
+describe("transfer data comparison", () => {
+  it("opens a separate comparison for the mapped table without changing the saved task", async () => {
+    const state = mountDialog();
+    const task = savedTask("compare", "spxtdb1");
+    task.config.targetTableNames = { tbq_cx_list_result: "other" };
+    task.config.targetTableNameCase = "upper";
+    const loading = state.loadTaskIntoForm(task);
+    await releaseAll();
+    expect(await loading).toBe(true);
+    expect(state.canCompareTable("tbq_cx_list_result")).toBe(true);
+    state.compareTransferTable("tbq_cx_list_result");
+    expect(startCompare).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceDatabase: "spxtdb1", targetDatabase: "spxtdb6", sourceSchema: "ld", targetSchema: "ld", selectedSourceTables: ["tbq_cx_list_result"], targetTable: "other" }),
+      [{ sourceTable: "tbq_cx_list_result", targetTable: "other" }],
+      expect.any(Object),
+    );
+    expect(openCompare).toHaveBeenCalledWith("comparison");
+    expect(state.isConfigDirty).toBe(false);
+  });
+
+  it("applies case conversion and excludes filtered, unselected and structure-only tables", async () => {
+    const state = mountDialog();
+    const task = savedTask("compare", "spxtdb1");
+    task.config.targetTableNameCase = "upper";
+    const loading = state.loadTaskIntoForm(task);
+    await releaseAll();
+    await loading;
+    startCompare.mockClear();
+    state.compareTransferTable("tbq_cx_list_result");
+    expect(startCompare).toHaveBeenCalledWith(expect.any(Object), [{ sourceTable: "tbq_cx_list_result", targetTable: "TBQ_CX_LIST_RESULT" }], expect.any(Object));
+    state.compareTransferTable("other");
+    state.tableFilters = { tbq_cx_list_result: "id > 5" };
+    state.compareTransferTable("tbq_cx_list_result");
+    state.tableFilters = {};
+    state.transferContent = "structureOnly";
+    state.compareTransferTable("tbq_cx_list_result");
+    expect(startCompare).toHaveBeenCalledOnce();
+  });
+});

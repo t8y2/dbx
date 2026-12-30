@@ -1675,7 +1675,8 @@ function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridC
 }
 
 async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promise<string | undefined> {
-  const columnInfo = filterLiteralColumn(rule, filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo);
+  const physicalColumn = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
+  const columnInfo = literalLikeModes.has(rule.mode) ? physicalColumn : filterLiteralColumn(rule, physicalColumn);
   const usesList = filterModeUsesList(rule.mode);
   const usesRange = filterModeUsesRange(rule.mode);
   return (
@@ -2114,7 +2115,8 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
         if (!rule.columnName) return { rule, condition: null };
         if (!filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value)) return { rule, condition: null };
         if (!filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue)) return { rule, condition: null };
-        const columnInfo = filterLiteralColumn(rule, filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo);
+        const physicalColumn = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
+        const columnInfo = literalLikeModes.has(rule.mode) ? physicalColumn : filterLiteralColumn(rule, physicalColumn);
         const usesList = filterModeUsesList(rule.mode);
         const usesRange = filterModeUsesRange(rule.mode);
         const options = {

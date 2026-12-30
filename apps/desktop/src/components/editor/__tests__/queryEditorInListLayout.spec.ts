@@ -508,3 +508,51 @@ it.each([true, false])("does not treat a subquery after empty dash comments as a
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString()).toBe(prefix + "in ('x', 'y'))");
 });
+
+const postgresPaste: SqlParameterOptions = { databaseType: "postgres" };
+
+it.each(["stream", "delayed"])("pastes after long PostgreSQL dollar identifiers and quoted or commented dollar text (%s)", async (mode) => {
+  const head = mode === "delayed" ? "SELECT 1;\n".repeat(15000) : "";
+  const word = "$" + "b".repeat(100000);
+  for (const expression of ["a" + word, "'" + word + "'", '"' + word + '"', "1 -- " + word + "\n", "1 /* " + word + " */", "$body$" + word + "$body$", "$$" + word + "$$"]) {
+    const prefix = head + "SELECT " + expression + " FROM t WHERE id IN (";
+    const e = editor(prefix, "x,y", false, ")", mode === "stream", postgresPaste);
+    expect(await e.paste(), expression.slice(0, 12)).toBe(true);
+    expect(e.state().doc.toString()).toBe(prefix + "'x', 'y')");
+  }
+});
+
+it.each([65534, 65535, 65536])("does not let a later dollar identifier of %i letters block PostgreSQL paste", async (length) => {
+  const suffix = ") AND other = a$" + "b".repeat(length);
+  const e = editor("WHERE id IN (", "x,y", false, suffix, true, postgresPaste);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe("WHERE id IN ('x', 'y'" + suffix);
+});
+
+it("still recognizes real PostgreSQL delimiters longer than a scanner chunk", async () => {
+  const tag = "$" + "q".repeat(100000) + "$";
+  for (const closed of [true, false]) {
+    const prefix = "SELECT " + tag + "abc" + (closed ? tag : "") + "; WHERE id IN (";
+    const e = editor(prefix, "x,y", false, ")", true, postgresPaste);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe(closed ? "'x', 'y')" : "in ('x', 'y'))");
+  }
+});
+
+it("keeps the dollar after a supplementary Unicode identifier character split across chunks", async () => {
+  for (const width of [65533, 65534, 65535]) {
+    const prefix = "SELECT ".padEnd(width, " ") + "𐐀$tag$ FROM t WHERE id IN (";
+    const e = editor(prefix, "x,y", false, ")", true, postgresPaste);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+  }
+});
+
+it.each(["$列$", "$列𐐀_a1$"])("recognizes a PostgreSQL %s delimiter across a scanner boundary", async (tag) => {
+  for (const closed of [true, false]) {
+    const prefix = "SELECT ".padEnd(65533, " ") + tag + "abc" + (closed ? tag : "") + "; WHERE id IN (";
+    const e = editor(prefix, "x,y", false, ")", true, postgresPaste);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe(closed ? "'x', 'y')" : "in ('x', 'y'))");
+  }
+});

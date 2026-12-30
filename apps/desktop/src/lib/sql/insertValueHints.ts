@@ -653,24 +653,22 @@ export function inListPasteStatementWindow(
   allowMyBatisPlaceholders = false,
   dollarQuotes: SqlRegionDialectSpec["regionDollarQuotes"] = dialectId === "postgres" ? "tagged" : "none",
 ): (TextRange & { bindings: TextRange[] }) | null | "unresolved" {
+  // Match the PostgreSQL tag and identifier rules used by sqlConnectionDirectives.
+  const taggedMarker = /\$(?:[A-Za-z_\x80-\uFFFF][\w\x80-\uFFFF]*)?\$/y;
+  const partialTag = /^\$[A-Za-z_\x80-\uFFFF][\w\x80-\uFFFF]*$/;
   const bindings: TextRange[] = [];
   const state: LexState = { depth: 0, inLineComment: false, inBlockComment: false, quote: null, dollarTag: null };
   let start = 0;
   let offset = 0;
   while (offset < doc.length) {
-    const chunk = doc.sliceString(offset, Math.min(doc.length, offset + 64 * 1024));
+    let chunk = doc.sliceString(offset, Math.min(doc.length, offset + 64 * 1024));
     let stop = chunk.length;
     if (offset + stop < doc.length) {
-      // Leave one lookahead character for escapes, doubled quotes and
-      // comment delimiters. A partial $tag$ must be read as one token too.
+      // Leave one lookahead character for escapes, doubled quotes and comment delimiters.
       stop--;
       if (dialectId === "mysql" && chunk.endsWith("--")) stop--;
-      if (dollarQuotes === "tagged") {
-        const dollar = chunk.lastIndexOf("$");
-        if (dollar >= 0 && /^\w*$/.test(chunk.slice(dollar + 1))) stop = dollar;
-      }
-      if (!stop) return "unresolved";
     }
+    const splitDollar = dollarQuotes === "tagged" && offset + chunk.length < doc.length ? chunk.lastIndexOf("$") : -1;
     const splitCandidate = allowMyBatisPlaceholders && offset + chunk.length < doc.length ? chunk.lastIndexOf("#{") : -1;
     let index = 0;
     while (index < stop) {
@@ -681,10 +679,27 @@ export function inListPasteStatementWindow(
       // boundary. This guard only applies to opening tags, never closing ones.
       if (!opaque && chunk[index] === "$") {
         const previous = index ? chunk[index - 1] : doc.sliceString(Math.max(0, pos - 1), pos);
-        if (dollarQuotes === "none" || /[\w$\p{ID_Continue}]/u.test(previous) || (dollarQuotes !== "tagged" && chunk[index + 1] !== "$") || (dollarQuotes === "whitespace-bare" && previous && !/\s/.test(previous))) {
+        const inIdentifier = dollarQuotes === "tagged" ? /[\w$\x80-\uFFFF]/.test(previous) : /[\w$\p{ID_Continue}]/u.test(previous);
+        if (dollarQuotes === "none" || inIdentifier || (dollarQuotes !== "tagged" && chunk[index + 1] !== "$") || (dollarQuotes === "whitespace-bare" && previous && !/\s/.test(previous))) {
           index++;
           continue;
         }
+      }
+      // Only rewind for a possible opener or a prefix of the current closing tag.
+      // A dollar in an identifier, comment or quoted string needs no lookahead.
+      if (index === splitDollar && (state.dollarTag ? state.dollarTag.startsWith(chunk.slice(index)) : !opaque && partialTag.test(chunk.slice(index)))) {
+        if (index > 0) break;
+        // The marker itself spans an entire chunk. Read it once within the
+        // statement budget instead of rewinding to the same position.
+        const end = Math.min(doc.length, pos + (state.dollarTag?.length ?? budget));
+        chunk = doc.sliceString(pos, end);
+        if (!state.dollarTag && end < doc.length && partialTag.test(chunk)) return "unresolved";
+      }
+      if (!opaque && chunk[index] === "$" && dollarQuotes === "tagged") {
+        taggedMarker.lastIndex = index;
+        state.dollarTag = taggedMarker.exec(chunk)?.[0] ?? null;
+        index += state.dollarTag?.length ?? 1;
+        continue;
       }
       // A dash pair in MySQL needs following whitespace to open a comment.
       if (!opaque && dialectId === "mysql" && chunk.startsWith("--", index) && index + 2 < chunk.length && !/\s/.test(chunk[index + 2])) {

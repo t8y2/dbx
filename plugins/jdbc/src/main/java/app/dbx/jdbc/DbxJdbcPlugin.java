@@ -209,6 +209,7 @@ public final class DbxJdbcPlugin {
         String sharedConnectionKey = "";
         Connection sharedConnection;
         boolean manualTransactionActive;
+        boolean phoenixSchemaSelected;
         NativeLegacyJobSession nativeLegacyJob;
         String nativeLegacyJobConnectionKey = "";
         NativeJobSession nativeJobSession;
@@ -1416,6 +1417,7 @@ public final class DbxJdbcPlugin {
             closeSharedConnection();
         }
         state.sharedConnection = opened;
+        state.phoenixSchemaSelected = false;
         state.sharedConnectionKey = key;
         configureOrdinaryAutoCommit(state.sharedConnection);
         return state.sharedConnection;
@@ -3112,7 +3114,12 @@ public final class DbxJdbcPlugin {
         String catalog = emptyToNull(database);
         if (quirks == PHOENIX_THIN_QUIRKS) {
             String target = emptyToNull(schema) != null ? schema : catalog;
-            if (target != null) conn.setSchema(target);
+            // 默认模式没有名称，复用已切换过模式的连接时才需要清空上次的选择。
+            JdbcConnectionState state = connectionState();
+            if (target != null || state.phoenixSchemaSelected) {
+                conn.setSchema(target);
+                state.phoenixSchemaSelected = target != null;
+            }
             return;
         }
         if (catalog != null) {
@@ -3235,7 +3242,13 @@ public final class DbxJdbcPlugin {
             }
             if (result.isEmpty()) {
                 try (ResultSet schemas = metadata.getSchemas()) {
-                    while (schemas.next()) addDatabase(result, schemas.getString("TABLE_SCHEM"));
+                    boolean hasDefault = false;
+                    while (schemas.next()) {
+                        String name = schemas.getString("TABLE_SCHEM");
+                        if (name == null || name.isBlank()) hasDefault = true;
+                        else addDatabase(result, name);
+                    }
+                    if (hasDefault) result.insertObject(0).put("name", "");
                 }
             }
             addDatabase(result, optionalText(connection, "database"));
@@ -3321,6 +3334,11 @@ public final class DbxJdbcPlugin {
         ArrayNode result = MAPPER.createArrayNode();
         Connection conn = openConnection(connection);
         JdbcDriverQuirks quirks = driverQuirks(connection);
+        if (quirks == PHOENIX_THIN_QUIRKS) {
+            // 库节点已经对应单个模式，默认库下直接列出表。
+            if (database != null) result.add(database);
+            return result;
+        }
         String catalog = metadataCatalog(database, quirks);
         if (quirks.useOracleMetadata()) {
             return oracleListSchemas(conn);
@@ -4016,7 +4034,7 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks
     ) throws SQLException {
         String schemaPattern = emptyToNull(schema);
-        if (schemaPattern == null && quirks == PHOENIX_THIN_QUIRKS) return emptyToNull(database);
+        if (schemaPattern == null && quirks == PHOENIX_THIN_QUIRKS) return database == null ? "" : database;
         if (schemaPattern == null || !quirks.caseInsensitiveSchemaMetadata()) {
             return schemaPattern;
         }

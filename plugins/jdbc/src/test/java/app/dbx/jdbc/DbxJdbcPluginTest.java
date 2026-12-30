@@ -1941,7 +1941,24 @@ final class DbxJdbcPluginTest {
         assertEquals(List.of("getCatalogs"), calls);
     }
 
+    @Test
+    void phoenixThinKeepsDefaultSchemaAloneAndAlongsideNamedSchemas() throws Exception {
+        for (boolean mixed : List.of(false, true)) {
+            List<String> calls = new ArrayList<>();
+            Object[][] schemas = mixed ? new Object[][] { { "APP" }, { null }, { " " } } : new Object[][] { { null } };
+            JsonNode response = phoenixThinDatabases(null, calls, schemas, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(mixed ? 2 : 1, response.path("result").size());
+            assertEquals("", response.path("result").get(0).get("name").asText());
+            assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "schema:APP", "SELECT 1", "schema:null", "SELECT 1"), calls);
+        }
+    }
+
     private JsonNode phoenixThinDatabases(SQLException failure, List<String> calls) throws Exception {
+        return phoenixThinDatabases(failure, calls, new Object[][] { { "APP" }, { "SYSTEM" }, { "APP" } }, false);
+    }
+
+    private JsonNode phoenixThinDatabases(SQLException failure, List<String> calls, Object[][] schemas, boolean checkDefault) throws Exception {
         DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
             getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class },
             (proxy, method, args) -> switch (method.getName()) {
@@ -1958,7 +1975,7 @@ final class DbxJdbcPluginTest {
                 }
                 case "getSchemas" -> {
                     calls.add("getSchemas");
-                    yield rowsResultSet(new String[] { "TABLE_SCHEM" }, new Object[][] { { "APP" }, { "SYSTEM" }, { "APP" } });
+                    yield rowsResultSet(new String[] { "TABLE_SCHEM" }, schemas);
                 }
                 default -> defaultValue(method.getReturnType());
             }
@@ -1994,9 +2011,15 @@ final class DbxJdbcPluginTest {
                 { "connection": %s }
                 """.formatted(connection));
             if (!result.has("error") && !result.path("result").isEmpty()) {
+                String database = checkDefault ? "" : "APP";
+                JsonNode children = request("listSchemas", """
+                    { "connection": %s, "database": "%s" }
+                    """.formatted(connection, database));
+                assertFalse(children.has("error"), children.toString());
+                assertEquals(checkDefault ? List.of() : List.of("APP"), MAPPER.convertValue(children.path("result"), List.class));
                 JsonNode tables = request("listTables", """
-                    { "connection": %s, "database": "APP" }
-                    """.formatted(connection));
+                    { "connection": %s, "database": "%s" }
+                    """.formatted(connection, database));
                 assertFalse(tables.has("error"), tables.toString());
                 assertEquals("LOGS", tables.path("result").path(0).path("name").asText());
                 JsonNode query = request("executeQuery", """
@@ -2004,6 +2027,12 @@ final class DbxJdbcPluginTest {
                     """.formatted(connection));
                 assertFalse(query.has("error"), query.toString());
                 assertEquals("1", query.path("result").path("rows").path(0).path(0).asText());
+                if (checkDefault) {
+                    JsonNode reset = request("executeQuery", """
+                        { "connection": %s, "database": "", "sql": "SELECT 1" }
+                        """.formatted(connection));
+                    assertFalse(reset.has("error"), reset.toString());
+                }
             }
             return result;
         } finally {

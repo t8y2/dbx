@@ -1914,6 +1914,93 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void phoenixThinUsesSchemasWhenRemoteCatalogsAreUnsupported() throws Exception {
+        List<String> calls = new ArrayList<>();
+        SQLException unsupported = new SQLException("Remote driver error: RuntimeException: java.sql.SQLFeatureNotSupportedException");
+        JsonNode response = phoenixThinDatabases(unsupported, calls);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(2, response.path("result").size());
+        assertEquals("APP", response.path("result").get(0).path("name").asText());
+        assertEquals(List.of("getCatalogs", "getSchemas", "schema:APP", "SELECT 1"), calls);
+    }
+
+    @Test
+    void phoenixThinUsesSchemasWhenNoCatalogsAreReturned() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = phoenixThinDatabases(null, calls);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(2, response.path("result").size());
+        assertEquals(List.of("getCatalogs", "getSchemas", "schema:APP", "SELECT 1"), calls);
+    }
+
+    @Test
+    void phoenixThinKeepsTransportFailuresVisible() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = phoenixThinDatabases(new SQLException("transport failed", "08006"), calls);
+        assertEquals("transport failed", response.path("error").path("message").asText());
+        assertEquals(List.of("getCatalogs"), calls);
+    }
+
+    private JsonNode phoenixThinDatabases(SQLException failure, List<String> calls) throws Exception {
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getCatalogs" -> {
+                    calls.add("getCatalogs");
+                    if (failure != null) throw failure;
+                    yield rowsResultSet(new String[] { "TABLE_CAT" }, new Object[0][]);
+                }
+                case "getSchemas" -> {
+                    calls.add("getSchemas");
+                    yield rowsResultSet(new String[] { "TABLE_SCHEM" }, new Object[][] { { "APP" }, { "SYSTEM" }, { "APP" } });
+                }
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getMetaData" -> metadata;
+                case "getCatalog", "setCatalog" -> throw new SQLException("Remote driver error: java.sql.SQLFeatureNotSupportedException");
+                case "setSchema" -> calls.add("schema:" + args[0]);
+                case "isValid", "getAutoCommit" -> true;
+                case "createStatement" -> Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { Statement.class },
+                    (statement, action, values) -> {
+                        if (action.getName().equals("execute")) {
+                            calls.add((String) values[0]);
+                            return true;
+                        }
+                        if (action.getName().equals("getResultSet")) return rowsResultSet(new String[] { "N" }, new Object[][] { { "1" } });
+                        return defaultValue(action.getReturnType());
+                    }
+                );
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Driver driver = testDriver("jdbc:phoenix:thin:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:phoenix:thin:url=http://example.test:8765" }
+            """;
+        try {
+            JsonNode result = request("listDatabases", """
+                { "connection": %s }
+                """.formatted(connection));
+            if (!result.has("error") && !result.path("result").isEmpty()) {
+                JsonNode query = request("executeQuery", """
+                    { "connection": %s, "database": "APP", "sql": "SELECT 1" }
+                    """.formatted(connection));
+                assertFalse(query.has("error"), query.toString());
+                assertEquals("1", query.path("result").path("rows").path(0).path(0).asText());
+            }
+            return result;
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
     void phoenixThinUrlParamsUseSemicolonSyntax() throws Exception {
         JsonNode connection = MAPPER.readTree("""
             {

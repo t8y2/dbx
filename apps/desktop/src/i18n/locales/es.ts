@@ -4311,6 +4311,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Concesiones directas visibles",
     postgresTablePrivilegesReview: "Confirme los cambios de permisos que se aplicarán a la tabla actual.",
     copyExtractorMultiColumnFormat: "Formato multicolumna para copia inteligente",
+    reviewApply: "Confirmar ejecución",
+    reviewMessage: "Se modificarán las {count} filas planificadas en {table}. Revisa el SQL de abajo; el número real de filas afectadas dependerá de la base de datos.",
+    reviewTitle: "Revisar cambios de la tabla",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",
@@ -12300,6 +12303,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Expande referencias $name mediante declaraciones de variables en línea en DuckDB.",
     dataGridAutoLoadTableText: "Cargar automáticamente el texto completo de la página actual",
     dataGridAutoLoadTableTextDescription: "Al explorar los datos de una tabla, cargar automáticamente el contenido completo de los textos largos de la página actual. En páginas grandes, puede aumentar el tiempo de carga y el uso de memoria.",
+    reviewGridChangesDescription: "Muestra el número de filas planificadas para modificar y el SQL, y requiere envío manual. Si ya existe protección de producción o una confirmación específica, se usa el flujo existente.",
+    reviewGridChanges: "Revisar el SQL antes de enviar los cambios de la tabla",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

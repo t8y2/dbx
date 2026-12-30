@@ -4132,6 +4132,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
     postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
+    reviewApply: "실행 확인",
+    reviewMessage: "{table}에서 계획된 {count}개 행을 수정합니다. 아래 SQL을 확인하세요. 실제 영향 행 수는 데이터베이스를 기준으로 합니다.",
+    reviewTitle: "테이블 수정 검토",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",
@@ -12121,6 +12124,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB에서 인라인 변수 선언을 통해 $name 참조를 확장합니다.",
     dataGridAutoLoadTableText: "현재 페이지 전체 텍스트 자동 로드",
     dataGridAutoLoadTableTextDescription: "테이블 데이터를 탐색할 때 현재 페이지의 긴 텍스트 전체 내용을 자동으로 로드합니다. 페이지가 큰 경우 로드 시간과 메모리 사용량이 증가할 수 있습니다.",
+    reviewGridChangesDescription: "계획된 수정 행 수와 SQL을 표시하며 수동으로 제출해야 합니다. 프로덕션 보호 또는 전용 확인이 이미 있는 경우 기존 절차를 따릅니다.",
+    reviewGridChanges: "테이블 수정 제출 전 SQL 확인",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

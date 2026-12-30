@@ -3640,6 +3640,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
+    reviewApply: "Konfirmasi eksekusi",
+    reviewMessage: "Akan mengubah {count} baris yang direncanakan di {table}. Harap periksa SQL di bawah ini; jumlah baris yang benar-benar terdampak mengacu pada database.",
+    reviewTitle: "Periksa perubahan tabel",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",
@@ -11350,6 +11353,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Di DuckDB, perluas referensi $name melalui deklarasi variabel inline.",
     dataGridAutoLoadTableText: "Muat otomatis teks lengkap halaman saat ini",
     dataGridAutoLoadTableTextDescription: "Saat menelusuri data tabel, muat otomatis konten lengkap teks panjang pada halaman saat ini. Pada halaman besar, ini dapat meningkatkan waktu pemuatan dan penggunaan memori.",
+    reviewGridChangesDescription: "Menampilkan jumlah baris yang direncanakan untuk diubah dan SQL; perlu dikirim secara manual. Jika sudah ada perlindungan produksi atau konfirmasi khusus, gunakan alur yang sudah ada.",
+    reviewGridChanges: "Periksa SQL sebelum mengirim perubahan tabel",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

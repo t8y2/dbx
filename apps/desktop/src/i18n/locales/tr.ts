@@ -3316,6 +3316,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    reviewApply: "Uygulamayı onayla",
+    reviewMessage: "{table} tablosundaki planlanan {count} satır değiştirilecek. Lütfen aşağıdaki SQL'i kontrol edin; gerçekte etkilenen satır sayısı veritabanına göre belirlenir.",
+    reviewTitle: "Tablo değişikliklerini gözden geçir",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",
@@ -10413,6 +10416,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    reviewGridChangesDescription: "Planlanan değişiklik satır sayısını ve SQL'i gösterir; elle gönderim gerekir. Mevcut üretim koruması veya özel onay varsa önceki akış kullanılır.",
+    reviewGridChanges: "Tablo değişikliklerini göndermeden önce SQL'i gözden geçir",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

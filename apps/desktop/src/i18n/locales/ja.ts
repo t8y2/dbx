@@ -4483,6 +4483,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "表示される直接付与",
     postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
+    reviewApply: "実行を確認",
+    reviewMessage: "{table} で変更予定の {count} 行を変更します。下の SQL を確認してください。実際の影響行数はデータベースによって異なります。",
+    reviewTitle: "テーブル変更の確認",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",
@@ -12437,6 +12440,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB では、インライン変数宣言によって $name 参照を展開します。",
     dataGridAutoLoadTableText: "現在のページの全文を自動読み込み",
     dataGridAutoLoadTableTextDescription: "テーブルデータを閲覧する際、現在のページの長いテキストの全内容を自動的に読み込みます。ページが大きい場合、読み込み時間とメモリ使用量が増加する可能性があります。",
+    reviewGridChangesDescription: "変更予定の行数と SQL を表示し、手動で送信する必要があります。本番保護または専用の確認が既にある場合は、既存のフローをそのまま使用します。",
+    reviewGridChanges: "テーブル変更を送信する前に SQL を確認",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

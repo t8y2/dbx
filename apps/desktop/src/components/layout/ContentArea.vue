@@ -3905,7 +3905,7 @@ defineExpose({
             </Button>
           </LightTooltip>
           <DataGridColumnLayoutPopover v-if="activeTab.result?.columns.length" :grid="dataGridRef" trigger-class="px-1.5" :compact="dataToolbarCompact || hideToolbarLabels" />
-          <LightTooltip v-if="dataGridRef?.goToColumnToolbarCapability?.visible" :text="dataGridRef.goToColumnToolbarCapability.tooltip ?? dataGridRef.goToColumnToolbarCapability.label" side="bottom" nowrap>
+          <LightTooltip v-if="!settingsStore.editorSettings.minimalTableTools && dataGridRef?.goToColumnToolbarCapability?.visible" :text="dataGridRef.goToColumnToolbarCapability.tooltip ?? dataGridRef.goToColumnToolbarCapability.label" side="bottom" nowrap>
             <Button
               data-toolbar-action="navigation"
               variant="ghost"

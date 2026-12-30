@@ -104,6 +104,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "compactColumnHeaderActions",
   "queryResultHeaderClickOpensFilter",
   "hideColumnHeaderActions",
+  "minimalTableTools",
   "dataGridQuickEntry",
   "dataGridFilterEditorView",
   "dataGridToolbarLayout",

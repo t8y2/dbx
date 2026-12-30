@@ -11284,6 +11284,8 @@ export default {
     exportDiffSuccess: "Diffs exported: {path}",
   },
   settings: {
+    minimalTableToolsDescription: "Move refresh, auto-refresh and column navigation into More. Collapse unused ORDER BY controls.",
+    minimalTableTools: "Streamline table data toolbar",
     toolbarGroup_primary: "Primary actions",
     toolbarGroup_left: "Primary actions and More",
     toolbarGroup_menu: "More menu",

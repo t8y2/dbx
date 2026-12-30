@@ -11239,6 +11239,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "差异导出成功：{path}",
   },
   settings: {
+    minimalTableToolsDescription: "将刷新、自动刷新和跳列移到更多菜单，折叠未使用的 ORDER BY。",
+    minimalTableTools: "精简表数据工具栏",
     toolbarGroup_primary: "主操作栏",
     toolbarGroup_left: "主操作栏和更多菜单",
     toolbarGroup_menu: "更多菜单",

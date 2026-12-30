@@ -1306,6 +1306,7 @@ export interface EditorSettings {
   hideColumnHeaderActions: boolean;
   columnWidthDensity: ColumnWidthDensity;
   dataGridColumnWidthMode: DataGridColumnWidthMode;
+  minimalTableTools: boolean;
   dataGridQuickEntry: boolean;
   dataGridFilterEditorView: DataGridFilterEditorView;
   dataGridToolbarLayout: DataGridToolbarLayout;
@@ -1785,6 +1786,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   hideColumnHeaderActions: false,
   columnWidthDensity: "standard",
   dataGridColumnWidthMode: "content",
+  minimalTableTools: false,
   dataGridQuickEntry: false,
   dataGridFilterEditorView: "quick",
   dataGridToolbarLayout: "single",
@@ -2661,6 +2663,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     hideColumnHeaderActions: settings.hideColumnHeaderActions === true,
     columnWidthDensity: normalizeColumnWidthDensity(settings.columnWidthDensity),
     dataGridColumnWidthMode: normalizeDataGridColumnWidthMode(settings.dataGridColumnWidthMode),
+    minimalTableTools: settings.minimalTableTools ?? DEFAULT_EDITOR_SETTINGS.minimalTableTools,
     dataGridQuickEntry: settings.dataGridQuickEntry ?? DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry,
     dataGridFilterEditorView: normalizeDataGridFilterEditorView(settings.dataGridFilterEditorView),
     dataGridToolbarLayout: normalizeDataGridToolbarLayout(settings.dataGridToolbarLayout),
@@ -3775,6 +3778,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.hideColumnHeaderActions !== undefined) editorSettings.value.hideColumnHeaderActions = partial.hideColumnHeaderActions === true;
     if (partial.columnWidthDensity !== undefined) editorSettings.value.columnWidthDensity = normalizeColumnWidthDensity(partial.columnWidthDensity);
     if (partial.dataGridColumnWidthMode !== undefined) editorSettings.value.dataGridColumnWidthMode = normalizeDataGridColumnWidthMode(partial.dataGridColumnWidthMode);
+    if (partial.minimalTableTools !== undefined) editorSettings.value.minimalTableTools = partial.minimalTableTools;
     if (partial.dataGridQuickEntry !== undefined) editorSettings.value.dataGridQuickEntry = partial.dataGridQuickEntry;
     if (partial.dataGridFilterEditorView !== undefined) editorSettings.value.dataGridFilterEditorView = normalizeDataGridFilterEditorView(partial.dataGridFilterEditorView);
     if (partial.dataGridToolbarLayout !== undefined) editorSettings.value.dataGridToolbarLayout = normalizeDataGridToolbarLayout(partial.dataGridToolbarLayout);

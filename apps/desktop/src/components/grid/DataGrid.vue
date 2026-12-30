@@ -491,6 +491,7 @@ import type { GridInsertRowPosition, GridNewRowPlacement } from "@/lib/dataGrid/
 import type { DataGridJsonDocumentEditor, DataGridJsonDocumentSession } from "@/lib/dataGrid/insertJsonDocument";
 import { formatQueryDuration } from "@/lib/format/duration";
 import {
+  showTableOrderInput,
   DATA_GRID_CONDITION_TOOLBAR_MIN_WIDTH,
   DATA_GRID_TOOLBAR_ACTION_COLLAPSE_ORDER,
   dataGridDeleteRowToolbarState,
@@ -1863,6 +1864,8 @@ const filterValueSuggestionState = computed<DataGridDistinctValueSuggestionState
 });
 const draftStructuredWhereInput = ref("");
 const filterEditorView = computed(() => settingsStore.editorSettings.dataGridFilterEditorView);
+const minimalTableTools = computed(() => props.context === "table-data" && settingsStore.editorSettings.minimalTableTools);
+const revealTableOrder = ref(false);
 const dataGridOrderByVisible = computed(() => settingsStore.editorSettings.dataGridOrderByVisible);
 const dataGridWhereRatio = computed(() => settingsStore.editorSettings.dataGridWhereRatio);
 const isPersistentFilterView = computed(() => filterEditorView.value === "conditions" || filterEditorView.value === "text");
@@ -2845,6 +2848,7 @@ const structuredSortRules = sortBuilder.rules;
 const sortBuilderOpen = sortBuilder.open;
 const appliedStructuredOrderByInput = sortBuilder.appliedOrderByInput;
 const sortButtonCount = sortBuilder.activeRuleCount;
+const tableOrderInputVisible = computed(() => showTableOrderInput(dataGridOrderByVisible.value, minimalTableTools.value, revealTableOrder.value, orderByInput.value, appliedStructuredOrderByInput.value, sortBuilderOpen.value));
 const sortButtonActive = computed(() => !!appliedStructuredOrderByInput.value);
 const displayedOrderByInput = computed({
   get: () => (!appliedStructuredOrderByInput.value ? orderByInput.value : !orderByInput.value ? appliedStructuredOrderByInput.value : (effectiveOrderBy() ?? "")),
@@ -17846,7 +17850,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   v-model:filter-builder-open="filterBuilderOpen"
                   :sort-builder-open="sortBuilderOpen"
                   :filter-editor-view="filterEditorView"
-                  :show-order-by="dataGridOrderByVisible"
+                  :show-order-by="tableOrderInputVisible"
                   :where-pane-ratio="dataGridWhereRatio"
                   :columns="whereFilterColumns"
                   :quick-builder-columns="quickBuilderColumns"
@@ -17943,8 +17947,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             :class="splitDataGridToolbar ? 'col-start-2 row-start-1' : 'ml-auto'"
             :compact-action-count="compactDataGridToolbarActionCount"
             :compact="settingsStore.editorSettings.dataGridHideToolbarLabels"
-            :refresh="refreshToolbarCapability"
-            :auto-refresh="autoRefreshToolbarCapability"
+            :refresh="minimalTableTools ? { ...refreshToolbarCapability, visible: false } : refreshToolbarCapability"
+            :auto-refresh="minimalTableTools ? undefined : autoRefreshToolbarCapability"
             :add-row="addRowToolbarCapability"
             :edit-row="editRowToolbarCapability"
             :delete-row="deleteRowToolbarCapability"
@@ -17957,6 +17961,18 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             @wheel="onDataGridTopbarFixedActionWheel"
           >
             <template #leading>
+              <Popover v-if="minimalTableTools">
+                <PopoverTrigger as-child>
+                  <Button variant="ghost" size="sm" class="h-5 gap-1 px-1.5 text-xs" :title="t('common.more')" :aria-label="t('common.more')">
+                    <MoreHorizontal class="size-4" /><span v-if="autoRefreshToolbarCapability.enabled">{{ autoRefreshToolbarCapability.intervalSeconds }}s</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" class="flex w-max max-w-[90vw] flex-wrap items-center gap-1 p-2">
+                  <DataGridToolbar :refresh="refreshToolbarCapability" :auto-refresh="autoRefreshToolbarCapability" />
+                  <Button v-if="goToColumnToolbarCapability.visible" variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" @click="goToColumnToolbarCapability.onTrigger()"><Columns3 class="size-3" />{{ goToColumnToolbarCapability.label }}</Button>
+                  <Button v-if="dataGridOrderByVisible && !orderByInput.trim() && !appliedStructuredOrderByInput.trim() && !sortBuilderOpen" variant="ghost" size="sm" class="h-6 px-2 text-xs" :aria-pressed="revealTableOrder" @click="revealTableOrder = !revealTableOrder">ORDER BY</Button>
+                </PopoverContent>
+              </Popover>
               <!-- Once the banner is silenced for good, the full-text entry moves
                    into the existing action row rather than keeping an empty
                    banner line of its own. -->

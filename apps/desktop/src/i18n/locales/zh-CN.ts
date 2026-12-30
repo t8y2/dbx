@@ -6415,6 +6415,7 @@ export default withEnglishFallback({
     loadFailed: "加载 Schema 失败：{message}",
   },
   databaseLinks: {
+    copyLink: "复制为新链接",
     remoteTenant: "远程租户",
     remoteProtocol: "远程数据库协议",
     remoteCluster: "远程集群（可选）",

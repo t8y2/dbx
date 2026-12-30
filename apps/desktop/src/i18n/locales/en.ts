@@ -6497,6 +6497,7 @@ export default {
     loadFailed: "Failed to load schemas: {message}",
   },
   databaseLinks: {
+    copyLink: "Copy as new link",
     remoteTenant: "Remote tenant",
     remoteProtocol: "Remote database protocol",
     remoteCluster: "Remote cluster (optional)",

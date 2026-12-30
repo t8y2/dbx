@@ -3323,6 +3323,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
+    ruleFormatInvalid: "Qayda etibarsızdır, JSON və xəritələmə dəyərlərini yoxlayın, uzunluq 500 simvoldan çox olmamalıdır.",
+    ruleFormatHelp: "Qaydaları JSON ilə təyin etmək olar. Əvvəlcə map-ə baxın, sonra ən uzun prefix-i uyğunlaşdırın; uyğunluq olmadıqda else və ya orijinal dəyərdən istifadə edin.",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

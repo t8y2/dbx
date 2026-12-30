@@ -4173,6 +4173,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorizzazioni dirette visibili",
     postgresTablePrivilegesReview: "Conferma le modifiche ai privilegi da applicare alla tabella corrente.",
     copyExtractorMultiColumnFormat: "Formato multicolonna di copia intelligente",
+    ruleFormatInvalid: "Regola non valida, controlla JSON e i valori di mapping, lunghezza non superiore a 500 caratteri.",
+    ruleFormatHelp: "Puoi definire regole con JSON. Prima controlla map, poi abbina il prefix più lungo; se non corrisponde, usa else o il valore originale.",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

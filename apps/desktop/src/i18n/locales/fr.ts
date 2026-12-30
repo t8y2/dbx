@@ -4192,6 +4192,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
+    ruleFormatInvalid: "Règle non valide : vérifiez le JSON et les valeurs de mappage, longueur maximale de 500 caractères.",
+    ruleFormatHelp: "Les règles peuvent être définies avec JSON. Consultez d'abord map, puis faites correspondre le prefix le plus long ; si aucune correspondance, utilisez else ou la valeur d'origine.",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

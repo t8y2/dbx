@@ -3640,6 +3640,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
+    ruleFormatInvalid: "Aturan tidak valid, periksa JSON dan nilai pemetaan, panjang tidak boleh melebihi 500 karakter.",
+    ruleFormatHelp: "Aturan dapat didefinisikan menggunakan JSON. Periksa map terlebih dahulu, lalu cocokkan prefix terpanjang; jika tidak cocok, gunakan else atau nilai asli.",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

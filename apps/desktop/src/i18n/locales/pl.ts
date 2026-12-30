@@ -3694,6 +3694,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
+    ruleFormatInvalid: "Nieprawidłowa reguła, sprawdź JSON i wartości mapowania, długość nie może przekraczać 500 znaków.",
+    ruleFormatHelp: "Reguły można definiować za pomocą JSON. Najpierw sprawdź map, następnie dopasuj najdłuższy prefix, a w razie braku dopasowania użyj else lub oryginalnej wartości.",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

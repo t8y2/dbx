@@ -4158,6 +4158,8 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    ruleFormatInvalid: "規則無效，請檢查 JSON 和對應值，長度不超過 500 個字元。",
+    ruleFormatHelp: "可用 JSON 定義規則。先查 map，再比對最長 prefix，未命中則使用 else 或原值。",
   },
   exportProgress: {
     downloadResult: "下載結果",

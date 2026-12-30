@@ -4483,6 +4483,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "表示される直接付与",
     postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
+    ruleFormatInvalid: "ルールが無効です。JSON とマッピング値を確認し、500 文字以内にしてください。",
+    ruleFormatHelp: "JSON でルールを定義できます。まず map を検索し、次に最長の prefix に一致させ、一致しない場合は else または元の値を使用します。",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

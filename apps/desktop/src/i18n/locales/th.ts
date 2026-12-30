@@ -4439,6 +4439,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
+    ruleFormatInvalid: "กฎไม่ถูกต้อง โปรดตรวจสอบ JSON และค่าแมป โดยมีความยาวไม่เกิน 500 อักขระ",
+    ruleFormatHelp: "ใช้ JSON กำหนดกฎได้ โดยตรวจสอบ map ก่อน จากนั้นจับคู่ prefix ที่ยาวที่สุด หากไม่ตรงให้ใช้ else หรือค่าเดิม",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

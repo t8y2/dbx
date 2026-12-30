@@ -4,9 +4,10 @@ use dbx_core::{
     db::redis_driver::{classify_command, RedisCommandSafety},
     mcp_access::McpAccessLevel,
     models::connection::{ConnectionConfig, DatabaseType},
-    production_safety::is_production_database,
+    production_safety::is_production_redis_database,
+    redis_ops::is_redis_cli_write,
 };
-use dbx_mcp::{server::redis_database_access, DbxBackend, McpScope};
+use dbx_mcp::{DbxBackend, McpScope};
 use serde_json::{json, Value};
 
 use crate::{open_backend, CliError};
@@ -103,7 +104,7 @@ fn database(connection: &ConnectionConfig, scope: &McpScope, requested: Option<u
     if let Some(db) = requested {
         return Ok(db);
     }
-    connection.database.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(db_index).unwrap_or(Ok(0))
+    Ok(connection.effective_database().map(str::trim).and_then(|value| value.parse().ok()).unwrap_or_default())
 }
 
 fn command_level(name: &str, allow_writes: bool) -> Result<McpAccessLevel, CliError> {
@@ -113,7 +114,7 @@ fn command_level(name: &str, allow_writes: bool) -> Result<McpAccessLevel, CliEr
         ("SELECT", _) => Err(CliError::new("REDIS_DATABASE_SELECTION_REQUIRED", "Use --db instead of SELECT.")),
         ("WAIT" | "WAITAOF" | "XREAD" | "INFO" | "ROLE" | "PUBSUB", _) => Err(blocked()),
         (_, RedisCommandSafety::Allowed) => Ok(McpAccessLevel::Read),
-        ("SET" | "HSET" | "INCR" | "DECR" | "LPUSH" | "RPUSH" | "SADD" | "ZADD", RedisCommandSafety::Write) => {
+        (name, RedisCommandSafety::Write) if is_redis_cli_write(name) => {
             if !allow_writes {
                 return Err(CliError::new(
                     "REDIS_COMMAND_BLOCKED",
@@ -159,7 +160,6 @@ async fn execute(backend: &dyn DbxBackend, request: &Request<'_>, scope: &McpSco
         return Err(CliError::new("INVALID_CONNECTION_TYPE", "Select a Redis connection."));
     }
     let db = database(connection, scope, request.db)?;
-    let index = db.to_string();
     // The backend maps legacy policies to v2 losslessly. Projecting v2 back to
     // v1 would deny native dbIndex rules before Redis can resolve both aliases.
     let access = backend.load_mcp_access_policy().await.map_err(|_| store_error())?;
@@ -176,22 +176,18 @@ async fn execute(backend: &dyn DbxBackend, request: &Request<'_>, scope: &McpSco
     {
         return Err(blocked());
     }
-    let resolved = redis_database_access(&access, groups, &connection.id, db);
+    let resolved = access.resolve_redis_database(groups, &connection.id, db);
     if !resolved.visible {
         return Err(CliError::new("DATABASE_OUT_OF_SCOPE", "Redis database is outside the connection scope."));
     }
-    if resolved.level < required
-        || access.toolset_ceiling(&connection.id, "redis").is_some_and(|level| level < required)
-    {
+    if resolved.level < required {
         return Err(blocked());
     }
     if required == McpAccessLevel::Write {
         if connection.read_only {
             return Err(CliError::new("REDIS_COMMAND_BLOCKED", "Connection or execution policy is read-only."));
         }
-        if is_production_database(connection, &index)
-            || connection.production_databases.iter().any(|s| s.trim().parse::<u32>() == Ok(db))
-        {
+        if is_production_redis_database(connection, db) {
             return Err(CliError::new("PRODUCTION_WRITE_BLOCKED", "Cannot write to a production Redis database."));
         }
     }
@@ -300,6 +296,19 @@ mod tests {
         let command = console_command(request.command, request.args);
         assert_eq!(parse_command_argv_strings(&command).unwrap(), &argv[5..]);
         assert!(command_level(request.command, request.allow_writes).is_err());
+    }
+
+    #[test]
+    fn saved_redis_database_uses_the_same_default_as_mcp() {
+        let mut connection: ConnectionConfig = serde_json::from_value(json!({
+            "id": "redis", "name": "redis", "db_type": "redis", "host": "localhost",
+            "port": 6379, "username": "", "password": "", "database": "legacy placeholder"
+        }))
+        .unwrap();
+        assert_eq!(database(&connection, &McpScope::default(), None).unwrap(), 0);
+        connection.database = Some(" 02 ".into());
+        assert_eq!(database(&connection, &McpScope::default(), None).unwrap(), 2);
+        assert_eq!(database(&connection, &McpScope::default(), Some(4)).unwrap(), 4);
     }
 
     #[test]

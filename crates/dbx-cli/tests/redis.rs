@@ -40,6 +40,9 @@ async fn redis_rejects_unauthorized_requests_before_connecting() {
         }
         let output = cmd
             .env("DBX_DATA_DIR", dir.path())
+            // Reopen the fixture with its own credential policy, even when
+            // workspace feature unification enables the platform keyring.
+            .env("DBX_LOCAL_KEY_POLICY", "managed")
             .envs(settings.iter().copied())
             .args(["redis", args[0], "--json"])
             .args(&args[1..])

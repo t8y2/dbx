@@ -6091,6 +6091,7 @@ export default withEnglishFallback({
     foreignKeyChecksHint: "Por padrão, segue a configuração da sessão. Quando desativado, executa com SET FOREIGN_KEY_CHECKS = 0, permitindo processar as tabelas referenciadas em qualquer ordem; após a execução, o valor original é restaurado.",
     duplicateStructureCommentsUnavailable: "A estrutura da tabela foi clonada, mas alguns comentários da tabela de origem não puderam ser lidos e podem não ter sido copiados.",
     createSequence: "Nova sequência",
+    viewTablespaces: "Ver espaços de tabela",
     viewPostgresRowLevelSecurity: "Ver políticas de segurança em nível de linha",
     copyGeneratedSql: "Copiar SQL gerado",
     mysqlTableMaintenance: {

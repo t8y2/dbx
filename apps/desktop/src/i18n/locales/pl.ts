@@ -5349,6 +5349,7 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Kopiuj istniejące reguły filtrowania",
     reconnectConnection: "Połącz ponownie",
     reconnectConnectionConfirm: "Połączyć ponownie z „{name}”? Spowoduje to zastąpienie bieżącej sesji bazy danych i wycofanie niezatwierdzonych transakcji; otwarte karty zapytań i wersje robocze SQL zostaną zachowane.",
+    viewTablespaces: "Wyświetl przestrzenie tabel",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",

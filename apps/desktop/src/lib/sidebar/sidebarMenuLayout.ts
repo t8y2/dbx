@@ -108,6 +108,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "oracleSecurity.tableGrants",
     "tree.aggregateFunctions",
     "contextMenu.viewPostgresRowLevelSecurity",
+    "contextMenu.viewTablespaces",
     "contextMenu.exportStructure",
     "contextMenu.duplicateStructure",
     "contextMenu.renameObject",

@@ -267,6 +267,7 @@ import { executeMysqlDatabaseRename, formatMysqlDatabaseRenameBlockers, loadMysq
 import { prepareOraclePackageSaveAsExecution, OraclePackageSaveAsFailure, prepareOraclePackageSaveAs, type OraclePackageSaveAsPlan } from "@/lib/table/oraclePackageSaveAs";
 import { buildRoutineRenameObjectSourceStatements, executeObjectSourceSave, supportsSourceBackedRoutineRename } from "@/lib/table/objectSourceEditor";
 import { freezeSourceIdentities } from "@/lib/table/objectSourceIdentity";
+import { tablespaceQuery } from "@/lib/sidebar/tablespaceQuery";
 import { buildViewDdl } from "@/lib/table/viewDdl";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
@@ -3806,6 +3807,22 @@ async function openDatabaseObjectDependencies() {
     await queryStore.executeTabSql(tabId, sql);
   } catch (e: any) {
     toast(t("contextMenu.tableOperationFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+async function openTablespaces(node: TreeNode) {
+  const { connectionId, database, schema, catalog, label } = node;
+  const sql = tablespaceQuery(databaseTypeForNode(node), node);
+  if (!connectionId || database == null || !sql) return;
+  const requestId = beginNavigationRequest();
+  try {
+    await connectionStore.ensureConnected(connectionId);
+    if (!isCurrentNavigationRequest(requestId) || sql !== tablespaceQuery(databaseTypeForNode(node), node)) return;
+    const title = `${t("contextMenu.viewTablespaces")} - ${label}`;
+    const tabId = queryStore.createTab(connectionId, database, title, "query", schema, sql, catalog, { forceNew: true, sourceView: true });
+    await queryStore.executeTabSql(tabId, sql);
+  } catch (error) {
+    if (isCurrentNavigationRequest(requestId)) toast(translateBackendError(t, error), 5000);
   }
 }
 
@@ -8828,6 +8845,9 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
           }
         },
       });
+    }
+    if (tablespaceQuery(databaseTypeForNode(node), node)) {
+      items.push({ sidebarActionId: "contextMenu.viewTablespaces", label: t("contextMenu.viewTablespaces"), action: () => openTablespaces(node), icon: Database });
     }
     if (currentDatabaseType() === "postgres" && hasTreeNodeDatabaseContext(node)) {
       items.push({ sidebarActionId: "contextMenu.viewPostgresRowLevelSecurity", label: t("contextMenu.viewPostgresRowLevelSecurity"), action: () => openPostgresRowLevelSecurity(node), icon: ShieldCheck });

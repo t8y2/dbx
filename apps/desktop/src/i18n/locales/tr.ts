@@ -4953,6 +4953,7 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Mevcut filtre kurallarından kopyala",
     reconnectConnection: "Yeniden bağlan",
     reconnectConnectionConfirm: "{name} yeniden bağlansın mı? Bu, geçerli veritabanı oturumunu değiştirir ve işlenmemiş işlemleri geri alır; açık sorgu sekmeleri ve SQL taslakları korunur.",
+    viewTablespaces: "Tablo alanlarını görüntüle",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

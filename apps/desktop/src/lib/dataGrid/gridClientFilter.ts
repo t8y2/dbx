@@ -12,6 +12,7 @@
  * (numeric comparison needs a numeric column type or two numeric cells).
  */
 
+import { compileSearchRegex } from "@/lib/common/searchPattern";
 import type { CellValue } from "./cellValue";
 import { isNumericColumnType } from "./dataGridColumnType";
 import { compareDataGridValues } from "./dataGridSort";
@@ -109,4 +110,24 @@ export function matchesResultClientFilter(row: readonly CellValue[], filter: Res
       return filter.mode === "less-than" ? compared < 0 : compared > 0;
     }
   }
+}
+
+export function compileResultRowFilter(input: string, useRegex: boolean) {
+  if (!input.trim()) return null;
+  const regex = useRegex ? compileSearchRegex(input).regex : null;
+  if (useRegex && !regex) return null;
+  const needle = input.toLowerCase();
+  return (row: readonly CellValue[], columns: readonly number[], format: (value: CellValue, index: number) => string) => {
+    for (const index of columns) {
+      const value = row[index];
+      if (isNullish(value)) continue;
+      const text = format(value, index);
+      if (regex) {
+        // 全局和粘连正则会保留上一次的匹配位置，每格都须从头开始。
+        regex.lastIndex = 0;
+        if (regex.test(text)) return true;
+      } else if (text.toLowerCase().includes(needle)) return true;
+    }
+    return false;
+  };
 }

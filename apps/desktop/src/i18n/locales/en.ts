@@ -4102,6 +4102,8 @@ export default {
     filterChangedRows: "Changed",
     page: "Page {page}",
     jumpToPage: "Jump to page",
+    loadedViewPage: "Local {page}/{pages}",
+    loadedViewPages: "Navigate loaded view rows without querying the database",
     rowsPerPage: "Rows per page",
     customRowsPerPage: "Custom rows",
     applyPageSize: "Apply",

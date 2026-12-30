@@ -96,6 +96,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
+import LoadedViewPager from "@/components/grid/LoadedViewPager.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
@@ -4517,6 +4518,16 @@ let loadAllRowsLoopActive = false;
 let loadAllRowsReloadPending = false;
 let loadAllRowsReloadLimit: number | undefined;
 const loadAllRowsActive = ref(false);
+// Keep the original stride when a discrete-page reload replaces pageLimit
+// with the entire result size. No second copy of the view's rows is retained.
+const loadedViewStride = ref(0);
+const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
+const browsingLoadedView = computed(() => loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0);
+function revealLoadedViewRow(index: number) {
+  if (!browsingLoadedView.value || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
+  selectRow(index);
+  scrollGridRowIntoView(index);
+}
 // Tracks whether the current loading cycle was triggered by a refresh/rollback
 // (as opposed to a normal paginate). Used to decide whether to auto-redirect
 // when the current page no longer exists after data was deleted.
@@ -5120,6 +5131,7 @@ function loadAllRowsAndGoToLast() {
   // against those cursors is untested, so ES/Easysearch grids keep the
   // reveal-only shortcut instead of loading everything.
   if (isResultsContext.value && (resolvedDatabaseType.value === "elasticsearch" || resolvedDatabaseType.value === "easysearch")) return;
+  if (!loadAllRowsActive.value) loadedViewStride.value = effectivePageSize.value;
   // A result sitting on a jumped-to page is a discrete window, not a
   // contiguous 0..rows.length prefix: continuing the run from rows.length
   // would splice rows starting at the wrong offset (issue #11940 — jumping
@@ -5386,8 +5398,17 @@ async function lastPage() {
 }
 
 function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
-  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
+  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value) return false;
   const shortcuts = settingsStore.editorSettings.shortcuts;
+  if (browsingLoadedView.value) {
+    const direction = isGoToFirstPageShortcut(event, shortcuts) ? "first" : isGoToPreviousPageShortcut(event, shortcuts) ? "previous" : isGoToNextPageShortcut(event, shortcuts) ? "next" : isGoToLastPageShortcut(event, shortcuts) ? "last" : undefined;
+    if (!direction || !loadedViewPager.value) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    loadedViewPager.value.navigate(direction);
+    return true;
+  }
+  if (infiniteScrollEnabled.value) return false;
   let navigate: (() => void) | undefined;
   if (currentPage.value > 1 && isGoToFirstPageShortcut(event, shortcuts)) navigate = firstPage;
   else if (currentPage.value > 1 && isGoToPreviousPageShortcut(event, shortcuts)) navigate = prevPage;
@@ -20067,6 +20088,14 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
         </div>
       </div>
+      <LoadedViewPager
+        v-if="browsingLoadedView && paginationEnabled && !paginationBlocked && !showTranspose && !infiniteScrollLoading && !loading"
+        ref="loadedViewPager"
+        :rows="displayRowCount"
+        :stride="loadedViewStride"
+        :disabled="gridPaginationBusy || !!editingCell"
+        @reveal="revealLoadedViewRow"
+      />
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
         class="ml-auto max-w-full shrink-0 flex-wrap"

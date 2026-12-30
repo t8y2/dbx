@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { applySidebarDatabaseStorage, applySidebarTableStorage, formatSidebarObjectStorage, sidebarDatabaseNames, sidebarTableStorageScopes, supportsSidebarDatabaseStorage, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
+import {
+  applySidebarDatabaseStorage,
+  applySidebarTableStorage,
+  formatSidebarObjectStorage,
+  formatSidebarTableStatistics,
+  indexSidebarTableStorage,
+  sidebarDatabaseNames,
+  sidebarTableStorageScopes,
+  supportsSidebarDatabaseStorage,
+  supportsSidebarTableStorage,
+} from "@/lib/sidebar/sidebarDatabaseStorage";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 function config(dbType: ConnectionConfig["db_type"]): ConnectionConfig {
@@ -55,6 +65,26 @@ describe("sidebar database storage", () => {
     expect(applySidebarTableStorage(nodes, { connectionId: "connection", database: "app", schema: "public" }, [{ name: "users", schema: "public", total_bytes: 8192 }])).toBe(true);
     expect(publicTable.sizeBytes).toBe(8192);
     expect(auditTable.sizeBytes).toBeUndefined();
+  });
+
+  it("keeps row estimates for the requested schema, including zero, and clears stale estimates", () => {
+    const table: TreeNode = { id: "t", type: "table", label: "users", connectionId: "c", database: "db", schema: "public" };
+    const scope = { connectionId: "c", database: "db", schema: "public" };
+    const index = indexSidebarTableStorage(scope, [
+      { name: "users", schema: "public", estimated_rows: 0, total_bytes: 1024 },
+      { name: "users", schema: "audit", estimated_rows: 20, total_bytes: 2048 },
+    ]);
+    const rows = (count: number) => count + " 行";
+    expect(formatSidebarTableStatistics(index.get("users"), rows)).toBe("≈0 行 · 1 KB");
+    expect(applySidebarTableStorage([table], scope, index)).toBe(true);
+    expect(formatSidebarTableStatistics(table, rows)).toBe("≈0 行 · 1 KB");
+    expect(applySidebarTableStorage([table], scope, index)).toBe(false);
+    expect(applySidebarTableStorage([table], scope, [{ name: "users", total_bytes: 1024 }])).toBe(true);
+    expect(formatSidebarTableStatistics(table, rows)).toBe("1 KB");
+    expect(formatSidebarTableStatistics({ estimatedRows: 12 }, rows)).toBe("≈12 行");
+    for (const estimatedRows of [-1, NaN, Infinity, undefined, null]) {
+      expect(formatSidebarTableStatistics({ estimatedRows }, rows)).toBe("");
+    }
   });
 
   it("applies database-scoped MySQL statistics to tree nodes without a schema", () => {

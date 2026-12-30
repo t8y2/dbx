@@ -1083,6 +1083,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Przeszukuj tylko wybraną bazę danych",
     searchExpandedBranchesOnly: "Szukaj tylko w rozwiniętych gałęziach",
     searchInSelectedDatabase: "Szukaj w {name}",
+    splitFilter: "Filtruj wczytane obiekty według nazwy bazy i tabeli, oddzielając wiele słów kluczowych znakiem |",
+    filterDbNames: "Nazwa bazy A|B",
+    filterTableNames: "Nazwa tabeli A|B",
   },
   savedSql: {
     mysqlReplacementScript: "Skrypt zastąpienia MySQL",

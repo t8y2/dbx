@@ -1414,6 +1414,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "ค้นหาเฉพาะฐานข้อมูลที่เลือก",
     searchExpandedBranchesOnly: "ค้นหาเฉพาะในสาขาที่ขยายไว้",
     searchInSelectedDatabase: "ค้นหา {name}",
+    splitFilter: "กรองอ็อบเจกต์ที่โหลดแล้วตามชื่อฐานข้อมูลและชื่อตาราง โดยใช้ | แยกคำค้นหลายคำ",
+    filterDbNames: "ชื่อฐานข้อมูล A|B",
+    filterTableNames: "ชื่อตาราง A|B",
   },
   savedSql: {
     mysqlReplacementScript: "สคริปต์แทนที่ MySQL",

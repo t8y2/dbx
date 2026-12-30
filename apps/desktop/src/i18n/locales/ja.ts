@@ -1513,6 +1513,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "選択したデータベースのみを検索",
     searchExpandedBranchesOnly: "展開中のブランチのみ検索",
     searchInSelectedDatabase: "{name} を検索",
+    splitFilter: "データベース名とテーブル名で読み込み済みのオブジェクトをフィルタします。複数のキーワードは | で区切ります",
+    filterDbNames: "データベース名 A|B",
+    filterTableNames: "テーブル名 A|B",
   },
   savedSql: {
     mysqlReplacementScript: "MySQL 置換スクリプト",

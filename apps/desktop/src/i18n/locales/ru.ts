@@ -1310,6 +1310,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Искать только в выбранной базе данных",
     searchExpandedBranchesOnly: "Искать только в развёрнутых ветках",
     searchInSelectedDatabase: "Поиск {name}",
+    splitFilter: "Фильтровать загруженные объекты по имени базы данных и таблицы; разделяйте несколько ключевых слов символом |",
+    filterDbNames: "Имя БД A|B",
+    filterTableNames: "Имя таблицы A|B",
   },
   savedSql: {
     mysqlReplacementScript: "Скрипт замены MySQL",

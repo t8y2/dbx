@@ -1021,6 +1021,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Hanya cari database yang dipilih",
     searchExpandedBranchesOnly: "Cari hanya di cabang yang diperluas",
     searchInSelectedDatabase: "Cari {name}",
+    splitFilter: "Filter objek yang sudah dimuat berdasarkan nama database dan nama tabel, pisahkan beberapa kata kunci dengan |",
+    filterDbNames: "nama database A|B",
+    filterTableNames: "nama tabel A|B",
   },
   savedSql: {
     mysqlReplacementScript: "Skrip penggantian MySQL",

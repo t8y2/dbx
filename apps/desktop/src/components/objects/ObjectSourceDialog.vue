@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { compilePackagePair, dirtyPackagePage, packageParts, readyPackagePage, type PackagePart, type PackagePage } from "@/lib/table/packageSourcePair";
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Clipboard, Loader2, PencilLine, RefreshCw } from "@lucide/vue";
@@ -165,9 +166,15 @@ const createScopes = computed(() =>
 let loadedSourceKey = "";
 /** May differ from props.objectType after PROCEDURE/FUNCTION/PACKAGE fallback resolution. */
 const resolvedObjectType = ref<ObjectSourceKind>(props.objectType);
+const packageMode = computed(() => (props.databaseType === "oracle" || props.databaseType === "dameng") && (props.objectType === "PACKAGE" || props.objectType === "PACKAGE_BODY"));
+const packagePart = ref<PackagePart>("PACKAGE");
+const otherPage = shallowRef<PackagePage>();
+const compilingPair = ref(false);
+let packageSession = 0;
 let loadSerial = 0;
 let sourceIdentity: SourceIdentitySnapshot | undefined;
 onBeforeUnmount(() => {
+  ++packageSession;
   ++loadSerial;
 });
 
@@ -203,6 +210,10 @@ watch(
       props.focusMember?.signature,
     ] as const,
   () => {
+    ++packageSession;
+    otherPage.value = undefined;
+    compilingPair.value = false;
+    packagePart.value = props.objectType === "PACKAGE_BODY" ? "PACKAGE_BODY" : "PACKAGE";
     triggerDiagnosticOpen.value = false;
     sourceRevealRequest.value = undefined;
     if (props.open) {
@@ -228,7 +239,7 @@ function revealFocusMember(displayed: string) {
 
 async function loadSource(nextEditing = props.initialEditing && canEdit.value, readCreatedTarget = false) {
   const serial = ++loadSerial;
-  const target = { ...props, schema: triggerOwner.value, name: triggerName.value };
+  const target = { ...props, objectType: packageMode.value ? packagePart.value : props.objectType, schema: triggerOwner.value, name: triggerName.value };
   const previouslyExisted = triggerSnapshot.value?.exists;
   const sourceKey = JSON.stringify([target.connectionId, target.database, target.catalog, target.schema, target.name, target.objectType, target.triggerIdentityMode]);
   if (sourceKey !== loadedSourceKey) createProfile.value = undefined;
@@ -282,8 +293,15 @@ async function loadSource(nextEditing = props.initialEditing && canEdit.value, r
       loadedSourceKey = sourceKey;
       return;
     }
-    const { source: result, objectType: resolvedType } = await loadObjectSourceWithRoutineFallback(api.getObjectSource, target.connectionId, target.database, schema, target.name, target.objectType, target.signature, target.relationName);
+    const { source: result, objectType: resolvedType } =
+      packageMode.value && (!props.focusMember || otherPage.value) && (target.objectType === "PACKAGE" || target.objectType === "PACKAGE_BODY")
+        ? { source: await api.getObjectSource(target.connectionId, target.database, schema, target.name, target.objectType), objectType: target.objectType }
+        : await loadObjectSourceWithRoutineFallback(api.getObjectSource, target.connectionId, target.database, schema, target.name, target.objectType, target.signature, target.relationName);
     if (serial !== loadSerial) return;
+    if (packageMode.value) {
+      if (!result.source?.trim()) throw new Error(t("objects.packagePartMissing"));
+      if (resolvedType === "PACKAGE" || resolvedType === "PACKAGE_BODY") packagePart.value = resolvedType;
+    }
     const editableAllowed = result.editable !== false;
     const editable = await buildEditableObjectSource({
       databaseType: target.databaseType,
@@ -391,20 +409,63 @@ function editSource() {
   editing.value = true;
 }
 
+function capturePackagePage(): PackagePage {
+  return { content: content.value, baseline: editableText.value, draft: draft.value, editing: editing.value, editable: sourceEditable.value, error: error.value, saveError: saveError.value, identity: sourceIdentity };
+}
+async function showPackagePage(part: PackagePart) {
+  if (!packageMode.value || part === packagePart.value || loading.value || saving.value) return;
+  const previous = otherPage.value;
+  const nextEditing = editing.value || props.initialEditing;
+  otherPage.value = capturePackagePage();
+  packagePart.value = part;
+  sourceRevealRequest.value = undefined;
+  if (!previous) {
+    await loadSource(nextEditing);
+    return;
+  }
+  ++loadSerial;
+  resolvedObjectType.value = part;
+  content.value = previous.content;
+  editableText.value = previous.baseline;
+  draft.value = previous.draft;
+  editing.value = previous.editing;
+  sourceEditable.value = previous.editable;
+  error.value = previous.error;
+  saveError.value = previous.saveError;
+  sourceIdentity = previous.identity;
+}
+const packageReady = computed(() => packageMode.value && !isReadOnlyConnection.value && !loading.value && !saving.value && !compilingPair.value && readyPackagePage(capturePackagePage()) && readyPackagePage(otherPage.value));
+async function saveBothParts() {
+  if (!packageReady.value || !window.confirm(t("objects.confirmPackagePair"))) return;
+  const session = packageSession;
+  const current = () => session === packageSession && props.open && !isReadOnlyConnection.value;
+  compilingPair.value = true;
+  try {
+    await compilePackagePair(async (part) => {
+      await showPackagePage(part);
+      if (!current() || packagePart.value !== part || !readyPackagePage(capturePackagePage())) return false;
+      return (await saveSource()) === true;
+    }, current);
+  } finally {
+    if (packageSession === session) compilingPair.value = false;
+  }
+}
+
 function cancelEditSource() {
+  if (compilingPair.value) return;
   editing.value = false;
   draft.value = "";
   saveError.value = "";
 }
 
 async function refreshSource() {
-  if (loading.value || saving.value) return;
+  if (loading.value || saving.value || compilingPair.value) return;
   if (!isOracleTrigger.value && editing.value && !window.confirm(t("objects.refreshDiscardConfirm"))) return;
   await loadSource(editing.value && canEdit.value, !!props.createTrigger);
 }
 
 async function saveSource() {
-  if (saving.value || loading.value || !props.open) return;
+  if (saving.value || loading.value || !props.open || (packageMode.value && isReadOnlyConnection.value)) return;
   if (!canEdit.value) {
     toast(t("objects.sourceReadOnly"), 3000);
     return;
@@ -443,6 +504,7 @@ async function saveSource() {
       await loadSource(false);
       return;
     }
+    const originalDraft = draft.value;
     const statements = await buildExecutableObjectSourceStatements({
       databaseType,
       objectType,
@@ -452,11 +514,15 @@ async function saveSource() {
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
     });
     if (serial !== loadSerial) return;
+    if (packageMode.value && !statements.some((sql) => sql.trim())) {
+      saveError.value = t("objects.packageEmptySql");
+      return;
+    }
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType, name });
     const preparedSave = save;
     const executableSql = statements.filter((sql) => sql.trim()).join(";\n");
     const execute = async () => {
-      if (serial !== loadSerial || !props.open) return;
+      if (serial !== loadSerial || !props.open || (packageMode.value && (draft.value !== originalDraft || isReadOnlyConnection.value))) return;
       const release = beginSourceSave(identity);
       try {
         return { operation: await preparedSave() };
@@ -479,7 +545,9 @@ async function saveSource() {
     if (!result || serial !== loadSerial) return;
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     emit("saved");
+    if (packageMode.value && draft.value !== originalDraft) return false;
     await loadSource(false);
+    return !error.value;
   } catch (e: unknown) {
     if (serial === loadSerial) saveError.value = formatObjectSourceSaveError(e, databaseType, objectType, t("objects.postgresViewColumnChangeHint"));
   } finally {
@@ -569,10 +637,11 @@ function openTriggerParent() {
 }
 
 function closeDialog() {
+  if (packageMode.value && (saving.value || compilingPair.value || (hasUnsavedDraft.value && !window.confirm(t("objects.discardPackageDrafts"))))) return;
   emit("update:open", false);
 }
 
-const hasUnsavedDraft = computed(() => editing.value && draft.value !== editableText.value);
+const hasUnsavedDraft = computed(() => (editing.value && draft.value !== editableText.value) || (packageMode.value && dirtyPackagePage(otherPage.value)));
 watch(
   hasUnsavedDraft,
   (dirty) => {
@@ -597,13 +666,19 @@ defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
     @open-source="returnFromTriggerDiagnostics"
     @trigger-result="acceptDiagnosticTriggerResult"
   />
-  <Dialog :open="props.open" @update:open="(value) => emit('update:open', value)">
+  <Dialog :open="props.open" @update:open="(value) => !value && closeDialog()">
     <DialogContent class="h-[min(760px,calc(var(--dbx-viewport-height)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[900px]">
       <DialogHeader>
         <DialogTitle>{{ title }}</DialogTitle>
       </DialogHeader>
 
       <ObjectDependenciesPanel :target="dependencyTarget" v-model:section="section" :open="props.open" @view-sql="viewDependencySql" @open-object="openDependencyObject">
+        <div v-if="packageMode" class="mb-2 flex flex-wrap items-center gap-2">
+          <Button v-for="part in packageParts" :key="part" size="sm" :variant="packagePart === part ? 'default' : 'outline'" :aria-pressed="packagePart === part" :disabled="saving || loading || compilingPair" @click="showPackagePage(part)">
+            {{ t(part === "PACKAGE" ? "objects.packageSpecSource" : "objects.packageBodySource") }}{{ (packagePart === part ? editing && draft !== editableText : dirtyPackagePage(otherPage)) ? " *" : "" }}
+          </Button>
+          <Button size="sm" class="ml-auto" variant="outline" :disabled="!packageReady" :title="t('objects.packagePairHint')" @click="saveBothParts">{{ t("objects.compilePackagePair") }}</Button>
+        </div>
         <div v-if="isOracleTrigger && props.createTrigger" class="shrink-0 space-y-3 border-b pb-3 text-sm" data-trigger-create>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label class="space-y-1">{{ t("eventTrigger.owner") }}<Input v-model="createOwner" :disabled="saving || !!triggerSnapshot?.exists" data-trigger-create-owner /></label>
@@ -639,6 +714,8 @@ defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
         <div v-else-if="editing" class="object-source-dialog-editor flex min-h-0 flex-1 flex-col overflow-hidden rounded border" data-object-source-editor>
           <QueryEditor
             v-model="draft"
+            :key="resolvedObjectType"
+            :read-only="packageMode && (saving || compilingPair || isReadOnlyConnection)"
             :reveal-request="sourceRevealRequest"
             @editor-reveal-consumed="sourceRevealRequest = undefined"
             class="min-h-0 flex-1"
@@ -650,7 +727,7 @@ defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
             :format-dialect="props.formatDialect"
             force-word-wrap
             hide-execution-controls
-            @save="section === 'source' && saveSource()"
+            @save="section === 'source' && !compilingPair && saveSource()"
           />
           <div v-if="saveError" class="shrink-0 whitespace-pre-wrap break-words border-t px-3 py-2 text-xs text-destructive">
             {{ saveError }}
@@ -662,7 +739,7 @@ defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
             v-if="content || !hasRoutineMetadata"
             :reveal-request="sourceRevealRequest"
             @editor-reveal-consumed="sourceRevealRequest = undefined"
-            :key="`${props.connectionId}:${props.database}:${props.schema || ''}:${props.name}:${props.objectType}`"
+            :key="`${props.connectionId}:${props.database}:${props.schema || ''}:${props.name}:${resolvedObjectType}`"
             :model-value="content"
             class="object-source-dialog-editor min-h-0 flex-1 overflow-hidden rounded border"
             :connection-id="props.connectionId"
@@ -703,7 +780,7 @@ defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
           :context-key="JSON.stringify([props.connectionId, props.database, props.catalog])"
           :disabled="saving || loading || !canEdit"
         />
-        <Button v-if="editing && section === 'source'" data-test="object-source-save-db" :disabled="saving || loading || !draft.trim() || isReadOnlyConnection" @click="saveSource">
+        <Button v-if="editing && section === 'source'" data-test="object-source-save-db" :disabled="saving || loading || compilingPair || !draft.trim() || isReadOnlyConnection" @click="saveSource">
           <Loader2 v-if="saving" class="h-4 w-4 animate-spin" />
           {{ t(managedType ? "objects.typeManagementPreviewSave" : "objects.saveSource") }}
         </Button>

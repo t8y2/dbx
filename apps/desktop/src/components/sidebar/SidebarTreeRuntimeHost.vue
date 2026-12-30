@@ -9822,6 +9822,9 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
     if (node.type === "package" || node.type === "package-body") {
+      if ((databaseTypeForNode(node) === "oracle" || databaseTypeForNode(node) === "dameng") && settingsStore.editorSettings.routineSourceOpenMode === "query-tab") {
+        items.push({ label: t("objects.editPackagePair"), action: () => emit("open-object-source", node, true), icon: Pencil });
+      }
       items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
     items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });

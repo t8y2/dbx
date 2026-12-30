@@ -5207,6 +5207,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: "Usunięto {count} indeksów z „{name}”",
     dropIndexesPartialFailure: "Usunięto indeksy: {success}; niepowodzeń: {failed}.",
     createMongoIndexSuccess: "Indeks „{name}” został utworzony w kolekcji „{collection}”",
+    mongoStructureUnavailable: "Dostępne metadane nie wystarczają do wygenerowania pełnego skryptu kolekcji.",
     mongoIndexRefreshFailed: "Nie udało się odświeżyć listy indeksów po wykonaniu operacji: {message}",
     batchDropSuccess: "Usunięto obiektów: {count}",
     batchEmptySuccess: "Wyczyszczono tabel: {count}",
@@ -5349,7 +5350,6 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Kopiuj istniejące reguły filtrowania",
     reconnectConnection: "Połącz ponownie",
     reconnectConnectionConfirm: "Połączyć ponownie z „{name}”? Spowoduje to zastąpienie bieżącej sesji bazy danych i wycofanie niezatwierdzonych transakcji; otwarte karty zapytań i wersje robocze SQL zostaną zachowane.",
-    mongoStructureUnavailable: "Dostępne metadane nie wystarczają do wygenerowania pełnego skryptu kolekcji.",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",

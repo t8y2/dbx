@@ -4799,6 +4799,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: '"{name}" tablosundan {count} dizin silindi',
     dropIndexesPartialFailure: "{success} dizin silindi; {failed} tanesi başarısız oldu.",
     createMongoIndexSuccess: '"{collection}" üzerinde "{name}" dizini oluşturuldu',
+    mongoStructureUnavailable: "Mevcut meta verilerle eksiksiz bir koleksiyon betiği oluşturulamıyor.",
     mongoIndexRefreshFailed: "İşlemden sonra dizin listesi yenilenemedi: {message}",
     batchDropSuccess: "{count} nesne silindi",
     batchEmptySuccess: "{count} tablo boşaltıldı",
@@ -4953,7 +4954,6 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Mevcut filtre kurallarından kopyala",
     reconnectConnection: "Yeniden bağlan",
     reconnectConnectionConfirm: "{name} yeniden bağlansın mı? Bu, geçerli veritabanı oturumunu değiştirir ve işlenmemiş işlemleri geri alır; açık sorgu sekmeleri ve SQL taslakları korunur.",
-    mongoStructureUnavailable: "Mevcut meta verilerle eksiksiz bir koleksiyon betiği oluşturulamıyor.",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

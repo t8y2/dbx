@@ -5160,6 +5160,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: '{count} indeks di-drop dari "{name}"',
     dropIndexesPartialFailure: "{success} indeks di-drop; {failed} gagal.",
     createMongoIndexSuccess: 'Indeks "{name}" dibuat pada "{collection}"',
+    mongoStructureUnavailable: "Metadata yang tersedia tidak cukup untuk membuat skrip koleksi lengkap.",
     mongoIndexRefreshFailed: "Daftar indeks tidak dapat disegarkan setelah operasi: {message}",
     batchDropSuccess: "{count} objek di-drop",
     batchEmptySuccess: "{count} tabel dikosongkan",
@@ -5302,7 +5303,6 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Salin aturan filter yang ada",
     reconnectConnection: "Hubungkan ulang",
     reconnectConnectionConfirm: 'Hubungkan ulang "{name}"? Ini akan mengganti sesi database saat ini dan membatalkan transaksi yang belum di-commit; tab kueri yang terbuka dan draf SQL akan tetap dipertahankan.',
-    mongoStructureUnavailable: "Metadata yang tersedia tidak cukup untuk membuat skrip koleksi lengkap.",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",

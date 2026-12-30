@@ -12914,6 +12914,7 @@ struct TableDdlOptions {
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
+    include_interval_snapshot: bool,
 }
 
 impl TableDdlOptions {
@@ -12922,30 +12923,35 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
+        include_interval_snapshot: false,
     };
     const RELATION_EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        include_interval_snapshot: false,
     };
     const TRANSFER: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        include_interval_snapshot: false,
     };
     const EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        include_interval_snapshot: false,
     };
     const DISPLAY: Self = Self {
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
+        include_interval_snapshot: true,
     };
 }
 
@@ -13551,7 +13557,7 @@ async fn get_table_ddl_once(
     match &pool {
         PoolKind::Mysql(p, _) => mysql_ddl(p, mysql_table_metadata_catalog(database, schema), table).await,
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
-            match opengauss_table_ddl(p, schema, table).await {
+            match opengauss_table_ddl_with_snapshot(p, schema, table, options.include_interval_snapshot).await {
                 Ok(ddl) => Ok(ddl),
                 Err(_) if options.include_partitions => pg_ddl_with_partitions(p, schema, table).await,
                 Err(_) => pg_ddl_compat_first(p, schema, table).await,
@@ -20862,6 +20868,15 @@ fn append_postgres_grant_statement(
 }
 
 pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
+    opengauss_table_ddl_with_snapshot(pool, schema, table, false).await
+}
+
+async fn opengauss_table_ddl_with_snapshot(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    include_interval_snapshot: bool,
+) -> Result<String, String> {
     let (ddl, trigger_definitions) = postgres_metadata_batch!(
         pool,
         async { first_string_cell(db::postgres::execute_query(pool, &opengauss_table_ddl_sql(schema, table)).await?) },
@@ -20887,6 +20902,7 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
     } else {
         db::postgres::get_columns_compat_first(pool, schema, table).await.unwrap_or_default()
     };
+    let interval_partitioned = presence.interval_partitioned;
     let ddl = append_opengauss_missing_comments_with_presence(
         &ddl,
         presence,
@@ -20895,11 +20911,53 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
         table_comment.as_deref(),
         &columns,
     );
-    Ok(append_opengauss_trigger_definitions(ddl, &trigger_definitions))
+    let ddl = append_opengauss_trigger_definitions(ddl, &trigger_definitions);
+    if include_interval_snapshot && interval_partitioned && !schema.is_empty() {
+        // 间隔分区由写入自动创建，原生建表语句只包含初始定义。展示时单独查询当前一级分区。
+        let sql = opengauss_partition_snapshot_sql(schema, table);
+        match db::postgres::execute_query(pool, &sql).await {
+            Ok(result) if !result.truncated && !result.has_more && result.deferred_large_value_cells.is_empty() => {
+                return Ok(append_opengauss_partition_snapshot(ddl, &result.rows));
+            }
+            Ok(_) => log::debug!("[schema][opengauss] incomplete partition snapshot"),
+            Err(error) => log::debug!("[schema][opengauss] partition snapshot unavailable: {error}"),
+        }
+    }
+    Ok(ddl)
+}
+
+fn opengauss_partition_snapshot_sql(schema: &str, table: &str) -> String {
+    let literal = |value: &str| format!("E{}", sql_string(&value.replace('\\', "\\\\")));
+    format!(
+        "SELECT p.relname::text, array_to_string(p.boundaries, ',') \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_partition p ON p.parentid = c.oid AND p.parttype = 'p' \
+         WHERE n.nspname = {} AND c.relname = {} ORDER BY p.boundaries, p.oid",
+        literal(schema),
+        literal(table)
+    )
+}
+
+fn append_opengauss_partition_snapshot(mut ddl: String, rows: &[Vec<serde_json::Value>]) -> String {
+    // 目录信息只作为单行注释展示，不把自动生成的分区写入可执行的初始定义。
+    let single_line = |value: &str| value.replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
+    for row in rows {
+        let Some(name) = row.first().and_then(serde_json::Value::as_str) else { continue };
+        ddl.push_str("\n-- PARTITION ");
+        ddl.push_str(&pg_ident(&single_line(name)));
+        if let Some(bound) = row.get(1).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty()) {
+            ddl.push_str(" VALUES LESS THAN (");
+            ddl.push_str(&sql_string(&single_line(bound)));
+            ddl.push(')');
+        }
+    }
+    ddl
 }
 
 #[derive(Default)]
 struct OpengaussDdlCommentPresence {
+    interval_partitioned: bool,
     has_table_comment: bool,
     declared: HashSet<String>,
     commented: HashSet<String>,
@@ -21027,6 +21085,12 @@ fn opengauss_ddl_comment_presence(ddl: &str, schema: &str, table: &str) -> Openg
                     if let Some(name) = identifier(tokens.get(field_start)) {
                         presence.commented.insert(name);
                     }
+                }
+                _ if depth == 0
+                    && keyword(Some(token), "INTERVAL")
+                    && tokens.get(index + 1) == Some(&Token::LParen) =>
+                {
+                    presence.interval_partitioned = true;
                 }
                 _ if depth == 0 && inline_comment(&tokens, index) => presence.has_table_comment = true,
                 _ => {}

@@ -6090,6 +6090,44 @@ mod tests {
     }
 
     #[test]
+    fn informix_family_server_name_uses_the_drivers_effective_properties() {
+        for (kind, prefix, key) in [
+            (DatabaseType::Informix, "jdbc:informix-sqli", "INFORMIXSERVER"),
+            (DatabaseType::Gbase8s, "jdbc:gbasedbt-sqli", "GBASEDBTSERVER"),
+        ] {
+            let mut config = mysql_config("informix", "secret", None);
+            config.informix_server = "saved".into();
+            config.gbase_server = "saved".into();
+            for db_type in [kind, DatabaseType::Jdbc] {
+                config.db_type = db_type;
+                config.url_params = None;
+                let url = format!("{prefix}://host:9088/db");
+                config.connection_string = Some(format!("{url}:{key}=actual"));
+                assert_eq!(config.informix_family_server_name().as_deref(), Some("actual"));
+                config.connection_string = Some(url.clone());
+                assert_eq!(config.informix_family_server_name(), None);
+                config.connection_string = Some(format!("{url}:{key}=one;{key}=two"));
+                assert_eq!(config.informix_family_server_name(), None);
+                config.connection_string = Some(format!("{url}:{key}=actual"));
+                config.url_params = Some(format!(";{key}=other"));
+                let expected = (db_type != DatabaseType::Jdbc).then_some("actual");
+                assert_eq!(config.informix_family_server_name().as_deref(), expected);
+                config.connection_string = Some(url);
+                let expected = (db_type == DatabaseType::Jdbc).then_some("other");
+                assert_eq!(config.informix_family_server_name().as_deref(), expected);
+            }
+            config.db_type = kind;
+            config.connection_string = Some("__DBX_SAVED_CREDENTIAL__:masked".into());
+            assert_eq!(config.informix_family_server_name(), None);
+            config.connection_string = None;
+            let expected = (kind == DatabaseType::Gbase8s).then_some("other");
+            assert_eq!(config.informix_family_server_name().as_deref(), expected);
+            config.url_params = None;
+            assert_eq!(config.informix_family_server_name().as_deref(), Some("saved"));
+        }
+    }
+
+    #[test]
     fn informix_family_server_name_extracts_server_with_or_without_database_path() {
         for (url, expected) in [
             (

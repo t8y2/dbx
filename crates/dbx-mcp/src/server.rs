@@ -18694,6 +18694,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn informix_custom_url_controls_scoped_read_only_queries_and_cursor_pages() {
+        for (db_type, prefix, key) in [
+            ("informix", "jdbc:informix-sqli", "INFORMIXSERVER"),
+            ("gbase8s", "jdbc:gbasedbt-sqli", "GBASEDBTSERVER"),
+            ("jdbc", "jdbc:informix-sqli", "INFORMIXSERVER"),
+            ("jdbc", "jdbc:gbasedbt-sqli", "GBASEDBTSERVER"),
+        ] {
+            let cursors = QueryCursorStore::new();
+            let server_for = |instance: &str| {
+                let mut conn = connection("db", "db", db_type, "DB_DEFAULT");
+                conn.informix_server = "saved".into();
+                conn.gbase_server = "saved".into();
+                conn.connection_string = Some(format!("{prefix}://dbhost:9088/DB_DEFAULT:{key}={instance}"));
+                let policy = McpGlobalPolicy {
+                    read_only: true,
+                    connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                        connection_id: "db".into(),
+                        read_only: true,
+                        allow_dangerous_sql: false,
+                        execution_mode_configured: true,
+                        execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                        database_scope: dbx_core::storage::McpDatabaseScope::Selected,
+                        allowed_databases: vec!["DB_DEFAULT".into()],
+                        database_policies: Vec::new(),
+                        allow_salesforce_dml: false,
+                    }],
+                    ..Default::default()
+                };
+                let mut snapshot = empty_query_result();
+                snapshot.columns = vec!["id".into()];
+                snapshot.rows = vec![vec![json!(1)], vec![json!(2)]];
+                let backend = Arc::new(FakeBackend {
+                    connections: vec![conn],
+                    policy,
+                    query_result: Some(snapshot),
+                    snapshot_buffered: true,
+                    ..Default::default()
+                });
+                DbxMcpServer::with_runtime_options(backend, McpScope::default(), false)
+                    .with_cursor_store(cursors.clone())
+            };
+            let request = |sql, cursor| {
+                Parameters(ReadOnlyQueryRequest {
+                    selector: selector("db"),
+                    database: None,
+                    sql,
+                    cursor,
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: Some(1),
+                    timeout_secs: None,
+                })
+            };
+            let server = server_for("actual");
+            let sql = |instance: &str| format!("SELECT id FROM DB_DEFAULT@{instance}:OWNER_A.TBL_X");
+            let remote = server.execute_read_only_query(request(Some(sql("saved")), None)).await;
+            assert!(result_text(&remote).contains("DATABASE_OUT_OF_SCOPE"), "{prefix}: {}", result_text(&remote));
+            let first = server.execute_read_only_query(request(Some(sql("actual")), None)).await;
+            assert_ne!(first.is_error, Some(true), "{prefix}: {}", result_text(&first));
+            let cursor = first.structured_content.as_ref().unwrap()["next_cursor"].as_str().unwrap().to_string();
+
+            // 翻页时重新检查原语句的实例归属，拒绝后不能消耗仍然有效的原游标。
+            let changed = server_for("changed");
+            let denied = changed.execute_read_only_query(request(None, Some(cursor.clone()))).await;
+            assert!(result_text(&denied).contains("DATABASE_OUT_OF_SCOPE"), "{prefix}: {}", result_text(&denied));
+            let next = server.execute_read_only_query(request(None, Some(cursor))).await;
+            assert_ne!(next.is_error, Some(true), "{prefix}: {}", result_text(&next));
+            assert_eq!(next.structured_content.unwrap()["result"]["rows"], json!([[2]]));
+        }
+    }
+
+    #[tokio::test]
     async fn informix_and_gbase8s_cross_db_queries_enforce_mcp_scope_and_database_switch_rules() {
         for (id, db_type_str, conn_str) in [
             ("ifx", "informix", None),

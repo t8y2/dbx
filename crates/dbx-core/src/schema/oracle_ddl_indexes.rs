@@ -954,8 +954,14 @@ for line in sys.stdin:
             if mode.startswith('trigger-enrich'): rows = [[" O'w ", 'TR', " O'w ", 'T', 'DISABLED']]
             if mode == 'trigger-enrich-wrong-table': rows[0][4] = 'ENABLED'
             result = {'columns': [], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 0}
+        elif 'ALL_CONS_COLUMNS' in sql:
+            rows = [['OTHER' if mode == 'generated-stale' else 'ID']]
+            result = {'columns': [], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 0}
         elif 'ALL_CONSTRAINTS' in sql:
             rows = [[" O'w ", " C'k ", 'ENABLED', " O'w ", " I'x ", 'T', 'P']]
+            if mode.startswith('generated'):
+                rows[0][1] = 'SYS_C001'
+                rows[0].append('USER NAME' if mode == 'generated-named' else 'GENERATED NAME')
             if mode == 'disabled': rows = [[" O'w ", " C'k ", 'DISABLED', None, None, 'T', 'P']]
             if mode in ('empty', 'ordinary', 'secondary'): rows = []
             if mode == 'missing-index': rows[0][4] = None
@@ -1039,6 +1045,36 @@ for line in sys.stdin:
             for index_type in ["", "LOB", "IOT - TOP", "DOMAIN", "FUNCTION-BASED NORMAL"] {
                 assert!(!is_non_secondary_index(Some(&Value::Null), index_type, oceanbase));
             }
+        }
+    }
+
+    #[test]
+    fn generated_primary_key_matches_ordered_identifiers_only() {
+        let columns = vec![vec![json!("ID")], vec![json!("a\"B")]];
+        assert!(matches_anonymous_primary_key(r#"PRIMARY KEY (id, "a""B") USING INDEX ENABLE"#, &columns));
+        assert!(!matches_anonymous_primary_key(r#"PRIMARY KEY ("a""B", id)"#, &columns));
+        assert!(!matches_anonymous_primary_key("PRIMARY KEY (id)", &columns));
+        assert!(!matches_anonymous_primary_key("id NUMBER PRIMARY KEY", &columns));
+        assert!(!matches_anonymous_primary_key("PRIMARY KEY (id)", &[]));
+    }
+
+    #[tokio::test]
+    async fn generated_primary_key_is_bound_only_to_matching_oracle_columns() {
+        let source = r#"CREATE TABLE "T" ("ID" NUMBER NOT NULL ENABLE,
+            PRIMARY KEY ("ID") USING INDEX ENABLE) NOCOMPRESS;"#;
+        let (_directory, state) = fixture("generated").await;
+        let output =
+            separate_table_ddl_indexes_core(&state, "conn", "demo", OWNER, "T", source, Some(OWNER)).await.unwrap();
+        assert_eq!(output.matches("CREATE /*").count(), 1);
+        assert_eq!(output.matches("PRIMARY KEY").count(), 1);
+        assert!(output.contains(r#"CONSTRAINT "SYS_C001" PRIMARY KEY ("ID")"#));
+        assert!(output.contains(r#"USING INDEX " O'w "." I'x " ENABLE"#));
+        assert!(output.contains("NOCOMPRESS"));
+        for mode in ["generated-stale", "generated-named"] {
+            let (_directory, state) = fixture(mode).await;
+            assert!(separate_table_ddl_indexes_core(&state, "conn", "demo", OWNER, "T", source, Some(OWNER))
+                .await
+                .is_err());
         }
     }
 

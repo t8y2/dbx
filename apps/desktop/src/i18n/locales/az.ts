@@ -11368,6 +11368,7 @@ export default withEnglishFallback({
     resendMessage: "Yenidən göndər",
     payloadCopied: "Kopyalandı",
     dlqConsumerGroupPlaceholder: "İstehlakçı qrupu (istəyə bağlı)",
+    filterLoadedHelp: "Yalnız yüklənmiş mesajlarda axtarış aparılır. Sürüşmə, mesaj ID-si, açar, bölmə, dərc vaxtı, başlıqlar və mətn yoxlanılır. Böyük və kiçik hərflər fərqləndirilmir.",
   },
   mqMonitoring: {
     title: "Monitorinq",

@@ -13630,6 +13630,7 @@ export default withEnglishFallback({
     kafkaProtoInvalid: "Não foi possível ler o esquema. Escolha um único arquivo .proto com definições de mensagens e sem importações.",
     kafkaProtoMismatch: "Nenhum campo foi decodificado. Verifique o tipo de mensagem e o valor original.",
     kafkaProtoLimit: "Limite de tamanho ou tempo da visualização excedido. O tamanho máximo é de 256 KiB para o esquema e 1 MiB para a mensagem.",
+    filterLoadedHelp: "Pesquisa apenas nas mensagens carregadas, sem diferenciar maiúsculas de minúsculas. Inclui offset, ID, chave, partição, hora de publicação, cabeçalhos e corpo.",
     filterLoadedPlaceholder: "Filtrar mensagens carregadas",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "Nenhuma mensagem carregada corresponde a este filtro",

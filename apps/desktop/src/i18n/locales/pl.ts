@@ -12269,6 +12269,7 @@ export default withEnglishFallback({
     resendMessage: "Wyślij ponownie",
     payloadCopied: "Skopiowano",
     dlqConsumerGroupPlaceholder: "Grupa konsumentów (opcjonalnie)",
+    filterLoadedHelp: "Przeszukuj tylko wczytane wiadomości. Wyszukiwanie obejmuje przesunięcie, identyfikator wiadomości, klucz, partycję, czas publikacji, nagłówki i treść bez rozróżniania wielkości liter.",
   },
   mqMonitoring: {
     title: "Monitorowanie",

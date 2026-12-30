@@ -13656,6 +13656,7 @@ export default withEnglishFallback({
     kafkaProtoInvalid: "定義を読み込めません。メッセージの定義を含み、import を使わない単一の .proto ファイルを選択してください。",
     kafkaProtoMismatch: "フィールドをデコードできません。メッセージ型と元の値を確認してください。",
     kafkaProtoLimit: "サイズまたは処理時間の上限を超えました。定義ファイルは 256 KiB、メッセージは 1 MiB までです。",
+    filterLoadedHelp: "読み込み済みのメッセージのみを対象に、オフセット、メッセージ ID、キー、パーティション、公開時刻、ヘッダー、本文を大文字と小文字を区別せずに検索します。",
     filterLoadedPlaceholder: "読み込み済みメッセージを絞り込む",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "このフィルターに一致する読み込み済みメッセージはありません",

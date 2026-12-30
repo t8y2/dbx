@@ -12937,6 +12937,7 @@ export default withEnglishFallback({
     kafkaProtoInvalid: "스키마를 읽을 수 없습니다. 메시지 정의가 포함되고 import가 없는 단일 .proto 파일을 선택하세요.",
     kafkaProtoMismatch: "디코딩된 필드가 없습니다. 메시지 유형과 원래 값을 확인하세요.",
     kafkaProtoLimit: "미리 보기 크기 또는 시간 제한을 초과했습니다. 스키마는 최대 256 KiB, 메시지는 최대 1 MiB입니다.",
+    filterLoadedHelp: "불러온 메시지의 오프셋, 메시지 ID, 키, 파티션, 게시 시간, 헤더 및 본문만 대소문자 구분 없이 검색합니다.",
     filterLoadedPlaceholder: "불러온 메시지 필터링",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "이 필터와 일치하는 불러온 메시지가 없습니다",

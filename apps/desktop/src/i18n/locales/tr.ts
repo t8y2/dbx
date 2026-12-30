@@ -11273,6 +11273,7 @@ export default withEnglishFallback({
     resendMessage: "Yeniden gönder",
     payloadCopied: "Kopyalandı",
     dlqConsumerGroupPlaceholder: "Tüketici grubu (isteğe bağlı)",
+    filterLoadedHelp: "Yalnızca yüklenen iletilerde arama yapılır. Konum, ileti kimliği, anahtar, bölüm, yayımlanma zamanı, üst bilgiler ve gövde büyük ve küçük harf ayrımı olmadan taranır.",
   },
   mqMonitoring: {
     title: "İzleme",

@@ -14335,6 +14335,7 @@ export default {
     kafkaProtoInvalid: "Cannot read the schema. Choose a single .proto file with message definitions and no imports.",
     kafkaProtoMismatch: "No fields could be decoded. Check the message type and raw value.",
     kafkaProtoLimit: "Preview size or time limit exceeded. Maximum schema size is 256 KiB and maximum message size is 1 MiB.",
+    filterLoadedHelp: "Search loaded messages only. Matches offset, message ID, key, partition, publish time, headers and body, ignoring case.",
     filterLoadedPlaceholder: "Filter loaded messages",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "No loaded messages match this filter",

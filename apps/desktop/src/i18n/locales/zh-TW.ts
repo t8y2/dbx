@@ -13201,6 +13201,7 @@ export default withEnglishFallback({
     kafkaProtoInvalid: "無法讀取定義。請選擇包含訊息定義且不依賴 import 的單一 .proto 檔案。",
     kafkaProtoMismatch: "無法解碼任何欄位，請檢查訊息類型和原始內容。",
     kafkaProtoLimit: "預覽超過大小或處理時間限制。定義檔上限為 256 KiB，訊息上限為 1 MiB。",
+    filterLoadedHelp: "只篩選已載入的訊息，不區分大小寫。比對偏移量、訊息 ID、鍵、分割區、發佈時間、標頭與內文。",
     filterLoadedPlaceholder: "篩選已載入訊息",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "沒有已載入訊息符合目前篩選條件",

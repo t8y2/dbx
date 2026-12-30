@@ -13573,6 +13573,7 @@ export default withEnglishFallback({
     startTimestamp: "Heure de début",
     timestampRequired: "Choisissez une heure de début, ou sélectionnez une autre position de départ.",
     unixSeconds: "Secondes Unix",
+    filterLoadedHelp: "La recherche porte uniquement sur les messages chargés, sans distinction de casse. Elle couvre le décalage, l’ID du message, la clé, la partition, l’heure de publication, les en-têtes et le corps.",
   },
   mqMonitoring: {
     title: "Surveillance",

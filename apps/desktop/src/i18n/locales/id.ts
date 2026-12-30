@@ -12215,6 +12215,7 @@ export default withEnglishFallback({
     resendMessage: "Kirim ulang",
     payloadCopied: "Disalin",
     dlqConsumerGroupPlaceholder: "Consumer group (opsional)",
+    filterLoadedHelp: "Cari hanya pada pesan yang sudah dimuat. Pencarian mencakup offset, ID pesan, kunci, partisi, waktu publikasi, header, dan isi pesan tanpa membedakan huruf besar dan kecil.",
   },
   mqMonitoring: {
     title: "Pemantauan",

@@ -14287,6 +14287,7 @@ export default withEnglishFallback({
     kafkaProtoInvalid: "无法读取定义。请选择包含消息定义且不依赖 import 的单个 .proto 文件。",
     kafkaProtoMismatch: "未解出可识别的字段，请核对消息类型和原始内容。",
     kafkaProtoLimit: "预览超出大小或处理时间限制。定义文件最大 256 KiB，消息最大 1 MiB。",
+    filterLoadedHelp: "仅筛选已加载的消息，不区分大小写。匹配偏移量、消息 ID、键、分区、发布时间、消息头和正文。",
     filterLoadedPlaceholder: "筛选已加载消息",
     filterLoadedCount: "{matched} / {loaded}",
     noMatchingMessages: "没有已加载消息符合当前筛选条件",

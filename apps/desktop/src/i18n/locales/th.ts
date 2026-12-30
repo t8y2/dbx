@@ -14856,6 +14856,7 @@ export default withEnglishFallback({
     payloadCopied: "คัดลอกแล้ว",
     dlqConsumerGroupPlaceholder: "Consumer Group (ไม่บังคับ)",
     decodePayload: "ถอดรหัส",
+    filterLoadedHelp: "ค้นหาเฉพาะข้อความที่โหลดแล้วโดยไม่แยกตัวพิมพ์เล็กและตัวพิมพ์ใหญ่ ค้นหาได้จากออฟเซ็ต ID ข้อความ คีย์ พาร์ทิชัน เวลาเผยแพร่ ส่วนหัว และเนื้อหา",
   },
   mqMonitoring: {
     title: "การตรวจสอบ",

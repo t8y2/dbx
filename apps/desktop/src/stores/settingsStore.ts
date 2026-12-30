@@ -1178,6 +1178,7 @@ export interface EditorSettings {
   completionAutoActivationDelayDefaultVersion: number;
   wordWrap: boolean;
   showWhitespace: boolean;
+  showIndentGuides: boolean;
   tableDdlWordWrap: boolean;
   ddlOpenMode: "dialog" | "tab";
   ddlDisplayMode: DdlDisplayMode;
@@ -1692,6 +1693,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
   wordWrap: false,
   showWhitespace: false,
+  showIndentGuides: false,
   tableDdlWordWrap: true,
   ddlOpenMode: "dialog",
   ddlDisplayMode: DEFAULT_DDL_DISPLAY_MODE,
@@ -2570,6 +2572,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     completionAutoActivationDelayDefaultVersion,
     wordWrap: settings.wordWrap ?? DEFAULT_EDITOR_SETTINGS.wordWrap,
     showWhitespace: typeof settings.showWhitespace === "boolean" ? settings.showWhitespace : DEFAULT_EDITOR_SETTINGS.showWhitespace,
+    showIndentGuides: typeof settings.showIndentGuides === "boolean" ? settings.showIndentGuides : DEFAULT_EDITOR_SETTINGS.showIndentGuides,
     tableDdlWordWrap: typeof settings.tableDdlWordWrap === "boolean" ? settings.tableDdlWordWrap : DEFAULT_EDITOR_SETTINGS.tableDdlWordWrap,
     includeDdlStorage: typeof settings.includeDdlStorage === "boolean" ? settings.includeDdlStorage : typeof legacyExcludeDdlStorage === "boolean" ? !legacyExcludeDdlStorage : DEFAULT_EDITOR_SETTINGS.includeDdlStorage,
     compactDdlSql: typeof settings.compactDdlSql === "boolean" ? settings.compactDdlSql : DEFAULT_EDITOR_SETTINGS.compactDdlSql,
@@ -3662,6 +3665,7 @@ export const useSettingsStore = defineStore("settings", () => {
     }
     if (partial.wordWrap !== undefined) editorSettings.value.wordWrap = partial.wordWrap;
     if (partial.showWhitespace !== undefined) editorSettings.value.showWhitespace = partial.showWhitespace === true;
+    if (partial.showIndentGuides !== undefined) editorSettings.value.showIndentGuides = partial.showIndentGuides === true;
     if (partial.tableDdlWordWrap !== undefined) editorSettings.value.tableDdlWordWrap = partial.tableDdlWordWrap === true;
     if (partial.includeDdlStorage !== undefined) editorSettings.value.includeDdlStorage = partial.includeDdlStorage === true;
     if (partial.compactDdlSql !== undefined) editorSettings.value.compactDdlSql = partial.compactDdlSql === true;

@@ -12348,6 +12348,8 @@ export default {
     previewStatementRunButton: "Preview statement run button",
     wordWrap: "Word wrap",
     wordWrapDescription: "Wrap long lines within the editor width",
+    showIndentGuides: "Show indentation guides",
+    showIndentGuidesDescription: "Use the SQL formatter’s indent width to show nesting levels in procedures and other SQL.",
     showWhitespace: "Show whitespace",
     showWhitespaceDescription: "Show spaces as · and tabs as → in the SQL editor. Only the display changes, not the SQL text.",
     ddlOpenMode: "DDL open mode",

@@ -939,6 +939,7 @@ const completionTriggerModeDescription = computed(() => {
 });
 const editWordWrap = ref(settingsStore.editorSettings.wordWrap);
 const editShowWhitespace = ref(settingsStore.editorSettings.showWhitespace);
+const editShowIndentGuides = ref(settingsStore.editorSettings.showIndentGuides);
 const editDdlOpenMode = ref<EditorSettings["ddlOpenMode"]>(settingsStore.editorSettings.ddlOpenMode);
 const editDdlDisplayMode = ref<EditorSettings["ddlDisplayMode"]>(settingsStore.editorSettings.ddlDisplayMode);
 const editVimModeEnabled = ref(settingsStore.editorSettings.vimModeEnabled);
@@ -1546,6 +1547,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     excludedCompletionItems: normalizeExcludedCompletionItems(editExcludedCompletionItems.value),
     wordWrap: editWordWrap.value,
     showWhitespace: editShowWhitespace.value,
+    showIndentGuides: editShowIndentGuides.value,
     ddlOpenMode: editDdlOpenMode.value,
     ddlDisplayMode: editDdlDisplayMode.value,
     vimModeEnabled: editVimModeEnabled.value,
@@ -2446,6 +2448,7 @@ function syncEditorSettingsDraftFromStore() {
   editExcludedCompletionItems.value = settingsStore.editorSettings.excludedCompletionItems.join("\n");
   editWordWrap.value = settingsStore.editorSettings.wordWrap;
   editShowWhitespace.value = settingsStore.editorSettings.showWhitespace;
+  editShowIndentGuides.value = settingsStore.editorSettings.showIndentGuides;
   editDdlOpenMode.value = settingsStore.editorSettings.ddlOpenMode;
   editDdlDisplayMode.value = settingsStore.editorSettings.ddlDisplayMode;
   editVimModeEnabled.value = settingsStore.editorSettings.vimModeEnabled;
@@ -2680,6 +2683,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs,
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
+  showIndentGuides: editShowIndentGuides,
   ddlOpenMode: editDdlOpenMode,
   ddlDisplayMode: editDdlDisplayMode,
   vimModeEnabled: editVimModeEnabled,
@@ -3403,6 +3407,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editExcludedCompletionItems.value = DEFAULT_EDITOR_SETTINGS.excludedCompletionItems.join("\n");
     editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
     editShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.showWhitespace;
+    editShowIndentGuides.value = DEFAULT_EDITOR_SETTINGS.showIndentGuides;
     editDdlOpenMode.value = DEFAULT_EDITOR_SETTINGS.ddlOpenMode;
     editDdlDisplayMode.value = DEFAULT_EDITOR_SETTINGS.ddlDisplayMode;
     editVimModeEnabled.value = DEFAULT_EDITOR_SETTINGS.vimModeEnabled;
@@ -3666,6 +3671,7 @@ function resetAllDefaults() {
   editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
   editShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.showWhitespace;
+  editShowIndentGuides.value = DEFAULT_EDITOR_SETTINGS.showIndentGuides;
   editDdlOpenMode.value = DEFAULT_EDITOR_SETTINGS.ddlOpenMode;
   editDdlDisplayMode.value = DEFAULT_EDITOR_SETTINGS.ddlDisplayMode;
   editVimModeEnabled.value = DEFAULT_EDITOR_SETTINGS.vimModeEnabled;
@@ -10263,6 +10269,16 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-show-whitespace" v-model="editShowWhitespace" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-show-indent-guides">{{ t("settings.showIndentGuides") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.showIndentGuidesDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-show-indent-guides" v-model="editShowIndentGuides" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

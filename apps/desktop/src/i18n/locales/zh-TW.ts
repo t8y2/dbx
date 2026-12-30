@@ -9870,6 +9870,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "預覽語句執行按鈕",
     wordWrap: "自動換行",
     wordWrapDescription: "長內容在編輯器寬度內自動折行顯示",
+    showIndentGuides: "顯示縮排參考線",
+    showIndentGuidesDescription: "依SQL格式化設定的縮排寬度標示各層縮排，方便檢視預存程序的巢狀結構。",
     showWhitespace: "顯示空白字元",
     showWhitespaceDescription: "在 SQL 編輯器中將空格顯示為 ·，定位字元顯示為 →。僅影響顯示，不改變 SQL 文字。",
     ddlOpenMode: "DDL 開啟方式",

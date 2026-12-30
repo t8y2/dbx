@@ -12300,6 +12300,8 @@ export default withEnglishFallback({
     previewStatementRunButton: "预览语句执行按钮",
     wordWrap: "自动换行",
     wordWrapDescription: "长内容在编辑器宽度内自动折行显示",
+    showIndentGuides: "显示缩进参考线",
+    showIndentGuidesDescription: "按SQL格式化设置中的缩进宽度标出每一层缩进，便于查看存储过程的嵌套层级。",
     showWhitespace: "显示空白字符",
     showWhitespaceDescription: "在 SQL 编辑器中将空格显示为 ·，制表符显示为 →。仅影响显示，不改变 SQL 文本。",
     ddlOpenMode: "查看 DDL 打开方式",

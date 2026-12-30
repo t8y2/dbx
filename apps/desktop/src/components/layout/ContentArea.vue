@@ -4233,6 +4233,7 @@ defineExpose({
           v-model:sort-direction="activeTab.resultSortDirection"
           v-model:sort-mode="activeTab.resultSortMode"
           :initial-order-by-input="activeTab.orderByInput"
+          :initial-structured-order-by-input="activeTab.structuredOrderByInput ?? ''"
           :sql="activeTab.sql"
           :page-sql="activeTab.resultPageSql || activeTab.sql"
           :loading="activeTab.isExecuting"

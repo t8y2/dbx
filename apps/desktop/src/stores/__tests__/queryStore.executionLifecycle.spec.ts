@@ -219,6 +219,21 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns?.every((run) => !run.queryAnalysis && !run.tableMeta)).toBe(true);
   });
 
+  it("clears the mirrored database order if a secondary sort column disappears", () => {
+    const { store, id, tab } = setup();
+    tab.mode = "data";
+    tab.resultSortColumn = "dept";
+    tab.resultSortColumnIndex = 0;
+    tab.resultSortDirection = "asc";
+    tab.resultSortMode = "database";
+    tab.structuredOrderByInput = '"dept" ASC, "amount" DESC';
+    store.setTableMeta(id, { database: "db", tableName: "orders", columns: [{ name: "dept", data_type: "int", is_nullable: false, column_default: null, is_primary_key: false, extra: null }], primaryKeys: [] });
+    expect(tab.structuredOrderByInput).toBeUndefined();
+    expect(tab.resultSortColumn).toBeUndefined();
+    expect(tab.resultSortDirection).toBeUndefined();
+    expect(tab.resultSortMode).toBeUndefined();
+  });
+
   it.each([
     ["mysql", "CREATE TEMPORARY TABLE session_data (id INT)", false, false],
     ["mysql", "SELECT 1; SET SESSION sql_mode = 'ANSI'", false, false],

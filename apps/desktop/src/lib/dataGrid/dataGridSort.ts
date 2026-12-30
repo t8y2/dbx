@@ -41,12 +41,23 @@ interface SimpleDataGridOrderBy {
   quoted: boolean;
 }
 
-function parseSimpleDataGridOrderBy(orderBy: string | undefined): SimpleDataGridOrderBy | undefined {
-  const match = orderBy?.trim().match(/^((?:n\.)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])+\]|[A-Za-z_][A-Za-z0-9_$]*))\s+(?:ASC|DESC)$/i);
-  if (!match) return undefined;
-  let identifier = match[1]!;
-  if (/^n\./i.test(identifier)) identifier = identifier.slice(2);
-  const direction = orderBy!.trim().toLocaleLowerCase().endsWith(" desc") ? "desc" : "asc";
+// Only recognize complete lists of generated keys. Complex manual expressions
+// must survive schema refreshes untouched, even if the first key looks simple.
+function parseSimpleDataGridOrderBy(orderBy: string | undefined): SimpleDataGridOrderBy[] | undefined {
+  const input = orderBy?.trim();
+  if (!input) return undefined;
+  const term = /\s*((?:n\.)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])+\]|[A-Za-z_][A-Za-z0-9_$]*))\s+(ASC|DESC)\s*(,|$)/iy;
+  const keys: SimpleDataGridOrderBy[] = [];
+  while (term.lastIndex < input.length) {
+    const match = term.exec(input);
+    if (!match) return undefined;
+    keys.push(simpleDataGridOrderByKey(match[1]!.replace(/^n\./i, ""), match[2]!.toLowerCase() as DataGridSortDirection));
+    if (!match[3]) return keys;
+  }
+  return undefined;
+}
+
+function simpleDataGridOrderByKey(identifier: string, direction: DataGridSortDirection): SimpleDataGridOrderBy {
   if (identifier.startsWith('"')) return { column: identifier.slice(1, -1).replace(/""/g, '"'), direction, quoted: true };
   if (identifier.startsWith("`")) return { column: identifier.slice(1, -1).replace(/``/g, "`"), direction, quoted: true };
   if (identifier.startsWith("[")) return { column: identifier.slice(1, -1).replace(/\]\]/g, "]"), direction, quoted: true };
@@ -58,18 +69,18 @@ function simpleDataGridColumnMatches(orderBy: SimpleDataGridOrderBy, column: str
 }
 
 export function simpleDataGridOrderByColumn(orderBy: string | undefined): string | undefined {
-  return parseSimpleDataGridOrderBy(orderBy)?.column;
+  const keys = parseSimpleDataGridOrderBy(orderBy);
+  return keys?.length === 1 ? keys[0]!.column : undefined;
 }
 
 export function simpleDataGridOrderByReferencesMissingColumn(orderBy: string | undefined, columns: readonly string[]): boolean {
   const parsed = parseSimpleDataGridOrderBy(orderBy);
-  if (!parsed) return false;
-  return !columns.some((column) => simpleDataGridColumnMatches(parsed, column));
+  return parsed?.some((key) => !columns.some((column) => simpleDataGridColumnMatches(key, column))) ?? false;
 }
 
 export function simpleDataGridOrderByMatchesSort(orderBy: string | undefined, column: string | null | undefined, direction: DataGridSortDirection | null | undefined): boolean {
   if (!column || !direction) return false;
-  const parsed = parseSimpleDataGridOrderBy(orderBy);
+  const parsed = parseSimpleDataGridOrderBy(orderBy)?.[0];
   return !!parsed && parsed.direction === direction && simpleDataGridColumnMatches(parsed, column);
 }
 

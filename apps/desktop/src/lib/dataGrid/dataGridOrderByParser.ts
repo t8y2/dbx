@@ -35,3 +35,10 @@ export function parseDataGridOrderByInput(input: string, columns: readonly strin
   }
   return rules;
 }
+
+/** Shift-click keeps existing precedence and toggles a matching key in place. */
+export function extendDataGridOrderBy(rules: readonly SortRule[], columnName: string): SortRule[] {
+  const position = rules.findIndex((rule) => rule.columnName === columnName);
+  if (position < 0) return [...rules, { columnName, direction: "asc" }];
+  return rules.map((rule, index) => (index === position ? { ...rule, direction: rule.direction === "asc" ? "desc" : "asc" } : rule));
+}

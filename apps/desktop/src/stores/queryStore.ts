@@ -7019,7 +7019,9 @@ export const useQueryStore = defineStore("query", () => {
       columns.map((column) => column.name),
     );
     if (!structuredSortMissing && !simpleOrderMissing && !structuredOrderMissing) return false;
-    if (structuredSortMissing) {
+    // A still-valid primary indicator is also stale when a secondary key
+    // was dropped. Otherwise a refresh silently reintroduces a one-key sort.
+    if (structuredSortMissing || ((simpleOrderMissing || structuredOrderMissing) && (tab.resultSortMode ?? "database") === "database")) {
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;

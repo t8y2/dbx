@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser";
+import { extendDataGridOrderBy, parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser";
 
 describe("parseDataGridOrderByInput", () => {
   const columns = ["ID", "Name", "name", "Status"];
@@ -24,4 +24,16 @@ describe("parseDataGridOrderByInput", () => {
     expect(parseDataGridOrderByInput("ID DESC NULLS LAST", columns, "postgres")).toBeUndefined();
     expect(parseDataGridOrderByInput("ID DESC -- comment", columns, "mysql")).toBeUndefined();
   });
+});
+
+it("preserves the database sort chain and toggles the original priority without changing the draft", () => {
+  const before = parseDataGridOrderByInput('"id" DESC, "A,B"', ["id", "A,B", "amount"], "postgres")!;
+  const next = extendDataGridOrderBy(extendDataGridOrderBy(before, "amount"), "A,B");
+  expect(next).toEqual([
+    { columnName: "id", direction: "desc" },
+    { columnName: "A,B", direction: "desc" },
+    { columnName: "amount", direction: "asc" },
+  ]);
+  expect(before[1].direction).toBe("asc");
+  expect(extendDataGridOrderBy(next, "id")[0].direction).toBe("asc");
 });

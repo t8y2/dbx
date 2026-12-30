@@ -61,6 +61,8 @@ const backend = vi.hoisted(() => ({
   sessionCredentialStatus: vi.fn(),
   connectionDatabaseInfo: vi.fn(),
   listSchemas: vi.fn(),
+  listDorisCatalogs: vi.fn(),
+  listDorisCatalogDatabases: vi.fn(),
   checkConnectionHealth: vi.fn(),
   mongoAggregateDocuments: vi.fn(),
   mongoListIndexSpecs: vi.fn(),
@@ -95,6 +97,8 @@ describe("connectionStore completion persistence", () => {
     backend.sessionCredentialStatus.mockReset().mockResolvedValue(false);
     backend.connectionDatabaseInfo.mockReset().mockResolvedValue(undefined);
     backend.listSchemas.mockReset().mockResolvedValue(["public"]);
+    backend.listDorisCatalogs.mockReset().mockResolvedValue([]);
+    backend.listDorisCatalogDatabases.mockReset().mockResolvedValue([]);
     backend.checkConnectionHealth.mockReset().mockResolvedValue(undefined);
   });
 
@@ -149,6 +153,52 @@ describe("connectionStore completion persistence", () => {
     expect(columns.map((column) => column.name)).toContain("new_column");
     await store.refreshCompletionColumns(id, "app", "users");
     expect(getColumns).toHaveBeenCalledOnce();
+  });
+
+  it("uses the StarRocks catalog tree after password cancellation and refreshes it after login", async () => {
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), driver_profile: "starrocks", save_password: false };
+    const { id } = config;
+    store.connections = [config];
+    store.treeNodes = [
+      {
+        id,
+        label: config.name,
+        type: "connection",
+        connectionId: id,
+        children: [
+          {
+            id: "hive",
+            label: "hive",
+            type: "doris-catalog",
+            connectionId: id,
+            catalog: "hive",
+            catalogType: "Hive",
+            children: [{ id: "ods", label: "ods", type: "database", connectionId: id, catalog: "hive", database: "ods" }],
+          },
+        ],
+      },
+    ];
+    const prompt = vi.spyOn(useConnectionPasswordPromptStore(), "requestPassword").mockResolvedValue(null);
+    await expect(store.ensureConnected(id)).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    backend.sessionCredentialStatus.mockClear();
+
+    await expect(store.refreshCompletionCatalogs(id)).resolves.toMatchObject([{ name: "hive" }]);
+    await expect(store.refreshCompletionDatabases(id, "HIVE")).resolves.toEqual(["ods"]);
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(store.connectionErrors[id]).toBeUndefined();
+    for (const read of [backend.sessionCredentialStatus, backend.connectDb, backend.listDorisCatalogs, backend.listDorisCatalogDatabases]) expect(read).not.toHaveBeenCalled();
+
+    prompt.mockResolvedValue({ password: "once", rememberPassword: false });
+    await store.ensureConnected(id);
+    backend.listDorisCatalogs.mockResolvedValueOnce([
+      { name: "hive", catalog_type: "Hive" },
+      { name: "iceberg", catalog_type: "Iceberg" },
+    ]);
+    backend.listDorisCatalogDatabases.mockResolvedValueOnce([{ name: "dw" }]);
+    await expect(store.listCompletionCatalogs(id)).resolves.toMatchObject([{ name: "hive" }, { name: "iceberg" }]);
+    await expect(store.listCompletionDatabases(id, "HIVE")).resolves.toEqual(["dw"]);
+    expect(backend.listDorisCatalogDatabases).toHaveBeenCalledWith(id, "hive");
   });
 
   it("respects an explicit disconnect even when the connection also needs a password", async () => {

@@ -1632,9 +1632,9 @@ export interface IndexInfo {
   comment?: string | null;
   /** Parallel to `columns`: true at index i means columns[i] is a raw expression, not a plain column name. */
   key_is_expression?: boolean[] | null;
-  /** Parallel to `columns`: Oracle-family key ordering (`ASC` or `DESC`). */
+  /** Parallel to `columns`: MySQL or Oracle-family key ordering (`ASC` or `DESC`). */
   key_directions?: string[] | null;
-  /** Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
+  /** MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
   visibility?: string | null;
   /** True only when expression, direction and visibility metadata are aligned and complete. */
   key_metadata_complete?: boolean;
@@ -1946,6 +1946,8 @@ export interface QueryResult {
     value_ref?: string;
     pending_decode?: boolean;
   }>;
+  /** Missing means unknown storage types. An empty list confirms no BLOBs. */
+  raw_blob_cells?: Array<{ row_index: number; column_index: number; hex: string | null }>;
   /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
   raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
   /** Frontend-only original result connection, independent of the currently active tab. */
@@ -2611,6 +2613,7 @@ export interface PgPartitionNode {
   isLeaf: boolean;
   rowEstimate?: number;
   totalBytes?: number;
+  tablespace?: string;
   children: PgPartitionNode[];
 }
 
@@ -2746,6 +2749,8 @@ export interface TableStructureEditorDraft {
   originalTableOwner?: string;
   columns: import("@/lib/table/tableStructureEditorSql").EditableStructureColumn[];
   indexes: import("@/lib/table/tableStructureEditorSql").EditableStructureIndex[];
+  /** Ordered primary-key column draft ids (#17603); omitted by older drafts. */
+  primaryKeyOrder?: string[];
   foreignKeys: import("@/lib/table/tableStructureEditorSql").EditableStructureForeignKey[];
   constraints?: ConstraintInfo[];
   existingPrimaryKey?: NonNullable<import("@/lib/table/tableStructureEditorSql").BuildTableStructureChangeSqlOptions["primaryKeyChange"]>;
@@ -2891,6 +2896,11 @@ export interface DatabaseSearchTabState {
   nextTableIndex: number;
   activeKeyword: string;
   activePerTableLimit: number;
+}
+
+export interface DdlViewerColumn {
+  name: string;
+  quoted: boolean;
 }
 
 export interface QueryTab extends ResultPayload, ResultViewState, ResultResidency {
@@ -3147,6 +3157,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     schema?: string;
     explicitOwner?: string;
     tableName: string;
+    column?: DdlViewerColumn;
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;

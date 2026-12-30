@@ -122,7 +122,7 @@ import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType
 import { getCachedTableMetadata, loadTableColumns, loadTableIndexes, loadTableMetadata, loadTableMetadataForExport, tableMetadataToDataTabMeta, updateCachedTableMetadataType, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { resolveCapturedLegacyLargeValueCells, type CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
-import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -514,6 +514,7 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     spatial_columns: spatial_columns.length > 0 ? spatial_columns : undefined,
     spatial_values: appendParallelValues(previous.spatial_values, segment.spatial_values),
     large_value_cells: appendLargeValueCells(previous.large_value_cells, segment.large_value_cells, previous.rows.length, appendedRowCount),
+    raw_blob_cells: previous.raw_blob_cells && segment.raw_blob_cells ? (appendIndexedResultCells(previous.raw_blob_cells, segment.raw_blob_cells, previous.rows.length, appendedRowCount) ?? []) : undefined,
     raw_key_cells: appendIndexedResultCells(previous.raw_key_cells, segment.raw_key_cells, previous.rows.length, appendedRowCount),
     large_value_context: segment.large_value_context ?? previous.large_value_context,
     large_value_refs: [
@@ -3545,6 +3546,7 @@ export const useQueryStore = defineStore("query", () => {
     const schema = ddlViewer.schema;
     const explicitOwner = ddlViewer.explicitOwner;
     const tableName = ddlViewer.tableName;
+    const column = ddlViewer.column;
     const objectType = ddlViewer.objectType;
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
@@ -3559,6 +3561,7 @@ export const useQueryStore = defineStore("query", () => {
         ddlViewer.schema === schema &&
         ddlViewer.explicitOwner === explicitOwner &&
         ddlViewer.tableName === tableName &&
+        ddlViewer.column === column &&
         ddlViewer.objectType === objectType
       );
     };
@@ -3575,7 +3578,7 @@ export const useQueryStore = defineStore("query", () => {
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
         const identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
         const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
-        const { ddl } = await loadObjectDdl(
+        const ddl = await loadDdlViewerSource(
           {
             connectionId,
             queryTimeoutSecs: connectionStore.getConfig(connectionId)?.query_timeout_secs,
@@ -3588,7 +3591,7 @@ export const useQueryStore = defineStore("query", () => {
             separateIndexes,
           },
           // 与弹框打开一致：默认优先使用缓存，开启「每次打开时刷新」才强制重查
-          { force: refresh },
+          { force: refresh, column },
         );
         if (!isCurrent()) return;
         if (separateIndexes !== currentSeparateIndexes()) {

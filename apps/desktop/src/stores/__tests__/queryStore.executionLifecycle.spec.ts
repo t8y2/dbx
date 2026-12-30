@@ -861,6 +861,109 @@ describe("query execution ownership", () => {
     else expect(sent).toContain("ctid");
   });
 
+  function setupPostgresExternalTable(completion: boolean) {
+    clearTableMetadataCache();
+    const ctx = setupSql("postgres");
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.spyOn(useConnectionStore(), "lookupLocalCompletionTables").mockReturnValue(completion ? [{ schema: "demo", name: "ext_orders", type: "table" }] : []);
+    vi.mocked(api.getColumns).mockResolvedValue([{ name: "payload", data_type: "text", is_nullable: true, is_primary_key: false }]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeQuery).mockRejectedValue(new Error("permission denied"));
+    vi.mocked(api.listTables).mockResolvedValue([{ name: "ext_orders", table_type: "FOREIGN TABLE" }]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload"], rows: [["order"]] }]);
+    return { ...ctx, sql: "SELECT * FROM demo.ext_orders LIMIT 2" };
+  }
+
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+    [false, true],
+  ])("keeps a PostgreSQL foreign SELECT read-only (completion: %s, relkind available: %s)", async (completion, probed) => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(completion);
+    if (probed) vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[null, "f"]] });
+
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.executeMulti).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+    expect(api.listTables).toHaveBeenCalledTimes(probed ? 0 : 1);
+    if (!probed) expect(api.listTables).toHaveBeenCalledWith("original", "db", "demo", "ext_orders");
+    expect(tab.queryEditabilityReason).toBe("no-primary-key");
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+  });
+
+  it("keeps a confirmed foreign type on refresh even after the completion cache warms", async () => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(false);
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+
+    clearTableMetadataCache();
+    vi.mocked(useConnectionStore().lookupLocalCompletionTables).mockReturnValue([{ schema: "demo", name: "ext_orders", type: "table", tableType: "TABLE" }]);
+    vi.mocked(api.listTables).mockClear();
+    vi.mocked(api.executeQuery).mockClear();
+    await store.executeTabSql(id, sql, { refreshActiveResultRun: true, publicationOrigin: "refresh" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.mocked(api.executeMulti).mock.calls[1]?.[2].trim().replace(/;$/, "")).toBe(sql);
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(api.listTables).not.toHaveBeenCalled();
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+    expect(tab.queryEditabilityReason).toBe("no-primary-key");
+  });
+
+  it.each(["empty", "error"])("checks the exact relation after an %s PostgreSQL probe result", async (result) => {
+    const { store, id, sql } = setupPostgresExternalTable(true);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), execution_error: result === "error", rows: result === "error" ? [["heap", "r"]] : [] });
+    await store.executeTabSql(id, sql);
+    expect(api.listTables).toHaveBeenCalledWith("original", "db", "demo", "ext_orders");
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+  });
+
+  it("does not restore a locator for a confirmed PostgreSQL non-heap table", async () => {
+    const { store, id, sql } = setupPostgresExternalTable(true);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [["polar_duckdb", "r"]] });
+    await store.executeTabSql(id, sql);
+    expect(api.listTables).not.toHaveBeenCalled();
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+  });
+
+  it.each(["denied", "ambiguous", "generic", "unqualified", "timeout"])("does not guess a PostgreSQL base table when lookup is %s", async (failure) => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(true);
+    const table = { name: "ext_orders", table_type: "BASE TABLE" };
+    if (failure === "denied") vi.mocked(api.listTables).mockRejectedValue(new Error("permission denied"));
+    if (failure === "ambiguous") vi.mocked(api.listTables).mockResolvedValue([table, table]);
+    if (failure === "generic") vi.mocked(api.listTables).mockResolvedValue([{ ...table, table_type: "TABLE" }]);
+    if (failure === "unqualified") vi.mocked(api.listTables).mockResolvedValue([table]);
+    if (failure === "timeout") vi.mocked(api.listTables).mockReturnValue(deferred<(typeof table)[]>().promise);
+    const query = failure === "unqualified" ? sql.replace("demo.", "") : sql;
+    const run = store.executeTabSql(id, query);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(api.listTables).toHaveBeenCalledTimes(failure === "unqualified" ? 0 : 1);
+    await run;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(query);
+    expect(tab.queryEditabilityReason).toBe("no-primary-key");
+    expect(tab.queryAnalysis).toBeUndefined();
+  });
+
+  it.each(["r", "p", "fallback"])("keeps a confirmed keyless PostgreSQL table editable via %s", async (kind) => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(true);
+    if (kind !== "fallback") vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[kind === "r" ? "heap" : null, kind]] });
+    vi.mocked(api.listTables).mockResolvedValue([{ name: "ext_orders", table_type: "BASE TABLE" }]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload", "__DBX_PK_0"], rows: [["order", "42:(0,1):7"]] }]);
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain(`tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_PK_0"`);
+    expect(api.listTables).toHaveBeenCalledTimes(kind === "fallback" ? 1 : 0);
+    expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+    expect(tab.queryAnalysis).toBeDefined();
+  });
+
   it.each([true, false])("keeps a manual MySQL EXECUTE active until its database response (cancel accepted: %s)", async (accepted) => {
     const { store, id, tab } = setupSql("mysql");
     tab.autoCommit = false;

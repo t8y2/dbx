@@ -7467,9 +7467,9 @@ export const useQueryStore = defineStore("query", () => {
 
   function oracleCompletionTableType(tab: QueryTab, metadataDbType: string, database: string, schema: string, tableName: string, catalog?: string): string | undefined {
     if (metadataDbType !== "oracle" && metadataDbType !== "oceanbase-oracle" && metadataDbType !== "postgres") return undefined;
-    const resolvedSchema = schema.trim() || tab.schema?.trim() || (metadataDbType === "postgres" ? "public" : "");
+    const resolvedSchema = schema.trim() || tab.schema?.trim();
     if (!resolvedSchema) return undefined;
-    const normalizeIdentifier = (value: string | undefined) => value?.trim().toLowerCase() ?? "";
+    const normalizeIdentifier = (value: string | undefined) => (metadataDbType === "postgres" ? value : value?.trim().toLowerCase()) ?? "";
     const targetName = normalizeIdentifier(tableName);
     const targetSchema = normalizeIdentifier(resolvedSchema);
     const targetCatalog = catalog?.trim() ? normalizeIdentifier(catalog) : undefined;
@@ -7481,13 +7481,16 @@ export const useQueryStore = defineStore("query", () => {
     return match.tableType?.trim() || match.type?.toUpperCase();
   }
 
+  // Completion groups foreign tables under "table". Hints can rule out a
+  // locator, but only the relation probe or an exact catalog lookup can enable it.
+  function postgresNonBaseTableHint(type?: string): string | undefined {
+    const normalized = type?.trim().toUpperCase();
+    return normalized === "FOREIGN TABLE" || isViewTableType(normalized) ? normalized : undefined;
+  }
+
   function canUseQueryKeylessRowPredicate(databaseType: DatabaseType, loaded: LoadedEditableSource): boolean {
-    // The hidden locator path is view-safe by construction: `resolveOracleRowIdSafety`
-    // only stamps BASE TABLE, and PostgreSQL's own check below requires the known
-    // type. Unknown/empty types keep main's keyless whole-row fallback (with its
-    // warning banner) for auto-updatable views it cannot distinguish (#14596 review).
-    if (isViewTableType(loaded.tableMeta.tableType) && (databaseType !== "postgres" || loaded.tableMeta.tableType?.trim().toUpperCase() === "VIEW")) return false;
-    if (databaseType === "postgres" && loaded.tableMeta.tableType?.trim() && loaded.tableMeta.tableType?.trim().toUpperCase() !== "BASE TABLE") return false;
+    if (isViewTableType(loaded.tableMeta.tableType)) return false;
+    if (databaseType === "postgres" && loaded.tableMeta.tableType?.trim().toUpperCase() !== "BASE TABLE") return false;
     if (loaded.tableMeta.columns.some((column) => column.resolved_table) && loaded.tableMeta.tableType?.trim().toUpperCase() !== "TABLE") return false;
     if (!canUseKeylessRowPredicate(databaseType, loaded.tableMeta.primaryKeys)) return false;
     if (databaseType === "oceanbase-oracle" && loaded.tableMeta.tableType?.trim().toUpperCase() !== "TABLE") return false;
@@ -7596,7 +7599,9 @@ export const useQueryStore = defineStore("query", () => {
     // named a schema, so SELECT and UPDATE resolve the same object.
     const writeSchema = dbType === "sqlserver" && !source.schema ? undefined : metadataSchema || undefined;
     const localTableType = oracleCompletionTableType(tab, metadataDbType, metadataDatabase, metadataSchema || (resolveInCurrentOceanbaseSchema ? tab.schema : undefined) || conn?.default_schema || "", metadataTableName, metadataCatalog);
-    const knownTableType = localTableType ?? (tab.tableMeta?.tableName.toLowerCase() === metadataTableName.toLowerCase() && normalizeOptionalSchema(tab.tableMeta.schema) === normalizeOptionalSchema(metadataSchema) ? tab.tableMeta.tableType : undefined);
+    const sameTable = metadataDbType === "postgres" ? tab.tableMeta?.tableName === metadataTableName && tab.tableMeta.database === metadataDatabase : tab.tableMeta?.tableName.toLowerCase() === metadataTableName.toLowerCase();
+    const tabTableType = sameTable && normalizeOptionalSchema(tab.tableMeta?.schema) === normalizeOptionalSchema(metadataSchema) ? tab.tableMeta?.tableType : undefined;
+    const knownTableType = metadataDbType === "postgres" ? (postgresNonBaseTableHint(tabTableType) ?? postgresNonBaseTableHint(localTableType)) : (localTableType ?? tabTableType);
     return {
       source: metadataSource,
       analysis: normalizeUppercaseFoldedQueryAnalysis(metadataDbType, cloneAnalysisForSource(analysis, metadataSource), metadataSchema || undefined, metadataTableName),
@@ -7742,16 +7747,12 @@ export const useQueryStore = defineStore("query", () => {
 
   function oracleRowIdIsSafeForQuery(tab: QueryTab, loaded: LoadedEditableSource, databaseType?: DatabaseType): boolean {
     const knownType = loaded.tableMeta.tableType?.trim().toUpperCase();
-    if (knownType) return knownType === "TABLE" || (databaseType === "postgres" && knownType === "BASE TABLE");
+    if (databaseType === "postgres") return knownType === "BASE TABLE";
+    if (knownType) return knownType === "TABLE";
     const connectionStore = useConnectionStore();
     const normalizeIdentifier = (value: string | undefined) => value?.trim().toLowerCase() ?? "";
     const targetName = normalizeIdentifier(loaded.tableMeta.tableName);
-    const resolvedSchema = loaded.tableMeta.schema?.trim() || tab.schema?.trim() || connectionStore.getConfig(tab.connectionId!)?.default_schema?.trim() || (databaseType === "postgres" ? "public" : "");
-    // PostgreSQL resolves unqualified names through the session search_path, not
-    // always `public`: the tab's schema and the connection's default schema come
-    // first, and `public` only remains the last-resort assumption when neither is
-    // known. `tableoid` still pins the physical relation, so a wrong guess here
-    // can only cost the fast path, never write correctness.
+    const resolvedSchema = loaded.tableMeta.schema?.trim() || tab.schema?.trim() || connectionStore.getConfig(tab.connectionId!)?.default_schema?.trim();
     if (!resolvedSchema) return false;
     const targetSchema = normalizeIdentifier(resolvedSchema);
     const targetCatalog = loaded.tableMeta.catalog?.trim() ? normalizeIdentifier(loaded.tableMeta.catalog) : undefined;
@@ -7770,7 +7771,12 @@ export const useQueryStore = defineStore("query", () => {
 
     const connection = useConnectionStore().getConfig(tab.connectionId!);
     const schema = loaded.tableMeta.schema?.trim() || tab.schema?.trim() || connection?.default_schema?.trim() || "";
-    const tables = await api.listTables(tab.connectionId!, loaded.tableMeta.database ?? tab.database, schema, loaded.tableMeta.tableName);
+    // An unqualified PostgreSQL source follows search_path. listTables would
+    // default to public, which may contain a different relation of the same name.
+    if (databaseType === "postgres" && !loaded.tableMeta.schema) return false;
+    const lookup = api.listTables(tab.connectionId!, loaded.tableMeta.database ?? tab.database, schema, loaded.tableMeta.tableName);
+    const tables = databaseType === "postgres" ? await waitForQueryMetadataPreflight(lookup) : await lookup;
+    if (tables === QUERY_METADATA_PREFLIGHT_TIMEOUT) return false;
     const exactMatches = tables.filter((table) => table.name === loaded.tableMeta.tableName);
     if (exactMatches.length !== 1) return false;
 

@@ -40,7 +40,7 @@ class OceanbaseMetadataTest {
                 case "setQueryTimeout" -> { timeout.set((Integer) args[0]); yield null; }
                 case "executeQuery" -> {
                     assertTrue(timeout.get() > 0 && timeout.get() <= 5);
-                    assertEquals("SHOW VARIABLES LIKE 'ob_compatibility_mode'", args[0]);
+                    assertEquals(product.equals("KingbaseES") ? "SHOW database_mode" : "SHOW VARIABLES LIKE 'ob_compatibility_mode'", args[0]);
                     if (fail) throw new SQLException("isolated metadata unavailable");
                     yield rows;
                 }
@@ -49,6 +49,7 @@ class OceanbaseMetadataTest {
         Connection connection = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
             (proxy, method, args) -> switch (method.getName()) {
                 case "getMetaData" -> jdbc;
+                case "getAutoCommit" -> true;
                 case "createStatement" -> { statements.incrementAndGet(); yield statement; }
                 case "commit", "rollback", "setAutoCommit" -> throw new AssertionError("Metadata must not change transactions");
                 default -> defaultValue(method.getReturnType());
@@ -83,6 +84,19 @@ class OceanbaseMetadataTest {
         JsonNode failed = metadata("OceanBase", new String[0][], true, new AtomicInteger());
         assertFalse(failed.has("compatibilityMode"));
         assertEquals("OceanBase", failed.path("productName").asText());
+    }
+
+    @Test
+    void kingbaseReportsOnlyTheModeOfTheConnectedDatabase() throws Exception {
+        for (String mode : new String[]{"PG", "Oracle", "mysql", "SQLServer"}) {
+            AtomicInteger calls = new AtomicInteger();
+            JsonNode info = metadata("KingbaseES", new String[][]{{mode}}, false, calls);
+            assertEquals(mode.toLowerCase(java.util.Locale.ROOT), info.path("compatibilityMode").asText());
+            assertEquals(1, calls.get());
+        }
+        assertFalse(metadata("KingbaseES", new String[][]{{"future"}}, false, new AtomicInteger()).has("compatibilityMode"));
+        assertFalse(metadata("KingbaseES", new String[][]{{"pg"}, {"mysql"}}, false, new AtomicInteger()).has("compatibilityMode"));
+        assertEquals("KingbaseES", metadata("KingbaseES", new String[0][], true, new AtomicInteger()).path("productName").asText());
     }
 
     @Test

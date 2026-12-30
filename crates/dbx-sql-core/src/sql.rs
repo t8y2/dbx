@@ -582,6 +582,7 @@ pub fn sql_file_parsing_dialect(
     }
     match jdbc_dialect_hint(config) {
         Some(JdbcDialectHint::OceanbaseOracle) => return OceanbaseOracle,
+        Some(JdbcDialectHint::Kingbase) => return Kingbase,
         Some(JdbcDialectHint::Redshift) => return Redshift,
         Some(JdbcDialectHint::Oracle) => return Oracle,
         None => {}
@@ -7171,6 +7172,9 @@ END PKG1;"#;
         config.driver_profile = None;
         for (url, expected) in [
             ("jdbc:redshift://localhost/db", Redshift),
+            ("JDBC:KINGBASE8://localhost/db", Kingbase),
+            ("jdbc:kingbase://localhost/db", Kingbase),
+            ("jdbc:kingbaseother://localhost/db", Jdbc),
             ("jdbc:dm://localhost/db", Dameng),
             ("jdbc:DM8://localhost/db", Dameng),
             ("jdbc:firebirdsql://localhost/db", Firebird),

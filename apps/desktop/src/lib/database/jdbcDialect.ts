@@ -44,6 +44,7 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     if (connection.jdbc_dialect === "oceanbase-oracle") return "oceanbase-oracle";
     if (connection.jdbc_dialect === "oracle") return "oracle";
     if (connection.jdbc_dialect === "redshift") return "redshift";
+    if (connection.jdbc_dialect === "kingbase") return "kingbase";
   }
   if (/^jdbc:oceanbase:oracle:\/\//i.test(connectionString)) return "oceanbase-oracle";
   if (/^jdbc:oracle:/i.test(connectionString)) return "oracle";

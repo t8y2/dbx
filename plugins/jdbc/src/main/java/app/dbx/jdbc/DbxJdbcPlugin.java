@@ -1155,6 +1155,31 @@ public final class DbxJdbcPlugin {
         return result;
     }
 
+    private static void applyKingbaseMode(Connection connection, DatabaseMetaData metadata, ObjectNode info) {
+        if (metadata == null) return;
+        try {
+            String product = info.path("productName").asText();
+            if (!"KingbaseES".equalsIgnoreCase(product) && !"Kingbase".equalsIgnoreCase(product)
+                && !isKingbaseUrl(metadata.getURL())) return;
+            // A failed optional probe must never abort a user's transaction.
+            if (!connection.getAutoCommit()) return;
+            try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(5);
+                try (ResultSet rows = statement.executeQuery("SHOW database_mode")) {
+                    if (!rows.next()) return;
+                    String value = rows.getString(1);
+                    if (value == null || rows.next()) return;
+                    String mode = value.trim().toLowerCase(Locale.ROOT);
+                    switch (mode) {
+                        case "pg", "postgres", "postgresql", "oracle", "mysql", "sqlserver" -> info.put("compatibilityMode", mode);
+                    }
+                }
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            // Older drivers may not expose database_mode. Retain the ordinary metadata.
+        }
+    }
+
     private static ObjectNode databaseInfo(Connection connection) {
         try {
             DatabaseMetaData metadata = connection.getMetaData();
@@ -1174,6 +1199,7 @@ public final class DbxJdbcPlugin {
                     // Optional mode facts must not make ordinary JDBC metadata unavailable.
                 }
             }
+            applyKingbaseMode(connection, metadata, info);
             applyGaussdbProductVersion(connection, info);
             return info;
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {

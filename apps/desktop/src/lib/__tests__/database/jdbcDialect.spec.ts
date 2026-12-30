@@ -965,6 +965,9 @@ it.each([
 
 it("uses the reported Kingbase mode for custom JDBC without changing transport", () => {
   const connection = { db_type: "jdbc" as const, connection_string: "jdbc:kingbase8://example.test/demo" };
+  const saved = { ...connection, connection_string: "__DBX_SAVED_CREDENTIAL__:test", jdbc_dialect: "kingbase" as const };
+  expect(effectiveDatabaseTypeForConnection(saved)).toBe("kingbase");
+  expect(effectiveDatabaseTypeForConnection({ ...saved, connection_string: "jdbc:oracle:thin:@db" })).toBe("oracle");
   expect(effectiveDatabaseTypeForConnection(connection)).toBe("kingbase");
   expect(codeMirrorSqlDialectForConnection(connection)).toBe("postgres");
   for (const mode of ["mysql", "oracle", "sqlserver", "postgres"] as const) {

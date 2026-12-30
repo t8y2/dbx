@@ -188,6 +188,47 @@ const MYSQL_DRIVER: ProcessListDriver = {
   buildTerminateSessionSql: buildMysqlTerminateSessionSql,
 };
 
+const SQLSERVER_DRIVER: ProcessListDriver = {
+  ownSessionSql: "SELECT @@SPID",
+  // 连接池可能分配另一条连接，以本次查询的会话号为准。并行请求只展示运行最久的一条。
+  listSql: `SELECT s.session_id AS pid, s.login_name AS [user], DB_NAME(r.database_id) AS db,
+    s.host_name AS client, s.program_name AS app, COALESCE(r.status, s.status) AS state,
+    r.wait_type AS [wait], NULLIF(r.blocking_session_id, 0) AS blocker,
+    COALESCE(r.total_elapsed_time / 1000, 0) AS [time], @@SPID AS own_id,
+    SUBSTRING(t.text, r.statement_start_offset / 2 + 1,
+      ((CASE WHEN r.statement_end_offset = -1 THEN DATALENGTH(t.text) ELSE r.statement_end_offset END)
+        - r.statement_start_offset) / 2 + 1) AS [query]
+  FROM sys.dm_exec_sessions AS s
+  OUTER APPLY (SELECT TOP (1) req.database_id, req.status, req.wait_type, req.blocking_session_id, req.total_elapsed_time,
+      req.statement_start_offset, req.statement_end_offset, req.sql_handle FROM sys.dm_exec_requests AS req
+    WHERE req.session_id = s.session_id ORDER BY req.total_elapsed_time DESC, req.request_id) AS r
+  OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
+  WHERE s.is_user_process = 1
+  ORDER BY r.total_elapsed_time DESC, s.session_id`,
+  columns: [...POSTGRES_COLUMNS.slice(0, -2), { key: "blocker", labelKey: "processList.sqlServerBlocker", mono: true, numeric: true }, ...POSTGRES_COLUMNS.slice(-2)],
+  defaultSortKey: "time",
+  maxRows: 5000,
+  mapRows(result) {
+    if (!result) return [];
+    const keys = result.columns.map((column) => column.toLowerCase());
+    const blocker = keys.indexOf("blocker");
+    const own = keys.indexOf("own_id");
+    return mapPgProcessRows(result).map((row, i) => ({
+      ...row,
+      blocker: Number(result.rows[i][blocker]) || null,
+      ownId: Number(result.rows[i][own]) || null,
+    }));
+  },
+  ownSessionMatches: (row) => row.id === row.ownId,
+  buildLockDetailsSql({ id }) {
+    if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 32767) throw new Error("Invalid SQL Server session ID");
+    return `SELECT DB_NAME(resource_database_id) AS database_name, resource_type, resource_description,
+        resource_associated_entity_id, request_mode, request_status, request_owner_type
+      FROM sys.dm_tran_locks WHERE request_session_id = ${id}
+      ORDER BY request_status DESC, resource_database_id, resource_type`;
+  },
+};
+
 const POSTGRES_DRIVER: ProcessListDriver = {
   listSql: PG_PROCESS_LIST_SQL,
   fallbackListSql: PG_PROCESS_LIST_LEGACY_SQL,
@@ -309,6 +350,7 @@ const OCEANBASE_ORACLE_DRIVER: ProcessListDriver = {
 /** Resolve the process-list driver for a connection, or null if unsupported. */
 export function resolveProcessListDriver(dbType: DatabaseType | undefined): ProcessListDriver | null {
   if (supportsMysqlProcessList(dbType)) return MYSQL_DRIVER;
+  if (dbType === "sqlserver") return SQLSERVER_DRIVER;
   if (dbType === "postgres") return POSTGRES_DRIVER;
   if (dbType === "opengauss") return OPENGAUSS_DRIVER;
   if (dbType === "kingbase") return KINGBASE_DRIVER;

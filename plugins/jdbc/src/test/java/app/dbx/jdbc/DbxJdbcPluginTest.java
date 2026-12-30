@@ -1921,7 +1921,7 @@ final class DbxJdbcPluginTest {
         assertFalse(response.has("error"), response.toString());
         assertEquals(2, response.path("result").size());
         assertEquals("APP", response.path("result").get(0).path("name").asText());
-        assertEquals(List.of("getCatalogs", "getSchemas", "schema:APP", "SELECT 1"), calls);
+        assertEquals(List.of("getCatalogs", "getSchemas", "tables:APP", "schema:APP", "SELECT 1"), calls);
     }
 
     @Test
@@ -1930,7 +1930,7 @@ final class DbxJdbcPluginTest {
         JsonNode response = phoenixThinDatabases(null, calls);
         assertFalse(response.has("error"), response.toString());
         assertEquals(2, response.path("result").size());
-        assertEquals(List.of("getCatalogs", "getSchemas", "schema:APP", "SELECT 1"), calls);
+        assertEquals(List.of("getCatalogs", "getSchemas", "tables:APP", "schema:APP", "SELECT 1"), calls);
     }
 
     @Test
@@ -1949,6 +1949,12 @@ final class DbxJdbcPluginTest {
                     calls.add("getCatalogs");
                     if (failure != null) throw failure;
                     yield rowsResultSet(new String[] { "TABLE_CAT" }, new Object[0][]);
+                }
+                case "getTableTypes" -> tableTypesResultSet(new String[] { "TABLE" });
+                case "getTables" -> {
+                    assertNull(args[0]);
+                    calls.add("tables:" + args[1]);
+                    yield rowsResultSet(new String[] { "TABLE_NAME", "TABLE_TYPE", "REMARKS" }, new Object[][] { { "LOGS", "TABLE", null } });
                 }
                 case "getSchemas" -> {
                     calls.add("getSchemas");
@@ -1988,6 +1994,11 @@ final class DbxJdbcPluginTest {
                 { "connection": %s }
                 """.formatted(connection));
             if (!result.has("error") && !result.path("result").isEmpty()) {
+                JsonNode tables = request("listTables", """
+                    { "connection": %s, "database": "APP" }
+                    """.formatted(connection));
+                assertFalse(tables.has("error"), tables.toString());
+                assertEquals("LOGS", tables.path("result").path(0).path("name").asText());
                 JsonNode query = request("executeQuery", """
                     { "connection": %s, "database": "APP", "sql": "SELECT 1" }
                     """.formatted(connection));

@@ -30,6 +30,9 @@ describe("达梦无效对象", () => {
     expect(damengCompileRejected({ ...error, diagnostics: { ...error.diagnostics, category: "connection" } })).toBe(false);
     expect(damengCompileRejected({ ...error, origin: { subsystem: "transport", adapter: "agent" } })).toBe(false);
     expect(damengCompileRejected({ ...error, diagnostics: { ...error.diagnostics, vendorCode: -9999 } })).toBe(false);
+    // 通用JDBC错误只有文本，不能据此推断这次写入未执行并继续提交下一条。
+    const jdbcError = { origin: { subsystem: "backend", adapter: "jdbc" }, detail: "[-5504] 权限不足" };
+    expect(damengCompileRejected(jdbcError)).toBe(false);
     expect(damengCompileRejected(null)).toBe(false);
   });
   it("限定编译类型并转义所有者和对象名称", () => {

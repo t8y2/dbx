@@ -2,7 +2,7 @@
 import { createApp, ref } from "vue";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import * as api from "@/lib/backend/api";
-import type { QueryResult } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
 import { useDataGridDistinctValueLoader, type DataGridDistinctValueLoader } from "../useDataGridDistinctValueLoader";
 
 vi.mock("@/lib/backend/api", () => ({ buildDataGridColumnDistinctValuesSql: vi.fn(), executeQuery: vi.fn(), cancelQuery: vi.fn() }));
@@ -17,7 +17,7 @@ beforeEach(() => {
   build.mockImplementation(async (options) => (options.countOnly ? "count" : "list"));
 });
 
-function mountLoader() {
+function mountLoader(databaseType: DatabaseType = "sqlite", databaseInfo?: ConnectionConfig["database_info"]) {
   let loader!: DataGridDistinctValueLoader;
   const where = ref("active = 1");
   const app = createApp({
@@ -27,8 +27,8 @@ function mountLoader() {
         getConnectionId: () => "test",
         getExecutionDatabase: () => "main",
         getSchema: () => undefined,
-        getDatabaseType: () => "sqlite",
-        getConnectionConfig: () => ({ query_timeout_inherit: true }),
+        getDatabaseType: () => databaseType,
+        getConnectionConfig: () => ({ query_timeout_inherit: true, database_info: databaseInfo }),
         getIdentifierQuote: () => undefined,
         getGlobalQueryTimeoutSecs: () => 30,
         waitForTableMeta: async () => ({ tableName: "items", columns: [] }),
@@ -85,6 +85,54 @@ it("uses the same search and WHERE for both queries, invalidating cached totals 
   expect(loader.total.value).toBe(0);
   expect(loader.limited.value).toBe(false);
   expect(execute).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  ["mysql", { productVersion: "8.0.36-ShardingSphere-Proxy 5.5.3" }],
+  ["goldendb", { serverComment: "MyCat Server" }],
+] as const)("avoids shard-local group sums on %s proxies", async (type, info) => {
+  const { loader } = mountLoader(type, info);
+  // Shards {a,b} and {a,c} have three distinct values, but a summed count of four.
+  execute
+    .mockResolvedValueOnce(
+      result([
+        ["a", 2],
+        ["b", 1],
+      ]),
+    )
+    .mockResolvedValueOnce(result([[4]]));
+  await loader.load({ ...request, limit: 2 });
+  expect(loader.total.value).toBeNull();
+  expect(loader.options.value).toHaveLength(2);
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it("still counts full lists on ordinary MySQL", async () => {
+  const { loader } = mountLoader("mysql", { productVersion: "8.0.36" });
+  execute.mockResolvedValueOnce(result([["a", 2]])).mockResolvedValueOnce(result([[3]]));
+  await loader.load({ ...request, limit: 1 });
+  expect(loader.total.value).toBe(3);
+});
+
+it("cancels each pending list on replacement or reset without losing the newer execution id", async () => {
+  const { loader } = mountLoader();
+  const first = Promise.withResolvers<QueryResult>();
+  const second = Promise.withResolvers<QueryResult>();
+  execute.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const old = loader.load(request);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  const current = loader.load({ ...request, searchValue: "new" });
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+  first.resolve(result([["old", 1]]));
+  await old;
+  loader.reset();
+  second.resolve(result([["new", 1]]));
+  await current;
+  const ids = execute.mock.calls.map((call) => call[4]);
+  expect(ids).toEqual([expect.any(String), expect.any(String)]);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(vi.mocked(api.cancelQuery).mock.calls).toEqual(ids.map((id) => [id]));
+  expect(loader.options.value).toEqual([]);
 });
 
 it("keeps the list usable while counting and discards a late result after a newer search", async () => {

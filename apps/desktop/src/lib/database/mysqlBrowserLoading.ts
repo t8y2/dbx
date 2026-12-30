@@ -1,6 +1,6 @@
 import type { ConnectionConfig } from "@/types/database";
 
-function isUnsupportedMysqlProxy(databaseInfo: ConnectionConfig["database_info"]): boolean {
+export function isUnsupportedMysqlProxy(databaseInfo: ConnectionConfig["database_info"]): boolean {
   const version = databaseInfo?.productVersion?.toLowerCase() ?? "";
   const comment = databaseInfo?.serverComment?.toLowerCase() ?? "";
   return version.includes("mycat") || comment.includes("mycat") || version.includes("shardingsphere-proxy");

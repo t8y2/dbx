@@ -56,7 +56,7 @@ export interface UseDataGridColumnFiltersOptions {
   structuredFilterCount: ComputedRef<number>;
   hasStructuredFilters: ComputedRef<boolean>;
   whereFilterInput: Ref<string>;
-  getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
+  getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "database_info" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
   getIdentifierQuote: () => string | undefined;
   getCompatibilityMode: () => string | undefined;
   getGlobalQueryTimeoutSecs: () => number | undefined;

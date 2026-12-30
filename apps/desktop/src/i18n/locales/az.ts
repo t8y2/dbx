@@ -3323,6 +3323,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
+    loadedViewPage: "Yerli {page}/{pages}",
+    loadedViewPages: "Yüklənmiş görünüş sətirlərini müəyyənləşdirir, verilənlər bazasına yenidən sorğu göndərmir",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

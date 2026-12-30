@@ -4158,6 +4158,8 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    loadedViewPage: "本機 {page}/{pages}",
+    loadedViewPages: "定位已載入的檢視列，不再查詢資料庫",
   },
   exportProgress: {
     downloadResult: "下載結果",

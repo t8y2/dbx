@@ -1,5 +1,6 @@
-import { executableStatementRanges } from "@/lib/sql/sqlStatementRanges";
-import type { SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
+import { shouldUseQueryEditorLargeDocumentMode } from "@/lib/editor/queryEditorLargeDocument";
+import { executableStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH, type SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
 import type { DatabaseType, SqlTextSpan } from "@/types/database";
 
 const ORACLE_SYNTAX_DATABASE_TYPES = new Set<DatabaseType>(["oracle", "oceanbase-oracle"]);
@@ -8,7 +9,7 @@ const NON_TABLE_CREATE_OBJECTS = new Set(["AS", "SELECT", "WITH", "VIEW", "INDEX
 const ALTER_TABLE_NON_ADD_ACTIONS = new Set(["MODIFY", "DROP", "RENAME", "ENABLE", "DISABLE"]);
 const MESSAGE = "Oracle DEFAULT clause must appear before NOT NULL";
 
-type OracleSyntaxTokenKind = "word" | "symbol";
+type OracleSyntaxTokenKind = "word" | "symbol" | "identifier" | "literal";
 
 interface OracleSyntaxToken {
   kind: OracleSyntaxTokenKind;
@@ -175,7 +176,7 @@ function offsetToPosition(source: string, offset: number): { line: number; colum
   return { line, column: boundedOffset - lineStart + 1 };
 }
 
-function tokenizeOracleSyntax(source: string, baseOffset = 0): OracleSyntaxToken[] {
+function tokenizeOracleSyntax(source: string, baseOffset = 0, retainQuoted = false): OracleSyntaxToken[] {
   const tokens: OracleSyntaxToken[] = [];
 
   for (let index = 0; index < source.length;) {
@@ -187,12 +188,23 @@ function tokenizeOracleSyntax(source: string, baseOffset = 0): OracleSyntaxToken
 
     const quotedEnd = skipQuotedOracleSyntax(source, index);
     if (quotedEnd !== null) {
+      if (retainQuoted) {
+        const identifier = source[index] === '"';
+        const value = identifier ? source.slice(index + 1, quotedEnd - 1).replaceAll('""', '"') : source.slice(index, quotedEnd);
+        tokens.push({ kind: identifier ? "identifier" : "literal", value, from: baseOffset + index, to: baseOffset + quotedEnd });
+      }
       index = quotedEnd;
       continue;
     }
 
     const char = source[index];
-    const word = /^[A-Za-z_][A-Za-z0-9_$#]*/.exec(source.slice(index))?.[0];
+    if (retainQuoted && /[0-9]/.test(char)) {
+      const value = /^\d+(?:\.\d+)?/.exec(source.slice(index))![0];
+      tokens.push({ kind: "literal", value, from: baseOffset + index, to: baseOffset + index + value.length });
+      index += value.length;
+      continue;
+    }
+    const word = (retainQuoted ? /^[\p{L}_][\p{L}\p{N}_$#]*/u : /^[A-Za-z_][A-Za-z0-9_$#]*/).exec(source.slice(index))?.[0];
     if (word) {
       tokens.push({ kind: "word", value: word.toUpperCase(), from: baseOffset + index, to: baseOffset + index + word.length });
       index += word.length;
@@ -278,4 +290,103 @@ function skipQuoted(source: string, start: number, quote: string): number {
     return index + 1;
   }
   return source.length;
+}
+
+export interface OracleInsertIssue {
+  code: "unknownColumn" | "valueCount" | "missingParen" | "missingComma";
+  from: number;
+  to: number;
+  expected?: number;
+  actual?: number;
+}
+
+function isName(token?: OracleSyntaxToken) {
+  return token?.kind === "word" || token?.kind === "identifier";
+}
+
+// 仅接受明确的表名或模式限定表名，不猜测数据库链接、对象属性和子查询的目标。
+function tableTarget(tokens: OracleSyntaxToken[], start: number) {
+  if (!isName(tokens[start])) return;
+  let open = start + 1;
+  let name = tokens[start].value;
+  if (tokens[open]?.kind === "symbol" && tokens[open].value === "." && isName(tokens[open + 1])) {
+    name += "\0" + tokens[open + 1].value;
+    open += 2;
+  }
+  return { name, open };
+}
+
+export function limitOracleInsertDiagnostics(sql: string): boolean {
+  return sql.length > MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH || shouldUseQueryEditorLargeDocumentMode(sql);
+}
+
+export function oracleInsertDiagnostics(sql: string, databaseType: DatabaseType | undefined, visible: readonly SqlTextRange[], cached?: readonly SqlTextRange[]): OracleInsertIssue[] {
+  if (!supportsOracleSyntaxDiagnostics(databaseType)) return [];
+  const limited = limitOracleInsertDiagnostics(sql);
+  if (!limited && !/\binsert\b/i.test(sql)) return [];
+  const statements = limited ? visible : (cached ?? executableStatementRanges(sql, databaseType));
+  const tables = new Map<string, Set<string>>();
+  const issues: OracleInsertIssue[] = [];
+  for (const statement of statements) {
+    if (issues.length >= 200) break;
+    if (!/\b(?:insert|create|alter|drop|rename)\b/i.test(statement.sql)) continue;
+    const tokens = tokenizeOracleSyntax(statement.sql, statement.from, true);
+    if (tokens[0]?.kind !== "word") continue;
+    const action = tokens[0].value;
+    // 表结构可能已经变化，停止使用旧的列集合，宁可少报也不据此判错。
+    if (["ALTER", "DROP", "RENAME"].includes(action)) {
+      const changed = tableTarget(tokens, action === "RENAME" ? 1 : 2);
+      if (changed) tables.delete(changed.name);
+      else tables.clear();
+      continue;
+    }
+    if (!limited && action === "CREATE" && tokens[1]?.value === "TABLE") {
+      const target = tableTarget(tokens, 2);
+      if (!target || tokens[target.open]?.kind !== "symbol" || tokens[target.open].value !== "(") continue;
+      const close = matchingRightParen(tokens, target.open);
+      if (close < 0) continue;
+      const definitions = splitColumnDefinitions(tokens, { from: target.open + 1, to: close }).filter((part) => part[0]?.kind === "identifier" || !isTableConstraint(part));
+      if (definitions.length && definitions.every((part) => part.length >= 2 && isName(part[0]))) tables.set(target.name, new Set(definitions.map((part) => part[0].value)));
+      continue;
+    }
+    if (action !== "INSERT" || tokens[1]?.value !== "INTO") continue;
+    const target = tableTarget(tokens, 2);
+    if (!target || tokens[target.open]?.kind !== "symbol" || tokens[target.open].value !== "(") continue;
+    const close = matchingRightParen(tokens, target.open);
+    const report = (code: OracleInsertIssue["code"], token: OracleSyntaxToken) => issues.push({ code, from: token.from, to: token.to });
+    if (close < 0) {
+      report("missingParen", tokens[target.open]);
+      continue;
+    }
+    if (tokens[close + 1]?.value !== "VALUES" || tokens[close + 2]?.value !== "(") continue;
+    const open = close + 2;
+    const end = matchingRightParen(tokens, open);
+    if (end < 0) {
+      report("missingParen", tokens[open]);
+      continue;
+    }
+    const columns = splitColumnDefinitions(tokens, { from: target.open + 1, to: close });
+    const missingComma = columns.find((part) => part.length === 2 && part.every(isName));
+    if (missingComma) {
+      report("missingComma", missingComma[1]);
+      continue;
+    }
+    if (!columns.length || !columns.every((part) => part.length === 1 && isName(part[0]))) continue;
+    const known = tables.get(target.name);
+    if (known) {
+      const unknown = columns.find(([column]) => !known.has(column.value));
+      if (unknown) report("unknownColumn", unknown[0]);
+    }
+    const values = splitColumnDefinitions(tokens, { from: open + 1, to: end });
+    const adjacent = values.find((part) => part.length === 2 && part.every((token) => token.kind === "literal"));
+    if (adjacent) {
+      report("missingComma", adjacent[1]);
+      continue;
+    }
+    if (values.length !== columns.length) {
+      const token = values[columns.length]?.[0] ?? tokens[end];
+      issues.push({ code: "valueCount", from: token.from, to: token.to, expected: columns.length, actual: values.length });
+    }
+  }
+  return issues;
 }

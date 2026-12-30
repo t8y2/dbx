@@ -12480,6 +12480,9 @@ export default withEnglishFallback({
     upgradeAllCancelled: "Actualización masiva cancelada ({count} controladores interrumpidos)",
     cancelInstall: "Cancelar instalación",
     cancelUpgradeAll: "Cancelar actualización masiva",
+    historyRelease: "Versión especificada",
+    releaseNumber: "Número de versión del paquete de controladores oficial agents-v",
+    confirmRelease: "¿Usar el controlador {name} del paquete de lanzamiento oficial de GitHub agents-v{release}? Los controladores antiguos podrían no ser compatibles con la aplicación actual. Se recomienda exportar primero el controlador actual como copia de seguridad.",
   },
   databaseExport: {
     title: "Exportar base de datos",

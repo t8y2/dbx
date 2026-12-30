@@ -11530,6 +11530,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Migrasi penyimpanan driver gagal: {error}",
     driverStoreDirDialogTitle: "Pilih {target}",
     driverStoreDirSuccess: "{target} diubah, memulai ulang…",
+    historyRelease: "Versi tertentu",
+    releaseNumber: "Nomor rilis paket driver resmi agents-v",
+    confirmRelease: "Gunakan driver {name} dari paket rilis resmi GitHub agents-v{release}? Driver versi lama mungkin tidak kompatibel dengan aplikasi saat ini. Sebaiknya ekspor driver saat ini terlebih dahulu sebagai cadangan.",
   },
   databaseExport: {
     title: "Ekspor Database",

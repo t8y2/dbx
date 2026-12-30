@@ -11289,6 +11289,9 @@ export default withEnglishFallback({
     upgradeAllCancelled: "批次升級已取消（{count} 個驅動中止）",
     cancelInstall: "取消安裝",
     cancelUpgradeAll: "取消批次升級",
+    historyRelease: "指定版本",
+    releaseNumber: "官方驅動包發布號 agents-v",
+    confirmRelease: "使用 GitHub 官方發布包 agents-v{release} 中的 {name} 驅動程式？舊版驅動程式可能與目前應用程式不相容。建議先匯出目前驅動程式作為備份。",
   },
   databaseExport: {
     title: "匯出資料庫",

@@ -11592,6 +11592,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Migracja magazynu sterowników nie powiodła się: {error}",
     driverStoreDirDialogTitle: "Wybierz {target}",
     driverStoreDirSuccess: "Zmieniono {target}, ponowne uruchamianie…",
+    historyRelease: "Wersja określona",
+    releaseNumber: "Numer wydania oficjalnego pakietu sterowników agents-v",
+    confirmRelease: "Użyć sterownika {name} z oficjalnego pakietu wydania GitHub agents-v{release}? Starsze sterowniki mogą być niezgodne z bieżącą aplikacją. Zaleca się najpierw wyeksportowanie bieżącego sterownika jako kopii zapasowej.",
   },
   databaseExport: {
     title: "Eksportuj bazę danych",

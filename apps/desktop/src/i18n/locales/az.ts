@@ -10698,6 +10698,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Drayver saxlama yerinin köçürülməsi uğursuz oldu: {error}",
     driverStoreDirDialogTitle: "{target} qovluğunu seçin",
     driverStoreDirSuccess: "{target} dəyişdirildi, yenidən başladılır…",
+    historyRelease: "Müəyyən edilmiş versiya",
+    releaseNumber: "Rəsmi sürücü paketinin buraxılış nömrəsi agents-v",
+    confirmRelease: "GitHub-un rəsmi buraxılış paketi agents-v{release} daxilindəki {name} sürücüsündən istifadə edilsin? Sürücünün köhnə versiyası cari tətbiqlə uyğunsuz ola bilər. Cari sürücünü əvvəlcədən ehtiyat nüsxə kimi ixrac etməyiniz tövsiyə olunur.",
   },
   databaseExport: {
     title: "Verilənlər bazasını ixrac et",

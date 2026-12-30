@@ -12296,6 +12296,9 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "드라이버 저장소 마이그레이션 실패: {error}",
     driverStoreDirDialogTitle: "{target} 선택",
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
+    historyRelease: "지정 버전",
+    releaseNumber: "공식 드라이버 패키지 릴리스 번호 agents-v",
+    confirmRelease: "GitHub 공식 릴리스 패키지 agents-v{release}의 {name} 드라이버를 사용하시겠습니까? 이전 버전 드라이버는 현재 앱과 호환되지 않을 수 있습니다. 먼저 현재 드라이버를 백업으로 내보내는 것을 권장합니다.",
   },
   databaseExport: {
     title: "데이터베이스 내보내기",

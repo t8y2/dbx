@@ -12873,6 +12873,9 @@ export default withEnglishFallback({
     offlineExportIncludeJres: "Inclure l'environnement d'exécution JRE",
     offlineExportIncludeJresDescription: "Inclut l'environnement d'exécution JRE géré avec les pilotes. Désactivez cette option pour l'omettre et obtenir un package bien plus petit ; la machine cible installera son propre JRE.",
     offlineExportJreSkippedSummary: "L'environnement d'exécution JRE ne sera pas inclus ; installez un JRE géré sur la machine cible avant d'exécuter des pilotes JAR.",
+    historyRelease: "Version spécifiée",
+    releaseNumber: "Numéro de version du package de pilotes officiel agents-v",
+    confirmRelease: "Utiliser le pilote {name} du package de publication officiel GitHub agents-v{release} ? Les pilotes plus anciens peuvent être incompatibles avec l'application actuelle. Il est recommandé d'exporter d'abord le pilote actuel comme sauvegarde.",
   },
   databaseExport: {
     title: "Exporter la base de données",

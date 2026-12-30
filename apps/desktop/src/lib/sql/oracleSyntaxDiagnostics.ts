@@ -1,4 +1,5 @@
 import { shouldUseQueryEditorLargeDocumentMode } from "@/lib/editor/queryEditorLargeDocument";
+import { isOracleReservedKeyword } from "@/lib/sql/sqlIdentifier";
 import { readOracleAlternativeQuoteEnd } from "@/lib/sql/sqlRisk";
 import { executableStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH, type SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
@@ -358,7 +359,12 @@ export function oracleInsertDiagnostics(sql: string, databaseType: DatabaseType 
       if (unknown) report("unknownColumn", unknown[0]);
     }
     const values = splitColumnDefinitions(tokens, { from: open + 1, to: end });
-    const adjacent = values.find((part) => part.length === 2 && part.every((token) => token.kind === "literal"));
+    const adjacent = values.find((part) => {
+      // 只识别以字面量开头、紧接另一个字面量或完整函数调用的情况，排除IN等运算符。
+      if (part[0]?.kind !== "literal") return false;
+      if (part[1]?.kind === "literal") return true;
+      return part[1]?.kind === "word" && !isOracleReservedKeyword(part[1].value) && part[2]?.kind === "symbol" && part[2].value === "(" && matchingRightParen(part, 2) === part.length - 1;
+    });
     if (adjacent) {
       report("missingComma", adjacent[1]);
       continue;

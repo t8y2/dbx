@@ -11,6 +11,7 @@ import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
 import { clearSqlParameterHistory, loadSqlParameterHistories, rememberSqlParameterValues } from "@/lib/sql/sqlParameterHistory";
 import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
 import { useDialogEditorFocusRestore } from "@/composables/useDialogEditorFocusRestore";
+import { escapeHtml } from "@/lib/sql/sqlHighlighter";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useToast } from "@/composables/useToast";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -63,7 +64,9 @@ const showPreserveQuotedParameters = computed(() => hasQuotedBracedSqlParameters
 const parameterOptions = computed(() => ({ ...baseParameterOptions.value, preserveQuotedBracedParameters: preserveQuotedBracedParameters.value }));
 const activeParameters = computed(() => (preserveQuotedBracedParameters.value ? extractSqlParameterDescriptors(props.sql, parameterOptions.value) : props.parameters));
 const resolvedSql = computed(() => substituteSqlParameters(props.sql, values.value, parameterOptions.value));
-const highlightedSql = computed(() => highlight(resolvedSql.value));
+// 每次输入都会刷新预览，长SQL直接显示转义后的全文，避免同步分词并创建大量高亮节点。
+const MAX_HIGHLIGHTED_SQL_LENGTH = 8192;
+const highlightedSql = computed(() => (resolvedSql.value.length > MAX_HIGHLIGHTED_SQL_LENGTH ? escapeHtml(resolvedSql.value) : highlight(resolvedSql.value)));
 
 watch(
   () => [open.value, props.parameters] as const,

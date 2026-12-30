@@ -3412,6 +3412,7 @@ export default withEnglishFallback({
     copyExtractorTemporalStringHint: "เก็บวันที่และเวลาต้นฉบับถึงระดับวินาที โดยไม่มีเศษวินาทีหรือเขตเวลา",
     copyExtractorInsertMode: "Statement INSERT",
     copyExtractorInsertMerged: "รวมแถว",
+    copyQuoteVastbaseNumeric: "ครอบค่า NUMERIC และ DECIMAL ด้วยเครื่องหมายอัญประกาศเดี่ยว",
     copyExtractorInsertRowByRow: "หนึ่ง Statement ต่อแถว",
     copyExtractorPrettyJson: "จัดรูปแบบ JSON สวยงาม",
     copyExtractorCamelCaseJsonFields: "แปลงฟิลด์ snake_case เป็น camelCase",

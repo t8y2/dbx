@@ -48,6 +48,7 @@ fn can_unquote(name: &str, database_type: Option<DatabaseType>, identifier_quote
                 && chars.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
                 && !dameng_reserved(name)
         }
+        Some(DatabaseType::Vastbase) => crate::sql_dialect::is_optional_postgres_identifier(name),
         Some(DatabaseType::SapHana) => crate::sql_dialect::is_safe_unquoted_saphana_identifier(name),
         Some(
             DatabaseType::Postgres
@@ -141,4 +142,16 @@ fn mysql_reserved(name: &str) -> bool {
             .collect()
         })
         .contains(name)
+}
+
+#[cfg(test)]
+mod identifier_tests {
+    use super::*;
+
+    #[test]
+    fn vastbase_never_strips_delimiters_that_are_part_of_a_name() {
+        for name in ["[value]", "\"value\"", "`value`", "a.b", " value "] {
+            assert!(!can_unquote(name, Some(DatabaseType::Vastbase), Some("\"")), "{name}");
+        }
+    }
 }

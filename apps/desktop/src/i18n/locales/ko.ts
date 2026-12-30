@@ -3169,6 +3169,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "데이터베이스 이름 포함",
     copyExtractorInsertMode: "INSERT 구문",
     copyExtractorInsertMerged: "행 병합",
+    copyQuoteVastbaseNumeric: "NUMERIC 및 DECIMAL 값을 작은따옴표로 묶기",
     copyExtractorInsertRowByRow: "행별 한 구문",
     copyExtractorPrettyJson: "JSON 보기 좋게",
     copyExtractorCamelCaseJsonFields: "snake_case 필드 이름을 camelCase로 변환",

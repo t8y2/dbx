@@ -4097,6 +4097,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "Incluir nome do banco de dados",
     copyExtractorInsertMode: "Modo de instrução INSERT",
     copyExtractorInsertMerged: "Mesclar várias linhas",
+    copyQuoteVastbaseNumeric: "Usar aspas simples nos valores NUMERIC e DECIMAL",
     copyExtractorInsertRowByRow: "Uma instrução por linha",
     copyExtractorPrettyJson: "JSON formatado",
     copyExtractorCamelCaseJsonFields: "Converter campos snake_case para camelCase",

@@ -3254,6 +3254,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "Включить имя базы данных",
     copyExtractorInsertMode: "Операторы INSERT",
     copyExtractorInsertMerged: "Объединять строки",
+    copyQuoteVastbaseNumeric: "Заключать значения NUMERIC и DECIMAL в одинарные кавычки",
     copyExtractorInsertRowByRow: "По одному оператору на строку",
     copyExtractorPrettyJson: "Форматировать JSON",
     copyExtractorCamelCaseJsonFields: "Преобразовать поля snake_case в camelCase",

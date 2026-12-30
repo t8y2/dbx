@@ -3574,6 +3574,7 @@ export default {
     copyExtractorTemporalStringHint: "Keeps the source date and time to seconds, without fractional seconds or a time zone.",
     copyExtractorInsertMode: "INSERT statements",
     copyExtractorInsertMerged: "Merge rows",
+    copyQuoteVastbaseNumeric: "Single-quote NUMERIC and DECIMAL values",
     copyExtractorInsertRowByRow: "One statement per row",
     copyExtractorPrettyJson: "Pretty-print JSON",
     copyExtractorCamelCaseJsonFields: "Convert snake_case fields to camelCase",

@@ -4272,6 +4272,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "データベース名を含める",
     copyExtractorInsertMode: "INSERT文モード",
     copyExtractorInsertMerged: "複数行をマージ",
+    copyQuoteVastbaseNumeric: "NUMERIC と DECIMAL の値を一重引用符で囲む",
     copyExtractorInsertRowByRow: "1行ごとに1文",
     copyExtractorPrettyJson: "JSONを整形",
     copyExtractorCamelCaseJsonFields: "snake_case の列名を camelCase に変換",

@@ -376,6 +376,87 @@ fn single_row_insert_dialects_account_for_repeated_identifiers_in_budget_estimat
 }
 
 #[test]
+fn vastbase_numeric_quotes_preserve_precision_and_leave_nulls_and_identifiers_intact() {
+    for mode in
+        [crate::data_grid_sql::DataGridCopyInsertMode::Merged, crate::data_grid_sql::DataGridCopyInsertMode::RowByRow]
+    {
+        let mut input = temporal_insert_request();
+        input.database_type = Some(DatabaseType::Vastbase);
+        let meta = input.table_meta.as_mut().unwrap();
+        meta.table_name = "events".into();
+        let columns = meta.columns.as_mut().unwrap();
+        columns[0].data_type = "INTEGER".into();
+        columns[2].data_type = "NUMERIC(36, 8)".into();
+        input.rows = vec![
+            vec![json!(123), json!("O'Brien"), json!("9007199254740993.010")],
+            vec![json!(234), json!("x"), json!(null)],
+        ];
+        input.options.sql.insert_mode = mode;
+        input.options.sql.quote_identifiers = false;
+        let plain = extract_data_grid_selection(input.clone()).unwrap().text;
+        assert!(!plain.contains("'9007199254740993.010'"), "{plain}");
+        input.options.sql.quote_vastbase_numeric = true;
+        let sql = extract_data_grid_selection(input).unwrap().text;
+        assert!(sql.contains("(123, 'O''Brien', '9007199254740993.010')"), "{sql}");
+        assert!(sql.contains("(234, 'x', NULL)"), "{sql}");
+        assert!(sql.contains("\"APP\".events"), "{sql}");
+    }
+}
+
+#[test]
+fn vastbase_decimal_uses_result_metadata_without_trimming_or_rounding_literals() {
+    let mut input = temporal_insert_request();
+    input.database_type = Some(DatabaseType::Vastbase);
+    let meta = input.table_meta.as_mut().unwrap();
+    meta.table_name = "select".into();
+    meta.columns = None;
+    input.columns = vec![column("amount", 0), column("from", 1), column("MixedCase", 2)];
+    input.columns[0].data_type = Some("decimal(38, 20)".into());
+    input.columns[1].data_type = Some("text".into());
+    input.columns[2].data_type = Some("int4".into());
+    input.options.sql.quote_identifiers = false;
+    input.options.sql.quote_vastbase_numeric = true;
+    input.rows = vec![
+        vec![json!(-12.5), json!("0001.0200"), json!(123)],
+        vec![json!("-1.200e-15"), json!("it's text"), json!(42)],
+        vec![Value::Null, json!("1e-8"), json!(0)],
+        vec![json!("not 'numeric'"), json!(""), json!(-1)],
+    ];
+
+    let sql = extract_data_grid_selection(input).unwrap().text;
+    assert!(sql.contains("\"APP\".\"select\""), "{sql}");
+    assert!(sql.contains("(amount, \"from\", \"MixedCase\")"), "{sql}");
+    assert!(sql.contains("('-12.5', '0001.0200', 123)"), "{sql}");
+    assert!(sql.contains("('-1.200e-15', 'it''s text', 42)"), "{sql}");
+    assert!(sql.contains("(NULL, '1e-8', 0)"), "{sql}");
+    assert!(sql.contains("('not ''numeric''', '', -1)"), "{sql}");
+}
+
+#[test]
+fn vastbase_numeric_option_does_not_affect_other_database_inserts() {
+    for database_type in [DatabaseType::Postgres, DatabaseType::OpenGauss, DatabaseType::Kingbase, DatabaseType::Mysql]
+    {
+        let mut input = temporal_insert_request();
+        input.database_type = Some(database_type);
+        input.table_meta.as_mut().unwrap().columns.as_mut().unwrap()[2].data_type = "numeric".into();
+        input.rows = vec![vec![json!("2025-01-01"), json!("hello"), json!("123.4500")]];
+        let original = extract_data_grid_selection(input.clone()).unwrap().text;
+        assert!(original.contains(", 123.4500)"), "{original}");
+        input.options.sql.quote_vastbase_numeric = true;
+        assert_eq!(extract_data_grid_selection(input).unwrap().text, original, "{database_type:?}");
+    }
+}
+
+#[test]
+fn vastbase_numeric_option_is_opt_in_on_the_wire() {
+    let legacy: DataGridSqlExtractorOptions = serde_json::from_value(json!({"quoteIdentifiers": false})).unwrap();
+    assert!(!legacy.quote_vastbase_numeric);
+    let enabled: DataGridSqlExtractorOptions = serde_json::from_value(json!({"quoteVastbaseNumeric": true})).unwrap();
+    assert!(enabled.quote_vastbase_numeric);
+    assert!(enabled.quote_identifiers);
+}
+
+#[test]
 fn sql_insert_portable_options_keep_insert_modes_and_type_fallbacks() {
     for insert_mode in
         [crate::data_grid_sql::DataGridCopyInsertMode::Merged, crate::data_grid_sql::DataGridCopyInsertMode::RowByRow]

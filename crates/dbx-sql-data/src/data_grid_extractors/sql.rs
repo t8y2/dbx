@@ -196,7 +196,21 @@ pub(super) fn write_sql_inserts(
                     return literal;
                 }
             }
-            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid)
+            let literal =
+                format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid);
+            if context.request.options.sql.quote_vastbase_numeric
+                && database_type == Some(DatabaseType::Vastbase)
+                && info.is_some_and(|column| {
+                    let name = column.data_type.split('(').next().unwrap_or_default().trim();
+                    name.eq_ignore_ascii_case("numeric") || name.eq_ignore_ascii_case("decimal")
+                })
+                && !literal.is_empty()
+                && literal.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'+' | b'E' | b'e'))
+                && literal.bytes().any(|c| c.is_ascii_digit())
+            {
+                return format!("'{literal}'");
+            }
+            literal
         },
     )
     .ok_or_else(|| {

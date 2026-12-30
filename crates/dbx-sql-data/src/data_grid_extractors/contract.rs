@@ -190,6 +190,7 @@ pub struct DataGridSqlExtractorOptions {
     pub primary_key_mode: DataGridPrimaryKeyMode,
     pub include_database_name: bool,
     pub quote_identifiers: bool,
+    pub quote_vastbase_numeric: bool,
     pub temporal_format: DataGridTemporalFormat,
 }
 
@@ -203,6 +204,7 @@ impl Default for DataGridSqlExtractorOptions {
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             include_database_name: true,
             quote_identifiers: true,
+            quote_vastbase_numeric: false,
             temporal_format: DataGridTemporalFormat::Native,
         }
     }

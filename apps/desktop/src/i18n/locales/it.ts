@@ -4000,6 +4000,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "Includi il nome del database",
     copyExtractorInsertMode: "Modalità istruzione INSERT",
     copyExtractorInsertMerged: "Unisci più righe",
+    copyQuoteVastbaseNumeric: "Usa apici singoli per i valori NUMERIC e DECIMAL",
     copyExtractorInsertRowByRow: "Una istruzione per riga",
     copyExtractorPrettyJson: "JSON formattato",
     copyExtractorCamelCaseJsonFields: "Converti i campi snake_case in camelCase",

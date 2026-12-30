@@ -497,6 +497,10 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
               </div>
               <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="draftOptions.sql.includeDatabaseName" @change="updateSql('includeDatabaseName', ($event.target as HTMLInputElement).checked)" />{{ t("grid.copyExtractorIncludeDatabaseName") }}</label>
               <div v-if="draftExtractor === 'sql-inserts' || draftExtractor === 'sql-deletes-inserts'" class="space-y-1.5">
+                <label v-if="databaseType === 'vastbase' && draftExtractor === 'sql-inserts'" class="flex items-center gap-2 text-sm">
+                  <input type="checkbox" :checked="draftOptions.sql.quoteVastbaseNumeric" @change="updateSql('quoteVastbaseNumeric', ($event.target as HTMLInputElement).checked)" />
+                  {{ t("grid.copyQuoteVastbaseNumeric") }}
+                </label>
                 <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="draftOptions.sql.quoteIdentifiers" @change="updateSql('quoteIdentifiers', ($event.target as HTMLInputElement).checked)" />{{ t("grid.copyExtractorQuoteIdentifiers") }}</label>
                 <Label>{{ t("grid.copyExtractorTemporalFormat") }}</Label>
                 <Select :model-value="draftOptions.sql.temporalFormat" @update:model-value="updateSql('temporalFormat', $event as DataGridExtractorOptions['sql']['temporalFormat'])">

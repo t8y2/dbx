@@ -2725,6 +2725,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "Sertakan nama database",
     copyExtractorInsertMode: "Pernyataan INSERT",
     copyExtractorInsertMerged: "Gabungkan baris",
+    copyQuoteVastbaseNumeric: "Apit nilai NUMERIC dan DECIMAL dengan tanda kutip tunggal",
     copyExtractorInsertRowByRow: "Satu pernyataan per baris",
     copyExtractorPrettyJson: "Format JSON rapi",
     copyExtractorCamelCaseJsonFields: "Ubah field snake_case menjadi camelCase",

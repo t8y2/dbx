@@ -3115,6 +3115,7 @@ export default withEnglishFallback({
     copyExtractorTemporalStringHint: "Conserve la date et l'heure sources à la seconde près, sans fractions de seconde ni fuseau horaire.",
     copyExtractorInsertMode: "Instructions INSERT",
     copyExtractorInsertMerged: "Fusionner les lignes",
+    copyQuoteVastbaseNumeric: "Entourer les valeurs NUMERIC et DECIMAL de guillemets simples",
     copyExtractorInsertRowByRow: "Une instruction par ligne",
     copyExtractorPrettyJson: "JSON formaté",
     copyExtractorCamelCaseJsonFields: "Convertir les champs snake_case en camelCase",

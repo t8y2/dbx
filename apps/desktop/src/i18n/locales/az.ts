@@ -2433,6 +2433,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "Verilənlər bazasının adını daxil et",
     copyExtractorInsertMode: "INSERT əmrləri",
     copyExtractorInsertMerged: "Sətirləri birləşdir",
+    copyQuoteVastbaseNumeric: "NUMERIC və DECIMAL dəyərlərini tək dırnaq arasına al",
     copyExtractorInsertRowByRow: "Hər sətir üçün bir əmr",
     copyExtractorPrettyJson: "JSON-u oxunaqlı formatla",
     copyExtractorCamelCaseJsonFields: "snake_case sahələrini camelCase formasına çevir",

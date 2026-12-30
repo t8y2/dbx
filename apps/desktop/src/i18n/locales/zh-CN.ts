@@ -3497,6 +3497,7 @@ export default withEnglishFallback({
     copyExtractorTemporalStringHint: "保留原日期和时间到秒，不包含小数秒和时区。",
     copyExtractorInsertMode: "INSERT 语句模式",
     copyExtractorInsertMerged: "合并多行",
+    copyQuoteVastbaseNumeric: "为 NUMERIC 和 DECIMAL 值加单引号",
     copyExtractorInsertRowByRow: "每行一条语句",
     copyExtractorPrettyJson: "格式化 JSON",
     copyExtractorCamelCaseJsonFields: "下划线字段名转为小驼峰",

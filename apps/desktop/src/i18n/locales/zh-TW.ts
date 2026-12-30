@@ -4018,6 +4018,7 @@ export default withEnglishFallback({
     copyExtractorTemporalStringHint: "保留原日期和時間到秒，不包含小數秒和時區。",
     copyExtractorInsertMode: "INSERT 語句模式",
     copyExtractorInsertMerged: "合併多行",
+    copyQuoteVastbaseNumeric: "為 NUMERIC 和 DECIMAL 值加單引號",
     copyExtractorInsertRowByRow: "每行一條語句",
     copyExtractorPrettyJson: "格式化 JSON",
     copyExtractorCamelCaseJsonFields: "將底線欄位名稱轉為小駝峰",

@@ -2797,6 +2797,7 @@ export default withEnglishFallback({
     copyExtractorTemporalStringHint: "Zachowuje datę i godzinę źródłową z dokładnością do sekund, bez części ułamkowych i strefy czasowej.",
     copyExtractorInsertMode: "Instrukcje INSERT",
     copyExtractorInsertMerged: "Scal wiersze",
+    copyQuoteVastbaseNumeric: "Ujmuj wartości NUMERIC i DECIMAL w apostrofy",
     copyExtractorInsertRowByRow: "Jedna instrukcja na wiersz",
     copyExtractorPrettyJson: "Formatuj JSON",
     copyExtractorCamelCaseJsonFields: "Zamień pola snake_case na camelCase",

@@ -135,6 +135,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
+import { useExternalSqlRevisions } from "@/composables/useExternalSqlRevisions";
 import { externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
 
 import type { ConnectionConfig, DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, QueryTab, TableInfoTab, TabOutputView, TreeNode } from "@/types/database";
@@ -1472,6 +1473,29 @@ function requestActiveEditorExecuteInNewResultTab(source?: "pointer" | "keyboard
   void tryExecuteInNewResultTab(undefined, targetTabId ? { tabId: targetTabId } : undefined);
 }
 
+const {
+  openHistory,
+  current: historyTab,
+  state: historyFile,
+  selected: historyId,
+  canSave: canAutoSaveFile,
+  record: keepCurrentRevision,
+} = useExternalSqlRevisions(
+  () => queryStore.tabs,
+  api.writeExternalSqlFile,
+  () => toast(t("savedSql.fileSavePaused"), 5000),
+);
+const historyIndex = ref(0);
+function restoreFileRevision() {
+  const file = historyFile.value;
+  const tab = historyTab.value;
+  const version = file?.versions[historyIndex.value];
+  if (!version || !file || !tab || file.saving || tab.externalSqlPath !== file.path) return;
+  file.enabled = false;
+  keepCurrentRevision(file, tab.sql);
+  queryStore.updateSql(tab.id, version.sql);
+  historyId.value = "";
+}
 const toolbarAgentDriverUpdateCount = computed(() => Math.max(agentDriverUpdateCount.value, componentUpdates.driverUpdateCount.value));
 const toolbarDriverUpdateCount = computed(() => toolbarAgentDriverUpdateCount.value);
 const toolbarJdbcUpdateAvailable = computed(() => componentUpdates.jdbcUpdateAvailable.value);
@@ -1533,6 +1557,10 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
   ...(isDesktop
     ? {
+        externalSqlHistory: (id: string) => {
+          historyIndex.value = 0;
+          openHistory(id);
+        },
         saveSqlAsLocalFile: (tabId: string) => {
           const tab = queryStore.tabs.find((item) => item.id === tabId);
           if (tab?.savedSqlId) void saveExternalSqlTabAs(tab, tab.title);
@@ -7081,6 +7109,32 @@ onUnmounted(() => {
             <Button variant="outline" @click="cancelPendingSaveAndClose()">{{ t("dangerDialog.cancel") }}</Button>
             <Button ref="saveSqlConfirmButtonRef" data-test="save-sql-dialog-confirm" :disabled="saveSqlFolderCreationPending || !saveSqlName.trim()" @click="confirmSaveSqlToLibrary">{{ t("savedSql.save") }}</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog :open="!!historyFile && !!historyTab" @update:open="!$event && (historyId = '')">
+        <DialogContent v-if="historyFile && historyTab" class="sm:max-w-[900px]">
+          <DialogHeader>
+            <DialogTitle>{{ t("savedSql.fileRevisions") }}</DialogTitle>
+            <DialogDescription>{{ t("savedSql.fileRevisionLimit") }}</DialogDescription>
+          </DialogHeader>
+          <label class="flex items-center gap-2"><input type="checkbox" v-model="historyFile.enabled" :disabled="historyFile.saving || (!historyFile.enabled && !canAutoSaveFile(historyTab))" />{{ t("savedSql.fileAutoSave") }}</label>
+          <select v-if="historyFile.versions.length" v-model="historyIndex" class="rounded border bg-background p-2" :aria-label="t('savedSql.fileRevisions')">
+            <option v-for="(revision, index) in historyFile.versions" :key="index" :value="index">{{ index + 1 }} · {{ new Date(revision.at).toLocaleString() }}</option>
+          </select>
+          <div v-if="historyFile.versions[historyIndex]" class="grid grid-cols-2 gap-3 text-xs">
+            <section class="min-w-0">
+              {{ t("savedSql.fileVersion") }}
+              <pre class="mt-1 h-56 overflow-auto rounded border bg-muted/30 p-2">{{ historyFile.versions[historyIndex]?.sql }}</pre>
+            </section>
+            <section class="min-w-0">
+              {{ t("savedSql.fileCurrent") }}
+              <pre class="mt-1 h-56 overflow-auto rounded border bg-muted/30 p-2">{{ historyTab.sql }}</pre>
+            </section>
+          </div>
+          <DialogFooter
+            ><Button variant="outline" @click="historyId = ''">{{ t("common.close") }}</Button
+            ><Button :disabled="historyFile.saving || historyTab.sql.length > 256 * 1024 || !historyFile.versions[historyIndex] || historyFile.versions[historyIndex]?.sql === historyTab.sql" @click="restoreFileRevision">{{ t("savedSql.fileRestore") }}</Button></DialogFooter
+          >
         </DialogContent>
       </Dialog>
       <QueryEditorDdlViewDialog

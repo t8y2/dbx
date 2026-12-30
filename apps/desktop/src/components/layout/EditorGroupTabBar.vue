@@ -2342,6 +2342,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onToggle: () => queryStore.togglePinnedTab(tab.id),
       }),
     ),
+    ...(tab.externalSqlPath?.toLowerCase().endsWith(".sql") && toolbar?.externalSqlHistory ? [{ label: t("savedSql.fileRevisions"), icon: Save, action: () => toolbar.externalSqlHistory?.(tab.id) }] : []),
     ...(tab.savedSqlId && toolbar?.saveSqlAsLocalFile ? [{ label: t("savedSql.saveAsLocalFile"), icon: Save, action: () => toolbar.saveSqlAsLocalFile?.(tab.id) }] : []),
     withTabAction(
       "saveAll",

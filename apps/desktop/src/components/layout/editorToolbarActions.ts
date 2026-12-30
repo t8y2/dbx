@@ -44,6 +44,7 @@ export interface EditorToolbarActions {
   toggleSqlKeywordCase(tabId: string): void;
   saveSql(tabId: string): void;
   saveSqlAsLocalFile?(tabId: string): void;
+  externalSqlHistory?(tabId: string): void;
   saveObjectSourceLocal(tabId: string, replaceRoutine?: boolean): void;
   saveObjectSourceToLibrary(tabId: string): void;
   saveObjectSourcePayloadToLibrary?(payload: ObjectSourceSavePayload): void;

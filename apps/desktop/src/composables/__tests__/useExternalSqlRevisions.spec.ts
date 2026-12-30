@@ -1,0 +1,60 @@
+import { effectScope, reactive, nextTick } from "vue";
+import { afterEach, it, expect, vi } from "vitest";
+import { useExternalSqlRevisions } from "../useExternalSqlRevisions";
+const version = { contentHash: "one", sizeBytes: 4, modifiedNs: "1" };
+const setup = () => {
+  vi.useFakeTimers();
+  const tabs = reactive([{ id: "1", externalSqlPath: "test.sql", sql: "old", originalSql: "old", externalSqlFileVersion: { ...version }, externalSqlEncoding: "auto" as const }]);
+  const write = vi.fn().mockResolvedValue({ kind: "written", version: { ...version, contentHash: "two" } });
+  const pause = vi.fn();
+  const scope = effectScope();
+  const history = scope.run(() => useExternalSqlRevisions(() => tabs, write, pause))!;
+  const tab = tabs[0]!;
+  history.openHistory(tab.id);
+  history.state.value!.enabled = true;
+  history.selected.value = "";
+  return { tab, tabs, history, scope, write, pause };
+};
+afterEach(() => vi.useRealTimers());
+it("writes only the latest edit, keeps its encoding and preserves the previous version", async () => {
+  const { tab, history, write, scope } = setup();
+  tab.sql = "first";
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(1000);
+  tab.sql = "second";
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(write).toHaveBeenCalledExactlyOnceWith("test.sql", "second", { encoding: "auto", expectedContentHash: "one" });
+  expect(tab.originalSql).toBe("second");
+  history.openHistory(tab.id);
+  expect(history.state.value?.versions.map((v) => v.sql)).toEqual(["second", "old"]);
+  scope.stop();
+});
+it.each(["conflict", "missing"])("pauses on %s without discarding edits", async (kind) => {
+  const { tab, write, scope, pause } = setup();
+  write.mockResolvedValueOnce({ kind });
+  tab.sql = "x";
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(pause).toHaveBeenCalledOnce();
+  expect(tab.originalSql).toBe("old");
+  expect(tab.sql).toBe("x");
+  scope.stop();
+});
+it("does not mark a newer edit as saved or write again after closing", async () => {
+  const { tab, tabs, write, scope } = setup();
+  write.mockImplementationOnce(async () => {
+    tab.sql = "newer";
+    return { kind: "written", version: { ...version, contentHash: "two" } };
+  });
+  tab.sql = "older";
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(tab.originalSql).toBe("older");
+  expect(tab.sql).toBe("newer");
+  tabs.length = 0;
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(write).toHaveBeenCalledOnce();
+  scope.stop();
+});

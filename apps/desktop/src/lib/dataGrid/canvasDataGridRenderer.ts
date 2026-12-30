@@ -270,28 +270,37 @@ export function clearFitCanvasTextCache(): void {
 
 export function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, align: "left" | "right" = "left"): string {
   if (maxWidth <= 0) return "";
-  const font = ctx.font;
-  const cacheKey = `${font}|${text}|${maxWidth}|${align}`;
-  const cached = fitCanvasTextCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-  if (ctx.measureText(text).width <= maxWidth) {
+  // 全文模式下单元格可能包含整篇文档，避免用长值作为缓存键长期保留原文。
+  const cacheKey = text.length <= 512 ? `${ctx.font}|${text}|${maxWidth}|${align}` : undefined;
+  if (cacheKey !== undefined) {
+    const cached = fitCanvasTextCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+
+  // 从可见一端倍增探测，窄列只测量靠近显示范围的文本。
+  let high = cacheKey === undefined ? 64 : text.length;
+  while (high < text.length) {
+    const sample = align === "right" ? text.slice(-high) : text.slice(0, high);
+    if (ctx.measureText(sample).width > maxWidth) break;
+    high = Math.min(high * 2, text.length);
+  }
+  let result = text;
+  if (high < text.length || ctx.measureText(text).width > maxWidth) {
+    const ellipsis = "...";
+    const ellipsisWidth = ctx.measureText(ellipsis).width;
+    let low = 0;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      const candidate = align === "right" ? text.slice(text.length - mid) : text.slice(0, mid);
+      if (ctx.measureText(candidate).width + ellipsisWidth <= maxWidth) low = mid;
+      else high = mid - 1;
+    }
+    result = align === "right" ? ellipsis + text.slice(text.length - low) : text.slice(0, low) + ellipsis;
+  }
+  if (cacheKey !== undefined) {
     if (fitCanvasTextCache.size >= FIT_CANVAS_TEXT_CACHE_MAX) fitCanvasTextCache.clear();
-    fitCanvasTextCache.set(cacheKey, text);
-    return text;
+    fitCanvasTextCache.set(cacheKey, result);
   }
-  const ellipsis = "...";
-  const ellipsisWidth = ctx.measureText(ellipsis).width;
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    const candidate = align === "right" ? text.slice(text.length - mid) : text.slice(0, mid);
-    if (ctx.measureText(candidate).width + ellipsisWidth <= maxWidth) low = mid;
-    else high = mid - 1;
-  }
-  const result = align === "right" ? ellipsis + text.slice(text.length - low) : text.slice(0, low) + ellipsis;
-  if (fitCanvasTextCache.size >= FIT_CANVAS_TEXT_CACHE_MAX) fitCanvasTextCache.clear();
-  fitCanvasTextCache.set(cacheKey, result);
   return result;
 }
 

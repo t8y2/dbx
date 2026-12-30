@@ -1950,7 +1950,62 @@ final class DbxJdbcPluginTest {
             assertFalse(response.has("error"), response.toString());
             assertEquals(mixed ? 2 : 1, response.path("result").size());
             assertEquals("", response.path("result").get(0).get("name").asText());
-            assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "schema:APP", "SELECT 1", "schema:null", "SELECT 1"), calls);
+            assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "schema:APP", "SELECT 1", "schema:\"\"", "SELECT 1"), calls);
+        }
+    }
+
+    @Test
+    void phoenixThinResetsTheEffectiveSchemaBeforeRunningUnqualifiedSql() throws Exception {
+        try (Connection server = DriverManager.getConnection("jdbc:h2:mem:phoenix_schema_switch", "sa", "");
+             Statement setup = server.createStatement()) {
+            setup.execute("CREATE SCHEMA APP");
+            setup.execute("CREATE TABLE APP.LOGS AS SELECT 'named' AS SCOPE_NAME");
+            setup.execute("CREATE TABLE PUBLIC.LOGS AS SELECT 'default' AS SCOPE_NAME");
+            boolean[] ignoreReset = { false };
+            List<String> executions = new ArrayList<>();
+            Connection thin = (Connection) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { Connection.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "setSchema" -> {
+                        String value = (String) args[0];
+                        // 模拟远端忽略空属性，Phoenix将带引号的空标识符规范化为默认模式。
+                        if (value != null && !value.isEmpty()) {
+                            if (!"\"\"".equals(value)) server.setSchema(value);
+                            else if (!ignoreReset[0]) server.setSchema("PUBLIC");
+                        }
+                        yield null;
+                    }
+                    case "getSchema" -> "PUBLIC".equals(server.getSchema()) ? "" : server.getSchema();
+                    case "createStatement" -> {
+                        executions.add(server.getSchema());
+                        yield server.createStatement();
+                    }
+                    case "isValid", "getAutoCommit" -> true;
+                    default -> defaultValue(method.getReturnType());
+                }
+            );
+            Driver driver = testDriver("jdbc:phoenix:thin:", thin);
+            DriverManager.registerDriver(driver);
+            String connection = """
+                { "connection_string": "jdbc:phoenix:thin:url=http://example.test:8765" }
+                """;
+            String query = """
+                { "connection": %s, "database": "%s", "sql": "SELECT SCOPE_NAME FROM LOGS" }
+                """;
+            try {
+                String named = query.formatted(connection, "APP");
+                String unqualified = query.formatted(connection, "");
+                assertEquals("named", request("executeQuery", named).at("/result/rows/0/0").asText());
+                assertEquals("default", request("executeQuery", unqualified).at("/result/rows/0/0").asText());
+                assertEquals("named", request("executeQuery", named).at("/result/rows/0/0").asText());
+                ignoreReset[0] = true;
+                assertTrue(request("executeQuery", unqualified).has("error"));
+                assertEquals(List.of("APP", "PUBLIC", "APP"), executions);
+                ignoreReset[0] = false;
+                assertEquals("default", request("executeQueryPage", unqualified).at("/result/rows/0/0").asText());
+            } finally {
+                closeAndDeregister(connection, driver);
+            }
         }
     }
 

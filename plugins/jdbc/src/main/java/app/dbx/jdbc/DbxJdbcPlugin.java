@@ -3116,9 +3116,18 @@ public final class DbxJdbcPlugin {
             String target = emptyToNull(schema) != null ? schema : catalog;
             // 默认模式没有名称，复用已切换过模式的连接时才需要清空上次的选择。
             JdbcConnectionState state = connectionState();
-            if (target != null || state.phoenixSchemaSelected) {
+            if (target != null) {
                 conn.setSchema(target);
-                state.phoenixSchemaSelected = target != null;
+                state.phoenixSchemaSelected = true;
+            } else if (state.phoenixSchemaSelected) {
+                // Avatica会省略空属性。带引号的空标识符可传到远端，Phoenix去掉引号后得到默认模式。
+                String reset = quoteAnsiIdentifier("");
+                conn.setSchema(reset);
+                String current = conn.getSchema();
+                if (current != null && !current.isEmpty() && !reset.equals(current)) {
+                    throw new SQLException("Phoenix Thin did not reset the default schema");
+                }
+                state.phoenixSchemaSelected = false;
             }
             return;
         }

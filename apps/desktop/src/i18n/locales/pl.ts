@@ -4839,6 +4839,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Nie udało się odświeżyć schema; wyświetlono poprzednie wyniki.",
   },
   contextMenu: {
+    ddlReferencePreview: "Podgląd z kolumn",
+    ddlReferenceWarning: "Tylko do wglądu. Może brakować ograniczeń, indeksów, wyrażeń generujących i atrybutów pamięci. Nie używaj do odtwarzania.",
+    ddlReferenceUnavailable: "Brak dostępnych kolumn pasujących do wybranej tabeli.",
     renameWorkspaceWindow: "Zmień nazwę okna: {name}",
     workspaceWindowName: "Nazwa okna",
     openConnection: "Otwórz połączenie",

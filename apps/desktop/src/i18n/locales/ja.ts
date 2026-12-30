@@ -5737,6 +5737,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "スキーマの更新に失敗しました。前回の結果を表示しています。",
   },
   contextMenu: {
+    ddlReferencePreview: "列からプレビュー",
+    ddlReferenceWarning: "参考用です。制約、インデックス、生成式、記憶域属性が欠ける場合があるため、復元には使用できません。",
+    ddlReferenceUnavailable: "対象のテーブルに一致する列情報を取得できませんでした。",
     customizeCellMenu: "セルメニューをカスタマイズ…",
     customizeCellMenuTitle: "セルメニューをカスタマイズ",
     customizeTabMenu: "タブメニューをカスタマイズ…",

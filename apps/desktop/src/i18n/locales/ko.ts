@@ -5350,6 +5350,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "스키마 새로 고침에 실패하여 이전 결과를 표시했습니다.",
   },
   contextMenu: {
+    ddlReferencePreview: "열로 미리 보기",
+    ddlReferenceWarning: "참고용입니다. 제약 조건, 인덱스, 생성 식 및 저장 속성이 누락될 수 있으므로 복원에 사용하지 마세요.",
+    ddlReferenceUnavailable: "선택한 테이블과 일치하는 열 정보를 읽을 수 없습니다.",
     customizeCellMenu: "셀 메뉴 사용자 지정…",
     customizeCellMenuTitle: "셀 메뉴 사용자 지정",
     customizeTabMenu: "탭 메뉴 사용자 지정…",

@@ -5511,6 +5511,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Не удалось обновить схему, показаны результаты предыдущего обновления.",
   },
   contextMenu: {
+    ddlReferencePreview: "Просмотр по столбцам",
+    ddlReferenceWarning: "Только для справки. Могут отсутствовать ограничения, индексы, выражения генерации и параметры хранения. Не используйте для восстановления.",
+    ddlReferenceUnavailable: "Нет доступных столбцов выбранной таблицы.",
     customizeCellMenu: "Настроить меню ячеек…",
     customizeCellMenuTitle: "Настроить меню ячеек",
     customizeTabMenu: "Настроить меню вкладок…",

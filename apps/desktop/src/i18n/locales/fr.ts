@@ -5451,6 +5451,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Échec de l'actualisation du schéma, les résultats précédents sont affichés.",
   },
   contextMenu: {
+    ddlReferencePreview: "Aperçu à partir des colonnes",
+    ddlReferenceWarning: "À titre indicatif. Des contraintes, index, expressions de génération et attributs de stockage peuvent manquer. Ne pas utiliser pour restaurer.",
+    ddlReferenceUnavailable: "Aucune colonne lisible ne correspond à cette table.",
     renameWorkspaceWindow: "Renommer la fenêtre : {name}",
     workspaceWindowName: "Nom de la fenêtre",
     customizeCellMenu: "Personnaliser le menu des cellules…",

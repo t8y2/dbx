@@ -4475,6 +4475,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Sxemi yeniləmək alınmadı, əvvəlki nəticələr göstərilir.",
   },
   contextMenu: {
+    ddlReferencePreview: "Sütunlardan önbaxış",
+    ddlReferenceWarning: "Yalnız istinad üçündür. Məhdudiyyətlər, indekslər, yaradılma ifadələri və saxlama atributları çatışmaya bilər. Bərpa üçün istifadə etməyin.",
+    ddlReferenceUnavailable: "Seçilmiş cədvələ uyğun oxuna bilən sütun yoxdur.",
     renameWorkspaceWindow: "Pəncərənin adını dəyiş: {name}",
     workspaceWindowName: "Pəncərənin adı",
     openConnection: "Əlaqəni aç",

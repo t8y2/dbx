@@ -4450,6 +4450,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Schema yenilenemedi, önceki sonuç gösteriliyor.",
   },
   contextMenu: {
+    ddlReferencePreview: "Sütunlardan önizle",
+    ddlReferenceWarning: "Yalnızca bilgi amaçlıdır. Kısıtlar, dizinler, üretim ifadeleri veya depolama özellikleri eksik olabilir. Geri yükleme için kullanmayın.",
+    ddlReferenceUnavailable: "Seçili tabloyla eşleşen okunabilir sütun bulunamadı.",
     renameWorkspaceWindow: "Pencereyi yeniden adlandır: {name}",
     workspaceWindowName: "Pencere adı",
     openConnection: "Bağlantıyı Aç",

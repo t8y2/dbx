@@ -5673,6 +5673,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "รีเฟรช schema ไม่สำเร็จ ได้แสดงผลลัพธ์ครั้งก่อนแล้ว",
   },
   contextMenu: {
+    ddlReferencePreview: "ดูตัวอย่างจากคอลัมน์",
+    ddlReferenceWarning: "ใช้เพื่ออ้างอิงเท่านั้น อาจขาดข้อจำกัด ดัชนี นิพจน์การสร้างและคุณสมบัติการจัดเก็บ ห้ามใช้กู้คืนตาราง",
+    ddlReferenceUnavailable: "ไม่พบคอลัมน์ที่อ่านได้ของตารางที่เลือก",
     customizeCellMenu: "ปรับแต่งเมนูเซลล์…",
     customizeCellMenuTitle: "ปรับแต่งเมนูเซลล์",
     customizeTabMenu: "ปรับแต่งเมนูแท็บ…",

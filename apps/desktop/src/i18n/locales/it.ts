@@ -5400,6 +5400,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Aggiornamento dello schema non riuscito; sono mostrati i risultati precedenti.",
   },
   contextMenu: {
+    ddlReferencePreview: "Anteprima dalle colonne",
+    ddlReferenceWarning: "Solo per consultazione. Vincoli, indici, espressioni di generazione e proprietà di archiviazione potrebbero mancare. Non usare per il ripristino.",
+    ddlReferenceUnavailable: "Nessuna colonna leggibile corrisponde alla tabella selezionata.",
     customizeCellMenu: "Personalizza menu delle celle…",
     customizeCellMenuTitle: "Personalizza menu delle celle",
     customizeTabMenu: "Personalizza menu delle schede…",

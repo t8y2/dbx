@@ -5569,6 +5569,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Falha ao atualizar o schema; exibindo o resultado anterior.",
   },
   contextMenu: {
+    ddlReferencePreview: "Prévia pelas colunas",
+    ddlReferenceWarning: "Apenas para consulta. Podem faltar restrições, índices, expressões de geração e atributos de armazenamento. Não use para restauração.",
+    ddlReferenceUnavailable: "Nenhuma coluna legível corresponde à tabela selecionada.",
     customizeCellMenu: "Personalizar menu de células…",
     customizeCellMenuTitle: "Personalizar menu de células",
     customizeTabMenu: "Personalizar menu de abas…",

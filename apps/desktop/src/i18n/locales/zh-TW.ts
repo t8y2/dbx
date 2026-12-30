@@ -5380,6 +5380,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "重新整理 schema 失敗，已顯示上一次的結果。",
   },
   contextMenu: {
+    ddlReferencePreview: "依欄位預覽結構",
+    ddlReferenceWarning: "僅供參考，欄位推斷結果可能缺少條件約束、索引、產生運算式及儲存屬性，請勿用於還原資料表。",
+    ddlReferenceUnavailable: "無法讀取符合目標資料表的欄位資訊。",
     splitTab: "分割",
     batchCloseTabs: "批次關閉",
     copyTabName: "複製分頁名稱",

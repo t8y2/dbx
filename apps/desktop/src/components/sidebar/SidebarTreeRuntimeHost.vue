@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
+import PostgresForeignTreeDialog from "@/components/objects/PostgresForeignTreeDialog.vue";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
@@ -8739,9 +8740,20 @@ function confirmSidebarAlias() {
   }
 }
 
+const foreignTarget = ref<{ connectionId: string; database: string } | null>(null);
 function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
   appendTableVGroupContainerItems(node, items);
+  if (node.type === "database" && node.connectionId && node.database && connectionStore.getConfig(node.connectionId)?.db_type === "postgres") {
+    const { connectionId, database } = node;
+    items.push({
+      label: t("sidebar.foreignObjects"),
+      icon: TableProperties,
+      action: () => {
+        foreignTarget.value = { connectionId, database };
+      },
+    });
+  }
   // 4. Database / Schema
   if (node.type === "database" || node.type === "schema") {
     if (isXuguSyntheticTreeNode(currentDatabaseType(), node.type, node.schema)) {
@@ -10518,6 +10530,7 @@ defineExpose({
     :close-on-confirm="false"
     @confirm="cloneDialog.confirm"
   />
+  <PostgresForeignTreeDialog v-if="foreignTarget" :key="JSON.stringify(foreignTarget)" :target="foreignTarget" @close="foreignTarget = null" />
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
   <SidebarBatchForceRefreshStructuresDialog v-if="batchForceRefreshStructuresTarget" :key="batchForceRefreshStructuresTarget.id" :node="batchForceRefreshStructuresTarget" @close="batchForceRefreshStructuresTarget = null" />
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />

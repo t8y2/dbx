@@ -9772,6 +9772,8 @@ export default withEnglishFallback({
     keyColumnsResetAuto: "Usa chiave primaria",
     keyColumnsPerTableHint: "Ogni tabella mantiene le proprie colonne di confronto; per impostazione predefinita si usa la chiave primaria.",
     keyColumnsSelectTableHint: "Seleziona prima le tabelle di origine",
+    rowScope: "Filtra differenze e righe da sincronizzare",
+    rowScopeHint: "Corrispondenza esatta nei risultati. Le righe modificate devono corrispondere su entrambi i lati. La lettura non cambia.",
     keyColumnsTargetMissingHint: "Nessuna tabella di destinazione con lo stesso nome: non servono colonne di confronto",
     ignoredColumns: "Colonne ignorate",
     ignoredColumnsHint: "Le differenze di valori in queste colonne non contrassegnano mai le righe come modificate",

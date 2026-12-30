@@ -9901,6 +9901,8 @@ export default withEnglishFallback({
     keyColumnsResetAuto: "기본 키로 되돌리기",
     keyColumnsPerTableHint: "각 테이블이 자체 매칭 컬럼을 사용하며 기본값은 기본 키입니다.",
     keyColumnsSelectTableHint: "먼저 소스 테이블을 선택하세요",
+    rowScope: "차이 및 동기화 행 필터",
+    rowScopeHint: "비교 결과에서 정확히 일치하는 행만 표시합니다. 변경 행은 양쪽 모두 일치해야 합니다. 읽기 양은 동일합니다.",
     keyColumnsTargetMissingHint: "대상에 동일한 이름의 테이블이 없어 매칭 컬럼이 필요하지 않습니다",
     ignoredColumns: "무시할 컬럼",
     ignoredColumnsHint: "이 컬럼들의 값 차이는 수정 결과에 반영되지 않습니다",

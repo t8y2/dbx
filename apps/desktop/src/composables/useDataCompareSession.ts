@@ -3,7 +3,19 @@ import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { openDataCompareSession } from "@/composables/useDialogSources";
 import { useExportTracker } from "@/composables/useExportTracker";
-import { inferCompareKeyColumns, intersectCompareColumns, matchColumnNameIgnoreCase, normalizeKeyColumns, resolveEffectiveIgnoredColumns, type DataCompareFromTablesPreparation, type DataCompareResult, type DataCompareSyncPlan, type DataCompareSyncPlanTableOptions } from "@/lib/dataGrid/dataCompare";
+import {
+  filterDataCompareResult,
+  type DataCompareRowFilter,
+  inferCompareKeyColumns,
+  intersectCompareColumns,
+  matchColumnNameIgnoreCase,
+  normalizeKeyColumns,
+  resolveEffectiveIgnoredColumns,
+  type DataCompareFromTablesPreparation,
+  type DataCompareResult,
+  type DataCompareSyncPlan,
+  type DataCompareSyncPlanTableOptions,
+} from "@/lib/dataGrid/dataCompare";
 import { createDataCompareSelection, selectedCompareRows, type DataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -53,6 +65,7 @@ export interface DataCompareTableResult {
 }
 
 export interface DataCompareSessionConfig {
+  rowFilter?: DataCompareRowFilter;
   sourceConnectionId: string;
   sourceDatabase: string;
   sourceSchema: string;
@@ -412,8 +425,14 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             sourceColumns: matched.sourceColumns,
           });
           keyColumns = canonicalKeyColumns;
+          if (input.rowFilter) {
+            const column = matchColumnNameIgnoreCase(input.rowFilter.column, columns);
+            if (!column) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
+            preparation.result = filterDataCompareResult(preparation.result, { ...input.rowFilter, column });
+          }
           results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
         } else {
+          if (input.rowFilter) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const resolvedKeys = configuredTaskKeyColumns(input, task) ?? [];
           const sourceColumnNames = sourceColumns.map((column) => column.name);

@@ -11793,6 +11793,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
     sideBySideDiff: "เปรียบเทียบแบบเคียงข้าง",
     noRowOnSide: "ไม่มีเรกคอร์ด",
+    rowScope: "กรองความแตกต่างและแถวที่จะซิงค์ (ไม่บังคับ)",
+    rowScopeHint: "ค้นหาค่าที่ตรงกันทุกประการในผลการเปรียบเทียบ แถวที่แก้ไขต้องตรงตามเงื่อนไขทั้งสองฝั่ง ปริมาณข้อมูลที่อ่านยังคงเท่าเดิม",
   },
   settings: {
     snippetsImport: "นำเข้า",

@@ -11187,6 +11187,8 @@ export default withEnglishFallback({
     keyColumnsResetAuto: "恢复自动（主键）",
     keyColumnsPerTableHint: "每张表使用各自的匹配字段，默认自动使用主键。",
     keyColumnsSelectTableHint: "请先选择源表",
+    rowScope: "筛选差异与同步行（可选）",
+    rowScopeHint: "在比对结果中精确匹配。修改行须两侧都匹配。读取量不变。",
     keyColumnsTargetMissingHint: "目标端缺少同名表，无需匹配字段",
     ignoredColumns: "忽略字段",
     ignoredColumnsHint: "这些字段的值差异不会计入修改结果",

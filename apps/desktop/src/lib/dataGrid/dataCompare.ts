@@ -39,6 +39,26 @@ export interface DataCompareResult {
   ignoredOnlyCount?: number;
 }
 
+export interface DataCompareRowFilter {
+  column: string;
+  value: string;
+}
+
+/** Restrict the review and sync plan together. Never turn a modification crossing
+ * the filter boundary into an insert or delete. */
+export function filterDataCompareResult(diff: DataCompareResult, filter: DataCompareRowFilter): DataCompareResult {
+  const matches = (values: DataCompareRow["values"], keys: DataCompareRow["keyValues"]) => {
+    const field = filter.column;
+    const cell = Object.prototype.hasOwnProperty.call(values, field) ? values[field] : Object.prototype.hasOwnProperty.call(keys, field) ? keys[field] : null;
+    return cell != null && typeof cell !== "object" && String(cell) === filter.value;
+  };
+  return {
+    added: diff.added.filter((row) => matches(row.values, row.keyValues)),
+    removed: diff.removed.filter((row) => matches(row.values, row.keyValues)),
+    modified: diff.modified.filter((row) => matches(row.sourceValues, row.keyValues) && matches(row.targetValues, row.keyValues)),
+  };
+}
+
 export interface DataComparePreparationOptions {
   tableName: string;
   schema?: string;

@@ -1,4 +1,5 @@
 import { computed, ref, watch } from "vue";
+import type { DataCompareRowFilter } from "@/lib/dataGrid/dataCompare";
 import { uuid } from "@/lib/common/utils";
 
 /**
@@ -11,6 +12,7 @@ import { uuid } from "@/lib/common/utils";
  * applied, so a stale config can never resurrect a deleted table.
  */
 export interface DataCompareConfig {
+  rowFilter?: DataCompareRowFilter;
   id: string;
   name: string;
   createdAt: number;
@@ -34,6 +36,7 @@ export interface DataCompareConfig {
 }
 
 export interface DataCompareConfigSnapshot {
+  rowFilter?: DataCompareRowFilter;
   sourceConnectionId: string;
   sourceDatabase: string;
   sourceSchema: string;
@@ -85,6 +88,12 @@ function sanitizeIgnoredColumnsByTable(value: unknown): Record<string, string[]>
   return result;
 }
 
+function sanitizeRowFilter(raw: unknown): DataCompareRowFilter | undefined {
+  if (!raw || typeof raw !== "object" || !("column" in raw) || typeof raw.column !== "string" || !raw.column) return;
+  // Keep an unfinished filter disabled until its exact value is filled in.
+  return { column: raw.column, value: "value" in raw && typeof raw.value === "string" ? raw.value : "" };
+}
+
 function sanitizeConfig(raw: unknown): DataCompareConfig | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const item = raw as Record<string, unknown>;
@@ -107,6 +116,7 @@ function sanitizeConfig(raw: unknown): DataCompareConfig | undefined {
     targetSchema: typeof item.targetSchema === "string" ? item.targetSchema : "",
     targetTable: typeof item.targetTable === "string" ? item.targetTable : "",
     detailPreviewLimit: typeof item.detailPreviewLimit === "string" ? item.detailPreviewLimit : "",
+    rowFilter: sanitizeRowFilter(item.rowFilter),
     keyColumnsByTable: sanitizeKeyColumns(item.keyColumnsByTable),
     globalIgnoredColumns: sanitizeStringArray(item.globalIgnoredColumns),
     ignoredColumnsByTable: sanitizeIgnoredColumnsByTable(item.ignoredColumnsByTable),
@@ -153,6 +163,7 @@ export function useDataCompareConfig() {
     const now = Date.now();
     const config: DataCompareConfig = {
       ...snapshot,
+      rowFilter: sanitizeRowFilter(snapshot.rowFilter),
       selectedSourceTables: [...snapshot.selectedSourceTables],
       keyColumnsByTable: sanitizeKeyColumns(snapshot.keyColumnsByTable),
       globalIgnoredColumns: sanitizeStringArray(snapshot.globalIgnoredColumns),
@@ -174,6 +185,7 @@ export function useDataCompareConfig() {
     const next: DataCompareConfig = {
       ...configs.value[index]!,
       ...patch,
+      ...("rowFilter" in patch ? { rowFilter: sanitizeRowFilter(patch.rowFilter) } : {}),
       ...(patch.selectedSourceTables ? { selectedSourceTables: [...patch.selectedSourceTables] } : {}),
       ...(patch.keyColumnsByTable ? { keyColumnsByTable: sanitizeKeyColumns(patch.keyColumnsByTable) } : {}),
       ...(patch.globalIgnoredColumns ? { globalIgnoredColumns: sanitizeStringArray(patch.globalIgnoredColumns) } : {}),
@@ -205,6 +217,7 @@ export function useDataCompareConfig() {
     const now = Date.now();
     const copy: DataCompareConfig = {
       ...source,
+      rowFilter: sanitizeRowFilter(source.rowFilter),
       id: uuid(),
       name: uniqueName(source.name),
       createdAt: now,

@@ -9240,6 +9240,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
     sideBySideDiff: "Perbandingan Berdampingan",
     noRowOnSide: "Tidak ada catatan",
+    rowScope: "Filter perbedaan dan baris yang akan disinkronkan (opsional)",
+    rowScopeHint: "Hanya hasil perbandingan yang cocok persis yang ditampilkan. Baris yang diubah harus cocok di kedua sisi. Volume data yang dibaca tetap sama.",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",

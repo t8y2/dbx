@@ -4419,6 +4419,7 @@ export default {
       gbk: "Decoded text (GBK)",
     },
     binaryTextPreview: "View as text",
+    binaryEditingUtf8: "Editing UTF-8 text. View raw bytes in cell details.",
     binaryTextPreviewTitle: "Binary text preview",
     binaryTextPreviewDescription: "Strictly decodes the 0x hex bytes with the selected charset. Read-only preview; the original value is not modified.",
     binaryTextPreviewEncoding: "Charset",

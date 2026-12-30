@@ -4343,6 +4343,7 @@ export default withEnglishFallback({
       gbk: "解码文本 (GBK)",
     },
     binaryTextPreview: "以文本查看",
+    binaryEditingUtf8: "正在编辑 UTF-8 文本，原始字节可在单元格详情中查看",
     binaryTextPreviewTitle: "二进制文本预览",
     binaryTextPreviewDescription: "按所选字符集严格解码 0x 十六进制内容，仅用于查看，不修改原值。",
     binaryTextPreviewEncoding: "字符集",

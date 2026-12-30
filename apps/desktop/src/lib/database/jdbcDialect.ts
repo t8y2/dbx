@@ -48,6 +48,7 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
   if (/^jdbc:oceanbase:oracle:\/\//i.test(connectionString)) return "oceanbase-oracle";
   if (/^jdbc:oracle:/i.test(connectionString)) return "oracle";
   if (/^jdbc:redshift:/i.test(connectionString)) return "redshift";
+  if (isKyuubiTrinoConnection(connection)) return "trino";
   // Saved connections from older servers may only expose the driver or product metadata.
   if (!connectionString || savedUrl) {
     if (/^(?:Amazon\s+)?Redshift$/i.test(connection.database_info?.productName?.trim() ?? "")) return "redshift";
@@ -360,6 +361,17 @@ function kyuubiEngineSetting(raw: string | undefined): string | undefined {
 // Kyuubi is still a HiveServer2 transport. Only sessions explicitly selecting
 // its Trino engine have a separate catalog and schema in the database tree.
 export function isKyuubiTrinoConnection(connection?: JdbcDialectConnection): boolean {
+  if (connection?.db_type === "jdbc") {
+    // 自定义驱动也走HiveServer2协议。只在明确选择Trino时覆盖默认方言。
+    const url = connection.connection_string?.trim();
+    const hasUrl = !!url && !isSavedCredential(url);
+    if (hasUrl) {
+      if (!/^jdbc:(?:hive2|kyuubi):/i.test(url)) return false;
+    } else if (!connection.jdbc_driver_class?.toLowerCase().includes("kyuubi") && !connection.jdbc_driver_paths?.some((path) => /kyuubi/i.test(path))) {
+      return false;
+    }
+    return (kyuubiEngineSetting(connection.url_params) ?? kyuubiEngineSetting(hasUrl ? url : undefined)) === "trino";
+  }
   if (connection?.db_type !== "kyuubi") return false;
   // hive-go ignores a stale JDBC URL for a structured host.
   const jdbcEngine = connection.host?.trim() ? undefined : kyuubiEngineSetting(connection.connection_string);

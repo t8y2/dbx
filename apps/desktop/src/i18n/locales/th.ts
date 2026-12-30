@@ -10866,6 +10866,7 @@ export default withEnglishFallback({
     includeDefault: "รวม DEFAULT",
     includeNull: "รวม NULL",
     unique: "กำหนดให้ไม่ซ้ำกัน",
+    previewTooLong: "ค่าเกินความยาวที่กำหนดสำหรับ {column} ({type}) จึงกู้คืนค่าเดิมแล้ว",
     uniqueExhausted: "ไม่สามารถสร้างค่าที่แตกต่างสำหรับ {table}.{column} ภายใน {attempts} ครั้งได้ เพิ่มช่วงค่าที่ใช้ได้หรือลดจำนวนแถวที่สร้าง",
     disableLinks: "ปิดใช้ลิงก์ข้อมูลระหว่างคอลัมน์",
     imageMode: "Mode",

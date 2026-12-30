@@ -221,7 +221,7 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
   while (state.nextIndex < target.targetRowCount && !session.cancelRequested) {
     let valueRows: string[];
     try {
-      const rows = generateTableRowsChunk(config, state, batchRows);
+      const rows = generateTableRowsChunk(config, state, batchRows, target.rows);
       if (rows.length === 0) break;
       valueRows = rows.map((row) => formatGeneratedRowValues(config, databaseType, state, row));
     } catch (error: unknown) {

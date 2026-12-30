@@ -9283,6 +9283,7 @@ export default withEnglishFallback({
     includeDefault: "Include DEFAULT",
     includeNull: "Include NULL",
     unique: "Set unique",
+    previewTooLong: "El valor supera el límite de {column} ({type}). Se restauró el valor anterior.",
     uniqueExhausted: "No se pudo generar un valor distinto para {table}.{column} en {attempts} intentos. Amplía el rango de valores o genera menos filas.",
     disableLinks: "Disable data links between columns",
     imageMode: "Mode",

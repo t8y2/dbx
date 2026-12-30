@@ -7815,6 +7815,7 @@ export default withEnglishFallback({
     batchRowsHint: "Her gönderimde oluşturulup eklenen satır sayısı; büyük toplu işler otomatik olarak bölünür",
     cancelInsert: "Eklemeyi iptal et",
     cancelledLabel: "İptal edildi; yazılan satırlar tabloda kalır",
+    previewTooLong: "Değer, {column} ({type}) sütununun uzunluk sınırını aşıyor. Önceki değer geri yüklendi.",
   },
   tableToolbox: {
     title: "Veri Araçları",

@@ -9427,6 +9427,7 @@ export default withEnglishFallback({
     includeDefault: "DEFAULTを含める",
     includeNull: "NULLを含める",
     unique: "重複しない値を生成",
+    previewTooLong: "{column}（{type}）の長さ制限を超えたため、元の値に戻しました。",
     uniqueExhausted: "{attempts} 回の試行で {table}.{column} の重複しない値を生成できませんでした。値の範囲を広げるか、生成行数を減らしてください。",
     disableLinks: "列間のデータリンクを無効化",
     imageMode: "モード",

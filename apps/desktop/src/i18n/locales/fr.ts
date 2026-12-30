@@ -9476,6 +9476,7 @@ export default withEnglishFallback({
     includeDefault: "Inclure DEFAULT",
     includeNull: "Inclure NULL",
     unique: "Définir comme unique",
+    previewTooLong: "La valeur dépasse la longueur de {column} ({type}). La valeur précédente a été rétablie.",
     uniqueExhausted: "Impossible de générer une valeur distincte pour {table}.{column} en {attempts} tentatives. Élargissez la plage de valeurs disponibles ou générez moins de lignes.",
     disableLinks: "Désactiver les liens de données entre colonnes",
     imageMode: "Mode",

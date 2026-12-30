@@ -7930,6 +7930,7 @@ export default withEnglishFallback({
     batchRowsHint: "Hər sorğu-cavab dövründə yaradılıb əlavə edilən sətirlər; həddindən artıq böyük dəstələr avtomatik bölünür",
     cancelInsert: "Əlavə etməni ləğv et",
     cancelledLabel: "Ləğv edildi; artıq yazılmış sətirlər cədvəldə qalır",
+    previewTooLong: "Dəyər {column} ({type}) sütununun uzunluq həddini aşır. Əvvəlki dəyər bərpa edildi.",
   },
   tableToolbox: {
     title: "Məlumat alətləri",

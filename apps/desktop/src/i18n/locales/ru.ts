@@ -10528,6 +10528,7 @@ export default withEnglishFallback({
     includeDefault: "Включать DEFAULT",
     includeNull: "Включать NULL",
     unique: "Задать уникальность",
+    previewTooLong: "Превышена допустимая длина для {column} ({type}). Восстановлено прежнее значение.",
     uniqueExhausted: "Не удалось сгенерировать уникальное значение для {table}.{column} за {attempts} попыток. Увеличьте доступный диапазон значений или уменьшите число строк.",
     disableLinks: "Отключить связи данных между столбцами",
     imageMode: "Режим",

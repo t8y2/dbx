@@ -1345,6 +1345,12 @@ function fitCharacterValue(value: string, limit: { length: number; bytes: boolea
   return end === 0 && value.length > 0 ? "X" : value.slice(0, end);
 }
 
+/** Reject overlong manual edits rather than silently shortening a user's value. */
+export function fitsGeneratedPreviewString(column: ColumnAttrs, databaseType: DatabaseType | undefined, value: string): boolean {
+  const limit = characterLimit(column, databaseType);
+  return !limit || fitCharacterValue(value, limit) === value;
+}
+
 function oracleNumberShape(attrs: ColumnAttrs, databaseType?: DatabaseType) {
   // Bounding by NUMBER(p,s) is an Oracle-family rule. Snowflake and Dameng report NUMBER too,
   // and their columns keep the generic defaults below.
@@ -2204,7 +2210,8 @@ export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType
     if (databaseType === "mysql") return quoteGeneratedString(jsonText.replace(/\\/g, "\\\\"));
     return quoteGeneratedString(jsonText);
   }
-  return quoteGeneratedString(stringValue);
+  // Ordinary edited text (e.g. Windows paths) needs the same backslash handling as JSON.
+  return quoteGeneratedString(databaseType === "mysql" ? stringValue.replace(/\\/g, "\\\\") : stringValue);
 }
 
 const POSTGRES_BIT_LITERAL_DATABASES = new Set<string>(["postgres", "kingbase", "highgo", "uxdb", "vastbase", "gaussdb", "opengauss", "redshift", "kwdb"]);
@@ -2353,13 +2360,17 @@ export function createTableGenerateState(config: TableGenerateConfig, databaseTy
 }
 
 /** Generates the next `chunkSize` rows (or whatever remains) and advances `state.nextIndex`. */
-export function generateTableRowsChunk(config: TableGenerateConfig, state: TableGenerateChunkState, chunkSize: number): unknown[][] {
+export function generateTableRowsChunk(config: TableGenerateConfig, state: TableGenerateChunkState, chunkSize: number, preview?: readonly unknown[][]): unknown[][] {
   const rows: unknown[][] = [];
   if (chunkSize <= 0) return rows;
   const total = Math.max(0, config.rowCount);
   const end = Math.min(total, state.nextIndex + chunkSize);
   for (let i = state.nextIndex; i < end; i++) {
     const row = config.columns.map((col, columnIndex) => {
+      // A new streaming session owns its unique generators and TDengine child table.
+      // Reuse ordinary preview values by absolute index, even across small batches.
+      const sample = preview?.[i];
+      if (sample && !state.isTdengineStable && !col.generatorParams?.unique && columnIndex < sample.length) return sample[columnIndex];
       if (state.isTdengineStable && col.isTag && state.tagValues.has(col.columnName)) {
         return state.tagValues.get(col.columnName);
       }
@@ -2473,6 +2484,10 @@ export function splitValueRowsByByteBudget(state: TableGenerateChunkState, value
 export function generateTableData(config: TableGenerateConfig, databaseType?: DatabaseType): GenerateResult {
   const state = createTableGenerateState(config, databaseType);
   const rows = generateTableRowsChunk(config, state, config.rowCount);
+  return formatGeneratedPreview(config, databaseType, rows, state);
+}
+
+export function formatGeneratedPreview(config: TableGenerateConfig, databaseType: DatabaseType | undefined, rows: unknown[][], state = createTableGenerateState(config, databaseType)): GenerateResult {
   const valueRows = rows.map((row) => formatGeneratedRowValues(config, databaseType, state, row));
   const statements = buildGenerateInsertStatements(databaseType, state, valueRows);
   return { columns: state.colNames, rows, sql: statements.join("\n"), statements };

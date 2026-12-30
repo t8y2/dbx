@@ -4,6 +4,10 @@ import {
   buildGenerateInsertStatements,
   createTableGenerateState,
   generateTableData,
+  fitsGeneratedPreviewString,
+  formatGeneratedValue,
+  formatGeneratedPreview,
+  formatGeneratedRowValues,
   generateTableRowsChunk,
   splitValueRowsByByteBudget,
   type TableGenerateConfig,
@@ -206,4 +210,41 @@ test("splitValueRowsByByteBudget handles degenerate inputs", () => {
   // maxBytes <= 0 disables splitting and returns a single group.
   assert.deepEqual(splitValueRowsByByteBudget(state, ["(1, 'a')", "(2, 'b')"], 0), [["(1, 'a')", "(2, 'b')"]]);
   assert.deepEqual(splitValueRowsByByteBudget(state, ["(1, 'a')"], -5), [["(1, 'a')"]]);
+});
+
+test("edited preview strings survive batch boundaries, with normal SQL escaping and unique tracking", () => {
+  const config = makeConfig({ rowCount: 3 });
+  config.columns[0].generatorParams!.unique = true;
+  const sample = generateTableData({ ...config, rowCount: 2 }, "postgres");
+  sample.rows[1][1] = "O'Brien";
+  const edited = formatGeneratedPreview(config, "postgres", sample.rows);
+  assert.ok(edited.sql.includes("'O''Brien'"));
+  const state = createTableGenerateState(config, "postgres");
+  const first = generateTableRowsChunk(config, state, 1, edited.rows);
+  const rest = generateTableRowsChunk(config, state, 2, edited.rows);
+  assert.deepEqual(first[0], sample.rows[0]);
+  assert.equal(rest[0][1], "O'Brien");
+  assert.ok(edited.sql.includes(formatGeneratedRowValues(config, "postgres", state, rest[0])));
+  assert.equal(state.uniqueValues[0]?.size, 3);
+  assert.equal(state.nextIndex, 3);
+});
+
+test("manual preview edits respect byte and character budgets without splitting Unicode", () => {
+  const field = { ...makeConfig().columns[1], dataType: "VARCHAR2(3 BYTE)" };
+  assert.equal(fitsGeneratedPreviewString(field, "oracle", "张"), true);
+  assert.equal(fitsGeneratedPreviewString(field, "oracle", "张三"), false);
+  assert.equal(fitsGeneratedPreviewString(field, "oracle", "🌍"), false);
+  assert.equal(fitsGeneratedPreviewString({ ...field, dataType: "VARCHAR2(3 CHAR)" }, "oracle", "张三🌍"), true);
+  assert.equal(fitsGeneratedPreviewString({ ...field, dataType: "VARCHAR(1)" }, "mysql", "🌍"), true);
+  assert.equal(fitsGeneratedPreviewString({ ...field, dataType: "VARCHAR(1)" }, "mysql", "🌍a"), false);
+});
+test("ordinary MySQL text preserves paths, apostrophes and trailing backslashes in previews and inserts", () => {
+  const value = "C:\\temp\\O'Brien\\";
+  assert.equal(formatGeneratedValue(value, "mysql", "varchar(80)"), "'C:\\\\temp\\\\O''Brien\\\\'");
+  assert.equal(formatGeneratedValue(value, "postgres", "varchar(80)"), "'C:\\temp\\O''Brien\\'");
+  const config = makeConfig({ rowCount: 1 });
+  const preview = formatGeneratedPreview(config, "mysql", [[1, value]]);
+  const state = createTableGenerateState(config, "mysql");
+  const [row] = generateTableRowsChunk(config, state, 1, preview.rows);
+  assert.ok(preview.sql.includes(formatGeneratedRowValues(config, "mysql", state, row)));
 });

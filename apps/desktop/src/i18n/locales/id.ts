@@ -8619,6 +8619,7 @@ export default withEnglishFallback({
     batchRowsHint: "Baris yang dibuat dan disisipkan per putaran permintaan; batch yang terlalu besar dipecah secara otomatis",
     cancelInsert: "Batalkan penyisipan",
     cancelledLabel: "Dibatalkan; baris yang sudah ditulis tetap berada di tabel",
+    previewTooLong: "Nilai melebihi batas panjang kolom {column} ({type}). Nilai sebelumnya telah dipulihkan.",
   },
   tableToolbox: {
     browserFiltered: "Pratinjau web (hasil saat ini)",

@@ -8654,6 +8654,7 @@ export default withEnglishFallback({
     batchRowsHint: "Wiersze generowane i wstawiane w jednym cyklu; zbyt duże partie są dzielone automatycznie",
     cancelInsert: "Anuluj wstawianie",
     cancelledLabel: "Anulowano; wiersze już zapisane pozostaną w tabeli",
+    previewTooLong: "Wartość przekracza limit długości kolumny {column} ({type}). Przywrócono poprzednią wartość.",
   },
   tableToolbox: {
     browserFiltered: "Podgląd przeglądarkowy (bieżący wynik)",

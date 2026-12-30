@@ -9048,6 +9048,7 @@ export default withEnglishFallback({
     includeDefault: "Include DEFAULT",
     includeNull: "Include NULL",
     unique: "Set unique",
+    previewTooLong: "Il valore supera il limite di {column} ({type}). Valore precedente ripristinato.",
     uniqueExhausted: "Impossibile generare un valore distinto per {table}.{column} in {attempts} tentativi. Amplia l'intervallo dei valori o genera meno righe.",
     disableLinks: "Disable data links between columns",
     imageMode: "Mode",

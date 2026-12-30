@@ -12121,6 +12121,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB에서 인라인 변수 선언을 통해 $name 참조를 확장합니다.",
     dataGridAutoLoadTableText: "현재 페이지 전체 텍스트 자동 로드",
     dataGridAutoLoadTableTextDescription: "테이블 데이터를 탐색할 때 현재 페이지의 긴 텍스트 전체 내용을 자동으로 로드합니다. 페이지가 큰 경우 로드 시간과 메모리 사용량이 증가할 수 있습니다.",
+    minimalTableToolsDescription: "새로 고침, 자동 새로 고침 및 열 이동을 더 보기 메뉴로 옮기고 사용하지 않는 ORDER BY를 접습니다.",
+    minimalTableTools: "간소화된 테이블 데이터 도구 모음",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

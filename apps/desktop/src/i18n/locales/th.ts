@@ -13978,6 +13978,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
+    minimalTableToolsDescription: "ย้ายรีเฟรช รีเฟรชอัตโนมัติ และการข้ามคอลัมน์ไปยังเมนูเพิ่มเติม และยุบ ORDER BY ที่ไม่ได้ใช้",
+    minimalTableTools: "แถบเครื่องมือข้อมูลตารางแบบย่อ",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

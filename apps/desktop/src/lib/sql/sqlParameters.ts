@@ -924,7 +924,7 @@ function isDuckDbCompactPrefixAliasSeparator(sql: string, index: number, databas
   return PARAMETER_NAME_CHAR_RE.test(previous) || previous === '"';
 }
 
-function isPostgresQuestionMarkOperator(sql: string, index: number, databaseType: DatabaseType | undefined): boolean {
+export function isPostgresQuestionMarkOperator(sql: string, index: number, databaseType: DatabaseType | undefined, pendingOperand = false): boolean {
   if (databaseType !== "postgres") return false;
   if (sql[index - 1] === "@" || sql[index + 1] === "|" || sql[index + 1] === "&") return true;
 
@@ -932,7 +932,9 @@ function isPostgresQuestionMarkOperator(sql: string, index: number, databaseType
   if (previousIndex < 0 || !canEndPostgresExpression(sql, previousIndex)) return false;
 
   const nextIndex = skipSqlWhitespaceAndComments(sql, index + 1);
-  if (nextIndex >= sql.length) return false;
+  // Completion sees only the prefix before the word being typed. Execution
+  // still requires a right operand before classifying ? as a JSON operator.
+  if (nextIndex >= sql.length) return pendingOperand;
   const next = sql[nextIndex];
   if (next === "'" || next === '"' || next === "`" || next === "[" || next === "(" || next === "$" || next === ":" || next === "#" || next === "@" || next === "?" || next === "+" || next === "-") return true;
   if (!PARAMETER_NAME_CHAR_RE.test(next)) return false;

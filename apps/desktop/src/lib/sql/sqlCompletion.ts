@@ -11,6 +11,7 @@ import { resolveSqlDialectId, sqlSemanticDialectFor, type SqlSemanticDialectAdap
 import { skipOracleTableClauses, sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { expandToSqlStatementWindow } from "@/lib/sql/insertValueHints";
+import { isPostgresQuestionMarkOperator } from "@/lib/sql/sqlParameters";
 import { hasExplicitMyBatisParameterSyntax, MYBATIS_BRACED_PARAMETER_OPTIONS, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import type { SqlSemanticBuildOptions, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { isEditorStatePlausibleFor, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow } from "@/lib/sql/sqlSyntaxTreeWindow";
@@ -4950,16 +4951,23 @@ function isExpressionTailComplete(sql: string, databaseType?: DatabaseType, para
   const trimmed = sql.trimEnd();
   if (!trimmed) return false;
   const lastChar = trimmed[trimmed.length - 1] ?? "";
-  // A bound value ends a MySQL predicate just like a literal. In other dialects
-  // a trailing question mark may instead be an operator (e.g. PostgreSQL JSON).
-  if (databaseType === "mysql") {
-    if (lastChar === "?") return parameterOptions?.enabledSyntaxes?.includes("positional") ?? true;
-    if (trimmed.includes("${") || trimmed.includes("#{")) {
-      // A brace inside a quoted identifier is not an unfinished binding.
-      const tokens = tokenizeSqlSemantic(trimmed, "mysql", { mysqlDashCommentRequiresWhitespace: true, parameterOptions: parameterOptions?.enabledSyntaxes ? parameterOptions : { enabledSyntaxes: ["shell"] } });
-      if (lastChar === "}") return tokens[tokens.length - 1]?.kind === "parameter";
-      if (tokens.some((token) => token.text === "{" && trimmed[token.span.start - 1] === "$")) return false;
-    }
+  // A question mark in a value slot is a binding. After an expression
+  // it may be a PostgreSQL JSON operator instead (payload ? 'key').
+  if (lastChar === "?") {
+    if (parameterOptions?.enabledSyntaxes && !parameterOptions.enabledSyntaxes.includes("positional")) return false;
+    if (!databaseType || !POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType)) return true;
+    return !isPostgresQuestionMarkOperator(trimmed, trimmed.length - 1, "postgres", true);
+  }
+  if (trimmed.includes("${") || trimmed.includes("#{")) {
+    // Tokenization ignores braces in quoted names and respects the active
+    // parameter syntaxes, including dialects where # begins a comment.
+    const tokens = tokenizeSqlSemantic(trimmed, resolveSqlDialectId({ databaseType }), {
+      mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
+      mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
+      parameterOptions: parameterOptions?.enabledSyntaxes ? parameterOptions : { enabledSyntaxes: ["shell"] },
+    });
+    if (lastChar === "}") return tokens[tokens.length - 1]?.kind === "parameter";
+    if (tokens.some((token) => token.text === "{" && /[#$]/.test(trimmed[token.span.start - 1] ?? ""))) return false;
   }
   if (/[,.(+\-*/%<>=!&|]$/.test(lastChar)) return false;
   return /(?:\)|\]|\b(?:true|false|null)\b|`[^`]+`|"[^"]*"|''|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w$]*\b)$/i.test(trimmed);

@@ -31,6 +31,19 @@ describe("SQL Server 会话管理", () => {
     expect(driver!.ownSessionMatches!(rows[1], [59])).toBe(false);
   });
 
+  it("按已知服务端版本控制入口和空闲会话数据库", () => {
+    const resolve = (productVersion: string) => resolveProcessListDriverForConnection({ db_type: "sqlserver", database_info: { productVersion } } as ConnectionConfig);
+    expect(resolve("8.00.2039")).toBeNull();
+    expect(resolve("10.50.6000")?.listSql).not.toContain("s.database_id");
+    expect(resolve("11.0.7001")?.listSql).toContain("DB_NAME(COALESCE(r.database_id, s.database_id))");
+    expect(resolve("16.0.1000")?.listSql).toContain("s.database_id");
+  });
+
+  it("不把非正数阻塞标志当成会话编号", () => {
+    const rows = driver!.mapRows({ columns: ["pid", "blocker"], rows: [-5, -4, -3, -2, 0, 71].map((value, i) => [i + 1, value]), affected_rows: 0, execution_time_ms: 1 });
+    expect(rows.map((row) => row.blocker)).toEqual([null, null, null, null, null, 71]);
+  });
+
   it("锁详情只接受有效会话编号", () => {
     expect(driver!.buildLockDetailsSql!({ id: 72 })).toContain("request_session_id = 72");
     for (const id of [0, -1, 1.5, "12; SELECT 1", 32768]) expect(() => driver!.buildLockDetailsSql!({ id })).toThrow();

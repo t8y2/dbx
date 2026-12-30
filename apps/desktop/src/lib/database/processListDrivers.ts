@@ -188,12 +188,13 @@ const MYSQL_DRIVER: ProcessListDriver = {
   buildTerminateSessionSql: buildMysqlTerminateSessionSql,
 };
 
-const SQLSERVER_DRIVER: ProcessListDriver = {
-  ownSessionSql: "SELECT @@SPID",
+function sqlServerProcessListSql(major: number) {
+  // SQL Server 2012 起可从会话补齐空闲连接的数据库。
+  const databaseId = major >= 11 ? "COALESCE(r.database_id, s.database_id)" : "r.database_id";
   // 连接池可能分配另一条连接，以本次查询的会话号为准。并行请求只展示运行最久的一条。
-  listSql: `SELECT s.session_id AS pid, s.login_name AS [user], DB_NAME(r.database_id) AS db,
+  return `SELECT s.session_id AS pid, s.login_name AS [user], DB_NAME(${databaseId}) AS db,
     s.host_name AS client, s.program_name AS app, COALESCE(r.status, s.status) AS state,
-    r.wait_type AS [wait], NULLIF(r.blocking_session_id, 0) AS blocker,
+    r.wait_type AS [wait], r.blocking_session_id AS blocker,
     COALESCE(r.total_elapsed_time / 1000, 0) AS [time], @@SPID AS own_id,
     SUBSTRING(t.text, r.statement_start_offset / 2 + 1,
       ((CASE WHEN r.statement_end_offset = -1 THEN DATALENGTH(t.text) ELSE r.statement_end_offset END)
@@ -204,7 +205,12 @@ const SQLSERVER_DRIVER: ProcessListDriver = {
     WHERE req.session_id = s.session_id ORDER BY req.total_elapsed_time DESC, req.request_id) AS r
   OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
   WHERE s.is_user_process = 1
-  ORDER BY r.total_elapsed_time DESC, s.session_id`,
+  ORDER BY r.total_elapsed_time DESC, s.session_id`;
+}
+
+const SQLSERVER_DRIVER: ProcessListDriver = {
+  ownSessionSql: "SELECT @@SPID",
+  listSql: sqlServerProcessListSql(0),
   columns: [...POSTGRES_COLUMNS.slice(0, -2), { key: "blocker", labelKey: "processList.sqlServerBlocker", mono: true, numeric: true }, ...POSTGRES_COLUMNS.slice(-2)],
   defaultSortKey: "time",
   maxRows: 5000,
@@ -213,11 +219,11 @@ const SQLSERVER_DRIVER: ProcessListDriver = {
     const keys = result.columns.map((column) => column.toLowerCase());
     const blocker = keys.indexOf("blocker");
     const own = keys.indexOf("own_id");
-    return mapPgProcessRows(result).map((row, i) => ({
-      ...row,
-      blocker: Number(result.rows[i][blocker]) || null,
-      ownId: Number(result.rows[i][own]) || null,
-    }));
+    return mapPgProcessRows(result).map((row, i) => {
+      // 负值表示恢复或锁存器等特殊状态，不能作为阻塞会话号。
+      const blockerId = Number(result.rows[i][blocker]);
+      return { ...row, blocker: blockerId > 0 ? blockerId : null, ownId: Number(result.rows[i][own]) || null };
+    });
   },
   ownSessionMatches: (row) => row.id === row.ownId,
   buildLockDetailsSql({ id }) {
@@ -383,6 +389,11 @@ export function resolveProcessListDriverForConnection(connection: ConnectionConf
     if (MYSQL_LOOKALIKE_JDBC.test(profile)) return null;
   }
   const dbType = effectiveDatabaseTypeForConnection(connection);
+  if (dbType === "sqlserver") {
+    const major = Number.parseInt(connection.database_info?.productVersion ?? "", 10);
+    if (major > 0 && major < 9) return null;
+    if (major >= 11) return { ...SQLSERVER_DRIVER, listSql: sqlServerProcessListSql(major) };
+  }
   if (dbType === "gaussdb" && connection.driver_profile?.toLowerCase() === "opengauss") return OPENGAUSS_DRIVER;
   // Xugu's SYS_* transaction views and DBMS_DBA.KILL_TRANS are queried through
   // SYSTEM. A DBA grant in a business database does not make that login SYSDBA.

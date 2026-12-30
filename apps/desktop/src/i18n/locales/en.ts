@@ -6925,6 +6925,13 @@ export default {
   },
   sqlServerTrace,
   serverDashboard: {
+    innodbStatus: "InnoDB snapshot",
+    innodbMissing: "Incomplete InnoDB status. Check engine support and permissions.",
+    innodbPages: "Buffer pool {pages} pages · Free {free} · Dirty {dirty} · Hit rate {hit}",
+    innodbPending: "Pending reads {reads} · Pending writes {writes}",
+    innodbIoHint: "Pending I/O detected. If queues grow across samples, check disk latency and dirty page flushing.",
+    innodbDeadlock: "Last deadlock · Compare lock ordering, check predicate indexes and shorten transactions.",
+    innodbRaw: "Show raw status (may contain SQL)",
     title: "Server Dashboard",
     autoRefresh: "Auto-refresh",
     off: "Off",

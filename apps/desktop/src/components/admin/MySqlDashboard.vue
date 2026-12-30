@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Activity, ArrowDownUp, ChevronRight, Clock, Database, Gauge, Loader2, RefreshCcw, Search, Timer, TriangleAlert, Users } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,24 @@ import MetricLineChart from "@/components/chart/MetricLineChart.vue";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import { connectionIconType, serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import * as api from "@/lib/backend/api";
-import { computeQps, computeRate, formatBytes, formatBytesPerSec, formatNumber, formatRate, formatUptime, GLOBAL_STATUS_SQL, GLOBAL_VARIABLES_SQL, innodbBufferHitRatio, MAX_SAMPLES, parseStatusResult, statusEntries, statusNumber, type StatusSample } from "@/lib/database/mysqlServerStatus";
+import {
+  computeQps,
+  computeRate,
+  formatBytes,
+  formatBytesPerSec,
+  formatNumber,
+  formatRate,
+  formatUptime,
+  GLOBAL_STATUS_SQL,
+  GLOBAL_VARIABLES_SQL,
+  innodbBufferHitRatio,
+  MAX_SAMPLES,
+  parseInnodbStatus,
+  parseStatusResult,
+  statusEntries,
+  statusNumber,
+  type StatusSample,
+} from "@/lib/database/mysqlServerStatus";
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
 
@@ -133,6 +150,38 @@ function formatClock(at: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+const innodb = ref<ReturnType<typeof parseInnodbStatus>>(null);
+const innodbLoading = ref(false);
+const innodbError = ref("");
+let innodbRequest = 0;
+
+function clearInnodb() {
+  innodbRequest++;
+  innodb.value = null;
+  innodbError.value = "";
+  innodbLoading.value = false;
+}
+watch(() => [props.connectionId, props.clientSessionId], clearInnodb);
+
+async function fetchInnodb() {
+  clearInnodb();
+  const request = innodbRequest;
+  const { connectionId, clientSessionId } = props;
+  innodbLoading.value = true;
+  try {
+    await connectionStore.ensureConnected(connectionId, { skipIfClosedByUser: true });
+    if (request !== innodbRequest) return;
+    const result = await api.executeQuery(connectionId, "", "SHOW ENGINE INNODB STATUS", undefined, undefined, { maxRows: 1, clientSessionId });
+    if (request !== innodbRequest) return;
+    innodb.value = parseInnodbStatus(result);
+    if (!innodb.value) innodbError.value = t("serverDashboard.innodbMissing");
+  } catch (error) {
+    if (request === innodbRequest) innodbError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (request === innodbRequest) innodbLoading.value = false;
+  }
+}
+
 async function fetchVariables() {
   try {
     const result = await api.executeQuery(props.connectionId, "", GLOBAL_VARIABLES_SQL, undefined, undefined, { maxRows: 2000, clientSessionId: props.clientSessionId });
@@ -205,6 +254,9 @@ onUnmounted(stopAutoRefresh);
       <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
       <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
+        <Button v-if="connection?.db_type === 'mysql' && (!connection.driver_profile || ['mysql', 'mariadb'].includes(connection.driver_profile))" variant="outline" size="sm" class="h-7 text-xs" :disabled="innodbLoading" @click="fetchInnodb">
+          <Loader2 v-if="innodbLoading" class="size-3 animate-spin" />{{ t("serverDashboard.innodbStatus") }}
+        </Button>
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
           <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
             <Clock class="mr-1 size-3" />
@@ -231,6 +283,26 @@ onUnmounted(stopAutoRefresh);
     <div class="relative min-h-0 flex-1">
       <div ref="scrollerRef" class="mysql-dashboard-scroller h-full min-h-0 overflow-y-auto" @scroll.passive="onScrollerScroll">
         <div ref="scrollerContentRef" class="flex flex-col gap-3 p-3">
+          <div v-if="innodb || innodbError" class="space-y-2 rounded-lg border p-3 text-xs">
+            <div class="flex items-center justify-between">
+              <strong>{{ t("serverDashboard.innodbStatus") }}</strong
+              ><Button variant="ghost" size="sm" class="h-6" @click="clearInnodb">{{ t("common.close") }}</Button>
+            </div>
+            <p v-if="innodbError" role="alert" class="text-destructive">{{ innodbError }}</p>
+            <template v-if="innodb">
+              <p>{{ t("serverDashboard.innodbPages", { pages: innodb.pages ?? "—", free: innodb.free ?? "—", dirty: innodb.dirty ?? "—", hit: innodb.hit == null ? "—" : innodb.hit.toFixed(2) + "%" }) }}</p>
+              <p>{{ t("serverDashboard.innodbPending", { reads: innodb.reads ?? "—", writes: innodb.writes ?? "—" }) }}</p>
+              <p v-if="innodb.reads || innodb.writes" class="text-muted-foreground">{{ t("serverDashboard.innodbIoHint") }}</p>
+              <template v-if="innodb.deadlock">
+                <p class="font-medium text-destructive">{{ t("serverDashboard.innodbDeadlock") }}</p>
+                <pre class="max-h-44 overflow-auto rounded bg-muted p-2">{{ innodb.deadlock }}</pre>
+              </template>
+              <details>
+                <summary class="cursor-pointer">{{ t("serverDashboard.innodbRaw") }}</summary>
+                <pre class="mt-2 max-h-72 overflow-auto bg-muted p-2">{{ innodb.raw }}</pre>
+              </details>
+            </template>
+          </div>
           <div class="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4">
             <MetricCard :label="t('serverDashboard.qps')" :value="formatRate(qps)" :icon="Gauge" />
             <MetricCard :label="t('serverDashboard.connections')" :value="`${formatNumber(threadsConnected)}${maxConnections ? ' / ' + formatNumber(maxConnections) : ''}`" :icon="Users" />

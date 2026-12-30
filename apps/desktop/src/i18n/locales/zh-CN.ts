@@ -6891,6 +6891,13 @@ export default withEnglishFallback({
     },
   },
   serverDashboard: {
+    innodbStatus: "InnoDB 状态快照",
+    innodbMissing: "未获取完整 InnoDB 状态，请确认引擎支持和查看权限。",
+    innodbPages: "缓冲池 {pages} 页 · 空闲 {free} 页 · 脏页 {dirty} · 命中率 {hit}",
+    innodbPending: "等待读取 {reads} · 等待写入 {writes}",
+    innodbIoHint: "存在待处理的 I/O。再次采样若持续增长，请核对磁盘延迟和脏页刷新速度。",
+    innodbDeadlock: "最近一次死锁记录 · 请对比事务的加锁顺序，检查条件列索引并缩短事务。",
+    innodbRaw: "查看本次状态原文（可能包含 SQL）",
     title: "服务器仪表盘",
     autoRefresh: "自动刷新",
     off: "关闭",

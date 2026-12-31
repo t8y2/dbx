@@ -13485,6 +13485,15 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_proxy_rejecting_com_reset_connection_reuses_connections_and_sends_com_quit() {
+        check_proxy_reset_attempts(b"8.0.19-magnus-proxy", "", 1).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_udal_proxy_with_reset_disabled_uses_one_connection_without_probing() {
+        check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=false", 0).await;
+    }
+
+    async fn check_proxy_reset_attempts(version: &'static [u8], options: &str, expected_resets: usize) {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -13512,7 +13521,7 @@ mod tests {
                 handlers.spawn(async move {
                     let greeting = mysql_common::packets::HandshakePacket::new(
                         10,
-                        &b"8.0.19-magnus-proxy"[..],
+                        version,
                         1,
                         *b"12345678",
                         Some(&b"abcdefghijkl\0"[..]),
@@ -13566,11 +13575,13 @@ mod tests {
         });
 
         let url = format!(
-            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024"
+            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024{options}"
         );
-        let pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), 3)
+        let mut pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), 3)
             .await
             .expect("shared pool should fall back when COM_RESET_CONNECTION is rejected");
+
+        assert!(pool.share_across_tabs().is_err());
 
         for _ in 0..5 {
             // Wait for the background Recycler to place the returned connection back
@@ -13589,9 +13600,9 @@ mod tests {
 
         // 1 probe connection (rejected COM_RESET_CONNECTION and closed with COM_QUIT)
         // + 1 reused pool connection (no COM_RESET_CONNECTION, closed with COM_QUIT).
-        assert_eq!(reset_cmds.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(accepted.load(AtomicOrdering::SeqCst), 2);
-        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(reset_cmds.load(AtomicOrdering::SeqCst), expected_resets);
+        assert_eq!(accepted.load(AtomicOrdering::SeqCst), expected_resets + 1);
+        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), expected_resets + 1);
         assert_eq!(abrupt_eof.load(AtomicOrdering::SeqCst), 0);
     }
 

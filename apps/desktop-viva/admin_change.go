@@ -42,7 +42,9 @@ type changeQuestion struct {
 	// options declares what the user can choose and reports a change. It may be nil.
 	options   func() bool
 	keepGoing bool // after a statement that fails
-	done      func(outcome []error)
+	// execute runs statement i another way than runStatement, which records it. It may be nil.
+	execute func(i int) error
+	done    func(outcome []error)
 
 	written    int // tells the reply of the last write from one it replaced
 	statements []string
@@ -146,8 +148,13 @@ func (w *workspace) runChange(change changeQuestion) {
 	w.guardChange(change.at, change.source, strings.Join(change.statements, "\n"), func() {
 		w.background.run(func() func() {
 			var outcome []error
-			for _, sql := range change.statements {
-				err := w.core.runStatement(change.at, sql, change.subject)
+			for i, sql := range change.statements {
+				var err error
+				if change.execute != nil {
+					err = change.execute(i)
+				} else {
+					err = w.core.runStatement(change.at, sql, change.subject)
+				}
 				outcome = append(outcome, err)
 				if err != nil && !change.keepGoing {
 					break

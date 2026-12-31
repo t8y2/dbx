@@ -157,6 +157,9 @@ func (e *sqlEditor) narrowness() int {
 	if analyzes(e.tab.databaseType()) != "" {
 		always += tool
 	}
+	if e.tab.source != nil {
+		always += 6 * tool // its button that writes has a label, and it can be read again
+	}
 	switch room := e.barWidth - always; {
 	case e.barWidth == 0 || room >= pickers+7*tool:
 		return 0

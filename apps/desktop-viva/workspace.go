@@ -31,6 +31,7 @@ type connectionLook struct {
 	Color               string `json:"color"`
 	Note                string `json:"note"`
 	ReadOnly            bool   `json:"read_only"`
+	Decoded             bool   `json:"decoded"` // read-only for its character set
 	Production          bool   `json:"is_production"`
 	ProductionDatabases string `json:"production_databases"` // one on a line
 	BadgeScope          string `json:"production_badge_scope"`
@@ -83,6 +84,9 @@ type workspace struct {
 	questions    serverQuestions
 	passwords    passwordQuestions
 	transfer     connectionTransfer
+	unlocks      writeUnlocks
+	batch        *batchTest
+	copying      connectionCopy
 	dock         dock
 	library      sqlLibrary
 	settings     settingsPage
@@ -212,6 +216,9 @@ func (w *workspace) view() {
 	w.declarePasswordQuestion()
 	w.declareReconnectQuestion()
 	w.declareTransfer()
+	w.declareUnlockQuestion()
+	w.declareBatchTest()
+	w.declareCopyQuestion()
 	w.declareCloseQuestion()
 	w.library.saving.declare(w)
 	w.library.panel.question.declare(w)

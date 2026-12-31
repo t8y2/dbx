@@ -27,6 +27,24 @@ var Activity = gfx.Icon{
 	},
 }
 
+// ban is a compiled vector icon.
+var Ban = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(22.0, 12.0),
+		gfx.CubicTo(22.0, 17.5228, 17.5228, 22.0, 12.0, 22.0),
+		gfx.CubicTo(6.47715, 22.0, 2.0, 17.5228, 2.0, 12.0),
+		gfx.CubicTo(2.0, 6.47715, 6.47715, 2.0, 12.0, 2.0),
+		gfx.CubicTo(17.5228, 2.0, 22.0, 6.47715, 22.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(4.929, 4.929),
+		gfx.LineTo(19.07, 19.071),
+	},
+}
+
 // circle-stop is a compiled vector icon.
 var CircleStop = gfx.Icon{
 	ViewBox: 24.0,
@@ -49,6 +67,22 @@ var CircleStop = gfx.Icon{
 		gfx.LineTo(9.0, 10.0),
 		gfx.CubicTo(9.0, 9.44771, 9.44771, 9.0, 10.0, 9.0),
 		gfx.ClosePath(),
+	},
+}
+
+// gauge is a compiled vector icon.
+var Gauge = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(12.0, 14.0),
+		gfx.LineTo(16.0, 10.0),
+		gfx.MoveTo(3.34, 19.0),
+		gfx.CubicTo(0.913254, 14.7972, 1.85438, 9.45878, 5.57199, 6.33922),
+		gfx.CubicTo(9.2896, 3.21967, 14.7104, 3.21967, 18.428, 6.33922),
+		gfx.CubicTo(22.1456, 9.45878, 23.0867, 14.7972, 20.66, 19.0),
 	},
 }
 
@@ -164,6 +198,35 @@ var PencilLine = gfx.Icon{
 		gfx.LineTo(6.997, 20.658),
 		gfx.CubicTo(7.31017, 20.5628, 7.59517, 20.3921, 7.827, 20.161),
 		gfx.ClosePath(),
+	},
+}
+
+// plug-zap is a compiled vector icon.
+var PlugZap = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(6.3, 20.3),
+		gfx.CubicTo(6.75032, 20.7519, 7.36204, 21.0059, 8.0, 21.0059),
+		gfx.CubicTo(8.63796, 21.0059, 9.24968, 20.7519, 9.7, 20.3),
+		gfx.LineTo(12.0, 18.0),
+		gfx.LineTo(6.0, 12.0),
+		gfx.LineTo(3.7, 14.3),
+		gfx.CubicTo(3.24811, 14.7503, 2.99411, 15.362, 2.99411, 16.0),
+		gfx.CubicTo(2.99411, 16.638, 3.24811, 17.2497, 3.7, 17.7),
+		gfx.ClosePath(),
+		gfx.MoveTo(2.0, 22.0),
+		gfx.LineTo(5.0, 19.0),
+		gfx.MoveTo(7.5, 13.5),
+		gfx.LineTo(10.0, 11.0),
+		gfx.MoveTo(10.5, 16.5),
+		gfx.LineTo(13.0, 14.0),
+		gfx.MoveTo(18.0, 3.0),
+		gfx.LineTo(14.0, 7.0),
+		gfx.LineTo(20.0, 7.0),
+		gfx.LineTo(16.0, 11.0),
 	},
 }
 

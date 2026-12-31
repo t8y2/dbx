@@ -25,7 +25,9 @@ use dbx_core::sql_dialect::{
 use dbx_core::sql_risk::{SqlRisk, classify_sql_risk_for_database};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
+use crate::connections::decodes;
 use crate::editor::applied_name;
 use crate::query::{query_error, statement_error};
 use crate::session::{Session, Target, configured};
@@ -147,7 +149,8 @@ impl Session {
             let database_type = config.db_type;
             let view = kind != "TABLE";
             let primary_keys = row_key(database_type, &columns, &indexes, view);
-            let addressed = !view && (!primary_keys.is_empty() || matches_whole_rows(database_type));
+            let addressed =
+                !view && !decodes(&config) && (!primary_keys.is_empty() || matches_whole_rows(database_type));
             let names = columns
                 .iter()
                 .map(|column| ColumnName {
@@ -217,6 +220,7 @@ impl Session {
             }
             let mut query = result?;
             let locators = take_locators(&mut query);
+            read_uuids(&mut query, &table.columns);
             let shortened = std::mem::take(&mut query.deferred_large_value_cells);
             let count_sql = build_data_grid_count_sql(DataGridCountSqlOptions {
                 database_type: Some(config.db_type),
@@ -406,6 +410,32 @@ fn take_locators(query: &mut QueryResult) -> Vec<Value> {
     query.rows.iter_mut().map(|row| row.remove(0)).collect()
 }
 
+/// Write the UUIDs of MariaDB as such. The driver takes them for bytes, of their text or
+/// of their value, and a row could not be found again by those.
+fn read_uuids(query: &mut QueryResult, columns: &[ColumnInfo]) {
+    let uuids: Vec<_> = (query.columns.iter().enumerate())
+        .filter(|(_, name)| {
+            columns.iter().any(|column| column.name == **name && column.data_type.eq_ignore_ascii_case("uuid"))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    for row in &mut query.rows {
+        for index in &uuids {
+            if let Some(uuid) = row[*index].as_str().and_then(uuid_of_bytes) {
+                row[*index] = uuid.into();
+            }
+        }
+    }
+}
+
+fn uuid_of_bytes(text: &str) -> Option<String> {
+    let digits = text.strip_prefix("0x")?;
+    let byte = |at| digits.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok());
+    let bytes = (0..digits.len()).step_by(2).map(byte).collect::<Option<Vec<u8>>>()?;
+    let uuid = if bytes.len() == 36 { Uuid::try_parse_ascii(&bytes) } else { Uuid::from_slice(&bytes) };
+    uuid.ok().map(|uuid| uuid.to_string())
+}
+
 /// How many characters of a long value a page of `rows` rows reads, or `None` when it
 /// reads all of them.
 fn preview_size(database_type: DatabaseType, table: &Table, rows: usize) -> Option<usize> {
@@ -492,6 +522,16 @@ fn key_condition(database_type: DatabaseType, table: &Table, key: Vec<Value>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_uuid_is_read_from_its_bytes() {
+        let uuid = "01a057bf-2bbd-70a6-b3c3-56eb409a0f95";
+        let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        assert_eq!(uuid_of_bytes(&format!("0x{}", hex(uuid.as_bytes()))).as_deref(), Some(uuid));
+        assert_eq!(uuid_of_bytes("0x01a057bf2bbd70a6b3c356eb409a0f95").as_deref(), Some(uuid));
+        assert_eq!(uuid_of_bytes("0x01a0"), None);
+        assert_eq!(uuid_of_bytes(uuid), None);
+    }
 
     #[test]
     fn a_condition_cannot_bring_another_statement() {

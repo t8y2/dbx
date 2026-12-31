@@ -227,6 +227,8 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 	switch {
 	case n.kind == connectionNode && s.connected(n):
 		item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
+		item(menu, "Server Dashboard", lucide.Gauge, func() { w.openDashboard(at.ConnectionID) })
+		item(menu, "Process List", lucide.Activity, func() { w.openSessions(at.ConnectionID) })
 		menu.Sub("Database tools", func(menu *ui.MenuItems) {
 			menu.RowHeight(24)
 			menu.FontSize(13)

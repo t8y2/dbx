@@ -122,7 +122,7 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenTable(saved)
 	case searchKind:
 		tab = w.reopenSearch(saved)
-	case objectsKind, databasesKind, usersKind:
+	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
 		tab = w.reopenPage(saved)
 	default:
 		return nil

@@ -23,7 +23,9 @@ use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::schema;
 use dbx_core::sql_dialect::{TableDataSelectSqlOptions, build_table_data_select_sql_with_database};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use crate::connections::editor_settings;
 use crate::session::{Session, Target};
 
 /// What the tree of a connection is made of.
@@ -50,6 +52,8 @@ pub(crate) struct TreeDatabase {
     name: String,
     /// The database the connection opens.
     default: bool,
+    /// The tree shows it before the others.
+    pinned: bool,
 }
 
 /// An object of a group, whichever of the core's two lists it came from.
@@ -140,7 +144,10 @@ impl Session {
     pub(crate) fn tree_databases(&self, target: Target) -> Result<Vec<TreeDatabase>, String> {
         let config = self.connection(&target.connection_id)?;
         let id = target.connection_id;
-        let databases = self.run(move |state| async move { schema::list_databases_core(&state, &id).await })?;
+        let (databases, settings) = self.run(move |state| async move {
+            Ok((schema::list_databases_core(&state, &id).await?, editor_settings(&state).await?))
+        })?;
+        let pins = settings.get("sidebarPinDefaultDatabase").and_then(Value::as_bool) != Some(false);
         let default = config.database.clone().unwrap_or_default();
         let mut names: Vec<String> = databases
             .into_iter()
@@ -150,7 +157,10 @@ impl Session {
         names.sort_by(|a, b| natural_order(a, b));
         Ok(names
             .into_iter()
-            .map(|name| TreeDatabase { default: !default.is_empty() && name == default, name })
+            .map(|name| {
+                let default = !default.is_empty() && name == default;
+                TreeDatabase { default, pinned: default && pins, name }
+            })
             .collect())
     }
 
@@ -220,7 +230,9 @@ impl Session {
             };
             Ok(object_page(tables.into_iter().map(TreeObject::from).collect(), offset, roots))
         })?;
-        page.objects.retain(|object| !object.name.trim().is_empty());
+        // MariaDB keeps its sequences among the tables, and they are no group of its tree.
+        let known = |object: &TreeObject| !tables || object.kind != "SEQUENCE";
+        page.objects.retain(|object| !object.name.trim().is_empty() && known(object));
         page.objects.sort_by(|a, b| natural_order(&a.name, &b.name));
         Ok(page)
     }

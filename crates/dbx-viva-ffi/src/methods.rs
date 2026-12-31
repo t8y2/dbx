@@ -7,6 +7,7 @@ use serde_json::value::RawValue;
 
 use crate::query;
 use crate::roles;
+use crate::server;
 use crate::session::Session;
 use crate::settings::Nothing;
 
@@ -43,6 +44,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "connections.delete" => with(params, |request| session.delete_connection(request)),
         "connections.connect" => with(params, |request| session.connect(request)),
         "connections.reconnect" => with(params, |request| session.reconnect(request)),
+        "connections.lockWrites" => with(params, |request| session.lock_writes(request)),
         "connections.changePassword" => with(params, |request| session.change_password(request)),
         "connections.test" => with(params, |request| session.test_connection(request)),
         "export.tables" => with(params, |target| session.exportable_tables(target)),
@@ -123,6 +125,12 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "admin.closeDatabase" => with(params, |target| session.close_database(target)),
         "admin.extensions" => with(params, |target| session.extensions(target)),
         "admin.eventTrigger" => with(params, |request| session.event_trigger(request)),
+        "server.status" => with(params, |target| session.server_status(target)),
+        "server.version" => with(params, |target| session.server_version(target)),
+        "server.sessions" => with(params, |target| session.server_sessions(target)),
+        "server.stopStatement" => with(params, server::stop_statement),
+        "server.stop" => with(params, |stop| session.stop_session(stop)),
+        "roles.tableGrants" => with(params, |request| session.table_grants(request)),
         "roles.change" => with(params, roles::role_statement),
         "roles.grants" => with(params, |request| session.role_grants(request)),
         "roles.plan" => with(params, |new| session.plan_role(new)),

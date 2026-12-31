@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -40,8 +41,14 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		data := n.kind == objectNode && n.of.opensData()
 		switch {
 		case n.kind == connectionNode && s.connected(n):
-			if menu.Item("Close Connection").Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
-				ui.After(func() { s.contents.disconnect(n); s.stale = true })
+			open := slices.DeleteFunc(s.actsOn(n.at.ConnectionID), func(id string) bool { return !s.connected(s.connectionRoot(id)) })
+			if menu.Item(ofSeveral("Close Connection", "Close Selected %d Connections", len(open))).Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
+				ui.After(func() {
+					for _, id := range open {
+						s.contents.disconnect(s.connectionRoot(id))
+					}
+					s.stale = true
+				})
 			}
 			item("Reconnect", lucide.RefreshCw, func() { s.workspace.askReconnect(n.at.ConnectionID) })
 		case n.kind == connectionNode:
@@ -59,6 +66,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			if menu.Item("Edit Connection").Icon(lucide.Pencil).Keys(ui.Primary, "e").Clicked() {
 				ui.After(func() { s.workspace.editConnection(n.at.ConnectionID) })
 			}
+		}
+		if ids := s.actsOn(n.at.ConnectionID); n.kind == connectionNode && len(ids) > 1 {
+			item(fmt.Sprintf("Test connections (%d)", len(ids)), lucide.Activity, func() { s.workspace.testConnections(ids) })
 		}
 		if n.kind != connectionNode || n.loaded {
 			if menu.Item("Refresh").Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
@@ -83,6 +93,12 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			if copies.Item("Copy Name · Name").Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
 				_ = ui.SetClipboardText(n.copyName())
 			}
+			if n.kind == connectionNode {
+				if copies.Item("Copy Name · Connection ID").Icon(lucide.Copy).Clicked() {
+					_ = ui.SetClipboardText(n.at.ConnectionID)
+				}
+				s.workspace.declareCopies(copies, n.at.ConnectionID)
+			}
 			if n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode {
 				if copies.Item("Copy Name · Full Path").Icon(lucide.Copy).Clicked() {
 					_ = ui.SetClipboardText(n.path())
@@ -105,8 +121,9 @@ func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
 	menu.RowHeight(24)
 	menu.FontSize(13)
 	if n.kind == connectionNode {
-		if menu.Item("Delete Connection").Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
-			ui.After(func() { s.workspace.deleteConnection(n.at.ConnectionID) })
+		ids := s.actsOn(n.at.ConnectionID)
+		if menu.Item(ofSeveral("Delete Connection", "Delete Selected %d Connections", len(ids))).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+			ui.After(func() { s.workspace.deleteConnections(ids) })
 		}
 		return
 	}

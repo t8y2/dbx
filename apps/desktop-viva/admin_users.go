@@ -451,9 +451,23 @@ func (p *usersPage) edited(change string) roleChange {
 func (p *usersPage) change(change roleChange, danger bool) {
 	w := p.workspace
 	change.Name = p.selected
+	w.reviewRole(change, planDialog{at: p.at, title: "SQL Preview", action: "Apply SQL", danger: danger, done: func(results []stepResult) {
+		if results[0].state != stepDone {
+			w.toaster.Show("Execution failed: "+results[0].message, "", ui.ToastError)
+			return
+		}
+		w.toast("User privileges updated")
+		w.admin.password.open = false
+		p.load()
+	}})
+}
+
+// reviewRole shows the statement of a change in a dialog that can run it.
+func (w *workspace) reviewRole(change roleChange, dialog planDialog) {
 	if change.Privileges == nil {
 		change.Privileges = []string{}
 	}
+	dialog.source, dialog.quiet, dialog.secret, dialog.subject = fromAdmin, true, change.Password, change.Name
 	w.background.run(func() func() {
 		var sql string
 		err := w.core.call("roles.change", change, &sql)
@@ -462,20 +476,8 @@ func (p *usersPage) change(change roleChange, danger bool) {
 				w.reportOperation(err)
 				return
 			}
-			w.admin.plan.show(w, planDialog{
-				at: p.at, source: fromAdmin, title: "SQL Preview", action: "Apply SQL", danger: danger, quiet: true,
-				secret: change.Password, subject: change.Name,
-				plan: statementPlan{Steps: []planStep{{SQL: sql}}, SQL: sql},
-				done: func(results []stepResult) {
-					if results[0].state != stepDone {
-						w.toaster.Show("Execution failed: "+results[0].message, "", ui.ToastError)
-						return
-					}
-					w.toast("User privileges updated")
-					w.admin.password.open = false
-					p.load()
-				},
-			})
+			dialog.plan = statementPlan{Steps: []planStep{{Database: dialog.at.Database, SQL: sql}}, SQL: sql}
+			w.admin.plan.show(w, dialog)
 		}
 	})
 }

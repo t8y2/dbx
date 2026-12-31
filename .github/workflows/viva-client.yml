@@ -86,6 +86,12 @@ jobs:
       - name: Build and package the library and the client
         run: bash apps/desktop-viva/packaging/package.sh
 
+      # Without a display: what opens a dialog of the system fails there and does not wait.
+      - name: Press at random in a new client
+        if: matrix.system == 'linux'
+        working-directory: apps/desktop-viva
+        run: DBX_VIVA_LIBRARY="$GITHUB_WORKSPACE/target/viva/libdbx_viva_ffi.so" go test -run TestRandomPresses -count 1 .
+
       # Each package is started as its user would, but for the window. The files of the package
       # come from nowhere else: the library is found, or the start fails.
       - name: Start the packages (macOS)

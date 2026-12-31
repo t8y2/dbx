@@ -57,6 +57,15 @@ pub(crate) struct RoleRequest {
     name: String,
 }
 
+/// The privileges of a role on a table.
+#[derive(Deserialize)]
+pub(crate) struct TableGrants {
+    #[serde(flatten)]
+    target: Target,
+    table: String,
+    role: String,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct RoleChange {
     name: String,
@@ -221,6 +230,21 @@ ORDER BY r.rolname"
     pub(crate) fn role_grants(&self, request: RoleRequest) -> Result<Vec<String>, String> {
         let target = Target { database: String::new(), schema: None, ..request.target };
         let rows = self.rows(target, GRANTS.replace("$role", &literal(&request.name)))?;
+        Ok(rows.rows.iter().filter_map(|row| row.first()?.as_str().map(str::to_string)).collect())
+    }
+
+    /// The privileges a role was given on a table itself, and not through another role.
+    pub(crate) fn table_grants(&self, request: TableGrants) -> Result<Vec<String>, String> {
+        // An E string does not depend on `standard_conforming_strings`.
+        let text = |name: &str| format!("E{}", literal(&name.replace('\\', "\\\\")));
+        let sql = format!(
+            "SELECT DISTINCT privilege_type::text FROM information_schema.table_privileges
+WHERE table_schema = {} AND table_name = {} AND grantee = {} ORDER BY 1",
+            text(request.target.schema.as_deref().unwrap_or("public")),
+            text(&request.table),
+            text(&request.role)
+        );
+        let rows = self.rows(Target { schema: None, ..request.target }, sql)?;
         Ok(rows.rows.iter().filter_map(|row| row.first()?.as_str().map(str::to_string)).collect())
     }
 

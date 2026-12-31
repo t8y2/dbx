@@ -46,6 +46,8 @@ const OPENING: &[&str] = &[
     "objects.list",
     "objects.databases",
     "roles.list",
+    "server.status",
+    "server.sessions",
 ];
 
 /// Methods that start a task which opens one. The task tells its errors when this call is

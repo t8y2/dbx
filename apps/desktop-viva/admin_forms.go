@@ -24,6 +24,7 @@ type adminForms struct {
 	sequence   sequenceDialog
 	role       roleForm
 	password   passwordForm
+	grants     grantsForm
 }
 
 func (f *adminForms) declare(w *workspace) {
@@ -35,6 +36,7 @@ func (f *adminForms) declare(w *workspace) {
 	f.sequence.declare(w)
 	f.role.declare(w)
 	f.password.declare(w)
+	f.grants.declare(w)
 	f.plan.declare(w) // over the form it is for
 }
 
@@ -327,7 +329,9 @@ type planDialog struct {
 	subject       string // for the history
 	secret        string // a password in the statements, which stay out of the history then
 	plan          statementPlan
+	note          string // above the statements
 	danger        bool
+	brief         bool // one short statement in a small dialog
 	quiet         bool // closes once a single statement was run instead of telling how it went
 	preview       sqlPreview
 	busy          bool
@@ -381,13 +385,19 @@ func (p *planDialog) declare(w *workspace) {
 	if p.results != nil {
 		height = (w.height*0.7 - 12) / 2
 	}
-	question := dialog{title: p.title, width: 720, focus: cancelID}
+	question := dialog{name: "plan", title: p.title, width: 720, focus: cancelID}
+	if p.brief {
+		question.width, height = 520, 96
+	}
 	action := primaryButton
 	if p.danger {
 		question.icon, question.tint, action = &lucide.TriangleAlert, danger, dangerButton
 	}
 	dismissed, closed := question.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
+			if p.note != "" {
+				ui.Wrap(p.note).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			}
 			p.preview.declareText(true, height)
 			if p.results != nil {
 				p.declareResults(height)

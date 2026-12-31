@@ -330,7 +330,7 @@ func (w *workspace) declareTabGroup(pane *editorGroup, group *tabGroup) {
 func (w *workspace) connectionLogo(id string, colored bool) {
 	databaseType := ""
 	if connection := w.connection(id); connection != nil {
-		databaseType = connection.DatabaseType
+		databaseType = connection.brand()
 	}
 	if colored {
 		brandImage(databaseType, 14)

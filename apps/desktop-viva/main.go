@@ -90,6 +90,7 @@ func run() error {
 		return nil
 	}
 	defer only.claim.Close()
+	recordCrashes(stateDir)
 	core, err := openCore(*library, sessionOptions{StateDir: stateDir, Connections: configs})
 	if err != nil {
 		return err

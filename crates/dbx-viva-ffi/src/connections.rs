@@ -9,6 +9,7 @@ use dbx_core::connection::{
     AppState, connection_configs_pool_equivalent, connection_configs_session_credentials_compatible,
 };
 use dbx_core::models::connection::{ConnectionConfig, ConnectionTestResult, DatabaseType, TransportLayerConfig};
+use dbx_core::query::mysql_data_charset_policy;
 use dbx_core::runtime_config::TEST_PROBE_ID_PREFIX;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -34,6 +35,7 @@ pub(crate) struct ConnectionSummary {
     name: String,
     db_type: DatabaseType,
     driver_profile: Option<String>,
+    driver_label: Option<String>,
     host: String,
     port: u16,
     database: Option<String>,
@@ -41,6 +43,8 @@ pub(crate) struct ConnectionSummary {
     note: String,
     username: String,
     read_only: bool,
+    /// Its text is decoded from another character set, which cannot be written back.
+    decoded: bool,
     is_production: bool,
     production_databases: String,
     production_badge_scope: Option<String>,
@@ -81,12 +85,18 @@ pub(crate) struct DatabaseChoice {
     system: bool,
 }
 
+/// Whether the MySQL character set mode is on, which is read-only without an exception.
+pub(crate) fn decodes(config: &ConnectionConfig) -> bool {
+    config.db_type == DatabaseType::Mysql && mysql_data_charset_policy::enabled(config).unwrap_or(true)
+}
+
 impl From<&ConnectionConfig> for ConnectionSummary {
     fn from(config: &ConnectionConfig) -> Self {
         Self {
             id: config.id.clone(),
             name: config.name.clone(),
             driver_profile: config.driver_profile.clone(),
+            driver_label: config.driver_label.clone(),
             db_type: config.db_type,
             host: config.host.clone(),
             port: config.port,
@@ -95,6 +105,7 @@ impl From<&ConnectionConfig> for ConnectionSummary {
             note: config.note.clone(),
             username: config.username.clone(),
             read_only: config.read_only,
+            decoded: decodes(config),
             is_production: config.is_production,
             production_databases: config.production_databases.join("\n"),
             production_badge_scope: config
@@ -363,6 +374,14 @@ impl Session {
         self.run(move |state| async move {
             state.remove_connection_pools_detached_checked(&request.id).await?;
             state.get_or_create_pool(&request.id, None).await.map(|_| ())
+        })
+    }
+
+    /// End the time a read-only connection can be written to.
+    pub(crate) fn lock_writes(&self, request: ConnectionId) -> Result<(), String> {
+        self.run(move |state| async move {
+            state.write_unlock_windows.lock(&request.id).await;
+            Ok(())
         })
     }
 

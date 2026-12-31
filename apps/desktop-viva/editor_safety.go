@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -140,6 +141,7 @@ func (g *safetyGate) agree() {
 					w.report(err)
 					return
 				}
+				w.unlocks.note(id, time.Duration(seconds)*time.Second)
 				g.questions.ReadOnly = false
 				g.next()
 			}

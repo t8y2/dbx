@@ -13,6 +13,8 @@ const (
 	objectsKind   tabKind = "objects"
 	databasesKind tabKind = "databases"
 	usersKind     tabKind = "users"
+	sessionsKind  tabKind = "processlist"
+	dashboardKind tabKind = "postgres-dashboard"
 )
 
 // serverPage is what the tabs have in common that list something of a server.
@@ -50,18 +52,28 @@ func showPage[P tabPage](w *workspace, at target, make func() P) P {
 func (*objectsPage) kind() tabKind   { return objectsKind }
 func (*databasesPage) kind() tabKind { return databasesKind }
 func (*usersPage) kind() tabKind     { return usersKind }
+func (*sessionsPage) kind() tabKind  { return sessionsKind }
+func (*dashboardPage) kind() tabKind { return dashboardKind }
 
 func (p *objectsPage) baseTitle() string   { return cmp.Or(p.title, p.at.Schema, p.at.Database) }
 func (p *databasesPage) baseTitle() string { return cmp.Or(p.title, "Databases") }
 func (p *usersPage) baseTitle() string     { return cmp.Or(p.title, "Users & Privileges") }
+func (p *sessionsPage) baseTitle() string {
+	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - Process List")
+}
+func (p *dashboardPage) baseTitle() string {
+	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - Server Dashboard")
+}
 
 func (p *objectsPage) focusSearch()   { p.searching = true }
 func (p *databasesPage) focusSearch() { p.searching = true }
 func (p *usersPage) focusSearch()     { p.searching = true }
+func (p *sessionsPage) focusSearch()  { p.searching = true }
 
 func (p *objectsPage) takeKeyboard() bool   { p.searching = true; return true }
 func (p *databasesPage) takeKeyboard() bool { p.searching = true; return true }
 func (p *usersPage) takeKeyboard() bool     { p.searching = true; return true }
+func (p *sessionsPage) takeKeyboard() bool  { p.searching = true; return true }
 
 // The source shown beside the objects can be changed there.
 
@@ -105,6 +117,12 @@ func (w *workspace) reopenPage(saved savedTab) tabPage {
 		return newDatabasesPage(w, saved.place())
 	case usersKind:
 		return newUsersPage(w, saved.place())
+	case dashboardKind:
+		return newDashboardPage(w, saved.place())
+	case sessionsKind:
+		state := sessionsState{Column: timeColumn, Descending: true}
+		_ = json.Unmarshal(saved.State, &state) // the usual order is as good
+		return newSessionsPage(w, saved.place(), state)
 	}
 	var state objectsState
 	_ = json.Unmarshal(saved.State, &state) // all objects are as good
@@ -119,7 +137,7 @@ var pageKinds = map[tabKind]struct {
 	label string
 }{
 	objectsKind: {&lucide.TableProperties, "Browse Objects"}, databasesKind: {&lucide.Database, "Browse Databases"},
-	usersKind: {&lucide.Users, "Users & Privileges"},
+	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
 }
 
 // sourceState is the object of a tab that edits the source of one.

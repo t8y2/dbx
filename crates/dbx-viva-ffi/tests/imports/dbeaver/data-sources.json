@@ -1,0 +1,18 @@
+{"folders":{"Team":{},"Prod":{"parent":"Team"},"Empty":{}},
+"connections":{
+"pg-1":{"provider":"postgresql","driver":"postgres-jdbc","name":"Orders","save-password":true,"folder":"Team/Prod","configuration":{"host":"pg.example.com","port":"5433","database":"orders","url":"jdbc:postgresql://pg.example.com:5433/orders","type":"dev"}},
+"my-1":{"provider":"mysql","driver":"mysql8","name":"Shop","folder":"New/Deep","configuration":{"url":"jdbc:mysql://my:3307/shop?useSSL=false&x=a%20b"}},
+"ma-1":{"provider":"mysql","driver":"mariaDB","name":"Maria","configuration":{"host":"ma","port":"3306","user":"inline","connection-color":"#ff0000"}},
+"ms-1":{"provider":"sqlserver","driver":"microsoft","name":"MS","configuration":{"url":"jdbc:sqlserver://ms:1444;databaseName=master;encrypt=true;user=sa2"}},
+"or-1":{"provider":"oracle","driver":"oracle_thin","name":"Ora","configuration":{"url":"jdbc:oracle:thin:@ora:1521:XE"}},
+"or-2":{"provider":"oracle","driver":"oracle_thin","name":"Ora service","configuration":{"url":"jdbc:oracle:thin:@//ora:1522/ORCL"}},
+"li-1":{"provider":"sqlite","driver":"sqlite_jdbc","name":"Lite","configuration":{"database":"/data/a.db","url":"jdbc:sqlite:/data/a.db"}},
+"li-2":{"provider":"sqlite","driver":"sqlite_jdbc","name":"","configuration":{"database":"/data/b.db"}},
+"ch-1":{"provider":"clickhouse","driver":"com_clickhouse","name":"Events","configuration":{"host":"ch","url":"jdbc:clickhouse://ch:8443/ev"}},
+"cu-1":{"provider":"generic","driver":"com.example.Driver","name":"Custom","configuration":{"url":"jdbc:example://x:1/y"}},
+"cu-2":{"provider":"generic","driver":"derby","name":"Derby","configuration":{"url":"jdbc:derby://x:1527/y","driver-class":"org.apache.derby.jdbc.ClientDriver"}},
+"mo-1":{"provider":"mongodb","driver":"mongo","name":"Docs","configuration":{"url":"mongodb://u%40x:y@m:27018/docs"}},
+"xg-1":{"provider":"generic","driver":"xugu","name":"Xugu","configuration":{"url":"jdbc:xugu://x:5138/s"}},
+"dm-1":{"provider":"generic","driver":"dameng","name":"DM","configuration":{"host":"d","url":"jdbc:dm://d:5236"}},
+"pg-2":{"provider":"postgresql","driver":"postgres-jdbc","name":"Orders","configuration":{"host":"pg.example.com","port":"5433","database":"orders"}}
+}}

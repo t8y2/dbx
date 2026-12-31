@@ -14,7 +14,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Quick open | `quick_*.go` | `quick.*` in `quick.rs` |
 | Database search | `search_*.go` | `search.*` in `search.rs`, `quick.columns` |
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
-| Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs`, `tunnels.*` in `tunnels.rs`, `prompts.*` in `prompts.rs` and `passwords.rs`, `bundles.*` in `bundles.rs` |
+| Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs`, `tunnels.*` in `tunnels.rs`, `prompts.*` in `prompts.rs` and `passwords.rs`, `bundles.*` in `bundles.rs` and `foreign.rs` |
 | Groups of connections in the sidebar | `group_*.go` | `groups.*` and `connections.duplicate` in `groups.rs` |
 | Sidebar | `sidebar.go` | |
 | Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `safety.rs` and `script.rs`, `tree.*` |
@@ -32,7 +32,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Running a procedure | `objects_routine.go` | `routine.*` in `routines.rs` |
 | Questions before a change | `admin_change.go` | |
 | Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
-| Users and privileges | `admin_users.go` | `roles.*` in `roles.rs` |
+| Users and privileges | `admin_users.go`, `admin_grants.go` for those on a table | `roles.*` in `roles.rs` |
+| PostgreSQL dashboard, sessions of a server | `admin_dashboard.go`, `admin_sessions.go` | `server.*` in `server.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
 | Long operations and their list | `task_*.go` | `task.*` in `tasks.rs` |
 | Exporting tables and databases | `export_*.go` | `export.table`, `export.databases` in `export_tables.rs` |
@@ -62,7 +63,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `prompts.rs` hands what the core asks during an SSH login to `connection_prompt.go`. The core fails such a login when nobody listens.
 - `methods.rs` runs every call through `with_login` in `passwords.rs`. A method in its `OPENING` list that needs a password nobody saved, or meets an expired one, asks for it in the window and waits. Calls the user did not make, such as those for completion, are `PASSIVE` or say so with `passive`, and fail instead. A new method that opens a connection belongs in one of the lists.
 - `group_layout.go` holds the layout of the groups, which is the web client's `sidebarLayout.ts` and stored as that does. The tree makes its first levels from it in `sidebar.arrange`; the connections themselves stay in `sidebarTree.roots`.
-- `bundles.rs` reads and writes the files of the web client's Import / Export. Secrets are only in an encrypted file and never reach Go: a file is read once to choose from and again to import.
+- `bundles.rs` reads and writes the files of the web client's Import / Export. Secrets are only in an encrypted file and never reach Go: a file is read once to choose from and again to import. `foreign.rs` makes the same of the files of Navicat, DBeaver and DataGrip, and `tests/imports/expected.json` is what the web client's importers make of the files beside it.
+- A read-only connection can be unlocked for some minutes from its lock in the sidebar or by the question a write asks. The core keeps that time; `writeUnlocks` in `connection_unlock.go` only counts it down.
 - A tab is a `tabPage` (`shell_page.go`). Its text explains what a new kind of tab adds. `w.page()` is the tab on screen, `w.tab()` the same when it is a query or a table.
 - `viva-session.json` in the state directory has the open tabs with their SQL as typed, so also a password that is part of it, and nothing of a connection but its ID. A file that cannot be read in full is kept under another name.
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
@@ -73,7 +75,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - A statement that writes, such as `DELETE … RETURNING *`, gives a result as a SELECT does. `query.run` marks it with `writes`, sends it as it is written and returns all of its rows, so it has no pages to read. Nothing runs it again but Refresh, which asks: go through `resultPane.readThen` to read a result again, and through `safetyGate.askAgain` to run SQL once more. The core refuses to run it for another page, a sort or an export.
 - `explain.rs` reads the plans of PostgreSQL, MySQL, GoldenDB, openGauss, QuestDB, Doris and OceanBase for Oracle. dbx-core only writes the EXPLAIN; the readers follow `explainPlan.ts`. `EXPLAIN ANALYZE` is refused for a statement that writes and runs in a read-only transaction that is rolled back.
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
-- `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
+- `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `logos/` has the web client's pictures of databases and `brand/` that of DBX.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
 - `js/web-sql.js` of the Rust library is the web client's SQL formatter and its parameters of a statement, which `script.rs` runs in QuickJS. `js/build.mjs` makes it from the web client's sources, with a lookahead for the parser of sql-formatter (`js/lookahead.js`) and sets for its word lists (`js/fast-words.js`), which change its speed and not its result. Its first lines have a hash of the sources: `cargo test -p dbx-viva-ffi` fails when one of them, or the version of sql-formatter, changed since. Then run `node crates/dbx-viva-ffi/js/build.mjs` and commit the result. A call has a deadline, a memory limit and a number to cancel it by (`scriptCall` in `editor_script.go`).
 - `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.

@@ -47,6 +47,7 @@ func (s *sidebar) declareGroupLabel(n *treeNode) {
 		})
 	}
 	ui.Spacer()
+	s.declarePick(n)
 }
 
 func (s *sidebar) declareRename() {
@@ -132,10 +133,7 @@ func (s *sidebar) declareMarks(n *treeNode) {
 			ui.Icon(lucide.ShieldAlert).Size(12, 12).Color(productionInk)
 		})
 	}
-	if c := s.workspace.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && c.ReadOnly {
-		ui.Part("read-only")
-		ui.Row().Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Hit(ui.ID(), "Read-only").Tooltip("Read-only").Children(func() {
-			ui.Icon(lucide.Lock).Size(12, 12).Color(mutedInk)
-		})
+	if c := s.workspace.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && (c.ReadOnly || c.Decoded) {
+		s.workspace.declareLock(c.ID)
 	}
 }

@@ -148,7 +148,7 @@ func (w *workspace) connectionChoice(label string, id *string, usable func(*conn
 	field.Children(func() {
 		// The padding of a Select is not for what is in it.
 		ui.Row().PadSides(0, 26, 0, 10).Gap(8).Items(ui.Center).Children(func() {
-			brandImage(c.DatabaseType, 14)
+			brandImage(c.brand(), 14)
 			ui.Text(c.Name).FontSize(12).Color(ink).Ellipsis()
 		})
 	})

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -20,6 +21,7 @@ use url::form_urlencoded;
 use uuid::Uuid;
 
 use crate::connections::{ConnectionSummary, editor_settings, store};
+use crate::foreign::{self, Found, Source};
 use crate::session::{Session, configured};
 use crate::settings::EDITOR_SETTINGS;
 use crate::timeouts::TIMEOUTS;
@@ -44,6 +46,8 @@ pub(crate) struct Import {
     /// The connections to take, of a file that was looked at before.
     #[serde(default)]
     ids: Vec<String>,
+    #[serde(default)]
+    source: Source,
 }
 
 /// What is in a file, for the user to choose from.
@@ -60,6 +64,7 @@ pub(crate) struct Imported {
     connections: Vec<ConnectionSummary>,
     /// The groups the connections were in, by the IDs that they have here.
     layout: Option<Value>,
+    guessed_users: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -69,6 +74,8 @@ struct Bundle {
     #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<Value>,
     tunnel_profiles: Vec<Value>,
+    #[serde(skip)]
+    guessed_users: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,7 +119,8 @@ impl Session {
             }
             let stored = state.storage.load_sidebar_layout().await?;
             let layout = arranged(stored.as_ref(), &request.ids.iter().map(|id| (id.as_str(), id.as_str())).collect());
-            let mut bundle = Bundle { connections, layout: Some(layout), tunnel_profiles: profiles };
+            let mut bundle =
+                Bundle { connections, layout: Some(layout), tunnel_profiles: profiles, guessed_users: false };
             let text = match &request.passphrase {
                 Some(passphrase) => {
                     let text = serde_json::to_string(&bundle).map_err(|error| error.to_string())?;
@@ -129,7 +137,7 @@ impl Session {
     }
 
     pub(crate) fn open_bundle(&self, request: Import) -> Result<Contents, String> {
-        let Some(bundle) = read(&request.path, request.passphrase.as_deref())? else {
+        let Some(bundle) = read(&request)? else {
             return Ok(Contents { encrypted: true, connections: Vec::new(), layout: None });
         };
         let connections = configs(&bundle)?.iter().map(ConnectionSummary::from).collect();
@@ -139,7 +147,7 @@ impl Session {
     /// Add the chosen connections of a file, with new IDs. One that is here already, by
     /// its name and address, is left out and only placed in its group.
     pub(crate) fn import_bundle(&self, request: Import) -> Result<Imported, String> {
-        let bundle = read(&request.path, request.passphrase.as_deref())?.ok_or(WRONG_PASSPHRASE)?;
+        let bundle = read(&request)?.ok_or(WRONG_PASSPHRASE)?;
         self.run(move |state| async move { import(&state, bundle, &request.ids).await })
     }
 }
@@ -223,6 +231,7 @@ async fn import(state: &AppState, bundle: Bundle, chosen: &[String]) -> Result<I
     Ok(Imported {
         connections: new.iter().map(ConnectionSummary::from).collect(),
         layout: bundle.layout.as_ref().map(|layout| arranged(Some(layout), &ids)),
+        guessed_users: bundle.guessed_users,
     })
 }
 
@@ -420,11 +429,21 @@ fn tns(fields: &Map<String, Value>) -> Option<String> {
 }
 
 /// Read a file, or tell with None that it needs a passphrase.
-fn read(path: &str, passphrase: Option<&str>) -> Result<Option<Bundle>, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+fn read(request: &Import) -> Result<Option<Bundle>, String> {
+    let path = Path::new(&request.path);
+    let text = foreign::text_of(path)?;
+    // A file of Navicat is known by what is in it, and is taken for one of DBX too.
+    let source = match request.source {
+        Source::Dbx if text.trim_start().starts_with('<') => Source::Navicat,
+        source => source,
+    };
+    if source != Source::Dbx {
+        let Found { connections, layout, guessed_users } = foreign::read(source, path)?;
+        return Ok(Some(Bundle { connections, layout, guessed_users, ..Bundle::default() }));
+    }
     let mut value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     if value["format"] == "dbx-encrypted" {
-        let Some(passphrase) = passphrase else { return Ok(None) };
+        let Some(passphrase) = &request.passphrase else { return Ok(None) };
         let encrypted = serde_json::from_value(value).map_err(|_| WRONG_PASSPHRASE)?;
         value = serde_json::from_str(&decrypt(&encrypted, passphrase)?).map_err(|_| WRONG_PASSPHRASE)?;
     }
@@ -436,7 +455,7 @@ fn read(path: &str, passphrase: Option<&str>) -> Result<Option<Bundle>, String> 
     let layout =
         value.get("layout").filter(|layout| layout["groups"].is_array() && layout["order"].is_array()).cloned();
     let tunnel_profiles = value["tunnelProfiles"].as_array().cloned().unwrap_or_default();
-    Ok(Some(Bundle { connections, layout, tunnel_profiles }))
+    Ok(Some(Bundle { connections, layout, tunnel_profiles, guessed_users: false }))
 }
 
 /// Write a file that only the user can read, in place of one that is there.

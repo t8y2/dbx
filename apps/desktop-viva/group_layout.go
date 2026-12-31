@@ -210,6 +210,12 @@ func (l *connectionLayout) dissolve(id string) {
 	l.Groups = slices.DeleteFunc(l.Groups, func(g connectionGroup) bool { return slices.Contains(gone, g.ID) })
 }
 
+// all are the connections in the order of the sidebar.
+func (l *connectionLayout) all() []string {
+	top := connectionLayout{Order: []layoutEntry{{Type: groupEntry, ID: "top", Children: l.Order}}}
+	return top.connections("top")
+}
+
 // connections are those in a group and the groups in it.
 func (l *connectionLayout) connections(group string) []string {
 	return l.entries(group, connectionEntry)

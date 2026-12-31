@@ -13,6 +13,7 @@ import (
 // dialog is the web client's DialogContent: a title with a close button, the body, and
 // the buttons on a band along the bottom.
 type dialog struct {
+	name   string // its identity where another dialog has the same title
 	title  string
 	icon   *gfx.Icon  // before the title
 	danger bool       // the title and its icon are red
@@ -57,7 +58,8 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	case d.icon != nil:
 		head = 20
 	}
-	scope, dismissID, closeID := dialogPart(d.title, "scope"), dialogPart(d.title, "dismiss"), dialogPart(d.title, "close")
+	name := cmp.Or(d.name, d.title)
+	scope, dismissID, closeID := dialogPart(name, "scope"), dialogPart(name, "dismiss"), dialogPart(name, "close")
 	beside := dismissID
 	if d.stays {
 		beside = gfx.ID{}
@@ -70,6 +72,9 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 		Backdrop: scrim, Height: d.height,
 	})
 	box.Body(func() {
+		// Without a key of its own the button that confirms would take over the keyboard
+		// from the one with the same label in the dialog it follows, and Enter would confirm.
+		ui.Key(name)
 		page, top, inset := ui.Column().FillWidth(), float32(17), float32(16)
 		if d.height > 0 {
 			page.FillHeight()

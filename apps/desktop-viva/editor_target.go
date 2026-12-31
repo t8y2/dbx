@@ -48,16 +48,16 @@ type picker struct {
 
 func (b *targetBar) declare(tab *queryTab, narrow int) {
 	w, at := tab.workspace, tab.at
-	name := "Select connection"
+	name, brand := "Select connection", ""
 	names := make([]string, len(w.connections))
 	for i, connection := range w.connections {
 		names[i] = connection.Name
 		if connection.ID == at.ConnectionID {
-			name = connection.Name
+			name, brand = connection.Name, w.connections[i].brand()
 		}
 	}
 	b.connection.names = names
-	if i, ok := b.connection.declare(pickerLook{brand: tab.databaseType(), label: name, strong: true, width: 384, search: "Search connections...", empty: "No matches"}, name); ok {
+	if i, ok := b.connection.declare(pickerLook{brand: brand, label: name, strong: true, width: 384, search: "Search connections...", empty: "No matches"}, name); ok {
 		chosen := w.connections[i]
 		tab.retarget(target{ConnectionID: chosen.ID, Database: chosen.Database})
 	}

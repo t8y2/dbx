@@ -20,6 +20,7 @@ type connectionTransfer struct {
 	step      transferStep
 	importing bool
 	path      string // of the file to import
+	source    importSource
 
 	connections []connection
 	layout      connectionLayout
@@ -45,9 +46,28 @@ const (
 )
 
 type bundleContents struct {
-	Encrypted   bool              `json:"encrypted"`
-	Connections []connection      `json:"connections"`
-	Layout      *connectionLayout `json:"layout"`
+	Encrypted    bool              `json:"encrypted"`
+	Connections  []connection      `json:"connections"`
+	Layout       *connectionLayout `json:"layout"`
+	GuessedUsers bool              `json:"guessed_users"`
+}
+
+// importSource is a program that DBX can take connections from.
+type importSource struct {
+	id, label string
+	title     string // of the file dialog
+	files     app.FileFilter
+	success   string
+}
+
+var importSources = []importSource{
+	{id: "dbx", label: "Import DBX Config", files: configFiles[0], success: "Imported %d connection(s)"},
+	{id: "navicat", label: "Import Navicat NCX", files: app.FileFilter{Name: "Navicat Connection Export", Pattern: "*.ncx;*.xml"},
+		success: "Imported %d Navicat connection(s). Fill in any connection whose password is still empty before testing."},
+	{id: "dbeaver", label: "Import DBeaver", files: app.FileFilter{Name: "DBeaver Data Sources", Pattern: "*.json"},
+		success: "Imported %d DBeaver connection(s). Fill in any connection whose password is still empty before testing."},
+	{id: "datagrip", label: "Import DataGrip", title: "Select DataGrip configuration files", files: app.FileFilter{Name: "DataGrip configuration files", Pattern: "*.xml"},
+		success: "Imported %d DataGrip connection(s), filled 0 password(s) from macOS Keychain."},
 }
 
 // begin starts over, with the passphrase of the last export at hand.
@@ -85,8 +105,10 @@ func (w *workspace) exportConnections() {
 
 var configFiles = []app.FileFilter{{Name: "JSON", Pattern: "*.json"}}
 
-func (w *workspace) importConnections() {
-	paths, err := app.OpenFiles(app.OpenFileOptions{Filters: configFiles})
+func (w *workspace) importConnections() { w.importFrom(importSources[0]) }
+
+func (w *workspace) importFrom(source importSource) {
+	paths, err := app.OpenFiles(app.OpenFileOptions{Title: source.title, Filters: []app.FileFilter{source.files}})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return
 	}
@@ -95,14 +117,14 @@ func (w *workspace) importConnections() {
 		return
 	}
 	w.transfer.begin(true)
-	w.transfer.path = paths[0]
+	w.transfer.path, w.transfer.source = paths[0], source
 	w.openBundle()
 }
 
 // openBundle looks into the file. One that is encrypted asks for its passphrase.
 func (w *workspace) openBundle() {
 	t := &w.transfer
-	request := map[string]any{"path": t.path}
+	request := map[string]any{"path": t.path, "source": t.source.id}
 	if t.step == askingPhrase {
 		request["passphrase"] = t.passphrase
 	}
@@ -135,7 +157,7 @@ func (w *workspace) openBundle() {
 
 func (w *workspace) takeBundle() {
 	t := &w.transfer
-	request := map[string]any{"path": t.path, "ids": t.ids()}
+	request := map[string]any{"path": t.path, "source": t.source.id, "ids": t.ids()}
 	if t.passphrase != "" {
 		request["passphrase"] = t.passphrase
 	}
@@ -152,11 +174,15 @@ func (w *workspace) takeBundle() {
 			for _, c := range imported.Connections {
 				w.putConnection(c)
 			}
+			w.sidebar.arranged()
 			message := "No new connections to import"
 			if n := len(imported.Connections); n > 0 {
-				message = fmt.Sprintf("Imported %d connection(s)", n)
+				message = fmt.Sprintf(t.source.success, n)
 			}
 			w.toaster.Show(message, "", ui.ToastSuccess)
+			if imported.GuessedUsers {
+				w.toaster.Show("Some DataGrip connections could not determine usernames and used default database usernames. Please verify and update connection credentials.", "", ui.ToastWarning)
+			}
 			w.transfer.begin(true)
 			if imported.Layout != nil && len(imported.Layout.Order) > 0 {
 				t.layout, t.step = *imported.Layout, offeringGroups
@@ -211,8 +237,10 @@ func (w *workspace) declareTransferMenu() {
 	ui.Menu(button, &t.menu, func(menu *ui.MenuItems) {
 		menu.RowHeight(28)
 		menu.FontSize(13)
-		if menu.Item("Import DBX Config").Icon(lucide.Download).Clicked() {
-			ui.After(w.importConnections)
+		for _, source := range importSources {
+			if menu.Item(source.label).Icon(lucide.Download).Clicked() {
+				ui.After(func() { w.importFrom(source) })
+			}
 		}
 		menu.Separator()
 		if menu.Item("Export Connections").Icon(lucide.Upload).Clicked() {
@@ -385,11 +413,7 @@ func (t *connectionTransfer) declareConnection(c *connection, depth int) {
 			t.chosen[c.ID] = chosen
 		}
 		ui.Row().MarginTop(2).Shrink(0).Children(func() {
-			if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil {
-				kindLogo(kind, 16)
-			} else {
-				ui.Icon(lucide.Database).Size(16, 16).Color(mutedInk)
-			}
+			kindLogo(&connectionKind{databaseType: c.DatabaseType, profile: c.DriverProfile}, 16)
 		})
 		ui.Column().Basis(0).Grow(1).MinWidth(0).LabelFor(box.N().ID).Children(func() {
 			ui.Text(c.Name).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
@@ -401,11 +425,7 @@ func (t *connectionTransfer) declareConnection(c *connection, depth int) {
 
 // about is what a connection is and where it goes.
 func (c *connection) about() string {
-	label := c.DatabaseType
-	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil {
-		label = kind.label
-	}
-	parts := []string{label, c.endpoint(), c.Database}
+	parts := []string{c.typeLabel(), c.endpoint(), c.Database}
 	return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return strings.TrimSpace(part) == "" }), " · ")
 }
 

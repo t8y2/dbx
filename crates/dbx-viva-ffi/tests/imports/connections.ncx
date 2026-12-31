@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Connections Ver="1.5">
+  <Connection ConnectionName="Shop &amp; more" ProjectUUID="" ConnType="MYSQL" OraConnType="" ServiceProvider="Default" Host="db.example.com" Port="3307" Database="shop" UserName="app" Password="0B2C98E6F928D05AE7D6680E4C87D8FF" SavePassword="true" SSH="false" KeepAlive="true" KeepAliveInterval="240"/>
+  <Connection ConnectionName="Behind SSH" ConnType="POSTGRESQL" ServiceProvider="Default" Host="10.0.0.5" Port="5432" InitialDatabase="crm" UserName="" Password="" SSH="true" SSH_Host="jump.example.com" SSH_Port="2222" SSH_UserName="ops" SSH_AuthenMethod="PASSWORD" SSH_Password="0B2C98E6F928D05AE7D6680E4C87D8FF"/>
+  <Connection ConnectionName="Key tunnel" ConnType="MARIADB" Host="m" Port="3399" UserName="u" SSH="true" SSH_Host="jump" SSH_UserName="ops" SSH_AuthenMethod="PUBLICKEY" SSH_PrivateKey="/home/me/key" SSH_Passphrase="0B2C98E6F928D05AE7D6680E4C87D8FF"/>
+  <Connection ConnectionName="Notes" ConnType="SQLITE" DatabaseFileName="/data/notes.db"/>
+  <Connection ConnectionName="Ora SID" ConnType="ORACLE" Host="ora" Port="1521" SID="XE" UserName="scott"/>
+  <Connection ConnectionName="Ora service" ConnType="ORACLE" Host="ora" Port="1521" Database="ORCL" UserName="scott"/>
+  <Connection ConnectionName="OB" ConnType="MYSQL" ServiceProvider="AliyunOceanBase" Host="ob" Port="2883" UserName="root@test"/>
+  <Connection ConnectionName="OB Oracle" ConnType="ORACLE" ServiceProvider="AliyunOceanBase" Host="ob" Port="2883" Database="ORCL" UserName="sys@t"/>
+  <Connection ConnectionName="Gauss" ConnType="POSTGRESQL" ServiceProvider="HuaweiCloudGaussDB" Host="g" UserName="g"/>
+  <Connection ConnectionName="Set" ConnType="MONGODB" Host="localhost" Port="27017" UserName="a@b" Password="0B2C98E6F928D05AE7D6680E4C87D8FF" ReplicaSetName="rs0" AuthSource="admin" AuthMechanism="Password" ReadPreference="SecondaryPreferred" RetryWrites="true" SSL="true">
+    <Member Hostname="n1" Port="27018"/>
+    <Member Hostname="::1"/>
+    <Advance Database="app"/>
+  </Connection>
+  <Connection ConnectionName="Srv" ConnType="MONGODB" Host="localhost" UseSRVRecord="true" ReadPreference="primary"><Member Hostname="cluster.example.com" Port="1"/></Connection>
+  <Connection ConnectionName="Cache" ConnType="REDIS" Host="r" Port="6380"/>
+  <Connection ConnectionName="MSSQL" ConnType="SQLSERVER" Host="ms" Database="master" KeepAlive="false" KeepAliveInterval="30"/>
+  <Connection ConnectionName="By port" ConnType="" Host="p" Port="5432"/>
+  <Connection ConnectionName="Code" ConnType="7" Host="p"/>
+  <Connection ConnectionName="Web" ConnType="HTTP" Host="p" Port="3306"/>
+  <Connection ConnectionName="Cache" ConnType="REDIS" Host="r" Port="6380"/>
+  <Connection><Name>In nodes</Name><ConnType>mysql</ConnType><Host>n</Host><Property name="user" value="who"/><Property name="port">3310</Property></Connection>
+  <Connection ConnectionName="Broken password" ConnType="KINGBASE" Host="k" Password="123"/>
+</Connections>

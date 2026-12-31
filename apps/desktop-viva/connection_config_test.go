@@ -152,3 +152,19 @@ func TestDraftIsNamedWhenTheUserDidNot(t *testing.T) {
 		t.Errorf("the ID is %q", config.ID)
 	}
 }
+
+func TestTheDataCharacterSetNeedsAPlainSession(t *testing.T) {
+	for _, test := range []struct {
+		profile, params string
+		fine            bool
+	}{
+		{"mysql", "", true}, {"mysql", "dataCharset=gbk&charset=utf8mb4&setupMode=standard", true}, {"mariadb", "charset=latin1", true},
+		{"mariadb", "dataCharset=GBK", false}, {"mysql", "dataCharset=UTF7", false}, {"mysql", "dataCharset=GBK&DATACHARSET=BIG5", false},
+		{"mysql", "dataCharset=GBK&charset=latin1", false}, {"mysql", "dataCharset=GBK&sessionVariables=a%3D1", false}, {"mysql", "dataCharset=GBK&proxySql", false},
+	} {
+		config := connectionConfig{DatabaseType: "mysql", DriverProfile: test.profile, URLParams: test.params}
+		if problem := config.dataCharsetProblem(); (problem == "") != test.fine {
+			t.Errorf("%s %s: %q", test.profile, test.params, problem)
+		}
+	}
+}

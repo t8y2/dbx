@@ -266,6 +266,7 @@ func (d *tableDrawer) declareHeading(t *tablePage) {
 				d.ddl.long = !d.ddl.long
 			}
 		}
+		t.grantsButton()
 		if t.changesStructure() && drawerButton("Edit Structure", lucide.PencilRuler, false).Clicked() {
 			t.openStructure()
 		}

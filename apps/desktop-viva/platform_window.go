@@ -80,16 +80,21 @@ func (o *onlyWindow) take(directory string) bool {
 	return first
 }
 
-// showFailure tells why the client did not start: a program opened from the desktop has
-// nobody reading what it prints.
+// showFailure tells why the client did not start or what stopped it: a program opened from
+// the desktop has nobody reading what it prints.
 func showFailure(failure error) {
+	title, details := "DBX cannot start", failure.Error()
+	if log := crashLog.Load(); log != nil {
+		title = "DBX stopped because of an error"
+		details += "\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in " + *log
+	}
 	config := app.Config{Title: "DBX Viva", Width: 520, Height: 220}
 	_ = app.RunApplication(func(application *app.Application) error {
 		_, err := desktop.OpenWindow(application, config, ui.PageConfig{Theme: &controls, View: func() {
 			ui.Column().Fill().Pad(24).Gap(12).Background(paper).Children(func() {
-				ui.Text("DBX cannot start").FontSize(16).Weight(ui.WeightMedium).Color(ink)
+				ui.Text(title).FontSize(16).Weight(ui.WeightMedium).Color(ink)
 				ui.Scroll().Basis(0).Grow(1).FillWidth().Children(func() {
-					ui.Wrap(failure.Error()).FontSize(13).LineHeight(20).Color(ink).FillWidth()
+					ui.Wrap(details).FontSize(13).LineHeight(20).Color(ink).FillWidth()
 				})
 				ui.Row().FillWidth().Justify(ui.End).Children(func() {
 					if textButton("Close", primaryButton, nil).Clicked() {

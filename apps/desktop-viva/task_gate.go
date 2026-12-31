@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/ui"
 
@@ -77,6 +78,7 @@ func (g *writeGate) agree(w *workspace) {
 				w.report(err)
 				return
 			}
+			w.unlocks.note(id, time.Duration(seconds)*time.Second)
 			g.next()
 		}
 	})

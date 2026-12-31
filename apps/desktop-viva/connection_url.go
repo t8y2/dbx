@@ -211,6 +211,11 @@ func (u *connectionURL) apply(config *connectionConfig) {
 
 // generatedURL is the URL other programs take for a connection. It has no password.
 func generatedURL(c *connectionConfig, kind *connectionKind) string {
+	return connectionURLText(c, kind, false)
+}
+
+// connectionURLText is that URL, with the password too when secret is set.
+func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) string {
 	host := strings.TrimSpace(c.Host)
 	if host == "" || kind.isFile() || kind.isType("turso") {
 		return ""
@@ -246,23 +251,43 @@ func generatedURL(c *connectionConfig, kind *connectionKind) string {
 	}
 	var out strings.Builder
 	out.WriteString(scheme + "://")
-	if user := strings.TrimSpace(c.Username); user != "" && scheme != "jdbc:opengauss" {
-		out.WriteString(escapeCredential(user) + "@")
+	if user := strings.TrimSpace(c.Username); (user != "" || secret && c.Password != "") && scheme != "jdbc:opengauss" {
+		escaped, password := escapeCredential(user), escapeCredential(c.Password)
+		if scheme == "oceanbase" { // the marks of a tenant stay readable
+			plain := strings.NewReplacer("%21", "!", "%24", "$", "%28", "(", "%29", ")", "%2A", "*", "%2C", ",")
+			escaped, password = strings.ReplaceAll(plain.Replace(escaped), "%40", "@"), plain.Replace(password)
+		}
+		if secret && c.Password != "" {
+			escaped += ":" + password
+		}
+		out.WriteString(escaped + "@")
 	}
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") && !strings.Contains(host, ",") {
-		host = "[" + host + "]"
-	}
-	out.WriteString(host)
-	if c.Port > 0 && !strings.Contains(host, ",") {
-		out.WriteString(":" + strconv.Itoa(c.Port))
-	}
+	out.WriteString(c.address())
 	if database := strings.TrimSpace(c.Database); database != "" {
 		out.WriteString("/" + escapeURL(database))
 	}
 	if params != "" {
-		out.WriteString("?" + redactParameters(params))
+		if !secret {
+			params = redactParameters(params)
+		}
+		out.WriteString("?" + params)
 	}
 	return out.String()
+}
+
+// address is the host and the port, as they are in a URL. Several hosts have their own ports.
+func (c *connectionConfig) address() string {
+	host := strings.TrimSpace(c.Host)
+	if strings.Contains(host, ",") {
+		return host
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	if c.Port > 0 {
+		host += ":" + strconv.Itoa(c.Port)
+	}
+	return host
 }
 
 func escapeCredential(text string) string {

@@ -2812,14 +2812,18 @@ dependencies = [
 name = "dbx-viva-ffi"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "aes-gcm 0.10.3",
  "base64 0.22.1",
+ "cbc 0.1.2",
  "chrono",
  "chrono-tz",
  "dbx-core",
  "getrandom 0.3.4",
  "iana-time-zone",
  "pbkdf2 0.12.2",
+ "percent-encoding",
+ "quick-xml 0.37.5",
  "regex",
  "rquickjs",
  "serde",

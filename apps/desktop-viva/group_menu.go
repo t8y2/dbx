@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -56,6 +57,9 @@ func (s *sidebar) declareGroupMenu(row ui.Box, n *treeNode) {
 			}
 			s.stale = true
 		})
+		if ids := s.groups.layout.connections(n.group); len(ids) > 1 {
+			do(item(fmt.Sprintf("Test connections (%d)", len(ids)), lucide.Activity), func() { s.workspace.testConnections(ids) })
+		}
 		menu.Separator()
 		do(item("Rename Group", lucide.Pencil).Keys(0, "f2"), func() { s.renameGroup(n) })
 		menu.Sub("Color", func(colors *ui.MenuItems) {
@@ -85,22 +89,25 @@ func (s *sidebar) connectionsOf(n *treeNode, open bool) []*treeNode {
 	return found
 }
 
-// declareManagement is the part of a connection's menu that arranges connections.
+// declareManagement is the part of the menu that arranges connections: the one of the
+// row, or all that are chosen with it.
 func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 	menu.RowHeight(24)
 	menu.FontSize(13)
-	id := n.at.ConnectionID
-	_, _, in := s.groups.layout.find(id)
+	ids := s.actsOn(n.at.ConnectionID)
+	inside := func(group string) bool {
+		return !slices.ContainsFunc(ids, func(id string) bool { _, _, in := s.groups.layout.find(id); return in != group })
+	}
 	into := func(name string, icon gfx.Icon, group string) {
-		if menu.Item("Move to Group · " + name).Icon(icon).Disabled(group == in).Clicked() {
-			ui.After(func() { s.putInGroup(id, group) })
+		if menu.Item("Move to Group · " + name).Icon(icon).Disabled(inside(group)).Clicked() {
+			ui.After(func() { s.putInGroup(group, ids...); s.picks.clear() })
 		}
 	}
 	paths := s.groups.layout.paths()
 	for _, path := range paths {
 		into(strings.Join(path.names, " / "), lucide.FolderOpen, path.id)
 	}
-	if in != "" {
+	if !inside("") {
 		into("Ungrouped", lucide.FolderInput, "")
 	}
 	name := "Move to New Group"
@@ -108,36 +115,54 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 		name = "Move to Group · New Group..."
 	}
 	if menu.Item(name).Icon(lucide.FolderPlus).Clicked() {
-		ui.After(func() { s.groups.moving = &newGroupQuestion{connection: id} })
+		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
-	if menu.Item("Duplicate Connection").Icon(lucide.CopyPlus).Clicked() {
-		ui.After(func() { s.duplicate(id) })
+	if menu.Item(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids))).Icon(lucide.CopyPlus).Clicked() {
+		ui.After(func() { s.duplicate(ids) })
 	}
 }
 
-// duplicate adds a copy of a connection to the group it is in.
-func (s *sidebar) duplicate(id string) {
+func ofSeveral(one, several string, n int) string {
+	if n > 1 {
+		return fmt.Sprintf(several, n)
+	}
+	return one
+}
+
+// duplicate adds copies of connections, each to the group of the one it is of.
+func (s *sidebar) duplicate(ids []string) {
 	w := s.workspace
 	w.background.run(func() func() {
-		var copied connection
-		err := w.core.call("connections.duplicate", connectionRef{id}, &copied)
+		var err error
+		copies := map[string]connection{}
+		for _, id := range ids {
+			var copied connection
+			if err = w.core.call("connections.duplicate", connectionRef{id}, &copied); err != nil {
+				break
+			}
+			copies[id] = copied
+		}
 		return func() {
+			for _, id := range ids {
+				if copied, ok := copies[id]; ok {
+					w.putConnection(copied)
+					_, _, group := s.groups.layout.find(id)
+					s.putInGroup(group, copied.ID)
+				}
+			}
 			if err != nil {
 				w.report(err)
 				return
 			}
-			w.putConnection(copied)
-			_, _, group := s.groups.layout.find(id)
-			s.putInGroup(copied.ID, group)
-			w.toaster.Show("Connection duplicated", "", ui.ToastSuccess)
+			w.toaster.Show(ofSeveral("Connection duplicated", "%d connections duplicated", len(ids)), "", ui.ToastSuccess)
 		}
 	})
 }
 
-// newGroupQuestion asks for the name of a group to move a connection to.
+// newGroupQuestion asks for the name of a group to move connections to.
 type newGroupQuestion struct {
-	connection string
-	name       string
+	connections []string
+	name        string
 }
 
 func (s *sidebar) declareNewGroupQuestion() {
@@ -156,7 +181,10 @@ func (s *sidebar) declareNewGroupQuestion() {
 	})
 	if name := strings.TrimSpace(asked.name); confirmed && name != "" {
 		s.groups.moving = nil
-		ui.After(func() { s.putInGroup(asked.connection, s.groups.layout.create(name, "")) })
+		ui.After(func() {
+			s.putInGroup(s.groups.layout.create(name, ""), asked.connections...)
+			s.picks.clear()
+		})
 	} else if cancel || dismissed || closed {
 		s.groups.moving = nil
 	}

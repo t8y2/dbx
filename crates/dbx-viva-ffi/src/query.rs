@@ -18,8 +18,9 @@ use dbx_core::sql_error_position::encode_marker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::connections::decodes;
 use crate::safety::writes;
-use crate::session::{Session, Target};
+use crate::session::{Session, Target, configured};
 
 /// The most rows of a statement that cannot be read page by page, the web client's
 /// default for the setting of that name.
@@ -207,7 +208,11 @@ impl Session {
     }
 
     pub(crate) fn describe(&self, request: StatementRequest) -> Result<ResultSource, String> {
-        let editability = analyze_editable_query_editability(&request.sql);
+        let mut editability = analyze_editable_query_editability(&request.sql);
+        let connection_id = request.target.connection_id.clone();
+        if self.run(move |state| async move { Ok(decodes(&configured(&state, &connection_id).await?)) })? {
+            editability.editable = false; // what is shown is not what is stored
+        }
         let Some(source) = editability.analysis.as_ref().filter(|source| !source.multi_source) else {
             return Ok(ResultSource { editability, table: None, indexes: Vec::new() });
         };

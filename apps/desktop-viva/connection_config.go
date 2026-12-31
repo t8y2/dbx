@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -273,6 +274,9 @@ func (c *connectionConfig) complete() error {
 	c.TransactionTimeout = min(max(c.TransactionTimeout, 30), 86400)
 	if kind != nil && kind.singleDatabase() && len(c.ProductionDatabases) > 0 {
 		c.Production, c.ProductionDatabases = true, []string{}
+	}
+	if problem := c.dataCharsetProblem(); problem != "" {
+		return errors.New(problem)
 	}
 	if c.DatabaseType == "manticoresearch" {
 		c.URLParams = ""

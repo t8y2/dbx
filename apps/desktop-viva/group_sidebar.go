@@ -24,6 +24,7 @@ type connectionGroups struct {
 
 	deleting *groupDeletion
 	moving   *newGroupQuestion
+	menu     bool // where to move the chosen connections
 }
 
 type storedGroups struct {
@@ -271,8 +272,10 @@ func (s *sidebar) selectedGroup() string {
 	return group
 }
 
-func (s *sidebar) putInGroup(connection, group string) {
-	s.groups.layout.put(connection, group)
+func (s *sidebar) putInGroup(group string, connections ...string) {
+	for _, id := range connections {
+		s.groups.layout.put(id, group)
+	}
 	s.arranged()
 }
 

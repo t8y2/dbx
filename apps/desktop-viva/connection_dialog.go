@@ -48,7 +48,7 @@ type connectionDialog struct {
 	explain   bool   // the error is shown in full
 	showsInfo bool   // the information about the server is shown in full
 
-	deleting *connection // asked about
+	deleting []connection // asked about
 }
 
 type connectionTab string
@@ -129,11 +129,13 @@ func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) 
 	}
 }
 
-// deleteConnection asks before it deletes a connection and closes its tabs.
-func (w *workspace) deleteConnection(id string) {
-	if c := w.connection(id); c != nil {
-		asked := *c
-		w.dialog.deleting = &asked
+// deleteConnections asks before it deletes connections and closes their tabs.
+func (w *workspace) deleteConnections(ids []string) {
+	w.dialog.deleting = nil
+	for _, id := range ids {
+		if c := w.connection(id); c != nil {
+			w.dialog.deleting = append(w.dialog.deleting, *c)
+		}
 	}
 }
 
@@ -237,8 +239,8 @@ func (w *workspace) saveConnection() {
 		return func() {
 			w.putConnection(saved)
 			w.showNotes(w.dialog.showNotes)
-			if connect && w.dialog.group != "" {
-				w.sidebar.putInGroup(saved.ID, w.dialog.group)
+			if connect { // the storage does not keep the order without a layout
+				w.sidebar.putInGroup(w.dialog.group, saved.ID)
 			}
 			w.closeDialog()
 			if connect {
@@ -252,7 +254,7 @@ func (w *workspace) closeDialog() { w.dialog = connectionDialog{task: w.dialog.t
 
 func (w *workspace) declareConnectionDialog() {
 	d := &w.dialog
-	if d.deleting != nil {
+	if len(d.deleting) > 0 {
 		w.declareDeleteQuestion()
 	}
 	if !d.open {
@@ -264,13 +266,13 @@ func (w *workspace) declareConnectionDialog() {
 		d.parameters.declare(d)
 	case d.picking:
 		if dismissed, closed := d.declarePicker(); dismissed || closed {
-			w.closeDialog()
+			ui.After(w.closeDialog)
 		}
 	default:
 		dismissed, closed := w.declareConnectionForm()
 		switch {
 		case closed, dismissed && d.editing:
-			w.closeDialog()
+			ui.After(w.closeDialog) // what was declared is still to be painted
 		case dismissed:
 			d.pickAgain()
 		}
@@ -420,16 +422,21 @@ func declareErrorText(title, text string) (done bool) {
 
 func (w *workspace) declareDeleteQuestion() {
 	asked := w.dialog.deleting
+	title, about := "Delete Connection", fmt.Sprintf("Are you sure you want to delete %q? This cannot be undone.", asked[0].Name)
+	if n := len(asked); n > 1 {
+		title = fmt.Sprintf("Delete Selected %d Connections", n)
+		about = fmt.Sprintf("Are you sure you want to delete the selected %d connections? This cannot be undone.", n)
+	}
 	ui.Key("delete connection")
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
 	dismissed, closed := dialog{title: "Delete Connection", width: 400, focus: cancelID}.declare(func() {
-		ui.Wrap(fmt.Sprintf("Are you sure you want to delete %q? This cannot be undone.", asked.Name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		paragraph(about)
 	}, func() {
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		confirmed = textButton("Delete Connection", dangerButton, nil).Clicked()
+		confirmed = textButton(title, dangerButton, nil).Clicked()
 	})
 	if !cancel && !confirmed && !dismissed && !closed {
 		return
@@ -439,13 +446,20 @@ func (w *workspace) declareDeleteQuestion() {
 		return
 	}
 	w.background.run(func() func() {
-		err := w.core.deleteConnection(asked.ID)
-		return func() {
-			if err != nil {
-				w.report(err)
-				return
+		var err error
+		var gone []string
+		for _, c := range asked {
+			if err = w.core.deleteConnection(c.ID); err != nil {
+				break
 			}
-			w.forgetConnection(asked.ID)
+			gone = append(gone, c.ID)
+		}
+		return func() {
+			w.report(err)
+			for _, id := range gone {
+				w.forgetConnection(id)
+			}
+			w.sidebar.picks.clear()
 		}
 	})
 }

@@ -47,8 +47,20 @@ var typeKinds = func() map[string]typeKind {
 	return kinds
 }()
 
+// plainType is a type in lower case, without what ClickHouse says of its storage:
+// "LowCardinality(Nullable(String))" is a string.
+func plainType(typeName string) string {
+	name := strings.ToLower(strings.TrimSpace(typeName))
+	for _, wrapper := range []string{"lowcardinality(", "nullable("} { // in the order they can be in
+		if inner, ok := strings.CutPrefix(name, wrapper); ok {
+			name = strings.TrimSpace(strings.TrimSuffix(inner, ")"))
+		}
+	}
+	return name
+}
+
 func typeBase(typeName string) string {
-	base := strings.ToLower(strings.TrimSpace(typeName))
+	base := plainType(typeName)
 	if at := strings.IndexByte(base, '('); at >= 0 {
 		base = strings.TrimSpace(base[:at]) + base[strings.LastIndexByte(base, ')')+1:]
 	}
@@ -72,7 +84,7 @@ func typeBase(typeName string) string {
 }
 
 func isArray(typeName string) bool {
-	name := strings.ToLower(strings.TrimSpace(typeName))
+	name := plainType(typeName)
 	return name == "array" || strings.HasSuffix(name, "[]") || len(name) > 1 && name[0] == '_'
 }
 

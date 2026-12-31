@@ -139,6 +139,7 @@ func (d *connectionDialog) declareServer() {
 		}
 		grid.row("Database", func() { lineField(&config.Database, "Database", placeholder) })
 	}
+	d.declareDataCharset()
 	d.declareParameters()
 }
 

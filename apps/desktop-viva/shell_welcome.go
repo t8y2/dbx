@@ -74,7 +74,7 @@ func (w *workspace) declareQuickStart() {
 			row := ui.ButtonBase(c.Name).Justify(ui.Start).FillWidth().Height(60).Shrink(0).PadX(16).Gap(12).Items(ui.Center).
 				Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
 			row.Children(func() {
-				brandImage(c.DatabaseType, 16)
+				brandImage(c.brand(), 16)
 				color, ok := parseColor(c.Color)
 				if !ok {
 					color = gfx.RGB(0x9c, 0xa3, 0xaf)

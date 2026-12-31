@@ -48,6 +48,19 @@ func TestCoerce(t *testing.T) {
 	}
 }
 
+func TestWrappedTypes(t *testing.T) {
+	for name, want := range map[string]string{
+		"LowCardinality(Nullable(String))": "string", "Nullable(Decimal(10, 2))": "decimal", "UInt64": "uint64", "Nullable": "nullable",
+	} {
+		if got := typeBase(name); got != want {
+			t.Errorf("typeBase(%q) = %q, want %q", name, got, want)
+		}
+	}
+	if !isNumeric("Nullable(UInt8)") || isNumeric("Array(UInt8)") {
+		t.Error("only a nullable number is a number")
+	}
+}
+
 func TestTypes(t *testing.T) {
 	for name, want := range map[string]string{
 		"integer": "int4", "timestamp with time zone": "timestamptz", "timestamp(3) without time zone": "timestamp(3)",

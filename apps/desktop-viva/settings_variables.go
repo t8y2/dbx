@@ -132,8 +132,9 @@ func (w *workspace) declareVariableSettings() {
 	d := &p.draft
 	types := slices.Sorted(maps.Keys(loadVocabulary().ByType))
 	if p.variablesOf == "" {
-		if p.variablesOf = w.tab().databaseType(); !slices.Contains(types, p.variablesOf) {
-			p.variablesOf = "mysql"
+		p.variablesOf = "mysql"
+		if tab := w.tab(); tab != nil && slices.Contains(types, tab.databaseType()) {
+			p.variablesOf = tab.databaseType()
 		}
 	}
 	ui.Row().FillWidth().Shrink(0).Gap(12).Items(ui.Start).Children(func() {

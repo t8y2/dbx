@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4"><component name="dataSourceStorageLocal">
+<data-source name="orders@pg" uuid="u1"><database-info product="PostgreSQL" version="16"/><user-name>app</user-name></data-source>
+<data-source name="ora sid" uuid="u7"><auth user="authed"/></data-source>
+<data-source name="by product" uuid="u15"><database-info product="Microsoft SQL Server"/></data-source>
+</component></project>

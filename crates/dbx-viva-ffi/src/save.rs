@@ -51,7 +51,7 @@ impl Session {
     pub(crate) fn save(&self, request: SaveRequest) -> Result<SaveReply, String> {
         self.run(move |state| async move {
             let connection = connection(&state, &request).await?;
-            if connection.read_only {
+            if connection.read_only && !state.write_unlock_windows.is_active(&connection.id).await {
                 return Err("This connection is read-only.".into());
             }
             let (target, confirmed) = (request.target.clone(), request.confirmed);

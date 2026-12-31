@@ -50,6 +50,7 @@ func (kind objectKind) hasSource() bool {
 type treeDatabase struct {
 	Name    string `json:"name"`
 	Default bool   `json:"default"`
+	Pinned  bool   `json:"pinned"` // shown before the others
 }
 
 type treeSchema struct {

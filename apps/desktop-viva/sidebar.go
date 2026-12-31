@@ -40,6 +40,7 @@ type sidebar struct {
 	danger      dangerDialog
 	rowState    connectionRows
 	groups      connectionGroups
+	picks       pickedConnections
 }
 
 type connectionOrder uint8
@@ -81,7 +82,7 @@ func (s *sidebar) init(w *workspace) {
 		row := s.rows[i]
 		return ui.TreeNode{
 			Depth: row.depth, Branch: row.node.branch(), Expanded: row.expanded,
-			Selected: row.node == s.selected, Loading: row.node.loading,
+			Selected: row.node == s.selected || s.picks.ids[row.node.at.ConnectionID] && row.node.kind == connectionNode, Loading: row.node.loading,
 		}
 	}
 	s.tree.Key = func(i int) int { return s.rows[i].node.id }
@@ -115,6 +116,10 @@ func (s *sidebar) declare(w *workspace) {
 // declareBar is the bar at the top.
 func (s *sidebar) declareBar() {
 	ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(2).Items(ui.Center).Children(func() {
+		if picked := s.picked(); len(picked) > 0 {
+			s.declarePickBar(picked)
+			return
+		}
 		s.workspace.declareTransferMenu()
 		ui.Spacer()
 		if sidebarButton("Collapse all", 20, lucide.ChevronsDownUp) {
@@ -324,8 +329,13 @@ func (s *sidebar) declareTree() {
 	if i, ok := s.tree.Chosen(); ok {
 		click, _ := canvas.ClickInfo()
 		row := s.rows[i]
+		several := s.pickWith(click.Modifiers, row.node)
 		s.selected = row.node
 		ui.After(func() {
+			if several {
+				return
+			}
+			s.picks.clear()
 			if click.Modifiers&gfx.ModifierAlt != 0 && row.node.kind == objectNode && row.node.of.opensData() {
 				s.openData(row.node, true)
 			} else {
@@ -391,6 +401,10 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if area.Shortcut(0, "f5") {
 		ui.After(func() { s.refresh(n) })
 	}
+	if len(s.picks.ids) > 0 && area.Shortcut(0, "escape") {
+		s.picks.clear()
+		ui.Canvas().RequestFrame()
+	}
 	if area.Shortcut(0, "f2") && n.kind == connectionGroupNode {
 		s.renameGroup(n)
 	}
@@ -398,7 +412,7 @@ func (s *sidebar) shortcuts(area ui.Box) {
 		if n.kind == connectionGroupNode {
 			s.askDeleteGroup(n)
 		} else if n.kind == connectionNode {
-			s.workspace.deleteConnection(n.at.ConnectionID)
+			s.workspace.deleteConnections(s.actsOn(n.at.ConnectionID))
 		} else if n.kind == queryNode {
 			s.workspace.library.panel.ask(s.workspace, n.savedID)
 		} else if s.droppable(n) {

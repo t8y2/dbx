@@ -147,15 +147,28 @@ func (w *workspace) connect(id string) {
 	})
 }
 
+// brand is the name of the logo of a connection, of its own kind of server when that has one.
+func (c *connection) brand() string {
+	if logo(c.DriverProfile, true) != nil {
+		return c.DriverProfile
+	}
+	return c.DatabaseType
+}
+
+// typeLabel names the database, also one that this client cannot open.
+func (c *connection) typeLabel() string {
+	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil {
+		return kind.label
+	}
+	return cmp.Or(c.DriverLabel, c.DatabaseType)
+}
+
 // subtitle is the driver and the address of a connection, the address with its middle
 // left out as connectionRedactedOptionSubtitle does.
 func (c *connection) subtitle() string {
-	label := c.DatabaseType
-	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil {
-		label = kind.label
-		if kind.isFile() {
-			return label + " · " + cmp.Or(c.Host, c.Database, "local")
-		}
+	label := c.typeLabel()
+	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil && kind.isFile() {
+		return label + " · " + cmp.Or(c.Host, c.Database, "local")
 	}
 	host := redactHost(strings.TrimSpace(c.Host))
 	if host == "" {

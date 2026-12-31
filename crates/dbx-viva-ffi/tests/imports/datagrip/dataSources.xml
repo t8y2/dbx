@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4"><component name="DataSourceManagerImpl" format="xml" multifile-model="true">
+<data-source source="LOCAL" name="orders@pg" group="Team/Prod" uuid="u1"><driver-ref>postgresql</driver-ref><synchronize>true</synchronize><jdbc-driver>org.postgresql.Driver</jdbc-driver><jdbc-url>jdbc:postgresql://pg.example.com:5433/orders</jdbc-url><working-dir>$ProjectFileDir$</working-dir></data-source>
+<data-source name="shop" uuid="u2"><driver-ref>mysql.8</driver-ref><jdbc-url>jdbc:mysql://root:p%25w@my:3307/shop?user=other&amp;password=zz</jdbc-url></data-source>
+<data-source name="no user" uuid="u3"><driver-ref>mariadb</driver-ref><jdbc-url>jdbc:mariadb://a:1,b:2/x</jdbc-url></data-source>
+<data-source name="v6" uuid="u4"><driver-ref>postgresql</driver-ref><jdbc-url>jdbc:postgresql://[::1]:5432/db?user=me&amp;password=q+r</jdbc-url></data-source>
+<data-source name="ms" uuid="u5"><driver-ref>sqlserver.ms</driver-ref><jdbc-url>jdbc:sqlserver://ms:1433;database=d;user=u;password=a=b</jdbc-url></data-source>
+<data-source name="ora" uuid="u6"><driver-ref>oracle</driver-ref><jdbc-url>jdbc:oracle:thin:scott/tiger@//ora:1521/ORCL</jdbc-url></data-source>
+<data-source name="ora sid" uuid="u7"><driver-ref>oracle</driver-ref><jdbc-url>jdbc:oracle:thin:@ora:1521:XE</jdbc-url></data-source>
+<data-source name="lite" uuid="u8"><driver-ref>sqlite.xerial</driver-ref><jdbc-url>jdbc:sqlite:/data/a.db?x=1</jdbc-url></data-source>
+<data-source name="duck" uuid="u9"><driver-ref>duckdb</driver-ref><jdbc-url>jdbc:duckdb:/data/d.duckdb</jdbc-url></data-source>
+<data-source name="bq" uuid="u10"><driver-ref>bigquery</driver-ref><jdbc-url>jdbc:bigquery://https://www.googleapis.com;ProjectId=proj;x=1</jdbc-url></data-source>
+<data-source name="mongo" uuid="u11"><driver-ref>mongo</driver-ref><jdbc-url>mongodb://m:27017/docs</jdbc-url></data-source>
+<data-source name="king" uuid="u12"><jdbc-driver>com.kingbase8.Driver</jdbc-driver><jdbc-url>jdbc:kingbase8://k:54321/test</jdbc-url></data-source>
+<data-source name="unknown" uuid="u13"><jdbc-driver>com.example.Driver</jdbc-driver><jdbc-url>jdbc:example://k:1/test</jdbc-url></data-source>
+<data-source name="kept" uuid="u14"><driver-ref>0f1e</driver-ref><jdbc-driver>com.example.Driver</jdbc-driver><jdbc-url>jdbc:example://k:1/test</jdbc-url></data-source>
+<data-source name="by product" uuid="u15"><driver-ref>0f1f</driver-ref><jdbc-url>jdbc:foo://k:1/test</jdbc-url></data-source>
+<data-source name="no url" uuid="u16"><driver-ref>mysql</driver-ref></data-source>
+<data-source name="ch" uuid="u17"><driver-ref>clickhouse</driver-ref><jdbc-url>jdbc:clickhouse://ch:8123</jdbc-url><property name="user" value="prop"/></data-source>
+</component></project>

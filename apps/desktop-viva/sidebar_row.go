@@ -173,6 +173,9 @@ func (s *sidebar) paintRow(canvas *gfx.Canvas, row gfx.Rect, i int, look ui.Tree
 	case look.Hovered:
 		canvas.Fill(row, accent)
 	}
+	if look.Hovered {
+		s.paintPick(canvas, row, s.rows[i].node)
+	}
 	if look.Selected {
 		canvas.Fill(gfx.Rect{X: row.X, Y: row.Y, Width: 3, Height: row.Height}, primaryInk)
 	}
@@ -359,7 +362,7 @@ func (s *sidebar) declareState(n *treeNode) {
 		}
 	}
 	if n.kind == connectionNode {
-		ui.Row().Width(16).Shrink(0) // where the web client selects connections
+		s.declarePick(n)
 	}
 }
 

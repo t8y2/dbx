@@ -80,6 +80,16 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 	if set.pending() == 0 {
 		return
 	}
+	if w := p.tab.workspace; !confirmed && w.readOnlyNow(result.at.ConnectionID) {
+		w.askToUnlock(result.at.ConnectionID, "Data editor", func(allowed bool) {
+			if allowed {
+				p.write(result, false, done)
+			} else {
+				done(false)
+			}
+		})
+		return
+	}
 	request := saveRequest{target: result.at, Changes: set.changes(), Confirmed: confirmed}
 	p.problem.message = ""
 	p.saving, set.saving = true, true

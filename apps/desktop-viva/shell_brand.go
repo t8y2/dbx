@@ -21,8 +21,7 @@ var brandFiles embed.FS
 
 var brandImages = map[string]gfx.Bitmap{}
 
-// brandBitmap is the picture of a database type, or of DBX. It is zero for a type
-// without one here.
+// brandBitmap is a picture of brand/, or zero when there is none of the name.
 func brandBitmap(name string) gfx.Bitmap {
 	if known, ok := brandImages[name]; ok {
 		return known
@@ -51,13 +50,13 @@ func toBitmap(picture image.Image) gfx.Bitmap {
 // brandImage shows a database type in a square of size. The pictures have a margin, so
 // they are drawn larger than their place, as DatabaseIcon.vue does.
 func brandImage(databaseType string, size float32) {
-	bitmap := brandBitmap(databaseType)
+	picture := logo(databaseType, true)
+	if picture == nil {
+		ui.Icon(lucide.Database).Size(size, size).Shrink(0).Color(queryIconColor)
+		return
+	}
 	ui.Stack().Size(size, size).Shrink(0).Children(func() {
-		if bitmap.Width == 0 {
-			ui.Icon(lucide.Database).Size(size, size).Color(queryIconColor)
-			return
-		}
 		over := size * 0.175
-		ui.Image(bitmap).Absolute().Left(-over).Top(-over).Size(size+2*over, size+2*over)
+		ui.Icon(*picture).Absolute().Left(-over).Top(-over).Size(size+2*over, size+2*over)
 	})
 }

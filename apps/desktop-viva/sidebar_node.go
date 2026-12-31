@@ -157,10 +157,14 @@ var groupLabels = map[objectKind]string{
 }
 
 func databaseNodes(at target, databases []treeDatabase) []*treeNode {
-	nodes := make([]*treeNode, len(databases))
-	for i, database := range databases {
-		at.Database = database.Name
-		nodes[i] = &treeNode{kind: databaseNode, label: database.Name, at: at, standard: database.Default}
+	nodes := make([]*treeNode, 0, len(databases))
+	for _, pinned := range []bool{true, false} {
+		for _, database := range databases {
+			if database.Pinned == pinned {
+				at.Database = database.Name
+				nodes = append(nodes, &treeNode{kind: databaseNode, label: database.Name, at: at, standard: database.Default})
+			}
+		}
 	}
 	return nodes
 }

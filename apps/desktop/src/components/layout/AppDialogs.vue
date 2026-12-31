@@ -202,6 +202,7 @@ watch(
     :message="isDdlBlockedDialog ? t('settings.ddlExecutionBlocked', { operation: ddlBlockedOperationsText }) : undefined"
     :details-text="isDdlBlockedDialog ? t('settings.blockDdlExecutionScopeHint') : undefined"
     :sql="dangerSql"
+    :prevent-outside-dismiss="!isDdlBlockedDialog && activeDatabaseType !== 'redis'"
     :show-confirm="!isDdlBlockedDialog"
     :cancel-label="isDdlBlockedDialog ? t('common.close') : undefined"
     :initial-focus="isDdlBlockedDialog ? 'cancel' : 'confirm'"

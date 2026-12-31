@@ -5398,6 +5398,41 @@ fn postgres_completion_like_pattern(value: &str, mode: Option<&CompletionAssista
     }
 }
 
+/// Only hash distribution can be replayed with the two-argument create_distributed_table.
+/// Ask Citus for the actual column name rather than parsing its serialized partition key.
+pub async fn get_citus_distribution_column(pool: &Pool, schema: &str, table: &str) -> Result<Option<String>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    // PostgreSQL resolves relations at parse time, even in an unreachable CASE arm.
+    // Never prepare the Citus query on a plain PostgreSQL database.
+    let available = postgres_query_cached(
+        &client,
+        "SELECT 1 FROM pg_catalog.pg_extension e \
+         JOIN pg_catalog.pg_class c ON c.relnamespace = e.extnamespace \
+         WHERE e.extname = 'citus' AND c.relname = 'pg_dist_partition' \
+           AND pg_catalog.has_table_privilege(c.oid, 'SELECT')",
+        &[],
+    )
+    .await
+    .map_err(pg_error_to_string)?;
+    if available.is_empty() {
+        return Ok(None);
+    }
+
+    let rows = postgres_query_cached(
+        &client,
+        "SELECT pg_catalog.column_to_column_name(p.logicalrelid, p.partkey) \
+         FROM pg_catalog.pg_dist_partition p \
+         JOIN pg_catalog.pg_class c ON c.oid = p.logicalrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND c.relname = $2 AND NOT c.relispartition \
+           AND p.partmethod = 'h' AND p.partkey IS NOT NULL",
+        &[&schema, &table],
+    )
+    .await
+    .map_err(pg_error_to_string)?;
+    Ok(rows.first().and_then(|row| row.try_get::<_, String>(0).ok()).filter(|name| !name.is_empty()))
+}
+
 pub async fn get_table_comment(pool: &Pool, schema: &str, table: &str) -> Result<Option<String>, String> {
     let schema = if schema.is_empty() { "public" } else { schema };
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;

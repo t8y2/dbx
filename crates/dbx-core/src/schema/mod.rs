@@ -12978,6 +12978,8 @@ pub async fn get_table_owner_core(
 /// user may have no quota on (#11939).
 #[derive(Clone, Copy)]
 struct TableDdlOptions {
+    // A transfer target is not necessarily a Citus database.
+    include_citus_distribution: bool,
     include_postgres_access: bool,
     include_partitions: bool,
     portable_oracle: bool,
@@ -12986,30 +12988,35 @@ struct TableDdlOptions {
 
 impl TableDdlOptions {
     const SINGLE_RELATION: Self = Self {
+        include_citus_distribution: true,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
     };
     const RELATION_EXPORT: Self = Self {
+        include_citus_distribution: true,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const TRANSFER: Self = Self {
+        include_citus_distribution: false,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const EXPORT: Self = Self {
+        include_citus_distribution: true,
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const DISPLAY: Self = Self {
+        include_citus_distribution: true,
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
@@ -13109,7 +13116,7 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
             schema,
             table,
             tables,
-            client_session_id,
+            SelectedPartitionDdl::Export(client_session_id),
         )
         .await?
         {
@@ -13661,8 +13668,8 @@ async fn get_table_ddl_once(
             {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
-            } else if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) {
-                pg_display_ddl(p, schema, table).await
+            } else if db_config.as_ref().is_some_and(is_native_postgres_config) {
+                pg_native_ddl(p, schema, table, options).await
             } else {
                 pg_ddl_for_options(p, schema, table, options.include_partitions).await
             };
@@ -17996,7 +18003,9 @@ mod ddl_tests {
         include_partitions: bool,
         portable_oracle: bool,
         include_postgres_access: bool,
+        include_citus_distribution: bool,
     ) {
+        assert_eq!(options.include_citus_distribution, include_citus_distribution);
         assert_eq!(options.include_partitions, include_partitions);
         assert_eq!(options.portable_oracle, portable_oracle);
         assert_eq!(options.include_postgres_access, include_postgres_access);
@@ -18021,15 +18030,27 @@ mod ddl_tests {
 
     #[test]
     fn table_structure_export_includes_partition_tree() {
-        assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false);
-        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false);
-        assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true);
+        assert_table_ddl_options(TableDdlOptions::SINGLE_RELATION, false, false, false, true);
+        assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false, true);
+        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false, true);
+        assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true, true);
     }
 
     #[test]
     fn table_transfer_requests_portable_oracle_ddl_for_one_relation() {
         // Reused Oracle DDL must not carry source tablespaces into the target (#11939).
-        assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false);
+        assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false, false);
+    }
+
+    #[test]
+    fn postgres_citus_ddl_quotes_the_regclass_and_raw_column_separately() {
+        let ddl = append_citus_distribution_ddl("CREATE TABLE t ();\n".into(), "A'B", "Order\"Items", " Key'\\x ");
+        assert_eq!(
+            ddl,
+            r#"CREATE TABLE t ();
+
+SELECT pg_catalog.create_distributed_table('"A''B"."Order""Items"', E' Key''\\x ');"#
+        );
     }
 
     #[test]
@@ -20589,6 +20610,11 @@ pub async fn pg_ddl_with_partitions(
     render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
 }
 
+pub(crate) enum SelectedPartitionDdl<'a> {
+    Export(Option<&'a str>),
+    Transfer,
+}
+
 /// A selected parent already supplies the rows of its partitions. Include their
 /// definitions together when the caller is not handling any of them separately.
 pub(crate) async fn get_postgres_selected_partition_ddl(
@@ -20598,8 +20624,12 @@ pub(crate) async fn get_postgres_selected_partition_ddl(
     schema: &str,
     table: &str,
     separately_handled_tables: &[String],
-    client_session_id: Option<&str>,
+    purpose: SelectedPartitionDdl<'_>,
 ) -> Result<Option<String>, String> {
+    let (client_session_id, options) = match purpose {
+        SelectedPartitionDdl::Export(session) => (session, TableDdlOptions::RELATION_EXPORT),
+        SelectedPartitionDdl::Transfer => (None, TableDdlOptions::TRANSFER),
+    };
     if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
         return Ok(None);
     }
@@ -20617,7 +20647,8 @@ pub(crate) async fn get_postgres_selected_partition_ddl(
     {
         return Ok(None);
     }
-    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
+    let ddl = render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await?;
+    Ok(Some(if options.include_citus_distribution { enrich_citus_ddl(&pool, schema, table, ddl).await } else { ddl }))
 }
 
 async fn render_fetched_postgres_partition_tree_ddl(
@@ -20779,9 +20810,46 @@ fn render_postgres_partition_tree_node(
     }
 }
 
-async fn pg_display_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
-    let (ddl, access) =
-        tokio::join!(pg_ddl_with_partitions(pool, schema, table), db::postgres::get_table_access(pool, schema, table));
+fn append_citus_distribution_ddl(mut ddl: String, schema: &str, table: &str, column: &str) -> String {
+    use dbx_sql::value_literals::quote_postgres_string_literal;
+
+    let relation = format!("{}.{}", pg_ident(schema), pg_ident(table));
+    ddl.truncate(ddl.trim_end().len());
+    ddl.push_str(&format!(
+        "\n\nSELECT pg_catalog.create_distributed_table({}, {});",
+        quote_postgres_string_literal(&relation),
+        quote_postgres_string_literal(column),
+    ));
+    ddl
+}
+
+async fn enrich_citus_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str, ddl: String) -> String {
+    let schema = if schema.is_empty() { "public" } else { schema };
+    match db::postgres::get_citus_distribution_column(pool, schema, table).await {
+        Ok(Some(column)) => append_citus_distribution_ddl(ddl, schema, table, &column),
+        Ok(None) => ddl,
+        Err(error) => {
+            log::debug!("[schema][postgres:citus-ddl-fallback] schema={schema} table={table} error={error}");
+            ddl
+        }
+    }
+}
+
+async fn pg_native_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    options: TableDdlOptions,
+) -> Result<String, String> {
+    let ddl = async {
+        let ddl = pg_ddl_for_options(pool, schema, table, options.include_partitions).await?;
+        // Distribute the root once, after creating its partitions but before transferring ownership.
+        Ok(if options.include_citus_distribution { enrich_citus_ddl(pool, schema, table, ddl).await } else { ddl })
+    };
+    if !options.include_postgres_access {
+        return ddl.await;
+    }
+    let (ddl, access) = tokio::join!(ddl, db::postgres::get_table_access(pool, schema, table));
     let ddl = ddl?;
     match access {
         Ok(access) => Ok(append_postgres_access_ddl(ddl, schema, table, &access)),

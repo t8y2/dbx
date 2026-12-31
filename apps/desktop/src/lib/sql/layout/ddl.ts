@@ -30,7 +30,19 @@ interface ColumnDefinition {
   tail: string;
 }
 
-type Definition = { kind: "column"; column: ColumnDefinition } | { kind: "other"; nodes: AstNode[] };
+// After a comma, the parser groups comments with the following definition.
+// Keep line comments out of column measurements, without moving an inline
+// block comment that can stay on the same line as its definition.
+function leadingDefinitionComments(item: AstNode[]): string[] {
+  const comments: string[] = [];
+  let hasLineComment = false;
+  for (const node of item) {
+    if (node.type !== "line_comment" && node.type !== "block_comment") break;
+    comments.push(node.text);
+    hasLineComment ||= node.type === "line_comment";
+  }
+  return hasLineComment && comments.length < item.length ? comments : [];
+}
 
 function isDataType(node: AstNode | undefined): boolean {
   return node?.type === "data_type" || node?.type === "parameterized_data_type";
@@ -114,38 +126,41 @@ export function createTableLayout(statement: StatementNode, ctx: SqlLayoutContex
   writer.newline(0);
   writer.write("(");
 
-  const definitions: Definition[] = splitByComma(paren.children).map((item) => {
-    const column = splitColumn(ctx, item);
-    return column ? { kind: "column", column } : { kind: "other", nodes: item };
+  const definitions = splitByComma(paren.children).map((item) => {
+    const comments = ctx.language === "postgresql" ? leadingDefinitionComments(item) : [];
+    const nodes = comments.length ? item.slice(comments.length) : item;
+    return { comments, nodes, column: splitColumn(ctx, nodes) };
   });
 
   // Column widths are shared by every line, so measure before emitting.
-  const columns = definitions.flatMap((definition) => (definition.kind === "column" ? [definition.column] : []));
+  const columns = definitions.flatMap(({ column }) => (column ? [column] : []));
   const nameWidth = Math.max(0, ...columns.map((column) => column.name.length));
   const typeWidth = Math.max(0, ...columns.map((column) => column.type.length));
   const modifierWidth = Math.max(0, ...columns.map((column) => column.modifiers.length));
 
-  definitions.forEach((definition, index) => {
-    if (ctx.options.commaPosition === "before") {
-      if (index === 0) {
-        writer.newline(indent + 2);
-      } else {
-        writer.newline(indent);
-        writer.write(", ");
-      }
-    } else {
+  const leadingComma = ctx.options.commaPosition === "before";
+  const definitionIndent = leadingComma ? indent + 2 : indent;
+  definitions.forEach(({ comments, column, nodes }, index) => {
+    if (leadingComma && index > 0) {
       writer.newline(indent);
+      writer.write(", ");
+    } else {
+      writer.newline(definitionIndent);
     }
-    if (definition.kind === "column") {
-      const { name: columnName, type, modifiers, tail } = definition.column;
+    for (const comment of comments) {
+      writer.write(comment);
+      writer.newline(definitionIndent);
+    }
+    if (column) {
+      const { name: columnName, type, modifiers, tail } = column;
       writer.write(columnName.padEnd(nameWidth));
       if (type) writer.write(` ${modifiers || tail ? type.padEnd(typeWidth) : type}`);
       if (modifiers) writer.write(` ${modifiers.padStart(modifierWidth)}`);
       if (tail) writer.write(` ${tail}`);
     } else {
-      emitDefinition(writer, definition.nodes, ctx.options.commaPosition === "before" ? indent + 2 : indent, ctx);
+      emitDefinition(writer, nodes, definitionIndent, ctx);
     }
-    if (ctx.options.commaPosition !== "before" && index < definitions.length - 1) writer.write(",");
+    if (!leadingComma && index < definitions.length - 1) writer.write(",");
   });
 
   writer.newline(0);

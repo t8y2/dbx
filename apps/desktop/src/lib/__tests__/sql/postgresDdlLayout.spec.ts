@@ -50,10 +50,29 @@ describe("PostgreSQL schema-qualified CREATE TABLE layout (#18227)", () => {
   it("does not turn a following definition into a line comment or lose a default during reformatting", async () => {
     const ddl = 'CREATE TABLE public.items ("key" text NOT NULL, -- display note\n "body" text DEFAULT \'O\'\'Reilly, Inc.\'::text, "cost" numeric(5,2) DEFAULT 1.50);';
     const result = await formatDdlForDisplay(ddl, options);
-    expect(result).toMatch(/-- display note\s*\n\s*"body"/);
+    expect(result).toMatch(/\n  -- display note\n  "body"\s+TEXT/);
     expect(result).toContain("'O''Reilly, Inc.'::text");
     expect(result).toMatch(/"cost"\s+NUMERIC\(5,\s*2\)\s+DEFAULT 1.50/);
     expect(await formatDdlForDisplay(result, options)).toBe(result);
+  });
+
+  it.each(["after", "before"] as const)("aligns commented columns and constraints with commas %s definitions", async (commaPosition) => {
+    const ddl = 'CREATE TABLE public.items (id bigint, /* size */ -- first\n -- second\n long_name numeric(12,2) NOT NULL, -- guard\n CONSTRAINT "positive" CHECK (id > 0));';
+    const settings = { commaPosition, tabWidth: 2 } as const;
+    const sql = await formatSqlForDisplay(ddl, "postgres", settings);
+    const indent = commaPosition === "before" ? "    " : "  ";
+    expect(sql).toContain(`/* size */\n${indent}-- first\n${indent}-- second\n${indent}long_name numeric(12, 2) NOT NULL`);
+    expect(sql).toContain(`${indent}id        bigint`);
+    expect(sql).toContain(`-- guard\n${indent}CONSTRAINT "positive"`);
+    expect(await formatSqlForDisplay(ddl.replace("public.", ""), "postgres", settings)).toBe(sql.replace("public.", ""));
+    expect(await formatSqlForDisplay(sql, "postgres", settings)).toBe(sql);
+  });
+
+  it("preserves literal whitespace after a line comment", async () => {
+    const ddl = "CREATE TABLE items (id bigint, -- note\n body text DEFAULT 'multi\n line', other int);";
+    const sql = await formatDdlForDisplay(ddl, options);
+    expect(sql).toMatch(/-- note\n  body\s+TEXT\s+DEFAULT 'multi\n line'/);
+    expect(await formatDdlForDisplay(sql, options)).toBe(sql);
   });
 
   it.each([

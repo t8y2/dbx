@@ -2862,6 +2862,7 @@ export default withEnglishFallback({
     exportCurrentResultSql: "Ekspor Semua Data Hasil Saat Ini sebagai SQL INSERT",
     exportCurrentResultTxt: "Ekspor Semua Data Hasil Saat Ini sebagai TXT",
     exportSqlInvalidResult: "SQL INSERT untuk {name} tidak dapat dibuat. Pastikan kueri berhasil dan setiap kolom memiliki nama unik.",
+    exportSqlDatabaseTargetUnavailable: "Tabel dan basis data tujuan untuk {name} tidak dapat ditentukan dalam satu berkas SQL. Ekspor hasil secara terpisah.",
     exportSqlResultsChanged: "Hasil atau koneksi berubah. Mulai ulang ekspor.",
     exportAllResultsSql: "Ekspor semua hasil eksekusi ini ke satu file SQL INSERT",
     exportAllResultsXlsx: "Ekspor Semua Hasil dari Eksekusi Ini sebagai XLSX",

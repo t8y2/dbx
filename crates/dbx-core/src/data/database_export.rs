@@ -2041,26 +2041,27 @@ fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
-    let lower = column_type.to_ascii_lowercase();
-    [
-        "int",
-        "integer",
-        "bigint",
-        "smallint",
-        "tinyint",
-        "mediumint",
-        "serial",
-        "number",
-        "numeric",
-        "decimal",
-        "dec",
-        "fixed",
-        "float",
-        "double",
-        "real",
-    ]
-    .iter()
-    .any(|part| lower.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| token == *part))
+    // 每个字段值都走类型判断；按完整词元扫描一次，避免对非数值列反复切分类型名。
+    column_type.to_ascii_lowercase().split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| {
+        matches!(
+            token,
+            "int"
+                | "integer"
+                | "bigint"
+                | "smallint"
+                | "tinyint"
+                | "mediumint"
+                | "serial"
+                | "number"
+                | "numeric"
+                | "decimal"
+                | "dec"
+                | "fixed"
+                | "float"
+                | "double"
+                | "real"
+        )
+    })
 }
 
 fn format_export_numeric_literal(value: &Value) -> Option<String> {

@@ -14,6 +14,7 @@ import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
 import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
+import { canCompareQueryTab } from "@/lib/query/queryTabComparison";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
@@ -872,6 +873,13 @@ type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
 const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const QueryTabComparisonDialog = defineAsyncComponent(() => import("@/components/layout/QueryTabComparisonDialog.vue"));
+const queryComparisonOpen = ref(false);
+
+function openQueryComparison() {
+  dataGridViewOptionsOpen.value = false;
+  queryComparisonOpen.value = true;
+}
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
   set: (open) => {
@@ -885,6 +893,7 @@ function compareSelectedResults(items: ResultSetItem[]) {
 
 watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
   comparisonOpen.value = false;
+  queryComparisonOpen.value = false;
 });
 watch(
   () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
@@ -3140,6 +3149,7 @@ defineExpose({
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
                     </div>
+                    <Button v-if="canCompareQueryTab(activeTab) && queryStore.tabs.some((tab) => tab.id !== activeTab.id && canCompareQueryTab(tab))" variant="ghost" size="sm" class="w-full justify-start text-xs" @click="openQueryComparison">{{ t("tabs.compareQueryTabs") }}</Button>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
                         <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -4749,6 +4759,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <QueryTabComparisonDialog v-if="queryComparisonOpen" v-model:open="queryComparisonOpen" :tab="activeTab" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

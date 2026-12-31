@@ -220,6 +220,48 @@ test("encodes a wide worksheet incrementally without breaking row boundaries or 
   assert.equal(view.getUint32(offset, true), 0x02014b50);
 });
 
+test.each([
+  ["worksheet", [0xffffffff]],
+  ["workbook", [0x80000000, 0x80000000]],
+] as const)("rejects an oversized %s before allocating a classic ZIP", (_scope, lengths) => {
+  const originalEncode = TextEncoder.prototype.encode;
+  let seen = 0;
+  const encode = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (this: TextEncoder, value) {
+    const bytes = originalEncode.call(this, value);
+    if (value?.includes("virtual worksheet bytes")) {
+      // Simulate multi-GiB encoded output while only allocating the small fixture bytes.
+      Object.defineProperty(bytes, "length", { value: lengths[seen++] });
+      if (seen === lengths.length) {
+        Object.defineProperty(bytes, Symbol.iterator, {
+          value: () => {
+            throw new Error("An oversized ZIP chunk should be rejected before calculating its checksum");
+          },
+        });
+      }
+    }
+    return bytes;
+  });
+  try {
+    const sheet = { columns: ["payload"], rows: [["virtual worksheet bytes"]] };
+    assert.throws(() => buildXlsxWorkbookMulti(lengths.map(() => sheet)), { name: "RangeError", message: /ZIP size limit/ });
+  } finally {
+    encode.mockRestore();
+  }
+});
+
+test("rejects a classic ZIP entry count that requires ZIP64", () => {
+  // There are five package metadata entries in addition to the worksheets.
+  const sheets = Array.from({ length: 0xffff - 5 }, (_, index) => ({ sheetName: String(index), columns: [], rows: [] }));
+  const encode = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(() => {
+    throw new Error("The ZIP entry limit should be checked before encoding entries");
+  });
+  try {
+    assert.throws(() => buildXlsxWorkbookMulti(sheets), { name: "RangeError", message: /ZIP entry limit/ });
+  } finally {
+    encode.mockRestore();
+  }
+});
+
 test("web in-memory XLSX export handles a realistic large result", () => {
   const rowCount = 20_001;
   const rows = Array.from({ length: rowCount }, (_, index) => [index + 1, `user_${index + 1}`, `user_${index + 1}@example.com`, index % 2 === 0, `note-${String(index + 1).padStart(6, "0")}-${"x".repeat(48)}`]);

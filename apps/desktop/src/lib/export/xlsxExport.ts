@@ -33,6 +33,12 @@ const encoder = new TextEncoder();
 const CRC_TABLE = buildCrcTable();
 const XLSX_MAX_DATA_ROWS = 1_048_575;
 const XLSX_MAX_SHEET_ROWS = 1_048_576;
+// The classic ZIP format reserves a count of 0xffff for the ZIP64 end record.
+const ZIP_MAX_ENTRIES = 0xfffe;
+const ZIP_MAX_ARCHIVE_BYTES = 0xffffffff;
+const ZIP_LOCAL_HEADER_BYTES = 30;
+const ZIP_CENTRAL_HEADER_BYTES = 46;
+const ZIP_END_RECORD_BYTES = 22;
 
 function buildCrcTable(): number[] {
   const table: number[] = [];
@@ -345,18 +351,27 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+function checkedZipSize(size: number): number {
+  if (size > ZIP_MAX_ARCHIVE_BYTES) throw new RangeError("XLSX export exceeds the ZIP size limit");
+  return size;
+}
+
 function createZip(files: Array<{ path: string; content: string | Iterable<string> }>): Uint8Array {
   const entries: ZipEntry[] = [];
   const localParts: Uint8Array[] = [];
   let offset = 0;
+  let archiveSize = ZIP_END_RECORD_BYTES;
 
   for (const file of files) {
     const path = encoder.encode(file.path);
+    // Both headers contain the path. A bounded archive also bounds its entry sizes and offsets.
+    archiveSize = checkedZipSize(archiveSize + ZIP_LOCAL_HEADER_BYTES + ZIP_CENTRAL_HEADER_BYTES + 2 * path.length);
     const parts: Uint8Array[] = [];
     let size = 0;
     let crc = 0;
     for (const text of typeof file.content === "string" ? [file.content] : file.content) {
       const bytes = encoder.encode(text);
+      archiveSize = checkedZipSize(archiveSize + bytes.length);
       crc = crc32(bytes, crc);
       size += bytes.length;
       parts.push(bytes);
@@ -391,6 +406,8 @@ export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[], fon
 export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number, fontFamily?: string): Uint8Array {
   if (sheets.length === 0) throw new Error("At least one worksheet is required");
   const segments = splitWorksheetsForMaxRows(sheets, maxDataRowsPerSheet);
+  // Count the five fixed package entries below before preparing sheet metadata.
+  if (segments.length + 5 > ZIP_MAX_ENTRIES) throw new RangeError("XLSX export exceeds the ZIP entry limit");
   const sheetNames = normalizeUniqueSheetNames(segments);
   return createZip([
     { path: "[Content_Types].xml", content: contentTypesXml(segments.length) },

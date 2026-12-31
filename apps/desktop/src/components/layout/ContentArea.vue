@@ -85,7 +85,7 @@ import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
 const RoutineExecutionPanel = defineAsyncComponent(() => import("@/components/objects/RoutineExecutionPanel.vue"));
 import MysqlCollationActions from "@/components/common/MysqlCollationActions.vue";
-import { isMysqlCollationError } from "@/lib/sql/queryError";
+import { isMysqlCollationError, oracleQueryErrorHint } from "@/lib/sql/queryError";
 import { connectionParameterCatalog } from "@/lib/connection/connectionParameterCatalog";
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
@@ -817,7 +817,17 @@ const collationTarget = computed(() => {
   };
 });
 
-const collationHint = computed(() => (collationTarget.value ? { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") } : undefined));
+const queryErrorHint = computed(() => {
+  if (collationTarget.value) return { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") };
+  if (!activeQueryError.value) return undefined;
+  const tab = props.activeTab;
+  const connection = connectionStore.getConfig(resultRunConnectionId(tab.activeResultRunId));
+  if (effectiveDatabaseTypeForConnection(connection) !== "oracle") return undefined;
+  const message = tab.result?.error?.detail || activeQueryError.value;
+  const prefix = t("backendErrors.jdbc.legacyFailure");
+  const hint = oracleQueryErrorHint(message.startsWith(prefix) ? message.slice(prefix.length) : message);
+  return hint ? { title: hint.title, message: t(hint.messageKey) } : undefined;
+});
 
 const collationCanEditParameters = computed(() => {
   const target = collationTarget.value;
@@ -3696,7 +3706,7 @@ defineExpose({
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
                 @update:result-transpose-enabled="(resultTransposeEnabled) => queryStore.updateTabUiState(activeTab.id, { resultTransposeEnabled })"
                 :database-type="activeEffectiveDatabaseType"
-                :error-hint="collationHint"
+                :error-hint="queryErrorHint"
                 :connection-id="activeResultConnectionId"
                 :database="activeResultDatabase"
                 :schema="activeResultSchema"
@@ -4273,7 +4283,7 @@ defineExpose({
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"
-          :error-hint="collationHint"
+          :error-hint="queryErrorHint"
           :connection-id="activeTab.connectionId"
           :database="activeTab.database"
           :execution-database="activeDataTabExecutionDatabase"

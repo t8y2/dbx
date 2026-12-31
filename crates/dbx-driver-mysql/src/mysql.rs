@@ -3453,8 +3453,8 @@ fn mysql_connection_charset(url: &str) -> Option<&str> {
 
 fn mysql_connection_database(url: &str) -> Option<String> {
     let rest = url.strip_prefix("mysql://")?;
-    let (_, path_and_query) = rest.split_once('/')?;
-    let path = path_and_query.split(['?', '#']).next().unwrap_or(path_and_query);
+    let authority_and_path = rest.split(['?', '#']).next()?;
+    let (_, path) = authority_and_path.split_once('/')?;
     let database = path.trim_start_matches('/').split('/').next().unwrap_or("").trim();
     if database.is_empty() {
         return None;
@@ -16100,6 +16100,30 @@ mod tests {
                 "SET SESSION group_concat_max_len = cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned)"
             ]
         );
+    }
+
+    #[test]
+    fn mysql_setup_queries_ignore_slashes_in_parameters_when_database_missing() {
+        let url = concat!(
+            "mysql://root@localhost:3306?useUnicode=true&characterEncoding=utf-8&useSSL=false",
+            "&serverTimezone=Asia/Shanghai&allowMultiQueries=true&rewriteBatchedStatements=true",
+            "&ssl-mode=disabled&charset=utf8mb4"
+        );
+        assert_eq!(
+            mysql_setup_queries(url, &[]),
+            mysql_setup_queries("mysql://root@localhost:3306?charset=utf8mb4", &[])
+        );
+    }
+
+    #[test]
+    fn mysql_setup_queries_distinguish_database_paths_from_query_and_fragment_slashes() {
+        let base = mysql_setup_queries("mysql://host:3306", &[]);
+        assert_eq!(mysql_setup_queries("mysql://host:3306#notes/ignored", &[]), base);
+        assert_eq!(mysql_setup_queries("mysql://host:3306/?serverTimezone=Asia/Shanghai", &[]), base);
+
+        let queries = mysql_setup_queries("mysql://host:3306/sales%2Fprod?time_zone=Asia/Shanghai", &[]);
+        assert_eq!(queries[0], "USE `sales/prod`");
+        assert_eq!(queries[1], "SET time_zone = 'Asia/Shanghai'");
     }
 
     #[test]

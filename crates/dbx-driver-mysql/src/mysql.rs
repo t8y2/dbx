@@ -2503,7 +2503,7 @@ async fn verify_or_retry_without_reset(
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
     resolved_ips: Option<&[IpAddr]>,
 ) -> Result<MySqlPool, MySqlVerifyError> {
-    let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
+    let probe_reset = pool.opts.pool_opts().reset_connection();
     match verify_pool_connection_for_mode_with_display(&pool, timeout, display_timeout, probe_reset).await {
         Ok(()) => Ok(pool),
         Err(MySqlVerifyError::ResetUnsupported(reason)) => {
@@ -2653,7 +2653,6 @@ fn verify_pool_connection_with_setup_fallback<'a>(
         let mut last_error = None;
         let mut verified_without_floor: Option<MySqlPool> = None;
         let retries_literal_floor = ladder.contains(&MySqlSetupMode::LiteralFloor);
-        let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
         for mode in ladder {
             let ladder_pool = create_pool_with_reset_mode_and_resolved_ips(
                 &retry_url,
@@ -2677,6 +2676,7 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             // and a value the server did not report is kept as it is instead of guessed at.
             let reports_server_value = mode == MySqlSetupMode::Compatible && retries_literal_floor;
             let verified = if reports_server_value {
+                let probe_reset = ladder_pool.opts.pool_opts().reset_connection();
                 match verify_pool_connection_reporting_group_concat_max_len(&ladder_pool, timeout, probe_reset).await {
                     Ok(value) => Ok((ladder_pool, value)),
                     Err(MySqlVerifyError::ResetUnsupported(reason)) => {
@@ -3098,7 +3098,8 @@ fn create_pool_with_reset_mode_and_resolved_ips(
         mysql_async::Opts::from_url(&mysql_async_url(&tls_url.url)).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
     let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
     let base_ssl_opts = opts.ssl_opts().cloned();
-    let reset_connection = reset_mode.reset_connection(max_connections);
+    // 代理可显式停用归还时重置，但 URL 不能对固定会话或已降级的池强制启用重置。
+    let reset_connection = reset_mode.reset_connection(max_connections) && opts.pool_opts().reset_connection();
     let max_connections = max_connections.max(1);
     let inactive_ttl =
         idle_timeout_secs.filter(|&s| s >= 30).map(Duration::from_secs).unwrap_or(Duration::from_secs(300));
@@ -13486,6 +13487,20 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_proxy_rejecting_com_reset_connection_reuses_connections_and_sends_com_quit() {
+        check_proxy_reset_attempts(b"8.0.19-magnus-proxy", "", 1).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_udal_proxy_with_reset_disabled_uses_one_connection_without_probing() {
+        check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=false", 0).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_proxy_explicit_reset_does_not_override_the_rejected_probe_fallback() {
+        check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=true", 1).await;
+    }
+
+    async fn check_proxy_reset_attempts(version: &'static [u8], options: &str, expected_resets: usize) {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -13513,7 +13528,7 @@ mod tests {
                 handlers.spawn(async move {
                     let greeting = mysql_common::packets::HandshakePacket::new(
                         10,
-                        &b"8.0.19-magnus-proxy"[..],
+                        version,
                         1,
                         *b"12345678",
                         Some(&b"abcdefghijkl\0"[..]),
@@ -13567,11 +13582,13 @@ mod tests {
         });
 
         let url = format!(
-            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024"
+            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024{options}"
         );
-        let pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), 3)
+        let mut pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), 3)
             .await
             .expect("shared pool should fall back when COM_RESET_CONNECTION is rejected");
+
+        assert!(pool.share_across_tabs().is_err());
 
         for _ in 0..5 {
             // Wait for the background Recycler to place the returned connection back
@@ -13590,9 +13607,9 @@ mod tests {
 
         // 1 probe connection (rejected COM_RESET_CONNECTION and closed with COM_QUIT)
         // + 1 reused pool connection (no COM_RESET_CONNECTION, closed with COM_QUIT).
-        assert_eq!(reset_cmds.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(accepted.load(AtomicOrdering::SeqCst), 2);
-        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(reset_cmds.load(AtomicOrdering::SeqCst), expected_resets);
+        assert_eq!(accepted.load(AtomicOrdering::SeqCst), expected_resets + 1);
+        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), expected_resets + 1);
         assert_eq!(abrupt_eof.load(AtomicOrdering::SeqCst), 0);
     }
 
@@ -13675,11 +13692,19 @@ mod tests {
         conn.query_drop("SELECT 1").await.expect("query succeeds after fallback");
         drop(conn);
         pool.disconnect().await.expect("pool disconnect succeeds");
-        server.abort();
 
         assert!(ignored_reset_cmds.load(AtomicOrdering::SeqCst) >= 1);
         assert!(accepted.load(AtomicOrdering::SeqCst) >= 2);
         assert!(started.elapsed() < Duration::from_secs(5), "fallback must finish before the overall connect timeout");
+
+        let probes = ignored_reset_cmds.load(AtomicOrdering::SeqCst);
+        let connections = accepted.load(AtomicOrdering::SeqCst);
+        let explicit = format!("{url}&reset_connection=false");
+        let pool = connect_with_ca_cert_and_pool_limit(&explicit, None, Duration::from_secs(5), 3).await.unwrap();
+        pool.disconnect().await.unwrap();
+        server.abort();
+        assert_eq!(ignored_reset_cmds.load(AtomicOrdering::SeqCst), probes);
+        assert_eq!(accepted.load(AtomicOrdering::SeqCst), connections + 1);
     }
 
     #[tokio::test]

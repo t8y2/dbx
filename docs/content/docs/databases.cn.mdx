@@ -164,6 +164,12 @@ RabbitMQ 等服务可能同时有业务端口和管理 API 端口；自定义 AM
 
 DBX 可以解析许多常见 DSN/URL，但不同数据库版本和云厂商参数差异很大。连接测试成功后仍应检查实际数据库、Schema、SSL 和权限范围。
 
+### MySQL 代理不响应连接重置
+
+若代理日志确认握手和查询成功，但 `COM_RESET_CONNECTION` 或 `COM_CHANGE_USER` 被拒绝或一直没有回应，可在原生 MySQL 连接的 **URL 参数** 中添加 `reset_connection=false`，保存并重新连接。该连接的池会跳过重置探测，归还连接时也不会自动重置。删除参数后重新连接即可恢复默认探测。
+
+仅在已确认代理不支持重置时使用。复用连接可能保留会话变量、临时表等状态。设置了连接总数上限的跨标签共享池必须支持重置，不能与此参数同时使用。
+
 ### PolarDB 连接方式
 
 新建连接时选择 **PolarDB**，在 **连接方式** 中选择 **MySQL** 或 **PostgreSQL**。默认使用 MySQL（端口 `3306`，用户名 `root`）。搜索 `PolarDB PG` 并打开 PolarDB 可直接进入 PostgreSQL 模式（端口 `5432`，用户名 `postgres`）。

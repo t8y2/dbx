@@ -443,7 +443,9 @@ async function withPostgresRelationMetadata(request: TableMetadataRequest, metad
   try {
     const schema = metadata.schema || request.schema || request.currentSchema;
     const sql = postgresRelationProbeSql(schema, metadata.tableName);
-    const run = () => api.executeQuery(request.connectionId, request.database, sql, schema, undefined, { maxRows: 1, pageSize: 1 });
+    // The catalog predicate already scopes the relation. Passing a schema
+    // here can trigger a redundant SET search_path rejected by gateways.
+    const run = () => api.executeQuery(request.connectionId, request.database, sql, undefined, undefined, { maxRows: 1, pageSize: 1 });
     const result = read ? await read(run) : await run();
     const row = !result?.execution_error ? result?.rows[0] : undefined;
     if (!row) return metadata;

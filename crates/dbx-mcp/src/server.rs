@@ -3275,11 +3275,11 @@ impl DbxMcpServer {
             max_rows: request.max_rows,
             timeout_secs: request.timeout_secs,
         };
-        self.execute_query_impl(request, true).await
+        Box::pin(self.execute_query_impl(request, true)).await
     }
 
     async fn execute_query(&self, Parameters(request): Parameters<ExecuteQueryRequest>) -> CallToolResult {
-        self.execute_query_impl(request, false).await
+        Box::pin(self.execute_query_impl(request, false)).await
     }
 
     async fn initial_cursor_page(

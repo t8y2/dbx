@@ -79,7 +79,8 @@ export interface SidebarTreeSearchMatcherOptions extends SidebarSearchMatcherOpt
   resolveLabel?: (node: TreeNode) => string;
   /** Search rows reachable through expanded ancestors in the live tree. */
   expandedOnly?: boolean;
-  /** Partition groups explicitly expanded during the current search projection. */
+  keepNavigation?: boolean;
+  /** Nodes explicitly expanded during the current search projection. */
   searchExpandedIds?: ReadonlySet<string>;
 }
 
@@ -93,6 +94,7 @@ export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds
   const qualified = matcherOptions?.expandedOnly && !matcherOptions.regexMode ? splitQualifiedTableQuery(query) : null;
   return filterSidebarTreeWithMatcher(nodes, {
     matchLabel,
+    navigationOnly: matchLabel && matcherOptions?.keepNavigation && !matcherOptions.expandedOnly && !searchableNodeTypes ? new WeakSet<TreeNode>() : undefined,
     // Global search can remember a collapse after the live branch is reopened.
     // Expanded-only filtering follows the live tree, including preserved children.
     collapsedIds: matcherOptions?.expandedOnly ? new Set<string>() : collapsedIds,
@@ -642,7 +644,33 @@ function isUnloadedTypeFilterContainer(node: TreeNode, searchableNodeTypes: Read
   return false;
 }
 
+const navigationTypes = new Set<TreeNodeType>([
+  "connection-group",
+  "connection",
+  "database",
+  "schema",
+  "mongo-db",
+  "redis-db",
+  "doris-catalog",
+  "vector-database",
+  "mq-tenant",
+  "nacos-namespace",
+  "etcd-root",
+  "zookeeper-root",
+  "consul-root",
+  "mongo-gridfs",
+  "mongo-buckets",
+  "linked-server-root",
+  "linked-server",
+  "linked-server-catalog",
+  "linked-server-schema",
+  "table-vgroup",
+  "saved-sql-root",
+  "saved-sql-folder",
+]);
+
 interface SidebarTreeFilter extends SidebarTreeSearchMatcherOptions {
+  navigationOnly?: WeakSet<TreeNode>;
   matchLabel?: SidebarLabelMatcher;
   collapsedIds: ReadonlySet<string>;
   searchableNodeTypes?: ReadonlySet<TreeNodeType>;
@@ -652,7 +680,7 @@ interface SidebarTreeFilter extends SidebarTreeSearchMatcherOptions {
 }
 
 function filterSidebarTreeWithMatcher(nodes: TreeNode[], filter: SidebarTreeFilter): TreeNode[] {
-  const { matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, expandedOnly, qualified } = filter;
+  const { matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, expandedOnly, qualified, navigationOnly, searchExpandedIds } = filter;
   const filteredNodes: { node: TreeNode; score: number }[] = [];
 
   for (const node of nodes) {
@@ -684,6 +712,19 @@ function filterSidebarTreeWithMatcher(nodes: TreeNode[], filter: SidebarTreeFilt
     const matcher = scope?.matchName ?? matchLabel;
     const canSelfMatch = (!searchableNodeTypes || searchableNodeTypes.has(node.type)) && !hiddenUtility && (!scope || (localTableSearchChildTypes.has(node.type) && qualifiedTableQueryMatchesScope(scope, node)));
     const selfMatch = canSelfMatch ? (matcher ? bestMatch(matcher, node, label, exactNameOnly) : { score: 0 }) : null;
+
+    if (navigationOnly && (navigationTypes.has(node.type) || (node.type.startsWith("group-") && !node.tableName && !hiddenUtility))) {
+      const children = node.children ? filterSidebarTreeWithMatcher(node.children, filter) : undefined;
+      // Retained folders alone must not auto-expand every branch on each keystroke.
+      const hasMatch = children?.some((child) => !navigationOnly.has(child));
+      const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded || !!searchExpandedIds?.has(node.id));
+      const projected = { ...node, children, isExpanded };
+      // A matching folder reveals its ancestors without exposing unrelated objects below it.
+      if (!hasMatch && !selfMatch) navigationOnly.add(projected);
+      filteredNodes.push({ node: projected, score: 0 });
+      continue;
+    }
+
     // A collapsed row is itself visible, but none of its cached children are.
     if (expandedOnly && !node.isExpanded) {
       if (selfMatch) filteredNodes.push({ node, score: selfMatch.score });

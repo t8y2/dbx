@@ -119,6 +119,7 @@ import {
   isKyuubiTrinoConnection,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
+import { phoenixConnectionModeForConfig } from "@/lib/database/phoenixConnection";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
@@ -5385,6 +5386,10 @@ export const useConnectionStore = defineStore("connection", () => {
                 // name; show only the database id so the sidebar stays readable.
                 displayLabel: effectiveDbType === "spanner" ? spannerDisplayDatabase : undefined,
               });
+              // Phoenix Thin允许无模式表与命名模式共存，默认库沿用空标识。
+              if (config?.db_type === "jdbc" && phoenixConnectionModeForConfig(config) === "query-server" && visibleDatabases.some((db) => db.name === "") && !allDatabaseNodes.some((node) => node.database === "")) {
+                allDatabaseNodes.unshift(...buildDatabaseTreeNodes(connectionId, [], { includeDefaultWhenEmpty: true }));
+              }
               // Mount one page of a huge list (ProxySQL can front tens of thousands
               // of schemas); the rest waits in pagedTreeLists for "load more" and
               // sidebar search.
@@ -6107,7 +6112,8 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           // Keep multi-owner databases and explicit schema visibility filters intact.
           const soleGbaseOwner = config?.db_type === "gbase8s" && !showSystemSchemas && schemas.length === 1 && schemaNodes.length === 1 && schemaNodes[0]?.schema?.toLowerCase() === "gbasedbt";
-          if (soleGbaseOwner || (schemas.length === 0 && connectionShouldDiscoverJdbcSchemas(config))) {
+          const phoenixDefault = config?.db_type === "jdbc" && database === "" && phoenixConnectionModeForConfig(config) === "query-server";
+          if (soleGbaseOwner || (schemas.length === 0 && (connectionShouldDiscoverJdbcSchemas(config) || phoenixDefault))) {
             // Generic JDBC drivers vary widely: prefer schema navigation when the
             // driver reports schemas, but keep the legacy flat object tree when it
             // reports none so non-schema engines do not expand into an empty node.

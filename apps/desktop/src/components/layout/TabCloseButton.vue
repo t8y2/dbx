@@ -13,7 +13,7 @@ const doubleClick = computed(() => !props.active && settings.editorSettings.inac
 <template>
   <button
     type="button"
-    :class="[compact ? 'compact-close-tab-button' : 'shrink-0 rounded p-0.5 hover:bg-muted-foreground/20', !compact && !active && (doubleClick ? 'opacity-0 group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100' : 'invisible')]"
+    :class="compact ? 'compact-close-tab-button' : 'tab-close-button shrink-0 rounded p-0.5 hover:bg-muted-foreground/20'"
     :aria-label="label"
     :title="doubleClick ? t('settings.inactiveTabDoubleClickClose') : label"
     @pointerdown.stop

@@ -14,8 +14,9 @@ import { formatError } from "@/lib/backend/errorUtils";
 import { executeWithProductionContextGuard, executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { uuid } from "@/lib/common/utils";
 import { clampInterval, createProcessListLoadCoordinator, DEFAULT_REFRESH_SECONDS, processListExecutionError, processListSessionCount } from "@/lib/database/mysqlProcessList";
-import { resolveProcessListDriverForConnection, type ProcessRow } from "@/lib/database/processListDrivers";
+import { matchesActiveProcess, resolveProcessListDriverForConnection, type ProcessRow } from "@/lib/database/processListDrivers";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { processListSelectionAfterClick } from "@/lib/database/processListSelection";
 import { oracleMajorVersion } from "@/lib/database/oracleSessionManagement";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
@@ -57,6 +58,15 @@ const loadCoordinator = createProcessListLoadCoordinator();
 const loadError = ref("");
 const versionProbeWarning = ref("");
 const search = ref(restoredUiState.search ?? "");
+const activityEngine = computed(() => {
+  const { db_type, driver_profile } = props.connection;
+  if (isNativePostgresProfile(db_type, driver_profile)) return "postgres";
+  return db_type === "mysql" && (!driver_profile || driver_profile === "mysql") ? "mysql" : null;
+});
+const activeOnly = ref(false);
+const minSeconds = ref(0);
+const locksOnly = ref(false);
+const activeFilterEngine = computed(() => (activeOnly.value ? activityEngine.value : null));
 const restoredSortKey = columns.value.some((column) => column.key === restoredUiState.sortKey) ? restoredUiState.sortKey : undefined;
 const sortKey = ref<string>(restoredSortKey ?? driver.value?.defaultSortKey ?? "time");
 const sortDir = ref<"asc" | "desc">(restoredUiState.sortDir === "asc" ? "asc" : "desc");
@@ -158,7 +168,11 @@ async function copyPreview() {
 
 const filteredRows = computed(() => {
   const query = search.value.trim().toLowerCase();
-  const base = query ? rows.value.filter((row) => Object.values(row).some((value) => value !== null && value !== undefined && String(value).toLowerCase().includes(query))) : rows.value.slice();
+  const engine = activeFilterEngine.value;
+  const base = rows.value.filter((row) => {
+    if (engine && (isOwnSession(row) || !matchesActiveProcess(row, engine, Math.max(0, minSeconds.value), locksOnly.value))) return false;
+    return !query || Object.values(row).some((value) => value !== null && value !== undefined && String(value).toLowerCase().includes(query));
+  });
   const key = sortKey.value;
   const dir = sortDir.value === "asc" ? 1 : -1;
   return base.sort((a, b) => {
@@ -686,6 +700,9 @@ watch(
     lockRequestGeneration++;
     diagnosticRow.value = null;
     search.value = "";
+    activeOnly.value = false;
+    minSeconds.value = 0;
+    locksOnly.value = false;
     sortKey.value = driver.value?.defaultSortKey ?? "time";
     sortDir.value = "desc";
     void load();
@@ -767,6 +784,24 @@ onBeforeUnmount(() => {
           {{ t("grid.refresh") }}
         </Button>
       </div>
+    </div>
+
+    <div v-if="activityEngine" class="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-1.5 text-xs text-muted-foreground">
+      <label class="flex items-center gap-1.5">
+        <input v-model="activeOnly" data-active-sql type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="actionsLocked" />
+        {{ t("processList.activeSql") }}
+      </label>
+      <template v-if="activeOnly">
+        <label class="flex items-center gap-1.5">
+          {{ t(activityEngine === "mysql" ? "processList.stateTime" : "processList.queryTime") }} ≥
+          <input v-model.number="minSeconds" type="number" min="0" class="h-6 w-20 rounded-md border bg-background px-1.5 text-foreground" :disabled="actionsLocked" />
+          {{ t("processList.seconds") }}
+        </label>
+        <label class="flex items-center gap-1.5">
+          <input v-model="locksOnly" data-lock-wait type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="actionsLocked" />
+          {{ t("processList.lockWaitOnly") }}
+        </label>
+      </template>
     </div>
 
     <div v-if="transactionMode" class="border-b bg-muted/10 px-3 py-2 text-xs text-muted-foreground">{{ t("processList.transactionScope") }}</div>
@@ -869,7 +904,7 @@ onBeforeUnmount(() => {
           </tr>
           <tr v-if="!loading && filteredRows.length === 0 && !loadError">
             <td :colspan="columns.length + 1 + (selectionSupported ? 1 : 0)" class="px-3 py-10 text-center text-muted-foreground">
-              {{ search ? t("grid.noSearchResults") : t(transactionMode ? "processList.transactionEmpty" : "processList.empty") }}
+              {{ search || (activeFilterEngine && rows.length) ? t("grid.noSearchResults") : t(transactionMode ? "processList.transactionEmpty" : "processList.empty") }}
             </td>
           </tr>
         </tbody>

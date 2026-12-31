@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, type EditorSettings } from "@/stores/settingsStore";
+import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings, type EditorSettings } from "@/stores/settingsStore";
 import { EDITOR_SETTINGS_DRAFT_KEYS } from "../editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, mergeToolbarItemOrder, type ToolbarItemKey } from "../toolbarCustomization";
 import { buildSettingsTransferFilename, collectTransferCategories, parseSettingsTransferFile, pickTransferableDesktopSettings, serializeSettingsTransfer, SETTINGS_TRANSFER_FORMAT_VERSION, transferCategoryForKey } from "../settingsTransfer";
@@ -24,6 +24,21 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it("keeps legacy tab close behavior unless the inactive close guard was explicitly enabled", () => {
+    const legacy = { tabDoubleClickAction: "close" } as const;
+    expect(normalizeEditorSettings(legacy)).toMatchObject({ ...legacy, inactiveTabDoubleClickClose: false });
+    const imported = parseSettingsTransferFile(fileWith(legacy));
+    expect(imported.ok).toBe(true);
+    if (imported.ok) expect(imported.value.editorSettings).not.toHaveProperty("inactiveTabDoubleClickClose");
+    for (const inactiveTabDoubleClickClose of [false, true]) {
+      const settings = { ...DEFAULT_EDITOR_SETTINGS, ...legacy, inactiveTabDoubleClickClose };
+      const transfer = parseSettingsTransferFile(serializeSettingsTransfer(settings));
+      expect(transfer).toMatchObject({ ok: true, value: { editorSettings: { ...legacy, inactiveTabDoubleClickClose } } });
+      expect(normalizeEditorSettings(settings).inactiveTabDoubleClickClose).toBe(inactiveTabDoubleClickClose);
+    }
+    expect(transferCategoryForKey("inactiveTabDoubleClickClose")).toBe("navigation");
+  });
+
   it("preserves enabled caps from upstream and current exports", () => {
     const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
     expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });

@@ -18,7 +18,10 @@ vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<typeof import("@/lib/backend/api")>()),
   listDatabases: async () => [{ name: "dest" }],
   getTableDisplayDdl: async () => "CREATE TABLE events (id INT PRIMARY KEY) ENGINE=InnoDB",
-  getColumns: async () => [{ name: "id", data_type: "INT", is_primary_key: true }],
+  getColumns: async () => [
+    { name: "id", data_type: "INT", is_primary_key: true },
+    { name: "payload", data_type: "MEDIUMTEXT" },
+  ],
   beginManualTransaction: vi.fn(),
   executeInManualTransaction: vi.fn(),
   commitManualTransaction: vi.fn(),
@@ -26,15 +29,21 @@ vi.mock("@/lib/backend/api", async (original) => ({
   executeInTransaction: vi.fn(),
 }));
 
-it.each(["success", "failure", "cancel", "small", "rolledBack", "unknown", "commitError", "rollbackError", "ended"])("writes a large existing MySQL target in a single transaction: %s", async (scenario) => {
+it.each(["success", "failure", "cancel", "small", "wide", "rolledBack", "unknown", "commitError", "rollbackError", "ended"])("writes a large existing MySQL target in a single transaction: %s", async (scenario) => {
   vi.clearAllMocks();
   const pinia = createPinia();
   const connections = useConnectionStore(pinia);
   connections.connections.push({ id: "dst", name: "target", db_type: "mysql", host: "localhost", port: 3306, database: "dest", username: "", password: "" });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
   const open = ref(false);
-  const rows = Array.from({ length: scenario === "small" ? 2 : TABLE_DATA_EXPORT_PAGE_SIZE + 1 }, (_, i) => [i]);
-  const result = { columns: ["id"], rows, sourceLabel: "events", affected_rows: 0, execution_time_ms: 1 };
+  const rows =
+    scenario === "wide"
+      ? [
+          [1, "测".repeat(50_000)],
+          [2, "试".repeat(50_000)],
+        ]
+      : Array.from({ length: scenario === "small" ? 2 : TABLE_DATA_EXPORT_PAGE_SIZE + 1 }, (_, i) => [i]);
+  const result = { columns: scenario === "wide" ? ["id", "payload"] : ["id"], rows, sourceLabel: "events", affected_rows: 0, execution_time_ms: 1 };
   const ok = { columns: [], rows: [], affected_rows: 1, execution_time_ms: 1 };
   vi.mocked(api.beginManualTransaction).mockResolvedValue("destination-session");
   vi.mocked(api.commitManualTransaction).mockResolvedValue(ok);
@@ -89,6 +98,14 @@ it.each(["success", "failure", "cancel", "small", "rolledBack", "unknown", "comm
     expect(api.rollbackManualTransaction).toHaveBeenCalledTimes(scenario === "rollbackError" ? 1 : 0);
     expect(api.commitManualTransaction).toHaveBeenCalledTimes(scenario === "commitError" ? 1 : 0);
     expect(execute).toHaveBeenCalledTimes(scenario === "commitError" ? 1 + Math.ceil(rows.length / 200) : 3);
+    expect(api.executeInTransaction).not.toHaveBeenCalled();
+    return;
+  }
+  if (scenario === "wide") {
+    await vi.waitFor(() => expect(api.commitManualTransaction).toHaveBeenCalledOnce());
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(execute.mock.calls[1]?.[1]).toContain("e6b58b");
+    expect(execute.mock.calls[2]?.[1]).toContain("e8af95");
     expect(api.executeInTransaction).not.toHaveBeenCalled();
     return;
   }

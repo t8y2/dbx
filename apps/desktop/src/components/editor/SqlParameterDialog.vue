@@ -9,7 +9,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
 import { clearSqlParameterHistory, loadSqlParameterHistory, rememberSqlParameterValues } from "@/lib/sql/sqlParameterHistory";
-import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
+import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, hasUnsupportedMyBatisChoice, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
 import { useDialogEditorFocusRestore } from "@/composables/useDialogEditorFocusRestore";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useToast } from "@/composables/useToast";
@@ -62,7 +62,8 @@ const baseParameterOptions = computed(() => ({ databaseType: props.databaseType,
 const showPreserveQuotedParameters = computed(() => hasQuotedBracedSqlParameters(props.sql, baseParameterOptions.value));
 const parameterOptions = computed(() => ({ ...baseParameterOptions.value, preserveQuotedBracedParameters: preserveQuotedBracedParameters.value }));
 const activeParameters = computed(() => (preserveQuotedBracedParameters.value ? extractSqlParameterDescriptors(props.sql, parameterOptions.value) : props.parameters));
-const resolvedSql = computed(() => substituteSqlParameters(props.sql, values.value, parameterOptions.value));
+const unsupportedChoice = computed(() => (!props.enabledSyntaxes || props.enabledSyntaxes.includes("mybatis")) && hasUnsupportedMyBatisChoice(props.sql, parameterOptions.value, values.value));
+const resolvedSql = computed(() => (unsupportedChoice.value ? "" : substituteSqlParameters(props.sql, values.value, parameterOptions.value)));
 const highlightedSql = computed(() => highlight(resolvedSql.value));
 
 watch(
@@ -115,6 +116,7 @@ function clearParameterHistory() {
 }
 
 function ignoreParameters() {
+  if (unsupportedChoice.value) return;
   open.value = false;
   emit("execute", props.sql);
 }
@@ -161,6 +163,7 @@ function focusFirstParameterInputOnOpen(event: Event) {
 }
 
 function execute() {
+  if (unsupportedChoice.value) return;
   const usedValues = Object.fromEntries(activeParameters.value.flatMap(({ key }) => (values.value[key] ? [[key, values.value[key]]] : [])));
   histories.value = { ...histories.value, ...rememberSqlParameterValues(usedValues) };
   open.value = false;
@@ -168,6 +171,7 @@ function execute() {
 }
 
 async function copyResolvedSql() {
+  if (unsupportedChoice.value) return;
   try {
     await copyToClipboard(resolvedSql.value);
     toast(t("grid.copied"));
@@ -281,20 +285,21 @@ async function copyResolvedSql() {
 
           <div class="relative z-10 grid gap-2">
             <div class="text-xs font-medium text-muted-foreground">{{ t("sqlParameters.preview") }}</div>
-            <pre class="max-h-48 min-w-0 overflow-auto rounded-md bg-muted px-3 py-3 text-xs font-mono whitespace-pre" v-html="highlightedSql" />
+            <p v-if="unsupportedChoice" role="alert" class="text-sm text-destructive">{{ t("sqlParameters.unsupportedMyBatisChoice") }}</p>
+            <pre v-else class="max-h-48 min-w-0 overflow-auto rounded-md bg-muted px-3 py-3 text-xs font-mono whitespace-pre" v-html="highlightedSql" />
           </div>
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" data-testid="sql-parameters-ignore" @click="ignoreParameters">
+          <Button type="button" variant="outline" data-testid="sql-parameters-ignore" :disabled="unsupportedChoice" @click="ignoreParameters">
             {{ t("sqlParameters.ignore") }}
           </Button>
           <Button type="button" variant="outline" @click="open = false">{{ t("dangerDialog.cancel") }}</Button>
-          <Button type="button" variant="outline" @click="copyResolvedSql">
+          <Button type="button" variant="outline" :disabled="unsupportedChoice" @click="copyResolvedSql">
             <Copy class="mr-1.5 h-4 w-4" />
             {{ t("grid.copy") }}
           </Button>
-          <Button type="submit">{{ t("sqlParameters.execute") }}</Button>
+          <Button type="submit" :disabled="unsupportedChoice">{{ t("sqlParameters.execute") }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

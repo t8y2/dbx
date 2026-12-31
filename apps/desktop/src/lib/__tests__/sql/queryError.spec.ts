@@ -153,3 +153,12 @@ describe("oracleQueryErrorHint", () => {
 it.each(["ORA-009550: other", "ORA-06512: at line 1\nORA-00955: other", "ORA-20001: ORA-00942: nested", "SELECT 'ORA-00955: example'", "Error in identifier ORA-00904: text", " ".repeat(256) + "ORA-00001: ignored"])("ignores unrelated or nested Oracle errors: %s", (message) => {
   expect(oracleQueryErrorHint(message)).toBeUndefined();
 });
+
+it("keeps Oracle hints for old results when the locale changes without parsing arbitrary summaries", () => {
+  const summaries = ["Database agent returned an unclassified error.", "数据库 Agent 返回了未分类错误。", "数据库返回了 SQL 错误（阶段：execute）。"];
+  for (const summary of summaries) {
+    expect(oracleQueryErrorHint(summary + "\n\nORA-00955: name is already used", summaries)?.title).toBe("ORA-00955");
+  }
+  expect(oracleQueryErrorHint("ORA-20001: other\n\nORA-00955: nested", summaries)).toBeUndefined();
+  expect(oracleQueryErrorHint("SQL text\n\nORA-00955: sample", summaries)).toBeUndefined();
+});

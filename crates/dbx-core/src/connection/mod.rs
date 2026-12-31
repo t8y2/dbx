@@ -26,7 +26,7 @@ use crate::agent_connection::{
     pick_legacy_postgres_like_database, should_retry_mongo_with_legacy_driver, trino_like_jdbc_connection_string,
     with_zookeeper_endpoint_routes, zookeeper_connection_endpoints, zookeeper_endpoint_address, AgentSessionRole,
 };
-use crate::agent_manager::{AgentManager, JavaRuntimeMode, DEFAULT_JRE_KEY};
+use crate::agent_manager::{AgentManager, DEFAULT_JRE_KEY};
 use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
 use crate::agent_runtime::{SharedConnectionOpenError, SharedConnectionOpenErrorKind};
 use crate::database_capabilities;
@@ -620,6 +620,7 @@ impl ConnectionLifecycleSnapshot {
 #[derive(Default)]
 struct ConnectionLifecycle {
     oracle_metadata: Option<Arc<crate::schema::OracleMetadataSessions>>,
+    mysql_multi_statement_batch_gate: Option<db::mysql::MySqlMultiStatementBatchGate>,
     generation: u64,
     cancellation: CancellationToken,
     /// Per-connection circuit-breaker for non-retryable auth/access/host-blocked/
@@ -1723,6 +1724,16 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
+pub(crate) fn uses_kyuubi_database_list_pool(config: &ConnectionConfig, database: Option<&str>) -> bool {
+    if config.db_type != DatabaseType::Kyuubi || !hive_uses_zookeeper_discovery(config) {
+        return false;
+    }
+    // hive-go的结构化连接缺省使用default。仅有URL时，库名可能来自URL路径，不能推断。
+    let initial_database =
+        config.effective_database().or_else(|| (!config.host.trim().is_empty()).then_some("default"));
+    database.is_some() && database == initial_database
+}
+
 fn metadata_pool_database<'a>(
     config: Option<&ConnectionConfig>,
     database: Option<&'a str>,
@@ -1733,6 +1744,9 @@ fn metadata_pool_database<'a>(
     if client_session_id.is_none_or(|id| id.trim().is_empty())
         && config.is_some_and(crate::schema::is_native_mysql_browser_config)
     {
+        return None;
+    }
+    if client_session_id.is_none() && config.is_some_and(|config| uses_kyuubi_database_list_pool(config, database)) {
         return None;
     }
     if config.is_some_and(sqlserver_uses_legacy_driver) {
@@ -2243,6 +2257,7 @@ impl AppState {
             lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
             lifecycle.in_flight_pool_creations.clear();
             lifecycle.oracle_metadata = None;
+            lifecycle.mysql_multi_statement_batch_gate = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
             previous
@@ -2260,6 +2275,7 @@ impl AppState {
                     lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
                     lifecycle.in_flight_pool_creations.clear();
                     lifecycle.oracle_metadata = None;
+                    lifecycle.mysql_multi_statement_batch_gate = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
                 })
@@ -3121,8 +3137,7 @@ impl AppState {
             return Ok(PluginRuntimeEnv::default());
         }
         let state = self.agent_manager.load_state();
-        if state.java_runtime.mode == JavaRuntimeMode::Managed && !self.agent_manager.is_jre_installed(DEFAULT_JRE_KEY)
-        {
+        let Some(java) = self.agent_manager.resolve_java_runtime_with_managed_fallback(&state, DEFAULT_JRE_KEY)? else {
             // The wrapper falls back to JAVA_HOME / PATH. Do NOT gate this on a
             // version check here: the runtime env is built before the plugin
             // executable is known, and non-Java plugin drivers (including the
@@ -3130,8 +3145,7 @@ impl AppState {
             // Java-21 plugin dying under an older JVM is explained reactively
             // via the stderr UnsupportedClassVersionError hint.
             return Ok(PluginRuntimeEnv::default());
-        }
-        let java = self.agent_manager.resolve_java_runtime(&state, DEFAULT_JRE_KEY)?;
+        };
         Ok(PluginRuntimeEnv::default().with_var("DBX_JAVA_BIN", java.to_string_lossy().to_string()))
     }
 
@@ -3165,13 +3179,20 @@ impl AppState {
     async fn insert_connection_pool_inner(
         &self,
         pool_key: String,
-        pool: PoolKind,
+        mut pool: PoolKind,
         config: &ConnectionConfig,
         wait_for_drain: bool,
         keep_existing: bool,
         transport: Option<&ConnectionTransportStamp>,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
+        if let PoolKind::Mysql(mysql_pool, _) = &mut pool {
+            let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+            let lifecycle = lifecycles.entry(config.id.clone()).or_default();
+            mysql_pool.set_multi_statement_batch_gate(
+                lifecycle.mysql_multi_statement_batch_gate.get_or_insert_with(Default::default).clone(),
+            );
+        }
         if wait_for_drain {
             self.wait_for_pool_drain(&pool_key).await;
         }
@@ -5001,11 +5022,15 @@ impl AppState {
                         }
                     };
                     if db_config.db_type == DatabaseType::Kingbase {
-                        let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
-                        client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
-                        // database_mode is fixed for the instance. Cache it on the
-                        // live pool, never reuse the saved frontend metadata.
-                        let mode = info.and_then(|info| info.compatibility_mode);
+                        // New Kingbase agents report the mode and quote when they open the session.
+                        // Older agents still need a probe to configure SQL generation for this pool.
+                        let mode = if client.identifier_quote().is_some() {
+                            client.connected_compatibility_mode().map(str::to_owned)
+                        } else {
+                            let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
+                            client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
+                            info.and_then(|info| info.compatibility_mode)
+                        };
                         PoolKind::Agent(Arc::new(
                             db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode),
                         ))
@@ -7020,6 +7045,14 @@ impl AppState {
 
         self.remove_stale_pool_if_current(pool_key, &checked.publication).await
     }
+    pub(crate) async fn remove_mysql_pool_if_current(&self, pool_key: &str, pool: &db::mysql::MySqlPool) -> bool {
+        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
+            return false;
+        }
+        self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
+    }
+
     async fn remove_stale_pool_if_current(&self, pool_key: &str, checked_publication: &PoolPublication) -> bool {
         self.remove_stale_pool_if_current_inner(
             pool_key,
@@ -7935,7 +7968,13 @@ impl AppState {
             }
             Some(IdentifierQuoteSource::Agent(client)) => {
                 let mut agent = client.lock().await;
+                if let Some(quote) = agent.identifier_quote().filter(|_| config.db_type == DatabaseType::Kingbase) {
+                    return Ok(Some(quote.to_owned()));
+                }
                 let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase {
+                    agent.set_identifier_quote(Some(info.identifier_quote.clone()));
+                }
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
@@ -8014,7 +8053,11 @@ impl AppState {
         match source {
             Some(ConnectionDatabaseInfoSource::Agent(client)) => {
                 let mut agent = client.lock().await;
-                Ok(agent.connection_info(Some(db::connection_timeout())).await?.database_info)
+                let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase && agent.identifier_quote().is_none() {
+                    agent.set_identifier_quote(Some(info.identifier_quote));
+                }
+                Ok(info.database_info)
             }
             Some(ConnectionDatabaseInfoSource::MongoAgent(client, database)) => {
                 let mut agent = client.lock().await;
@@ -8997,7 +9040,7 @@ impl AppState {
         self.connections.read().await.keys().any(|key| *key == connection_id || key.starts_with(&pool_prefix))
     }
 
-    async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
+    pub(crate) async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
         let keys_to_remove: Vec<String> = self
             .connections
@@ -9717,9 +9760,15 @@ fn uses_shared_embedded_jdbc_runtime(config: &ConnectionConfig) -> bool {
     is_embedded_h2_jdbc(config) || is_embedded_derby_jdbc(config)
 }
 
+// Keep database-scoped pool keys in sync with DbxJdbcPlugin's URL routing.
+// PanWeiDB also selects the physical database when opening the JDBC URL.
 fn is_postgres_jdbc(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Jdbc
-        && config.connection_string.as_deref().is_some_and(|url| url.trim().starts_with("jdbc:postgresql:"))
+        && config.connection_string.as_deref().is_some_and(|url| {
+            let url = url.trim();
+            url.starts_with("jdbc:postgresql:")
+                || url.get(.."jdbc:panweidb:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:panweidb:"))
+        })
 }
 
 #[cfg(all(test, unix))]
@@ -13393,6 +13442,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mysql_batch_downgrade_is_shared_by_existing_pools_until_the_connection_changes() {
+        use db::mysql::{MySqlMultiStatementBatchSupport, MySqlPool};
+
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "mysql-disabled-18356".to_string();
+        config.keepalive_interval_secs = 0;
+        let publish = |suffix: &str| {
+            let state = &state;
+            let config = &config;
+            let key = format!("{}:{suffix}", config.id);
+            async move {
+                let pool = MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
+                state
+                    .insert_connection_pool(key.clone(), PoolKind::Mysql(pool, MysqlMode::Normal), config)
+                    .await
+                    .unwrap();
+                let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(&key).await else { panic!("missing {key}") };
+                pool
+            }
+        };
+
+        let workload = publish("session:query").await;
+        let metadata = publish("role:metadata").await;
+        metadata.record_multi_statement_batch_support(true);
+        workload.record_multi_statement_batch_support(false);
+        assert_eq!(metadata.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+
+        assert!(state.remove_mysql_pool_if_current(&format!("{}:session:query", config.id), &workload).await);
+        let replacement = publish("session:query").await;
+        assert_eq!(replacement.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+
+        state.invalidate_connection_lifecycle(&config.id);
+        let _ = state.drain_connection_pools(&config.id).await;
+        let current = publish("session:query").await;
+        metadata.record_multi_statement_batch_support(false);
+        assert_eq!(current.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unknown);
+        assert!(!state.remove_mysql_pool_if_current(&format!("{}:session:query", config.id), &workload).await);
+    }
+
+    #[tokio::test]
     async fn transport_health_preserves_legacy_unstamped_cleanup_without_adopting_new_runtime() {
         let (state, _dir) = test_app_state().await;
         let unavailable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13870,6 +13960,30 @@ sleep 30
             Err(error) => assert!(error.starts_with("Agent requires Java 21"), "unexpected error: {error}"),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn jdbc_plugin_env_reports_missing_execute_permission_on_managed_java() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            dir.path().join("plugins"),
+            dir.path().join("agents"),
+            "0.0.0-test",
+        );
+        let java = state.agent_manager.jre_java_path(DEFAULT_JRE_KEY);
+        touch_executable(&java);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let Err(error) = state.external_driver_runtime_env("jdbc") else {
+            panic!("expected the managed Java permission error");
+        };
+        assert!(error.contains("has no execute permission"), "{error}");
+        assert!(error.contains("Driver Manager"), "{error}");
     }
 
     #[tokio::test]

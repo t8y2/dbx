@@ -1,5 +1,6 @@
 package com.dbx.agent.h2;
 
+import com.dbx.agent.AbstractJdbcAgent;
 import com.dbx.agent.BaseDatabaseAgent;
 import com.dbx.agent.ColumnInfo;
 import com.dbx.agent.ConnectParams;
@@ -329,6 +330,27 @@ class H2AgentMigrationTest {
             Assertions.assertTrue(connection.getMetaData().getDriverVersion().startsWith("2.1.214"));
         } finally {
             driver.classLoader().close();
+        }
+    }
+
+    @Test
+    void customDriverPoolIdentityTracksLoadedDriverIdentity() throws Exception {
+        Path driverJar = copyBundledDriver("h2-2.1.214.jar");
+        ConnectParams params = profileParams("h2-custom", "mem:dbx-h2-pool-identity;DB_CLOSE_DELAY=-1");
+        params.setJdbc_driver_paths(List.of(driverJar.toString()));
+        params.setJdbc_driver_class("org.h2.Driver");
+
+        H2Agent agent = new H2Agent();
+        agent.connect(params);
+        try {
+            var loadedDriverIdentity = AbstractJdbcAgent.class.getDeclaredMethod("loadedDriverIdentity");
+            loadedDriverIdentity.setAccessible(true);
+            Assertions.assertEquals(
+                H2DriverLoader.loadExternal(params.getJdbc_driver_paths(), params.getJdbc_driver_class()).identity(),
+                loadedDriverIdentity.invoke(agent)
+            );
+        } finally {
+            agent.disconnect();
         }
     }
 

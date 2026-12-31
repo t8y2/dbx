@@ -691,7 +691,7 @@ public final class DbxJdbcPlugin {
             } catch (Exception | LinkageError error) {
                 state.largeValues.releaseSince(checkpoint);
                 if ("connect".equals(method)
-                    && (state.sharedConnection == null || !isPostgresJdbcUrl(optionalText(connection, "connection_string")))) {
+                    && (state.sharedConnection == null || !usesPostgresDatabaseRouting(optionalText(connection, "connection_string")))) {
                     closeSharedConnection();
                     state.closing = true;
                     LOGICAL_SESSIONS.remove(id, state);
@@ -874,7 +874,7 @@ public final class DbxJdbcPlugin {
         if (exactIdentity && !driverQuirks(connection).useOracleMetadata()) {
             throw new SQLException("Exact metadata identity is not supported for this JDBC dialect");
         }
-        if (isPostgresJdbcUrl(optionalText(connection, "connection_string"))) {
+        if (usesPostgresDatabaseRouting(optionalText(connection, "connection_string"))) {
             database = postgresDatabase(params);
             if (database != null) {
                 ObjectNode targeted = connection.deepCopy();
@@ -1374,12 +1374,12 @@ public final class DbxJdbcPlugin {
             configureOrdinaryAutoCommit(state.sharedConnection);
             return state.sharedConnection;
         }
-        boolean postgres = isPostgresJdbcUrl(url);
-        if (postgres && state.sharedConnection != null
+        boolean routed = usesPostgresDatabaseRouting(url);
+        if (routed && state.sharedConnection != null
             && (state.manualTransactionActive || hasActiveQuerySession(state.sharedConnection))) {
-            throw new SQLException("Cannot change PostgreSQL database while a transaction or query session is active");
+            throw new SQLException("Cannot change database while a transaction or query session is active");
         }
-        if (!postgres) closeSharedConnection();
+        if (!routed) closeSharedConnection();
 
         JdbcUrlCredentials urlCredentials = extractJdbcUrlCredentials(url);
         url = urlCredentials.url;
@@ -1409,7 +1409,7 @@ public final class DbxJdbcPlugin {
         // SQLException; Hive/Inceptor drivers may throw UnsupportedOperationException for optional
         // methods, which aborts connect before the intended driver is reached.
         Connection opened = connectWithRegisteredDriver(url, properties);
-        if (postgres) {
+        if (routed) {
             try {
                 configureOrdinaryAutoCommit(opened);
             } catch (SQLException | RuntimeException | Error error) {
@@ -3344,6 +3344,10 @@ public final class DbxJdbcPlugin {
         } catch (SQLException e) {
             catalogFailure = e;
         }
+        if (result.size() <= 1 && isPanweiJdbcUrl(optionalText(connection, "connection_string"))
+            && !connectionState().manualTransactionActive && !hasActiveQuerySession(conn)) {
+            addPanweiDatabases(conn, result);
+        }
         if (result.isEmpty() && quirks.useCatalogFallbackSql()) {
             addDatabasesFromShowDatabases(conn, result);
         }
@@ -3378,7 +3382,7 @@ public final class DbxJdbcPlugin {
             return result;
         }
         if (catalogFailure != null && result.isEmpty()) {
-            // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
+            // Only tolerate getCatalogs failures when a catalog fallback recovered them.
             throw catalogFailure;
         }
         if (result.isEmpty() && quirks.schemasAsDatabasesFallback()) {
@@ -3390,6 +3394,25 @@ public final class DbxJdbcPlugin {
         } catch (SQLFeatureNotSupportedException | AbstractMethodError | UnsupportedOperationException ignored) {
         }
         return result;
+    }
+
+    // PanWeiDB drivers can report only the URL's database through getCatalogs().
+    // Keep the original metadata if a restricted login cannot read pg_database.
+    private static void addPanweiDatabases(Connection conn, ArrayNode result) {
+        List<String> names = new ArrayList<>();
+        try (Statement statement = conn.createStatement()) {
+            if (statement == null) return;
+            try (ResultSet rs = statement.executeQuery(
+                "SELECT d.datname FROM pg_catalog.pg_database d "
+                    + "WHERE d.datallowconn AND NOT d.datistemplate "
+                    + "AND pg_catalog.has_database_privilege(d.oid, 'CONNECT') ORDER BY d.datname"
+            )) {
+                while (rs.next()) names.add(rs.getString(1));
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            return;
+        }
+        for (String name : names) addDatabase(result, name);
     }
 
     private static void addSchemaDatabases(ArrayNode result, DatabaseMetaData metadata) {
@@ -3465,6 +3488,30 @@ public final class DbxJdbcPlugin {
         String catalog = metadataCatalog(database, quirks);
         if (quirks.useOracleMetadata()) {
             return oracleListSchemas(conn);
+        }
+        if (catalog != null && usePrestoInformationSchemaTables(connection)) {
+            // Hetu 的 JDBC 元数据可能不返回 schema，按所选 catalog 查目录以保留空 schema 并避免跨库混入。
+            String sql = "SELECT schema_name FROM " + quoteAnsiIdentifier(catalog) +
+                ".information_schema.schemata ORDER BY schema_name";
+            try (PreparedStatement ps = conn.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    addSchema(result, rs.getString(1), false);
+                }
+                return result;
+            } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
+                result.removeAll();
+            }
+            // 驱动可能忽略目录参数，只保留明确属于所选目录的 schema，不回退到全局或会话默认值。
+            try (ResultSet rs = conn.getMetaData().getSchemas(catalog, null)) {
+                while (rs.next()) {
+                    if (catalog.equals(rs.getString("TABLE_CATALOG"))) {
+                        addSchema(result, rs.getString("TABLE_SCHEM"), false);
+                    }
+                }
+            } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
+                result.removeAll();
+            }
+            return result;
         }
         if (isZenithConnection(connection, conn)) {
             return zenithListSchemas(conn);
@@ -5430,7 +5477,7 @@ public final class DbxJdbcPlugin {
 
     private static String connectionKey(JsonNode connection) {
         String connectionString = optionalText(connection, "connection_string");
-        if (isPostgresJdbcUrl(connectionString)) connectionString = jdbcUrl(connection);
+        if (usesPostgresDatabaseRouting(connectionString)) connectionString = jdbcUrl(connection);
         String jdbcxSecurityKey = isJdbcxUrl(connectionString)
             ? "|jdbcxHighPrivilegeExtensions=" + jdbcxHighPrivilegeExtensionsEnabled(connection)
             : "";
@@ -5501,8 +5548,12 @@ public final class DbxJdbcPlugin {
         return jdbcUrlWithPasswordKey(url, optionalText(connection, "password"));
     }
 
-    private static boolean isPostgresJdbcUrl(String url) {
-        return url != null && url.startsWith("jdbc:postgresql:");
+    private static boolean isPanweiJdbcUrl(String url) {
+        return urlMatchesPrefix(url, "jdbc:panweidb:");
+    }
+
+    private static boolean usesPostgresDatabaseRouting(String url) {
+        return url != null && (url.startsWith("jdbc:postgresql:") || isPanweiJdbcUrl(url));
     }
 
     private static String postgresDatabase(JsonNode node) {
@@ -5511,8 +5562,8 @@ public final class DbxJdbcPlugin {
     }
 
     private static String postgresDatabaseUrl(String url, String database) {
-        if (!isPostgresJdbcUrl(url) || database == null) return url;
-        String prefix = "jdbc:postgresql:";
+        if (!usesPostgresDatabaseRouting(url) || database == null) return url;
+        String prefix = isPanweiJdbcUrl(url) ? url.substring(0, "jdbc:panweidb:".length()) : "jdbc:postgresql:";
         int queryStart = url.indexOf('?');
         String location = url.substring(prefix.length(), queryStart < 0 ? url.length() : queryStart);
         String authority = "";

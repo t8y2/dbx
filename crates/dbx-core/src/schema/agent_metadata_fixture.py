@@ -42,10 +42,18 @@ def handle(request):
         sessions[session] = params
         session_locks[session] = threading.Lock()
         cancelled[session] = threading.Event()
+        connect_info = root / 'connect-info.json'
+        if connect_info.exists():
+            result = json.loads(connect_info.read_text())
     elif method == 'close_session':
         if session in cancelled:
             cancelled[session].set()
         sessions.pop(session, None)
+    elif method == 'connection_info' and (root / 'connection-info-error').exists():
+        error = rpc_error((root / 'connection-info-error').read_text())
+    elif method == 'connection_info' and (root / 'connection-info.json').exists():
+        result = json.loads((root / 'connection-info.json').read_text())
+        result['databaseInfo']['currentDatabase'] = sessions[session]['database']
     elif method == 'list_databases':
         failure = root / 'list-error'
         if failure.exists():
@@ -108,6 +116,8 @@ def handle(request):
         result = [{'name': 'id', 'data_type': 'integer', 'is_nullable': True, 'is_primary_key': False,
                    'comment': "Column's comment"}, {'name': 'plain', 'data_type': 'integer', 'is_nullable': True,
                                                     'is_primary_key': False}]
+    elif method in ('list_indexes', 'list_foreign_keys'):
+        result = []
     elif method in ('execute_query', 'get_table_ddl'):
         with session_locks[session]:
             if method == 'get_table_ddl':

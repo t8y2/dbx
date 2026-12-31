@@ -10,7 +10,8 @@ import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { blankLineDeletionChanges, replaceSelectedEditorText } from "@/lib/editor/queryEditorTextEdits";
 import { queryEditorClipboardPasteChange } from "@/lib/editor/queryEditorClipboardPaste";
 import { buildSqlInConditionFromPasteSource, insertTextForSqlInCondition } from "@/lib/sql/sqlInListPaste";
-import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
+import { restoreMyBatisFragment } from "@/lib/sql/sqlParameters";
+import { restoreSqlFromSourcePaste, SQL_SOURCE_PASTE_MAX_LENGTH } from "@/lib/sql/sqlSourcePaste";
 import { convertSqlSelectionCase, type SqlSelectionCaseMode } from "@/lib/sql/sqlSelectionCase";
 import { convertToNextNamingStyle } from "@/lib/naming/namingStyleConverter";
 import { copySqlAsRichText } from "@/lib/sql/sqlRichText";
@@ -141,7 +142,9 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     try {
       const text = await readTextFromClipboard();
       if (!text) return;
-      const result = restoreSqlFromSourcePaste(text);
+      const restored = restoreSqlFromSourcePaste(text);
+      const sql = text.length > SQL_SOURCE_PASTE_MAX_LENGTH ? restored.sql : restoreMyBatisFragment(restored.sql, props.databaseType);
+      const result = { sql, changed: sql !== text };
       const selection = currentView.state.selection.main;
       currentView.dispatch({
         ...queryEditorClipboardPasteChange(result.sql, selection.from, selection.to),

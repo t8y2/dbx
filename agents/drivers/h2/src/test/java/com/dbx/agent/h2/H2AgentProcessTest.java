@@ -10,6 +10,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,6 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class H2AgentProcessTest {
@@ -56,6 +59,42 @@ class H2AgentProcessTest {
                 rpc.result(rpc.request("close_session", sessionParams(profile + "-second")));
                 rpc.result(rpc.request("close_session", sessionParams(profile + "-auto")));
             }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    @DisabledOnOs(OS.WINDOWS)
+    void filePoolRefillsWithTheDriverSelectedBeforeJarReplacement() throws Exception {
+        Path driver = tempDirectory.resolve("h2-custom.jar");
+        Path replacement = tempDirectory.resolve("replacement.jar");
+        try (var oldJar = H2AgentProcessTest.class.getResourceAsStream("/drivers/h2-2.1.214.jar");
+             var newJar = H2AgentProcessTest.class.getResourceAsStream("/drivers/h2-2.4.240.jar")) {
+            Files.copy(oldJar, driver);
+            Files.copy(newJar, replacement);
+        }
+
+        try (RpcProcess rpc = new RpcProcess(Path.of(System.getProperty("dbx.h2.agent.jar")))) {
+            JsonObject original = connectParams("original", "h2-custom");
+            original.addProperty("database", "file:" + tempDirectory.resolve("pooled-file"));
+            JsonArray drivers = new JsonArray();
+            drivers.add(driver.toString());
+            original.add("jdbc_driver_paths", drivers);
+            rpc.result(rpc.request("open_session", original));
+
+            Files.move(replacement, driver, StandardCopyOption.REPLACE_EXISTING);
+            JsonObject updated = original.deepCopy();
+            updated.addProperty("agentSessionId", "updated");
+            updated.addProperty("database", "mem:updated-driver");
+            rpc.result(rpc.request("open_session", updated));
+            Assertions.assertTrue(firstCell(rpc.result(rpc.request("execute_query",
+                queryParams("updated", "SELECT H2VERSION()")))).startsWith("2.4.240"));
+
+            JsonObject failed = rpc.request("execute_query", queryParams("original", "SELECT * FROM MISSING_TABLE"));
+            Assertions.assertTrue(failed.has("error"), failed.toString());
+
+            Assertions.assertTrue(firstCell(rpc.result(rpc.request("execute_query",
+                queryParams("original", "SELECT H2VERSION()")))).startsWith("2.1.214"));
         }
     }
 

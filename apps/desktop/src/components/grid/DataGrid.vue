@@ -326,6 +326,7 @@ import {
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
   dataGridRowHeight,
+  resolveDataGridRenderMode,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -1113,7 +1114,6 @@ const primaryKeyColumnNames = computed(() => {
 const columnIndexMap = computed(() => buildColumnIndexMap(indexes.value, primaryKeyColumnNames.value));
 const hideColumnHeaderActions = computed(() => settingsStore.editorSettings.hideColumnHeaderActions);
 const compactColumnHeaderActions = computed(() => hideColumnHeaderActions.value || settingsStore.editorSettings.compactColumnHeaderActions);
-const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
 const splitDataGridToolbar = computed(() => settingsStore.editorSettings.dataGridToolbarLayout === "split");
@@ -7097,6 +7097,7 @@ const displayRowModel = computed(() => {
 });
 
 const { displayRowCount, domRowIds, displayItemAt, domRowAt } = useDataGridRows(displayRowModel, rowItemFromDisplayRef);
+const dataGridRenderMode = computed(() => resolveDataGridRenderMode(settingsStore.editorSettings.dataGridRenderMode, displayRowCount.value, gridRowHeight.value));
 // Only operations that enumerate the entire display need this snapshot.
 const displayRowRefs = computed(() => displayRowModel.value.slice());
 
@@ -14986,6 +14987,21 @@ watch(
       ...(loadAllRowsLoopActive && appendRequestedLimit ? { loadAll: { requestedLimit: appendRequestedLimit, totalRowCount: !loadsSqlPages.value && totalRowCountIsExact.value ? (paginationTotalRowCount.value ?? displayedTotalRowCount.value) : undefined } } : {}),
     });
     if (appendCompletion) {
+      // 追加行跨过布局上限时，旧的 DOM 滚动容器会卸载。按原逻辑像素还原到新画布，
+      // 后续显式“加载全部并转到末行”仍可覆盖该位置。
+      if (useCanvasGridRows.value && !showTranspose.value && scrollerRef.value && !(scrollerRef.value instanceof HTMLElement)) {
+        const previous = gridScrollerElement();
+        if (previous) {
+          const { scrollTop, scrollLeft } = previous;
+          nextTick(() => {
+            const scroller = canvasScrollerElement();
+            if (!scroller || props.result !== result || !useCanvasGridRows.value || showTranspose.value) return;
+            scroller.scrollLeft = scrollLeft;
+            scroller.scrollTop = canvasDomScrollTop(scrollTop, scroller.clientHeight);
+            syncCanvasViewport();
+          });
+        }
+      }
       if (infiniteScrollEnabled.value || loadAllRowsLoopActive) {
         currentPage.value = appendCompletion.loadedPage;
         lastInfiniteScrollPage = Math.max(0, appendCompletion.loadedPage - 1);

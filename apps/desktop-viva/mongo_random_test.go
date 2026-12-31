@@ -1,0 +1,123 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"testing"
+)
+
+// Presses at random on the pages of a collection. DBX_VIVA_MONGO names the file of a
+// connection to a server whose content is of no use: this changes and deletes it.
+func TestRandomPressesOnDocuments(t *testing.T) {
+	library, file := os.Getenv("DBX_VIVA_LIBRARY"), os.Getenv("DBX_VIVA_MONGO")
+	if library == "" || file == "" {
+		t.Skip("DBX_VIVA_LIBRARY or DBX_VIVA_MONGO is not set")
+	}
+	before := []bool{onMac, ownTitlebar}
+	defer func() { onMac, ownTitlebar = before[0], before[1] }()
+	defer applyTheme(false)
+	defer func(p preferences) { prefs = p }(prefs)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connections, summaries, err := parseConnections(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seed := range uint64(40) {
+		alive := pressAtRandom(t, library, seed, connections, func(w *workspace) {
+			w.connections = append([]connection{}, summaries...)
+			prefs.DocumentView = []string{"document", tableDocuments}[seed%2]
+			at := target{ConnectionID: summaries[0].ID, Database: "rsdb"}
+			name := []string{"a", "missing"}[seed/2%2]
+			w.openDocuments(objectRequest{target: at, Name: name, Kind: collectionKind, TableType: "TABLE"}, false)
+		})
+		if !alive {
+			return
+		}
+	}
+}
+
+func TestDocumentsAreKeptBetweenRuns(t *testing.T) {
+	w := &workspace{}
+	page := newDocumentsPage(w, objectRequest{target: target{ConnectionID: "m", Database: "shop"}, Name: "orders", Kind: collectionKind, TableType: "VIEW"})
+	page.find.set(`{ a: 1 }`)
+	page.filters, page.view = false, documentGrid
+	data, _ := json.Marshal(saveTab(page))
+	var saved savedTab
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	again, ok := w.reopen(saved).(*documentsPage)
+	if !ok || again.object != page.object || again.typed() != page.typed() || again.view != documentGrid || again.asked {
+		t.Errorf("the tab comes back as %+v", again)
+	}
+}
+
+func TestDraftsOfDocuments(t *testing.T) {
+	set := resultSet{result: queryResult{Columns: []string{"_id", "a", "b"}, Rows: [][]value{
+		{{kind: textValue, text: "x"}, {kind: numberValue, text: "1"}, {kind: jsonValue, text: `{"c":1}`, shown: `{"c": 1}`}},
+	}}}
+	page := &documentsPage{rows: &queryTab{}}
+	page.rows.results.results = []*statementResult{{statementRun: statementRun{result: set.result}}}
+	set.describe(page.source())
+	if set.canEdit(at(0, 0)) || !set.canEdit(at(0, 1)) {
+		t.Error("only the _id of a stored document is given")
+	}
+	set.commit(area(0, 1, 0, 1), "7")
+	set.clear(area(0, 2, 0, 2))
+	set.clone([]int{0})
+	set.commit(area(1, 1, 1, 1), "2")
+	changes := mongoDrafts(&set, "t", mongoSource{})
+	got, _ := json.Marshal(struct{ Cells, Added any }{changes.Cells, changes.Added})
+	want := `{"Cells":[{"row":0,"column":1,"value":7},{"row":0,"column":2,"value":null}],"Added":[{"values":["x",2,null],"copyOf":0,"edited":[1,2]}]}`
+	if string(got) != want {
+		t.Errorf("the drafts are %s", got)
+	}
+}
+
+// typeInto types keys, of which "<" is Backspace, as the field sees them one at a time.
+func typeInto(text string, from, to int, keys string) string {
+	now := []rune(text)
+	for _, key := range keys {
+		was := now
+		if key == '<' {
+			from = max(from-1, 0)
+			now = slices.Concat(was[:from], was[to:])
+		} else {
+			now = slices.Concat(was[:from], []rune{key}, was[to:])
+			from++
+		}
+		to = from
+		if closed, start, end, ok := closeTyped(was, now, from); ok {
+			now, from, to = []rune(closed), start, end
+		}
+	}
+	return string(now)
+}
+
+func TestTypingIntoADocumentField(t *testing.T) {
+	for _, test := range []struct {
+		text     string
+		from, to int
+		keys     string
+		want     string
+	}{
+		{"", 0, 0, `{"customer.city": "Lyon"}`, `{"customer.city": "Lyon"}`},
+		{"", 0, 0, `{"customer.city": "Lyon"`, `{"customer.city": "Lyon"}`},
+		{"{}", 0, 2, `{"total":-1`, `{"total":-1}`},
+		{"", 0, 0, `{a: {$in: [1, 2]}}`, `{a: {$in: [1, 2]}}`},
+		{"", 0, 0, `{a: ObjectId("1")`, `{a: ObjectId("1")}`},
+		{"", 0, 0, `{"<`, `{}`},
+		{"", 0, 0, `{"a{b'c"`, `{"a{b'c"}`},
+		{"{a}", 1, 1, `"`, `{"a}`},
+		{"{ab}", 2, 2, `'`, `{a'b}`},
+		{"{a: 1}", 4, 5, `[`, `{a: [1]}`},
+	} {
+		if got := typeInto(test.text, test.from, test.to, test.keys); got != test.want {
+			t.Errorf("%s typed into %s gives %s, want %s", test.keys, test.text, got, test.want)
+		}
+	}
+}

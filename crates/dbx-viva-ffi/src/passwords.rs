@@ -46,6 +46,10 @@ const OPENING: &[&str] = &[
     "objects.list",
     "objects.databases",
     "roles.list",
+    "mongo.change",
+    "mongo.page",
+    "mongo.count",
+    "mongo.save",
     "server.status",
     "server.sessions",
 ];

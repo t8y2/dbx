@@ -68,6 +68,10 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 			}
 		}
 	}
+	if n.of == collectionKind {
+		s.workspace.openDocuments(n.request(), another)
+		return
+	}
 	s.keepOpened(n, s.workspace.openTable(n.request(), ""))
 }
 
@@ -80,7 +84,7 @@ func (s *sidebar) openSource(n *treeNode) {
 }
 
 func (s *sidebar) newQuery(n *treeNode) {
-	if n.kind == objectNode && n.of.opensData() {
+	if n.kind == objectNode && n.of.opensData() && n.of != collectionKind {
 		s.ask(n, "tree.select", n.request(), func(sql string) { s.openTab(n, "", sql) })
 		return
 	}
@@ -155,6 +159,9 @@ func (s *sidebar) locateIn(n *treeNode, at target, object treeObject) {
 		case databaseNode:
 			if at.Schema != "" {
 				return n.find(schemaNode, at.Schema)
+			}
+			if object.Kind == collectionKind {
+				return n.find(objectNode, object.Name)
 			}
 			return n.find(groupNode, groupLabels[object.Kind])
 		case schemaNode:

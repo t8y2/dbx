@@ -103,7 +103,7 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 					if then != nil {
 						then()
 					}
-					if n.of == columnDetail && slices.Contains(profile.TableGroups, objectIndexKind) {
+					if n.of == columnDetail && databaseType != "mongodb" && slices.Contains(profile.TableGroups, objectIndexKind) {
 						t.markColumns(n)
 					}
 				}
@@ -156,6 +156,9 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		}
 		return nodes, err
 	case databaseNode:
+		if databaseType == "mongodb" {
+			return t.fetchObjects(n, 0)
+		}
 		var nodes []*treeNode
 		if profile.Schemas {
 			var schemas []treeSchema

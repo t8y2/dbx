@@ -3,8 +3,10 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::mongo_script;
 use crate::query;
 use crate::roles;
 use crate::server;
@@ -143,6 +145,15 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "source.read" => with(params, |request| session.read_source(request)),
         "source.statements" => with(params, |edited| session.source_statements(edited)),
         "tree.disconnect" => with(params, |target| session.disconnect(target)),
+        "mongo.page" => with(params, |request| session.mongo_page(request)),
+        "mongo.count" => with(params, |request| session.mongo_count(request)),
+        "mongo.plan" => with(params, |request| session.plan_mongo(request)),
+        "mongo.save" => with(params, |request| session.save_mongo(request)),
+        "mongo.complete" => with(params, |request: Value| mongo_script::call::<Value>("complete", &request)),
+        "mongo.format" => with(params, |request: Value| mongo_script::call::<Value>("formatQuery", &request)),
+        "mongo.document" => with(params, |request: Value| mongo_script::call::<Value>("document", &request)),
+        "mongo.json" => with(params, |request: Value| mongo_script::call::<Value>("pageJson", &request)),
+        "mongo.change" => with(params, |change| session.change_mongo(change)),
         "table.open" => with(params, |request| session.open_table(request)),
         "table.overview" => with(params, |request| session.table_overview(request)),
         "table.rows" => with(params, |request| session.table_rows(request)),

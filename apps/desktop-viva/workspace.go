@@ -95,6 +95,7 @@ type workspace struct {
 	toaster      ui.Toaster
 	changes      changes
 	routine      routineDialog
+	mongo        mongoParts
 	admin        adminForms
 	height       float32 // of the window, for dialogs that fill it
 
@@ -210,6 +211,7 @@ func (w *workspace) view() {
 	w.declareDataTransfer()
 	w.gate.declare(w)
 	w.admin.declare(w)
+	w.mongo.declare()
 	w.changes.declare(w)
 	w.routine.declare(w)
 	// What a connection asks is over the dialog that opened it.

@@ -60,6 +60,9 @@ func (t *trace) record(w *workspace) {
 		return
 	}
 	tab := w.tab()
+	if page, ok := w.page().(*documentsPage); ok {
+		tab = page.rows
+	}
 	if tab == nil || tab.results.current() == nil {
 		t.write(tracedTabs(w))
 		return
@@ -73,7 +76,7 @@ func (t *trace) record(w *workspace) {
 	set := &view.set
 	state := tracedTabs(w)
 	state = tracedState{
-		Tabs: state.Tabs, Active: state.Active,
+		Tabs: state.Tabs, Active: state.Active, Tree: state.Tree, TreeScroll: state.TreeScroll,
 		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: current.ExecutedSQL,
 		Scroll: [2]float32{view.grid.Scroll.OffsetX, view.grid.Scroll.Offset}, Pending: set.pending(),
 	}
@@ -113,10 +116,6 @@ func (t *trace) record(w *workspace) {
 		state.Widths = append(state.Widths, column.Width)
 	}
 	state.Origin = view.origin()
-	state.Tree = w.sidebar.traced()
-	if w.sidebar.tree.Scroll != nil {
-		state.TreeScroll = w.sidebar.tree.Scroll.Offset
-	}
 	t.write(state)
 }
 
@@ -127,6 +126,10 @@ func tracedTabs(w *workspace) (state tracedState) {
 	}
 	for _, tab := range w.shownTabs() {
 		state.Tabs = append(state.Tabs, fullTitle(tab))
+	}
+	state.Tree = w.sidebar.traced()
+	if w.sidebar.tree.Scroll != nil {
+		state.TreeScroll = w.sidebar.tree.Scroll.Offset
 	}
 	return state
 }

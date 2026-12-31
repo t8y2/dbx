@@ -64,6 +64,7 @@ var connectionKinds = []connectionKind{
 	{"rqlite", "RQLite", "rqlite", lightweight, 4001, "", "", "http://user:password@host:4001"},
 	{"turso", "Turso", "turso", lightweight, 443, "", "", "https://[your-db]-[org].turso.io"},
 
+	{"mongodb", "MongoDB", "mongodb", documents, 27017, "", "", "mongodb://user:password@host:port/database"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
 
 	{"questdb", "QuestDB", "questdb", timeSeries, 8812, "questdb", "", postgresURL},
@@ -119,7 +120,9 @@ func (k *connectionKind) hasClearPassword() bool {
 	return k.isType("mysql") && !k.is("doris", "selectdb", "oceanbase")
 }
 
-func (k *connectionKind) hasParameters() bool { return !k.isType("sqlite", "manticoresearch", "turso") }
+func (k *connectionKind) hasParameters() bool {
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb")
+}
 
 // hasDatabase reports whether the form asks for a database.
 func (k *connectionKind) hasDatabase() bool { return !k.isFile() && !k.isType("turso") }
@@ -137,7 +140,9 @@ func (k *connectionKind) hasConnectionLimit() bool {
 	return k.isType("mysql") && !k.is("doris", "selectdb", "starrocks")
 }
 
-func (k *connectionKind) hasIdleTimeout() bool { return k.isType("mysql", "manticoresearch") }
+func (k *connectionKind) hasIdleTimeout() bool {
+	return k.isType("mysql", "manticoresearch", "mongodb")
+}
 
 func (k *connectionKind) choosesDatabases() bool { return !k.isType("turso") }
 

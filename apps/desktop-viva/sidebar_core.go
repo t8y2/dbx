@@ -39,7 +39,7 @@ const (
 
 // opensData reports whether a click on an object of the kind shows its rows.
 func (kind objectKind) opensData() bool {
-	return kind == tableKind || kind == viewKind || kind == materializedViewKind
+	return kind == tableKind || kind == viewKind || kind == materializedViewKind || kind == collectionKind
 }
 
 // hasSource reports whether the core returns the statement that creates the object.

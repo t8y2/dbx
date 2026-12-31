@@ -40,6 +40,7 @@ type connectionDialog struct {
 	task      int // tells the reply of the last test or save from one it replaced
 	busy      dialogWork
 	group     string // that a new connection goes in
+	byURL     bool   // a MongoDB server is entered as a connection string
 	showNotes bool   // of all connections, in the sidebar
 	tested    []byte // the connection that its information is about
 	outcome   string // what the last work said
@@ -121,6 +122,7 @@ func (w *workspace) fillDialog(id string) {
 
 func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
 	d.kind, d.config, d.tab = kind, config, basicTab
+	d.byURL = config.ConnectionString != ""
 	d.fieldStates, d.custom = newFieldStates(), new(ui.ColorPickerState)
 	d.tested, d.showNotes = config.tested(), prefs.ConnectionNotes
 	d.protects = config.Production || len(config.ProductionDatabases) > 0
@@ -172,6 +174,9 @@ func (d *connectionDialog) ready() (connectionDraft, error) {
 	}
 	config := d.config
 	config.Info = d.verified()
+	if d.kind.isMongo() {
+		config.completeMongo(d.byURL)
+	}
 	config.Layers = append([]transportLayer{}, d.config.Layers...)
 	config.ProductionDatabases = append([]string{}, d.config.ProductionDatabases...)
 	if err := config.complete(); err != nil {

@@ -27,7 +27,9 @@ type connectionConfig struct {
 	Password      string `json:"password"`
 	SavePassword  bool   `json:"save_password"`
 	Database      string `json:"database"`
-	Color         string `json:"color"`
+	// ConnectionString says everything in place of the fields, for MongoDB.
+	ConnectionString string `json:"connection_string"`
+	Color            string `json:"color"`
 	// Info is what the server said about itself when the connection was last tested.
 	Info *databaseInfo `json:"database_info"`
 

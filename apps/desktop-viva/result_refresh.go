@@ -62,6 +62,9 @@ func (p *resultPane) tick(now time.Duration) {
 
 // typing reports conditions of a table that were not applied yet. A refresh would.
 func (p *resultPane) typing() bool {
+	if documents := p.tab.documents; documents != nil {
+		return documents.query != documents.typed()
+	}
 	table := p.tab.table
 	return table != nil && table.query != tableQuery{table.where.text(), table.order.text()}
 }

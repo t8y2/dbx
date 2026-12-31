@@ -93,12 +93,11 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 		})
 		return
 	}
-	request := saveRequest{target: result.at, Changes: set.changes(), Confirmed: confirmed}
+	save := p.saver(result, confirmed)
 	p.problem.message = ""
 	p.saving, set.saving = true, true
-	core := p.tab.workspace.core
 	p.load(func() func() {
-		reply, err := core.save(request)
+		reply, err := save()
 		return func() {
 			p.tab.workspace.historyChanged()
 			p.saving, set.saving = false, false
@@ -114,6 +113,35 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 			}
 		}
 	})
+}
+
+// saver is what writes the drafts of a result to the database. It runs in the background.
+func (p *resultPane) saver(result *statementResult, confirmed bool) func() (saveReply, error) {
+	core := p.tab.workspace.core
+	if documents := p.tab.documents; documents != nil {
+		change := documents.changes(result)
+		change.Confirmed = confirmed
+		return func() (reply saveReply, err error) {
+			err = core.call("mongo.save", change, &reply)
+			return reply, err
+		}
+	}
+	request := saveRequest{target: result.at, Changes: result.grid.set.changes(), Confirmed: confirmed}
+	return func() (saveReply, error) { return core.save(request) }
+}
+
+// previewer is what tells the statements that a save would run.
+func (p *resultPane) previewer(result *statementResult) func() (saveReply, error) {
+	core := p.tab.workspace.core
+	if documents := p.tab.documents; documents != nil {
+		change := documents.changes(result)
+		return func() (reply saveReply, err error) {
+			err = core.call("mongo.plan", change, &reply)
+			return reply, err
+		}
+	}
+	request := saveRequest{target: result.at, Changes: result.grid.set.changes()}
+	return func() (saveReply, error) { return core.previewSave(request) }
 }
 
 // rollback drops the drafts and reads the rows again.
@@ -139,11 +167,11 @@ func (p *resultPane) refreshPreview() {
 	if !preview.open || result == nil || result.grid.set.pending() == 0 {
 		return
 	}
-	request := saveRequest{target: result.at, Changes: result.grid.set.changes()}
-	revision, core := preview.revision, p.tab.workspace.core
+	write := p.previewer(result)
+	revision := preview.revision
 	preview.loading = true
 	p.tab.workspace.background.run(func() func() {
-		reply, err := core.previewSave(request)
+		reply, err := write()
 		return func() {
 			if p.preview.revision != revision {
 				return

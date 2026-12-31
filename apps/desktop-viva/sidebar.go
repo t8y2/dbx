@@ -392,7 +392,7 @@ func (s *sidebar) shortcuts(area ui.Box) {
 		s.contents.disconnect(n)
 		s.stale = true
 	}
-	if area.Shortcut(ui.Primary|gfx.ModifierShift, "d") && n.kind == objectNode && n.of.opensData() {
+	if area.Shortcut(ui.Primary|gfx.ModifierShift, "d") && n.kind == objectNode && n.of.opensData() && n.of != collectionKind {
 		s.openSource(n)
 	}
 	if area.Shortcut(ui.Primary, "c") {
@@ -400,6 +400,9 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	}
 	if area.Shortcut(0, "f5") {
 		ui.After(func() { s.refresh(n) })
+	}
+	if area.Shortcut(0, "f2") && n.object.ordinary() && n.kind == objectNode && n.of == collectionKind {
+		s.workspace.renameCollection(n.request())
 	}
 	if len(s.picks.ids) > 0 && area.Shortcut(0, "escape") {
 		s.picks.clear()

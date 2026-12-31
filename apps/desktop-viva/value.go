@@ -27,6 +27,8 @@ type value struct {
 	kind valueKind
 	text string
 	json string // of an arrayValue, for DBX core
+	// shown is what the grid shows for the value when that is not its text.
+	shown string
 }
 
 func (v value) String() string {

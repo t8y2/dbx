@@ -30,6 +30,11 @@ func (c *connectionConfig) failure(message string, profiles []transportLayer) st
 }
 
 func (c *connectionConfig) explain(message string) string {
+	if c.DatabaseType == "mongodb" {
+		if advice := mongoAdvice(message); advice != "" {
+			return message + "\n\n" + advice
+		}
+	}
 	if c.DatabaseType != "mysql" {
 		return message
 	}

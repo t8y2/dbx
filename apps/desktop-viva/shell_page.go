@@ -122,6 +122,8 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenTable(saved)
 	case searchKind:
 		tab = w.reopenSearch(saved)
+	case documentsKind:
+		tab = w.reopenDocuments(saved)
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
 		tab = w.reopenPage(saved)
 	default:
@@ -163,6 +165,8 @@ func kindIcon(kind tabKind) gfx.Icon {
 	switch kind {
 	case dataKind:
 		return lucide.Table
+	case documentsKind:
+		return lucide.Table
 	case structureKind:
 		return lucide.PencilRuler
 	case searchKind:
@@ -179,6 +183,8 @@ func kindLabel(kind tabKind) string {
 	switch kind {
 	case dataKind:
 		return "Table"
+	case documentsKind:
+		return "MongoDB"
 	case structureKind:
 		return "Edit Structure"
 	case searchKind:

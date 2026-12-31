@@ -58,7 +58,7 @@ func (p *resultPane) declareStatus(r *statementResult) {
 		}
 		sql := strings.Join(strings.Fields(r.ExecutedSQL), " ")
 		prefix := ""
-		if r.CountSQL != "" && p.tab.table == nil {
+		if r.CountSQL != "" && p.tab.table == nil && p.tab.documents == nil {
 			prefix = "Current page SQL: "
 		}
 		page := ui.CurrentPage()
@@ -89,6 +89,9 @@ func duration(ms float64) string {
 func (p *resultPane) declareTotal(r *statementResult) {
 	if r.CountSQL == "" {
 		return
+	}
+	if r.estimate > 0 && !r.counted {
+		ui.Text(fmt.Sprintf("(~%d)", r.estimate)).FontSize(12).Color(mutedInk)
 	}
 	text := "(count total rows)"
 	switch {

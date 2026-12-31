@@ -83,7 +83,7 @@ var objectIcons = map[objectKind]nodeIcon{
 	procedureKind: {&lucide.ScrollText, blue500}, functionKind: {&lucide.Braces, amber500}, triggerKind: {&lucide.Zap, orange300},
 	eventKind: {&lucide.Clock, orange400}, sequenceKind: {&lucide.ListTree, emerald}, objectIndexKind: {&lucide.Key, amber400},
 	synonymKind: {&lucide.Link2, sky}, packageKind: {&lucide.Package, cyan500}, packageBodyKind: {&lucide.FileCode, cyan400},
-	typeObjectKind: {&lucide.Braces, violet500},
+	typeObjectKind: {&lucide.Braces, violet500}, collectionKind: {&lucide.Table, green400},
 }
 
 var detailGroupIcons = map[objectKind]nodeIcon{

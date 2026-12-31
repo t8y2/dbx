@@ -24,6 +24,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareQueryMenu(row, n)
 		return
 	}
+	if s.declareMongoMenu(row, n) {
+		return
+	}
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {
 		if s.selected != n {
 			s.selected = n
@@ -142,11 +145,14 @@ func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
 
 // droppable reports whether the core writes the statement that drops what the node is.
 func (s *sidebar) droppable(n *treeNode) bool {
+	if s.isMongo(n) {
+		return s.mongoDroppable(n)
+	}
 	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n)
 }
 
 func (s *sidebar) drop(n *treeNode) {
-	if !s.dropPlace(n) {
+	if !s.dropMongo(n) && !s.dropPlace(n) {
 		s.alter(n, dropAction)
 	}
 }

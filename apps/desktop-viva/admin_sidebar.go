@@ -208,6 +208,12 @@ func (s *sidebar) administered(n *treeNode) bool {
 
 // adminItems are the entries of a node's menu that create and change what it stands for.
 func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
+	if n.kind == connectionNode && s.isMongo(n) && s.connected(n) {
+		if menu.Item("Create Database").Icon(lucide.Plus).Clicked() {
+			ui.After(func() { s.workspace.createMongoDatabase(n.at.ConnectionID) })
+		}
+		return
+	}
 	if !s.administered(n) {
 		return
 	}

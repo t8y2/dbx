@@ -20,6 +20,7 @@ use dbx_core::db_admin_sql::{
     build_empty_table_sql, build_truncate_table_sql,
 };
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
+use dbx_core::mongo_ops;
 use dbx_core::schema;
 use dbx_core::sql_dialect::{TableDataSelectSqlOptions, build_table_data_select_sql_with_database};
 use serde::{Deserialize, Serialize};
@@ -144,16 +145,19 @@ impl Session {
     pub(crate) fn tree_databases(&self, target: Target) -> Result<Vec<TreeDatabase>, String> {
         let config = self.connection(&target.connection_id)?;
         let id = target.connection_id;
+        let mongo = config.db_type == DatabaseType::MongoDb;
         let (databases, settings) = self.run(move |state| async move {
-            Ok((schema::list_databases_core(&state, &id).await?, editor_settings(&state).await?))
+            let databases = if mongo {
+                mongo_ops::mongo_list_databases_core(&state, &id).await?
+            } else {
+                schema::list_databases_core(&state, &id).await?.into_iter().map(|database| database.name).collect()
+            };
+            Ok((databases, editor_settings(&state).await?))
         })?;
         let pins = settings.get("sidebarPinDefaultDatabase").and_then(Value::as_bool) != Some(false);
         let default = config.database.clone().unwrap_or_default();
-        let mut names: Vec<String> = databases
-            .into_iter()
-            .map(|database| database.name)
-            .filter(|name| !name.trim().is_empty() && shows_database(&config, name))
-            .collect();
+        let mut names: Vec<String> =
+            databases.into_iter().filter(|name| !name.trim().is_empty() && shows_database(&config, name)).collect();
         names.sort_by(|a, b| natural_order(a, b));
         Ok(names
             .into_iter()
@@ -185,6 +189,9 @@ impl Session {
 
     pub(crate) fn tree_objects(&self, request: ObjectsRequest) -> Result<ObjectPage, String> {
         let config = self.connection(&request.target.connection_id)?;
+        if config.db_type == DatabaseType::MongoDb {
+            return self.mongo_collections(request.target);
+        }
         let database_type = database_type(&config);
         let roots = pages_table_roots(&database_type);
         let ObjectsRequest { target, kinds, offset } = request;
@@ -238,6 +245,9 @@ impl Session {
     }
 
     pub(crate) fn tree_columns(&self, request: ObjectRequest) -> Result<Vec<ColumnInfo>, String> {
+        if self.is_mongo(&request.target.connection_id)? {
+            return self.mongo_fields(request);
+        }
         let schema = self.query_schema(&request.target)?;
         let ObjectRequest { target, name, .. } = request;
         self.run(move |state| async move {
@@ -451,6 +461,36 @@ fn object_page(mut objects: Vec<TreeObject>, offset: usize, roots: bool) -> Obje
     ObjectPage { objects, next_offset: Some(offset + PAGE_SIZE) }
 }
 
+impl ObjectPage {
+    /// A list that is not read in pages.
+    pub(crate) fn all(objects: Vec<TreeObject>) -> Self {
+        Self { objects, next_offset: None }
+    }
+}
+
+impl TreeObject {
+    /// A collection of MongoDB, a view on some, or a time series.
+    pub(crate) fn collection(name: String, kind: &str) -> Self {
+        let table_type = match kind {
+            "view" => "VIEW",
+            "timeseries" => "TIMESERIES",
+            _ => "TABLE",
+        };
+        Self {
+            name,
+            kind: "COLLECTION".into(),
+            schema: None,
+            comment: None,
+            signature: None,
+            table_type: Some(table_type.into()),
+            type_kind: None,
+            has_members: false,
+            parent_name: None,
+            invalid: false,
+        }
+    }
+}
+
 impl From<TableInfo> for TreeObject {
     fn from(table: TableInfo) -> Self {
         Self {
@@ -572,7 +612,7 @@ fn profile(database_type: &str) -> TreeProfile {
         _ => ROUTINES,
     };
     let listed = !matches!(database_type, "influxdb" | "influxdb3" | "victoriametrics" | "hbase" | "salesforce");
-    let related = listed && !matches!(database_type, "clickhouse" | "manticoresearch" | "questdb");
+    let related = listed && !matches!(database_type, "clickhouse" | "manticoresearch" | "questdb" | "mongodb");
     let constrained = matches!(
         database_type,
         "oracle" | "oceanbase-oracle" | "kingbase" | "vastbase" | "opengauss" | "postgres" | "sqlserver"

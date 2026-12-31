@@ -18,6 +18,7 @@ type connectionURL struct {
 	username, password string
 	database, params   string
 	ssl                bool
+	connectionString   string // in which a MongoDB server is stored
 }
 
 // urlSchemes are the kinds by the scheme of their URLs, from connectionUrl.ts.
@@ -73,6 +74,9 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 		return connectionURL{}, errors.New("Invalid connection URL")
 	}
 	scheme = strings.ToLower(scheme)
+	if mongo, ok := parseMongoURL(scheme + "://" + rest); ok {
+		return mongo, nil
+	}
 	kind := kindOfScheme(scheme, chosen)
 	if kind == nil {
 		return connectionURL{}, fmt.Errorf("Unsupported connection URL scheme: %s", scheme)
@@ -206,6 +210,7 @@ func (u *connectionURL) apply(config *connectionConfig) {
 	if !same || u.username != "" || u.password != "" {
 		config.Username, config.Password = u.username, u.password
 	}
+	config.ConnectionString = u.connectionString
 	config.Name = firstText(u.name, config.Name)
 }
 
@@ -232,6 +237,8 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		scheme, tls = "clickhouse", "secure=1"
 	case kind.isType("rqlite"):
 		scheme = "http"
+	case kind.isMongo():
+		scheme, tls = "mongodb", "tls=true"
 	case kind.isType("opengauss"):
 		scheme = "jdbc:opengauss"
 	default:
@@ -243,7 +250,7 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 			return slices.Contains(names, strings.ToLower(p.key))
 		})
 	}
-	if c.SSL && tls != "" && !has("sslmode", "ssl", "ssl-mode", "require_ssl", "usessl", "secure") {
+	if c.SSL && tls != "" && !has("sslmode", "ssl", "ssl-mode", "require_ssl", "usessl", "secure", "tls") {
 		if params != "" {
 			params += "&"
 		}

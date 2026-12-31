@@ -109,6 +109,7 @@ type drafts struct {
 type addedRow struct {
 	values  []value
 	touched bool
+	copyOf  int // the row of the result it was copied from, counted from one
 }
 
 // resultSet is a result with its drafts and what is known of the table it came from.
@@ -298,7 +299,7 @@ func (set *resultSet) dirty(cell datagrid.Cell) bool {
 }
 
 func (set *resultSet) canEdit(cell datagrid.Cell) bool {
-	return set.takesInput(set.column(cell.Column)) && !set.deleted(cell.Row) && !set.shortened(cell)
+	return set.takesInput(set.column(cell.Column)) && !set.deleted(cell.Row) && !set.shortened(cell) && !set.names(cell)
 }
 
 // takesInput reports whether the cells of a column of the result can be changed.

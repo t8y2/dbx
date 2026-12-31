@@ -1,0 +1,192 @@
+//! What only the web client knows of MongoDB: how it shows a document in a grid, what it
+//! makes of what is typed there, and how it reads and completes a query. It runs as the
+//! web client's own code, bundled in js/mongo.js.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::LazyLock;
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+use rquickjs::{CatchResultExt, CaughtError, Context, Function, Object, Runtime};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const SOURCE: &str = include_str!("../js/mongo.js");
+const TIMEOUT: Duration = Duration::from_secs(30);
+const MEMORY: usize = 1 << 30;
+
+struct Call {
+    function: &'static str,
+    request: String,
+    reply: Sender<Result<String, String>>,
+}
+
+/// The one engine, on a thread of its own: it keeps the script, which takes longer to load
+/// than a completion may.
+static ENGINE: LazyLock<Sender<Call>> = LazyLock::new(|| {
+    let (calls, waiting) = channel::<Call>();
+    let run = move || {
+        let until = Rc::new(Cell::new(Instant::now() + TIMEOUT));
+        let engine = Engine::new(until.clone());
+        for call in waiting {
+            until.set(Instant::now() + TIMEOUT);
+            let reply =
+                engine.as_ref().map_err(Clone::clone).and_then(|engine| engine.call(call.function, call.request));
+            let _ = call.reply.send(reply); // nobody waits when the session is closing
+        }
+    };
+    // A document can be nested deeper than a stack of the usual size may allow.
+    let started = std::thread::Builder::new().name("mongo script".into()).stack_size(8 << 20).spawn(run);
+    if let Err(error) = started {
+        eprintln!("The MongoDB script does not start: {error}");
+    }
+    calls
+});
+
+struct Engine {
+    context: Context,
+    _runtime: Runtime,
+}
+
+impl Engine {
+    fn new(until: Rc<Cell<Instant>>) -> Result<Self, String> {
+        let runtime = Runtime::new().map_err(|error| error.to_string())?;
+        runtime.set_max_stack_size(6 << 20);
+        runtime.set_memory_limit(MEMORY);
+        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= until.get())));
+        let context = Context::full(&runtime).map_err(|error| error.to_string())?;
+        context.with(|ctx| {
+            // The bundle declares its name with var, which only shows outside of a module.
+            ctx.eval::<(), _>(SOURCE).catch(&ctx).map_err(|error| error.to_string())
+        })?;
+        Ok(Self { context, _runtime: runtime })
+    }
+
+    fn call(&self, function: &str, request: String) -> Result<String, String> {
+        self.context.with(|ctx| {
+            let run = || {
+                let script: Object = ctx.globals().get("mongo")?;
+                let function: Function = script.get(function)?;
+                let request: rquickjs::Value = ctx.json_parse(request)?;
+                let reply: rquickjs::Value = function.call((request,))?;
+                ctx.json_stringify(reply)?.map_or_else(|| Ok("null".to_string()), |text| text.to_string())
+            };
+            run().catch(&ctx).map_err(|error| match error {
+                CaughtError::Exception(thrown) => thrown.message().unwrap_or_default(),
+                error => error.to_string(),
+            })
+        })
+    }
+}
+
+/// Call a function of the script.
+pub(crate) fn call<T: DeserializeOwned>(function: &'static str, request: &impl Serialize) -> Result<T, String> {
+    let request = serde_json::to_string(request).map_err(|error| error.to_string())?;
+    let (reply, waiting) = channel();
+    let stopped = |_| "The MongoDB script has stopped".to_string();
+    ENGINE.send(Call { function, request, reply }).map_err(|_| stopped(()))?;
+    let reply = waiting.recv().map_err(|_| stopped(()))??;
+    serde_json::from_str(&reply).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn the_script_is_made_from_the_sources_as_they_are() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let header: Vec<_> = SOURCE.lines().map_while(|line| line.strip_prefix("// ")).collect();
+        let [_, hash, sources @ ..] = header.as_slice() else { panic!("the script has no header") };
+        let mut found = Sha256::new();
+        for source in sources {
+            found.update(std::fs::read(root.join(source)).unwrap());
+        }
+        let found = format!("sha256 {:x}", found.finalize());
+        assert_eq!(
+            *hash, found,
+            "The web client's MongoDB code has changed: run crates/dbx-viva-ffi/js/build-mongo.mjs"
+        );
+    }
+
+    #[test]
+    fn conditions_are_read_as_in_the_web_client() {
+        let query = |filter: &str, sort: &str| -> Result<Value, String> {
+            let request = json!({"collection": "a b", "filter": filter, "filters": true, "structured": null, "sort": sort, "skip": 100, "limit": 50});
+            call("query", &request)
+        };
+        let read = query("{ _id: ObjectId('65f0c0ffee00000000000001'), n: {$gt: 1} }", "{ at: -1 }").unwrap();
+        assert_eq!(read["filter"], r#"{"_id":{"$oid":"65f0c0ffee00000000000001"},"n":{"$gt":1}}"#);
+        assert_eq!(read["sortedBy"], json!({"column": "at", "descending": true}));
+        assert_eq!(
+            read["preview"],
+            r#"db.getCollection("a b").find({"_id":ObjectId("65f0c0ffee00000000000001"),"n":{"$gt":1}}).sort({"at":-1}).skip(100).limit(50)"#
+        );
+        assert_eq!(query("{}", "").unwrap().get("filter"), None);
+        assert!(query("{ a: ", "").is_err());
+    }
+
+    #[test]
+    fn changes_keep_the_types_of_the_document() {
+        let documents = json!([{"_id": {"$oid": "65f0c0ffee00000000000001"}, "n": 1, "big": 2, "price": "1.50", "gone": 1, "nested": {"a": 1}}]);
+        let typed = json!([{"_id": {"$oid": "65f0c0ffee00000000000001"}, "n": {"$numberInt": "1"}, "big": {"$numberLong": "2"},
+            "price": {"$numberDecimal": "1.50"}, "gone": {"$numberInt": "1"}, "nested": {"a": {"$numberInt": "1"}}}]);
+        let columns = json!(["_id", "n", "big", "price", "gone", "nested"]);
+        let cell = |column: i32, value: Value| json!({"row": 0, "column": column, "value": value});
+        let request = json!({"collection": "t", "columns": columns, "documents": documents, "typed": typed,
+            "cells": [cell(1, json!(7)), cell(2, json!("9007199254740993")), cell(3, json!("2.750")), cell(4, Value::Null)],
+            "deleted": [0], "added": [{"values": ["", 1, null, {"$null": true}, "", "{\"a\": 2}"]}]});
+        let plan: Value = call("plan", &request).unwrap();
+        let update: Value = serde_json::from_str(plan["operations"][0]["document"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            update,
+            json!({"$set": {"n": {"$numberInt": "7"}, "big": {"$numberLong": "9007199254740993"}, "price": {"$numberDecimal": "2.750"}}, "$unset": {"gone": ""}})
+        );
+        assert_eq!(plan["operations"][1]["delete"], r#"{"$oid":"65f0c0ffee00000000000001"}"#);
+        assert_eq!(plan["statements"][1], r#"db.t.deleteOne({_id: ObjectId("65f0c0ffee00000000000001")})"#);
+        assert_eq!(plan["operations"][2]["insert"], r#"{"n":1,"price":null,"gone":"","nested":{"a":2}}"#);
+    }
+
+    #[test]
+    fn what_was_not_edited_keeps_its_type() {
+        let page = json!({"documents": [{"_id": {"k": 1}, "o": {"n": 1, "at": "ISODate(\"2026-01-01T00:00:00Z\")", "l": [1, 2]}}],
+            "typed": [{"_id": {"k": {"$numberInt": "1"}}, "o": {"n": {"$numberInt": "1"}, "at": {"$date": {"$numberLong": "1767225600000"}}, "l": [{"$numberInt": "1"}, {"$numberDouble": "2.0"}]}}]});
+        let typed = json!({"n": {"$numberInt": "5"}, "at": {"$date": {"$numberLong": "1767225600000"}}, "l": [{"$numberInt": "1"}, {"$numberDouble": "2.5"}, 7]});
+        let edited = json!({"n": 5, "at": "ISODate(\"2026-01-01T00:00:00Z\")", "l": [1, 2.5, 7]});
+        let mut request = page.clone();
+        for (name, value) in [
+            ("collection", json!("t")),
+            ("columns", json!(["_id", "o"])),
+            ("deleted", json!([0])),
+            ("added", json!([])),
+            ("cells", json!([{"row": 0, "column": 1, "value": edited.to_string()}])),
+        ] {
+            request[name] = value;
+        }
+        let plan: Value = call("plan", &request).unwrap();
+        let read = |text: &Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
+        assert_eq!(read(&plan["operations"][0]["document"])["$set"]["o"], typed);
+        assert_eq!(read(&plan["operations"][1]["match"]), json!({"_id": {"$eq": {"k": {"$numberInt": "1"}}}}));
+
+        let mut request = page;
+        request["text"] = json!({"_id": {"k": 1}, "o": edited}).to_string().into();
+        let operations: Value = call("replacement", &request).unwrap();
+        assert_eq!(read(&operations[0]["document"]), json!({"o": typed}));
+        request["text"] = r#"{"_id": 2}"#.into();
+        let operations: Value = call("replacement", &request).unwrap();
+        assert_eq!((operations.as_array().unwrap().len(), &operations[0]["insert"]), (2, &json!(r#"{"_id":2}"#)));
+    }
+
+    #[test]
+    fn a_choice_comes_with_the_text_it_leaves() {
+        let request = json!({"text": "{cu}", "cursor": 3, "end": 3, "kind": "filter", "asked": false,
+            "fields": [{"name": "customer", "type": "object"}, {"name": "customer.city", "type": "string"}]});
+        let reply: Value = call("complete", &request).unwrap();
+        assert_eq!(reply["items"][0]["text"], "{customer: }");
+        assert_eq!(reply["items"][1]["text"], "{\"customer.city\": }");
+        assert_eq!(reply["items"][0]["from"], 11);
+    }
+}

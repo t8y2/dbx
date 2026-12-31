@@ -103,7 +103,7 @@ func (set *resultSet) clone(rows []int) {
 					values[column] = set.valueAt(datagrid.Cell{Row: set.place(row), Column: column})
 				}
 			}
-			set.drafts.added = append(set.drafts.added, addedRow{values: values, touched: true})
+			set.drafts.added = append(set.drafts.added, addedRow{values: values, touched: true, copyOf: set.copied(row)})
 		}
 		return len(rows) > 0
 	})

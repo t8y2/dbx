@@ -10,6 +10,8 @@ import (
 
 // queryTab is an editor over the result of what it last ran.
 type queryTab struct {
+	// documents is the page the results are of when they are the documents of a collection.
+	documents *documentsPage
 	tabHead
 	at      target
 	saved   string     // the SQL that is not a change: what the tab opened with
@@ -196,7 +198,7 @@ func (tab *queryTab) unsaved() bool {
 
 // pageSize is how many rows the tab reads at first.
 func (tab *queryTab) pageSize() int {
-	if tab.table != nil {
+	if tab.table != nil || tab.documents != nil {
 		return prefs.TablePageSize
 	}
 	return prefs.PageSize

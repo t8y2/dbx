@@ -42,6 +42,10 @@ func (p *resultPane) runAgain(page resultPage, then func()) {
 		table.read(table.query, page, false, then)
 		return
 	}
+	if documents := p.tab.documents; documents != nil {
+		documents.readPage(page, then)
+		return
+	}
 	at, sql, core := result.at, result.SQL, p.tab.workspace.core
 	p.load(func() func() {
 		reply, err := core.readPage(at, sql, page)
@@ -76,6 +80,10 @@ func (p *resultPane) refresh() {
 		table.refresh() // it reads and nothing else; see table_rows
 		return
 	}
+	if documents := p.tab.documents; documents != nil {
+		documents.refresh()
+		return
+	}
 	gate, result := &p.tab.editor.safety, p.current()
 	if p.loading || p.saving || result == nil || gate.asking {
 		return
@@ -103,7 +111,7 @@ func (p *resultPane) firstPage(result *statementResult) resultPage {
 // stay on the page they are on, as in the web client.
 func (p *resultPane) readAgain(result *statementResult, then func()) {
 	page := p.firstPage(result)
-	if p.tab.table != nil && !result.loaded && result.page.Size == p.size {
+	if (p.tab.table != nil || p.tab.documents != nil) && !result.loaded && result.page.Size == p.size {
 		page = result.page
 	}
 	p.readThen(page, then)
@@ -148,20 +156,25 @@ func (p *resultPane) count(next func()) {
 	if result == nil || result.counts || result.CountSQL == "" {
 		return
 	}
-	at, core := result.at, p.tab.workspace.core
 	result.counts = true
+	counted := func(total int, err error) {
+		if result.counts = false; err != nil {
+			p.say("Count failed: " + err.Error())
+			return
+		}
+		result.total, result.counted = total, true
+		if next != nil && result == p.current() {
+			next()
+		}
+	}
+	if documents := p.tab.documents; documents != nil {
+		documents.count(counted)
+		return
+	}
+	at, core := result.at, p.tab.workspace.core
 	p.tab.workspace.background.run(func() func() {
 		total, err := core.count(at, result.CountSQL)
-		return func() {
-			if result.counts = false; err != nil {
-				p.say("Count failed: " + err.Error())
-				return
-			}
-			result.total, result.counted = total, true
-			if next != nil && result == p.current() {
-				next()
-			}
-		}
+		return func() { counted(total, err) }
 	})
 }
 
@@ -169,6 +182,9 @@ func (p *resultPane) count(next func()) {
 // order.
 func (p *resultPane) sort(by *columnSort) {
 	if table := p.tab.table; table != nil && table.sorts(by) {
+		return
+	}
+	if documents := p.tab.documents; documents != nil && documents.sorts(by) {
 		return
 	}
 	result := p.current()

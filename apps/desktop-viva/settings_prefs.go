@@ -53,6 +53,7 @@ type preferences struct {
 	PlanView string `json:"defaultExplainView"`
 
 	ObjectView      string `json:"objectBrowserViewMode"`
+	DocumentView    string `json:"mongoViewMode"`
 	ObjectChecks    bool   `json:"objectBrowserShowCheckbox"`
 	ObjectDetails   bool   `json:"objectBrowserAutoOpenDetailPanel"`
 	ConnectionNotes bool   `json:"sidebarShowConnectionNotes"`

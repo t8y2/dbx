@@ -1,0 +1,443 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	textedit "github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/codeeditor"
+	"github.com/vivaui/viva/window"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// documentReader is the view of one document beside the list of the page, where it can be
+// edited as a whole.
+type documentReader struct {
+	page    *documentsPage
+	indexes []treeIndex // of the collection
+	list    ui.ListState
+	split   ui.SplitterState
+
+	row     int // the document that is open, counted from one; 0 is none
+	id      string
+	text    documentText
+	asks    int
+	view    jsonView
+	hovered int
+
+	editing, adding bool
+	saving          bool
+	failure         string
+	editor          jsonEditor
+}
+
+// documentText is a document to read, and to edit.
+type documentText struct {
+	Shown  string `json:"shown"`
+	Edited string `json:"edited"`
+}
+
+func (r *documentReader) changed() bool { return r.editing && r.editor.text() != r.editor.given }
+
+func (r *documentReader) stop() { r.editing, r.adding, r.failure = false, false, "" }
+
+func (r *documentReader) close() {
+	r.stop()
+	r.row, r.id, r.text = 0, "", documentText{}
+	r.asks++
+}
+
+// follow finds the document that is open among those that were read, by its ID.
+func (r *documentReader) follow() {
+	documents := r.page.shown
+	if r.adding || r.row == 0 {
+		return
+	}
+	row := -1
+	if documents != nil {
+		row = slices.Index(documents.IDs, r.id)
+	}
+	switch {
+	case row >= 0:
+		r.row = row + 1
+		if !r.editing {
+			r.fill()
+		}
+	case !r.editing: // what is being edited stays, and cannot be saved over nothing
+		r.close()
+	default:
+		r.row = 0
+	}
+}
+
+func (r *documentReader) open(row int) {
+	if r.page.shown == nil || row >= len(r.page.shown.IDs) {
+		return
+	}
+	r.stop()
+	r.row, r.id, r.text = row+1, r.page.shown.IDs[row], documentText{}
+	r.list.Select(row)
+	r.fill()
+}
+
+// fill asks the script for the text of the document.
+func (r *documentReader) fill() {
+	r.asks++
+	asks, w, source := r.asks, r.page.workspace, r.page.shown.Source.of(r.row-1)
+	w.background.run(func() func() {
+		var text documentText
+		err := w.core.call("mongo.document", source, &text)
+		return func() {
+			if r.asks != asks {
+				return
+			}
+			if err != nil {
+				r.failure = err.Error()
+				return
+			}
+			r.text = text
+		}
+	})
+}
+
+func (r *documentReader) add() {
+	r.close()
+	r.editing, r.adding = true, true
+	r.editor.set("{}")
+}
+
+func (r *documentReader) edit() {
+	r.editing, r.failure = true, ""
+	r.editor.set(r.text.Edited)
+}
+
+// save writes what was typed, in place of the document or as a new one.
+func (r *documentReader) save(done func(saved bool)) {
+	p := r.page
+	if r.saving {
+		return
+	}
+	if !r.adding && r.row == 0 {
+		r.failure = "This document is not on the page any more. Copy your changes and open it again."
+		done(false)
+		return
+	}
+	change := mongoSave{target: p.at, Name: p.object.Name, Kind: "insert", Changes: map[string]string{"text": r.editor.text()}, Confirmed: true}
+	shell := fmt.Sprintf("db.getCollection(%s).insertOne(…)", quoted(p.object.Name))
+	if !r.adding {
+		change.Kind = "replace"
+		change.Changes = struct {
+			mongoSource
+			Text string `json:"text"`
+		}{p.shown.Source.of(r.row - 1), r.editor.text()}
+		shell = fmt.Sprintf("db.getCollection(%s).replaceOne({_id: %s}, …)", quoted(p.object.Name), r.id)
+	}
+	r.write(change, shell, func(err error) {
+		if err != nil {
+			r.failure = err.Error()
+			done(false)
+			return
+		}
+		r.stop()
+		p.refresh()
+		done(true)
+	})
+}
+
+// write sends a change once the user agreed to it where that is needed.
+func (r *documentReader) write(change mongoSave, shell string, done func(error)) {
+	w := r.page.workspace
+	r.failure = ""
+	w.guardMongo(change.target, "Document browser", shell, func() {
+		r.saving = true
+		w.background.run(func() func() {
+			err := w.core.call("mongo.save", change, new(saveReply))
+			return func() {
+				r.saving = false
+				done(err)
+			}
+		})
+	})
+}
+
+func (r *documentReader) remove(row int) {
+	p := r.page
+	id := p.shown.IDs[row]
+	source := p.shown.Source.of(row)
+	p.workspace.mongo.question.ask(mongoQuestion{
+		title: "Dangerous Operation", action: "Delete",
+		message: "This action permanently deletes data and cannot be undone.",
+		detail:  fmt.Sprintf("Collection: %s\nDocument _id: %s", p.object.Name, id),
+		agreed: func() {
+			change := mongoSave{target: p.at, Name: p.object.Name, Kind: "grid", Confirmed: true,
+				Changes: mongoChanges{mongoSource: source, Collection: p.object.Name, Columns: p.shown.Columns, Cells: []mongoCellDraft{}, Deleted: []int{0}, Added: []mongoAddition{}}}
+			r.write(change, fmt.Sprintf("db.getCollection(%s).deleteOne({_id: %s})", quoted(p.object.Name), id), func(err error) {
+				if err != nil {
+					p.workspace.reportOperation(err)
+					return
+				}
+				if r.id == id {
+					r.close()
+				}
+				p.refresh()
+			})
+		},
+	})
+}
+
+func (r *documentReader) declare() {
+	p := r.page
+	pane := &p.rows.results
+	ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
+		ui.Column().Width(r.split.Pos).Shrink(0).FillHeight().Children(func() {
+			switch {
+			case p.shown == nil && pane.loading:
+				declareNotice("Loading...", mutedInk, true)
+			case p.shown == nil || len(p.shown.IDs) == 0:
+				emptyNote("Empty collection", 32)
+			default:
+				ui.List(&r.list, len(p.shown.IDs), r.declareRow).Label("Documents").FillWidth().Basis(0).Grow(1)
+				if row := r.list.Selected(); r.list.Changed() && row >= 0 && row+1 != r.row && !r.editing {
+					ui.After(func() { r.open(row) })
+				}
+			}
+		})
+		ui.SplitterBase(&r.split).Mins(120, 240).Label("Resize the list of documents").SplitterThickness(7).Draw(func(d *ui.DrawContext) {
+			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, hairline)
+		})
+		ui.Column().Basis(0).Grow(1).FillHeight().Children(func() {
+			if r.row == 0 && !r.editing {
+				declareNotice("Select a document", mutedInk, false)
+			} else {
+				r.declareHeading()
+				if r.editing {
+					r.declareEditor()
+				} else {
+					ui.Column().FillWidth().Basis(0).Grow(1).PadY(8).Background(barFill).Children(func() {
+						r.view.declare("Document", r.text.Shown).Fill()
+						r.view.view.Snapshot.LineNumbers = false
+					})
+				}
+			}
+			if failure := cmp.Or(r.failure, pane.err); failure != "" {
+				ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Background(danger.WithAlpha(0.05)).Children(func() {
+					ui.Wrap(failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+				})
+			}
+		})
+	})
+}
+
+func (r *documentReader) declareRow(listed ui.ListRow) {
+	p, row := r.page, listed.Index
+	element := listed.Element.FillWidth().Height(33).PadX(12).Gap(8).Items(ui.Center)
+	if r.row == row+1 {
+		element.Background(accent)
+	} else {
+		element.Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.5)))
+	}
+	hovered := element.State().Hovered
+	element.DrawOver(drawLowerEdge).Children(func() {
+		ui.Text(p.shown.Previews[row]).FontSize(12).Mono().Color(ink).Ellipsis().Basis(0).Grow(1)
+		if p.object.TableType != "VIEW" && !r.editing {
+			// Always there, as a press on it ends the hover of the row, and only seen on the row pointed at.
+			bin := ui.ButtonBase("Delete document").Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+			color := ui.Color{}
+			if state := bin.State(); hovered || state.Hovered || state.Pressed || state.FocusVisible {
+				color = danger
+			}
+			if bin.Children(func() { ui.Icon(lucide.Trash2).Size(12, 12).Color(color) }).Clicked() {
+				ui.After(func() { r.remove(row) })
+			}
+		}
+	})
+	if element.Clicked() && !r.editing {
+		ui.After(func() { r.open(row) })
+	}
+}
+
+// declareHeading names the document and has its commands.
+func (r *documentReader) declareHeading() {
+	id := r.id
+	if r.adding {
+		id = "New"
+	}
+	ui.Row().FillWidth().Height(36).Shrink(0).PadX(16).Gap(8).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
+		ui.Row().Height(20).MaxWidthPercent(50).PadX(8).Radius(4).Items(ui.Center).Background(muted).Children(func() {
+			ui.Text(id).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+		})
+		ui.Spacer()
+		if !r.editing {
+			if glyphButton("Copy", 24, lucide.Copy, 14).Clicked() {
+				r.page.workspace.copyText(r.text.Edited)
+			}
+			if r.page.object.TableType != "VIEW" && resultButton("Edit", lucide.Pencil, ink).Clicked() {
+				r.edit()
+			}
+			return
+		}
+		if resultButton("Discard", lucide.X, ink).Disabled(r.saving).Clicked() {
+			if r.adding {
+				r.close()
+			} else {
+				r.stop()
+			}
+		}
+		if primaryAction("Save", lucide.Save, !r.saving) {
+			ui.After(func() { r.save(func(bool) {}) })
+		}
+	})
+	if r.editing && !r.adding {
+		ui.Row().FillWidth().Height(26).Shrink(0).PadX(16).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
+			ui.Text("JSON save replaces the whole document. Changing _id creates a new document and deletes the old one.").FontSize(11).Color(mutedInk).Ellipsis()
+		})
+	}
+}
+
+// primaryAction is the filled button of a bar.
+func primaryAction(label string, icon gfx.Icon, on bool) bool {
+	fill := primaryInk
+	if !on {
+		fill.Alpha = 0.5
+	}
+	return ui.ButtonBase(label).Height(22).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Background(fill).Disabled(!on).Children(func() {
+		ui.Icon(icon).Size(12, 12).Color(onPrimary)
+		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+	}).Clicked()
+}
+
+func (r *documentReader) declareEditor() {
+	ui.Column().FillWidth().Basis(0).Grow(1).Pad(8).Background(barFill).Children(func() {
+		box := r.editor.declare("Document", r.saving)
+		if box.Shortcut(ui.Primary, "s") {
+			ui.After(func() { r.save(func(bool) {}) })
+		}
+	})
+}
+
+// jsonEditor edits a document as JSON. It must stay where it is once it is declared.
+type jsonEditor struct {
+	given string // the text it started with
+	view  codeeditor.Editor
+	input window.TextInput
+	style components.CodeEditorStyle
+}
+
+func (e *jsonEditor) set(text string) {
+	document := textedit.NewEditor(text)
+	document.SetSelection(textedit.Range{})
+	document.SetCode(textedit.CodeOptions{TabWidth: 2, AutoIndent: true, AutoClose: prefs.AutoClose})
+	e.view.Document = document
+	e.given = document.String()
+}
+
+func (e *jsonEditor) text() string {
+	if e.view.Document == nil {
+		return ""
+	}
+	return e.view.Document.String()
+}
+
+func (e *jsonEditor) key(event gfx.KeyEvent) gfx.EventResult {
+	if event.Release || event.Key.IsModifier() {
+		return gfx.EventResult{}
+	}
+	document := e.view.Document
+	if command, ok := components.CodeEditorCommandForKey(event); ok && !e.view.Snapshot.ReadOnly {
+		command.Apply(document)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	movement, extend := components.TextareaMovementForKey(event.Key, event.Modifiers)
+	if movement == components.TextareaMoveNone {
+		return gfx.EventResult{}
+	}
+	to := e.view.Code.Move(e.text(), document.ByteOffset(document.Caret()), movement)
+	document.MoveTo(document.RuneIndex(to), extend)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+func (e *jsonEditor) declare(label string, busy bool) ui.Box {
+	if e.view.Snapshot.Style == nil {
+		e.view.Key = e.key
+		e.input.OnEvent = func(event window.TextEvent) (window.TextState, error) {
+			event.Apply(e.view.Document)
+			return app.TextStateOf(e.view.Document), nil
+		}
+		e.view.Text = func(window.TextInputContext) *window.TextInput {
+			e.input.State = app.TextStateOf(e.view.Document)
+			return &e.input
+		}
+		e.view.Snapshot = components.CodeEditorSnapshot{
+			Style: &e.style, Gutter: &jsonGutter, TabWidth: 2, LineNumbers: true, FoldGutter: true, MatchBrackets: true, ShowCaret: true, CurrentLine: true,
+			HighlightLine: highlightJSON, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
+		}
+	}
+	e.style = codeStyle
+	e.view.Snapshot.FontSize, e.view.Snapshot.CaretColor, e.view.Snapshot.ReadOnly = prefs.FontSize, caretInk, busy
+	return codeeditor.View(label, &e.view).FillWidth().Basis(0).Grow(1)
+}
+
+// pageText is the page of documents as JSON.
+type pageText struct {
+	of   *mongoDocuments
+	text string
+	view jsonView
+}
+
+// mostPageText is how much of it is shown; it can be copied as a whole.
+const mostPageText = 256 << 10
+
+func (t *pageText) declare(p *documentsPage) {
+	if t.of != p.shown {
+		t.of, t.text = p.shown, ""
+		if p.shown != nil {
+			t.read(p, p.shown)
+		}
+	}
+	switch {
+	case p.rows.results.err != "":
+		p.rows.results.declareError(p.rows.results.err)
+	case p.shown == nil || t.text == "":
+		declareNotice("Loading...", mutedInk, true)
+	case t.text == "[]":
+		declareNotice("Empty collection", mutedInk, false)
+	default:
+		shown := t.text
+		if len(shown) > mostPageText {
+			shown = shown[:mostPageText]
+		}
+		t.view.declare("Page of documents", shown).FillWidth().Basis(0).Grow(1)
+		if len(shown) < len(t.text) {
+			rule()
+			ui.Row().FillWidth().Height(24).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
+				ui.Text(fmt.Sprintf("Only the first %d characters are shown. Copy JSON has all of it.", mostPageText)).FontSize(12).Color(mutedInk)
+			})
+		}
+	}
+}
+
+func (t *pageText) read(p *documentsPage, documents *mongoDocuments) {
+	w := p.workspace
+	w.background.run(func() func() {
+		var text string
+		err := w.core.call("mongo.json", documents.Source, &text)
+		return func() {
+			if t.of != documents {
+				return
+			}
+			if err != nil {
+				w.report(err)
+				return
+			}
+			t.text = text
+		}
+	})
+}
+
+func (t *pageText) copy(p *documentsPage) { p.workspace.copyText(t.text) }

@@ -68,20 +68,22 @@ type runOutput struct {
 type statementResult struct {
 	statementRun
 	// at is where the statement ran. The tab can be on another database since.
-	at      target
-	grid    resultGrid
-	page    resultPage
-	alone   bool // it was the only statement
-	total   int  // rows of the whole result, when known
-	counted bool
-	counts  bool // they are being counted
-	loaded  bool // all rows were asked for, so there are no pages
-	source  *resultSource
+	at    target
+	grid  resultGrid
+	page  resultPage
+	alone bool // it was the only statement
+	total int  // rows of the whole result, when known
+	// estimate is how many rows there are about, as long as they are not counted.
+	estimate int
+	counted  bool
+	counts   bool // they are being counted
+	loaded   bool // all rows were asked for, so there are no pages
+	source   *resultSource
 }
 
 func (p *resultPane) init(tab *queryTab) {
 	p.tab, p.size = tab, tab.pageSize()
-	p.keeper.on = prefs.KeepResults && tab.table == nil
+	p.keeper.on = prefs.KeepResults && tab.table == nil && tab.documents == nil
 }
 
 // current is the result on screen, or nil.
@@ -121,6 +123,13 @@ func (p *resultPane) holds(proceed func()) bool {
 func (output *runOutput) discard() {
 	for _, result := range output.results {
 		result.grid.set.discard()
+	}
+}
+
+// finish takes over what is being typed in a cell.
+func (p *resultPane) finish() {
+	if current := p.current(); current != nil {
+		current.grid.finish()
 	}
 }
 
@@ -228,6 +237,9 @@ func (p *resultPane) declare(*queryTab) {
 		if table != nil {
 			table.declareConditions()
 			table.declareBeside(p.declareView)
+		} else if documents := p.tab.documents; documents != nil {
+			documents.declareConditions()
+			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		} else {
 			p.declareTabs()
 			p.declareToolbar()

@@ -36,7 +36,7 @@ func TestRandomPressesOnANewClient(t *testing.T) {
 		}
 	}
 	for _, seed := range seeds {
-		if !pressAtRandom(t, library, seed) {
+		if !pressAtRandom(t, library, seed, []json.RawMessage{}, func(*workspace) {}) {
 			return
 		}
 	}
@@ -45,7 +45,8 @@ func TestRandomPressesOnANewClient(t *testing.T) {
 // What opens a window of the system or a page in the browser.
 var leavesTheWindow = []string{"DBX", "GitHub", "Learn more", "Open SQL file", "Import Connections", "Import Result Archive"}
 
-func pressAtRandom(t *testing.T, library string, seed uint64) (alive bool) {
+// prepare opens what is pressed on, with the connections there are.
+func pressAtRandom(t *testing.T, library string, seed uint64, connections []json.RawMessage, prepare func(*workspace)) (alive bool) {
 	random := rand.New(rand.NewPCG(seed, 9))
 	onMac, ownTitlebar = seed%2 == 0, seed%3 != 0
 	var path []string
@@ -55,7 +56,7 @@ func pressAtRandom(t *testing.T, library string, seed uint64) (alive bool) {
 		}
 	}()
 	state := t.TempDir()
-	core, err := openCore(library, sessionOptions{StateDir: state, Connections: []json.RawMessage{}})
+	core, err := openCore(library, sessionOptions{StateDir: state, Connections: connections})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +66,7 @@ func pressAtRandom(t *testing.T, library string, seed uint64) (alive bool) {
 	if err := w.restore(state, nil); err != nil {
 		t.Fatal(err)
 	}
+	prepare(w)
 	canvas := &gfx.Canvas{}
 	driver := openWindow(t, w, canvas)
 	do := func(err error) {

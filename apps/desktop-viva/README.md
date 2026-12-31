@@ -40,6 +40,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Importing files into tables | `import_*.go` | `import.*` in `import.rs` |
 | Running SQL files | `import_script*.go` | `sqlFile.*` in `sql_file.rs` |
 | Data tools of the sidebar's menu | `transfer_menu.go` | |
+| MongoDB: its connection form, collections in the sidebar | `mongo_connection.go`, `mongo_sidebar.go` | `mongo.change` in `mongo.rs`, `tree.*` |
+| Documents of a collection | `mongo_page.go`, `mongo_field.go`, `mongo_reader.go`, `mongo_core.go` | `mongo.*` in `mongo_documents.rs` |
 | What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
 | Packages | `viva.toml`, `packaging/` | |
 | The rows of a table, WHERE and ORDER BY | `table_page.go`, `table_condition.go`, `table_suggest.go`, `table_filter*.go`, `table_sort.go`, `table_values.go`, `table_saved.go`, `table_key.go` | `table.*` in `table.rs`, `table_filter.rs` |
@@ -78,6 +80,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `logos/` has the web client's pictures of databases and `brand/` that of DBX.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
 - `js/web-sql.js` of the Rust library is the web client's SQL formatter and its parameters of a statement, which `script.rs` runs in QuickJS. `js/build.mjs` makes it from the web client's sources, with a lookahead for the parser of sql-formatter (`js/lookahead.js`) and sets for its word lists (`js/fast-words.js`), which change its speed and not its result. Its first lines have a hash of the sources: `cargo test -p dbx-viva-ffi` fails when one of them, or the version of sql-formatter, changed since. Then run `node crates/dbx-viva-ffi/js/build.mjs` and commit the result. A call has a deadline, a memory limit and a number to cancel it by (`scriptCall` in `editor_script.go`).
+- `js/mongo.js` is the web client's rules for documents: what a grid shows of a BSON value and what an edit of it means, how a filter is read and completed. `mongo_script.rs` keeps it in one engine. It is made by `js/build-mongo.mjs`, and `cargo test` tells when that has to run again, as for `web-sql.js`.
+- A `documentsPage` keeps the grid in a `queryTab` of its own that is not among the tabs of the window. The result area asks `tab.documents` where that is about documents and not SQL: for a page, a count, a sort and a save.
+- Documents come twice: as the web client shows them, where all numbers look alike, and with every type written out. A save goes by the second, so what was not edited keeps its type, also inside of an edited object. A document whose `_id` is an object, a date, a binary or a decimal is found by a condition; the web client does not find those to update.
 - `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
 - What works without DBX belongs in Viva, as `ui/datagrid` does.
 

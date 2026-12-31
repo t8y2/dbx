@@ -242,7 +242,7 @@ func detailGroups(table *treeNode, kinds []objectKind) []*treeNode {
 		nodes = append(nodes, partitions)
 	}
 	for _, kind := range kinds {
-		if kind == columnDetail || table.of == tableKind {
+		if kind == columnDetail || table.of == tableKind || table.of == collectionKind && !table.object.isMongoView() {
 			nodes = append(nodes, &treeNode{kind: detailGroupNode, of: kind, label: groupLabels[kind], at: table.at, object: table.object})
 		}
 	}

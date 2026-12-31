@@ -23,6 +23,7 @@ func (d *connectionDialog) takeURL() error {
 	parsed.apply(&d.config)
 	d.config.Name = firstText(strings.TrimSpace(d.config.Name), parsed.database, parsed.host, parsed.kind.label)
 	d.kind, d.applied = parsed.kind, text
+	d.byURL = parsed.connectionString != ""
 	return nil
 }
 
@@ -81,6 +82,8 @@ func (w *workspace) declareBasics() {
 		d.declareFile()
 	case kind.isType("turso"):
 		d.declareTurso()
+	case kind.isMongo():
+		d.declareMongo()
 	default:
 		d.declareServer()
 	}

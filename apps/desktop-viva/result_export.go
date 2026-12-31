@@ -110,7 +110,7 @@ func (view *resultGrid) scopes() []exportScope {
 		scopes = append(scopes, selectedCells)
 	}
 	scopes = append(scopes, currentPage)
-	if r := view.pane.current(); r.Writes && !r.whole() {
+	if r := view.pane.current(); (r.Writes || view.pane.tab.documents != nil) && !r.whole() {
 		return scopes // the rows that are not here are out of reach
 	}
 	return append(scopes, allResults)
@@ -196,6 +196,9 @@ func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob
 	label := r.title(p.shown)
 	if table := p.tab.table; table != nil {
 		label = table.object.Name
+	}
+	if documents := p.tab.documents; documents != nil {
+		label = documents.object.Name
 	}
 	return exportJob{
 		result: r, format: format, scope: scope, label: label, columns: r.exportColumns(scope),

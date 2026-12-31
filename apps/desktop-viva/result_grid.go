@@ -334,6 +334,8 @@ func (view *resultGrid) text(cell datagrid.Cell) string {
 		}
 	}
 	switch {
+	case v.shown != "":
+		return v.shown
 	case v.kind == boolValue:
 		return strings.ToUpper(v.text)
 	case v.kind == textValue && strings.Contains(v.text, "."):

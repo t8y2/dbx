@@ -28,22 +28,28 @@ Desktop 导入的是本机 JAR；Docker/Web 中 JAR 和插件安装在服务器�
 
 | 项目                       |     是否必需 | 说明                                                        |
 | -------------------------- | -----------: | ----------------------------------------------------------- |
-| DBX JDBC 插件              |         必需 | 在 DBX 设置中一键安装，用来让 DBX 调用 JDBC                 |
-| Java Runtime               |         必需 | 本机需要能运行 `java`；建议 Java 17 或更高版本              |
+| DBX JDBC 插件              |         必需 | 在驱动管理中安装，用来让 DBX 调用 JDBC                      |
+| Java Runtime               |         必需 | 运行插件的主机需要 Java 21 或更高版本                       |
 | 数据库厂商 JDBC driver JAR |         必需 | 例如 PostgreSQL、MySQL、达梦、Oracle、H2、SQLite 等驱动 JAR |
 | JDBC URL                   |         必需 | JDBC URL 通常已经包含主机、端口、数据库名和参数             |
 | 用户名/密码                | 视数据库而定 | 文件型数据库或部分认证方式可能不需要                        |
 | 驱动类                     |     通常可选 | 多数现代 JDBC 驱动可以自动注册；自动识别失败时再填写        |
 
-## 第一步：安装 Java
+## 第一步：选择 Java 运行时
 
-JDBC 插件是 Java 程序，需要本机有 Java runtime。安装后在终端确认：
+当前 JDBC 插件需要 **Java 21 或更高版本**。在顶部工具栏打开[驱动管理](/cn/docs/driver-management)，进入 **内置驱动 → Java 运行时**。此设置也会影响其他使用 Java 的内置驱动。
+
+- **DBX 托管 JRE** 优先使用已安装的托管 JRE 21。如果尚未安装，JDBC 插件启动脚本会尝试系统上的 Java。
+- **系统 java** 优先使用 `JAVA_HOME`，其次使用 `PATH` 中的 `java`。
+- **自定义路径** 适合装有多套 Java 的机器。选择要使用的 Java 可执行文件并保存，Windows 下选择 `bin/java.exe`。
+
+使用系统 Java 时，在运行 DBX 的主机上执行以下命令。Docker/Web 用户请在容器或服务器中检查。
 
 ```bash
 java -version
 ```
 
-如果系统提示找不到 `java`，需要先安装 Java。DBX 会优先使用 `JAVA_HOME`，其次尝试常见系统路径和 `PATH` 中的 `java`。
+该命令只检查当前终端解析到的 Java。如果配置了 `JAVA_HOME` 或自定义路径，请用对应可执行文件的完整路径运行 `-version`。需要安装系统 Java 时，可参考下方示例。
 
 <Tabs groupId="java-install" items={['macOS', 'Windows', 'Linux']}>
   <Tab value="macOS">
@@ -65,16 +71,16 @@ java -version
 
   </Tab>
   <Tab value="Linux">
-    Debian / Ubuntu：
+    若发行版提供对应的 Java 21 软件包，Debian / Ubuntu 可使用以下命令。
 
     ```bash
-    sudo apt install openjdk-17-jre
+    sudo apt install openjdk-21-jre
     ```
 
-    Fedora：
+    Fedora 可使用以下命令。
 
     ```bash
-    sudo dnf install java-17-openjdk
+    sudo dnf install java-21-openjdk
     ```
 
   </Tab>
@@ -82,10 +88,8 @@ java -version
 
 ## 第二步：安装 DBX JDBC 插件
 
-在 DBX 桌面版中打开：
-
-1. **设置**
-2. **JDBC 驱动**
+1. 从桌面版顶部工具栏打开 **驱动管理**
+2. 选择 **JDBC 驱动**
 3. 点击 **安装 JDBC 插件**
 
 安装成功后会显示类似：
@@ -122,15 +126,11 @@ DBX 不会自动下载数据库厂商驱动。你需要从数据库官网或 Mav
 
 ## 第四步：导入 JDBC 驱动 JAR
 
-在 DBX 中打开：
+1. 从顶部工具栏打开 **驱动管理**
+2. 选择 **JDBC 驱动**
+3. 在 **JDBC 驱动 JAR** 区域点击 **导入 JAR**，选中驱动和它需要的依赖 JAR
 
-1. **设置**
-2. **JDBC 驱动**
-3. 在 **JDBC 驱动 JAR** 区域点击导入按钮，选择下载好的 `.jar`
-
-也可以直接粘贴本机 JAR 路径，然后点击导入。导入后，JAR 会复制到 DBX 的应用数据目录中，之后新建 JDBC 连接时可以从下拉框选择它。
-
-导入驱动只复制文件，不会修改系统 Java、不安装数据库客户端，也不会把驱动上传到远端。
+桌面端也可粘贴本机 JAR 路径导入。Web 端选择本机文件时，浏览器会将文件上传到 DBX 服务器。导入后，在新建 JDBC 连接时选择对应的驱动。导入驱动不会修改系统 Java 或安装数据库客户端。
 
 ## 第五步：创建 JDBC 连接
 
@@ -156,7 +156,7 @@ DBX 已经内置 DM ODBC 连接类型。如果你更想使用达梦官方 JDBC �
 1. 安装 DBX JDBC 插件
 2. 安装 Java
 3. 从达梦安装目录或 Maven 仓库获取达梦 JDBC driver JAR，例如 `DmJdbcDriver8.jar` 或 `DmJdbcDriver11.jar`
-4. 在 **设置 → JDBC 驱动** 中导入该 JAR
+4. 在 **驱动管理 → JDBC 驱动** 中导入该 JAR
 5. 新建连接，选择 **JDBC**
 6. 填写：
 
@@ -176,7 +176,7 @@ H2 很适合验证 JDBC 流程。
 
 1. 安装 DBX JDBC 插件
 2. 下载 H2 JDBC driver JAR
-3. 在设置中导入 `h2-*.jar`
+3. 在 **驱动管理 → JDBC 驱动** 中导入 `h2-*.jar`
 4. 新建连接，选择 **JDBC**
 5. 填写：
 
@@ -203,10 +203,9 @@ SELECT * FROM users;
 
 ## 示例：连接 PostgreSQL
 
-1. 下载 PostgreSQL JDBC driver JAR
-2. 在设置中导入该 JAR
-3. 新建 JDBC 连接
-4. 填写：
+如果公司指定了 PostgreSQL 驱动，请在 **驱动管理 → JDBC 驱动** 中导入指定版本及其依赖。新建连接时选择 **JDBC**，在驱动列表中选中刚导入的版本，确认路径中没有混入其他版本的同名驱动。
+
+下表以标准 PostgreSQL 驱动为例。如果使用厂商定制版，请按厂商要求填写驱动类和 URL。
 
 | 字段           | 值                                          |
 | -------------- | ------------------------------------------- |
@@ -230,13 +229,15 @@ jdbc:postgresql://localhost:5432/postgres?sslmode=require
 
 ### 提示找不到 Java
 
-确认终端里可以运行：
+在 **驱动管理 → 内置驱动 → Java 运行时** 查看当前选择。使用托管模式时检查 JRE 21 是否已安装。使用系统 Java 时，若刚修改过 `JAVA_HOME` 或 `PATH`，请重新启动 DBX，让它读取新的环境变量。
 
-```bash
-java -version
-```
+### 提示 `Plugin 'jdbc' closed its output stream`
 
-如果终端可用但 DBX 不可用，重启 DBX。macOS 上如果 Java 只安装在 Homebrew 路径，也可以配置 `JAVA_HOME`。
+这表示 DBX 在收到完整响应前失去了插件的输出。仅凭这一行无法判断是 Java、插件还是驱动的问题。请查看同一次测试连接的错误详情。
+
+- 出现 `UnsupportedClassVersionError` 时，核对报错中的类名和 Java 版本。当前 DBX 插件主类需要 Java 21 或更高版本。若报错指向厂商驱动类，还需满足该驱动的版本要求。
+- 出现 `Missing Java class` 时，先检查连接中填写的驱动类。如果缺少的是依赖类，请确认该连接同时选中了所需的依赖 JAR。
+- 若只有输出流关闭提示，请记录 DBX 和 JDBC 插件版本、所选 Java 运行时和驱动版本。反馈时附上同一时间的插件启动日志，先移除账号、密码和连接串等敏感信息。
 
 ### 提示 `No JDBC driver was discovered`
 
@@ -268,11 +269,11 @@ JDBC 元数据依赖数据库驱动和账号权限。检查：
 
 ### 一个驱动需要多个 JAR 怎么办
 
-在连接表单的 **驱动 JAR** 文本框中每行填写一个 JAR 路径，或在设置里分别导入多个 JAR 后选择/补充路径。
+在 **驱动管理 → JDBC 驱动** 中一次选中驱动和全部依赖 JAR，再将它们绑定到同一连接。也可以在连接表单的 **驱动 JAR** 文本框中每行填写一个运行插件的主机可访问的 JAR 路径。
 
 ## 卸载插件
 
-在 **设置 → JDBC 驱动** 中点击 **卸载**。卸载会移除 DBX JDBC 插件本体，但会保留你已经导入的数据库厂商 driver JAR，避免下次重新安装插件时还要重新导入。
+在 **驱动管理 → JDBC 驱动** 中点击 **卸载**。卸载会移除 DBX JDBC 插件本体，但会保留你已经导入的数据库厂商 driver JAR，避免下次重新安装插件时还要重新导入。
 
 ## 给开发者：插件协议
 

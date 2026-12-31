@@ -16,6 +16,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -112,17 +113,49 @@ class CacheAgentTablesTest {
     }
 
     @Test
-    void bindsFuzzyNameAndCommentPatternsAfterSchemaAndTypes() throws Exception {
+    void keepsSpecialCharactersInTheLocalFilter() throws Exception {
         Fixture fixture = new Fixture(List.of(table("Report", "VIEW", "A_%~'B")));
 
         List<TableInfo> tables = fixture.agent.listTables("SQLUser", constraints(" A_%~'B ", 1, 0, "VIEW"));
 
         assertEquals("Report", tables.get(0).getName());
-        assertTrue(fixture.sql.contains("AND (LOWER(TABLE_NAME) LIKE ? ESCAPE '~' OR LOWER(DESCRIPTION) LIKE ? ESCAPE '~')"));
-        assertFalse(fixture.sql.contains("A_%~'B"));
+        assertFalse(fixture.sql.contains("LIKE"));
         assertFalse(fixture.sql.contains("TOP"));
-        String pattern = "%a%~_%~%%~~%'%b%";
-        assertEquals(List.of("SQLUser", "VIEW", "SYSTEM VIEW", pattern, pattern), fixture.bindings);
+        assertEquals(List.of("SQLUser", "VIEW", "SYSTEM VIEW"), fixture.bindings);
+    }
+
+    @Test
+    void doesNotDiscardLocalMatchesWhenServerCasingDiffers() throws Exception {
+        MetadataListConstraints filter = constraints("invoice", 1, 1, "TABLE");
+        assertTrue(filter.nameOrCommentMatches("INVOICE", null));
+        assertFalse("INVOICE".toLowerCase(Locale.forLanguageTag("tr")).contains(filter.getFilter()));
+        Fixture fixture = new Fixture(List.of(
+            table("Billing", "TABLE", "INVOICE"),
+            table("INVOICE", "TABLE", ""),
+            table("Other", "TABLE", "INV_OI_CE")
+        ));
+
+        List<TableInfo> tables = fixture.agent.listTables("SQLUser", filter);
+
+        assertFalse(fixture.sql.contains("LOWER"));
+        assertFalse(fixture.sql.contains("LIKE"));
+        assertFalse(fixture.sql.contains("TOP"));
+        assertEquals("INVOICE", tables.get(0).getName());
+        assertEquals(2, fixture.rowsRead);
+    }
+
+    @Test
+    void avoidsRepeatedColumnLabelLookupsDuringAFilteredScan() throws Exception {
+        Fixture fixture = new Fixture(List.of(
+            table("A", "TABLE", ""),
+            table("B", "TABLE", "monthly report"),
+            table("C", "TABLE", "")
+        ));
+        List<TableInfo> tables = fixture.agent.listTables("SQLUser", constraints("mrt", 1, 0, "TABLE"));
+
+        assertEquals("B", tables.get(0).getName());
+        assertEquals(2, fixture.rowsRead);
+        assertEquals(0, fixture.columnLabelLookups);
     }
 
     @Test
@@ -269,6 +302,7 @@ class CacheAgentTablesTest {
         private final List<String> bindings = new ArrayList<>();
         private String sql = "";
         private int rowsRead;
+        private int columnLabelLookups;
         private boolean statementClosed;
         private boolean resultClosed;
         private boolean allowJdbc;
@@ -322,7 +356,12 @@ class CacheAgentTablesTest {
                         boolean hasNext = ++position[0] < values.size();
                         if (hasNext) rowsRead++;
                         return hasNext;
-                    case "getString": return values.get(position[0]).get((String) arguments[0]);
+                    case "getString":
+                        if (arguments[0] instanceof Integer index) {
+                            return values.get(position[0]).get(List.of("TABLE_NAME", "TABLE_TYPE", "DESCRIPTION").get(index - 1));
+                        }
+                        columnLabelLookups++;
+                        return values.get(position[0]).get((String) arguments[0]);
                     case "close": resultClosed = true; return null;
                     default: throw new AssertionError(method.getName());
                 }

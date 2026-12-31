@@ -92,7 +92,7 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 		s.declareDrop(row, c)
 	}
 	row.Children(func() {
-		place := cell(draftPlace).Hit(ui.ID(), "Select column").PadX(0).Justify(ui.Center).Gap(2)
+		place := cell(draftPlace).Hit(ui.ID(), tr("Select column")).PadX(0).Justify(ui.Center).Gap(2)
 		place.Children(func() {
 			ui.Text(strconv.Itoa(s.columnAt(c.number) + 1)).FontSize(11).Color(mutedInk)
 			if key != noKey {
@@ -106,7 +106,7 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			if s.limits().moves {
 				s.declareGrip(c, movable && enabled)
 			}
-			if structureIcon("Copy Column", lucide.Copy, enabled).Clicked() {
+			if structureIcon(tr("Copy Column"), lucide.Copy, enabled).Clicked() {
 				ui.After(func() { s.copyColumn(c) })
 			}
 			label, icon, able := "Drop", lucide.Trash2, !c.Key
@@ -116,7 +116,7 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			case c.Dropped:
 				label, icon = "Restore", lucide.RefreshCw
 			}
-			if structureIcon(label, icon, able && !s.saving).Clicked() {
+			if structureIcon(tr(label), icon, able && !s.saving).Clicked() {
 				ui.After(func() { s.dropColumn(c) })
 			}
 		})
@@ -189,7 +189,7 @@ func (s *tableStructure) follow(field ui.Box, c *columnDraft) {
 func (s *tableStructure) declareType(c *columnDraft, name string, enabled bool) {
 	base, _ := splitType(c.DataType)
 	s.structureChoice(name, "Type", base, "Select or type...", 1, structureInk(c.DataType), enabled, ui.PopoverSpec{Width: 240, Align: ui.Start, Padding: 4}, func() {
-		field := ui.TextField(&s.lists.query, "Type", "Select or type...").Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
+		field := ui.TextField(&s.lists.query, tr("Type"), tr("Select or type...")).Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
 		typed := strings.TrimSpace(s.lists.query.Text())
 		search, chosen, first := strings.ToLower(typed), "", ""
 		ui.Scroll().FillWidth().MaxHeight(260).MarginTop(4).Children(func() {
@@ -240,7 +240,7 @@ func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled boo
 		field.Color(faint(structureInk(c.DataType), enabled))
 	}
 	s.follow(field, c)
-	button := structureIcon("Default value presets", lucide.ChevronDown, enabled)
+	button := structureIcon(tr("Default value presets"), lucide.ChevronDown, enabled)
 	s.lists.declareList(button, name, ui.PopoverSpec{Width: 190, Align: ui.End, Padding: 4}, func() {
 		for i, preset := range s.limits().presets {
 			ui.KeyInt(i)
@@ -257,20 +257,20 @@ func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled boo
 
 func (s *tableStructure) declareComments(c *columnDraft, name string, enabled bool) {
 	s.follow(structureField(&c.Comment, "Comment", "", enabled), c)
-	button := structureIcon("Edit comment", lucide.Maximize2, enabled)
+	button := structureIcon(tr("Edit comment"), lucide.Maximize2, enabled)
 	s.lists.declareList(button, name, ui.PopoverSpec{Width: 420, Align: ui.End, Padding: 10}, func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Text("Edit comment").FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+			ui.Text(tr("Edit comment")).FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 			ui.Text(c.Name).FontSize(11).Mono().Color(mutedInk).MaxWidth(176).Ellipsis()
 		})
-		ui.TextArea(&c.Comment, "Edit comment", "Enter column comment...").FillWidth().Height(144).MarginTop(8).FontSize(11).AutoFocus()
+		ui.TextArea(&c.Comment, tr("Edit comment"), tr("Enter column comment...")).FillWidth().Height(144).MarginTop(8).FontSize(11).AutoFocus()
 	})
 }
 
 var identityKinds = []struct{ generation, label string }{{"", "No"}, {"BY DEFAULT", "BY DEFAULT"}, {"ALWAYS", "ALWAYS"}}
 
 func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bool) {
-	generation, label := "", "No"
+	generation, label := "", tr("No")
 	if c.Extra.Identity != nil {
 		generation = c.Extra.Identity.Generation
 		label = generation
@@ -279,7 +279,7 @@ func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bo
 		s.structureChoice(name, "Extended", label, "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 			for i, kind := range identityKinds {
 				ui.KeyInt(i)
-				if s.lists.listItem(kind.label, ink, kind.generation == generation) {
+				if s.lists.listItem(tr(kind.label), ink, kind.generation == generation) {
 					c.setIdentity(kind.generation)
 				}
 			}
@@ -304,7 +304,7 @@ func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bo
 // neither, and keeps how it is computed.
 func (s *tableStructure) declareMysqlExtra(c *columnDraft, name string, enabled bool) {
 	if len(c.Extra.Generated) > 0 {
-		structureText("Virtual")
+		structureText(tr("Virtual"))
 		return
 	}
 	for _, option := range []struct {
@@ -312,7 +312,7 @@ func (s *tableStructure) declareMysqlExtra(c *columnDraft, name string, enabled 
 		label string
 	}{{&c.Extra.AutoIncrement, "Auto Increment"}, {&c.Extra.OnUpdate, "Auto Update Time"}} {
 		structureCheck(option.on, option.label, enabled)
-		ui.Text(option.label).FontSize(11).Color(faint(ink, enabled)).Shrink(0).MarginRight(4)
+		ui.Text(tr(option.label)).FontSize(11).Color(faint(ink, enabled)).Shrink(0).MarginRight(4)
 		if option.on == &c.Extra.AutoIncrement && *option.on && s.was.Options.Counter != "" {
 			s.declareCounter(name, enabled)
 		}
@@ -320,9 +320,9 @@ func (s *tableStructure) declareMysqlExtra(c *columnDraft, name string, enabled 
 }
 
 func (s *tableStructure) declareEnum(c *columnDraft, name string, enabled bool) {
-	s.structureChoice(name, "Enum values", strconv.Itoa(len(c.values))+" values", "", 1, ink, enabled, ui.PopoverSpec{Width: 320, Align: ui.Start, Padding: 12}, func() {
+	s.structureChoice(name, "Enum values", trf("%s values", strconv.Itoa(len(c.values))), "", 1, ink, enabled, ui.PopoverSpec{Width: 320, Align: ui.Start, Padding: 12}, func() {
 		ui.Row().FillWidth().Items(ui.Center).Children(func() {
-			ui.Text("Enum values").FontSize(14).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+			ui.Text(tr("Enum values")).FontSize(14).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 			if s.rowCommand("Add value", lucide.Plus).Border(1, hairline).Clicked() {
 				c.values = append(c.values, "")
 			}
@@ -334,7 +334,7 @@ func (s *tableStructure) declareEnum(c *columnDraft, name string, enabled bool) 
 					ui.KeyInt(i)
 					ui.Row().FillWidth().Gap(6).Children(func() {
 						structureField(&c.values[i], "Value", "Value (empty is allowed)", true).Border(1, hairline)
-						if structureIcon("Remove enum value", lucide.Trash2, len(c.values) > 1).Clicked() {
+						if structureIcon(tr("Remove enum value"), lucide.Trash2, len(c.values) > 1).Clicked() {
 							removed = i
 						}
 					})
@@ -352,7 +352,7 @@ func (s *tableStructure) declareEnum(c *columnDraft, name string, enabled bool) 
 // declareGrip is what a row is dragged by.
 func (s *tableStructure) declareGrip(c *columnDraft, enabled bool) {
 	c.grip = ui.ID()
-	grip := ui.Row().Size(structureControl, structureControl).Shrink(0).Radius(6).Center().Hit(c.grip, "Drag to reorder column").Tooltip("Drag to reorder column")
+	grip := ui.Row().Size(structureControl, structureControl).Shrink(0).Radius(6).Center().Hit(c.grip, tr("Drag to reorder column")).Tooltip(tr("Drag to reorder column"))
 	if enabled {
 		grip.Hover(ui.Look{}.Background(accent)).DragSource(&s.drag)
 	}
@@ -382,13 +382,13 @@ func (s *tableStructure) declareDrop(row ui.Box, c *columnDraft) {
 
 // declareCounter is the button for the next number a table of MySQL counts on with.
 func (s *tableStructure) declareCounter(name string, enabled bool) {
-	button := structureIcon("Next auto-increment value: "+s.options.Counter, lucide.Pencil, enabled)
+	button := structureIcon(trf("Next auto-increment value: %s", s.options.Counter), lucide.Pencil, enabled)
 	s.lists.declareList(button, name, ui.PopoverSpec{Width: 320, Align: ui.Start, Padding: 12}, func() {
-		ui.Text("Next auto-increment value").FontSize(12).Weight(gfx.WeightMedium)
+		ui.Text(tr("Next auto-increment value")).FontSize(12).Weight(gfx.WeightMedium)
 		ui.Row().FillWidth().MarginY(8).Children(func() {
 			structureField(&s.options.Counter, "Next auto-increment value", "", true).Mono().Border(1, hairline)
 		})
-		ui.Wrap("For a nonempty table, do not set the counter below the maximum existing auto-increment value plus 1; compatible databases may ignore or reject a lower value.").
+		ui.Wrap(tr("For a nonempty table, do not set the counter below the maximum existing auto-increment value plus 1; compatible databases may ignore or reject a lower value.")).
 			FontSize(12).LineHeight(18).Color(mutedInk)
 	})
 }
@@ -403,7 +403,7 @@ func (s *tableStructure) declareCounts(c *columnDraft, enabled bool) {
 	if structureCheck(&on, "Auto Increment", enabled && fits && !taken) {
 		c.Extra.AutoIncrement = on
 	}
-	ui.Text("Auto Increment").FontSize(11).Color(faint(ink, enabled && fits)).Shrink(0)
+	ui.Text(tr("Auto Increment")).FontSize(11).Color(faint(ink, enabled && fits)).Shrink(0)
 }
 
 // declareCharset is the character set and the collation of a column with text.

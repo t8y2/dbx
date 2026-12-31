@@ -286,11 +286,11 @@ func (p *objectsPage) declare() {
 		}
 		switch {
 		case !p.loaded:
-			declareNotice("Loading objects...", mutedInk, true)
+			declareNotice(tr("Loading objects..."), mutedInk, true)
 		case p.failure != "" && len(p.rows) == 0:
 			declareNotice(p.failure, danger, false)
 		case len(p.shown) == 0:
-			declareNotice("No objects found", mutedInk, false)
+			declareNotice(tr("No objects found"), mutedInk, false)
 		default:
 			room := ui.Row().FillWidth().Basis(0).Grow(1)
 			room.Draw(func(d *ui.DrawContext) { p.area = d.Rect })
@@ -321,7 +321,7 @@ func (p *objectsPage) declareRows() {
 	}
 	clicked := p.table.declareHeader(p.view.sort, p.view.descending, func() {
 		all := len(p.shown) > 0 && !slices.ContainsFunc(p.shown, func(row *objectRow) bool { return !p.batch[row.id] })
-		if checkButton("Select all", all).Clicked() {
+		if checkButton(tr("Select all"), all).Clicked() {
 			for _, row := range p.shown {
 				p.choose(row.id, !all)
 			}
@@ -331,7 +331,7 @@ func (p *objectsPage) declareRows() {
 		ui.After(func() { p.useSort(clicked) })
 	}
 	list := &p.table.list
-	ui.List(list, len(p.shown), p.declareRow).Label("Objects").FillWidth().Basis(0).Grow(1)
+	ui.List(list, len(p.shown), p.declareRow).Label(tr("Objects")).FillWidth().Basis(0).Grow(1)
 	if list.Changed() {
 		p.moved()
 	}
@@ -374,7 +374,7 @@ func (p *objectsPage) declareRow(listed ui.ListRow) {
 	element.Children(func() {
 		if p.table.checks {
 			ui.Row().Width(checkboxColumn).Shrink(0).Children(func() {
-				if checkButton("Select "+row.label, p.batch[row.id]).Clicked() {
+				if checkButton(trf("Select %s", row.label), p.batch[row.id]).Clicked() {
 					p.choose(row.id, !p.batch[row.id])
 					p.anchor = row.id
 				}
@@ -418,7 +418,7 @@ func (p *objectsPage) declareName(row *objectRow) {
 			if p.view.expanded[row.id] {
 				icon = lucide.ChevronDown
 			}
-			toggle := ui.ButtonBase("Partitions of "+row.Name).Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent))
+			toggle := ui.ButtonBase(trf("Partitions of %s", row.Name)).Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent))
 			toggle.Children(func() { ui.Icon(icon).Size(14, 14).Color(mutedInk) })
 			if toggle.Clicked() {
 				p.view.expanded[row.id] = !p.view.expanded[row.id]
@@ -433,7 +433,7 @@ func (p *objectsPage) declareName(row *objectRow) {
 		ui.Text(row.label).FontSize(13).Weight(gfx.WeightMedium).Color(ink).MarginBottom(1).Ellipsis().EllipsisTooltip(true)
 		if row.partitions > 0 {
 			ui.Row().Height(16).Shrink(0).PadX(6).Radius(4).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Items(ui.Center).Children(func() {
-				ui.Text(fmt.Sprintf("%d partitions", row.partitions)).FontSize(10).Weight(gfx.WeightMedium).Color(mutedInk)
+				ui.Text(trf("%d partitions", row.partitions)).FontSize(10).Weight(gfx.WeightMedium).Color(mutedInk)
 			})
 		}
 	})

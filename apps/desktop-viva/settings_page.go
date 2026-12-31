@@ -173,6 +173,9 @@ var _ = themed(func(shades) {
 	settingSlider = ui.SliderStyle{TrackHeight: 8, ThumbSize: 16, TrackColor: fieldLine, ActiveColor: primaryInk, ThumbColor: primaryInk, ThumbBorder: primaryInk}
 })
 
+// settingsSlim is the same for a control beside the text of its setting.
+var settingsSlim bool
+
 // settingsNarrow says that the page has no room for the sections beside the settings. It
 // belongs to the UI thread, as prefs does.
 var settingsNarrow bool
@@ -194,8 +197,8 @@ func (w *workspace) declareSettings() {
 			sections = func() ui.Box { return ui.Scroll().FillWidth().Height(44).Shrink(0).WheelSideways() }
 		}
 		body.Basis(0).Grow(1).FillWidth().MarginTop(16).DrawOver(func(d *ui.DrawContext) {
-			if narrow := d.Rect.Width < 760; narrow != settingsNarrow {
-				settingsNarrow = narrow
+			if narrow, slim := d.Rect.Width < 760, d.Rect.Width < 440; narrow != settingsNarrow || slim != settingsSlim {
+				settingsNarrow, settingsSlim = narrow, slim
 				d.Canvas.RequestFrame()
 			}
 		}).Children(func() {
@@ -244,11 +247,19 @@ func (w *workspace) declareSettings() {
 			})
 		})
 		ui.Slot().FillWidth().Height(1).MarginTop(16).Shrink(0).Background(hairline.WithAlpha(hairline.Alpha * 0.6))
-		ui.Row().FillWidth().Height(32).MarginTop(12).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+		var buttons ui.Box
+		if settingsSlim {
+			buttons = ui.Flow()
+		} else {
+			buttons = ui.Row().Height(32).Items(ui.Center)
+		}
+		buttons.FillWidth().MarginTop(12).Shrink(0).Gap(8).Children(func() {
 			if p.section != appearanceSettings && p.section != tunnelSettings && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
 				p.reset()
 			}
-			ui.Spacer()
+			if !settingsSlim {
+				ui.Spacer()
+			}
 			if textButton(tr("Close"), outlineButton, nil).Clicked() {
 				w.closeSettings()
 			}
@@ -282,7 +293,7 @@ func (p *settingsPage) declareSection(section settingsSection) {
 			tint = ink
 		}
 	}
-	button.Children(func() { ui.Text(tr(string(section))).FontSize(14).Color(tint) })
+	button.Tooltip(tr(string(section))).Children(func() { ui.Text(tr(string(section))).FontSize(14).Color(tint).Ellipsis().MinWidth(0) })
 	if button.Clicked() {
 		p.section = section
 	}
@@ -294,8 +305,20 @@ func settingLabel(label string) {
 
 // settingCard is a setting: what it is called and does, and its control.
 func settingCard(label, about string, control func()) ui.Box {
-	return ui.Row().FillWidth().Basis(0).Grow(1).PadX(12).PadY(8).Gap(16).Items(ui.Center).Justify(ui.Between).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
-		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
+	var card ui.Box
+	if settingsSlim {
+		card = ui.Column().Gap(8)
+	} else {
+		card = ui.Row().Gap(16).Items(ui.Center)
+	}
+	return card.FillWidth().Basis(0).Grow(1).PadX(12).PadY(8).Justify(ui.Between).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+		words := ui.Column().MinWidth(0).Gap(4)
+		if settingsSlim {
+			words.FillWidth()
+		} else {
+			words.Basis(0).Grow(1)
+		}
+		words.Children(func() {
 			settingLabel(label)
 			ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
@@ -308,7 +331,7 @@ func switchCard(label, about string, on *bool) {
 }
 
 func settingSwitch(label string, on *bool, width, height float32) ui.Box {
-	return ui.SwitchBase(on, label).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
+	return ui.SwitchBase(on, tr(label)).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
 		r, track, thumb := d.Rect, fieldLine, paper
 		x := r.X + 1
 		if *on {

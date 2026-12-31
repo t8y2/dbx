@@ -20,7 +20,7 @@ func fieldLabel(label string) ui.Box {
 // titled is a field with its name above it.
 func titled(label string, field func()) ui.Box {
 	return ui.Column().Gap(6).Children(func() {
-		fieldLabel(label)
+		fieldLabel(tr(label))
 		field()
 	})
 }
@@ -123,7 +123,7 @@ func checkLine(value *bool, label string) ui.Box {
 // choice is a field that opens a list. The placeholder stands in it while nothing of the
 // list is chosen.
 func choice[T comparable](label, placeholder string, value *T, choices []T, name func(T) string) ui.Box {
-	field := ui.Select(value, choices, name).Label(label).Placeholder(placeholder).FontSize(12).Height(32)
+	field := ui.Select(value, choices, name).Label(tr(label)).Placeholder(tr(placeholder)).FontSize(12).Height(32)
 	return field.FillWidth()
 }
 

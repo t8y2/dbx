@@ -155,8 +155,8 @@ func (e *sqlEditor) narrowness() int {
 		padding = 24 + 26 // with the gaps between the pickers
 	)
 	pickers := float32(0)
-	for _, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, "Select database"), cmp.Or(at.Schema, "Select schema")} {
-		if e.tab.speaksMongo() && label == "Select schema" {
+	for _, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, tr("Select database")), cmp.Or(at.Schema, tr("Select schema"))} {
+		if e.tab.speaksMongo() && label == tr("Select schema") {
 			continue
 		}
 		pickers += 52 + ui.Canvas().TextWidthStyle(label, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -97,7 +96,7 @@ func oneOrMany(one bool) string {
 }
 
 func (r diagramRelation) cardinality() string {
-	return fmt.Sprintf("Source %s · Target %s", oneOrMany(r.FromOne), oneOrMany(r.ToOne))
+	return trf("Source %s · Target %s", tr(oneOrMany(r.FromOne)), tr(oneOrMany(r.ToOne)))
 }
 
 // diagramLayer is a group of tables that is framed, and hidden as one.
@@ -379,7 +378,7 @@ func (d *schemaDiagram) take(w *workspace, update diagramUpdate) {
 		d.reveal = [2]string{}
 	}
 	if d.skipped > 0 {
-		w.toaster.Show(fmt.Sprintf("Skipped metadata for %d tables that failed to load", d.skipped), "", ui.ToastWarning)
+		w.toaster.Show(trf("Skipped metadata for %d tables that failed to load", d.skipped), "", ui.ToastWarning)
 	}
 }
 

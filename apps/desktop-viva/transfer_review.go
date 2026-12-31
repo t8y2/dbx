@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/ui"
@@ -39,7 +38,7 @@ func (d *dataTransfer) start(w *workspace) {
 	}
 	job := d.job()
 	if busy := d.busyTables(&job); len(busy) > 0 {
-		w.toaster.Show("Another transfer is already writing target table(s): "+strings.Join(busy, ", "), "", ui.ToastError)
+		w.toaster.Show(trf("Another transfer is already writing target table(s): %s", strings.Join(busy, ", ")), "", ui.ToastError)
 		return
 	}
 	w.gate.ask(w, d.to.at, "Data transfer", "", func() { d.look(w, job) })
@@ -62,7 +61,7 @@ func (d *dataTransfer) look(w *workspace, job transferJob) {
 			if err != nil {
 				r.step = noReview
 				d.failure = err.Error() // a message may be too short for it
-				w.toaster.Show("Could not prepare the transfer: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Could not prepare the transfer: %s", err.Error()), "", ui.ToastError)
 				return
 			}
 			r.preview = preview
@@ -85,7 +84,7 @@ func (r *transferReview) summary(w *workspace) string {
 	}
 	from := endpoint(name(q.SourceConnection), q.SourceDatabase, q.SourceSchema)
 	to := endpoint(name(q.TargetConnection), q.TargetDatabase, q.TargetSchema)
-	summary := fmt.Sprintf("Transfer %d selected objects from %s to %s. Start now?", q.count(), from, to)
+	summary := trf("Transfer %d selected objects from %s to %s. Start now?", q.count(), from, to)
 	if q.OneTransaction {
 		summary += " MySQL InnoDB append only, with foreign key checks enabled. Failure or cancellation rolls back writes to the current table. Committed tables and new structures remain."
 	}
@@ -144,18 +143,18 @@ func (r *transferReview) declare(w *workspace) {
 }
 
 func (r *transferReview) declareOwners(w *workspace) {
-	frame := dialog{title: "Confirm ownership", width: 520, compact: true, foot: workFoot, focus: dialogPart("transfer owners", "cancel")}
+	frame := dialog{title: tr("Confirm ownership"), width: 520, compact: true, foot: workFoot, focus: dialogPart("transfer owners", "cancel")}
 	cancelled, policy := false, ""
 	dismissed, closed := frame.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			text := fmt.Sprintf("The target database is missing these owner users or roles: %s. Applying the original ownership may fail.", strings.Join(r.preview.MissingOwners, ", "))
+			text := trf("The target database is missing these owner users or roles: %s. Applying the original ownership may fail.", strings.Join(r.preview.MissingOwners, ", "))
 			ui.Wrap(text).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			quietBox("Skip will not run object ownership change statements. Table data and other structure synchronization will continue.")
-			quietBox(fmt.Sprintf("Confirm will reassign objects with missing owners to the target connection user: %s.", r.preview.TargetOwner))
+			quietBox(trf("Confirm will reassign objects with missing owners to the target connection user: %s.", r.preview.TargetOwner))
 		})
 	}, func() {
 		ui.Spacer()
-		cancelled = workButton("Cancel", outlineButton, nil).Hit(frame.focus, "Cancel").Clicked()
+		cancelled = workButton("Cancel", outlineButton, nil).Hit(frame.focus, tr("Cancel")).Clicked()
 		if workButton("Skip", outlineButton, nil).Clicked() {
 			policy = "skip"
 		}
@@ -173,18 +172,18 @@ func (r *transferReview) declareOwners(w *workspace) {
 
 func quietBox(text string) {
 	ui.Row().FillWidth().PadX(12).PadY(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
-		ui.Wrap(text).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
+		ui.Wrap(tr(text)).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
 	})
 }
 
 func (r *transferReview) declareQuestion(w *workspace) {
-	frame := dialog{title: "Confirm transfer", width: 420, compact: true, foot: workFoot, focus: dialogPart("transfer question", "cancel")}
+	frame := dialog{title: tr("Confirm transfer"), width: 420, compact: true, foot: workFoot, focus: dialogPart("transfer question", "cancel")}
 	action := primaryButton
 	planned := r.step == planQuestion
 	if planned {
-		frame.title, frame.width, frame.icon, frame.danger, action = "Structure transfer plan", 560, &lucide.TriangleAlert, true, dangerButton
+		frame.title, frame.width, frame.icon, frame.danger, action = tr("Structure transfer plan"), 560, &lucide.TriangleAlert, true, dangerButton
 		if r.job.Request.Rebuild {
-			frame.title = r.handling()
+			frame.title = tr(r.handling())
 		}
 	}
 	cancelled, agreed := false, false
@@ -195,17 +194,17 @@ func (r *transferReview) declareQuestion(w *workspace) {
 				if r.job.Request.Rebuild {
 					message = "Rebuilding replaces the selected target tables, their existing rows, and target-only metadata. Review the actual targets, backup names, and SQL. Once backups are cleaned up, they cannot be used for recovery."
 				}
-				ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+				ui.Wrap(tr(message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 				ui.Scroll().FillWidth().MaxHeight(160).Children(func() {
 					ui.Wrap(strings.Join(append([]string{r.summary(w)}, r.preview.plan(&r.job.Request)...), "\n")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 				})
 				r.sql.declare()
 			} else {
-				ui.Wrap(r.summary(w)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
-				smallText("Target table handling: " + r.handling())
+				ui.Wrap(tr(r.summary(w))).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+				smallText(trf("Target table handling: %s", tr(r.handling())))
 			}
 			if r.job.SkipChecks {
-				warningLine("Temporarily disable foreign key checks on the target. " + foreignKeyRisk)
+				warningLine(tr("Temporarily disable foreign key checks on the target") + ". " + tr(foreignKeyRisk))
 			}
 			if r.job.noSnapshot {
 				warningBox(snapshotWarning)
@@ -213,7 +212,7 @@ func (r *transferReview) declareQuestion(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancelled = workButton("Cancel", outlineButton, nil).Hit(frame.focus, "Cancel").Clicked()
+		cancelled = workButton("Cancel", outlineButton, nil).Hit(frame.focus, tr("Cancel")).Clicked()
 		agreed = workButton("Start Transfer", action, nil).Clicked()
 	})
 	if agreed {
@@ -226,6 +225,6 @@ func (r *transferReview) declareQuestion(w *workspace) {
 // warningBox is a warning without an icon.
 func warningBox(text string) {
 	ui.Row().FillWidth().PadX(12).PadY(8).Radius(6).Border(1, cancelledFill.WithAlpha(0.3)).Background(cancelledFill.WithAlpha(0.1)).Children(func() {
-		ui.Wrap(text).FontSize(12).LineHeight(16).Color(noticeInk).Basis(0).Grow(1)
+		ui.Wrap(tr(text)).FontSize(12).LineHeight(16).Color(noticeInk).Basis(0).Grow(1)
 	})
 }

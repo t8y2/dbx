@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -73,25 +72,25 @@ func (tab *searchTab) declareChoice() {
 	ui.Row().Height(28).Shrink(0).Gap(8).Children(func() {
 		label, icon := "Choose tables or views", lucide.ChevronDown
 		if chosen > 0 {
-			label = fmt.Sprintf("%d objects selected", chosen)
+			label = trf("%d objects selected", chosen)
 		}
 		if c.open {
 			icon = lucide.ChevronUp
 		}
-		button := ui.ButtonBase(label).FillHeight().PadX(10).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).
+		button := ui.ButtonBase(tr(label)).FillHeight().PadX(10).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Disabled(tab.running)
 		button.Children(func() {
 			ui.Icon(lucide.Table2).Size(14, 14).Color(faint(ink, !tab.running))
-			ui.Text(label).FontSize(13).Weight(gfx.WeightMedium).Color(faint(ink, !tab.running))
+			ui.Text(tr(label)).FontSize(13).Weight(gfx.WeightMedium).Color(faint(ink, !tab.running))
 			ui.Icon(icon).Size(14, 14).Color(mutedInk)
 		})
 		if button.Clicked() {
 			c.toggle(tab)
 		}
 		if chosen > 0 {
-			reset := ui.ButtonBase("Reset object selection").FillHeight().PadX(10).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Disabled(tab.running)
+			reset := ui.ButtonBase(tr("Reset object selection")).FillHeight().PadX(10).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Disabled(tab.running)
 			reset.Children(func() {
-				ui.Text("Reset object selection").FontSize(13).Weight(gfx.WeightMedium).Color(faint(ink, !tab.running))
+				ui.Text(tr("Reset object selection")).FontSize(13).Weight(gfx.WeightMedium).Color(faint(ink, !tab.running))
 			})
 			if reset.Clicked() {
 				tab.searches.Objects = nil
@@ -105,10 +104,10 @@ func (tab *searchTab) declareTables() {
 	c := &tab.choice
 	ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(160).MarginTop(-8).Pad(8).Gap(8).Radius(8).Border(1, hairline).Children(func() {
 		ui.Row().FillWidth().Height(16).Shrink(0).Items(ui.Center).Children(func() {
-			ui.Text("Choose tables or views").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Choose tables or views")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 			ui.Spacer()
 			if len(c.tables) > 0 {
-				ui.Text(fmt.Sprintf("%d/%d selected", len(tab.searches.Objects), len(c.tables))).FontSize(11).Color(mutedInk)
+				ui.Text(trf("%d/%d selected", len(tab.searches.Objects), len(c.tables))).FontSize(11).Color(mutedInk)
 			}
 		})
 		switch {
@@ -120,21 +119,21 @@ func (tab *searchTab) declareTables() {
 			if c.loading {
 				note = "Reading table list..."
 			}
-			ui.Text(note).FontSize(12).Color(mutedInk).FillWidth().TextCenter().PadY(12)
+			ui.Text(tr(note)).FontSize(12).Color(mutedInk).FillWidth().TextCenter().PadY(12)
 			return
 		}
-		ui.TextField(&c.search, "Search tables...", "Search tables...").FillWidth().Height(28).FontSize(12).Focus(focusLook()).AutoFocus()
+		ui.TextField(&c.search, tr("Search tables..."), tr("Search tables...")).FillWidth().Height(28).FontSize(12).Focus(focusLook()).AutoFocus()
 		matching := c.matching()
 		left := slices.ContainsFunc(matching, func(t searchTable) bool { return !slices.Contains(tab.searches.Objects, t.tableName) })
 		all := "Deselect all"
 		if left || len(matching) == 0 {
 			all = "Select all"
 		}
-		if textButton(all, outlineButton, nil).Height(28).Self(ui.Start).Clicked() {
+		if textButton(tr(all), outlineButton, nil).Height(28).Self(ui.Start).Clicked() {
 			tab.searches.chooseAll(matching)
 		}
 		ui.Column().FillWidth().Basis(0).Grow(1).Radius(4).Border(1, hairline).Clip().Children(func() {
-			ui.List(&c.list, len(matching), func(row ui.ListRow) { tab.declareTable(row, matching[row.Index]) }).Label("Tables").FillWidth().Basis(0).Grow(1)
+			ui.List(&c.list, len(matching), func(row ui.ListRow) { tab.declareTable(row, matching[row.Index]) }).Label(tr("Tables")).FillWidth().Basis(0).Grow(1)
 		})
 	})
 }

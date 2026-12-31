@@ -99,12 +99,12 @@ func (view *resultGrid) filterItems(menu *ui.MenuItems, column int, v value) {
 	for _, item := range conditionLabels {
 		if item.label == "" {
 			menu.Separator()
-		} else if menu.Item(item.label).Icon(lucide.Funnel).Clicked() {
+		} else if menu.Item(tr(item.label)).Icon(lucide.Funnel).Clicked() {
 			view.filterBy(column, &condition{item.mode, v})
 		}
 	}
 	menu.Separator()
-	if menu.Item("Clear Filter").Icon(lucide.Funnel).Clicked() {
+	if menu.Item(tr("Clear Filter")).Icon(lucide.Funnel).Clicked() {
 		view.filterBy(column, nil)
 	}
 }
@@ -116,8 +116,8 @@ func (view *resultGrid) declareConditions() {
 	if count == 0 {
 		return
 	}
-	chip := ui.ButtonBase("Clear Filter").Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).
-		Tooltip("Clear Filter").Children(func() {
+	chip := ui.ButtonBase(tr("Clear Filter")).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).
+		Tooltip(tr("Clear Filter")).Children(func() {
 		ui.Icon(lucide.Funnel).Size(12, 12)
 		ui.Text(fmt.Sprint(count)).FontSize(12)
 		ui.Icon(lucide.X).Size(12, 12).Color(mutedInk)
@@ -202,22 +202,22 @@ func (view *resultGrid) highlightItems(menu *ui.MenuItems, columns []int) {
 		}
 		return found
 	}
-	if menu.Item("Highlight Duplicate Values").Icon(lucide.Highlighter).Chosen(marks.duplicates[columns[0]]).Clicked() && toggle(&marks.duplicates) {
+	if menu.Item(tr("Highlight Duplicate Values")).Icon(lucide.Highlighter).Chosen(marks.duplicates[columns[0]]).Clicked() && toggle(&marks.duplicates) {
 		message := "No duplicate values found"
 		if found := count(func(column int, v value) bool { return view.repeatedIn(column)[v] }); found > 0 {
-			message = fmt.Sprintf("Highlighted %d duplicate values", found)
+			message = trf("Highlighted %d duplicate values", found)
 		}
-		view.pane.say(message)
+		view.pane.say(tr(message))
 	}
-	if menu.Item("Highlight NULL Values").Icon(lucide.Highlighter).Chosen(marks.nulls[columns[0]]).Clicked() && toggle(&marks.nulls) {
+	if menu.Item(tr("Highlight NULL Values")).Icon(lucide.Highlighter).Chosen(marks.nulls[columns[0]]).Clicked() && toggle(&marks.nulls) {
 		message := "No NULL values found"
 		if found := count(func(_ int, v value) bool { return v.kind == nullValue }); found > 0 {
-			message = fmt.Sprintf("Highlighted %d NULL values", found)
+			message = trf("Highlighted %d NULL values", found)
 		}
-		view.pane.say(message)
+		view.pane.say(tr(message))
 	}
 	menu.Separator()
-	if menu.Item("Clear Highlights").Icon(lucide.Highlighter).Disabled(!marks.duplicates[columns[0]] && !marks.nulls[columns[0]]).Clicked() {
+	if menu.Item(tr("Clear Highlights")).Icon(lucide.Highlighter).Disabled(!marks.duplicates[columns[0]] && !marks.nulls[columns[0]]).Clicked() {
 		for _, column := range columns {
 			delete(marks.duplicates, column)
 			delete(marks.nulls, column)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strconv"
 
 	"github.com/vivaui/viva/gfx"
@@ -107,10 +106,10 @@ func (view *resultGrid) declareTransposed() {
 	ui.Column().Fill().Children(func() {
 		ui.Row().FillWidth().Height(32).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill).Children(func() {
 			ui.Icon(lucide.Rows3).Size(14, 14).Color(mutedInk)
-			ui.Text("Transpose Row").FontSize(12).Weight(gfx.WeightMedium)
-			label := "Row " + columns[0].Title
+			ui.Text(tr("Transpose Row")).FontSize(12).Weight(gfx.WeightMedium)
+			label := trf("Row %s", columns[0].Title)
 			if len(columns) > 1 {
-				label = fmt.Sprintf("%d rows", len(columns))
+				label = trf("%d rows", len(columns))
 			}
 			ui.Text(label).FontSize(12).Color(mutedInk)
 			ui.Spacer()

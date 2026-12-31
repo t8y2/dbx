@@ -81,8 +81,9 @@ func tableReadBy(sql string) string {
 // can be done with them.
 func (p *resultPane) declareToolbar() {
 	current := p.current()
-	p.compact = p.width > 0 && p.width < p.roomForLabels()
-	p.tight = p.width > 0 && p.width < roomForActions
+	actions := wider("Table Data", "All rows", "Refresh", "Auto", "Add Row", "Transpose Row", "Delete Row", "Commit", "Rollback")
+	p.compact = p.width > 0 && p.width < p.roomForLabels()+actions+wider("Summary", "Chart", "Messages", "Field statistics", "Explain Plan", "Save Results")
+	p.tight = p.width > 0 && p.width < roomForActions+actions
 	bar := ui.Row().FillWidth().Height(32).Shrink(0).Items(ui.Center).Background(barFill).Draw(func(d *ui.DrawContext) {
 		if p.width != d.Rect.Width {
 			p.width = d.Rect.Width
@@ -90,7 +91,7 @@ func (p *resultPane) declareToolbar() {
 		}
 	})
 	bar.Children(func() {
-		rollBar(p.width, p.roomForIcons(), func() {
+		rollBar(p.width, p.roomForIcons()+wider("Table Data", "All rows"), func() {
 			ui.Row().FillHeight().PadX(8).Gap(2).Items(ui.Center).Children(func() {
 				p.viewButton(tableData, "Table Data", nil, 0, p.err != "" || current != nil && (current.hasRows() || current.Error != ""))
 				p.viewButton(runSummary, "Summary", &lucide.ListChecks, 0, len(p.results) > 0)

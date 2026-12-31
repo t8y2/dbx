@@ -41,12 +41,12 @@ func (d workDialog) declare(body, footer func()) (hidden, closed bool) {
 		ui.Column().FillWidth().Children(func() {
 			ui.Row().FillWidth().Height(head).MarginTop(17).PadSides(0, edge, 0, 17).Gap(8).Items(ui.Center).Children(func() {
 				ui.Icon(d.icon).Size(16, 16).Color(ink)
-				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
+				ui.Text(tr(d.title)).FontSize(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
 				if d.hide != "" {
 					hidden = headButton(d.hide, lucide.Minimize2).Clicked()
 				}
 				if !d.busy {
-					headButton("Close", lucide.X).Hit(closeID, "Close")
+					headButton("Close", lucide.X).Hit(closeID, tr("Close"))
 				}
 			})
 			ui.KeyInt(d.page)
@@ -60,14 +60,14 @@ func (d workDialog) declare(body, footer func()) (hidden, closed bool) {
 }
 
 func headButton(label string, icon gfx.Icon) ui.Box {
-	button := ui.ButtonBase(label).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 	return button.Children(func() { ui.Icon(icon).Size(16, 16).Color(ink) })
 }
 
 // wizardButton is a button with an icon at the default size of the web client, which
 // keeps ten pixels between the two.
 func wizardButton(label string, kind buttonKind, icon gfx.Icon) ui.Box {
-	return textButton(label, kind, &icon).Gap(12)
+	return textButton(tr(label), kind, &icon).Gap(12)
 }
 
 // panel is a framed part of a dialog.
@@ -78,7 +78,7 @@ func panel() ui.Box {
 // fact is something the dialog knows under its name, in a frame.
 func fact(name, value string) {
 	ui.Column().Basis(0).Grow(1).MinWidth(0).Height(50).PadX(12).PadY(8).Radius(6).Border(1, hairline).Children(func() {
-		smallText(name)
+		smallText(tr(name))
 		ui.Text(value).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 	})
 }
@@ -92,7 +92,7 @@ func shownValue(value string) ui.Box {
 
 // optionCard is one of a few choices, with a line about it.
 func optionCard(label, about string, icon *gfx.Icon, chosen bool) ui.Box {
-	card := ui.ButtonBase(label).Column().Basis(0).Grow(1).PadX(12).PadY(8).Radius(6).Border(1, hairline).Items(ui.Start).Justify(ui.Center).Focus(focusLook())
+	card := ui.ButtonBase(tr(label)).Column().Basis(0).Grow(1).PadX(12).PadY(8).Radius(6).Border(1, hairline).Items(ui.Start).Justify(ui.Center).Focus(focusLook())
 	if chosen {
 		card.Border(1, primaryInk).Background(primaryInk.WithAlpha(0.05))
 	} else {
@@ -102,7 +102,7 @@ func optionCard(label, about string, icon *gfx.Icon, chosen bool) ui.Box {
 		if icon != nil {
 			ui.Icon(*icon).Size(16, 16).Color(mutedInk).MarginBottom(8)
 		}
-		ui.Text(label).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
 		ui.Wrap(about).FontSize(11).LineHeight(15.125).Color(mutedInk).FillWidth().MarginTop(4)
 	})
 }
@@ -144,7 +144,7 @@ func steps(names []string, current int, usable func(int) bool) (chosen int, ok b
 					line(middle+12, r.X+r.Width, i < current)
 				}
 			}).Children(func() {
-				button := ui.ButtonBase(name).Column().Gap(4).PadX(8).Radius(6).Items(ui.Center).Focus(focusLook()).Disabled(!usable(i))
+				button := ui.ButtonBase(tr(name)).Column().Gap(4).PadX(8).Radius(6).Items(ui.Center).Focus(focusLook()).Disabled(!usable(i))
 				button.Children(func() {
 					disc := ui.Row().Size(24, 24).Radius(12).Border(1, hairline).Background(paper).Center()
 					text := mutedInk
@@ -167,7 +167,7 @@ func steps(names []string, current int, usable func(int) bool) (chosen int, ok b
 						}
 						ui.Textf("%d", i+1).FontSize(11).Weight(gfx.WeightSemibold).Color(number)
 					})
-					ui.Text(name).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(text)
+					ui.Text(tr(name)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(text)
 				})
 				if button.Clicked() {
 					chosen, ok = i, true

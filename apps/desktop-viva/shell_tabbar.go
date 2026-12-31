@@ -351,7 +351,7 @@ func (w *workspace) describeTab(tab tabPage, pill ui.Box) {
 				for _, line := range lines {
 					ui.Row().Gap(8).Children(func() {
 						ui.Text(tr(line[0])).FontSize(12).LineHeight(20).Color(mutedInk).Width(66).Shrink(0)
-						ui.Text(tr(line[1])).FontSize(12).LineHeight(20).Color(ink).Mono().Ellipsis()
+						ui.Text(line[1]).FontSize(12).LineHeight(20).Color(ink).Mono().Ellipsis()
 					})
 				}
 			})

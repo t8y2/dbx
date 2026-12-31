@@ -160,21 +160,21 @@ func (d *fieldDialog) declare(p *resultPane) {
 		return ui.Text(text).FontSize(12).FontFace(gridFace).Color(tint)
 	}
 	ui.Key("field statistics")
-	dismissed, closed := dialog{title: "Field statistics", width: 860}.declare(func() {
+	dismissed, closed := dialog{title: tr("Field statistics"), width: 860}.declare(func() {
 		ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
 			ui.Wrap(fieldScope(d.sampled, len(result.Rows))).FontSize(14).LineHeight(20).Color(mutedInk).Basis(0).Grow(1)
-			if textButton("Save · Data quality report (HTML)", outlineButton, nil).Shrink(0).Disabled(len(d.columns) == 0).Clicked() {
+			if textButton(tr("Save · Data quality report (HTML)"), outlineButton, nil).Shrink(0).Disabled(len(d.columns) == 0).Clicked() {
 				ui.After(func() { d.saveReport(p) })
 			}
 		})
 		ui.Row().FillWidth().Height(400).MarginTop(12).Radius(8).Border(1, hairline).Clip().Children(func() {
 			ui.Column().WidthPercent(32).Shrink(0).FillHeight().Background(barFill).Children(func() {
 				ui.Column().FillWidth().Pad(8).Gap(8).Children(func() {
-					ui.TextField(&d.search, "Search columns...", "Search columns...").FillWidth().Height(28).FontSize(12)
+					ui.TextField(&d.search, tr("Search columns..."), tr("Search columns...")).FillWidth().Height(28).FontSize(12)
 					ui.Row().FillWidth().PadX(4).Children(func() {
-						small("Column", mutedInk).Weight(gfx.WeightMedium)
+						small(tr("Column"), mutedInk).Weight(gfx.WeightMedium)
 						ui.Spacer()
-						small("Fill rate", mutedInk).Weight(gfx.WeightMedium)
+						small(tr("Fill rate"), mutedInk).Weight(gfx.WeightMedium)
 					})
 				})
 				rule()
@@ -207,7 +207,7 @@ func (d *fieldDialog) declare(p *resultPane) {
 			})
 			ui.Row().Width(1).FillHeight().Background(hairline).Shrink(0)
 			if active < 0 {
-				ui.Column().Basis(0).Grow(1).FillHeight().Items(ui.Center).Justify(ui.Center).Children(func() { small("No columns found", mutedInk) })
+				ui.Column().Basis(0).Grow(1).FillHeight().Items(ui.Center).Justify(ui.Center).Children(func() { small(tr("No columns found"), mutedInk) })
 				return
 			}
 			column := shown[active]
@@ -280,7 +280,7 @@ func (d *fieldDialog) declareFacts(column fieldColumn, share func(int) string, s
 			ui.KeyInt(i)
 			ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
 				if one.value.text == "" {
-					ui.Text("Empty string").FontSize(12).Italic().Color(mutedInk).WidthPercent(35).Shrink(0).Ellipsis()
+					ui.Text(tr("Empty string")).FontSize(12).Italic().Color(mutedInk).WidthPercent(35).Shrink(0).Ellipsis()
 				} else {
 					ui.Text(shortened(one.value.text)).FontSize(12).Mono().WidthPercent(35).Shrink(0).Ellipsis()
 				}

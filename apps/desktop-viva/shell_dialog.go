@@ -148,7 +148,7 @@ const (
 // before its label.
 func textButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 	look, tint := ui.Look{}.Background(muted), ink
-	button := ui.ButtonBase(label).Height(32).Shrink(0).PadX(10).Gap(8).Items(ui.Center).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(32).Shrink(0).PadX(10).Gap(8).Items(ui.Center).Radius(6).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -166,7 +166,7 @@ func textButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 		if icon != nil {
 			ui.Icon(*icon).Size(16, 16).Color(tint)
 		}
-		ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(tr(label)).FontSize(14).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 

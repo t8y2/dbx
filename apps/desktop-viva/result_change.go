@@ -69,15 +69,15 @@ func (view *resultGrid) generate(next func(index int) string) {
 		count++
 		return set.read(cell, next(count-1), pastedInput)
 	})
-	view.pane.say(fmt.Sprintf("Generated %d value(s)", count))
+	view.pane.say(trf("Generated %d value(s)", count))
 }
 
 func (view *resultGrid) generateItems(menu *ui.MenuItems) {
 	for i, generator := range generators {
-		if i == len(generators)-1 && menu.Item("Increment ID").Icon(lucide.WandSparkles).Clicked() {
+		if i == len(generators)-1 && menu.Item(tr("Increment ID")).Icon(lucide.WandSparkles).Clicked() {
 			view.pane.changes.ask(view, true)
 		}
-		if !menu.Item(generator.label).Icon(lucide.WandSparkles).Clicked() {
+		if !menu.Item(tr(generator.label)).Icon(lucide.WandSparkles).Clicked() {
 			continue
 		}
 		if generator.value == nil {
@@ -198,9 +198,9 @@ func (d *changeDialog) declare() {
 	}
 	ui.Key("change")
 	ready, submitted, applied, cancelled := true, false, false, false
-	question := dialog{title: "Bulk Edit Selection", width: 480}
+	question := dialog{title: tr("Bulk Edit Selection"), width: 480}
 	if d.counting {
-		question = dialog{title: "Increment ID", width: 420}
+		question = dialog{title: tr("Increment ID"), width: 420}
 		_, ready = d.numbered(0)
 	}
 	dismissed, closed := question.declare(func() {
@@ -209,13 +209,13 @@ func (d *changeDialog) declare() {
 			return
 		}
 		ui.Column().FillWidth().Gap(8).Children(func() {
-			ui.Text(fmt.Sprintf("Set %d selected cell(s) to this value.", d.cells)).FontSize(14).Color(mutedInk)
-			ui.TextArea(&d.value, "Value", "Value, or NULL").FillWidth().Height(80).FontSize(14).AutoFocus()
+			ui.Text(trf("Set %d selected cell(s) to this value.", d.cells)).FontSize(14).Color(mutedInk)
+			ui.TextArea(&d.value, tr("Value"), tr("Value, or NULL")).FillWidth().Height(80).FontSize(14).AutoFocus()
 		})
 	}, func() {
 		ui.Spacer()
-		cancelled = textButton("Cancel", outlineButton, nil).Clicked()
-		applied = enabled(textButton("Apply", primaryButton, nil), ready).Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		applied = enabled(textButton(tr("Apply"), primaryButton, nil), ready).Clicked()
 	})
 	if applied || submitted && ready {
 		d.apply()
@@ -230,14 +230,14 @@ func (d *changeDialog) declareCount() (submitted bool) {
 	field := func(label, hint string, field *ui.Field) ui.Box {
 		var box ui.Box
 		ui.Column().Basis(0).Grow(1).Gap(6).Children(func() {
-			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium)
-			box = ui.TextField(field, label, hint).FillWidth().Height(32).FontSize(14)
+			ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium)
+			box = ui.TextField(field, tr(label), tr(hint)).FillWidth().Height(32).FontSize(14)
 			submitted = box.Submitted() || submitted
 		})
 		return box
 	}
 	ui.Column().FillWidth().Gap(12).Children(func() {
-		ui.Wrap(fmt.Sprintf("Generate consecutive values for %d selected cell(s). Enter the start value.", d.cells)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		ui.Wrap(trf("Generate consecutive values for %d selected cell(s). Enter the start value.", d.cells)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 		ui.Row().FillWidth().Children(func() { field("Start value", "1", &d.start).AutoFocus() })
 		ui.Row().FillWidth().Children(func() { field("Zero pad length", "e.g. 4 (optional)", &d.width) })
 		ui.Row().FillWidth().Gap(8).Children(func() {
@@ -246,7 +246,7 @@ func (d *changeDialog) declareCount() (submitted bool) {
 		})
 		first, ok := d.numbered(0)
 		if !ok {
-			ui.Text("Start value must be an integer").FontSize(12).Color(danger)
+			ui.Text(tr("Start value must be an integer")).FontSize(12).Color(danger)
 			return
 		}
 		preview := first
@@ -256,7 +256,7 @@ func (d *changeDialog) declareCount() (submitted bool) {
 			preview += fmt.Sprintf(", %s, … (%d)", second, d.cells)
 		}
 		ui.Row().FillWidth().Pad(10).Gap(4).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
-			ui.Text("Preview:").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(tr("Preview:")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 			ui.Text(preview).FontSize(12).Mono().Ellipsis()
 		})
 	})

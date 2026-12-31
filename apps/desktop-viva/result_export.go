@@ -401,8 +401,8 @@ func (p *resultPane) declareExports(r *statementResult) {
 					for _, scope := range scopes {
 						ui.Key(scope.String())
 						label := exportLabel(format, scope)
-						button := ui.ButtonBase(label).Size(columnWidth(scope), 32).Radius(4).Items(ui.Center).Justify(ui.Center).
-							Hover(ui.Look{}.Background(accent)).Tooltip(label).Children(func() { ui.Icon(lucide.Download).Size(14, 14) })
+						button := ui.ButtonBase(tr(label)).Size(columnWidth(scope), 32).Radius(4).Items(ui.Center).Justify(ui.Center).
+							Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).Children(func() { ui.Icon(lucide.Download).Size(14, 14) })
 						if button.Clicked() {
 							exports.open = false
 							ui.After(func() { p.export(format, scope) })

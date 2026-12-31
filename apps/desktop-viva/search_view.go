@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strconv"
 
 	"github.com/vivaui/viva/gfx"
@@ -28,7 +27,7 @@ func (tab *searchTab) declare() {
 				hint = "Matches column names and comments (or field names where comments are unavailable) using catalog metadata in one query when supported."
 			}
 			ui.Row().FillWidth().Shrink(0).PadX(12).PadY(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-				ui.Wrap(hint).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
+				ui.Wrap(tr(hint)).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
 			})
 			tab.declareProgress()
 			if tab.failure != "" {
@@ -46,7 +45,7 @@ func (tab *searchTab) declare() {
 func (tab *searchTab) declareTitle() {
 	ui.Row().FillWidth().Height(44).Shrink(0).PadX(20).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.1)).Children(func() {
 		ui.Icon(lucide.Search).Size(20, 20).Color(mutedInk)
-		ui.Text("Search Database").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Search Database")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 		ui.Text(tab.workspace.connectionName(tab.at.ConnectionID) + " / " + tab.at.Database).FontSize(12).Color(mutedInk).MarginLeft(12)
 		if tab.at.Schema != "" {
 			searchBadge(tab.at.Schema, true)
@@ -59,7 +58,7 @@ func (tab *searchTab) declareTitle() {
 	rule()
 }
 
-func matches(count int) string { return fmt.Sprintf("%d matches", count) }
+func matches(count int) string { return trf("%d matches", count) }
 
 func searchBadge(text string, filled bool) {
 	badge := ui.Row().Height(20).PadX(8).Radius(10).Shrink(0).Items(ui.Center)
@@ -75,7 +74,7 @@ func (tab *searchTab) declareForm() {
 	start := false
 	ui.Row().FillWidth().Shrink(0).Gap(12).Items(ui.End).Children(func() {
 		labelled("Keyword", func() {
-			field := ui.TextField(&tab.searches.Keyword, "Keyword", "Enter a user ID, email, order number...").
+			field := ui.TextField(&tab.searches.Keyword, tr("Keyword"), tr("Enter a user ID, email, order number...")).
 				FillWidth().Height(36).FontSize(14).Focus(focusLook()).Disabled(tab.running)
 			if tab.focus {
 				tab.focus = false
@@ -87,15 +86,15 @@ func (tab *searchTab) declareForm() {
 		if tab.structure {
 			labelled("Search in", func() {
 				names := map[searchScope]string{searchData: "Data", searchStructure: "Structure"}
-				ui.Select(&tab.searches.Scope, []searchScope{searchData, searchStructure}, func(scope searchScope) string { return names[scope] }).
-					Label("Search in").FillWidth().Height(36).Disabled(tab.running)
+				ui.Select(&tab.searches.Scope, []searchScope{searchData, searchStructure}, func(scope searchScope) string { return tr(names[scope]) }).
+					Label(tr("Search in")).FillWidth().Height(36).Disabled(tab.running)
 			}).Width(144)
 		}
 		if tab.searches.Scope == searchStructure {
 			limit = "Max results"
 		}
 		labelled(limit, func() {
-			start = ui.TextField(&tab.searches.Limit, limit, strconv.Itoa(defaultSearchLimit)).
+			start = ui.TextField(&tab.searches.Limit, tr(limit), strconv.Itoa(defaultSearchLimit)).
 				FillWidth().Height(36).FontSize(14).Focus(focusLook()).Disabled(tab.running).Submitted() || start
 		}).Width(90)
 		ready := !tab.running && tab.searches.Keyword != ""
@@ -103,9 +102,9 @@ func (tab *searchTab) declareForm() {
 		if tab.running {
 			label, icon = "Searching", nil
 		}
-		button := enabled(textButton(label, primaryButton, icon).Height(36), ready)
+		button := enabled(textButton(tr(label), primaryButton, icon).Height(36), ready)
 		start = button.Clicked() || start
-		if tab.running && textButton("Stop", dangerButton, &lucide.Square).Height(36).Clicked() {
+		if tab.running && textButton(tr("Stop"), dangerButton, &lucide.Square).Height(36).Clicked() {
 			tab.stop()
 		}
 	})
@@ -116,7 +115,7 @@ func (tab *searchTab) declareForm() {
 
 func labelled(label string, control func()) ui.Box {
 	return ui.Column().Gap(6).Shrink(0).Children(func() {
-		ui.Text(label).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
 		control()
 	})
 }
@@ -125,7 +124,7 @@ func (tab *searchTab) declareProgress() {
 	if !tab.running && tab.scope == "" {
 		return
 	}
-	progress := fmt.Sprintf("Scanned %d/%d tables", tab.done, len(tab.tables))
+	progress := trf("Scanned %d/%d tables", tab.done, len(tab.tables))
 	switch {
 	case tab.scope == searchStructure:
 		progress = "Searching structure metadata..."
@@ -133,7 +132,7 @@ func (tab *searchTab) declareProgress() {
 		progress = "Reading table list..."
 	}
 	ui.Row().FillWidth().Height(16).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
-		ui.Text(progress).FontSize(12).Color(mutedInk)
+		ui.Text(tr(progress)).FontSize(12).Color(mutedInk)
 		ui.Text(matches(len(tab.hits))).FontSize(12).Color(mutedInk)
 	})
 }
@@ -141,12 +140,12 @@ func (tab *searchTab) declareProgress() {
 func (tab *searchTab) declareResults() {
 	ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(112).Gap(8).Children(func() {
 		ui.Row().FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
-			ui.Text("Results").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Results")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 			ui.Spacer()
 			searchBadge(strconv.Itoa(len(tab.hits)), false)
 		})
 		if len(tab.hits) > 0 {
-			ui.List(&tab.list, len(tab.hits), tab.declareHit).Label("Results").FillWidth().Basis(0).Grow(1)
+			ui.List(&tab.list, len(tab.hits), tab.declareHit).Label(tr("Results")).FillWidth().Basis(0).Grow(1)
 			return
 		}
 		text := "No matches yet"
@@ -155,7 +154,7 @@ func (tab *searchTab) declareResults() {
 		}
 		ui.Row().FillWidth().Height(102).Shrink(0).Center().Draw(func(d *ui.DrawContext) {
 			d.Canvas.DashedRoundedOutline(d.Rect, 6, 1, hairline)
-		}).Children(func() { ui.Text(text).FontSize(14).Color(mutedInk) })
+		}).Children(func() { ui.Text(tr(text)).FontSize(14).Color(mutedInk) })
 	})
 }
 
@@ -176,7 +175,7 @@ func (tab *searchTab) declareHit(row ui.ListRow) {
 				})
 				ui.Text(hit.Preview).FontSize(12).LineHeight(16).Color(mutedInk).Ellipsis().FillWidth()
 			})
-			ui.Text("Open").FontSize(12).Weight(gfx.WeightMedium).Color(primaryInk).Shrink(0)
+			ui.Text(tr("Open")).FontSize(12).Weight(gfx.WeightMedium).Color(primaryInk).Shrink(0)
 		})
 		if card.Clicked() {
 			tab.openHit(*hit)
@@ -188,7 +187,7 @@ func (tab *searchTab) declareFailures() {
 	if len(tab.failed) == 0 {
 		return
 	}
-	ui.Text("Some tables failed").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk).Shrink(0)
+	ui.Text(tr("Some tables failed")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk).Shrink(0)
 	ui.Scroll().FillWidth().MaxHeight(96).Shrink(0).MarginTop(-8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
 			for i, failure := range tab.failed {

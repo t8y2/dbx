@@ -44,7 +44,7 @@ func (run *keptRun) title(output *runOutput) string {
 	if table := tableReadBy(sql); table != "" {
 		return table
 	}
-	return "Run " + strconv.Itoa(run.number)
+	return trf("Run %s", strconv.Itoa(run.number))
 }
 
 // output is what the run gave, whether it is in front or not.
@@ -224,9 +224,9 @@ func (p *resultPane) declareRuns() {
 	if pin.Clicked() {
 		if k.on = !k.on; k.on {
 			p.keepRun()
-			p.say("Auto-keep results enabled")
+			p.say(tr("Auto-keep results enabled"))
 		} else {
-			p.say("Auto-keep results disabled")
+			p.say(tr("Auto-keep results disabled"))
 		}
 	}
 	if len(k.runs) == 0 {
@@ -280,14 +280,14 @@ func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (ac
 			pinIcon(12, primaryInk, true)
 		}
 		ui.Text(title).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
-		closing := ui.ButtonBase("Remove run "+strconv.Itoa(run.number)).Size(20, 20).Shrink(0).Radius(4).Center().
+		closing := ui.ButtonBase(trf("Remove run %s", strconv.Itoa(run.number))).Size(20, 20).Shrink(0).Radius(4).Center().
 			Hover(ui.Look{}.Background(accent)).Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(mutedInk) })
 		if closing.Clicked() {
 			act = remove
 		}
 	})
 	ui.ContextMenu(tab, func(menu *ui.MenuItems) {
-		if menu.Item("Rename result tab").Icon(lucide.Pencil).Clicked() {
+		if menu.Item(tr("Rename result tab")).Icon(lucide.Pencil).Clicked() {
 			k.naming = run
 			k.name.SetText(title)
 			k.name.Select(0, len(title))
@@ -296,20 +296,20 @@ func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (ac
 		if run.pinned {
 			pin = "Unpin result tab"
 		}
-		if menu.Item(pin).Icon(lucide.Pin).Clicked() {
+		if menu.Item(tr(pin)).Icon(lucide.Pin).Clicked() {
 			run.pinned = !run.pinned
 		}
-		if menu.Item("Unpin all result tabs").Icon(lucide.Pin).Disabled(!slices.ContainsFunc(k.runs, func(run *keptRun) bool { return run.pinned })).Clicked() {
+		if menu.Item(tr("Unpin all result tabs")).Icon(lucide.Pin).Disabled(!slices.ContainsFunc(k.runs, func(run *keptRun) bool { return run.pinned })).Clicked() {
 			for _, run := range k.runs {
 				run.pinned = false
 			}
 		}
 		menu.Separator()
-		if menu.Item("Close result").Icon(lucide.X).Disabled(p.busy()).Clicked() {
+		if menu.Item(tr("Close result")).Icon(lucide.X).Disabled(p.busy()).Clicked() {
 			ui.After(remove)
 		}
 		others := func(label string, runs []*keptRun) {
-			if menu.Item(label).Icon(lucide.X).Disabled(len(runs) == 0 || p.busy()).Clicked() {
+			if menu.Item(tr(label)).Icon(lucide.X).Disabled(len(runs) == 0 || p.busy()).Clicked() {
 				ui.After(func() {
 					p.showRun(run)
 					p.closeRuns(runs)
@@ -320,7 +320,7 @@ func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (ac
 		others("Close result tabs to the left", slices.Clone(k.runs[:i]))
 		others("Close result tabs to the right", slices.Clone(k.runs[i+1:]))
 		// As with the tabs of the window, pinned ones and the others close apart.
-		if menu.Item("Close all result tabs").Icon(lucide.X).Disabled(p.busy()).Clicked() {
+		if menu.Item(tr("Close all result tabs")).Icon(lucide.X).Disabled(p.busy()).Clicked() {
 			ui.After(func() {
 				p.closeRuns(slices.DeleteFunc(slices.Clone(k.runs), func(other *keptRun) bool { return other.pinned != run.pinned }))
 			})
@@ -341,12 +341,12 @@ func (k *keeper) declareName() {
 	ui.Key("result tab name")
 	save, cancel := false, false
 	name := strings.TrimSpace(k.name.Text())
-	dismissed, closed := dialog{title: "Rename result tab", width: 384}.declare(func() {
-		save = ui.TextField(&k.name, "Result tab name", "").FillWidth().AutoFocus().Submitted()
+	dismissed, closed := dialog{title: tr("Rename result tab"), width: 384}.declare(func() {
+		save = ui.TextField(&k.name, tr("Result tab name"), "").FillWidth().AutoFocus().Submitted()
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		save = enabled(textButton("Save", primaryButton, nil), name != "").Clicked() || save
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		save = enabled(textButton(tr("Save"), primaryButton, nil), name != "").Clicked() || save
 	})
 	if save && name != "" {
 		run.name = name
@@ -386,16 +386,16 @@ func (w *workspace) fullResults() *queryTab {
 
 // declareShowResults brings results that were put away back.
 func (tab *queryTab) declareShowResults() {
-	show := ui.ButtonBase("Show results").Absolute().Bottom(12).Right(12).Height(28).PadX(12).Radius(14).Items(ui.Center).
+	show := ui.ButtonBase(tr("Show results")).Absolute().Bottom(12).Right(12).Height(28).PadX(12).Radius(14).Items(ui.Center).
 		Border(1, hairline).Background(paper).Hover(ui.Look{}.Background(accent)).Shadow(gfx.ShadowLG).
-		Children(func() { ui.Text("Show results").FontSize(12).Weight(gfx.WeightMedium) })
+		Children(func() { ui.Text(tr("Show results")).FontSize(12).Weight(gfx.WeightMedium) })
 	if show.Clicked() {
 		tab.hidden = false
 	}
 }
 
 func paneButton(label string, icon func()) ui.Box {
-	return ui.ButtonBase(label).Size(28, 24).Shrink(0).Radius(6).Center().Tooltip(label).Hover(ui.Look{}.Background(accent)).Children(icon)
+	return ui.ButtonBase(tr(label)).Size(28, 24).Shrink(0).Radius(6).Center().Tooltip(tr(label)).Hover(ui.Look{}.Background(accent)).Children(icon)
 }
 
 func paneIcon(icon gfx.Icon) func() {

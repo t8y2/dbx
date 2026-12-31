@@ -27,7 +27,7 @@ func (d *tableImport) start(w *workspace) {
 	request.Prepared = d.file.prepared()
 	w.gate.ask(w, d.at, "Table import", "", func() {
 		run := &importRun{path: d.file.Path, create: d.create, progress: importProgress{Phase: "preparing", Total: d.file.Total, Exact: d.file.Exact}}
-		run.task = &backgroundTask{icon: lucide.FileUp, title: "Import: " + request.Table}
+		run.task = &backgroundTask{icon: lucide.FileUp, title: trf("Import: %s", request.Table)}
 		d.run, d.step = run, runStep
 		at := d.at
 		runTask(w, run.task, "import.run", request, run.hear, func() {
@@ -66,20 +66,20 @@ func (r *importRun) hear(progress importProgress) {
 	r.progress = progress
 	r.task.share = progress.share()
 	r.task.counts = r.rows()
-	r.task.object = "Current file " + filepath.Base(r.path)
+	r.task.object = trf("Current file %s", filepath.Base(r.path))
 }
 
 func (r *importRun) finish(w *workspace) {
 	r.task.object, r.task.counts = "", r.rows()
 	if r.progress.Failed > 0 {
-		r.task.counts += fmt.Sprintf(" · %d failed", r.progress.Failed)
+		r.task.counts += trf(" · %d failed", r.progress.Failed)
 	}
 	if r.task.state != taskDone {
 		return
 	}
-	message := fmt.Sprintf("Imported %d rows", r.progress.Rows)
+	message := trf("Imported %d rows", r.progress.Rows)
 	if r.progress.Failed > 0 {
-		message += fmt.Sprintf(", %d failed", r.progress.Failed)
+		message += trf(", %d failed", r.progress.Failed)
 	}
 	w.toaster.Show(message, "", ui.ToastDefault)
 }
@@ -88,7 +88,7 @@ func (r *importRun) rows() string {
 	if p := r.progress; p.Exact && p.Total > 0 {
 		return fmt.Sprintf("%d / %d", p.Rows, p.Total)
 	}
-	return fmt.Sprintf("%d rows imported", r.progress.Rows)
+	return trf("%d rows imported", r.progress.Rows)
 }
 
 // state is how the import is going in words.
@@ -131,12 +131,12 @@ func (r *importRun) declare() {
 				if state == "" {
 					state = "Writing data"
 				}
-				ui.Text(state).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr(state)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
 				ui.Row().Children(func() {
-					smallText(fmt.Sprintf("%s · %d%% · Elapsed %s", r.rows(), int(share*100+0.5), taskTime(task.took())))
+					smallText(trf("%s · %d%% · Elapsed %s", r.rows(), int(share*100+0.5), taskTime(task.took())))
 					if r.progress.Failed > 0 {
 						smallText(" · ")
-						smallText(fmt.Sprintf("%d failed", r.progress.Failed)).Color(warnInk)
+						smallText(trf("%d failed", r.progress.Failed)).Color(warnInk)
 					}
 				})
 			})
@@ -145,12 +145,12 @@ func (r *importRun) declare() {
 		progressBar(share, primaryInk, 8)
 		ui.Row().FillWidth().MarginTop(12).Gap(6).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.FileText).Size(14, 14).Shrink(0).Color(mutedInk)
-			smallText("Current file").Shrink(0)
+			smallText(tr("Current file")).Shrink(0)
 			smallText(r.path).Mono().Ellipsis()
 		})
 	})
 	if task.running() {
-		warningLine("Rows may appear as they are written. Concurrent access to the target table may wait or fail because of database locks, transaction isolation, or constraints.")
+		warningLine(tr("Rows may appear as they are written. Concurrent access to the target table may wait or fail because of database locks, transaction isolation, or constraints."))
 		ui.Canvas().RequestFrameIn(100 * time.Millisecond)
 		return
 	}
@@ -161,9 +161,9 @@ func (r *importRun) declare() {
 }
 
 func (f importFailure) String() string {
-	line := fmt.Sprintf("Data row %d: %s", f.Row, f.Error)
+	line := trf("Data row %d: %s", f.Row, f.Error)
 	if f.Table != "" {
-		line = fmt.Sprintf("Table %s · ", f.Table) + line
+		line = trf("Table %s · ", f.Table) + line
 	}
 	return line
 }
@@ -180,7 +180,7 @@ func (r *importRun) declareFailures() {
 	ui.Column().FillWidth().Radius(6).Border(1, cancelledFill.WithAlpha(0.4)).Children(func() {
 		ui.Row().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(warnInk)
-			fieldLabel("Failed rows").Basis(0).Grow(1)
+			fieldLabel(tr("Failed rows")).Basis(0).Grow(1)
 			if workButton("Copy failed rows", outlineButton, nil).Clicked() {
 				_ = ui.SetClipboardText(strings.Join(lines, "\n"))
 			}

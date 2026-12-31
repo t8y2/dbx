@@ -176,6 +176,314 @@
     "{count} rows exported   Elapsed: {time}": {
       "zh-CN": "已导出 {count} 行   耗时：{time}",
       "zh-TW": "已匯出 {count} 列   耗時：{time}"
+    },
+    "Origin": {
+      "zh-CN": "源库会话",
+      "zh-TW": "來源庫工作階段"
+    },
+    "Replica": {
+      "zh-CN": "副本会话",
+      "zh-TW": "複本工作階段"
+    },
+    "{subject}\nReview the SQL before changing permissions on this table.": {
+      "zh-CN": "{subject}\n修改此表的权限前请先检查 SQL。",
+      "zh-TW": "{subject}\n修改此表的權限前請先檢查 SQL。"
+    },
+    "Visible direct grants {count}": {
+      "zh-CN": "可见的直接授权 {count}",
+      "zh-TW": "可見的直接授權 {count}"
+    },
+    "Sequence properties · {schema}.{name}": {
+      "zh-CN": "序列属性 · {schema}.{name}",
+      "zh-TW": "序列屬性 · {schema}.{name}"
+    },
+    "Sequence state is unavailable. SELECT privilege on the sequence and USAGE on its schema are required. {reason}": {
+      "zh-CN": "无法读取序列状态，需要该序列的 SELECT 权限及其 Schema 的 USAGE 权限。{reason}",
+      "zh-TW": "無法讀取序列狀態，需要該序列的 SELECT 權限及其 Schema 的 USAGE 權限。{reason}"
+    },
+    "Seconds between refreshes": {
+      "zh-CN": "刷新间隔（秒）",
+      "zh-TW": "重新整理間隔（秒）"
+    },
+    "No matching rows": {
+      "zh-CN": "没有匹配的行",
+      "zh-TW": "沒有相符的列"
+    },
+    "Privileges on {name}": {
+      "zh-CN": "对 {name} 的权限",
+      "zh-TW": "對 {name} 的權限"
+    },
+    "The changes of this table were not applied and will be lost.": {
+      "zh-CN": "此表的更改尚未应用，将会丢失。",
+      "zh-TW": "此表的變更尚未套用，將會遺失。"
+    },
+    "No layers yet. Click + to create one.": {
+      "zh-CN": "还没有 Layer，点击 + 创建。",
+      "zh-TW": "還沒有 Layer，點擊 + 建立。"
+    },
+    "Table · {name}": {
+      "zh-CN": "表 · {name}",
+      "zh-TW": "資料表 · {name}"
+    },
+    "{done} of {count} files were written.": {
+      "zh-CN": "已写入 {done}/{count} 个文件。",
+      "zh-TW": "已寫入 {done}/{count} 個檔案。"
+    },
+    "Export {format}": {
+      "zh-CN": "导出 {format}",
+      "zh-TW": "匯出 {format}"
+    },
+    "Export CSV (Advanced settings)": {
+      "zh-CN": "导出 CSV（高级设置）",
+      "zh-TW": "匯出 CSV（進階設定）"
+    },
+    "Export JSON (Advanced settings)": {
+      "zh-CN": "导出 JSON（高级设置）",
+      "zh-TW": "匯出 JSON（進階設定）"
+    },
+    "Export Data · {name}": {
+      "zh-CN": "导出数据 · {name}",
+      "zh-TW": "匯出資料 · {name}"
+    },
+    "No file was written.": {
+      "zh-CN": "未写入任何文件。",
+      "zh-TW": "未寫入任何檔案。"
+    },
+    "No columns mapped for import": {
+      "zh-CN": "没有映射任何要导入的列",
+      "zh-TW": "沒有對應任何要匯入的欄位"
+    },
+    "Target {name}": {
+      "zh-CN": "{name} 的目标列",
+      "zh-TW": "{name} 的目標欄位"
+    },
+    "Type {name}": {
+      "zh-CN": "{name} 的类型",
+      "zh-TW": "{name} 的類型"
+    },
+    "{count} rows imported": {
+      "zh-CN": "已导入 {count} 行",
+      "zh-TW": "已匯入 {count} 列"
+    },
+    "{rows} · {share}% · Elapsed {time}": {
+      "zh-CN": "{rows} · {share}% · 耗时 {time}",
+      "zh-TW": "{rows} · {share}% · 耗時 {time}"
+    },
+    "Current file {name}": {
+      "zh-CN": "当前文件 {name}",
+      "zh-TW": "目前檔案 {name}"
+    },
+    "Data row {number}: {error}": {
+      "zh-CN": "第 {number} 行数据：{error}",
+      "zh-TW": "第 {number} 列資料：{error}"
+    },
+    "A byte order mark (BOM), if present, takes precedence.": {
+      "zh-CN": "如果文件带有字节顺序标记（BOM），则以其为准。",
+      "zh-TW": "如果檔案帶有位元組順序記號（BOM），則以其為準。"
+    },
+    "Card": {
+      "zh-CN": "卡片",
+      "zh-TW": "卡片"
+    },
+    "Reorder {name}": {
+      "zh-CN": "调整 {name} 的顺序",
+      "zh-TW": "調整 {name} 的順序"
+    },
+    "Partitions of {name}": {
+      "zh-CN": "{name} 的分区",
+      "zh-TW": "{name} 的分割區"
+    },
+    "DEFAULT for {name}": {
+      "zh-CN": "{name} 使用 DEFAULT",
+      "zh-TW": "{name} 使用 DEFAULT"
+    },
+    "NULL for {name}": {
+      "zh-CN": "{name} 使用 NULL",
+      "zh-TW": "{name} 使用 NULL"
+    },
+    "Execute - {name}": {
+      "zh-CN": "执行 - {name}",
+      "zh-TW": "執行 - {name}"
+    },
+    "Search schema...": {
+      "zh-CN": "搜索 Schema...",
+      "zh-TW": "搜尋 Schema..."
+    },
+    "The statement failed": {
+      "zh-CN": "语句执行失败",
+      "zh-TW": "陳述式執行失敗"
+    },
+    "Loaded rows {count}": {
+      "zh-CN": "已加载行数 {count}",
+      "zh-TW": "已載入列數 {count}"
+    },
+    "Result {number} · {title}": {
+      "zh-CN": "结果 {number} · {title}",
+      "zh-TW": "結果 {number} · {title}"
+    },
+    "{title} · Loaded rows {count}": {
+      "zh-CN": "{title} · 已加载 {count} 行",
+      "zh-TW": "{title} · 已載入 {count} 列"
+    },
+    "CSV with Headers": {
+      "zh-CN": "CSV（含表头）",
+      "zh-TW": "CSV（含標頭）"
+    },
+    "TSV with Headers": {
+      "zh-CN": "TSV（含表头）",
+      "zh-TW": "TSV（含標頭）"
+    },
+    "Closing this result will discard its unsaved changes.": {
+      "zh-CN": "关闭此结果将丢弃其中未保存的更改。",
+      "zh-TW": "關閉此結果將捨棄其中未儲存的變更。"
+    },
+    "Current Result Set All Data": {
+      "zh-CN": "当前结果集全部数据",
+      "zh-TW": "目前結果集全部資料"
+    },
+    "Available variables: ${'{'}value{'}'}, ${'{'}upper{'}'}, ${'{'}lower{'}'}, ${'{'}length{'}'}. Give it a name to save it to the list.": {
+      "zh-CN": "可用变量：${'{'}value{'}'}、${'{'}upper{'}'}、${'{'}lower{'}'}、${'{'}length{'}'}。填写名称可保存到列表。",
+      "zh-TW": "可用變數：${'{'}value{'}'}、${'{'}upper{'}'}、${'{'}lower{'}'}、${'{'}length{'}'}。填寫名稱可儲存到清單。"
+    },
+    "Pasted": {
+      "zh-CN": "已粘贴",
+      "zh-TW": "已貼上"
+    },
+    "Detail": {
+      "zh-CN": "详情",
+      "zh-TW": "詳細資訊"
+    },
+    "Hint": {
+      "zh-CN": "提示",
+      "zh-TW": "提示"
+    },
+    "Est. rows {count}": {
+      "zh-CN": "预估行数 {count}",
+      "zh-TW": "預估列數 {count}"
+    },
+    "Column (TSV)": {
+      "zh-CN": "列（TSV）",
+      "zh-TW": "欄（TSV）"
+    },
+    "Row (TSV)": {
+      "zh-CN": "行（TSV）",
+      "zh-TW": "列（TSV）"
+    },
+    "Row {number}": {
+      "zh-CN": "第 {number} 行",
+      "zh-TW": "第 {number} 列"
+    },
+    "The tabs of the last session could not be restored: {error}": {
+      "zh-CN": "无法恢复上次会话的标签页：{error}",
+      "zh-TW": "無法還原上次工作階段的分頁：{error}"
+    },
+    "Their file is kept as {path}": {
+      "zh-CN": "原文件已保留为 {path}",
+      "zh-TW": "原檔案已保留為 {path}"
+    },
+    "They are not saved in this run either: {error}": {
+      "zh-CN": "本次运行也不会保存标签页：{error}",
+      "zh-TW": "本次執行也不會儲存分頁：{error}"
+    },
+    "Submit changes to {name} in the database?": {
+      "zh-CN": "将对 {name} 的更改提交到数据库？",
+      "zh-TW": "將對 {name} 的變更提交到資料庫？"
+    },
+    "{name} Source": {
+      "zh-CN": "{name} 源码",
+      "zh-TW": "{name} 原始碼"
+    },
+    "\"{title}\" has unsaved changes that will be lost if closed.": {
+      "zh-CN": "“{title}”有未保存的更改，关闭后会丢失。",
+      "zh-TW": "「{title}」有未儲存的變更，關閉後會遺失。"
+    },
+    "\"{title}\" has unsaved changes that will be lost.": {
+      "zh-CN": "“{title}”有未保存的更改，将会丢失。",
+      "zh-TW": "「{title}」有未儲存的變更，將會遺失。"
+    },
+    "Source - {name}": {
+      "zh-CN": "源码 - {name}",
+      "zh-TW": "原始碼 - {name}"
+    },
+    "History of {name}": {
+      "zh-CN": "{name} 的历史记录",
+      "zh-TW": "{name} 的歷史記錄"
+    },
+    "AND or OR": {
+      "zh-CN": "AND 或 OR",
+      "zh-TW": "AND 或 OR"
+    },
+    "Comparison": {
+      "zh-CN": "比较方式",
+      "zh-TW": "比較方式"
+    },
+    "Resize table info": {
+      "zh-CN": "调整表信息大小",
+      "zh-TW": "調整資料表資訊大小"
+    },
+    "Resize WHERE and ORDER BY": {
+      "zh-CN": "调整 WHERE 和 ORDER BY 大小",
+      "zh-TW": "調整 WHERE 和 ORDER BY 大小"
+    },
+    "Sort by {name}": {
+      "zh-CN": "按 {name} 排序",
+      "zh-TW": "依 {name} 排序"
+    },
+    "Direction": {
+      "zh-CN": "方向",
+      "zh-TW": "方向"
+    },
+    "Select column": {
+      "zh-CN": "选择列",
+      "zh-TW": "選擇欄位"
+    },
+    "Search column": {
+      "zh-CN": "搜索列",
+      "zh-TW": "搜尋欄位"
+    },
+    "Expand {name}": {
+      "zh-CN": "展开 {name}",
+      "zh-TW": "展開 {name}"
+    },
+    "Operation timeout": {
+      "zh-CN": "操作超时",
+      "zh-TW": "操作逾時"
+    },
+    "{name} may have some of its rows or none.": {
+      "zh-CN": "{name} 可能只写入了部分行，也可能没有写入。",
+      "zh-TW": "{name} 可能只寫入了部分列，也可能沒有寫入。"
+    },
+    "Data transfer: {from} → {to}": {
+      "zh-CN": "数据传输：{from} → {to}",
+      "zh-TW": "資料傳輸：{from} → {to}"
+    },
+    "{count} of {total} table was transferred completely.": {
+      "zh-CN": "共 {total} 张表，已完整传输 {count} 张。",
+      "zh-TW": "共 {total} 張資料表，已完整傳輸 {count} 張。"
+    },
+    "{count} of {total} tables were transferred completely.": {
+      "zh-CN": "共 {total} 张表，已完整传输 {count} 张。",
+      "zh-TW": "共 {total} 張資料表，已完整傳輸 {count} 張。"
+    },
+    "Previous month": {
+      "zh-CN": "上个月",
+      "zh-TW": "上個月"
+    },
+    "Next month": {
+      "zh-CN": "下个月",
+      "zh-TW": "下個月"
+    },
+    "Target column mapped more than once: {names}": {
+      "zh-CN": "目标列被重复映射：{names}",
+      "zh-TW": "目標欄位被重複對應：{names}"
+    },
+    "Target data type cannot be empty: {name}": {
+      "zh-CN": "目标数据类型不能为空：{name}",
+      "zh-TW": "目標資料類型不能為空：{name}"
+    },
+    "… {count} more": {
+      "zh-CN": "… 还有 {count} 项",
+      "zh-TW": "… 還有 {count} 項"
     }
   }
 }

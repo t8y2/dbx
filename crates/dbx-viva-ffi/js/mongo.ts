@@ -33,7 +33,9 @@ import {
 } from "@/lib/mongo/mongoDocumentValues";
 import { shownCell, type Cell } from "./mongo-cells";
 
+export * from "./mongo-builders";
 export * from "./mongo-forms";
+export * from "./mongo-gridfs";
 export * from "./mongo-shell";
 
 type Document = Record<string, unknown>;

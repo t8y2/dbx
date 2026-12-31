@@ -51,7 +51,7 @@ func panelTitle(title string, more func()) {
 
 func (d *schemaDiagram) declareLayers(w *workspace) {
 	p := &d.panels
-	panelTitle("Layers", func() {
+	panelTitle(tr("Layers"), func() {
 		if iconButton("Add Layer", lucide.Plus).Clicked() {
 			d.change(w, func() {
 				number, colors := 1, map[int]bool{}
@@ -74,7 +74,7 @@ func (d *schemaDiagram) declareLayers(w *workspace) {
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
 			if len(d.Layers) == 0 {
-				ui.Wrap("No layers yet. Click + to create one.").FontSize(12).Color(mutedInk).FillWidth().PadY(16)
+				ui.Wrap(tr("No layers yet. Click + to create one.")).FontSize(12).Color(mutedInk).FillWidth().PadY(16)
 			}
 			for i := range d.Layers {
 				ui.KeyInt(i)
@@ -91,7 +91,7 @@ func (d *schemaDiagram) declareLayer(w *workspace, i int) {
 		line = primaryInk
 	}
 	small := func(label string, icon gfx.Icon, tint gfx.Color) bool {
-		return ui.ButtonBase(label).Size(18, 18).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(muted)).Tooltip(label).
+		return ui.ButtonBase(tr(label)).Size(18, 18).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(muted)).Tooltip(tr(label)).
 			Children(func() { ui.Icon(icon).Size(12, 12).Color(tint) }).Clicked()
 	}
 	ui.Column().FillWidth().Radius(6).Border(1, line).Children(func() {
@@ -105,7 +105,7 @@ func (d *schemaDiagram) declareLayer(w *workspace, i int) {
 			}
 			ui.Slot().Size(12, 12).Shrink(0).Radius(6).Background(layer.tint())
 			if p.renaming == i+1 {
-				field := ui.TextField(&p.name, "Layer name", "").Basis(0).Grow(1).Height(22).FontSize(12).PadX(4).AutoFocus()
+				field := ui.TextField(&p.name, tr("Layer name"), "").Basis(0).Grow(1).Height(22).FontSize(12).PadX(4).AutoFocus()
 				if field.Submitted() || small("Save", lucide.Check, successInk) {
 					ui.After(func() { d.renameLayer(w, i) })
 				}
@@ -174,10 +174,10 @@ func (d *schemaDiagram) renameLayer(w *workspace, i int) {
 	case name == "":
 		return
 	case len([]rune(name)) > 50:
-		w.toaster.Show("Layer name must be less than 50 characters", "", ui.ToastWarning)
+		w.toaster.Show(tr("Layer name must be less than 50 characters"), "", ui.ToastWarning)
 		return
 	case slices.ContainsFunc(d.Layers, func(other diagramLayer) bool { return other.Name == name && name != d.Layers[i].Name }):
-		w.toaster.Show("Layer name already exists", "", ui.ToastWarning)
+		w.toaster.Show(tr("Layer name already exists"), "", ui.ToastWarning)
 		return
 	}
 	d.change(w, func() { d.Layers[i].Name = name })
@@ -186,7 +186,7 @@ func (d *schemaDiagram) renameLayer(w *workspace, i int) {
 
 func (d *schemaDiagram) revealLayer(w *workspace, i int) {
 	if d.Layers[i].Hidden {
-		w.toaster.Show("Layer is hidden — show it to focus on the canvas", "", ui.ToastInfo)
+		w.toaster.Show(tr("Layer is hidden — show it to focus on the canvas"), "", ui.ToastInfo)
 		return
 	}
 	for node := range d.nodes {
@@ -213,15 +213,15 @@ func (d *schemaDiagram) declarePicker(w *workspace, i int) {
 		}
 		p.picked = map[string]bool{}
 	}
-	ui.TextField(&p.filter, "Filter tables...", "Filter tables...").FillWidth().Height(26).FontSize(11).MarginTop(6)
+	ui.TextField(&p.filter, tr("Filter tables..."), tr("Filter tables...")).FillWidth().Height(26).FontSize(11).MarginTop(6)
 	ui.Row().FillWidth().Gap(4).Children(func() {
 		for _, button := range []struct {
 			label string
 			on    bool
 		}{{"Select all", true}, {"Clear", false}} {
 			ui.Key(button.label)
-			if ui.ButtonBase(button.label).Basis(0).Grow(1).Height(18).Radius(4).Center().Background(muted).
-				Children(func() { ui.Text(button.label).FontSize(10) }).Clicked() {
+			if ui.ButtonBase(tr(button.label)).Basis(0).Grow(1).Height(18).Radius(4).Center().Background(muted).
+				Children(func() { ui.Text(tr(button.label)).FontSize(10) }).Clicked() {
 				for _, id := range found {
 					p.picked[id] = button.on
 				}
@@ -247,7 +247,7 @@ func (d *schemaDiagram) declarePicker(w *workspace, i int) {
 			}
 		}
 		if len(found) == 0 {
-			ui.Text("No matching tables").FontSize(10).Color(mutedInk).Pad(8)
+			ui.Text(tr("No matching tables")).FontSize(10).Color(mutedInk).Pad(8)
 		}
 	})
 	var chosen []string
@@ -256,7 +256,7 @@ func (d *schemaDiagram) declarePicker(w *workspace, i int) {
 			chosen = append(chosen, id)
 		}
 	}
-	if ui.Button(fmt.Sprintf("Add %d selected", len(chosen))).Small().FillWidth().Height(24).FontSize(12).Background(primaryInk).Color(onPrimary).Disabled(len(chosen) == 0).Clicked() {
+	if ui.Button(trf("Add %d selected", len(chosen))).Small().FillWidth().Height(24).FontSize(12).Background(primaryInk).Color(onPrimary).Disabled(len(chosen) == 0).Clicked() {
 		ui.After(func() {
 			d.change(w, func() {
 				for l := range d.Layers {
@@ -281,16 +281,16 @@ func (d *schemaDiagram) declareInspector(w *workspace) {
 	}
 	if node, ok := d.view.Chosen(); ok && node < len(d.shown) {
 		table := &d.tables[d.shown[node]]
-		panelTitle("Table · "+table.Name, shut)
+		panelTitle(trf("Table · %s", table.Name), shut)
 		d.declareTable(w, table)
 		return
 	}
 	if edge, ok := d.view.ChosenEdge(); ok && edge < len(d.relations) {
-		panelTitle("Relationship", shut)
+		panelTitle(tr("Relationship"), shut)
 		d.declareRelation(w, d.relations[edge])
 		return
 	}
-	panelTitle("Model Relationships", shut)
+	panelTitle(tr("Model Relationships"), shut)
 	d.declareModel(w)
 }
 
@@ -300,7 +300,7 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 			if table.Comment != "" {
 				ui.Wrap(table.Comment).FontSize(12).Color(mutedInk).FillWidth()
 			}
-			ui.Text("Fields").FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(tr("Fields")).FontSize(12).Weight(gfx.WeightMedium)
 			for i, column := range table.Columns {
 				ui.KeyInt(i)
 				ui.Column().FillWidth().Pad(8).Gap(4).Radius(4).Border(1, hairline).Children(func() {
@@ -313,7 +313,7 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 						if column.Nullable {
 							null = "NULL"
 						}
-						ui.Text(null).FontSize(10).Color(mutedInk).Shrink(0)
+						ui.Text(tr(null)).FontSize(10).Color(mutedInk).Shrink(0)
 					})
 					ui.Text(column.DataType).FontSize(11).Mono().Color(mutedInk).FillWidth().Ellipsis()
 					if column.Comment != "" {
@@ -321,9 +321,9 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 					}
 				})
 			}
-			ui.Text("Indexes").FontSize(12).Weight(gfx.WeightMedium).MarginTop(4)
+			ui.Text(tr("Indexes")).FontSize(12).Weight(gfx.WeightMedium).MarginTop(4)
 			if len(table.Indexes) == 0 {
-				ui.Text("No indexes yet").FontSize(11).Color(mutedInk)
+				ui.Text(tr("No indexes yet")).FontSize(11).Color(mutedInk)
 			}
 			for i, index := range table.Indexes {
 				ui.Key(fmt.Sprint("index", i))
@@ -339,10 +339,10 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 	})
 	rule()
 	ui.Row().FillWidth().Pad(12).Gap(8).Children(func() {
-		if ui.Button("Edit Structure").Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Disabled(!d.edits(w)).Clicked() {
+		if ui.Button(tr("Edit Structure")).Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Disabled(!d.edits(w)).Clicked() {
 			d.editTable(w, table.Schema, table.Name)
 		}
-		if ui.Button("View Data").Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Clicked() {
+		if ui.Button(tr("View Data")).Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Clicked() {
 			ui.After(func() { d.openTable(w, table.id) })
 		}
 	})
@@ -370,15 +370,15 @@ func (d *schemaDiagram) declareRelation(w *workspace, relation diagramRelation) 
 	note := func(text string) { ui.Wrap(text).FontSize(11).Color(mutedInk).FillWidth() }
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().Pad(12).Gap(10).Children(func() {
-			note(relation.kindName() + " · " + relation.cardinality())
+			note(tr(relation.kindName()) + " · " + relation.cardinality())
 			if relation.kind == keyRelation {
-				note("This relationship comes from a database foreign key and cannot be edited here.")
+				note(tr("This relationship comes from a database foreign key and cannot be edited here."))
 				for _, end := range [][2]string{
 					{"Source", relation.From + "." + relation.FromColumn}, {"Target", relation.To + "." + relation.ToColumn}, {"Cardinality", relation.cardinality()},
 				} {
 					ui.Key(end[0])
 					ui.Column().FillWidth().Gap(4).Children(func() {
-						ui.Text(end[0]).FontSize(10).Color(mutedInk)
+						ui.Text(tr(end[0])).FontSize(10).Color(mutedInk)
 						ui.Wrap(end[1]).FontSize(12).Mono().FillWidth()
 					})
 				}
@@ -386,14 +386,14 @@ func (d *schemaDiagram) declareRelation(w *workspace, relation diagramRelation) 
 			}
 			d.declareEdit(&p.change)
 			button := func(label string, kind buttonKind) bool {
-				return textButton(label, kind, nil).FillWidth().Height(32).Clicked()
+				return textButton(tr(label), kind, nil).FillWidth().Height(32).Clicked()
 			}
 			if button("Save", primaryButton) {
 				edited := p.change
 				ui.After(func() {
 					if p.change.problem = d.setRelation(w, relation.ends(), edited.relation()); p.change.problem == "" {
 						d.chooseRelation(edited.relation().ends())
-						w.toaster.Show("Relationship updated", "", ui.ToastSuccess)
+						w.toaster.Show(tr("Relationship updated"), "", ui.ToastSuccess)
 					}
 				})
 			}
@@ -446,11 +446,11 @@ func (d *schemaDiagram) declareEdit(e *relationEdit) {
 	field := func(label string, value *string, of []string) {
 		ui.Key(label)
 		ui.Column().FillWidth().Gap(4).Children(func() {
-			ui.Text(label).FontSize(10).Color(mutedInk)
+			ui.Text(tr(label)).FontSize(10).Color(mutedInk)
 			ui.Combobox(value, of, nil, label).FillWidth().Height(32).FontSize(12)
 		})
 	}
-	ui.TextField(&e.name, "Name", "Optional").FillWidth().Height(32).FontSize(12)
+	ui.TextField(&e.name, tr("Name"), tr("Optional")).FillWidth().Height(32).FontSize(12)
 	field("Source table", &e.from, ids)
 	field("Source column", &e.fromColumn, columns(e.from))
 	field("Cardinality", &e.cardinality, cardinalities)
@@ -466,7 +466,7 @@ func (d *schemaDiagram) declareEdit(e *relationEdit) {
 		}
 	}
 	if e.problem != "" {
-		ui.Wrap(e.problem).FontSize(12).Color(danger).FillWidth()
+		ui.Wrap(tr(e.problem)).FontSize(12).Color(danger).FillWidth()
 	}
 }
 
@@ -501,7 +501,7 @@ func (d *schemaDiagram) declareModel(w *workspace) {
 		})
 	}
 	small := func(label string, enabled bool) bool {
-		return ui.Button(label).Outline().Small().Height(24).PadX(8).FontSize(11).Disabled(!enabled).Clicked()
+		return ui.Button(tr(label)).Outline().Small().Height(24).PadX(8).FontSize(11).Disabled(!enabled).Clicked()
 	}
 	ui.Row().FillWidth().PadX(12).PadY(8).Gap(4).Shrink(0).Children(func() {
 		if small("Confirm all", len(open) > 0) {
@@ -518,14 +518,14 @@ func (d *schemaDiagram) declareModel(w *workspace) {
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
 			if len(open) == 0 {
-				ui.Text("No inferred relationships").FontSize(12).Color(mutedInk).Pad(8)
+				ui.Text(tr("No inferred relationships")).FontSize(12).Color(mutedInk).Pad(8)
 			}
 			for i, relation := range open {
 				ui.KeyInt(i)
 				ui.Column().FillWidth().Pad(8).Gap(6).Radius(6).Border(1, hairline).Children(func() {
 					ui.Wrap(relation.From + "." + relation.FromColumn + " → " + relation.To + "." + relation.ToColumn).FontSize(11).Mono().FillWidth()
 					ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-						ui.Text(relation.kindName()).FontSize(10).Color(mutedInk).Basis(0).Grow(1)
+						ui.Text(tr(relation.kindName())).FontSize(10).Color(mutedInk).Basis(0).Grow(1)
 						if small("Confirm", true) {
 							confirm([]diagramRelation{relation})
 						}
@@ -542,9 +542,9 @@ func (d *schemaDiagram) declareModel(w *workspace) {
 	if p.manual {
 		fold = lucide.ChevronDown
 	}
-	if ui.ButtonBase("Manual add").FillWidth().Height(32).Shrink(0).PadX(12).Gap(6).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(muted)).Children(func() {
+	if ui.ButtonBase(tr("Manual add")).FillWidth().Height(32).Shrink(0).PadX(12).Gap(6).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(muted)).Children(func() {
 		ui.Icon(fold).Size(14, 14).Color(ink)
-		ui.Text("Manual add").FontSize(12).Weight(gfx.WeightMedium)
+		ui.Text(tr("Manual add")).FontSize(12).Weight(gfx.WeightMedium)
 	}).Clicked() {
 		if p.manual = !p.manual; p.manual && p.edit.from == "" {
 			p.edit.from, p.edit.to, p.edit.cardinality = d.tables[0].id, d.tables[min(1, len(d.tables)-1)].id, cardinalities[2]
@@ -556,12 +556,12 @@ func (d *schemaDiagram) declareModel(w *workspace) {
 	ui.Scroll().FillWidth().MaxHeight(min(420, ui.PageBounds().Height*0.42)).Children(func() {
 		ui.Column().FillWidth().Pad(12).Gap(8).Children(func() {
 			d.declareEdit(&p.edit)
-			if textButton("Add relationship", primaryButton, nil).FillWidth().Height(32).Clicked() {
+			if textButton(tr("Add relationship"), primaryButton, nil).FillWidth().Height(32).Clicked() {
 				added := p.edit.relation()
 				ui.After(func() {
 					if p.edit.problem = d.setRelation(w, "", added); p.edit.problem == "" {
 						p.edit.name.SetText("")
-						w.toaster.Show("Relationship added", "", ui.ToastSuccess)
+						w.toaster.Show(tr("Relationship added"), "", ui.ToastSuccess)
 					}
 				})
 			}

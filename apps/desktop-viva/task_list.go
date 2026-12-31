@@ -64,7 +64,7 @@ func (l *taskList) say(w *workspace, message, path string) {
 	if l.reveals == nil {
 		l.reveals = map[ui.ToastID]string{}
 	}
-	l.reveals[w.toaster.ShowAction(tr(message), "", ui.ToastDefault, "Open containing folder")] = path
+	l.reveals[w.toaster.ShowAction(tr(message), "", ui.ToastDefault, tr("Open containing folder"))] = path
 }
 
 // answerToasts shows the file of a message whose button was pressed.

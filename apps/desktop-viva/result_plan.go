@@ -98,7 +98,7 @@ func (e *sqlEditor) explain() {
 	}
 	sql, start, _ := e.current()
 	if sql == "" {
-		tab.workspace.toaster.Show("No SQL to explain", "", ui.ToastDefault)
+		tab.workspace.toaster.Show(tr("No SQL to explain"), "", ui.ToastDefault)
 		return
 	}
 	e.focus = true
@@ -119,7 +119,7 @@ func (tab *queryTab) explain(at target, sql string, analyze bool) {
 			case err != nil:
 				w.report(err)
 			case reason != "":
-				w.toaster.Show(planRefusals[reason], "", ui.ToastDefault)
+				w.toaster.Show(tr(planRefusals[reason]), "", ui.ToastDefault)
 			case analyze:
 				tab.editor.safety.ask(tab, at, built, func() { tab.readPlan(request) })
 			default:
@@ -240,10 +240,10 @@ func (p *planPane) save(tab *queryTab, format exportFormat) {
 		err := w.core.export(request)
 		return func() {
 			if err != nil {
-				w.toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Export failed: %s", err.Error()), "", ui.ToastError)
 				return
 			}
-			w.toaster.Show("Exported", "", ui.ToastDefault)
+			w.toaster.Show(tr("Exported"), "", ui.ToastDefault)
 		}
 	})
 }
@@ -251,14 +251,14 @@ func (p *planPane) save(tab *queryTab, format exportFormat) {
 // declareAnalyze is the switch in the editor's bar that has plans measured.
 func (e *sqlEditor) declareAnalyze(name string, busy bool) {
 	tint := mutedInk.WithAlpha(mutedInk.Alpha * 0.5)
-	button := ui.ButtonBase(name).Size(24, 24).Shrink(0).Radius(8).Center().Disabled(busy).Tooltip(name)
+	button := ui.ButtonBase(tr(name)).Size(24, 24).Shrink(0).Radius(8).Center().Disabled(busy).Tooltip(tr(name))
 	if e.analyze {
 		tint = analyzeInk
 		button.Background(coolHeat.fill)
 	} else {
 		button.Hover(ui.Look{}.Background(accent))
 	}
-	button.Children(func() { ui.Text("A").FontSize(9).Bold().Color(faint(tint, !busy)) })
+	button.Children(func() { ui.Text(tr("A")).FontSize(9).Bold().Color(faint(tint, !busy)) })
 	if button.Clicked() {
 		e.analyze = !e.analyze
 	}

@@ -145,6 +145,8 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		return nodeIcon{&lucide.FileCode, blue400}
 	case extensionsNode, eventTriggersNode:
 		return nodeIcon{&lucide.Package, violet500}
+	case gridFSNode:
+		return nodeIcon{&lucide.Archive, cyan500}
 	case usersNode:
 		return nodeIcon{&lucide.Users, ink}
 	case extensionNode, eventTriggerNode:

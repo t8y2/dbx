@@ -51,7 +51,7 @@ type transferRun struct {
 func (d *dataTransfer) run(w *workspace, job transferJob) {
 	q := &job.Request
 	run := &transferRun{job: job, open: !d.closes, progress: transferProgress{TotalTables: len(q.Tables)}}
-	run.task = &backgroundTask{icon: lucide.ArrowRightLeft, title: fmt.Sprintf("Data transfer: %s → %s", q.SourceDatabase, q.TargetDatabase)}
+	run.task = &backgroundTask{icon: lucide.ArrowRightLeft, title: trf("Data transfer: %s → %s", q.SourceDatabase, q.TargetDatabase)}
 	run.task.show = func() { run.open = true }
 	run.task.detail = run.declareFailures
 	d.runs = append(d.runs, run)
@@ -65,7 +65,7 @@ func (d *dataTransfer) run(w *workspace, job transferJob) {
 	if run.open {
 		return
 	}
-	w.toaster.Show("Transfer started in the background. View progress in Background Tasks.", "", ui.ToastDefault)
+	w.toaster.Show(tr("Transfer started in the background. View progress in Background Tasks."), "", ui.ToastDefault)
 }
 
 func (r *transferRun) note(tint *gfx.Color, format string, args ...any) {
@@ -124,14 +124,14 @@ func (r *transferRun) tables() string {
 	if r.task.state == taskDone {
 		at = total
 	}
-	return fmt.Sprintf("%d / %d tables", min(at, total), total)
+	return trf("%d / %d tables", min(at, total), total)
 }
 
 func (r *transferRun) rows() string {
 	if total := r.progress.TotalRows; total != nil && *total > 0 {
-		return fmt.Sprintf("%s / %s rows", grouped(r.progress.Rows), grouped(*total))
+		return trf("%s / %s rows", grouped(r.progress.Rows), grouped(*total))
 	}
-	return grouped(r.progress.Rows) + " rows"
+	return trf("%s rows", grouped(r.progress.Rows))
 }
 
 func (r *transferRun) finish() {
@@ -157,7 +157,7 @@ func (r *transferRun) declare(w *workspace) {
 	_, closed := frame.declare(func() { r.declareProgress() }, func() {
 		ui.Spacer()
 		if task.running() {
-			left = workButton("Minimize", quietButton, &lucide.Minimize2).Hit(frame.focus, "Minimize").Clicked()
+			left = workButton("Minimize", quietButton, &lucide.Minimize2).Hit(frame.focus, tr("Minimize")).Clicked()
 			label := "Cancel"
 			if task.cancelling {
 				label = "Cancelling..."
@@ -167,7 +167,7 @@ func (r *transferRun) declare(w *workspace) {
 			}
 			return
 		}
-		left = workButton("Close", outlineButton, nil).Hit(frame.focus, "Close").Clicked()
+		left = workButton("Close", outlineButton, nil).Hit(frame.focus, tr("Close")).Clicked()
 		again = workButton("Re-execute", primaryButton, &lucide.RotateCcw).Clicked()
 	})
 	if again {
@@ -203,7 +203,7 @@ func (r *transferRun) declareProgress() {
 			if task.running() && task.cancelling {
 				state = "Cancelling..."
 			}
-			ui.Text(state).FontSize(14).LineHeight(20).Color(ink)
+			ui.Text(tr(state)).FontSize(14).LineHeight(20).Color(ink)
 		})
 		ui.Column().FillWidth().Gap(6).Children(func() {
 			share, fill := task.share, primaryInk
@@ -226,7 +226,7 @@ func (r *transferRun) declareProgress() {
 			if r.table != "" {
 				smallText(r.rows())
 			}
-			smallText("Elapsed: " + taskTime(task.took()))
+			smallText(trf("Elapsed: %s", taskTime(task.took())))
 		})
 		if r.job.noSnapshot {
 			warningBox(snapshotWarning)
@@ -235,7 +235,7 @@ func (r *transferRun) declareProgress() {
 			failureLine(r.whatFailed(), &r.failed)
 		}
 		if text := r.written(); text != "" {
-			ui.Wrap(text).FontSize(12).LineHeight(16).Color(ink).FillWidth()
+			ui.Wrap(tr(text)).FontSize(12).LineHeight(16).Color(ink).FillWidth()
 		}
 		r.declareLog()
 	})
@@ -257,9 +257,9 @@ func (r *transferRun) written() string {
 	if r.task.running() || r.task.state == taskDone {
 		return ""
 	}
-	text := fmt.Sprintf("%d of %d %s transferred completely.", r.whole, r.progress.TotalTables, map[bool]string{true: "table was", false: "tables were"}[r.progress.TotalTables == 1])
+	text := trf("%d of %d "+map[bool]string{true: "table was", false: "tables were"}[r.progress.TotalTables == 1]+" transferred completely.", r.whole, r.progress.TotalTables)
 	if r.task.state == taskCancelled && slices.Contains(r.job.Request.Tables, r.table) && r.progress.Status != "tableDone" {
-		text += fmt.Sprintf(" %s may have some of its rows or none.", r.table)
+		text += trf(" %s may have some of its rows or none.", r.table)
 	}
 	return text
 }
@@ -273,10 +273,10 @@ func (r *transferRun) declareLog() {
 		if r.folded {
 			icon = lucide.ChevronRight
 		}
-		fold := ui.ButtonBase("Execution log").FillWidth().Height(16).Gap(6).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
+		fold := ui.ButtonBase(tr("Execution log")).FillWidth().Height(16).Gap(6).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 		fold.Children(func() {
 			ui.Icon(icon).Size(14, 14).Color(mutedInk)
-			fieldLabel("Execution log").Color(mutedInk)
+			fieldLabel(tr("Execution log")).Color(mutedInk)
 			ui.Spacer()
 			fieldLabel(fmt.Sprint(len(r.log))).Color(mutedInk)
 		})
@@ -303,14 +303,14 @@ func (r *transferRun) declareFailures() {
 	if len(r.failures) == 0 {
 		return
 	}
-	label, icon := fmt.Sprintf("Failure details (%d)", len(r.failures)), lucide.ChevronRight
+	label, icon := trf("Failure details (%d)", len(r.failures)), lucide.ChevronRight
 	if r.listed {
 		label, icon = "Hide failure details", lucide.ChevronDown
 	}
-	fold := ui.ButtonBase(label).Height(16).Gap(4).Items(ui.Center).Focus(focusLook())
+	fold := ui.ButtonBase(tr(label)).Height(16).Gap(4).Items(ui.Center).Focus(focusLook())
 	fold.Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(ink)
-		fieldLabel(label)
+		fieldLabel(tr(label))
 	})
 	if fold.Clicked() {
 		r.listed = !r.listed

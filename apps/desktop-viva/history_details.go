@@ -70,8 +70,8 @@ func (e *historyEntry) facts() [][2]string {
 		{"Time", e.time().Format("1/2/2006, 3:04:05 PM")},
 		{"Duration", formatDuration(e.Milliseconds)},
 		{"Affected rows", affected},
-		{"Rollback", rollback},
-		{"Status", status},
+		{"Rollback", tr(rollback)},
+		{"Status", tr(status)},
 	}...)
 	if e.Error != "" {
 		facts = append(facts, [2]string{"Error", strings.Join(strings.Fields(e.Error), " ")})
@@ -115,7 +115,7 @@ func (h *historyDetails) declare(w *workspace) {
 					for _, fact := range h.facts {
 						ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
 							ui.Text(tr(fact[0])).FontSize(14).LineHeight(20).Color(mutedInk).Width(120).Shrink(0)
-							ui.Wrap(tr(fact[1])).FontSize(14).LineHeight(20).Color(ink).OverflowWrap(ui.OverflowWrapAnywhere).Basis(0).Grow(1).MinWidth(0)
+							ui.Wrap(fact[1]).FontSize(14).LineHeight(20).Color(ink).OverflowWrap(ui.OverflowWrapAnywhere).Basis(0).Grow(1).MinWidth(0)
 						})
 					}
 				})

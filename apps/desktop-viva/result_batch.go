@@ -109,7 +109,7 @@ func (p *resultPane) exportSheets(places []int) {
 		}
 	}
 	if len(sheets) == 0 {
-		p.say("Select a result set to export.")
+		p.say(tr("Select a result set to export."))
 		return
 	}
 	job := exportJob{label: fullTitle(p.tab), format: exportFormat{extension: "xlsx"}, scope: allResults}
@@ -127,10 +127,10 @@ func (p *resultPane) exportSheets(places []int) {
 		}
 		return func() {
 			if err != nil {
-				w.toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Export failed: %s", err.Error()), "", ui.ToastError)
 				return
 			}
-			w.toaster.Show("Exported", filepath.Base(path), ui.ToastSuccess)
+			w.toaster.Show(tr("Exported"), filepath.Base(path), ui.ToastSuccess)
 		}
 	})
 }

@@ -80,7 +80,7 @@ func (s *sidebar) openSource(n *treeNode) {
 		s.workspace.openSource(n.request(), n.label)
 		return
 	}
-	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, "DDL - "+n.label, sql) })
+	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, trf("DDL - %s", n.label), sql) })
 }
 
 func (s *sidebar) newQuery(n *treeNode) {

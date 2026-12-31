@@ -67,7 +67,7 @@ meter{accent-color:#15765d;width:5em;vertical-align:middle}mark{background:#ffed
 }
 
 func fieldScope(sampled, rows int) string {
-	return fmt.Sprintf("First %d of %d loaded rows before local filters or edits. Hidden, masked, truncated and oversized columns are excluded.", sampled, rows)
+	return trf("First %d of %d loaded rows before local filters or edits. Hidden, masked, truncated and oversized columns are excluded.", sampled, rows)
 }
 
 // saveReport asks where the report goes and writes it.
@@ -89,8 +89,8 @@ func (d *fieldDialog) saveReport(p *resultPane) {
 	}
 	toaster := &p.tab.workspace.toaster
 	if err != nil {
-		toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
+		toaster.Show(trf("Export failed: %s", err.Error()), "", ui.ToastError)
 		return
 	}
-	toaster.Show("Exported", filepath.Base(path), ui.ToastSuccess)
+	toaster.Show(tr("Exported"), filepath.Base(path), ui.ToastSuccess)
 }

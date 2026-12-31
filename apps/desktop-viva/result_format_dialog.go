@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,7 +181,7 @@ func (d *formatDialog) forget(view *resultGrid) {
 	d.open = false
 	view.pane.dialog = resultDialog{
 		open: true, danger: true, title: "Delete template", action: "Delete",
-		message: fmt.Sprintf("Delete \"%s\"? Formatting will be cleared from every column using this template.", formats.Templates[id].Name),
+		message: trf("Delete \"%s\"? Formatting will be cleared from every column using this template.", formats.Templates[id].Name),
 		proceed: func() {
 			changes := formatChanges{Columns: map[string]*columnFormat{}, Templates: map[string]*formatTemplate{id: nil}}
 			for key, format := range formats.Columns {
@@ -209,8 +208,8 @@ func (d *formatDialog) declare(view *resultGrid, at ui.Rect) {
 
 func (d *formatDialog) declarePanel(view *resultGrid) {
 	ui.Column().FillWidth().Height(53).Shrink(0).PadX(12).PadY(8).Gap(2).Background(barFill).Children(func() {
-		ui.Text(fmt.Sprintf("Formatter for '%s'", view.set.result.Columns[d.column])).FontSize(14).Weight(gfx.WeightSemibold).Ellipsis()
-		ui.Text("Formats display only; raw values stay unchanged.").FontSize(11).Color(mutedInk)
+		ui.Text(trf("Formatter for '%s'", view.set.result.Columns[d.column])).FontSize(14).Weight(gfx.WeightSemibold).Ellipsis()
+		ui.Text(tr("Formats display only; raw values stay unchanged.")).FontSize(11).Color(mutedInk)
 	})
 	rule()
 	format := d.draft()
@@ -222,7 +221,7 @@ func (d *formatDialog) declarePanel(view *resultGrid) {
 				kinds = append(slices.Clone(kinds), hexFormat, textFormat, uuidFormat, swappedUUIDFormat)
 			}
 			labeled("Type", func() {
-				ui.Select(&d.kind, kinds, func(kind formatKind) string { return formatKindNames[kind] }).Label("Type").Height(32).FontSize(12)
+				ui.Select(&d.kind, kinds, func(kind formatKind) string { return tr(formatKindNames[kind]) }).Label(tr("Type")).Height(32).FontSize(12)
 			})
 			switch d.kind {
 			case dateFormat:
@@ -236,7 +235,7 @@ func (d *formatDialog) declarePanel(view *resultGrid) {
 				})
 			case numberFormat:
 				ui.Row().FillWidth().Items(ui.Center).Children(func() {
-					ui.Text("Thousands separators").FontSize(12).Weight(gfx.WeightMedium)
+					ui.Text(tr("Thousands separators")).FontSize(12).Weight(gfx.WeightMedium)
 					ui.Spacer()
 					settingSwitch("Thousands separators", &d.grouping, 24, 14)
 				})
@@ -244,9 +243,9 @@ func (d *formatDialog) declarePanel(view *resultGrid) {
 				formatHint("Use standard notation; grouping example: 1,234.56. Leave decimal places empty to preserve precision.")
 			case enumFormat:
 				labeled("Enum Mapping", func() {
-					ui.TextArea(&d.labels, "Enum Mapping", `{"0":"Pending","1":"Paid"}`).FillWidth().Height(76).FontSize(12).FontFace(gridFace)
+					ui.TextArea(&d.labels, tr("Enum Mapping"), tr(`{"0":"Pending","1":"Paid"}`)).FillWidth().Height(76).FontSize(12).FontFace(gridFace)
 					if strings.TrimSpace(d.labels.Text()) != "" && shown == nil {
-						ui.Text("Enter a JSON object with non-empty text labels.").FontSize(11).Color(danger)
+						ui.Text(tr("Enter a JSON object with non-empty text labels.")).FontSize(11).Color(danger)
 					}
 				})
 			case templateFormat:
@@ -258,15 +257,15 @@ func (d *formatDialog) declarePanel(view *resultGrid) {
 	rule()
 	ui.Row().FillWidth().Height(45).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill).Children(func() {
 		small := func(button ui.Box) ui.Box { return button.Small().FontSize(12) }
-		if small(ui.Button("Clear").Ghost()).Disabled(view.savedFormat(d.column) == nil).Clicked() {
+		if small(ui.Button(tr("Clear")).Ghost()).Disabled(view.savedFormat(d.column) == nil).Clicked() {
 			view.clearFormat(d.column)
 			d.open = false
 		}
 		ui.Spacer()
-		if small(ui.Button("Cancel").Outline()).Clicked() {
+		if small(ui.Button(tr("Cancel")).Outline()).Clicked() {
 			d.open = false
 		}
-		if small(ui.Button("Save").Background(primaryInk).Color(onPrimary)).Disabled(shown == nil).Clicked() {
+		if small(ui.Button(tr("Save")).Background(primaryInk).Color(onPrimary)).Disabled(shown == nil).Clicked() {
 			d.save(view)
 		}
 	})
@@ -275,7 +274,7 @@ func (d *formatDialog) declarePanel(view *resultGrid) {
 func (d *formatDialog) declareDate() {
 	ui.Row().FillWidth().Gap(8).Children(func() {
 		labeled("Timestamp unit", func() {
-			ui.Select(&d.unit, timestampUnits, func(unit string) string { return timestampUnitNames[unit] }).Label("Timestamp unit").Height(32).FontSize(12)
+			ui.Select(&d.unit, timestampUnits, func(unit string) string { return tr(timestampUnitNames[unit]) }).Label(tr("Timestamp unit")).Height(32).FontSize(12)
 		}).Shrink(0)
 		labeled("Datetime pattern", func() {
 			d.patterns.View(&d.pattern, "Datetime pattern", "Select or enter a datetime pattern", autocomplete.Spec{Options: momentPatterns}).
@@ -305,11 +304,11 @@ func (d *formatDialog) declareTemplate(view *resultGrid) {
 				}
 				ui.Select(&d.saved, ids, func(id string) string {
 					if id == "" {
-						return "New template"
+						return tr("New template")
 					}
 					return formats.Templates[id].Name
-				}).Label("Saved templates").Basis(0).Grow(1).Height(32).FontSize(12)
-				remove := ui.ButtonBase("Delete template").Size(32, 32).Shrink(0).Radius(6).Center().Tooltip("Delete template").Hover(ui.Look{}.Background(accent))
+				}).Label(tr("Saved templates")).Basis(0).Grow(1).Height(32).FontSize(12)
+				remove := ui.ButtonBase(tr("Delete template")).Size(32, 32).Shrink(0).Radius(6).Center().Tooltip(tr("Delete template")).Hover(ui.Look{}.Background(accent))
 				remove.Children(func() { ui.Icon(lucide.Trash2).Size(14, 14).Color(danger) })
 				if enabled(remove, d.saved != "").Clicked() {
 					d.forget(view)
@@ -350,13 +349,15 @@ func (d *formatDialog) declarePreview(view *resultGrid, format valueFormat) {
 
 func labeled(label string, content func()) ui.Box {
 	return ui.Column().Gap(6).Items(ui.Start).Children(func() {
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		content()
 	})
 }
 
 func formatField(field *ui.Field, label, placeholder string) ui.Box {
-	return ui.TextField(field, label, placeholder).FillWidth().Height(32).FontSize(12)
+	return ui.TextField(field, tr(label), tr(placeholder)).FillWidth().Height(32).FontSize(12)
 }
 
-func formatHint(text string) { ui.Wrap(text).FontSize(11).LineHeight(16).Color(mutedInk).FillWidth() }
+func formatHint(text string) {
+	ui.Wrap(tr(text)).FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
+}

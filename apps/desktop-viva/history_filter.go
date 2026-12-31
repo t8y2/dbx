@@ -86,7 +86,7 @@ func (d *historyDates) declare(f *historyFilter) {
 func declareDate(label string, picker *datepicker.DatePicker, date *time.Time) {
 	ui.Column().Gap(4).Children(func() {
 		ui.Text(tr(label)).FontSize(11).Color(mutedInk)
-		picker.View(label, date).Size(112, 32).FontSize(12).PadX(8)
+		picker.Labels(calendarWords()).View(tr(label), date).Size(112, 32).FontSize(12).PadX(8)
 	})
 }
 
@@ -194,10 +194,10 @@ func (s *historyScopes) summary() string {
 	}
 	var parts []string
 	if whole > 0 {
-		parts = append(parts, fmt.Sprintf("%d connections", whole))
+		parts = append(parts, trf("%d connections", whole))
 	}
 	if n := len(s.databases); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d databases", n))
+		parts = append(parts, trf("%d databases", n))
 	}
 	return strings.Join(parts, " / ")
 }

@@ -97,9 +97,10 @@ for (const language of languages) {
   const best = (text) => {
     if (add[text]) return add[text][language];
     if (choose[text]) return at(texts.get(text).find((place) => place.name === choose[text]));
-    // What most of the places say; a place without a translation has the English text.
+    // What most of the places say. A place without a translation has the English text, which
+    // counts only for abbreviations: SQL stays SQL.
     const votes = new Map();
-    for (const place of texts.get(text)) if (at(place) && at(place) !== text) votes.set(at(place), (votes.get(at(place)) ?? 0) + 1);
+    for (const place of texts.get(text)) if (at(place) && (at(place) !== text || !/[a-z]/.test(text))) votes.set(at(place), (votes.get(at(place)) ?? 0) + 1);
     return [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
   };
   const say = (text, from) => (text && text !== from ? translated(text, from) : ""); // nothing: it stays English

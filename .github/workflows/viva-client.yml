@@ -14,16 +14,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # A branch finishes the run it has, and the newest push waits: builds take longer than pushes are apart.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   build:
     name: build (${{ matrix.system }}, ${{ matrix.arch }})
     # The push has already built a pull request from a branch of this repository.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # Each system finishes the build it has, and the newest push waits: a slow one does not hold up the others.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.system }}-${{ matrix.arch }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:

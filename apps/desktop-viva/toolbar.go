@@ -18,6 +18,12 @@ func (w *workspace) declareToolbar() {
 	if ownTitlebar {
 		top.MovesWindow()
 	}
+	// A narrow window has no room for all names.
+	room := left + right + 800 + wider("New Connection", "New Query", "Data Transfer", "Driver Manager")
+	if w.panes.layout.ToolbarLabels {
+		room += 260 + wider("SQL Library", "History", "Theme")
+	}
+	named := ui.PageBounds().Width >= room
 	top.Children(func() {
 		brand := toolbarButton("DBX").Border(0, gfx.Color{}).PadX(8).Gap(6).MarginRight(2).Tooltip(tr("DBX"))
 		brand.Children(func() {
@@ -36,13 +42,15 @@ func (w *workspace) declareToolbar() {
 		if len(w.connections) > 0 && toolbarText("New Query", lucide.FilePlus2).Tooltip(trf("New Query (%s)", keyHint("Mod+T"))).Clicked() {
 			w.newQuery()
 		}
-		if len(w.connections) > 0 && toolbarText("Data Transfer", lucide.ArrowRightLeft).Clicked() {
+		if len(w.connections) > 0 && toolbarIcon("Data Transfer", lucide.ArrowRightLeft, named).Tooltip(tr("Data Transfer")).Clicked() {
 			w.transferFrom(target{})
 		}
-		drivers := toolbarButton("Driver Manager").PadX(8).Gap(4)
+		drivers := toolbarButton("Driver Manager").PadX(8).Gap(4).Tooltip(tr("Driver Manager"))
 		drivers.Children(func() {
 			ui.Icon(lucide.Package).Size(14, 14).Color(ink)
-			ui.Text(tr("Driver Manager")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
+			if named {
+				ui.Text(tr("Driver Manager")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
+			}
 			if w.drivers.outdated() > 0 {
 				ui.Slot().Size(8, 8).Radius(4).Background(newsDot)
 			}

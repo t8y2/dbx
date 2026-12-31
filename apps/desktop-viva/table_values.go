@@ -70,7 +70,7 @@ func (f *fullValues) complete(t *tablePage, rows []int, then func()) {
 				return
 			}
 			if err != nil {
-				t.tab.results.say("Failed to load the full large-field value: " + err.Error())
+				t.tab.results.say(trf("Failed to load the full large-field value: %s", err.Error()))
 				return
 			}
 			for i, row := range places {
@@ -201,9 +201,9 @@ func (f *fullValues) declare(t *tablePage) {
 	}
 	ui.Row().FillWidth().Height(30).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(noticeFill).Children(func() {
 		ui.Icon(lucide.Info).Size(14, 14).Color(noticeInk)
-		ui.Text("This table is large, so only part of the long text was loaded to open it faster.").FontSize(12).Color(noticeInk)
-		load := ui.ButtonBase("Load full text for this page").Disabled(f.loading).Children(func() {
-			ui.Text("Load full text for this page").FontSize(12).Weight(gfx.WeightMedium).Color(faint(noticeInk, !f.loading)).DrawOver(func(d *ui.DrawContext) {
+		ui.Text(tr("This table is large, so only part of the long text was loaded to open it faster.")).FontSize(12).Color(noticeInk)
+		load := ui.ButtonBase(tr("Load full text for this page")).Disabled(f.loading).Children(func() {
+			ui.Text(tr("Load full text for this page")).FontSize(12).Weight(gfx.WeightMedium).Color(faint(noticeInk, !f.loading)).DrawOver(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 1, Width: d.Rect.Width, Height: 1}, noticeInk)
 			})
 		})
@@ -211,7 +211,7 @@ func (f *fullValues) declare(t *tablePage) {
 			f.complete(t, nil, nil)
 		}
 		ui.Spacer()
-		dismiss := ui.ButtonBase("Close").Size(18, 18).Radius(6).Center().Hover(ui.Look{}.Background(noticeLine))
+		dismiss := ui.ButtonBase(tr("Close")).Size(18, 18).Radius(6).Center().Hover(ui.Look{}.Background(noticeLine))
 		dismiss.Children(func() { ui.Icon(lucide.X).Size(14, 14).Color(noticeInk.WithAlpha(0.7)) })
 		if dismiss.Clicked() {
 			f.dismissed = true

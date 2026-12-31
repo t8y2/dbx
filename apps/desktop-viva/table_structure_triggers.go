@@ -40,7 +40,7 @@ func (s *tableStructure) dropTrigger(trigger *triggerDraft) {
 
 func (s *tableStructure) declareTriggers() {
 	if len(s.triggers) == 0 {
-		ui.Row().FillWidth().PadY(40).Justify(ui.Center).Children(func() { ui.Text("No records").FontSize(14).Color(mutedInk) })
+		ui.Row().FillWidth().PadY(40).Justify(ui.Center).Children(func() { ui.Text(tr("No records")).FontSize(14).Color(mutedInk) })
 		return
 	}
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
@@ -75,7 +75,7 @@ func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 					s.structureChoice(choice.label+strconv.Itoa(trigger.number), choice.label, *choice.text, "", 1, ink, enabled, ui.PopoverSpec{Width: 130, Align: ui.Start, Padding: 4}, func() {
 						for i, option := range choice.options {
 							ui.KeyInt(i)
-							if s.lists.listItem(option, ink, option == *choice.text) {
+							if s.lists.listItem(tr(option), ink, option == *choice.text) {
 								*choice.text = option
 							}
 						}
@@ -93,7 +93,7 @@ func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 				ui.After(func() { s.dropTrigger(trigger) })
 			}
 		})
-		ui.Text("Trigger statement").FontSize(11).Color(mutedInk)
-		ui.TextArea(&trigger.Statement, "Trigger statement", "").FillWidth().Height(150).FontSize(12).Mono().Disabled(!enabled)
+		ui.Text(tr("Trigger statement")).FontSize(11).Color(mutedInk)
+		ui.TextArea(&trigger.Statement, tr("Trigger statement"), "").FillWidth().Height(150).FontSize(12).Mono().Disabled(!enabled)
 	})
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/autocomplete"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
@@ -268,13 +269,13 @@ type mongoIndex struct {
 
 // indexKeyRow is a field of the index that is being written.
 type indexKeyRow struct {
-	path    ui.Field
-	kind    string
-	choices bool // the fields that documents have are listed
+	path  ui.Field
+	known *autocomplete.Autocomplete // the fields that documents have
+	kind  string
 }
 
 func newIndexKeyRow(key mongoIndexKey) *indexKeyRow {
-	row := &indexKeyRow{kind: key.Type}
+	row := &indexKeyRow{kind: key.Type, known: autocomplete.New()}
 	row.path.SetText(key.Path)
 	return row
 }
@@ -610,18 +611,7 @@ func (m *indexManager) declareForm() {
 	for i, row := range m.keys {
 		ui.KeyInt(i)
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.TextField(&row.path, "Field", "Field name").Basis(0).Grow(1).Height(32)
-			known := enabled(glyphButton("Known fields", 32, lucide.ChevronDown, 16), len(m.names) > 0)
-			if known.Clicked() {
-				row.choices = !row.choices
-			}
-			ui.Menu(known, &row.choices, func(menu *ui.MenuItems) {
-				for _, name := range m.names {
-					if menu.Item(name).Clicked() {
-						row.path.SetText(name)
-					}
-				}
-			})
+			row.known.View(&row.path, "Field", "Field name", autocomplete.Spec{Options: m.names, MaxRows: 8}).Basis(0).Grow(1).Height(32)
 			ui.Select(&row.kind, mongoIndexTypes, mongoIndexType).Label("Type").Width(150).Height(32)
 			if enabled(glyphButton("Remove", 32, lucide.Trash2, 16), len(m.keys) > 1).Clicked() {
 				gone = i

@@ -160,12 +160,12 @@ func (p *dashboardPage) declareBar() {
 		w.connectionBadge(p.at)
 		if p.version != "" {
 			ui.Row().Height(20).MaxWidth(256).PadX(7).Radius(6).Background(muted).Items(ui.Center).Children(func() {
-				ui.Text("PostgreSQL " + p.version).FontSize(11).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+				ui.Text(trf("PostgreSQL %s", p.version)).FontSize(11).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 			})
 		}
 		ui.Spacer()
 		ui.Icon(lucide.Clock).Size(12, 12).Color(mutedInk)
-		ui.Select(&p.every, []int{0, 1, 2, 5, 10}, func(every int) string { return refreshNames[every] }).Label("Auto-refresh").Width(84).Height(28).FontSize(12)
+		ui.Select(&p.every, []int{0, 1, 2, 5, 10}, func(every int) string { return tr(refreshNames[every]) }).Label(tr("Auto-refresh")).Width(84).Height(28).FontSize(12)
 		if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading || p.silent).Clicked() {
 			ui.After(p.load)
 		}
@@ -210,7 +210,7 @@ func (p *dashboardPage) declareCards() {
 					ui.Column().Basis(0).Grow(1).Pad(12).Gap(4).Radius(8).Border(1, hairline).Background(raised).Children(func() {
 						ui.Row().Gap(6).Items(ui.Center).Children(func() {
 							ui.Icon(*card.icon).Size(14, 14).Color(mutedInk)
-							ui.Text(card.name).FontSize(12).LineHeight(16).Color(mutedInk).Ellipsis()
+							ui.Text(tr(card.name)).FontSize(12).LineHeight(16).Color(mutedInk).Ellipsis()
 						})
 						ui.Text(card.value).FontSize(20).LineHeight(28).Weight(gfx.WeightSemibold).Color(ink).Ellipsis()
 					})
@@ -253,7 +253,7 @@ func (p *dashboardPage) declareCharts() {
 	chart := func(i int, title string, series []plot.Series) {
 		ui.Key(title)
 		ui.Column().Basis(0).Grow(1).Pad(12).Gap(4).Radius(8).Border(1, hairline).Background(raised).Children(func() {
-			ui.Text(title).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(tr(title)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
 			p.charts[i].View(plot.Spec{
 				Label: title, Kind: plot.Lines, Time: true, Smooth: true, Compact: true, Series: series,
 				Colors: []gfx.Color{firstSeries, secondSeries, thirdSeries}, Text: mutedInk, Axis: mutedInk, Line: hairline,
@@ -292,14 +292,14 @@ func rateNumber(value float64) string {
 func byteRate(value float64) string {
 	units := []string{"B", "KB", "MB", "GB", "TB"}
 	if value <= 0 {
-		return "0 B/s"
+		return tr("0 B/s")
 	}
 	unit, decimals := 0, 0
 	for value >= 1023.95 && unit < len(units)-1 { // which would be written as 1024.0
 		value /= 1024
 		unit, decimals = unit+1, 1
 	}
-	return strconv.FormatFloat(value, 'f', decimals, 64) + " " + units[unit] + "/s"
+	return trf("%s %s/s", strconv.FormatFloat(value, 'f', decimals, 64), tr(units[unit]))
 }
 
 func uptime(seconds float64) string {
@@ -307,11 +307,11 @@ func uptime(seconds float64) string {
 	days, hours, minutes := total/86400, total%86400/3600, total%3600/60
 	switch {
 	case days > 0:
-		return fmt.Sprintf("%dd %dh %dm", days, hours, minutes)
+		return trf("%dd %dh %dm", days, hours, minutes)
 	case hours > 0:
-		return fmt.Sprintf("%dh %dm", hours, minutes)
+		return trf("%dh %dm", hours, minutes)
 	case minutes > 0:
-		return fmt.Sprintf("%dm %ds", minutes, total%60)
+		return trf("%dm %ds", minutes, total%60)
 	}
-	return fmt.Sprintf("%ds", max(total, 0))
+	return trf("%ds", max(total, 0))
 }

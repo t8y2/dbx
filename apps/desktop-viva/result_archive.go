@@ -252,7 +252,7 @@ func unpackResult(fields map[string]any) (statementRun, bool) {
 	result.AffectedRows, result.ExecutionMS = uint64(numberField(fields, "affected_rows")), numberField(fields, "execution_time_ms")
 	result.Truncated, _ = fields["truncated"].(bool)
 	if wrong, _ := fields["execution_error"].(bool); wrong {
-		run.Error = "The statement failed"
+		run.Error = tr("The statement failed")
 		if rows > 0 && len(columns) > 0 {
 			run.Error = result.Rows[0][0].text
 		}
@@ -299,10 +299,10 @@ func (p *resultPane) saveArchive() {
 		}
 		return func() {
 			if p.archiving = false; err != nil {
-				w.toaster.Show("Failed to export results: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Failed to export results: %s", err.Error()), "", ui.ToastError)
 				return
 			}
-			w.toaster.Show("Results exported", "", ui.ToastDefault)
+			w.toaster.Show(tr("Results exported"), "", ui.ToastDefault)
 		}
 	})
 }
@@ -314,7 +314,7 @@ func (w *workspace) openArchive() {
 		return
 	}
 	if err != nil {
-		w.toaster.Show("Failed to import results: "+err.Error(), "", ui.ToastError)
+		w.toaster.Show(trf("Failed to import results: %s", err.Error()), "", ui.ToastError)
 		return
 	}
 	w.background.run(func() func() {
@@ -325,17 +325,17 @@ func (w *workspace) openArchive() {
 		}
 		return func() {
 			if err != nil {
-				w.toaster.Show("Failed to import results: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Failed to import results: %s", err.Error()), "", ui.ToastError)
 				return
 			}
 			w.showArchive(a)
-			w.toaster.Show("Results imported", "", ui.ToastDefault)
+			w.toaster.Show(tr("Results imported"), "", ui.ToastDefault)
 		}
 	})
 }
 
 func (w *workspace) showArchive(a archive) *queryTab {
-	tab := w.openQuery(cmp.Or(strings.TrimSpace(a.title), "Imported results"), a.at, a.editor)
+	tab := w.openQuery(cmp.Or(strings.TrimSpace(a.title), tr("Imported results")), a.at, a.editor)
 	pane := &tab.results
 	tab.output, pane.imported = true, true
 	pane.show(a.at, a.ran, queryPageReply{Statements: a.results})

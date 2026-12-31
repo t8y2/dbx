@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -20,8 +19,8 @@ type tableEdit struct {
 // declareEdits are the buttons beside a ticked table.
 func (d *dataTransfer) declareEdits(table string) {
 	small := func(label string) bool {
-		button := ui.ButtonBase(label).Height(24).Shrink(0).PadX(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-		button.Children(func() { ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(ink) })
+		button := ui.ButtonBase(tr(label)).Height(24).Shrink(0).PadX(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+		button.Children(func() { ui.Text(tr(label)).FontSize(11).Weight(gfx.WeightMedium).Color(ink) })
 		return button.Clicked()
 	}
 	edits := func(kept map[string]string, prefix, set, change, clear string, filter bool) {
@@ -67,10 +66,10 @@ func (e *tableEdit) declare(d *dataTransfer) {
 	if e.table == "" {
 		return
 	}
-	frame := dialog{title: fmt.Sprintf("Target table name for %q", e.table), width: 420, compact: true, foot: workFoot, fills: true}
+	frame := dialog{title: trf("Target table name for %q", e.table), width: 420, compact: true, foot: workFoot, fills: true}
 	hint, kept, clear := "The table is created and loaded under this name on the target. Enter the source name to keep it.", d.newNames, "Reset name"
 	if e.filter {
-		frame.title, frame.width = fmt.Sprintf("Transfer filter for %q", e.table), 560
+		frame.title, frame.width = trf("Transfer filter for %q", e.table), 560
 		hint, kept, clear = "Empty transfers the whole table. Enter a WHERE predicate or a complete SELECT. MySQL / PostgreSQL-family sources only.", d.filters, "Clear filter"
 	}
 	text := strings.TrimSpace(e.text)
@@ -81,17 +80,17 @@ func (e *tableEdit) declare(d *dataTransfer) {
 	cancelled, cleared, saved := false, false, false
 	dismissed, closed := frame.declare(func() {
 		ui.Column().FillWidth().Gap(16).Children(func() {
-			ui.Wrap(hint).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(hint)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if !e.filter {
-				field := ui.TextField(&e.text, "Target name", e.table).Mono().FontSize(12).FillWidth().Height(32)
+				field := ui.TextField(&e.text, tr("Target name"), e.table).Mono().FontSize(12).FillWidth().Height(32)
 				saved = field.Submitted()
 				if taken != "" {
-					ui.Wrap(fmt.Sprintf("Another selected table already uses this name: %q.", taken)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+					ui.Wrap(trf("Another selected table already uses this name: %q.", taken)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 				}
 				return
 			}
-			ui.TextArea(&e.text, "Filter", "e.g. id <= 90000   or   select * from t_order where id <= 90000").Mono().FontSize(12).FillWidth().Height(92)
-			ui.Wrap("Two forms are supported: a WHERE predicate (id <= 90000) or a complete SELECT (select * from t_order where id <= 90000). Prefer select * and include every transferred column.").
+			ui.TextArea(&e.text, tr("Filter"), tr("e.g. id <= 90000   or   select * from t_order where id <= 90000")).Mono().FontSize(12).FillWidth().Height(92)
+			ui.Wrap(tr("Two forms are supported: a WHERE predicate (id <= 90000) or a complete SELECT (select * from t_order where id <= 90000). Prefer select * and include every transferred column.")).
 				FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
 	}, func() {

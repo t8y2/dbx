@@ -191,10 +191,10 @@ func (l *cellLookup) declare(p *resultPane) {
 	list := func(body func()) {
 		ui.Scroll().FillWidth().Height(208).Radius(6).Border(1, hairline).Children(func() { ui.Column().FillWidth().Pad(4).Children(body) })
 	}
-	hint := func(text string) { ui.Text(text).FontSize(12).Color(mutedInk).Pad(8) }
+	hint := func(text string) { ui.Text(tr(text)).FontSize(12).Color(mutedInk).Pad(8) }
 	leave, elsewhere, here := false, false, false
 	ui.Key("look a value up")
-	dismissed, closed := dialog{title: "Look up this value in another table", width: min(width, ui.PageBounds().Width-32)}.declare(func() {
+	dismissed, closed := dialog{title: tr("Look up this value in another table"), width: min(width, ui.PageBounds().Width-32)}.declare(func() {
 		shown := l.value.String()
 		if l.value.kind == textValue {
 			shown = strconv.Quote(shown)
@@ -203,7 +203,7 @@ func (l *cellLookup) declare(p *resultPane) {
 		ui.Row().FillWidth().Gap(12).MarginTop(16).Children(func() {
 			ui.Column().Basis(0).Grow(1).Gap(8).Children(func() {
 				before := l.search.Text()
-				ui.TextField(&l.search, "Table", "Search tables in this database...").FillWidth().Height(32).FontSize(12)
+				ui.TextField(&l.search, tr("Table"), tr("Search tables in this database...")).FillWidth().Height(32).FontSize(12)
 				query := strings.ToLower(strings.TrimSpace(l.search.Text()))
 				if before != l.search.Text() {
 					l.more = lookupTables
@@ -227,14 +227,14 @@ func (l *cellLookup) declare(p *resultPane) {
 					case found == 0:
 						hint("No results")
 					case found > l.more:
-						if ui.Button("More").Ghost().Small().FontSize(12).FillWidth().Clicked() {
+						if ui.Button(tr("More")).Ghost().Small().FontSize(12).FillWidth().Clicked() {
 							l.more += lookupTables
 						}
 					}
 				})
 			})
 			ui.Column().Basis(0).Grow(1).Gap(8).Children(func() {
-				ui.Row().Height(32).Items(ui.Center).Children(func() { ui.Text("Matching column").FontSize(12).Weight(gfx.WeightMedium) })
+				ui.Row().Height(32).Items(ui.Center).Children(func() { ui.Text(tr("Matching column")).FontSize(12).Weight(gfx.WeightMedium) })
 				list(func() {
 					for _, column := range l.columns {
 						if entry(column.Name, column.DataType, column.Name == l.column, l.matches(column)) {
@@ -261,10 +261,10 @@ func (l *cellLookup) declare(p *resultPane) {
 		}
 	}, func() {
 		ui.Spacer()
-		leave = textButton("Cancel", outlineButton, nil).Clicked()
+		leave = textButton(tr("Cancel"), outlineButton, nil).Clicked()
 		ready := l.column != "" && !l.busy
-		elsewhere = enabled(textButton("View in New Tab", outlineButton, nil), ready).Clicked()
-		here = enabled(textButton(fmt.Sprintf("Preview first %d rows", lookupRows), primaryButton, nil), ready).Clicked()
+		elsewhere = enabled(textButton(tr("View in New Tab"), outlineButton, nil), ready).Clicked()
+		here = enabled(textButton(trf("Preview first %d rows", lookupRows), primaryButton, nil), ready).Clicked()
 	})
 	if here || elsewhere {
 		l.find(p, here)
@@ -278,7 +278,7 @@ func (l *cellLookup) declare(p *resultPane) {
 func (l *cellLookup) declarePreview() {
 	found := l.preview.current()
 	if len(found.result.Rows) == 0 {
-		ui.Text(fmt.Sprintf(`No row in "%s" matches this value.`, l.table)).FontSize(12).Color(mutedInk)
+		ui.Text(trf(`No row in "%s" matches this value.`, l.table)).FontSize(12).Color(mutedInk)
 		return
 	}
 	ui.Row().FillWidth().Height(208).Radius(6).Border(1, hairline).Clip().Children(func() { l.preview.declareGrid(found) })

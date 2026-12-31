@@ -130,19 +130,19 @@ func (p *objectsPage) declareColumns(anchor ui.Box) {
 func (c *columnChoice) declare(w *workspace, anchor ui.Box, open *bool, headings []browserHeading) {
 	ui.Popover(anchor, open, ui.PopoverSpec{Align: ui.End, Width: 256, Padding: 4}, func() {
 		ui.Column().FillWidth().Children(func() {
-			ui.Text("Configure columns").FontSize(12).Weight(gfx.WeightMedium).Color(ink).PadX(8).Height(28)
+			ui.Text(tr("Configure columns")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).PadX(8).Height(28)
 			c.grips = map[gfx.ID]objectColumn{}
 			for i, heading := range headings {
 				ui.Key(string(heading.column))
 				ui.Row().FillWidth().Height(28).Shrink(0).Gap(4).Items(ui.Center).Children(func() {
-					row := ui.ButtonBase(heading.title).Basis(0).Grow(1).FillHeight().PadX(8).Gap(8).Radius(4).Items(ui.Center).Justify(ui.Start).
+					row := ui.ButtonBase(tr(heading.title)).Basis(0).Grow(1).FillHeight().PadX(8).Gap(8).Radius(4).Items(ui.Center).Justify(ui.Start).
 						Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(heading.column == objectNameColumn)
 					row.Children(func() {
 						check := ui.Row().Size(16, 16).Shrink(0).Radius(4).Center().Border(1, hairline)
 						if c.shows(heading.column) {
 							check.Background(primaryInk).Border(1, primaryInk).Children(func() { ui.Icon(lucide.Check).Size(12, 12).Color(onPrimary) })
 						}
-						ui.Text(heading.title).FontSize(12).Color(ink).Ellipsis()
+						ui.Text(tr(heading.title)).FontSize(12).Color(ink).Ellipsis()
 					})
 					if row.Clicked() {
 						c.toggle(heading.column)
@@ -154,8 +154,8 @@ func (c *columnChoice) declare(w *workspace, anchor ui.Box, open *bool, headings
 			ui.Slot().FillWidth().Height(1).MarginTop(4).Background(hairline)
 			ui.Row().FillWidth().PadTop(4).Children(func() {
 				ui.Spacer()
-				reset := ui.ButtonBase("Reset order").Height(28).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-				reset.Children(func() { ui.Text("Reset order").FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
+				reset := ui.ButtonBase(tr("Reset order")).Height(28).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+				reset.Children(func() { ui.Text(tr("Reset order")).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
 				if enabled(reset, len(c.Order) > 0).Clicked() {
 					c.Order = nil
 					c.keep(w)
@@ -168,8 +168,8 @@ func (c *columnChoice) declare(w *workspace, anchor ui.Box, open *bool, headings
 // declareGrip moves a column by dragging it, or with the arrow keys.
 func (c *columnChoice) declareGrip(w *workspace, headings []browserHeading, i int) {
 	column := headings[i].column
-	grip := ui.ButtonBase("Reorder "+headings[i].title).Size(28, 28).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook()).
-		Tooltip("Drag to reorder " + headings[i].title + ", or use the Up/Down arrow keys")
+	grip := ui.ButtonBase(trf("Reorder %s", tr(headings[i].title))).Size(28, 28).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook()).
+		Tooltip(trf("Drag to reorder %s, or use the Up/Down arrow keys", tr(headings[i].title)))
 	id := grip.N().ID
 	c.grips[id] = column
 	grip.DragSource(&c.drag).DropTarget(&c.drag, nil, func(source, target gfx.ID) {

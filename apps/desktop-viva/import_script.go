@@ -130,7 +130,7 @@ func (w *workspace) declareScript() {
 	_, closed := frame.declare(func() { d.declare(w) }, func() {
 		ui.Spacer()
 		if d.running() {
-			closed := workButton("Run in background", outlineButton, nil).Hit(frame.focus, "Run in background")
+			closed := workButton("Run in background", outlineButton, nil).Hit(frame.focus, tr("Run in background"))
 			d.open = !closed.Clicked()
 			label := "Cancel"
 			if d.run.task.cancelling {
@@ -141,7 +141,7 @@ func (w *workspace) declareScript() {
 			}
 			return
 		}
-		d.open = !workButton("Close", outlineButton, nil).Hit(frame.focus, "Close").Clicked()
+		d.open = !workButton("Close", outlineButton, nil).Hit(frame.focus, tr("Close")).Clicked()
 		if enabled(workButton("Execute", primaryButton, &lucide.Play), d.ready()).Clicked() {
 			ui.After(func() { d.start(w) })
 		}
@@ -157,7 +157,7 @@ func (d *sqlFileRun) declare(w *workspace) {
 	dialogSection("File", func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Row().FillWidth().Gap(8).Children(func() {
-				ui.TextField(&d.path, "SQL file", "Select SQL file").Mono().Basis(0).Grow(1).Height(32).Disabled(d.running())
+				ui.TextField(&d.path, tr("SQL file"), tr("Select SQL file")).Mono().Basis(0).Grow(1).Height(32).Disabled(d.running())
 				if enabled(wizardButton("Browse", outlineButton, lucide.FolderOpen), !d.running()).Clicked() {
 					ui.After(func() {
 						path, err := d.choose()
@@ -170,9 +170,9 @@ func (d *sqlFileRun) declare(w *workspace) {
 					})
 				}
 			})
-			titled("Encoding", func() {
-				fitting("Encoding", &d.encoding, textEncodings, encodingName).Disabled(d.running())
-				smallText("A byte order mark (BOM), if present, takes precedence.")
+			titled(tr("Encoding"), func() {
+				fitting("Encoding", &d.encoding, textEncodings, func(encoding string) string { return tr(encodingName(encoding)) }).Disabled(d.running())
+				smallText(tr("A byte order mark (BOM), if present, takes precedence."))
 			})
 			if d.failure != "" {
 				failureLine(d.failure, &d.failed)
@@ -199,7 +199,7 @@ func (d *sqlFileRun) declare(w *workspace) {
 // dialogSection is a part of the dialog under its name.
 func dialogSection(name string, body func()) {
 	ui.Column().FillWidth().Gap(12).Children(func() {
-		ui.Text(strings.ToUpper(name)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(strings.ToUpper(tr(name))).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
 		body()
 	})
 }
@@ -207,15 +207,15 @@ func dialogSection(name string, body func()) {
 func (d *sqlFileRun) declareTarget(w *workspace) {
 	at := &d.place.at
 	ui.Row().FillWidth().Gap(12).Children(func() {
-		third("Connection", func() { w.connectionChoice("Connection", &at.ConnectionID, (*connection).hasTables) })
-		third("Database", func() { choice("Database", "Select database", &at.Database, d.place.databases, itself) })
+		third("Connection", func() { w.connectionChoice(tr("Connection"), &at.ConnectionID, (*connection).hasTables) })
+		third("Database", func() { choice(tr("Database"), "Select database", &at.Database, d.place.databases, itself) })
 	})
 	if len(d.place.schemas) > 0 {
 		ui.Row().FillWidth().Gap(12).Children(func() {
 			third("Schema", func() {
-				choice("Schema", "Select schema", &at.Schema, append([]string{""}, d.place.schemas...), func(name string) string {
+				choice(tr("Schema"), "Select schema", &at.Schema, append([]string{""}, d.place.schemas...), func(name string) string {
 					if name == "" {
-						return "Connection default"
+						return tr("Connection default")
 					}
 					return name
 				})
@@ -262,7 +262,7 @@ func (d *sqlFileRun) declarePreview(w *workspace) {
 // fileSize is a number of bytes in the units of the web client.
 func fileSize(bytes int64) string {
 	if bytes < 1024 {
-		return fmt.Sprintf("%d B", bytes)
+		return trf("%d B", bytes)
 	}
 	value, unit := float64(bytes)/1024, "KB"
 	for _, larger := range []string{"MB", "GB"} {
@@ -292,7 +292,7 @@ func (d *sqlFileRun) start(w *workspace) {
 	w.gate.ask(w, at, "SQL file execution", d.file.Text, func() {
 		name := filepath.Base(request.Path)
 		run := &scriptRun{name: name, progress: scriptProgress{Status: "started", Total: d.file.Size}}
-		run.task = &backgroundTask{icon: lucide.FileCode2, title: "SQL file: " + name}
+		run.task = &backgroundTask{icon: lucide.FileCode2, title: trf("SQL file: %s", name)}
 		d.run = run
 		d.runs++
 		runTask(w, run.task, "sqlFile.run", request, run.hear, func() {

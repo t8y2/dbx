@@ -108,7 +108,7 @@ func (view *resultGrid) hideIdenticalItem(menu *ui.MenuItems) {
 	if len(columns) > 0 {
 		label = fmt.Sprintf("%s (%d)", label, len(columns))
 	}
-	if menu.Item(label).Disabled(len(columns) == 0 || len(columns) == view.set.width()).Clicked() {
+	if menu.Item(tr(label)).Disabled(len(columns) == 0 || len(columns) == view.set.width()).Clicked() {
 		view.hide(columns)
 	}
 }
@@ -159,16 +159,16 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 		}
 	}
 	small := func(label string, enabled bool) bool {
-		return ui.Button(label).Ghost().Small().FontSize(12).Disabled(!enabled).Clicked()
+		return ui.Button(tr(label)).Ghost().Small().FontSize(12).Disabled(!enabled).Clicked()
 	}
 	ui.Row().FillWidth().Height(29).Shrink(0).PadX(8).Items(ui.Center).Background(barFill).Children(func() {
-		ui.Text("Columns").FontSize(12).Weight(gfx.WeightSemibold).Basis(0).Grow(1)
+		ui.Text(tr("Columns")).FontSize(12).Weight(gfx.WeightSemibold).Basis(0).Grow(1)
 		ui.Text(fmt.Sprintf("%d/%d", set.width(), len(order))).FontSize(10).FontFace(gridFace).Color(mutedInk)
 	})
 	rule()
 	ui.Row().FillWidth().Height(36).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk)
-		ui.TextFieldBase(&panels.search, "Search columns", "Search columns...").Basis(0).Grow(1).FontSize(12).AutoFocus()
+		ui.TextFieldBase(&panels.search, tr("Search columns"), tr("Search columns...")).Basis(0).Grow(1).FontSize(12).AutoFocus()
 	})
 	rule()
 	// choose shows some of the matching columns and leaves the others as they are.
@@ -189,7 +189,7 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 		if search != "" {
 			label = "Select matched"
 		}
-		if checked := every; ui.Checkbox(&checked, label).Clicked() {
+		if checked := every; ui.Checkbox(&checked, tr(label)).Clicked() {
 			choose(func(int) bool { return !every })
 		}
 		ui.Text(fmt.Sprintf("%d/%d", visible, len(matching))).FontSize(12).FontFace(gridFace).Color(mutedInk)
@@ -224,12 +224,12 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 		}
 	})
 	if len(matching) == 0 {
-		ui.Text("No matching columns").FontSize(12).Color(mutedInk).Pad(24)
+		ui.Text(tr("No matching columns")).FontSize(12).Color(mutedInk).Pad(24)
 	}
 	rule()
 	ui.Column().FillWidth().PadX(8).PadY(6).Gap(4).Background(barFill).Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Children(func() {
-			ui.Text("Column Width").FontSize(11).Color(mutedInk).Basis(0).Grow(1)
+			ui.Text(tr("Column Width")).FontSize(11).Color(mutedInk).Basis(0).Grow(1)
 			if small("Fit columns to content", true) {
 				view.fitting = numbersTo(set.width())
 			}
@@ -242,8 +242,8 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
 			width, err := strconv.Atoi(strings.TrimSpace(panels.width.Text()))
 			valid := err == nil && width >= minColumnWidth && width <= 1200
-			apply := ui.TextField(&panels.width, "Column width", "px").Width(80).Height(28).FontSize(12).Submitted()
-			if ui.Button("Apply width to matching columns").Outline().Small().FontSize(12).Disabled(!valid).Clicked() || apply && valid {
+			apply := ui.TextField(&panels.width, tr("Column width"), tr("px")).Width(80).Height(28).FontSize(12).Submitted()
+			if ui.Button(tr("Apply width to matching columns")).Outline().Small().FontSize(12).Disabled(!valid).Clicked() || apply && valid {
 				for column := range set.width() {
 					if slices.ContainsFunc(matching, func(i int) bool { return order[i] == set.column(column) }) {
 						view.resize(column, float32(width))
@@ -254,7 +254,7 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 	})
 	rule()
 	ui.Column().FillWidth().PadX(8).PadY(6).Gap(4).Background(barFill).Children(func() {
-		ui.Text("At least one column stays visible.").FontSize(11).Color(mutedInk)
+		ui.Text(tr("At least one column stays visible.")).FontSize(11).Color(mutedInk)
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Justify(ui.End).Children(func() {
 			if small("Reset order", !slices.Equal(order, numbersTo(len(order)))) {
 				view.order = nil
@@ -311,7 +311,7 @@ func (p *resultPane) declareFind(view *resultGrid) {
 	ui.Column().Width(268).Shrink(0).FillHeight().Background(paper).Children(func() {
 		ui.Row().FillWidth().Height(40).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Columns3).Size(14, 14)
-			ui.Text("Go to column").FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+			ui.Text(tr("Go to column")).FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 			if iconButton("Close", lucide.X).Clicked() {
 				panels.finding = false
 			}
@@ -319,7 +319,7 @@ func (p *resultPane) declareFind(view *resultGrid) {
 		rule()
 		columns := view.found(panels.find.Text())
 		ui.Row().FillWidth().Shrink(0).Pad(8).Children(func() {
-			field := ui.TextField(&panels.find, "Search column", "Search column/comment").Icon(lucide.Search).FillWidth().Height(30).FontSize(12).AutoFocus()
+			field := ui.TextField(&panels.find, tr("Search column"), tr("Search column/comment")).Icon(lucide.Search).FillWidth().Height(30).FontSize(12).AutoFocus()
 			if field.Submitted() && len(columns) > 0 {
 				goTo(columns[0])
 			}
@@ -338,7 +338,7 @@ func (p *resultPane) declareFind(view *resultGrid) {
 				}
 			}
 			if len(columns) == 0 {
-				ui.Text("No matching columns").FontSize(12).Color(mutedInk).Pad(12)
+				ui.Text(tr("No matching columns")).FontSize(12).Color(mutedInk).Pad(12)
 			}
 		})
 	})

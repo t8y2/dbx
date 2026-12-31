@@ -1,0 +1,165 @@
+// Command mark finds the texts of the client that are drawn without tr, and puts it there.
+//
+//	go run ./language/mark                 lists them, and texts without a translation
+//	go run ./language/mark table_*.go ...  marks them in these files
+//
+// For each place that draws a text it finds what can get there, through variables, fields,
+// slices, maps, parameters and results. Where that is only texts of the client, the place is
+// marked. Where names or values get there too, only the constants on their way are, so that
+// data is never looked up. A place it knows nothing of has data.
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/language"
+)
+
+// keptInEnglish are variables, fields and constants that are drawn and are no texts to
+// translate: labels that are kept longer than a paint, which what draws them translates,
+// and SQL.
+var keptInEnglish = []string{
+	"sidebar_node.go label",
+	"table_structure.go after", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
+	"table_suggest.go label",
+}
+
+// sameEverywhere are texts that are written so in every language. Texts without a small
+// letter, such as SQL, need no line here.
+var sameEverywhere = []string{
+	"$.user.name", "$name", "${name}", "#{name}", "&name", "<foreach>", "@name", "[${name}]", "@set …;", "ID-${value}", `{"0":"Pending","1":"Paid"}`,
+	"#2563eb", "#7c3aed", "#db2777", "#dc2626",
+	"kind", "kind:column", "kind:file", "kind:table", "source:remote",
+	"%d ms", "%s ms", "%s µs", "%dpx", "%gpx", "px",
+	"Aa", "Ctrl", "Ctrl+1–%d", "Del", "Esc",
+	"DbUnit", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(patterns []string) error {
+	p, err := load(".", keptInEnglish)
+	if err != nil {
+		return err
+	}
+	files := map[string]bool{}
+	for name := range p.files {
+		files[name] = len(patterns) == 0
+		for _, pattern := range patterns {
+			if ok, err := filepath.Match(pattern, name); err != nil {
+				return err
+			} else if ok {
+				files[name] = true
+			}
+		}
+	}
+	m := p.mark(files)
+	if len(patterns) == 0 {
+		for _, line := range slices.Concat(m.report(), p.looksUpData(), p.untranslated()) {
+			fmt.Println(line)
+		}
+		return nil
+	}
+	for name, edits := range m.edits {
+		path := filepath.Join(p.dir, name)
+		source, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, apply(source, edits), 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("%s: %d\n", name, len(edits))
+	}
+	return nil
+}
+
+// report lists what is not marked, by file and line.
+func (m *marking) report() []string {
+	var lines []string
+	for name, edits := range m.edits {
+		for _, e := range edits {
+			if e.what != "" {
+				lines = append(lines, fmt.Sprintf("%s:%d: %s is drawn without tr", name, e.at.Line, e.what))
+			}
+		}
+	}
+	lines = append(lines, m.unsure...)
+	slices.Sort(lines)
+	return slices.Compact(lines)
+}
+
+// untranslated lists the texts that are marked and have no translation in Chinese, which has
+// all of them.
+func (p *program) untranslated() []string {
+	if err := language.Use("zh-CN"); err != nil {
+		return []string{err.Error()}
+	}
+	defer func() { _ = language.Use("en") }()
+	seen := map[*place]bool{}
+	texts := map[string]string{}
+	var look func(e ast.Expr, file string)
+	var from func(at *place)
+	from = func(at *place) {
+		if at == nil || seen[at] {
+			return
+		}
+		seen[at] = true
+		for _, one := range at.from {
+			if one.place != nil {
+				from(one.place)
+			} else {
+				look(one.expr, one.file)
+			}
+		}
+	}
+	look = func(e ast.Expr, file string) {
+		e = ast.Unparen(e)
+		if text, ok := p.constantText(e); ok {
+			texts[text] = file
+			return
+		}
+		if call, ok := e.(*ast.CallExpr); ok {
+			switch _, name := p.callee(call); name {
+			case "cmp.Or", "firstText":
+				for _, one := range call.Args {
+					look(one, file)
+				}
+				return
+			case "tr", "trf", "trIn", "fmt.Sprintf":
+				return
+			}
+		}
+		from(p.place(e))
+	}
+	for name, file := range p.files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if _, callee := p.callee(call); callee == "tr" || callee == "trf" {
+					look(call.Args[0], name)
+				}
+			}
+			return true
+		})
+	}
+	var lines []string
+	for text, file := range texts {
+		bare := verb.ReplaceAllString(text, "")
+		if hasWords(bare) && strings.ContainsFunc(bare, unicode.IsLower) && !slices.Contains(sameEverywhere, text) && !language.Known(text) {
+			lines = append(lines, fmt.Sprintf("%s: %q has no translation", file, text))
+		}
+	}
+	slices.Sort(lines)
+	return lines
+}

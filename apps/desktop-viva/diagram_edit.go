@@ -24,7 +24,7 @@ func (d *schemaDiagram) editTable(w *workspace, schema, name string) {
 		at.Schema = ""
 	}
 	object := objectRequest{target: at, Name: name, Kind: tableKind}
-	tab := w.newTab("Edit: "+name, at, "")
+	tab := w.newTab(trf("Edit: %s", name), at, "")
 	tab.showTable(object)
 	page := tab.table
 	page.changeStructure()
@@ -55,7 +55,7 @@ func (d *schemaDiagram) declareEditor(w *workspace) {
 		title = "Create Table"
 	}
 	dismissed, closed := dialog{
-		title: title, compact: true, stays: true, width: min(1180, page.Width-32), height: min(760, page.Height-32),
+		title: tr(title), compact: true, stays: true, width: min(1180, page.Width-32), height: min(760, page.Height-32),
 	}.declare(func() {
 		ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).MarginSides(0, -17, 0, -17).Children(structure.declare)
 	}, nil)
@@ -70,7 +70,7 @@ func (d *schemaDiagram) declareEditor(w *workspace) {
 		} else {
 			pane.dialog = resultDialog{
 				open: true, title: "Unsaved changes", action: "Discard", proceed: func() { d.edit.tab = nil },
-				message: "The changes of this table were not applied and will be lost.",
+				message: tr("The changes of this table were not applied and will be lost."),
 			}
 		}
 	}

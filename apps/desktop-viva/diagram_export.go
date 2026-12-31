@@ -77,10 +77,10 @@ func (d *schemaDiagram) export(w *workspace, canvas *gfx.Canvas, format int) {
 		}
 		return func() {
 			if err != nil {
-				w.toaster.Show(fmt.Sprintf("Failed to export %s: %v", kind.name, err), "", ui.ToastError)
+				w.toaster.Show(trf("Failed to export %s: %v", tr(kind.name), err), "", ui.ToastError)
 				return
 			}
-			w.toaster.Show(kind.name+" exported", "", ui.ToastSuccess)
+			w.toaster.Show(trf("%s exported", tr(kind.name)), "", ui.ToastSuccess)
 		}
 	})
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"math/big"
 	"regexp"
@@ -265,9 +264,9 @@ func (view *resultGrid) paste(area datagrid.Area, text string) {
 		fields = copiedFields(view.copied.rows)
 	}
 	if dropped := view.set.paste(area, fields, len(view.grid.Selection.Columns()) > 0); dropped > 0 {
-		view.pane.say(fmt.Sprintf("Pasted %d row(s); %d row(s) were not pasted because new rows cannot be inserted here or the pending-row limit was reached.", len(fields)-dropped, dropped))
+		view.pane.say(trf("Pasted %d row(s); %d row(s) were not pasted because new rows cannot be inserted here or the pending-row limit was reached.", len(fields)-dropped, dropped))
 	} else {
-		view.pane.say("Pasted")
+		view.pane.say(tr("Pasted"))
 	}
 }
 
@@ -338,7 +337,7 @@ func (view *resultGrid) choose(cell datagrid.Cell, choice int) {
 
 func deleteLabel(rows int) string {
 	if rows > 1 {
-		return fmt.Sprintf("Delete %d Rows", rows)
+		return trf("Delete %d Rows", rows)
 	}
 	return "Delete Row"
 }

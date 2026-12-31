@@ -29,10 +29,10 @@ func (d *databaseExport) export(w *workspace) {
 	}
 	name := d.place.Database
 	if d.whole {
-		name = fmt.Sprintf("All databases (%d)", len(requests))
+		name = trf("All databases (%d)", len(requests))
 	}
 	run := &dumpRun{name: name, whole: d.whole, progress: dumpProgress{Preparing: true}}
-	run.task = &backgroundTask{icon: lucide.DatabaseBackup, title: "Database export: " + name, path: path}
+	run.task = &backgroundTask{icon: lucide.DatabaseBackup, title: trf("Database export: %s", name), path: path}
 	for _, request := range requests {
 		run.files = append(run.files, request.Path)
 	}
@@ -55,11 +55,11 @@ func (r *dumpRun) hear(progress dumpProgress) {
 	r.task.share, r.task.object = r.share(), r.status()
 	switch {
 	case r.whole:
-		r.task.counts = fmt.Sprintf("%d / %d objects", progress.File, len(r.files))
+		r.task.counts = trf("%d / %d objects", progress.File, len(r.files))
 	case progress.Total > 0:
-		r.task.counts = fmt.Sprintf("%s / %s objects", grouped(progress.Index), grouped(progress.Total))
+		r.task.counts = trf("%s / %s objects", grouped(progress.Index), grouped(progress.Total))
 	default:
-		r.task.counts = grouped(progress.Rows) + " rows exported"
+		r.task.counts = trf("%s rows exported", grouped(progress.Rows))
 	}
 }
 
@@ -81,11 +81,11 @@ func (r *dumpRun) status() string {
 	p := r.progress
 	switch {
 	case r.preparing() && p.Object != "":
-		return "Preparing: " + p.Object
+		return trf("Preparing: %s", p.Object)
 	case r.preparing():
-		return "Preparing export (reading tables and metadata)..."
+		return tr("Preparing export (reading tables and metadata)...")
 	}
-	return fmt.Sprintf("Current: %s (%d/%d)", cmp.Or(p.Object, r.name), p.Index, p.Total)
+	return trf("Current: %s (%d/%d)", cmp.Or(p.Object, r.name), p.Index, p.Total)
 }
 
 func (r *dumpRun) finish(w *workspace) {
@@ -104,7 +104,7 @@ func (r *dumpRun) finish(w *workspace) {
 		w.tasks.say(w, "Database exported successfully", r.files[0])
 	}
 	if r.whole && r.task.state == taskDone {
-		r.task.counts = fmt.Sprintf("%d / %d objects", len(r.files), len(r.files))
+		r.task.counts = trf("%d / %d objects", len(r.files), len(r.files))
 	}
 	r.task.detail = r.declareRemains
 }
@@ -114,12 +114,12 @@ func (r *dumpRun) remains() string {
 	if !r.whole {
 		return "No file was written."
 	}
-	return fmt.Sprintf("%d of %d files were written.", r.progress.File, len(r.files))
+	return trf("%d of %d files were written.", r.progress.File, len(r.files))
 }
 
 func (r *dumpRun) declareRemains() {
 	if r.task.state != taskDone {
-		smallText(r.remains())
+		smallText(tr(r.remains()))
 	}
 }
 
@@ -128,7 +128,7 @@ func (r *dumpRun) declareProgress() {
 	task := r.task
 	ui.Column().FillWidth().PadSides(20, 4, 20, 0).Gap(12).Children(func() {
 		if r.whole {
-			smallText(fmt.Sprintf("Database %d/%d", min(r.progress.File+1, len(r.files)), len(r.files)))
+			smallText(trf("Database %d/%d", min(r.progress.File+1, len(r.files)), len(r.files)))
 		}
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			if !r.whole || task.state != taskDone {
@@ -138,9 +138,9 @@ func (r *dumpRun) declareProgress() {
 					}
 					status := r.status()
 					if task.cancelling && task.running() {
-						status = "Cancelling..."
+						status = tr("Cancelling...")
 					}
-					smallText(status).Ellipsis()
+					smallText(tr(status)).Ellipsis()
 				})
 			}
 			share, fill := r.share(), primaryInk
@@ -160,27 +160,27 @@ func (r *dumpRun) declareProgress() {
 				rows = r.rows
 			}
 			if r.whole {
-				smallText("Total rows exported: " + grouped(rows))
+				smallText(trf("Total rows exported: %s", grouped(rows)))
 			} else if !r.preparing() {
-				smallText(fmt.Sprintf("%d/%d objects processed, %s rows exported", r.progress.Index, r.progress.Total, grouped(rows)))
+				smallText(trf("%d/%d objects processed, %s rows exported", r.progress.Index, r.progress.Total, grouped(rows)))
 			}
-			smallText("Elapsed: " + taskTime(task.took()))
+			smallText(trf("Elapsed: %s", taskTime(task.took())))
 		})
 		result := func(text string, color gfx.Color) {
 			ui.Wrap(text).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(color).FillWidth()
 		}
 		switch task.state {
 		case taskDone:
-			result("Database exported successfully", exportedInk)
+			result(tr("Database exported successfully"), exportedInk)
 			if r.firstFailure != "" {
 				ui.Wrap(r.firstFailure).FontSize(12).LineHeight(16).Color(warnInk).FillWidth()
 			}
 		case taskFailed:
-			result("Export failed: "+task.failure, danger)
-			smallText(r.remains())
+			result(trf("Export failed: %s", task.failure), danger)
+			smallText(tr(r.remains()))
 		case taskCancelled:
-			result("Export cancelled", stoppedInk)
-			smallText(r.remains())
+			result(tr("Export cancelled"), stoppedInk)
+			smallText(tr(r.remains()))
 		}
 	})
 	if task.running() {

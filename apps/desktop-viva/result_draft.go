@@ -54,9 +54,9 @@ func (view *resultGrid) declareEditWhere() {
 	if pane.tab.table != nil || current == nil || current.Writes || len(conditions) == 0 {
 		return
 	}
-	edit := ui.ButtonBase("Edit WHERE").Height(20).Shrink(0).PadX(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).
-		Tooltip("Open a new query draft with the current value filters without running it").Disabled(pane.busy()).
-		Children(func() { ui.Text("Edit WHERE").FontSize(12) })
+	edit := ui.ButtonBase(tr("Edit WHERE")).Height(20).Shrink(0).PadX(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).
+		Tooltip(tr("Open a new query draft with the current value filters without running it")).Disabled(pane.busy()).
+		Children(func() { ui.Text(tr("Edit WHERE")).FontSize(12) })
 	if !edit.Clicked() {
 		return
 	}
@@ -75,9 +75,9 @@ func (view *resultGrid) declareEditWhere() {
 			case err != nil:
 				w.report(err)
 			case sql == nil:
-				pane.say("Some filter values are unavailable. Check the selected columns and loaded rows.")
+				pane.say(tr("Some filter values are unavailable. Check the selected columns and loaded rows."))
 			default:
-				w.openQuery("Edit WHERE", at, *sql)
+				w.openQuery(tr("Edit WHERE"), at, *sql)
 			}
 		}
 	})

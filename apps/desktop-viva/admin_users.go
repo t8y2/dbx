@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -152,8 +151,9 @@ func (p *usersPage) declare() {
 		if p.narrow {
 			list = 160
 		}
+		room := 1060 + wider("Change Password", "Disable Login", "Enable Login", "Drop User")
 		ui.Row().FillWidth().Basis(0).Grow(1).Draw(func(d *ui.DrawContext) {
-			if narrow := d.Rect.Width < 1060; narrow != p.narrow {
+			if narrow := d.Rect.Width < room; narrow != p.narrow {
 				p.narrow = narrow
 				d.Canvas.RequestFrame()
 			}
@@ -165,7 +165,7 @@ func (p *usersPage) declare() {
 				if role := p.role(); role != nil {
 					p.declareRole(role)
 				} else if !p.loading {
-					declareNotice("No users found, or the current account cannot read the user list.", mutedInk, false)
+					declareNotice(tr("No users found, or the current account cannot read the user list."), mutedInk, false)
 				}
 			})
 		})
@@ -198,7 +198,7 @@ func pageButton(label string, icon *gfx.Icon, kind buttonKind) ui.Box {
 // foldingButton is a pageButton that can go without its name.
 func foldingButton(label string, icon *gfx.Icon, kind buttonKind, bare bool) ui.Box {
 	tint, look := ink, ui.Look{}.Background(muted)
-	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(9).Gap(6).Radius(6).Items(ui.Center).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(9).Gap(6).Radius(6).Items(ui.Center).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -210,7 +210,7 @@ func foldingButton(label string, icon *gfx.Icon, kind buttonKind, bare bool) ui.
 		button.Background(raised).Border(1, hairline)
 	}
 	if bare {
-		button.PadX(7).Tooltip(label)
+		button.PadX(7).Tooltip(tr(label))
 	}
 	return button.Hover(look).Children(func() {
 		if icon != nil {
@@ -219,14 +219,14 @@ func foldingButton(label string, icon *gfx.Icon, kind buttonKind, bare bool) ui.
 		if bare {
 			return
 		}
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 
 func (p *usersPage) declareBar() {
 	pageBar(func() {
 		ui.Icon(lucide.ShieldCheck).Size(16, 16).Color(ink)
-		ui.Text("Users & Privileges").FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
+		ui.Text(tr("Users & Privileges")).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
 		p.workspace.connectionBadge(p.at)
 		ui.Spacer()
 		if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading).Clicked() {
@@ -240,7 +240,7 @@ func (p *usersPage) declareBar() {
 
 func (p *usersPage) declareList() {
 	ui.Row().FillWidth().Height(48).Shrink(0).PadX(8).PadBottom(1).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-		search := ui.TextFieldBase(&p.search, "Search user or host", "Search user or host").Icon(lucide.Search).FillWidth().Height(32).FontSize(12).
+		search := ui.TextFieldBase(&p.search, tr("Search user or host"), tr("Search user or host")).Icon(lucide.Search).FillWidth().Height(32).FontSize(12).
 			Radius(6).Border(1, hairline).Background(raised).PlaceholderColor(mutedInk)
 		if p.searching {
 			p.searching = false
@@ -252,10 +252,10 @@ func (p *usersPage) declareList() {
 		ui.Wrap(p.failure).FontSize(12).Color(danger).MarginX(12).MarginY(16)
 		return
 	case p.loading && len(p.roles) == 0:
-		declareNotice("Loading users...", mutedInk, true)
+		declareNotice(tr("Loading users..."), mutedInk, true)
 		return
 	case len(p.shown) == 0:
-		declareNotice("No matching rows", mutedInk, false)
+		declareNotice(tr("No matching rows"), mutedInk, false)
 		return
 	}
 	ui.List(&p.list, len(p.shown), func(listed ui.ListRow) {
@@ -276,7 +276,7 @@ func (p *usersPage) declareList() {
 			name := role.Name
 			ui.After(func() { p.selectRole(name) })
 		}
-	}).Label("Users & Privileges").FillWidth().Basis(0).Grow(1)
+	}).Label(tr("Users & Privileges")).FillWidth().Basis(0).Grow(1)
 	if p.list.Changed() {
 		if i := p.list.Selected(); i >= 0 && i < len(p.shown) {
 			p.selectRole(p.shown[i].Name)
@@ -329,13 +329,13 @@ func (p *usersPage) declareRole(role *role) {
 func (p *usersPage) declareGrants() {
 	ui.Row().FillWidth().Height(36).Shrink(0).PadX(12).PadBottom(1).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.2)).DrawOver(drawLowerEdge).Children(func() {
 		ui.Icon(lucide.ShieldCheck).Size(14, 14).Color(ink)
-		ui.Text("Grants").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Grants")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
 	switch {
 	case p.grantsFailure != "":
 		ui.Wrap(p.grantsFailure).FontSize(12).Color(danger).Margin(12)
 	case p.grants.view == nil:
-		declareNotice("Loading grants...", mutedInk, true)
+		declareNotice(tr("Loading grants..."), mutedInk, true)
 	default:
 		background := muted.WithAlpha(muted.Alpha * 0.3).Over(paper)
 		ui.Column().FillWidth().Basis(0).Grow(1).Pad(12).Children(func() {
@@ -369,22 +369,22 @@ func (p *usersPage) chooseScope(scope privilegeScope) {
 
 func (p *usersPage) declareEditor() {
 	ui.Column().FillWidth().Shrink(0).Pad(12).PadBottom(13).Gap(4).DrawOver(drawLowerEdge).Children(func() {
-		ui.Text("Privilege Editor").FontSize(12).LineHeight(16).Weight(gfx.WeightSemibold).Color(ink)
-		ui.Wrap("Choose privileges, database, and table, then preview SQL before applying. * means global or all tables.").FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
+		ui.Text(tr("Privilege Editor")).FontSize(12).LineHeight(16).Weight(gfx.WeightSemibold).Color(ink)
+		ui.Wrap(tr("Choose privileges, database, and table, then preview SQL before applying. * means global or all tables.")).FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
 	})
 	label := func(text string) {
-		ui.Text(text).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).MarginBottom(8)
+		ui.Text(tr(text)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).MarginBottom(8)
 	}
 	field := func(name string, value *string, hint string) {
 		label(name)
-		ui.TextField(value, name, hint).FillWidth().Height(32).FontSize(14).MarginBottom(12)
+		ui.TextField(value, tr(name), tr(hint)).FillWidth().Height(32).FontSize(14).MarginBottom(12)
 	}
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().Pad(12).Children(func() {
 			label("Grant scope")
 			scope := p.scope
-			chosen := ui.Select(&scope, []privilegeScope{databaseScope, schemaScope, tableScope, roleScope}, func(s privilegeScope) string { return scopeNames[s] }).
-				Label("Grant scope").FillWidth().Height(32).FontSize(12).MarginBottom(12)
+			chosen := ui.Select(&scope, []privilegeScope{databaseScope, schemaScope, tableScope, roleScope}, func(s privilegeScope) string { return tr(scopeNames[s]) }).
+				Label(tr("Grant scope")).FillWidth().Height(32).FontSize(12).MarginBottom(12)
 			if chosen.Changed() || scope != p.scope {
 				p.chooseScope(scope)
 			}
@@ -410,9 +410,9 @@ func (p *usersPage) declareEditor() {
 		option, hint = "Allow membership management (WITH ADMIN OPTION)", ""
 	}
 	ui.Column().FillWidth().Shrink(0).PadX(12).PadTop(9).PadBottom(8).Gap(2).DrawOver(drawUpperEdge).Children(func() {
-		ui.Checkbox(&p.grantable, option).FontSize(12).Weight(gfx.WeightRegular).Gap(8)
+		ui.Checkbox(&p.grantable, tr(option)).FontSize(12).Weight(gfx.WeightRegular).Gap(8)
 		if hint != "" {
-			ui.Wrap(hint).FontSize(10).LineHeight(16).Color(mutedInk).FillWidth().PadLeft(22)
+			ui.Wrap(tr(hint)).FontSize(10).LineHeight(16).Color(mutedInk).FillWidth().PadLeft(22)
 		}
 	})
 	ui.Row().FillWidth().Height(53).Shrink(0).PadX(12).PadTop(1).Gap(8).Items(ui.Center).DrawOver(drawUpperEdge).Children(func() {
@@ -478,10 +478,10 @@ func (p *usersPage) change(change roleChange, danger bool) {
 	change.Name = p.selected
 	w.reviewRole(change, planDialog{at: p.at, title: "SQL Preview", action: "Apply SQL", danger: danger, done: func(results []stepResult) {
 		if results[0].state != stepDone {
-			w.toaster.Show("Execution failed: "+results[0].message, "", ui.ToastError)
+			w.toaster.Show(trf("Execution failed: %s", results[0].message), "", ui.ToastError)
 			return
 		}
-		w.toast("User privileges updated")
+		w.toast(tr("User privileges updated"))
 		w.admin.password.open = false
 		p.load()
 	}})
@@ -546,7 +546,7 @@ func (f *roleForm) show(page *usersPage) {
 			}
 			f.loading = false
 			if err != nil {
-				w.toaster.Show("Could not load databases: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Could not load databases: %s", err.Error()), "", ui.ToastError)
 			}
 			for _, database := range databases {
 				f.databases = append(f.databases, database.Name)
@@ -562,7 +562,7 @@ func (f *roleForm) declare(w *workspace) {
 	ui.Key("role form")
 	cancel, agreed := false, false
 	name := strings.TrimSpace(f.name)
-	dismissed, closed := dialog{title: "New User", width: 672, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: tr("New User"), width: 672, fills: true}.declare(func() {
 		ui.Scroll().FillWidth().MaxHeight(w.height * 0.7).Children(func() {
 			ui.Column().FillWidth().Gap(16).Children(func() {
 				ui.Row().FillWidth().Gap(8).Children(func() {
@@ -570,18 +570,18 @@ func (f *roleForm) declare(w *workspace) {
 					f.declareKind(true, "Administrative user", "Create an instance-level, high-privilege account.")
 				})
 				formHeading("Role name")
-				ui.TextField(&f.name, "Role name", "").FillWidth().Height(32).AutoFocus()
-				ui.Checkbox(&f.login, "Allow login").FontSize(12).Weight(gfx.WeightRegular).Gap(8)
+				ui.TextField(&f.name, tr("Role name"), "").FillWidth().Height(32).AutoFocus()
+				ui.Checkbox(&f.login, tr("Allow login")).FontSize(12).Weight(gfx.WeightRegular).Gap(8)
 				formHeading("Password")
 				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 					passwordField(&f.password, &f.reveal, "Password", "").Basis(0).Grow(1)
-					if textButton("Generate password", outlineButton, nil).Clicked() {
+					if textButton(tr("Generate password"), outlineButton, nil).Clicked() {
 						f.password = generatePassword()
 					}
 				})
 				if f.admin {
 					ui.Row().FillWidth().Pad(12).Radius(6).Border(1, danger.WithAlpha(0.4)).Background(danger.WithAlpha(0.05)).Children(func() {
-						ui.Wrap("This account can manage databases and other users. Review the complete SQL carefully before applying it.").FontSize(12).LineHeight(16).Color(danger).FillWidth()
+						ui.Wrap(tr("This account can manage databases and other users. Review the complete SQL carefully before applying it.")).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 					})
 				} else {
 					f.declareAccess()
@@ -590,8 +590,8 @@ func (f *roleForm) declare(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Preview SQL", primaryButton, nil), name != "" && f.password != "").Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		agreed = enabled(textButton(tr("Preview SQL"), primaryButton, nil), name != "" && f.password != "").Clicked()
 	})
 	switch {
 	case agreed:
@@ -601,10 +601,10 @@ func (f *roleForm) declare(w *workspace) {
 	}
 }
 
-func formHeading(text string) { ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(ink) }
+func formHeading(text string) { ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(ink) }
 
 func (f *roleForm) declareKind(admin bool, title, hint string) {
-	choice := ui.ButtonBase(title).Basis(0).Grow(1).Height(82).Pad(12).Radius(6).Border(1, hairline).Justify(ui.Start).Items(ui.Center).
+	choice := ui.ButtonBase(tr(title)).Basis(0).Grow(1).Height(82).Pad(12).Radius(6).Border(1, hairline).Justify(ui.Start).Items(ui.Center).
 		Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
 	if f.admin == admin {
 		edge := primaryInk
@@ -615,8 +615,8 @@ func (f *roleForm) declareKind(admin bool, title, hint string) {
 	}
 	choice.Children(func() {
 		ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-			ui.Text(title).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
-			ui.Wrap(hint).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+			ui.Text(tr(title)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+			ui.Wrap(tr(hint)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
 	})
 	if choice.Clicked() {
@@ -625,7 +625,7 @@ func (f *roleForm) declareKind(admin bool, title, hint string) {
 }
 
 func passwordField(value *string, reveal *bool, label, hint string) ui.Box {
-	field := ui.TextField(value, label, hint).Height(32)
+	field := ui.TextField(value, tr(label), tr(hint)).Height(32)
 	if *reveal {
 		field.Action(lucide.EyeOff, "Hide password")
 	} else {
@@ -642,20 +642,20 @@ func (f *roleForm) declareAccess() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {
 				formHeading("Database access")
-				ui.Text("Select databases and configure a separate permission level for each one.").FontSize(11).Color(mutedInk)
+				ui.Text(tr("Select databases and configure a separate permission level for each one.")).FontSize(11).Color(mutedInk)
 			})
-			outlineBadge(fmt.Sprintf("%d databases", len(f.access)))
+			outlineBadge(trf("%d databases", len(f.access)))
 		})
-		ui.TextField(&f.search, "Search databases", "Search databases").Icon(lucide.Search).FillWidth().Height(32).FontSize(12)
+		ui.TextField(&f.search, tr("Search databases"), tr("Search databases")).Icon(lucide.Search).FillWidth().Height(32).FontSize(12)
 		ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
 			if f.loading {
-				ui.Text("Loading databases...").FontSize(12).Color(mutedInk).Margin(12)
+				ui.Text(tr("Loading databases...")).FontSize(12).Color(mutedInk).Margin(12)
 				return
 			}
 			search := strings.ToLower(strings.TrimSpace(f.search))
 			shown := slices.DeleteFunc(slices.Clone(f.databases), func(name string) bool { return !strings.Contains(strings.ToLower(name), search) })
 			if len(shown) == 0 {
-				ui.Text("No databases found").FontSize(12).Color(mutedInk).Margin(12)
+				ui.Text(tr("No databases found")).FontSize(12).Color(mutedInk).Margin(12)
 			}
 			for i, name := range shown {
 				f.declareDatabase(name, i < len(shown)-1)
@@ -683,12 +683,12 @@ func (f *roleForm) declareDatabase(name string, more bool) {
 		}
 		ui.Spacer()
 		if level != nil {
-			ui.Select(level, []accessLevel{readWriteLevel, readOnlyLevel, ddlLevel, dmlLevel}, func(l accessLevel) string { return levelNames[l] }).
-				Label("Privileges on " + name).Width(128).Height(32).FontSize(12)
+			ui.Select(level, []accessLevel{readWriteLevel, readOnlyLevel, ddlLevel, dmlLevel}, func(l accessLevel) string { return tr(levelNames[l]) }).
+				Label(trf("Privileges on %s", name)).Width(128).Height(32).FontSize(12)
 		}
 	})
 	if level != nil && *level == ddlLevel {
-		ui.Wrap("PostgreSQL grants CREATE on the database/schema. Altering or dropping objects still requires ownership.").FontSize(11).LineHeight(16).Color(mutedInk).MarginX(12).MarginBottom(8)
+		ui.Wrap(tr("PostgreSQL grants CREATE on the database/schema. Altering or dropping objects still requires ownership.")).FontSize(11).LineHeight(16).Color(mutedInk).MarginX(12).MarginBottom(8)
 	}
 }
 
@@ -716,7 +716,7 @@ func (f *roleForm) preview(w *workspace, name string) {
 		err := w.core.call("roles.plan", request, &plan)
 		return func() {
 			if err != nil {
-				w.toaster.Show("Could not prepare database authorization: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Could not prepare database authorization: %s", err.Error()), "", ui.ToastError)
 				return
 			}
 			w.admin.plan.show(w, planDialog{
@@ -724,12 +724,12 @@ func (f *roleForm) preview(w *workspace, name string) {
 				done: func(results []stepResult) {
 					switch created, failed := planOutcome(results); {
 					case !created:
-						w.toaster.Show("The operation failed", "", ui.ToastError)
+						w.toaster.Show(tr("The operation failed"), "", ui.ToastError)
 						return
 					case failed:
-						w.toaster.Show("The user was created, but some grants failed", "", ui.ToastWarning)
+						w.toaster.Show(tr("The user was created, but some grants failed"), "", ui.ToastWarning)
 					default:
-						w.toast("User privileges updated")
+						w.toast(tr("User privileges updated"))
 					}
 					*f = roleForm{loads: f.loads + 1}
 					page.read(name)
@@ -754,13 +754,13 @@ func (f *passwordForm) declare(*workspace) {
 	}
 	ui.Key("password form")
 	cancel, agreed := false, false
-	dismissed, closed := dialog{title: "Change Password", width: 384, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: tr("Change Password"), width: 384, fills: true}.declare(func() {
 		field := passwordField(&f.value, &f.reveal, "New password", "New password").FillWidth().AutoFocus()
 		agreed = field.Submitted()
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Preview SQL", primaryButton, nil), f.value != "").Clicked() || agreed
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		agreed = enabled(textButton(tr("Preview SQL"), primaryButton, nil), f.value != "").Clicked() || agreed
 	})
 	switch {
 	case agreed && f.value != "" && f.page.selected == f.role:

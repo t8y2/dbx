@@ -76,8 +76,8 @@ func (d *detailsDialog) readExtension(core *coreSession, at target, name string)
 	}
 	e := extensions[i]
 	d.details = []detail{
-		{name: "Extension name", value: e.Name}, {name: "Version", value: e.Version}, {name: "Schema", value: e.Schema},
-		{name: "Comment", value: e.Comment},
+		{name: tr("Extension name"), value: e.Name}, {name: tr("Version"), value: e.Version}, {name: tr("Schema"), value: e.Schema},
+		{name: tr("Comment"), value: e.Comment},
 	}
 	return nil
 }
@@ -93,9 +93,9 @@ func (d *detailsDialog) readTrigger(core *coreSession, at target, name string) e
 	}
 	d.definition = t.Source
 	d.details = []detail{
-		{name: "Name", value: t.Name}, {name: "Event", value: t.Event, mono: true}, {name: "Owner", value: t.Owner},
-		{name: "Function", value: t.Function, mono: true}, {name: "Enabled", value: cmp.Or(triggerStates[t.Enabled], t.Enabled)},
-		{name: "Tags", value: cmp.Or(strings.Join(t.Tags, ", "), "ALL")}, {name: "Comment", value: t.Comment},
+		{name: tr("Name"), value: t.Name}, {name: tr("Event"), value: t.Event, mono: true}, {name: tr("Owner"), value: t.Owner},
+		{name: tr("Function"), value: t.Function, mono: true}, {name: tr("Enabled"), value: cmp.Or(tr(triggerStates[t.Enabled]), t.Enabled)},
+		{name: tr("Tags"), value: cmp.Or(strings.Join(t.Tags, ", "), "ALL")}, {name: tr("Comment"), value: t.Comment},
 	}
 	return nil
 }
@@ -106,7 +106,7 @@ func (d *detailsDialog) declare() {
 	}
 	closeID := dialogPart("details", "leave")
 	leave := false
-	dismissed, closed := dialog{title: d.title, icon: &lucide.Package, tint: violet500, width: d.width, focus: closeID}.declare(func() {
+	dismissed, closed := dialog{title: tr(d.title), icon: &lucide.Package, tint: violet500, width: d.width, focus: closeID}.declare(func() {
 		ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
 			for i, line := range d.details {
 				ui.KeyInt(i)
@@ -127,12 +127,12 @@ func (d *detailsDialog) declare() {
 			}
 		})
 		if d.definition != "" {
-			ui.Text("Definition").FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(8).MarginBottom(4)
+			ui.Text(tr("Definition")).FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(8).MarginBottom(4)
 			d.preview.declareText(true, 256)
 		}
 	}, func() {
 		ui.Spacer()
-		leave = textButton("Close", outlineButton, nil).Hit(closeID, "Close").Clicked()
+		leave = textButton(tr("Close"), outlineButton, nil).Hit(closeID, tr("Close")).Clicked()
 	})
 	if leave || dismissed || closed {
 		d.open = false

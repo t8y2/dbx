@@ -39,6 +39,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 tokio-util = "0.7"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "4", default-features = false }
 
 [dev-dependencies]
 sha2 = "0.10"

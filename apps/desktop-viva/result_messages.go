@@ -166,7 +166,7 @@ func (p *resultPane) declareSummary() {
 func summaryRow(height float32, cells func(cell func(width float32, end bool, text string))) {
 	ui.Row().FillWidth().Height(height).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
 		cells(func(width float32, end bool, text string) {
-			box := ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+			box := ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 			if width == 0 {
 				box = box.Basis(0).Grow(1)
 			} else {
@@ -235,7 +235,7 @@ func (p *resultPane) declareMessages() {
 							for _, more := range [][2]string{{"Detail", message.Detail}, {"Hint", message.Hint}, {"Code", message.Code}} {
 								if more[1] != "" {
 									ui.Key(more[0])
-									ui.Wrap(tr(more[0]) + ": " + tr(more[1])).FontSize(11).Mono().Color(mutedInk)
+									ui.Wrap(tr(more[0]) + ": " + more[1]).FontSize(11).Mono().Color(mutedInk)
 								}
 							}
 						})

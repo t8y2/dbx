@@ -40,6 +40,9 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 	if n.kind == connectionNode || !s.isMongo(n) {
 		return false
 	}
+	if n.kind == gridFSNode {
+		return true // what the web client offers there is only for other nodes
+	}
 	w := s.workspace
 	writes := !w.connection(n.at.ConnectionID).ReadOnly
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {

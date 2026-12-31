@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -306,12 +305,12 @@ func (d *dataTransfer) timeoutHint() string {
 			if seconds == 0 {
 				return "Unlimited"
 			}
-			return fmt.Sprintf("%d seconds", seconds)
+			return trf("%d seconds", seconds)
 		}
-		return fmt.Sprintf("Source connection: %s; target connection: %s. The overall transfer has no total-duration limit.", limit(d.abilities.SourceTimeout), limit(d.abilities.TargetTimeout))
+		return trf("Source connection: %s; target connection: %s. The overall transfer has no total-duration limit.", tr(limit(d.abilities.SourceTimeout)), tr(limit(d.abilities.TargetTimeout)))
 	}
 	if seconds := typedNumber(d.timeout, 0, int(24*time.Hour/time.Second), 600); seconds > 0 {
-		return fmt.Sprintf("Source and target operations use a %d-second timeout. Streaming reads treat it as an inactivity window; the overall transfer has no total-duration limit.", seconds)
+		return trf("Source and target operations use a %d-second timeout. Streaming reads treat it as an inactivity window; the overall transfer has no total-duration limit.", seconds)
 	}
 	return "Database operations in this transfer have no time limit. The task can still be cancelled manually."
 }

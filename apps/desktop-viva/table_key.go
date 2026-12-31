@@ -63,9 +63,9 @@ func (k *virtualKey) set(t *tablePage, columns []string) {
 		title = "Virtual unique key cleared. Reloading the result."
 	}
 	if err := w.saveRowKeys(); err != nil {
-		w.toaster.Show("Could not save the virtual unique key.", err.Error(), ui.ToastError)
+		w.toaster.Show(tr("Could not save the virtual unique key."), err.Error(), ui.ToastError)
 	} else {
-		w.toaster.Show(title, "", ui.ToastDefault)
+		w.toaster.Show(tr(title), "", ui.ToastDefault)
 	}
 	t.stale = true
 	t.refresh()
@@ -96,11 +96,11 @@ func (k *virtualKey) declare(t *tablePage) {
 	})
 	if t.info.Keyless {
 		badge := ui.Row().Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Border(1, cautionLine).Background(cautionFill).Items(ui.Center)
-		badge.Hit(ui.ID(), "No stable row identifier").Tooltip("Set a virtual unique key if suitable columns exist. Otherwise, updates and deletes use all original row values in the WHERE clause, and exact duplicate rows may be affected together.")
+		badge.Hit(ui.ID(), tr("No stable row identifier")).Tooltip(tr("Set a virtual unique key if suitable columns exist. Otherwise, updates and deletes use all original row values in the WHERE clause, and exact duplicate rows may be affected together."))
 		badge.Children(func() {
 			ui.Icon(lucide.KeyRound).Size(12, 12).Color(cautionInk)
 			if !pane.tight {
-				ui.Text("No stable row identifier").FontSize(12).Weight(gfx.WeightMedium).Color(cautionInk)
+				ui.Text(tr("No stable row identifier")).FontSize(12).Weight(gfx.WeightMedium).Color(cautionInk)
 			}
 		})
 	}
@@ -108,13 +108,13 @@ func (k *virtualKey) declare(t *tablePage) {
 
 func (k *virtualKey) declareColumns(t *tablePage, named []string) {
 	ui.Column().FillWidth().PadX(12).PadY(10).Gap(4).Children(func() {
-		ui.Text("Virtual Unique Key").FontSize(14).Weight(gfx.WeightSemibold)
-		ui.Wrap("Choose the columns DBX should use to identify one row.").FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+		ui.Text(tr("Virtual Unique Key")).FontSize(14).Weight(gfx.WeightSemibold)
+		ui.Wrap(tr("Choose the columns DBX should use to identify one row.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 	})
 	rule()
 	ui.Row().FillWidth().PadX(12).PadY(8).Gap(8).Background(cautionFill).Children(func() {
 		ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(cautionInk)
-		ui.Wrap("DBX cannot verify this constraint. The selected columns must be unique and should not contain NULL values, or reads, updates, and deletes may affect the wrong rows.").
+		ui.Wrap(tr("DBX cannot verify this constraint. The selected columns must be unique and should not contain NULL values, or reads, updates, and deletes may affect the wrong rows.")).
 			Basis(0).Grow(1).FontSize(12).LineHeight(16).Color(cautionInk)
 	})
 	rule()
@@ -129,7 +129,7 @@ func (k *virtualKey) declareColumns(t *tablePage, named []string) {
 					ui.Checkbox(&checked, "").Size(14, 14).Unselectable()
 					ui.Text(column.Name).FontSize(12).Mono().Ellipsis().Basis(0).Grow(1)
 					if column.Nullable {
-						ui.Text("NULL").FontSize(10).Color(mutedInk)
+						ui.Text(tr("NULL")).FontSize(10).Color(mutedInk)
 					}
 				})
 				switch {

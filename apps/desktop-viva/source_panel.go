@@ -79,7 +79,7 @@ func (p *sourcePanel) declare() {
 	if !p.split.Dragging() {
 		p.split.Pos = room - width
 	}
-	handle := ui.SplitterBase(&p.split).Mins(objectsLeast, sourcePanelLeast).Label("Resize panel").
+	handle := ui.SplitterBase(&p.split).Mins(objectsLeast, sourcePanelLeast).Label(tr("Resize panel")).
 		SplitterThickness(splitterThickness).MarginRight(-splitterThickness)
 	state := handle.State()
 	panel := ui.Column().Width(width).Shrink(0).FillHeight().Background(paper).PadLeft(1)
@@ -105,7 +105,7 @@ func (p *sourcePanel) declare() {
 func (p *sourcePanel) declareHeader() {
 	e := &p.editor
 	ui.Row().FillWidth().Height(32).Shrink(0).PadX(12).Gap(4).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-		icon, title := lucide.CodeXml, e.label+" Source"
+		icon, title := lucide.CodeXml, trf("%s Source", e.label)
 		if e.object.Kind == tableKind {
 			icon, title = lucide.Table, e.object.Name
 		}
@@ -141,7 +141,7 @@ func (p *sourcePanel) declareTypeHeader() {
 		ui.Text(p.types.object.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
 		if p.types.info != nil {
 			ui.Row().Height(18).PadX(6).Radius(4).Border(1, hairline).Background(paper).Items(ui.Center).Children(func() {
-				ui.Text(typeKindNames[p.types.info.Kind]).FontSize(10).Color(mutedInk)
+				ui.Text(tr(typeKindNames[p.types.info.Kind])).FontSize(10).Color(mutedInk)
 			})
 		}
 		if browserButton("Close", lucide.X, ink).MarginRight(-6).Clicked() {
@@ -151,8 +151,8 @@ func (p *sourcePanel) declareTypeHeader() {
 }
 
 func sourceButton(label string, on bool) ui.Box {
-	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-	button.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
+	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+	button.Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
 	return enabled(button, on)
 }
 
@@ -163,12 +163,12 @@ func (p *sourcePanel) declareQuestion() {
 	}
 	cancelID := dialogPart("source changes", "cancel")
 	cancel, agreed := false, false
-	dismissed, closed := dialog{title: "Unsaved changes", icon: &lucide.TriangleAlert, width: 448, focus: cancelID}.declare(func() {
-		ui.Wrap(`"` + p.editor.label + `" has unsaved changes that will be lost if closed.`).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	dismissed, closed := dialog{title: tr("Unsaved changes"), icon: &lucide.TriangleAlert, width: 448, focus: cancelID}.declare(func() {
+		ui.Wrap(trf("\"%s\" has unsaved changes that will be lost if closed.", p.editor.label)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}, func() {
-		cancel = textButton("Cancel", quietButton, nil).Hit(cancelID, "Cancel").Clicked()
+		cancel = textButton(tr("Cancel"), quietButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
 		ui.Spacer()
-		agreed = textButton("Discard", dangerButton, nil).Clicked()
+		agreed = textButton(tr("Discard"), dangerButton, nil).Clicked()
 	})
 	switch {
 	case agreed:

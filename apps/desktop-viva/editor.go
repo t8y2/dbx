@@ -36,6 +36,7 @@ type sqlEditor struct {
 	find        findBar
 	goTo        goToLine
 	hover       hoverCard
+	problems    shellProblems
 	outcome     outcome
 	target      targetBar
 	parameters  parameterDialog
@@ -120,6 +121,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		e.declareLetterKeys(box)
 		e.declareCompletion()
 		e.declareHover(box)
+		e.problems.declare(e)
 		e.declareGoToLine()
 		e.declareSelectionCount()
 		e.parameters.declare()
@@ -180,6 +182,9 @@ func (e *sqlEditor) present() {
 		}
 	}
 	snapshot.Decorations = e.outcome.decorations(sql)
+	if e.problems.follow(e, sql); snapshot.Decorations == nil {
+		snapshot.Decorations = e.problems.decorations()
+	}
 }
 
 // gutterMarkers puts a run button on each line that a statement starts.
@@ -217,7 +222,8 @@ func (e *sqlEditor) gutterMarkers(sql string) []components.CodeEditorGutterMarke
 const runMarkerPart = 16
 
 func (e *sqlEditor) pointer(event gfx.PointerEvent) gfx.EventResult {
-	if e.pointAt(event) {
+	told := e.problems.pointAt(e, event)
+	if e.pointAt(event) || told {
 		return gfx.EventResult{Repaint: true}
 	}
 	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary {

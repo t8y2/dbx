@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -29,7 +30,7 @@ type planDetail struct{ name, text string }
 func (n *planNode) details() []planDetail {
 	var details []planDetail
 	if n.EstimatedTime != "" {
-		details = append(details, planDetail{"Estimated time", n.EstimatedTime + " µs"})
+		details = append(details, planDetail{"Estimated time", trf("%s µs", n.EstimatedTime)})
 	}
 	for _, line := range n.Details {
 		name, text, named := strings.Cut(line, ":")
@@ -162,9 +163,9 @@ func shortRows(rows float64) string {
 	short := func(n float64) string { return strings.TrimSuffix(strconv.FormatFloat(n, 'f', 1, 64), ".0") }
 	// The unit is chosen after rounding, so that 999,950 is 1M and not 1000K.
 	if thousands := math.Round(rows/100) / 10; math.Abs(thousands) < 1e3 {
-		return short(thousands) + "K"
+		return fmt.Sprintf("%sK", short(thousands))
 	}
-	return short(rows/1e6) + "M"
+	return fmt.Sprintf("%sM", short(rows/1e6))
 }
 
 // planPlace is a node as the diagram shows it. What is not known is NaN.

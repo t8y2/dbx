@@ -195,12 +195,12 @@ func (p *resultPane) declarePreview() {
 	ui.Column().FillWidth().Height(192).Shrink(0).Background(paper).Children(func() {
 		sql := strings.Join(preview.statements, "\n")
 		ui.Row().FillWidth().Height(28).Shrink(0).PadX(8).Gap(4).Items(ui.Center).Background(barFill).Children(func() {
-			ui.Text("SQL").FontSize(12).Color(mutedInk)
+			ui.Text(tr("SQL")).FontSize(12).Color(mutedInk)
 			ui.Spacer()
 			page := ui.CurrentPage()
 			if iconButton("Copy", lucide.Copy).Disabled(sql == "").Clicked() {
 				_ = page.WriteClipboardText(sql)
-				p.say("Copied")
+				p.say(tr("Copied"))
 			}
 			if iconButton("Close SQL Preview", ChevronDown).Clicked() {
 				preview.open = false
@@ -213,7 +213,7 @@ func (p *resultPane) declarePreview() {
 		case sql == "":
 			if !preview.loading {
 				ui.Column().FillWidth().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Text("No pending SQL changes to preview").FontSize(12).Color(mutedInk)
+					ui.Text(tr("No pending SQL changes to preview")).FontSize(12).Color(mutedInk)
 				})
 			}
 		default:

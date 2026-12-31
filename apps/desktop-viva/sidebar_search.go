@@ -249,7 +249,7 @@ func (s *sidebarSearch) nodeScore(node *treeNode) int {
 	if node.kind == moreNode {
 		return 0
 	}
-	if node.kind == usersNode { // it is always there
+	if node.kind == usersNode || node.kind == gridFSNode { // it is always there
 		return 0
 	}
 	score := s.score(node.shown())

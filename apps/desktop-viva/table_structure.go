@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -222,7 +223,7 @@ func (t *tablePage) openStructure() {
 			return
 		}
 	}
-	tab := w.newTab("Edit: "+t.object.Name, t.object.target, "")
+	tab := w.newTab(trf("Edit: %s", t.object.Name), t.object.target, "")
 	tab.showTable(t.object)
 	tab.table.changeStructure()
 	w.insertTab(len(w.tabs), tab)
@@ -392,10 +393,10 @@ func (s *tableStructure) run(plan changePlan, draft string, done func(applied bo
 			}
 			if s.plan = (changePlan{}); s.creating {
 				s.creating = false
-				w.toaster.Show("Table created successfully", "", ui.ToastDefault)
+				w.toaster.Show(tr("Table created successfully"), "", ui.ToastDefault)
 				w.tablesChanged(object.target)
 			} else {
-				w.toaster.Show("Table structure updated", "", ui.ToastDefault)
+				w.toaster.Show(tr("Table structure updated"), "", ui.ToastDefault)
 			}
 			w.tableChanged(object)
 			if done(true); s.applied != nil {
@@ -558,7 +559,7 @@ func enumType(values []string) string {
 	for i, value := range values {
 		literals[i] = "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(value) + "'"
 	}
-	return "enum(" + strings.Join(literals, ",") + ")"
+	return fmt.Sprintf("enum(%s)", strings.Join(literals, ","))
 }
 
 // enumValues reads the values that enumType wrote.

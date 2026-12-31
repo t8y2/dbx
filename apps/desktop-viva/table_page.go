@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -227,7 +226,7 @@ func (t *tablePage) sorts(by *columnSort) bool {
 	}
 	for cell := range set.result.shortened {
 		if cell.Column == by.column {
-			t.tab.results.say("This column contains large-value previews and cannot be sorted locally by preview content. Use database sorting instead.")
+			t.tab.results.say(tr("This column contains large-value previews and cannot be sorted locally by preview content. Use database sorting instead."))
 			return true
 		}
 	}
@@ -280,7 +279,7 @@ func (t *tablePage) declareHeading() {
 				ui.Text(t.object.Name).FontSize(12).Weight(gfx.WeightMedium).Ellipsis()
 			})
 			if t.info != nil {
-				quiet(fmt.Sprintf("%d Columns", len(t.info.Table.Columns)))
+				quiet(trf("%d Columns", len(t.info.Table.Columns)))
 			}
 		})
 		if t.info != nil {
@@ -304,9 +303,9 @@ func (t *tablePage) declareHeading() {
 
 // headingButton is a button of the first bar.
 func headingButton(label string, icon gfx.Icon) ui.Box {
-	return ui.ButtonBase(label).Height(20).Shrink(0).PadX(7).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+	return ui.ButtonBase(tr(label)).Height(20).Shrink(0).PadX(7).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(ink)
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
 }
 
@@ -340,7 +339,7 @@ func (t *tablePage) declareConditions() {
 		}
 		ui.Row().Basis(0).Grow(1).FillHeight().Children(func() {
 			ui.Row().Width(t.split.Pos).Shrink(0).FillHeight().Clip().Children(t.where.declare)
-			ui.SplitterBase(&t.split).Mins(90, 90).Label("Resize WHERE and ORDER BY").SplitterThickness(8).Draw(drawConditionSplitter)
+			ui.SplitterBase(&t.split).Mins(90, 90).Label(tr("Resize WHERE and ORDER BY")).SplitterThickness(8).Draw(drawConditionSplitter)
 			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(t.order.declare)
 		})
 		if !below {

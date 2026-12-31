@@ -174,7 +174,7 @@ func (p *resultPane) count(next func()) {
 	result.counts = true
 	counted := func(total int, err error) {
 		if result.counts = false; err != nil {
-			p.say("Count failed: " + err.Error())
+			p.say(trf("Count failed: %s", err.Error()))
 			return
 		}
 		result.total, result.counted = total, true

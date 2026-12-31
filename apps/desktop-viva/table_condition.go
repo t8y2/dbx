@@ -265,8 +265,8 @@ func (c *conditionField) declare() {
 		} else {
 			c.table.sort.declareButton()
 		}
-		ui.Text(c.name()).FontSize(14).Mono().Weight(gfx.WeightSemibold).Color(label).Shrink(0)
-		field := ui.TextFieldBase(&c.input, c.name(), "").Basis(0).Grow(1).Height(24).PadX(2).FontSize(14).Mono().OnKey(c.keys).
+		ui.Text(tr(c.name())).FontSize(14).Mono().Weight(gfx.WeightSemibold).Color(label).Shrink(0)
+		field := ui.TextFieldBase(&c.input, tr(c.name()), "").Basis(0).Grow(1).Height(24).PadX(2).FontSize(14).Mono().OnKey(c.keys).
 			DrawOver(func(d *ui.DrawContext) { c.bounds = d.Rect })
 		if c.focus {
 			c.focus = false
@@ -278,10 +278,10 @@ func (c *conditionField) declare() {
 				ui.Canvas().RequestFrame()
 			}
 		}
-		if smallIcon("History of "+c.name(), ChevronDown) {
+		if smallIcon(trf("History of %s", tr(c.name())), ChevronDown) {
 			c.toggleHistory()
 		}
-		if c.text() != "" && smallIcon("Clear "+c.name(), lucide.X) {
+		if c.text() != "" && smallIcon(trf("Clear %s", tr(c.name())), lucide.X) {
 			c.clear()
 		}
 	})

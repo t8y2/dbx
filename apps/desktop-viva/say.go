@@ -2,7 +2,9 @@ package main
 
 import (
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/datepicker"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/language"
 )
@@ -21,8 +23,29 @@ func trf(english string, values ...any) string { return language.Format(english,
 // have the one that is meant, such as "diagram.tableMode".
 func trIn(path, english string) string { return language.In(path, english) }
 
+// wider is how much more room these texts take than in English, for a bar that folds away its
+// names at a width that is right in English. It is less than nothing in Chinese.
+func wider(texts ...string) float32 {
+	if language.Code() == "en" {
+		return 0
+	}
+	canvas, style := ui.Canvas(), gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium}
+	more := float32(0)
+	for _, text := range texts {
+		more += canvas.TextWidthStyle(tr(text), style) - canvas.TextWidthStyle(text, style)
+	}
+	return more
+}
+
 // textMenu are the words of the menu of a text field, which Viva shows.
 var textMenu app.TextMenuLabels
+
+// calendarWords are those of Viva's date picker. Give them to it before each View, as the
+// language can change.
+func calendarWords() datepicker.Labels {
+	words := language.Calendar()
+	return datepicker.Labels{Months: words.Months, Weekdays: words.Weekdays, Title: words.Title, Previous: tr("Previous month"), Next: tr("Next month")}
+}
 
 // speak switches the language. Do it between paints: with ui.After, or before the first one.
 func speak(code string) error {

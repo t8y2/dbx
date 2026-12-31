@@ -191,14 +191,14 @@ func (d *tableImport) conflictProblem() string {
 	}
 	keys := d.primaryKeys()
 	if len(keys) == 0 {
-		return "Updating conflicts requires primary-key metadata for the target table."
+		return tr("Updating conflicts requires primary-key metadata for the target table.")
 	}
 	missing := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return slices.Contains(d.targets, key) })
 	if len(missing) > 0 {
-		return "Map every primary-key column to update conflicts. Missing: " + strings.Join(missing, ", ")
+		return trf("Map every primary-key column to update conflicts. Missing: %s", strings.Join(missing, ", "))
 	}
 	if !slices.ContainsFunc(d.targets, func(name string) bool { return name != "" && !slices.Contains(keys, name) }) {
-		return "Map at least one non-primary-key column to update conflicts."
+		return tr("Map at least one non-primary-key column to update conflicts.")
 	}
 	return ""
 }
@@ -343,7 +343,7 @@ func (d *tableImport) place(w *workspace) string {
 
 func (d *tableImport) fileName() string {
 	if d.path == "" {
-		return "No file selected"
+		return tr("No file selected")
 	}
 	return filepath.Base(d.path)
 }

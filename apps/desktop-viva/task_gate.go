@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -94,17 +93,17 @@ func (g *writeGate) declare(w *workspace) {
 	}
 	title, action := "Unlock writes", "Unlock writes"
 	message := "This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off."
-	details := fmt.Sprintf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, g.source)
+	details := trf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, tr(g.source))
 	if g.shown == productionQuestion {
 		title, action = "Confirm production write", "Execute in production"
 		message = "This operation changes a production database and requires explicit confirmation."
-		details = fmt.Sprintf("Connection: %s\nDatabase: %s\nSource: %s", name, g.at.Database, g.source)
+		details = trf("Connection: %s\nDatabase: %s\nSource: %s", name, g.at.Database, tr(g.source))
 	}
 	cancelID := dialogPart("write question", "cancel")
 	agreed, cancelled := false, false
-	dismissed, closed := dialog{title: title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr(title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
-			ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			ui.Wrap(details).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			if g.shown == unlockQuestion {
 				declareUnlockDuration(&g.unlock)
@@ -116,8 +115,8 @@ func (g *writeGate) declare(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancelled = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		agreed = enabled(textButton(action, dangerButton, nil), !g.busy).Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		agreed = enabled(textButton(tr(action), dangerButton, nil), !g.busy).Clicked()
 	})
 	switch {
 	case agreed:

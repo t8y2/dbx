@@ -31,7 +31,7 @@ func (w *workspace) openSource(object objectRequest, label string) {
 			w.reportOperation(err)
 			return
 		}
-		tab := w.openQuery("Source - "+label, object.target, source.Source)
+		tab := w.openQuery(trf("Source - %s", label), object.target, source.Source)
 		tab.source = &sourceTab{object: object, label: label, editable: source.Editable}
 	})
 }
@@ -63,7 +63,7 @@ func (w *workspace) writeSource(object objectRequest, text string, done func(err
 					done(err)
 					return
 				}
-				w.toast("Source saved")
+				w.toast(tr("Source saved"))
 				done(nil)
 			}})
 		}
@@ -116,17 +116,17 @@ func (s *sourceTab) reload(tab *queryTab) {
 	}
 	s.discard = resultDialog{
 		open: true, title: "Unsaved changes", action: "Discard", proceed: read,
-		message: `"` + fullTitle(tab) + `" has unsaved changes that will be lost.`,
+		message: trf("\"%s\" has unsaved changes that will be lost.", fullTitle(tab)),
 	}
 }
 
 // declareButtons are the buttons of the editor's bar that take the place of its own save.
 func (s *sourceTab) declareButtons(tab *queryTab) {
 	if s.editable {
-		write := ui.ButtonBase("Write to Database").Height(24).Shrink(0).PadX(9).Gap(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(saveInk.WithAlpha(0.1))).Tooltip("Write to Database (" + keyHint("Mod+S") + ")")
+		write := ui.ButtonBase(tr("Write to Database")).Height(24).Shrink(0).PadX(9).Gap(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(saveInk.WithAlpha(0.1))).Tooltip(trf("Write to Database (%s)", keyHint("Mod+S")))
 		write.Children(func() {
 			ui.Icon(EditorSave).Size(14, 14).Color(sourceInk)
-			ui.Text("Write to Database").FontSize(12).Weight(gfx.WeightMedium).Color(sourceInk)
+			ui.Text(tr("Write to Database")).FontSize(12).Weight(gfx.WeightMedium).Color(sourceInk)
 		})
 		if enabled(write, !s.busy).Clicked() {
 			ui.After(tab.editor.save)

@@ -26,18 +26,24 @@ func TestRandomPressesOnDocuments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for seed := range uint64(70) {
+	for seed := range uint64(88) {
 		alive := pressAtRandom(t, library, seed, connections, func(w *workspace) {
 			w.connections = append([]connection{}, summaries...)
 			prefs.DocumentView = []string{"document", tableDocuments}[seed%2]
 			at := target{ConnectionID: summaries[0].ID, Database: "rsdb"}
 			name := []string{"a", "missing"}[seed/2%2]
+			if seed >= 70 {
+				if w.openBuckets(at); seed%3 > 0 {
+					w.openBucket(at, "files")
+				}
+				return
+			}
 			if seed >= 40 {
 				w.mongoFormAtRandom(seed, objectRequest{target: at, Name: name, Kind: collectionKind, TableType: "TABLE"}, file)
 				return
 			}
 			if seed%4 == 3 {
-				w.newTab("Shell", at, "db.a.find({n: {$gt: 1}}).limit(5)\n// note\ndb.a.deleteMany({})").execute("db.a.find()")
+				w.openQuery("Shell", at, "db.a.find({n: {$gt: 1}}).limit(5)\n// note\ndb.a.deleteMany({})\ndb.a.nope()").execute("db.a.find()")
 				return
 			}
 			w.openDocuments(objectRequest{target: at, Name: name, Kind: collectionKind, TableType: "TABLE"}, false)
@@ -83,6 +89,42 @@ func TestDocumentsAreKeptBetweenRuns(t *testing.T) {
 	again, ok := w.reopen(saved).(*documentsPage)
 	if !ok || again.object != page.object || again.typed() != page.typed() || again.view != documentGrid || again.asked {
 		t.Errorf("the tab comes back as %+v", again)
+	}
+}
+
+func TestGridFSIsKeptBetweenRuns(t *testing.T) {
+	w := &workspace{}
+	page := newBucketPage(w, target{ConnectionID: "m", Database: "shop"}, "photos")
+	page.find, page.order, page.page = `{length: 5}`, `{"filename":1}`, 2
+	page.filter.add("filename")
+	page.filter.rules[0].Value = "a"
+	page.filter.applied = page.filter.kept()
+	again := func(page tabPage) tabPage {
+		data, _ := json.Marshal(saveTab(page))
+		var saved savedTab
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		return w.reopen(saved)
+	}
+	back, ok := again(page).(*bucketPage)
+	if !ok || back.bucket != "photos" || back.at != page.at || back.page != 2 || back.order != page.order {
+		t.Fatalf("the bucket comes back as %+v", back)
+	}
+	was, _ := json.Marshal(page.query())
+	if now, _ := json.Marshal(back.query()); string(now) != string(was) || back.filter.rules[0].Value != "a" {
+		t.Errorf("the conditions come back as %s", now)
+	}
+	if list, ok := again(&bucketsPage{storedPage: storedPage{serverPage: w.serverPage(page.at), find: "ph"}}).(*bucketsPage); !ok || list.find != "ph" {
+		t.Errorf("the buckets come back as %+v", list)
+	}
+}
+
+func TestSizesInGridFS(t *testing.T) {
+	for size, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1536: "1.5 KB", 700019: "684 KB", 5 << 20: "5.0 MB", 40 << 20: "40 MB", 3 << 40: "3072.0 GB"} {
+		if got := gridFSSize(size); got != want {
+			t.Errorf("%d is %s, want %s", size, got, want)
+		}
 	}
 }
 

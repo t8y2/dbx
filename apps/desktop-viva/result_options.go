@@ -31,22 +31,22 @@ func (p *resultPane) declareViewOptions() {
 	ui.Popover(button, &o.open, ui.PopoverSpec{Width: 280, Align: ui.End, NoPadding: true}, func() {
 		ui.Column().FillWidth().Children(func() {
 			ui.Row().FillWidth().Height(32).PadX(12).Items(ui.Center).Background(barFill).Children(func() {
-				ui.Text("View options").FontSize(12).Weight(gfx.WeightSemibold)
+				ui.Text(tr("View options")).FontSize(12).Weight(gfx.WeightSemibold)
 			})
 			rule()
 			ui.Row().FillWidth().Height(30).PadX(12).Gap(8).Items(ui.Center).Children(func() {
 				ui.Icon(lucide.Snowflake).Size(14, 14).Color(mutedInk)
-				ui.Text("Freeze First Column Globally").FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+				ui.Text(tr("Freeze First Column Globally")).FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 				settingSwitch("Freeze First Column Globally", &o.freeze, 24, 14)
 			})
 			if o.freeze != prefs.FreezeFirst {
 				w.keepPreferences(func(p *preferences) { p.FreezeFirst = o.freeze })
 			}
 			if p.comparable() && len(p.otherResults()) > 0 {
-				row := ui.ButtonBase("Compare query tabs").FillWidth().Height(30).PadX(12).Gap(8).Items(ui.Center).Hover(ui.Look{}.Background(accent))
+				row := ui.ButtonBase(tr("Compare query tabs")).FillWidth().Height(30).PadX(12).Gap(8).Items(ui.Center).Hover(ui.Look{}.Background(accent))
 				row.Children(func() {
 					ui.Icon(lucide.ArrowLeftRight).Size(14, 14).Color(mutedInk)
-					ui.Text("Compare query tabs").FontSize(12).Weight(gfx.WeightMedium)
+					ui.Text(tr("Compare query tabs")).FontSize(12).Weight(gfx.WeightMedium)
 				})
 				if row.Clicked() {
 					o.open, o.comparison = false, tabComparison{open: true, chosen: map[string]bool{}}
@@ -180,7 +180,7 @@ func (c *tabComparison) declare(p *resultPane) {
 	rows := func(pane *resultPane) [][]value { return pane.current().result.Rows }
 	for _, tab := range tabs {
 		ids = append(ids, tab.id)
-		labels[tab.id] = fmt.Sprintf("%s · Loaded rows %d", tab.results.label(), len(rows(&tab.results)))
+		labels[tab.id] = trf("%s · Loaded rows %d", tab.results.label(), len(rows(&tab.results)))
 		if tab.id == c.with {
 			other = &tab.results
 		}
@@ -208,13 +208,13 @@ func (c *tabComparison) declare(p *resultPane) {
 	}
 	ui.Key("compare query tabs")
 	leave, compare := false, false
-	dismissed, closed := dialog{title: "Compare query tabs", width: 576}.declare(func() {
+	dismissed, closed := dialog{title: tr("Compare query tabs"), width: 576}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap("Compare loaded rows by selected matching column names. Order and local filters are ignored. Duplicates count. No queries are run.").
+			ui.Wrap(tr("Compare loaded rows by selected matching column names. Order and local filters are ignored. Duplicates count. No queries are run.")).
 				FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
-			ui.Wrap(fmt.Sprintf("%s · Loaded rows %d", p.label(), len(rows(p)))).FontSize(14).LineHeight(20).FillWidth()
+			ui.Wrap(trf("%s · Loaded rows %d", p.label(), len(rows(p)))).FontSize(14).LineHeight(20).FillWidth()
 			before := c.with
-			ui.Select(&c.with, ids, func(id int) string { return labels[id] }).Label("Choose another query tab").FillWidth().Height(36)
+			ui.Select(&c.with, ids, func(id int) string { return tr(labels[id]) }).Label(tr("Choose another query tab")).FillWidth().Height(36)
 			if c.with != before {
 				c.outcome = ""
 				clear(c.chosen)
@@ -233,21 +233,21 @@ func (c *tabComparison) declare(p *resultPane) {
 					})
 				})
 			case other != nil:
-				ui.Wrap("No comparable columns. Check aliases, hidden fields, masks or truncation.").FontSize(14).Color(mutedInk).FillWidth()
+				ui.Wrap(tr("No comparable columns. Check aliases, hidden fields, masks or truncation.")).FontSize(14).Color(mutedInk).FillWidth()
 			}
 			if c.outcome != "" {
-				ui.Row().FillWidth().Pad(12).Radius(4).Background(muted).Children(func() { ui.Wrap(c.outcome).FontSize(14).FillWidth() })
+				ui.Row().FillWidth().Pad(12).Radius(4).Background(muted).Children(func() { ui.Wrap(tr(c.outcome)).FontSize(14).FillWidth() })
 			}
 		})
 	}, func() {
 		ui.Spacer()
-		leave = textButton("Close", outlineButton, nil).Clicked()
-		compare = enabled(textButton("Compare results", primaryButton, nil), len(leftPlaces) > 0).Clicked()
+		leave = textButton(tr("Close"), outlineButton, nil).Clicked()
+		compare = enabled(textButton(tr("Compare results"), primaryButton, nil), len(leftPlaces) > 0).Clicked()
 	})
 	if compare {
 		c.outcome = "Results too large or incomplete. Narrow the query and check numeric precision."
 		if matched, ok := compareRows(rows(p), rows(other), leftPlaces, rightPlaces); ok {
-			c.outcome = fmt.Sprintf("Matched %d · This tab only %d · Other tab only %d", matched, len(rows(p))-matched, len(rows(other))-matched)
+			c.outcome = trf("Matched %d · This tab only %d · Other tab only %d", matched, len(rows(p))-matched, len(rows(other))-matched)
 		}
 	}
 	if leave || dismissed || closed {

@@ -209,7 +209,7 @@ func (s *sidebar) declareGroupDeletion() {
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
 	dismissed, closed := dialog{title: tr("Delete Group"), width: 400, focus: cancelID}.declare(func() {
-		paragraph(fmt.Sprintf(`Delete group "%s" and all of its subgroups? Choose below whether to also delete the connections inside.`, asked.node.label))
+		paragraph(trf(`Delete group "%s" and all of its subgroups? Choose below whether to also delete the connections inside.`, asked.node.label))
 		ui.Row().FillWidth().MarginTop(16).PadX(12).PadY(8).Gap(8).Items(ui.Start).Radius(6).Border(1, hairline).Children(func() {
 			box := ui.Checkbox(&asked.connections, tr("Also delete all connections")).Size(16, 16).Shrink(0).MarginTop(2).Disabled(asked.running)
 			ui.Wrap(tr("Also delete all connections inside the selected groups and their subgroups")).FontSize(14).LineHeight(20).Color(ink).Basis(0).Grow(1).LabelFor(box.N().ID)

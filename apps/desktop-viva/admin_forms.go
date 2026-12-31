@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -59,17 +58,17 @@ func (f *nameForm) declare() {
 	cancel, agreed := false, false
 	name := strings.TrimSpace(f.value)
 	ready := name != "" && name != f.before
-	dismissed, closed := dialog{title: f.title, width: f.width, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: tr(f.title), width: f.width, fills: true}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			agreed = ui.TextField(&f.value, f.hint, f.hint, ui.SelectAllOnFocus()).FillWidth().Height(32).AutoFocus().Submitted()
+			agreed = ui.TextField(&f.value, tr(f.hint), tr(f.hint), ui.SelectAllOnFocus()).FillWidth().Height(32).AutoFocus().Submitted()
 			if f.failure != "" {
 				ui.Wrap(f.failure).FontSize(14).LineHeight(20).Color(danger).FillWidth()
 			}
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton(f.action, primaryButton, nil), ready).Clicked() || agreed
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		agreed = enabled(textButton(tr(f.action), primaryButton, nil), ready).Clicked() || agreed
 	})
 	switch {
 	case agreed && ready:
@@ -138,7 +137,7 @@ func (f *commentForm) declare(w *workspace) {
 				if f.label != "" {
 					formLabel(f.label)
 				}
-				ui.TextArea(&f.value, f.title, f.hint).FillWidth().Height(112).FontSize(14).Radius(6).AutoFocus()
+				ui.TextArea(&f.value, f.title, tr(f.hint)).FillWidth().Height(112).FontSize(14).Radius(6).AutoFocus()
 			})
 			if f.sql != "" {
 				f.preview.declareText(true, 112)
@@ -146,8 +145,8 @@ func (f *commentForm) declare(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Execute", primaryButton, nil), f.sql != "" && f.value == f.written).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		agreed = enabled(textButton(tr("Execute"), primaryButton, nil), f.sql != "" && f.value == f.written).Clicked()
 	})
 	switch {
 	case agreed:
@@ -163,7 +162,7 @@ func (f *commentForm) declare(w *workspace) {
 }
 
 func formLabel(text string) {
-	ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+	ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 }
 
 // databaseForm asks what a new database is like. Its statements are shown before they run.
@@ -191,7 +190,7 @@ func (w *workspace) createDatabase(connectionID string) {
 			}
 			f.loading = false
 			if err != nil {
-				w.toaster.Show("Could not load users: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Could not load users: %s", err.Error()), "", ui.ToastError)
 			}
 			for _, role := range roles {
 				f.roles = append(f.roles, role.Name)
@@ -207,19 +206,19 @@ func (f *databaseForm) declare(w *workspace) {
 	ui.Key("database form")
 	cancel, agreed := false, false
 	name := strings.TrimSpace(f.name)
-	dismissed, closed := dialog{title: "Create Database", width: 400, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: tr("Create Database"), width: 400, fills: true}.declare(func() {
 		ui.Column().FillWidth().Gap(16).Children(func() {
-			agreed = ui.TextField(&f.name, "Database name", "Database name").FillWidth().Height(32).AutoFocus().Submitted()
+			agreed = ui.TextField(&f.name, tr("Database name"), tr("Database name")).FillWidth().Height(32).AutoFocus().Submitted()
 			if w.databaseType(f.at) == "postgres" {
 				ui.Column().FillWidth().Gap(6).Children(func() {
 					formLabel("Character set")
 					ui.Select(&f.encoding, databaseEncodings, func(encoding string) string {
 						if encoding == "" {
-							return "Default"
+							return tr("Default")
 						}
 						return encoding
-					}).Label("Character set").FillWidth().Height(36)
-					ui.Wrap("An explicit encoding uses template0 and must be compatible with its locale.").FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+					}).Label(tr("Character set")).FillWidth().Height(36)
+					ui.Wrap(tr("An explicit encoding uses template0 and must be compatible with its locale.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 				})
 			}
 			if f.loading || len(f.roles) > 0 {
@@ -228,8 +227,8 @@ func (f *databaseForm) declare(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Preview SQL", primaryButton, nil), name != "").Clicked() || agreed
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		agreed = enabled(textButton(tr("Preview SQL"), primaryButton, nil), name != "").Clicked() || agreed
 	})
 	switch {
 	case agreed && name != "":
@@ -244,15 +243,15 @@ func (f *databaseForm) declareRoles() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 				formLabel("Grant access to users")
-				ui.Wrap("Selected users receive full native access after the database is created.").FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Wrap(tr("Selected users receive full native access after the database is created.")).FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
 			})
-			ui.Text(fmt.Sprintf("%d selected", len(f.selected()))).FontSize(11).Color(mutedInk)
+			ui.Text(trf("%d selected", len(f.selected()))).FontSize(11).Color(mutedInk)
 		})
 		ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
 			if f.loading {
 				ui.Row().FillWidth().Pad(12).Gap(8).Items(ui.Center).Children(func() {
 					ui.Spinner().Size(14, 14)
-					ui.Text("Loading users...").FontSize(12).Color(mutedInk)
+					ui.Text(tr("Loading users...")).FontSize(12).Color(mutedInk)
 				})
 				return
 			}
@@ -300,12 +299,12 @@ func (f *databaseForm) preview(w *workspace, name string) {
 			w.admin.plan.show(w, planDialog{
 				at: form.at, source: fromSidebar, title: "Create Database SQL Preview", action: "Create and Grant", plan: plan, subject: name,
 				done: func(results []stepResult) {
-					message, kind := fmt.Sprintf(`Database "%s" created`, name), ui.ToastDefault
+					message, kind := trf(`Database "%s" created`, name), ui.ToastDefault
 					switch created, failed := planOutcome(results); {
 					case !created:
-						message, kind = fmt.Sprintf(`Database "%s" could not be created`, name), ui.ToastError
+						message, kind = trf(`Database "%s" could not be created`, name), ui.ToastError
 					case failed:
-						message, kind = fmt.Sprintf(`Database "%s" was created, but some grants failed`, name), ui.ToastWarning
+						message, kind = trf(`Database "%s" was created, but some grants failed`, name), ui.ToastWarning
 					}
 					w.toaster.Show(message, "", kind)
 					w.databasesChanged(form.at.ConnectionID)
@@ -385,7 +384,7 @@ func (p *planDialog) declare(w *workspace) {
 	if p.results != nil {
 		height = (w.height*0.7 - 12) / 2
 	}
-	question := dialog{name: "plan", title: p.title, width: 720, focus: cancelID}
+	question := dialog{name: "plan", title: tr(p.title), width: 720, focus: cancelID}
 	if p.brief {
 		question.width, height = 520, 96
 	}
@@ -406,11 +405,11 @@ func (p *planDialog) declare(w *workspace) {
 	}, func() {
 		ui.Spacer()
 		if p.results != nil {
-			cancel = textButton("Close", primaryButton, nil).Hit(cancelID, "Close").Clicked()
+			cancel = textButton(tr("Close"), primaryButton, nil).Hit(cancelID, tr("Close")).Clicked()
 			return
 		}
-		cancel = enabled(textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel"), !p.busy).Clicked()
-		agreed = enabled(textButton(p.action, action, nil), !p.busy).Clicked()
+		cancel = enabled(textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")), !p.busy).Clicked()
+		agreed = enabled(textButton(tr(p.action), action, nil), !p.busy).Clicked()
 	})
 	switch {
 	case agreed:
@@ -442,7 +441,7 @@ func (p *planDialog) declareResults(height float32) {
 							if result.message != "" {
 								ui.Wrap(result.message).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 							} else if result.state == stepSkipped {
-								ui.Wrap("Skipped because a required previous step failed.").FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+								ui.Wrap(tr("Skipped because a required previous step failed.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 							}
 						})
 					})

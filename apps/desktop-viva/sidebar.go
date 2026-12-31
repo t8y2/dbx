@@ -470,6 +470,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 	case n.kind == detailNode && n.of == triggerKind:
 		trigger, _ := n.trigger()
 		s.workspace.openSource(trigger, n.label)
+	case n.kind == gridFSNode:
+		s.workspace.openBuckets(n.at)
 	case n.kind == usersNode:
 		s.workspace.openUsers(n.at.ConnectionID)
 	case n.kind == extensionNode || n.kind == eventTriggerNode:

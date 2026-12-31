@@ -190,11 +190,11 @@ func (core *coreSession) quickSearch(method string, at target, term string, limi
 	items := make([]quickItem, len(found))
 	for i, f := range found {
 		items[i] = quickItem{
-			Kind: quickObjectKinds[f.Kind], Name: tr(f.Table), ConnectionID: at.ConnectionID, Database: at.Database, Schema: f.Schema,
-			Object: tr(f.Table), Comment: tr(f.Comment), Remote: true,
+			Kind: quickObjectKinds[f.Kind], Name: f.Table, ConnectionID: at.ConnectionID, Database: at.Database, Schema: f.Schema,
+			Object: f.Table, Comment: f.Comment, Remote: true,
 		}
 		if f.Column != "" {
-			items[i].ObjectKind, items[i].Kind, items[i].Name = items[i].Kind, quickColumn, tr(f.Column)
+			items[i].ObjectKind, items[i].Kind, items[i].Name = items[i].Kind, quickColumn, f.Column
 		}
 	}
 	return items, nil

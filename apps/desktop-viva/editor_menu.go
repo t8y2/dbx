@@ -167,7 +167,7 @@ func (e *sqlEditor) openDDL(table databaseObject) {
 				w.report(err)
 				return
 			}
-			w.openQuery("DDL - "+table.Name, at, sql)
+			w.openQuery(trf("DDL - %s", table.Name), at, sql)
 		}
 	})
 }

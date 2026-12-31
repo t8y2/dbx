@@ -151,7 +151,7 @@ var sourceGutter = components.CodeEditorGutter{LineNumberPadding: 8, Fold: 16, F
 func (e *sourceEditor) declare() {
 	switch {
 	case e.loading && e.text() == "":
-		declareNotice("Loading...", mutedInk, true)
+		declareNotice(tr("Loading..."), mutedInk, true)
 		return
 	case e.failure != "":
 		declareNotice(e.failure, danger, false)

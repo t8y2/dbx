@@ -60,7 +60,7 @@ func (g *cardGrid) declare(n int, declareCard func(i int, box ui.Box)) {
 						continue
 					}
 					ui.KeyInt(i)
-					declareCard(i, ui.ButtonBase("Card").Basis(0).Grow(1).MinWidth(0).Height(height))
+					declareCard(i, ui.ButtonBase(tr("Card")).Basis(0).Grow(1).MinWidth(0).Height(height))
 				}
 			})
 		}).Fill()

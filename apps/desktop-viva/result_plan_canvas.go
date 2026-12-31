@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -82,7 +83,7 @@ func (p *planPane) declareZoom() {
 	ui.Row().FillWidth().Height(31).Shrink(0).PadX(8).Gap(4).Items(ui.Center).Children(func() {
 		ui.Spacer()
 		tool := func(label string, icon gfx.Icon) bool {
-			return ui.ButtonBase(label).Size(26, 24).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).
+			return ui.ButtonBase(tr(label)).Size(26, 24).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).
 				Children(func() { ui.Icon(icon).Size(12, 12).Color(ink) }).Clicked()
 		}
 		if tool("Zoom out", lucide.ZoomOut) {
@@ -125,7 +126,7 @@ func (p *planPane) declareNode(i int, zoom float32) {
 				}
 			})
 			ui.Row().FillWidth().Height(15 * zoom).Gap(6 * zoom).Items(ui.Center).Children(func() {
-				small("Est. rows " + shortRows(place.rows)).Shrink(1).Ellipsis()
+				small(trf("Est. rows %s", shortRows(place.rows))).Shrink(1).Ellipsis()
 				ui.Spacer()
 				if off := place.off(); off != "" {
 					small(off).Weight(gfx.WeightSemibold).Color(amberInk).Shrink(0)
@@ -145,7 +146,7 @@ func planIcon(kind planKind, size, icon float32) {
 func (p *planPane) declareLegend() {
 	rule()
 	ui.Row().FillWidth().Height(25).Shrink(0).PadX(12).Gap(12).Items(ui.Center).Children(func() {
-		word := func(text string) ui.Box { return ui.Text(text).FontSize(11).Color(mutedInk).Shrink(0) }
+		word := func(text string) ui.Box { return ui.Text(tr(text)).FontSize(11).Color(mutedInk).Shrink(0) }
 		word("Heat = % of total cost")
 		for i, mark := range []gfx.Color{coolLine, warmLine, hotLine} {
 			ui.KeyInt(i)
@@ -190,8 +191,8 @@ func (p *planPane) declareInspector(place *planPlace) {
 			name, text string
 			tint       gfx.Color
 		}{
-			{"COST SHARE", known(sharePercent(place.share)), line}, {"COST", known(place.Cost), ink},
-			{"EST. ROWS", shortRows(place.rows), ink}, {"ACTUAL ROWS", shortRows(place.actual), actual},
+			{"Cost share", known(sharePercent(place.share)), line}, {"Cost", known(place.Cost), ink},
+			{"Est. rows", shortRows(place.rows), ink}, {"Actual rows", shortRows(place.actual), actual},
 		}
 		for row := range 2 {
 			ui.KeyInt(row)
@@ -202,7 +203,7 @@ func (p *planPane) declareInspector(place *planPlace) {
 					}
 					ui.KeyInt(i)
 					ui.Column().Basis(0).Grow(1).Pad(8).Children(func() {
-						ui.Text(fact.name).FontSize(10).LineHeight(15).Color(mutedInk)
+						ui.Text(strings.ToUpper(tr(fact.name))).FontSize(10).LineHeight(15).Color(mutedInk)
 						ui.Text(fact.text).FontSize(12).LineHeight(16).Mono().Weight(gfx.WeightSemibold).Color(fact.tint).Ellipsis()
 					})
 				}
@@ -211,7 +212,7 @@ func (p *planPane) declareInspector(place *planPlace) {
 		}
 		if details := place.details(); len(details) > 0 {
 			ui.TextSelectionArea(&p.details).FillWidth().Pad(12).Children(func() {
-				ui.Text("DETAILS").FontSize(10).LineHeight(15).Color(mutedInk).MarginBottom(8)
+				ui.Text(strings.ToUpper(tr("Details"))).FontSize(10).LineHeight(15).Color(mutedInk).MarginBottom(8)
 				detailLines(details, func(text ui.Box) ui.Box { return text.Mono().Color(mutedInk).FillWidth() }, 11, 20)
 			})
 		}

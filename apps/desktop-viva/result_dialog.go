@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/ui"
@@ -26,7 +25,7 @@ type resultDialog struct {
 func (d *resultDialog) confirmDiscard(proceed func()) {
 	*d = resultDialog{
 		open: true, title: "Unsaved result changes", action: "Discard and execute", proceed: proceed,
-		message: "Running this query will discard unsaved changes in the current result. Cancel to submit them first, or discard them and run the query.",
+		message: tr("Running this query will discard unsaved changes in the current result. Cancel to submit them first, or discard them and run the query."),
 	}
 }
 
@@ -34,14 +33,14 @@ func (d *resultDialog) confirmDiscard(proceed func()) {
 func (d *resultDialog) confirmClose(proceed func()) {
 	*d = resultDialog{
 		open: true, title: "Unsaved result changes", action: "Discard", proceed: proceed,
-		message: "Closing this result will discard its unsaved changes.",
+		message: tr("Closing this result will discard its unsaved changes."),
 	}
 }
 
 func (d *resultDialog) confirmProduction(statements []string, proceed, refuse func()) {
 	*d = resultDialog{
 		open: true, danger: true, title: "Confirm production write", action: "Execute in production", proceed: proceed, refuse: refuse,
-		message: "This operation changes a production database and requires explicit confirmation.",
+		message: tr("This operation changes a production database and requires explicit confirmation."),
 		details: strings.Join(statements, "\n"),
 	}
 }
@@ -50,10 +49,10 @@ func (d *resultDialog) confirmProduction(statements []string, proceed, refuse fu
 func (d *resultDialog) confirmDelete(view *resultGrid, rows []int) {
 	message := "This row will be marked for deletion and removed from the database after saving. Continue?"
 	if len(rows) > 1 {
-		message = fmt.Sprintf("These %d rows will be marked for deletion and removed from the database after saving. Continue?", len(rows))
+		message = trf("These %d rows will be marked for deletion and removed from the database after saving. Continue?", len(rows))
 	}
 	*d = resultDialog{
-		open: true, danger: true, title: "Dangerous Operation", message: message, action: deleteLabel(len(rows)),
+		open: true, danger: true, title: "Dangerous Operation", message: tr(message), action: deleteLabel(len(rows)),
 		details: view.describeRows(rows),
 		proceed: func() { view.set.deleteRows(rows); view.focus = true },
 		refuse:  func() { view.focus = true },
@@ -63,17 +62,17 @@ func (d *resultDialog) confirmDelete(view *resultGrid, rows []int) {
 func (d *resultDialog) confirmLoadAll(rows int, proceed func()) {
 	*d = resultDialog{
 		open: true, title: "Confirm loading all rows", action: "Load all rows", proceed: proceed,
-		message: fmt.Sprintf("Loading everything fetches up to %d more rows in one request. Very large results consume significant memory and can take a long time. Continue?", rows),
+		message: trf("Loading everything fetches up to %d more rows in one request. Very large results consume significant memory and can take a long time. Continue?", rows),
 	}
 }
 
 // describeRows writes rows out for a question about them, the first of many.
 func (view *resultGrid) describeRows(rows []int) string {
 	const most = 20
-	lines := []string{"Table: " + view.set.source.Name}
+	lines := []string{trf("Table: %s", view.set.source.Name)}
 	for i, row := range rows {
 		if i == most {
-			lines = append(lines, fmt.Sprintf("… %d more", len(rows)-most))
+			lines = append(lines, trf("… %d more", len(rows)-most))
 			break
 		}
 		var fields []string
@@ -94,7 +93,7 @@ func (d *resultDialog) declare() {
 	if !d.open {
 		return
 	}
-	question := dialog{title: d.title, width: 420}
+	question := dialog{title: tr(d.title), width: 420}
 	if d.details != "" {
 		question.width = 480
 	}
@@ -121,8 +120,8 @@ func (d *resultDialog) declare() {
 		})
 	}, func() {
 		ui.Spacer()
-		cancelled = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		agreed = textButton(d.action, dangerButton, nil).Hit(agreeID, d.action).Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		agreed = textButton(tr(d.action), dangerButton, nil).Hit(agreeID, tr(d.action)).Clicked()
 	})
 	if agreed || cancelled || dismissed || closed {
 		d.open = false

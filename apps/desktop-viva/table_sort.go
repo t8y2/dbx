@@ -147,37 +147,52 @@ func (b *sortBuilder) declareButton() {
 
 func (b *sortBuilder) declare() {
 	builderHeading("Sort", "Clear Sort", b.clear)
+	reset, applied := declareSortRules(&b.lists, &b.rules, func() { b.add("", false) }, func(rule *sortRule, name string) {
+		b.lists.columnChoice(b.table, name, rule.column, "Select a field", 276, !rule.off, func(column string) { rule.column = column })
+	}, func() {
+		b.last = b.text()
+		b.written = b.last
+		b.table.order.set(b.written)
+		b.apply()
+	})
+	if reset {
+		b.rules = nil
+		b.add("", false)
+	}
+	if applied {
+		b.apply()
+	}
+}
+
+// declareSortRules shows the rules with the commands under them. choose shows the field of
+// one, and only applies them after all others were turned off.
+func declareSortRules(lists *lists, rules *[]*sortRule, add func(), choose func(rule *sortRule, name string), only func()) (reset, applied bool) {
 	var removed *sortRule
 	ready := true
-	for _, rule := range b.rules {
+	for _, rule := range *rules {
 		ui.KeyInt(rule.number)
 		ready = ready && (rule.off || rule.column != "")
 		name := func(part string) string { return part + strconv.Itoa(rule.number) }
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-			b.lists.columnChoice(b.table, name("column"), rule.column, "Select a field", 276, !rule.off, func(column string) { rule.column = column })
+			choose(rule, name("column"))
 			direction := "ASC"
 			if rule.descending {
 				direction = "DESC"
 			}
-			b.lists.choice(name("direction"), "Direction", direction, "", 104, !rule.off, ui.PopoverSpec{Width: 120, Align: ui.Start, Padding: 4}, func() {
+			lists.choice(name("direction"), "Direction", tr(direction), "", 104, !rule.off, ui.PopoverSpec{Width: 120, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range []string{"ASC", "DESC"} {
 					ui.KeyInt(i)
-					if b.lists.listItem(option, ink, option == direction) {
+					if lists.listItem(tr(option), ink, option == direction) {
 						rule.descending = i == 1
 					}
 				}
 			})
 			ui.Row().Gap(2).Children(func() {
 				if builderIcon("Sort by only this field", lucide.Focus, rule.column != "").Clicked() {
-					for _, other := range b.rules {
+					for _, other := range *rules {
 						other.off = other != rule
 					}
-					ui.After(func() {
-						b.last = b.text()
-						b.written = b.last
-						b.table.order.set(b.written)
-						b.apply()
-					})
+					ui.After(only)
 				}
 				label, icon := "Disable sort field", lucide.Eye
 				if rule.off {
@@ -193,21 +208,15 @@ func (b *sortBuilder) declare() {
 		})
 	}
 	if removed != nil {
-		b.rules = slices.DeleteFunc(b.rules, func(rule *sortRule) bool { return rule == removed })
+		*rules = slices.DeleteFunc(*rules, func(rule *sortRule) bool { return rule == removed })
 		ui.Canvas().RequestFrame()
 	}
-	if len(b.rules) == 0 {
+	if len(*rules) == 0 {
 		builderEmpty("Add a field to configure sorting.")
 	}
 	added, reset, applied := builderFooter("Add field", "Reset sort", "Apply Sort", ready)
 	if added {
-		b.add("", false)
+		add()
 	}
-	if reset {
-		b.rules = nil
-		b.add("", false)
-	}
-	if applied {
-		b.apply()
-	}
+	return reset, applied
 }

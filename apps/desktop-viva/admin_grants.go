@@ -91,7 +91,7 @@ func (f *grantsForm) change(w *workspace, change string) {
 		at: target{ConnectionID: f.table.ConnectionID, Database: f.table.Database}, title: "Table privileges", danger: change == "revoke",
 		action: map[string]string{"grant": "Grant", "revoke": "Revoke"}[change],
 		brief:  true,
-		note:   f.subject(w) + "\nReview the SQL before changing permissions on this table.",
+		note:   trf("%s\nReview the SQL before changing permissions on this table.", f.subject(w)),
 		done: func(results []stepResult) {
 			if f.loads != form {
 				return
@@ -117,26 +117,26 @@ func (f *grantsForm) declare(w *workspace) {
 		f.load(w)
 	}
 	grant, revoke := false, false
-	dismissed, closed := dialog{title: "Table privileges", width: 520}.declare(func() {
+	dismissed, closed := dialog{title: tr("Table privileges"), width: 520}.declare(func() {
 		ui.Column().FillWidth().Gap(16).Children(func() {
 			ui.Wrap(f.subject(w)).
 				FontSize(14).LineHeight(20).Color(mutedInk).MarginTop(-8).FillWidth()
 			ui.Column().FillWidth().Gap(6).Children(func() {
-				ui.Text("Role name").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr("Role name")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
 				choices := f.roles
 				if f.role == "" {
 					choices = append([]string{""}, choices...)
 				}
-				ui.Select(&f.role, choices, func(role string) string { return cmp.Or(role, "Choose a role") }).Label("Role name").FillWidth().Height(32)
+				ui.Select(&f.role, choices, func(role string) string { return cmp.Or(role, tr("Choose a role")) }).Label(tr("Role name")).FillWidth().Height(32)
 			})
 			switch {
 			case f.failure != "":
 				ui.Wrap(f.failure).FontSize(14).LineHeight(20).Color(danger).FillWidth()
-				if textButton("Retry", outlineButton, nil).Clicked() {
+				if textButton(tr("Retry"), outlineButton, nil).Clicked() {
 					ui.After(func() { f.load(w) })
 				}
 			case f.loading:
-				ui.Text("Loading grants...").FontSize(14).LineHeight(20).Color(mutedInk)
+				ui.Text(tr("Loading grants...")).FontSize(14).LineHeight(20).Color(mutedInk)
 			case f.role != "":
 				f.declareRole()
 			}
@@ -147,8 +147,8 @@ func (f *grantsForm) declare(w *workspace) {
 	}, func() {
 		ready := !f.loading && f.failure == "" && slices.ContainsFunc(scopePrivileges[tableScope], func(name string) bool { return f.chosen[name] })
 		ui.Spacer()
-		revoke = enabled(textButton("Revoke", outlineButton, nil), ready).Clicked()
-		grant = enabled(textButton("Grant", primaryButton, nil), ready).Clicked()
+		revoke = enabled(textButton(tr("Revoke"), outlineButton, nil), ready).Clicked()
+		grant = enabled(textButton(tr("Grant"), primaryButton, nil), ready).Clicked()
 	})
 	switch {
 	case grant:
@@ -161,10 +161,10 @@ func (f *grantsForm) declare(w *workspace) {
 }
 
 func (f *grantsForm) declareRole() {
-	ui.Wrap("Visible direct grants " + cmp.Or(strings.Join(f.direct, ", "), "—")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	ui.Wrap(trf("Visible direct grants %s", cmp.Or(strings.Join(f.direct, ", "), "—"))).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	names := scopePrivileges[tableScope]
 	ui.Column().FillWidth().Gap(8).Children(func() {
-		ui.Text("Privileges").FontSize(14).LineHeight(20).Color(ink)
+		ui.Text(tr("Privileges")).FontSize(14).LineHeight(20).Color(ink)
 		ui.Column().FillWidth().Pad(12).Gap(8).Radius(4).Border(1, hairline).Children(func() {
 			for i := 0; i < len(names); i += 3 {
 				ui.KeyInt(i)

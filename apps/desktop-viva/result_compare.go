@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,21 +73,21 @@ func (p *resultPane) declareBatch() {
 	ui.Popover(button, &b.open, ui.PopoverSpec{Width: 512, Align: ui.End, Padding: 1}, func() {
 		ui.Column().FillWidth().Children(func() {
 			ui.Row().FillWidth().PadX(12).PadY(10).Gap(12).Items(ui.Center).Children(func() {
-				ui.Text("Batch actions").FontSize(13).Weight(gfx.WeightSemibold).Shrink(0)
-				ui.TextField(&b.search, "Search number, name or SQL", "Search number, name or SQL").Icon(lucide.Search).Basis(0).Grow(1).Height(26).FontSize(12)
-				small(fmt.Sprintf("%d/%d selected", len(chosen), len(places)), mutedInk).Shrink(0)
+				ui.Text(tr("Batch actions")).FontSize(13).Weight(gfx.WeightSemibold).Shrink(0)
+				ui.TextField(&b.search, tr("Search number, name or SQL"), tr("Search number, name or SQL")).Icon(lucide.Search).Basis(0).Grow(1).Height(26).FontSize(12)
+				small(trf("%d/%d selected", len(chosen), len(places)), mutedInk).Shrink(0)
 			})
 			rule()
 			ui.Row().FillWidth().Height(27).PadX(14).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.5)).Children(func() {
 				all := len(found) > 0 && !slices.ContainsFunc(found, func(i int) bool { return b.left[i] })
-				if ui.ButtonBase("Select all").Size(14, 14).Shrink(0).Children(func() { tick(all) }).Clicked() {
+				if ui.ButtonBase(tr("Select all")).Size(14, 14).Shrink(0).Children(func() { tick(all) }).Clicked() {
 					for _, i := range found {
 						b.left[i] = all
 					}
 				}
-				small("Result set", mutedInk).FontSize(11)
+				small(tr("Result set"), mutedInk).FontSize(11)
 				ui.Spacer()
-				small("Loaded rows", mutedInk).FontSize(11)
+				small(tr("Loaded rows"), mutedInk).FontSize(11)
 			})
 			ui.Key("under titles")
 			rule()
@@ -107,7 +106,7 @@ func (p *resultPane) declareBatch() {
 					}
 				}
 				if len(found) == 0 {
-					small("No matching results", mutedInk).Pad(16)
+					small(tr("No matching results"), mutedInk).Pad(16)
 				}
 			})
 			ui.Key("above buttons")
@@ -119,11 +118,11 @@ func (p *resultPane) declareBatch() {
 				}
 				ui.Menu(copies, &b.copying, func(menu *ui.MenuItems) {
 					smallMenu(menu)
-					if menu.Item("Copy queries").Icon(lucide.FileCode).Clicked() {
+					if menu.Item(tr("Copy queries")).Icon(lucide.FileCode).Clicked() {
 						b.open = false
 						p.copyQueries(page, chosen)
 					}
-					if menu.Item("Copy as SQL").Icon(lucide.Copy).Clicked() {
+					if menu.Item(tr("Copy as SQL")).Icon(lucide.Copy).Clicked() {
 						b.open = false
 						p.copyInserts(page, chosen)
 					}
@@ -133,7 +132,7 @@ func (p *resultPane) declareBatch() {
 				if len(chosen) < 2 {
 					why = "Select at least 2 comparable result sets to compare"
 				}
-				if outlined(resultButton("Compare selected results", lucide.Columns3, faint(ink, len(chosen) > 1))).Disabled(len(chosen) < 2).Tooltip(why).Clicked() {
+				if outlined(resultButton("Compare selected results", lucide.Columns3, faint(ink, len(chosen) > 1))).Disabled(len(chosen) < 2).Tooltip(tr(why)).Clicked() {
 					b.open = false
 					p.compare(chosen)
 				}
@@ -166,7 +165,7 @@ func (p *resultPane) compare(places []int) {
 			shown.grid.set.editable = false
 		}
 		one.results, one.shown = []*statementResult{shown}, 0
-		one.script = fmt.Sprintf("Result %d · %s", i+1, original.title(i))
+		one.script = trf("Result %d · %s", i+1, original.title(i))
 		b.compared = append(b.compared, one)
 	}
 }
@@ -177,15 +176,15 @@ func (b *batchActions) declareComparison() {
 	}
 	ui.Key("compare results")
 	height := min(720, ui.PageBounds().Height-32)
-	dismissed, closed := dialog{title: "Compare results", width: min(1152, ui.PageBounds().Width-32)}.declare(func() {
-		ui.Text("Only rows already loaded are shown.").FontSize(12).Color(mutedInk)
+	dismissed, closed := dialog{title: tr("Compare results"), width: min(1152, ui.PageBounds().Width-32)}.declare(func() {
+		ui.Text(tr("Only rows already loaded are shown.")).FontSize(12).Color(mutedInk)
 		ui.Scroll().FillWidth().Height(height - 110).MarginTop(12).Children(func() {
 			for i, one := range b.compared {
 				ui.KeyInt(i)
 				ui.Column().FillWidth().Height(252).MarginBottom(12).Shrink(0).Radius(8).Border(1, hairline).Clip().Children(func() {
 					ui.Row().FillWidth().Height(37).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.35)).Children(func() {
 						ui.Text(one.script).FontSize(14).Weight(gfx.WeightMedium).Basis(0).Grow(1).Ellipsis()
-						ui.Text("Loaded rows " + grouped(len(one.current().result.Rows))).FontSize(12).Color(mutedInk).Shrink(0)
+						ui.Text(trf("Loaded rows %s", grouped(len(one.current().result.Rows)))).FontSize(12).Color(mutedInk).Shrink(0)
 					})
 					rule()
 					ui.Row().FillWidth().Basis(0).Grow(1).Children(func() { one.declareGrid(one.current()) })

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -70,11 +69,11 @@ func (d *recordDialog) declare(p *resultPane) {
 	}
 	set, view, page := &d.view.set, d.view, ui.CurrentPage()
 	lines := d.lines()
-	question := dialog{title: fmt.Sprintf("Row %d Details", view.offset+d.row+1), width: 680}
-	count := fmt.Sprintf("%d columns", set.width())
+	question := dialog{title: trf("Row %d Details", view.offset+d.row+1), width: 680}
+	count := trf("%d columns", set.width())
 	if d.column >= 0 {
-		question.title = set.result.Columns[d.column] + " Column Details"
-		count = fmt.Sprintf("Rows: %d", set.rows())
+		question.title = trf("%s Column Details", set.result.Columns[d.column])
+		count = trf("Rows: %d", set.rows())
 	}
 	copyAs := func(format string) {
 		rows, columns := []int{d.row}, numbersTo(set.width())
@@ -99,7 +98,7 @@ func (d *recordDialog) declare(p *resultPane) {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Children(func() {
 				ui.Text(count).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
-				ui.TextField(&d.search, "Search field or value", "Search field or value...").Icon(lucide.Search).Width(210).Height(30).FontSize(12)
+				ui.TextField(&d.search, tr("Search field or value"), tr("Search field or value...")).Icon(lucide.Search).Width(210).Height(30).FontSize(12)
 			})
 			ui.List(&d.list, len(lines), func(row ui.ListRow) {
 				line := &lines[row.Index]
@@ -112,7 +111,7 @@ func (d *recordDialog) declare(p *resultPane) {
 						})
 					}
 					ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-						ui.Text("Length: " + strconv.Itoa(len(utf16.Encode([]rune(line.value.text))))).FontSize(11).Color(mutedInk)
+						ui.Text(trf("Length: %s", strconv.Itoa(len(utf16.Encode([]rune(line.value.text)))))).FontSize(11).Color(mutedInk)
 						ui.Row().FillWidth().Height(28).PadX(8).Radius(4).Border(1, hairline).Background(barFill).Items(ui.Center).Children(func() {
 							text := ui.Text(line.text).FontSize(12).FontFace(gridFace).Ellipsis()
 							if line.value.kind == nullValue {
@@ -132,14 +131,14 @@ func (d *recordDialog) declare(p *resultPane) {
 		if d.column >= 0 {
 			what, label = "Column (TSV)", "Copy Column (JSON)"
 		}
-		if textButton(label, outlineButton, &lucide.Copy).Clicked() {
+		if textButton(tr(label), outlineButton, &lucide.Copy).Clicked() {
 			copyAs("json")
 		}
-		if textButton("Copy "+what, outlineButton, &lucide.Copy).Clicked() {
+		if textButton(trf("Copy %s", tr(what)), outlineButton, &lucide.Copy).Clicked() {
 			copyAs("tsv")
 		}
 		ui.Spacer()
-		if d.column >= 0 && textButton("Copy Column Name", quietButton, &lucide.Copy).Clicked() {
+		if d.column >= 0 && textButton(tr("Copy Column Name"), quietButton, &lucide.Copy).Clicked() {
 			view.put(page, set.result.Columns[d.column], nil)
 		}
 	})

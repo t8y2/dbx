@@ -63,7 +63,7 @@ func (r *scriptRun) hear(progress scriptProgress) {
 	}
 	r.progress = progress
 	r.task.share, r.task.object = progress.share(), progress.Summary
-	r.task.counts = fmt.Sprintf("%d succeeded, %d failed", progress.Succeeded, progress.Failed)
+	r.task.counts = trf("%d succeeded, %d failed", progress.Succeeded, progress.Failed)
 }
 
 func (r *scriptRun) finish(w *workspace) {
@@ -73,9 +73,9 @@ func (r *scriptRun) finish(w *workspace) {
 	}
 	message := "SQL file executed successfully"
 	if p := r.progress; p.Failed > 0 {
-		message = fmt.Sprintf("Execution completed: %d succeeded, %d failed", p.Succeeded, p.Failed)
+		message = trf("Execution completed: %d succeeded, %d failed", p.Succeeded, p.Failed)
 	}
-	w.toaster.Show(message, "", ui.ToastDefault)
+	w.toaster.Show(tr(message), "", ui.ToastDefault)
 }
 
 func (r *scriptRun) declare() {
@@ -99,7 +99,7 @@ func (r *scriptRun) declare() {
 			} else {
 				ui.Icon(*icon).Size(14, 14).Color(tint)
 			}
-			ui.Text(state).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(tint)
+			ui.Text(tr(state)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(tint)
 			ui.Spacer()
 			smallText(taskTime(task.took()))
 		})
@@ -107,7 +107,7 @@ func (r *scriptRun) declare() {
 		ui.Row().FillWidth().Gap(8).Children(func() {
 			count := func(name string, value int, tint gfx.Color) {
 				ui.Column().Basis(0).Grow(1).Height(46).PadX(8).PadY(6).Radius(6).Border(1, hairline).Children(func() {
-					smallText(name)
+					smallText(tr(name))
 					ui.Text(grouped(value)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(tint)
 				})
 			}
@@ -122,7 +122,7 @@ func (r *scriptRun) declare() {
 		})
 		if task.running() && p.Summary != "" {
 			ui.Column().FillWidth().Pad(8).Radius(6).Border(1, hairline).Gap(4).Children(func() {
-				smallText("Current statement")
+				smallText(tr("Current statement"))
 				ui.Text(firstLine(p.Summary)).FontSize(12).LineHeight(16).Mono().Color(ink).Ellipsis()
 			})
 		}
@@ -161,14 +161,14 @@ func (r *scriptRun) declareRead() {
 	}
 	ui.Column().FillWidth().Gap(6).Children(func() {
 		ui.Row().FillWidth().Children(func() {
-			smallText(label)
+			smallText(tr(label))
 			ui.Spacer()
 			if share >= 0 {
 				smallText(fmt.Sprintf("%d%%", int(share*100)))
 			}
 		})
 		progressBar(share, fill, 6)
-		smallText(fmt.Sprintf("Read %s / %s", fileSize(p.Read), fileSize(p.Total)))
+		smallText(trf("Read %s / %s", fileSize(p.Read), fileSize(p.Total)))
 	})
 }
 
@@ -177,12 +177,12 @@ func (r *scriptRun) declareFailures() {
 		ui.Row().FillWidth().Height(24).Gap(8).Items(ui.Center).Children(func() {
 			label, icon := "Hide failure details", lucide.ChevronDown
 			if r.folded {
-				label, icon = fmt.Sprintf("Failure details (%d)", r.progress.Failed), lucide.ChevronRight
+				label, icon = trf("Failure details (%d)", r.progress.Failed), lucide.ChevronRight
 			}
-			fold := ui.ButtonBase(label).Height(16).Gap(4).Items(ui.Center).Focus(focusLook())
+			fold := ui.ButtonBase(tr(label)).Height(16).Gap(4).Items(ui.Center).Focus(focusLook())
 			fold.Children(func() {
 				ui.Icon(icon).Size(14, 14).Color(ink)
-				fieldLabel(label)
+				fieldLabel(tr(label))
 			})
 			if fold.Clicked() {
 				r.folded = !r.folded
@@ -213,7 +213,7 @@ func (r *scriptRun) declareFailures() {
 				r.declareFailure(i, failure)
 			}
 			if omitted := r.progress.Failed - len(r.failures); omitted > 0 {
-				smallText(fmt.Sprintf("%d additional failure detail(s) not shown", omitted)).Margin(10)
+				smallText(trf("%d additional failure detail(s) not shown", omitted)).Margin(10)
 			}
 		})
 	})

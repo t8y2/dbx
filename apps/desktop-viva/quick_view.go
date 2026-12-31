@@ -141,7 +141,7 @@ func (q *quickOpen) declareHints() {
 		for i, filter := range filters {
 			ui.KeyInt(i)
 			ui.Row().Height(20).PadX(8).Items(ui.Center).Radius(10).Background(muted).Children(func() {
-				ui.Text(filter.key + ":" + filter.value).FontSize(12).Color(ink)
+				ui.Text(tr(filter.key) + ":" + filter.value).FontSize(12).Color(ink)
 			})
 		}
 	})
@@ -217,7 +217,7 @@ func (q *quickOpen) declareScope(w *workspace) {
 			if id == "" {
 				return tr("All connections")
 			}
-			return w.connectionName(tr(id))
+			return w.connectionName(id)
 		}).Label(tr("Search scope")).FillWidth().Height(32).FontSize(12).MarginTop(8)
 		quickHeading(tr("Current connections")).MarginLeft(4).MarginTop(12).MarginBottom(8)
 		for i, c := range w.connections[:min(len(w.connections), 8)] {
@@ -510,7 +510,7 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 	side.Children(func() {
 		ui.Row().Height(16).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Table2).Size(14, 14).Color(mutedInk)
-			quickHeading(strings.ToUpper(quickKindLabels[item.Kind])).Bold()
+			quickHeading(strings.ToUpper(tr(quickKindLabels[item.Kind]))).Bold()
 		})
 		ui.Wrap(item.Name).FontSize(18).LineHeight(28).Bold().Color(ink).FillWidth().MarginTop(8)
 		ui.Wrap(item.path(w, true)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(4)
@@ -533,7 +533,7 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 					ui.Row().FillWidth().Gap(8).MarginBottom(4).Children(func() {
 						ui.Text(tr(fact[0])).FontSize(12).LineHeight(16).Color(mutedInk)
 						ui.Spacer()
-						ui.Text(tr(fact[1])).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+						ui.Text(fact[1]).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 					})
 				}
 				ui.Slot().Height(4)

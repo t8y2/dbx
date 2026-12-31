@@ -120,12 +120,12 @@ func (p *resultPane) declareExportOptions() {
 		return
 	}
 	sql := o.job.format.id == "sql"
-	question := dialog{title: "Export Options", width: 384}
+	question := dialog{title: tr("Export Options"), width: 384}
 	if o.job.again {
 		question.width = 448
 	}
 	if sql {
-		question = dialog{title: "SQL INSERT Export Mode", width: 448}
+		question = dialog{title: tr("SQL INSERT Export Mode"), width: 448}
 	}
 	ui.Key("export options")
 	ui.Part("confirm")
@@ -139,9 +139,9 @@ func (p *resultPane) declareExportOptions() {
 		}
 	}, func() {
 		ui.Spacer()
-		cancelled = textButton("Cancel", outlineButton, nil).Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
 		ready := !sql || slices.Contains(o.chosen, true)
-		confirmed = enabled(textButton("Confirm", primaryButton, nil).Hit(question.focus, "Confirm"), ready).Clicked()
+		confirmed = enabled(textButton(tr("Confirm"), primaryButton, nil).Hit(question.focus, tr("Confirm")), ready).Clicked()
 	})
 	if confirmed {
 		job := o.job
@@ -157,17 +157,17 @@ func (p *resultPane) declareExportOptions() {
 }
 
 func (o *exportOptions) declareWorkbook() {
-	quiet := func(text string) { ui.Wrap(text).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth() }
+	quiet := func(text string) { ui.Wrap(tr(text)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth() }
 	ui.Column().FillWidth().Gap(20).PadY(8).Children(func() {
 		if o.job.again {
 			ui.Column().FillWidth().Gap(10).Children(func() {
 				quiet("Choose the export scope:")
 				rows := grouped(len(o.job.result.result.Rows))
-				ui.Radio(&o.loaded, false, "All query results (re-executes SQL query)").Justify(ui.Start)
-				ui.Radio(&o.loaded, true, "Loaded "+rows+" rows only (no re-query)").Justify(ui.Start)
-				hint := "Only " + rows + " rows are currently loaded in memory, so exporting all results re-executes the query on the database. To export all rows directly from memory, increase the page size or load all rows first."
+				ui.Radio(&o.loaded, false, tr("All query results (re-executes SQL query)")).Justify(ui.Start)
+				ui.Radio(&o.loaded, true, trf("Loaded %s rows only (no re-query)", rows)).Justify(ui.Start)
+				hint := trf("Only %s rows are currently loaded in memory, so exporting all results re-executes the query on the database. To export all rows directly from memory, increase the page size or load all rows first.", rows)
 				if o.loaded {
-					hint = "Exports the " + rows + " rows already loaded in memory directly without re-running the query on the database."
+					hint = trf("Exports the %s rows already loaded in memory directly without re-running the query on the database.", rows)
 				}
 				ui.Wrap(hint).FontSize(12).LineHeight(19).Color(mutedInk).FillWidth()
 			})
@@ -177,29 +177,29 @@ func (o *exportOptions) declareWorkbook() {
 				quiet("Choose the header format for the exported Excel file:")
 				for mode, label := range headerModes {
 					ui.KeyInt(mode)
-					ui.Radio(&o.header, headerMode(mode), label).Justify(ui.Start)
+					ui.Radio(&o.header, headerMode(mode), tr(label)).Justify(ui.Start)
 				}
 				if o.header == twoRowHeader {
-					ui.Wrap("Row 1 keeps the column names, row 2 lists the comments, and data starts at row 3 — delete the comment row before re-importing to match the column names.").
+					ui.Wrap(tr("Row 1 keeps the column names, row 2 lists the comments, and data starts at row 3 — delete the comment row before re-importing to match the column names.")).
 						FontSize(12).Color(mutedInk).FillWidth()
 				}
 			})
 		}
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			quiet("Choose whether the exported Excel file includes filters:")
-			ui.Checkbox(&o.autoFilter, "Include filters").Tooltip("Adds filter dropdown buttons to the exported Excel header without changing the exported data.")
+			ui.Checkbox(&o.autoFilter, tr("Include filters")).Tooltip(tr("Adds filter dropdown buttons to the exported Excel header without changing the exported data."))
 		})
-		ui.Checkbox(&o.bigintAsText, "Export BIGINT as text")
+		ui.Checkbox(&o.bigintAsText, tr("Export BIGINT as text"))
 	})
 }
 
 func (o *exportOptions) declareInsert() {
 	ui.Column().FillWidth().Gap(12).Children(func() {
-		ui.Text("Choose how rows are written to the SQL INSERT file:").FontSize(14).Color(mutedInk)
+		ui.Text(tr("Choose how rows are written to the SQL INSERT file:")).FontSize(14).Color(mutedInk)
 		mode := func(single bool, label, about string) {
 			ui.Column().FillWidth().Pad(12).Gap(6).Radius(6).Border(1, hairline).Children(func() {
-				ui.Radio(&o.single, single, label).Justify(ui.Start)
-				ui.Wrap(about).FontSize(12).LineHeight(18).Color(mutedInk).PadLeft(26).FillWidth()
+				ui.Radio(&o.single, single, tr(label)).Justify(ui.Start)
+				ui.Wrap(tr(about)).FontSize(12).LineHeight(18).Color(mutedInk).PadLeft(26).FillWidth()
 			})
 		}
 		mode(false, "Batch append", "Combine multiple rows into each INSERT statement for smaller files and faster execution.")
@@ -207,17 +207,17 @@ func (o *exportOptions) declareInsert() {
 		ui.Column().FillWidth().Pad(12).Gap(8).Radius(6).Border(1, hairline).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Children(func() {
 				ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {
-					ui.Text("Columns to export").FontSize(14).Weight(gfx.WeightMedium)
+					ui.Text(tr("Columns to export")).FontSize(14).Weight(gfx.WeightMedium)
 					chosen := 0
 					for _, on := range o.chosen {
 						if on {
 							chosen++
 						}
 					}
-					ui.Text(fmt.Sprintf("%d/%d columns selected", chosen, len(o.columns))).FontSize(12).Color(mutedInk)
+					ui.Text(trf("%d/%d columns selected", chosen, len(o.columns))).FontSize(12).Color(mutedInk)
 				})
 				all := func(label string, on bool) {
-					if ui.Button(label).Ghost().Small().Clicked() {
+					if ui.Button(tr(label)).Ghost().Small().Clicked() {
 						for i := range o.chosen {
 							o.chosen[i] = on
 						}

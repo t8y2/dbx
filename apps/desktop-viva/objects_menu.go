@@ -153,14 +153,14 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 		row := rows[0]
 		question.title = tr(name + " " + dropNames[row.Kind])
 		question.message = map[alterAction]string{
-			dropAction:     fmt.Sprintf(`Are you sure you want to drop "%s"?`, row.Name),
+			dropAction:     trf(`Are you sure you want to drop "%s"?`, row.Name),
 			truncateAction: trf(`Are you sure you want to truncate "%s"? This will remove all rows.`, row.Name),
 			emptyAction:    trf(`Are you sure you want to delete all data from "%s"?`, row.Name),
 		}[action]
 		switch {
 		case action != dropAction:
 		case row.Kind == tableKind:
-			question.message = fmt.Sprintf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, row.Name)
+			question.message = trf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, row.Name)
 		case row.Kind != sequenceKind:
 			question.message = trf("Are you sure you want to drop "+lowerFirst(dropNames[row.Kind])+` "%s"?`, row.Name)
 		}
@@ -169,8 +169,8 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 		question.title = tr(name + " Selected " + map[bool]string{true: "Tables", false: "Objects"}[tables])
 		question.message = map[alterAction]string{
 			dropAction:     trf("Are you sure you want to drop %d selected "+what+"? This cannot be undone.", len(rows)),
-			truncateAction: fmt.Sprintf("Are you sure you want to truncate %d selected tables? This will remove all rows.", len(rows)),
-			emptyAction:    fmt.Sprintf("Are you sure you want to delete all data from %d selected tables?", len(rows)),
+			truncateAction: trf("Are you sure you want to truncate %d selected tables? This will remove all rows.", len(rows)),
+			emptyAction:    trf("Are you sure you want to delete all data from %d selected tables?", len(rows)),
 		}[action]
 		question.action = tr(name + " selected")
 	}
@@ -241,15 +241,15 @@ func cascadeHint(action alterAction) string {
 func doneMessage(row *objectRow, action alterAction) string {
 	switch {
 	case action == emptyAction:
-		return fmt.Sprintf(`All data deleted from "%s"`, row.Name)
+		return trf(`All data deleted from "%s"`, row.Name)
 	case action == truncateAction:
-		return fmt.Sprintf(`Table "%s" truncated`, row.Name)
+		return trf(`Table "%s" truncated`, row.Name)
 	case row.Kind == sequenceKind:
-		return fmt.Sprintf(`"%s" dropped`, row.Name)
+		return trf(`"%s" dropped`, row.Name)
 	case row.Kind == materializedViewKind:
-		return fmt.Sprintf(`View "%s" dropped`, row.Name)
+		return trf(`View "%s" dropped`, row.Name)
 	}
-	return fmt.Sprintf(`%s "%s" dropped`, dropNames[row.Kind], row.Name)
+	return trf(dropNames[row.Kind]+` "%s" dropped`, row.Name)
 }
 
 // forgetObject closes the tabs with the rows of an object that is gone, without asking.

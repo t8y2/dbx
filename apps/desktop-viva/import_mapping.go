@@ -21,7 +21,7 @@ func (d *tableImport) rowCount() string {
 	if d.file.Exact {
 		return grouped(d.file.Total)
 	}
-	return fmt.Sprintf("Previewed %d rows", len(d.file.Rows))
+	return trf("Previewed %d rows", len(d.file.Rows))
 }
 
 func (d *tableImport) declareMapping() {
@@ -46,7 +46,7 @@ func (d *tableImport) declareMapping() {
 		if problem != "" {
 			failureLine(problem, &d.failed)
 		} else if needed := neededColumns(d.columns, d.mappings()); !d.create && len(needed) > 0 {
-			warningLine("Required target columns are not mapped: " + strings.Join(needed, ", "))
+			warningLine(trf("Required target columns are not mapped: %s", strings.Join(needed, ", ")))
 		}
 	})
 }
@@ -78,15 +78,15 @@ func (d *tableImport) usualTarget(i int) string {
 
 func (d *tableImport) declareColumns() {
 	ui.Row().FillWidth().Height(32).PadX(12).Gap(6).Items(ui.Center).Children(func() {
-		fieldLabel("Column Mapping")
+		fieldLabel(tr("Column Mapping"))
 		ui.Spacer()
 		if d.create {
 			return
 		}
 		act := func(label string) bool {
-			button := ui.ButtonBase(label).Focus(focusLook()).Radius(4)
+			button := ui.ButtonBase(tr(label)).Focus(focusLook()).Radius(4)
 			button.Children(func() {
-				text := smallText(label)
+				text := smallText(tr(label))
 				if button.State().Hovered {
 					text.Color(ink)
 				}
@@ -120,7 +120,7 @@ func (d *tableImport) declareColumns() {
 		})
 	}
 	heading := func(text string) func() {
-		return func() { ui.Text(text).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk) }
+		return func() { ui.Text(tr(text)).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk) }
 	}
 	line(func() { d.declareTickAll() }, heading("Source"), heading("Target"), heading("Type"))
 	ui.Slot().FillWidth().Height(1).MarginX(8).Background(hairline)
@@ -139,13 +139,13 @@ func (d *tableImport) declareColumns() {
 				ui.Text(column).FontSize(12).Mono().Color(ink).Ellipsis()
 			}, func() {
 				if d.create {
-					ui.TextField(&d.targets[i], "Target "+column, "").FillWidth().Height(28).FontSize(12).Mono()
+					ui.TextField(&d.targets[i], trf("Target %s", column), "").FillWidth().Height(28).FontSize(12).Mono()
 					return
 				}
 				before := d.targets[i]
-				choice("Target "+column, "Skip", &d.targets[i], names, func(name string) string {
+				choice(trf("Target %s", column), "Skip", &d.targets[i], names, func(name string) string {
 					if name == "" {
-						return "Skip"
+						return tr("Skip")
 					}
 					return name
 				}).Height(28).Mono()
@@ -153,7 +153,7 @@ func (d *tableImport) declareColumns() {
 					d.skipped[i] = before
 				}
 			}, func() {
-				ui.TextField(&d.types[i], "Type "+column, "Type").FillWidth().Height(28).FontSize(12).Mono()
+				ui.TextField(&d.types[i], trf("Type %s", column), tr("Type")).FillWidth().Height(28).FontSize(12).Mono()
 			})
 		}
 	})
@@ -172,7 +172,7 @@ func (d *tableImport) declareTickAll() {
 	if all && some {
 		label = "Deselect all"
 	}
-	tick := ui.ButtonBase(label).Size(14, 14).Focus(focusLook()).Tooltip(label)
+	tick := ui.ButtonBase(tr(label)).Size(14, 14).Focus(focusLook()).Tooltip(tr(label))
 	tick.Children(func() {
 		if some && !all {
 			ui.Row().Size(14, 14).Radius(2.5).Background(primaryInk).Center().Children(func() { ui.Icon(lucide.Minus).Size(12, 12).Color(onPrimary) })
@@ -190,7 +190,7 @@ func (d *tableImport) declareTickAll() {
 // declarePreview shows the first rows, column by column so that each is as wide as what is
 // in it.
 func (d *tableImport) declarePreview() {
-	ui.Row().FillWidth().Height(32).PadX(12).Items(ui.Center).Children(func() { fieldLabel("Preview") })
+	ui.Row().FillWidth().Height(32).PadX(12).Items(ui.Center).Children(func() { fieldLabel(tr("Preview")) })
 	rule()
 	ui.Scroll().Sideways().Scrollbars().FillWidth().MaxHeight(mappingHeight).Children(func() {
 		ui.Row().Children(func() {
@@ -304,9 +304,9 @@ func (d *tableImport) declareReview(w *workspace) {
 				third("Import mode", func() {
 					fitting("Import mode", &d.truncate, []bool{false, true}, func(truncate bool) string {
 						if truncate {
-							return "Truncate then import"
+							return tr("Truncate then import")
 						}
-						return "Append data"
+						return tr("Append data")
 					})
 				})
 			}
@@ -320,7 +320,7 @@ func (d *tableImport) declareReview(w *workspace) {
 			d.sample = importSample{asked: d.sample.asked + 1}
 		}
 		if d.truncate && !d.create {
-			warningLine("Existing rows in the target table will be removed before import starts.")
+			warningLine(tr("Existing rows in the target table will be removed before import starts."))
 		}
 		d.declareSample(w)
 	})

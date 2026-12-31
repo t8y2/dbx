@@ -111,12 +111,12 @@ func (d *extensionDialog) drop(w *workspace, name string) {
 	at := d.at
 	w.changes.ask(w, changeQuestion{
 		at: at, source: fromExtensions, subject: name, title: "Drop Extension", action: "Drop Extension",
-		message: fmt.Sprintf(`Are you sure you want to drop "%s"?`, name),
+		message: trf(`Are you sure you want to drop "%s"?`, name),
 		write: func() ([]string, error) {
 			sql, err := w.core.adminStatement(at, dropExtension, name, "")
 			return []string{sql}, err
 		},
-		done: w.changed(fmt.Sprintf(`"%s" dropped`, name), func() { d.changed(w) }),
+		done: w.changed(trf(`"%s" dropped`, name), func() { d.changed(w) }),
 	})
 }
 
@@ -127,10 +127,10 @@ func (d *extensionDialog) declare(w *workspace) {
 	closeID := dialogPart("extensions", "leave")
 	leave := false
 	height := min(760, w.height-32) - 137 // without the title and the buttons
-	dismissed, closed := dialog{title: "Manage Extensions", width: 768, focus: closeID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Manage Extensions"), width: 768, focus: closeID}.declare(func() {
 		ui.Column().FillWidth().Height(height).Gap(12).Children(func() {
 			if d.loading && d.available == nil && d.installed == nil {
-				declareNotice("Loading...", mutedInk, true)
+				declareNotice(tr("Loading..."), mutedInk, true)
 				return
 			}
 			d.declareBar()
@@ -150,7 +150,7 @@ func (d *extensionDialog) declare(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		leave = textButton("Close", outlineButton, nil).Hit(closeID, "Close").Clicked()
+		leave = textButton(tr("Close"), outlineButton, nil).Hit(closeID, tr("Close")).Clicked()
 	})
 	if leave || dismissed || closed {
 		d.open = false
@@ -171,7 +171,7 @@ func (e *extensionInfo) summary() string {
 func (d *extensionDialog) declareBar() {
 	ui.Row().FillWidth().Height(50).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Radius(8).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 		count := func(name string, number int) {
-			ui.Text(name).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr(name)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 			ui.Text(fmt.Sprint(number)).FontSize(12).Color(mutedInk)
 		}
 		count("Available", len(d.available))
@@ -179,17 +179,17 @@ func (d *extensionDialog) declareBar() {
 		count("Installed", len(d.installed))
 		ui.Spacer()
 		formLabel("Schema")
-		ui.Select(&d.schema, append([]string{""}, d.schemas...), func(schema string) string { return cmp.Or(schema, "Default") }).
-			Label("Schema").Width(128).Height(32)
+		ui.Select(&d.schema, append([]string{""}, d.schemas...), func(schema string) string { return cmp.Or(schema, tr("Default")) }).
+			Label(tr("Schema")).Width(128).Height(32)
 	})
 }
 
 func extensionButton(label string, icon gfx.Icon, name string) ui.Box {
-	button := ui.ButtonBase(label+" "+name).Height(28).Shrink(0).PadX(10).Gap(4).Radius(6).Border(1, hairline).Background(raised).Items(ui.Center).
+	button := ui.ButtonBase(tr(label)+" "+name).Height(28).Shrink(0).PadX(10).Gap(4).Radius(6).Border(1, hairline).Background(raised).Items(ui.Center).
 		Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	button.Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(ink).MarginRight(4)
-		ui.Text(label).FontSize(12.8).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12.8).Weight(gfx.WeightMedium).Color(ink)
 	})
 	return button
 }
@@ -199,14 +199,14 @@ func (d *extensionDialog) declareList(title, empty string, extensions []extensio
 	ui.Column().Basis(0).Grow(1).FillHeight().Radius(8).Border(1, hairline).Clip().Children(func() {
 		ui.Row().FillWidth().Height(44).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.3)).DrawOver(drawLowerEdge).Children(func() {
 			ui.Icon(lucide.Package).Size(16, 16).Color(mutedInk)
-			ui.Text(title).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
+			ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
 			ui.Spacer()
 			ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Background(paper).Items(ui.Center).Children(func() {
 				ui.Text(fmt.Sprint(len(extensions))).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 			})
 		})
 		if len(extensions) == 0 {
-			ui.Row().FillWidth().PadX(24).PadY(48).Center().Children(func() { ui.Wrap(empty).FontSize(14).Color(mutedInk) })
+			ui.Row().FillWidth().PadX(24).PadY(48).Center().Children(func() { ui.Wrap(tr(empty)).FontSize(14).Color(mutedInk) })
 			return
 		}
 		ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {

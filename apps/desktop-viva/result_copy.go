@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,7 +152,7 @@ func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
 	}
 	rows, columns, ok := area.Block()
 	if !ok {
-		view.pane.say("This extractor requires the same columns to be selected in every row.")
+		view.pane.say(tr("This extractor requires the same columns to be selected in every row."))
 		return "", false
 	}
 	format := copyFormat{id: "tsv"}
@@ -173,11 +172,11 @@ func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
 	}
 	output, err := view.pane.tab.workspace.core.extract(request)
 	if err != nil {
-		view.pane.say("Copy failed: " + err.Error())
+		view.pane.say(trf("Copy failed: %s", err.Error()))
 		return "", false
 	}
 	view.copied.text = output.Text
-	view.pane.say("Copied")
+	view.pane.say(tr("Copied"))
 	return output.Text, true
 }
 
@@ -205,10 +204,10 @@ func (view *resultGrid) put(page *ui.Page, text string, err error) {
 		err = page.WriteClipboardText(text)
 	}
 	if err != nil {
-		view.pane.say("Copy failed: " + err.Error())
+		view.pane.say(trf("Copy failed: %s", err.Error()))
 		return
 	}
-	view.pane.say("Copied")
+	view.pane.say(tr("Copied"))
 }
 
 // available reports whether cells can be written in a format.
@@ -227,7 +226,7 @@ func (view *resultGrid) formatItems(menu *ui.MenuItems, rows, columns []int, ico
 		if format.after {
 			menu.Separator()
 		}
-		if icon(menu.Item(format.label)).Disabled(!block || !view.available(format, columns)).Clicked() {
+		if icon(menu.Item(tr(format.label))).Disabled(!block || !view.available(format, columns)).Clicked() {
 			use(format)
 		}
 	}
@@ -247,33 +246,33 @@ func (view *resultGrid) copyItems(menu *ui.MenuItems, cell datagrid.Cell) {
 			view.put(page, output.Text, err)
 		})
 	}
-	if menu.Item("Smart Copy").Icon(lucide.Check).Keys(ui.Primary, "c").Clicked() {
+	if menu.Item(tr("Smart Copy")).Icon(lucide.Check).Keys(ui.Primary, "c").Clicked() {
 		if text, ok := view.copy(area); ok {
 			_ = page.WriteClipboardText(text)
 		}
 	}
 	menu.Separator()
-	if cell.Row >= 0 && cell.Column >= 0 && icon(menu.Item("Copy Cell")).Clicked() {
+	if cell.Row >= 0 && cell.Column >= 0 && icon(menu.Item(tr("Copy Cell"))).Clicked() {
 		view.inFull([]int{cell.Row}, func() { view.put(page, view.cellText(cell), nil) })
 	}
 	records := view.targetRows()
 	label := "Copy Entire Row (JSON Object)"
 	if len(records) > 1 {
-		label = fmt.Sprintf("Copy %d Rows (JSON Array)", len(records))
+		label = trf("Copy %d Rows (JSON Array)", len(records))
 	}
-	if icon(menu.Item(label)).Disabled(len(records) == 0).Clicked() {
+	if icon(menu.Item(tr(label))).Disabled(len(records) == 0).Clicked() {
 		view.inFull(records, func() {
 			text, err := set.recordsJSON(records)
 			view.put(page, text, err)
 		})
 	}
-	if icon(menu.Item(inListFormat.label)).Disabled(!block).Clicked() {
+	if icon(menu.Item(tr(inListFormat.label))).Disabled(!block).Clicked() {
 		copyAs(rows, columns, inListFormat, "")
 	}
 	menu.Separator()
 	view.formatItems(menu, rows, columns, icon, func(format copyFormat) { copyAs(rows, columns, format, "") })
 	menu.Separator()
-	if icon(menu.Item("Copy All (TSV)")).Clicked() {
+	if icon(menu.Item(tr("Copy All (TSV)"))).Clicked() {
 		copyAs(numbersTo(set.rows()), numbersTo(set.width()), copyFormat{id: "tsv-with-headers"}, `\N`)
 	}
 	view.columnNameItems(menu)
@@ -291,7 +290,7 @@ func (view *resultGrid) columnNameItems(menu *ui.MenuItems) {
 		{"Copy column names (comma separated)", "", ","},
 		{"Copy column names (single-quoted, comma separated)", "'", ","},
 	} {
-		if menu.Item(item.label).Icon(lucide.Copy).Clicked() {
+		if menu.Item(tr(item.label)).Icon(lucide.Copy).Clicked() {
 			quoted := make([]string, len(names))
 			for i, name := range names {
 				quoted[i] = item.quote + strings.ReplaceAll(name, item.quote, item.quote+item.quote) + item.quote
@@ -392,8 +391,8 @@ func (p *resultPane) saveText(request extraction) {
 		err = os.WriteFile(path, []byte(output.Text), 0o644)
 	}
 	if err != nil {
-		toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
+		toaster.Show(trf("Export failed: %s", err.Error()), "", ui.ToastError)
 		return
 	}
-	toaster.Show("Exported", filepath.Base(path), ui.ToastSuccess)
+	toaster.Show(tr("Exported"), filepath.Base(path), ui.ToastSuccess)
 }

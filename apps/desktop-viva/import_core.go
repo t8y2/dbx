@@ -259,7 +259,7 @@ func autoMap(sources, targets []string, headerless bool) []string {
 // mappingError is what is wrong with a mapping, in the words of the web client, or "".
 func mappingError(mappings []columnMapping) string {
 	if len(mappings) == 0 {
-		return "No columns mapped for import"
+		return tr("No columns mapped for import")
 	}
 	var errors, twice []string
 	seen := map[string]bool{}
@@ -270,11 +270,11 @@ func mappingError(mappings []columnMapping) string {
 		}
 		seen[key] = true
 		if mapping.Type != nil && strings.TrimSpace(*mapping.Type) == "" {
-			errors = append(errors, "Target data type cannot be empty: "+mapping.Target)
+			errors = append(errors, trf("Target data type cannot be empty: %s", mapping.Target))
 		}
 	}
 	if len(twice) > 0 {
-		errors = append(errors, "Target column mapped more than once: "+strings.Join(twice, ", "))
+		errors = append(errors, trf("Target column mapped more than once: %s", strings.Join(twice, ", ")))
 	}
 	return strings.Join(errors, "; ")
 }

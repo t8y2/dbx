@@ -237,7 +237,7 @@ func (p *sessionsPage) end(sessions []serverSession, terminate bool) {
 	question := changeQuestion{
 		at: p.at, source: fromAdmin, keepGoing: true,
 		title: "Cancel running query", action: "Cancel query",
-		message: fmt.Sprintf("Cancel the running query for session %d (%s)? The session will remain connected.", first.PID, first.User),
+		message: trf("Cancel the running query for session %d (%s)? The session will remain connected.", first.PID, first.User),
 		write: func() (statements []string, err error) {
 			for _, session := range sessions {
 				var sql string
@@ -252,15 +252,15 @@ func (p *sessionsPage) end(sessions []serverSession, terminate bool) {
 			return w.core.call("server.stop", ending{p.at, sessions[i].PID, terminate}, new(any))
 		},
 	}
-	done, failed := fmt.Sprintf("Canceled the running query for session %d", first.PID), "Failed to cancel query: "
+	done, failed := trf("Canceled the running query for session %d", first.PID), "Failed to cancel query: "
 	if terminate {
 		question.title, question.action = "Terminate session", "Terminate session"
-		question.message = fmt.Sprintf("Terminate session %d (%s)? The connection is closed immediately and any uncommitted transaction is rolled back.", first.PID, first.User)
-		done, failed = fmt.Sprintf("Terminated session %d", first.PID), "Failed to terminate session: "
+		question.message = trf("Terminate session %d (%s)? The connection is closed immediately and any uncommitted transaction is rolled back.", first.PID, first.User)
+		done, failed = trf("Terminated session %d", first.PID), "Failed to terminate session: "
 	}
 	if len(sessions) > 1 {
 		question.title = "Terminate selected sessions"
-		question.message = fmt.Sprintf("Terminate these %d sessions? The connections are closed immediately and any uncommitted transactions are rolled back.", len(sessions))
+		question.message = trf("Terminate these %d sessions? The connections are closed immediately and any uncommitted transactions are rolled back.", len(sessions))
 	}
 	question.done = func(outcome []error) {
 		var failures []string
@@ -271,11 +271,11 @@ func (p *sessionsPage) end(sessions []serverSession, terminate bool) {
 		}
 		switch {
 		case len(sessions) == 1 && outcome[0] != nil:
-			w.toaster.Show(failed+outcome[0].Error(), "", ui.ToastError)
+			w.toaster.Show(tr(failed)+outcome[0].Error(), "", ui.ToastError)
 		case len(sessions) == 1:
 			w.toast(done)
 		default:
-			summary := fmt.Sprintf("Termination requests: %d succeeded, %d failed.", len(outcome)-len(failures), len(failures))
+			summary := trf("Termination requests: %d succeeded, %d failed.", len(outcome)-len(failures), len(failures))
 			if len(failures) > 0 {
 				w.toaster.Show(summary, strings.Join(failures, "\n"), ui.ToastError)
 			} else {
@@ -313,13 +313,13 @@ func (p *sessionsPage) declare() {
 		}
 		switch {
 		case p.loading && p.rows == nil:
-			declareNotice("Loading...", mutedInk, true)
+			declareNotice(tr("Loading..."), mutedInk, true)
 		case len(p.shown) > 0:
 			p.declareTable()
 		case p.failure == "" && p.query != "":
-			declareNotice("No matching rows", mutedInk, false)
+			declareNotice(tr("No matching rows"), mutedInk, false)
 		case p.failure == "":
-			declareNotice("No active sessions.", mutedInk, false)
+			declareNotice(tr("No active sessions."), mutedInk, false)
 		}
 	})
 	p.declareStatement()
@@ -329,26 +329,26 @@ func (p *sessionsPage) declareBar() {
 	pageBar(func() {
 		w := p.workspace
 		ui.Icon(lucide.Activity).Size(16, 16).Color(ink)
-		ui.Text("Process List").FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
+		ui.Text(tr("Process List")).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
 		w.connectionBadge(p.at)
 		ui.Row().Height(20).PadX(7).Radius(6).Background(muted).Items(ui.Center).Children(func() {
-			ui.Text(fmt.Sprintf("%d sessions", len(p.shown))).FontSize(11).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(trf("%d sessions", len(p.shown))).FontSize(11).Weight(gfx.WeightMedium).Color(ink)
 		})
 		ui.Spacer()
-		terminate := pageButton(fmt.Sprintf("Terminate selected sessions (%d)", len(p.chosen)), &lucide.PlugZap, dangerButton)
+		terminate := pageButton(trf("Terminate selected sessions (%d)", len(p.chosen)), &lucide.PlugZap, dangerButton)
 		if enabled(terminate, len(p.chosen) > 0).Clicked() {
 			chosen := slices.DeleteFunc(slices.Clone(p.shown), func(s serverSession) bool { return !p.chosen[s.PID] })
 			ui.After(func() { p.end(chosen, true) })
 		}
-		search := ui.TextFieldBase(&p.search, "Filter sessions", "Filter sessions").Icon(lucide.Search).Width(198).Height(28).FontSize(12).
+		search := ui.TextFieldBase(&p.search, tr("Filter sessions"), tr("Filter sessions")).Icon(lucide.Search).Width(198).Height(28).FontSize(12).
 			Radius(6).Border(1, hairline).Background(raised).PlaceholderColor(mutedInk)
 		if p.searching {
 			p.searching = false
 			search.RequestFocus()
 		}
-		ui.Checkbox(&p.auto, "Auto-refresh").FontSize(12).Weight(gfx.WeightRegular).Gap(6)
-		ui.TextField(&p.every, "Seconds between refreshes", "").Width(56).Height(28).FontSize(12)
-		ui.Text("s").FontSize(11).Color(mutedInk)
+		ui.Checkbox(&p.auto, tr("Auto-refresh")).FontSize(12).Weight(gfx.WeightRegular).Gap(6)
+		ui.TextField(&p.every, tr("Seconds between refreshes"), "").Width(56).Height(28).FontSize(12)
+		ui.Text(tr("s")).FontSize(11).Color(mutedInk)
 		if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading || p.silent).Clicked() {
 			ui.After(p.load)
 		}
@@ -397,7 +397,7 @@ func (p *sessionsPage) declareTable() {
 	ui.Scroll().Sideways().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().MinWidth(width).Grow(1).FillHeight().Children(func() {
 			p.declareHeadings()
-			ui.List(&p.list, len(p.shown), p.declareRow).Label("Process List").FillWidth().Basis(0).Grow(1)
+			ui.List(&p.list, len(p.shown), p.declareRow).Label(tr("Process List")).FillWidth().Basis(0).Grow(1)
 		})
 	})
 }
@@ -410,7 +410,7 @@ func (p *sessionsPage) declareHeadings() {
 		}
 		all := selectable > 0 && len(p.chosen) == selectable
 		ui.Row().Width(sessionCheck).Shrink(0).PadLeft(12).Children(func() {
-			box := ui.Checkbox(&all, "").Label("Select eligible loaded sessions in the current filter").Size(14, 14)
+			box := ui.Checkbox(&all, "").Label(tr("Select eligible loaded sessions in the current filter")).Size(14, 14)
 			if box.Changed() {
 				clear(p.chosen)
 				p.anchor = 0
@@ -423,9 +423,9 @@ func (p *sessionsPage) declareHeadings() {
 		})
 		for i, column := range sessionColumns {
 			ui.Key(column.name)
-			heading := ui.ButtonBase(column.name).Width(p.widths[i]).Shrink(0).FillHeight().PadX(12).Gap(4).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(accent))
+			heading := ui.ButtonBase(tr(column.name)).Width(p.widths[i]).Shrink(0).FillHeight().PadX(12).Gap(4).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(accent))
 			heading.Children(func() {
-				ui.Text(column.name).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr(column.name)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 				if p.order.column == i {
 					icon := lucide.ArrowUp
 					if p.order.descending {
@@ -445,7 +445,7 @@ func (p *sessionsPage) declareHeadings() {
 			}
 		}
 		ui.Spacer()
-		ui.Text("Actions").FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginRight(12)
+		ui.Text(tr("Actions")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginRight(12)
 	})
 }
 
@@ -458,7 +458,7 @@ func (p *sessionsPage) declareRow(listed ui.ListRow) {
 	row.Children(func() {
 		ui.Row().Width(sessionCheck).Shrink(0).PadLeft(12).Children(func() {
 			on := p.chosen[session.PID]
-			box := ui.Checkbox(&on, "").Label(fmt.Sprintf("Select session %d", session.PID)).Size(14, 14).Disabled(session.Own)
+			box := ui.Checkbox(&on, "").Label(trf("Select session %d", session.PID)).Size(14, 14).Disabled(session.Own)
 			if box.Changed() {
 				p.choose(listed.Index, box.ClickModifiers()&gfx.ModifierShift != 0)
 			}
@@ -468,7 +468,7 @@ func (p *sessionsPage) declareRow(listed ui.ListRow) {
 			value := column.text(&session)
 			var cell ui.Box
 			if i == queryColumn && value != "" {
-				cell = ui.ButtonBase("Statement").Justify(ui.Start).Tooltip("Statement")
+				cell = ui.ButtonBase(tr("Statement")).Justify(ui.Start).Tooltip(tr("Statement"))
 			} else {
 				cell = ui.Row()
 			}
@@ -485,7 +485,7 @@ func (p *sessionsPage) declareRow(listed ui.ListRow) {
 					text.Mono()
 				}
 				if i == pidColumn && session.Own {
-					ui.Row().Height(16).PadX(4).Radius(4).Border(1, hairline).Items(ui.Center).Children(func() { ui.Text("you").FontSize(10).Color(ink) })
+					ui.Row().Height(16).PadX(4).Radius(4).Border(1, hairline).Items(ui.Center).Children(func() { ui.Text(tr("you")).FontSize(10).Color(ink) })
 				}
 			})
 			if i == queryColumn && value != "" && cell.Clicked() {
@@ -504,13 +504,13 @@ func (p *sessionsPage) declareRow(listed ui.ListRow) {
 				{"Cancel query", &lucide.Ban, false, "You cannot cancel a query on your own session"},
 				{"Terminate session", &lucide.PlugZap, true, "You cannot terminate your own session"},
 			} {
-				button := ui.ButtonBase(ending.label).Height(24).PadX(6).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(danger.WithAlpha(0.1))).Focus(focusLook())
+				button := ui.ButtonBase(tr(ending.label)).Height(24).PadX(6).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(danger.WithAlpha(0.1))).Focus(focusLook())
 				button.Children(func() {
 					ui.Icon(*ending.icon).Size(14, 14).Color(danger)
-					ui.Text(ending.label).FontSize(11).Weight(gfx.WeightMedium).Color(danger)
+					ui.Text(tr(ending.label)).FontSize(11).Weight(gfx.WeightMedium).Color(danger)
 				})
 				if session.Own {
-					button.Tooltip(ending.own)
+					button.Tooltip(tr(ending.own))
 				}
 				if enabled(button, !session.Own).Clicked() {
 					ui.After(func() { p.end([]serverSession{session}, ending.terminate) })
@@ -527,12 +527,12 @@ func (p *sessionsPage) declareStatement() {
 	}
 	closeID := dialogPart("session statement", "leave")
 	copied, leave := false, false
-	dismissed, closed := dialog{title: "Statement", width: 672, focus: closeID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Statement"), width: 672, focus: closeID}.declare(func() {
 		p.preview.declareText(true, p.workspace.height*0.6)
 	}, func() {
 		ui.Spacer()
-		copied = textButton("Copy", outlineButton, &lucide.Copy).Clicked()
-		leave = textButton("Close", outlineButton, nil).Hit(closeID, "Close").Clicked()
+		copied = textButton(tr("Copy"), outlineButton, &lucide.Copy).Clicked()
+		leave = textButton(tr("Close"), outlineButton, nil).Hit(closeID, tr("Close")).Clicked()
 	})
 	if copied {
 		p.workspace.copyText(p.reading)

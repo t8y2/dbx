@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -54,7 +53,7 @@ func (p *objectsPage) room(width float32, kinds []objectKind) barRoom {
 	if len(kinds) > 1 {
 		need += 8 + 6
 		for _, kind := range kinds {
-			need += text(p.kindLabel(kind), 0) + 16
+			need += text(tr(p.kindLabel(kind)), 0) + 16
 		}
 	}
 	switch {
@@ -99,7 +98,7 @@ func browserSearch(field *ui.Field, hint string, focus *bool) {
 	box := ui.Row().Basis(0).Grow(1).MinWidth(leastSearch).Height(28).Radius(6).Border(1, fieldLine).PadX(9).Gap(9).Items(ui.Center)
 	box.Children(func() {
 		ui.Icon(lucide.Search).Size(14, 14).Shrink(0).Color(mutedInk)
-		input := ui.TextFieldBase(field, hint, hint, ui.SelectAllOnFocus()).Basis(0).Grow(1).FillHeight().FontSize(14).PlaceholderColor(mutedInk).
+		input := ui.TextFieldBase(field, tr(hint), tr(hint), ui.SelectAllOnFocus()).Basis(0).Grow(1).FillHeight().FontSize(14).PlaceholderColor(mutedInk).
 			OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 				if event.Release || event.Key != gfx.KeyEscape || field.Text() == "" {
 					return gfx.EventResult{}
@@ -115,7 +114,7 @@ func browserSearch(field *ui.Field, hint string, focus *bool) {
 			input.RequestFocus()
 		}
 		if field.Text() != "" {
-			clearing := ui.ButtonBase("Clear").Size(16, 16).Shrink(0).MarginRight(-5).Radius(4).Center().Hover(ui.Look{}.Background(muted))
+			clearing := ui.ButtonBase(tr("Clear")).Size(16, 16).Shrink(0).MarginRight(-5).Radius(4).Center().Hover(ui.Look{}.Background(muted))
 			clearing.Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(mutedInk) })
 			if clearing.Clicked() {
 				field.SetText("")
@@ -127,7 +126,7 @@ func browserSearch(field *ui.Field, hint string, focus *bool) {
 
 // browserButton is an icon button of a browser's tool bar.
 func browserButton(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
-	return ui.ButtonBase(label).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label).
+	return ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label)).
 		Children(func() { ui.Icon(icon).Size(16, 16).Color(tint) })
 }
 
@@ -138,7 +137,7 @@ func strip(body func()) {
 
 // stripButton is one of a strip.
 func stripButton(label string, chosen bool, body func(tint gfx.Color)) ui.Box {
-	button := ui.ButtonBase(label).Height(24).Shrink(0).Radius(4).Center()
+	button := ui.ButtonBase(tr(label)).Height(24).Shrink(0).Radius(4).Center()
 	tint := mutedInk
 	if chosen {
 		button.Background(paper).Shadow(ui.ShadowSM)
@@ -154,7 +153,7 @@ func declareViewStrip(w *workspace) {
 		for _, choice := range browserViews {
 			ui.Key(choice.view)
 			button := stripButton(choice.label, prefs.ObjectView == choice.view, func(tint gfx.Color) { ui.Icon(choice.icon).Size(14, 14).Color(tint) })
-			if button.Width(24).Tooltip(choice.label).Clicked() {
+			if button.Width(24).Tooltip(tr(choice.label)).Clicked() {
 				w.keepPreferences(func(p *preferences) { p.ObjectView = choice.view })
 			}
 		}
@@ -170,14 +169,14 @@ func declareSortStrip(headings []browserHeading, open *bool, sorted objectColumn
 				title = heading.title
 			}
 		}
-		choice := stripButton("Sort by", false, func(tint gfx.Color) { ui.Text(title).FontSize(12).Color(tint).Width(54) }).PadX(6)
+		choice := stripButton("Sort by", false, func(tint gfx.Color) { ui.Text(tr(title)).FontSize(12).Color(tint).Width(54) }).PadX(6)
 		if choice.Clicked() {
 			*open = !*open
 		}
 		ui.Menu(choice, open, func(menu *ui.MenuItems) {
 			smallMenu(menu)
 			for _, heading := range headings {
-				if menu.Item(heading.title).Chosen(heading.column == sorted).Clicked() {
+				if menu.Item(tr(heading.title)).Chosen(heading.column == sorted).Clicked() {
 					ui.After(func() { use(heading.column) })
 				}
 			}
@@ -186,7 +185,7 @@ func declareSortStrip(headings []browserHeading, open *bool, sorted objectColumn
 		if descending {
 			label, icon = "Descending", lucide.ArrowDown
 		}
-		if stripButton(label, false, func(tint gfx.Color) { ui.Icon(icon).Size(12, 12).Color(tint) }).Width(24).Tooltip(label).Clicked() {
+		if stripButton(label, false, func(tint gfx.Color) { ui.Icon(icon).Size(12, 12).Color(tint) }).Width(24).Tooltip(tr(label)).Clicked() {
 			ui.After(func() { use(sorted) })
 		}
 	})
@@ -195,15 +194,15 @@ func declareSortStrip(headings []browserHeading, open *bool, sorted objectColumn
 // copyButtons are Copy names with the menu of the other ways beside it.
 func copyButtons(label string, open *bool, on bool, copyNames func(), body func(*ui.MenuItems)) {
 	ui.Row().Height(28).Shrink(0).Children(func() {
-		button := ui.ButtonBase(label).Height(28).PadX(9).Gap(9).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+		button := ui.ButtonBase(tr(label)).Height(28).PadX(9).Gap(9).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		button.Children(func() {
 			ui.Icon(lucide.Copy).Size(14, 14).Color(ink)
-			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		})
 		if enabled(button, on).Clicked() {
 			copyNames()
 		}
-		more := ui.ButtonBase("Copy options").Size(24, 28).Center().Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip("Copy options").Draw(func(d *ui.DrawContext) {
+		more := ui.ButtonBase(tr("Copy options")).Size(24, 28).Center().Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr("Copy options")).Draw(func(d *ui.DrawContext) {
 			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, hairline.WithAlpha(hairline.Alpha*0.6))
 		})
 		more.Children(func() { ui.Icon(lucide.ChevronDown).Size(16, 16).Color(ink) })
@@ -239,7 +238,7 @@ func (p *objectsPage) declareToolbar() {
 					for _, kind := range kinds {
 						ui.Key(string(kind))
 						label := p.kindLabel(kind)
-						if stripButton(label, p.view.kind == kind, func(tint gfx.Color) { ui.Text(label).FontSize(12).Color(tint) }).PadX(8).Clicked() {
+						if stripButton(label, p.view.kind == kind, func(tint gfx.Color) { ui.Text(tr(label)).FontSize(12).Color(tint) }).PadX(8).Clicked() {
 							p.useKind(kind)
 						}
 					}
@@ -268,7 +267,7 @@ func (p *objectsPage) declareToolbar() {
 				ui.After(p.togglePanel)
 			}
 		}
-		refresh := browserButton("Refresh (F5)", lucide.RefreshCw, ink)
+		refresh := browserButton(trf("Refresh (%s)", "F5"), lucide.RefreshCw, ink)
 		if p.loading {
 			refresh.Opacity(0.5)
 		}
@@ -299,7 +298,7 @@ func (p *objectsPage) declareSchemas() {
 		p.schemaOpen, p.schemaSearch = !p.schemaOpen, ""
 	}
 	ui.Popover(button, &p.schemaOpen, ui.PopoverSpec{Align: ui.Start, Width: 224, Padding: 4}, func() {
-		ui.TextField(&p.schemaSearch, "Search schema...", "Search schema...").Icon(lucide.Search).AutoFocus()
+		ui.TextField(&p.schemaSearch, tr("Search schema..."), tr("Search schema...")).Icon(lucide.Search).AutoFocus()
 		wanted := strings.ToLower(strings.TrimSpace(p.schemaSearch))
 		found := false
 		ui.Scroll().MaxHeight(280).FillWidth().MarginTop(4).Children(func() {
@@ -323,7 +322,7 @@ func (p *objectsPage) declareSchemas() {
 				}
 			}
 			if !found {
-				ui.Text("No results found").FontSize(12).Color(mutedInk).FillWidth().TextCenter().PadY(12)
+				ui.Text(tr("No results found")).FontSize(12).Color(mutedInk).FillWidth().TextCenter().PadY(12)
 			}
 		})
 	})
@@ -372,10 +371,10 @@ func (p *objectsPage) declareOverflow(fits barRoom, kinds []objectKind, filters 
 		menu.Align(ui.End)
 		menu.RowHeight(28)
 		menu.WidthRange(224, 0)
-		menu.Sub("Sort by", func(sorts *ui.MenuItems) {
+		menu.Sub(tr("Sort by"), func(sorts *ui.MenuItems) {
 			sorts.RowHeight(28)
 			for _, heading := range p.headings() {
-				if sorts.Item(heading.title).Chosen(heading.column == p.view.sort).Clicked() {
+				if sorts.Item(tr(heading.title)).Chosen(heading.column == p.view.sort).Clicked() {
 					ui.After(func() { p.useSort(heading.column) })
 				}
 			}
@@ -384,25 +383,25 @@ func (p *objectsPage) declareOverflow(fits barRoom, kinds []objectKind, filters 
 		if p.view.descending {
 			label, icon = "Ascending", lucide.ArrowDown
 		}
-		if menu.Item(label).Icon(icon).Clicked() {
+		if menu.Item(tr(label)).Icon(icon).Clicked() {
 			ui.After(func() { p.useSort(p.view.sort) })
 		}
 		menu.Separator()
 		for _, choice := range browserViews {
-			if menu.Item(choice.label).Icon(choice.icon).Clicked() {
+			if menu.Item(tr(choice.label)).Icon(choice.icon).Clicked() {
 				w.keepPreferences(func(p *preferences) { p.ObjectView = choice.view })
 			}
 		}
-		if prefs.ObjectView == listView && menu.Item("Configure columns").Icon(lucide.Settings2).Clicked() {
+		if prefs.ObjectView == listView && menu.Item(tr("Configure columns")).Icon(lucide.Settings2).Clicked() {
 			ui.After(func() { p.columnsOpen = true })
 		}
-		if menu.Item("Toggle multi-select").Icon(lucide.Square).Checked(prefs.ObjectChecks).Clicked() {
+		if menu.Item(tr("Toggle multi-select")).Icon(lucide.Square).Checked(prefs.ObjectChecks).Clicked() {
 			p.toggleChecks()
 		}
-		if menu.Item(p.panelLabel()).Icon(lucide.PanelRight).Clicked() {
+		if menu.Item(tr(p.panelLabel())).Icon(lucide.PanelRight).Clicked() {
 			ui.After(p.togglePanel)
 		}
-		if menu.Item("Auto-open detail panel").Checked(prefs.ObjectDetails).Clicked() {
+		if menu.Item(tr("Auto-open detail panel")).Checked(prefs.ObjectDetails).Clicked() {
 			w.keepPreferences(func(p *preferences) { p.ObjectDetails = !p.ObjectDetails })
 		}
 		if fits != narrowToolbar || len(kinds) == 0 {
@@ -429,19 +428,19 @@ func (p *objectsPage) declareCopyButtons() {
 		label, names = "Copy", func() { p.copyNames(chosen) }
 	}
 	copyButtons(label, &p.copyOpen, len(chosen) > 0 || len(p.shown) > 0, names, func(menu *ui.MenuItems) {
-		if menu.Item("Copy names").Icon(lucide.Copy).Disabled(len(p.shown) == 0).Clicked() {
+		if menu.Item(tr("Copy names")).Icon(lucide.Copy).Disabled(len(p.shown) == 0).Clicked() {
 			p.copyNames(p.shown)
 		}
-		if menu.Item("Copy selected names").Icon(lucide.Copy).Disabled(len(chosen) == 0).Clicked() {
+		if menu.Item(tr("Copy selected names")).Icon(lucide.Copy).Disabled(len(chosen) == 0).Clicked() {
 			p.copyNames(chosen)
 		}
-		if menu.Item("Copy selected as table").Icon(lucide.Clipboard).Disabled(len(chosen) == 0).Clicked() {
+		if menu.Item(tr("Copy selected as table")).Icon(lucide.Clipboard).Disabled(len(chosen) == 0).Clicked() {
 			p.copyTable(chosen)
 		}
-		if menu.Item("Copy current list as table").Icon(lucide.Clipboard).Disabled(len(p.shown) == 0).Clicked() {
+		if menu.Item(tr("Copy current list as table")).Icon(lucide.Clipboard).Disabled(len(p.shown) == 0).Clicked() {
 			p.copyTable(p.shown)
 		}
-		if menu.Item("Copy all filtered results as table").Icon(lucide.Clipboard).Disabled(len(p.shown) == 0).Clicked() {
+		if menu.Item(tr("Copy all filtered results as table")).Icon(lucide.Clipboard).Disabled(len(p.shown) == 0).Clicked() {
 			p.copyTable(p.allFound())
 		}
 	})
@@ -460,7 +459,7 @@ func (p *objectsPage) copyNames(rows []*objectRow) {
 	for i, row := range rows {
 		names[i] = row.label
 	}
-	p.workspace.copyAs(strings.Join(names, ","), fmt.Sprintf("Copied %d names", len(names)))
+	p.workspace.copyAs(strings.Join(names, ","), trf("Copied %d names", len(names)))
 }
 
 func (p *objectsPage) copyTable(rows []*objectRow) {
@@ -470,13 +469,13 @@ func (p *objectsPage) copyTable(rows []*objectRow) {
 		titles[i] = heading.title
 	}
 	text := spreadsheetText(titles, len(rows), func(row, column int) string { return rows[row].text(headings[column].column) })
-	p.workspace.copyAs(text, fmt.Sprintf("Copied %d rows as a table", len(rows)))
+	p.workspace.copyAs(text, trf("Copied %d rows as a table", len(rows)))
 }
 
 // copyAs puts text on the clipboard and says what it was.
 func (w *workspace) copyAs(text, done string) {
 	if err := ui.SetClipboardText(text); err != nil {
-		w.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
+		w.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 		return
 	}
 	w.toast(done)
@@ -489,10 +488,10 @@ func (p *objectsPage) declareBatchBar() {
 		return
 	}
 	button := func(label string, icon gfx.Icon, tint gfx.Color) bool {
-		button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(9).Gap(9).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+		button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(9).Gap(9).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		button.Children(func() {
 			ui.Icon(icon).Size(14, 14).Color(tint)
-			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+			ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 		})
 		return button.Clicked()
 	}
@@ -501,15 +500,15 @@ func (p *objectsPage) declareBatchBar() {
 		if tables {
 			what = "tables"
 		}
-		ui.Text(fmt.Sprintf("%d %s selected", len(chosen), what)).FontSize(12).Color(mutedInk)
+		ui.Text(trf("%d "+what+" selected", len(chosen))).FontSize(12).Color(mutedInk)
 		if hidden > 0 {
-			ui.Text(fmt.Sprintf("· %d selected outside the current list", hidden)).FontSize(12).Color(warning).MarginLeft(-2)
+			ui.Text(trf("· %d selected outside the current list", hidden)).FontSize(12).Color(warning).MarginLeft(-2)
 		}
 		ui.Spacer()
 		if tables && button("Truncate selected", lucide.Scissors, danger) {
 			ui.After(func() { p.alterRows(chosen, truncateAction) })
 		}
-		if tables && button(fmt.Sprintf("Empty selected (%d)", len(chosen)), lucide.Eraser, danger) {
+		if tables && button(trf("Empty selected (%d)", len(chosen)), lucide.Eraser, danger) {
 			ui.After(func() { p.alterRows(chosen, emptyAction) })
 		}
 		if droppableRows(chosen) && button("Drop selected", lucide.Trash2, danger) {

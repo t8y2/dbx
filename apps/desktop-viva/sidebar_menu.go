@@ -238,7 +238,7 @@ func (d *dangerDialog) declare(s *sidebar) {
 				d.declareCascade(s)
 			}
 			ui.Column().FillWidth().Radius(6).Background(muted).Pad(12).Children(func() {
-				ui.Wrap(tr(d.sql)).FontSize(12).Mono().Color(ink).FillWidth()
+				ui.Wrap(d.sql).FontSize(12).Mono().Color(ink).FillWidth()
 			})
 			if d.failure != "" {
 				ui.Wrap(d.failure).FontSize(12).Color(danger).FillWidth()

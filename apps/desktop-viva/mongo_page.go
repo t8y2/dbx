@@ -37,6 +37,7 @@ type documentsPage struct {
 
 	find, order documentField
 	filters     bool // the filter is in use
+	builders    documentBuilders
 	query       mongoQuery
 	shown       *mongoDocuments
 	page        resultPage
@@ -72,7 +73,7 @@ func newDocumentsPage(w *workspace, object objectRequest) *documentsPage {
 	p.split.Ratio = 0.65
 	p.find.init(p, "find")
 	p.order.init(p, "sort")
-	p.reader.page = p
+	p.reader.page, p.builders.page = p, p
 	p.reader.split.Ratio = 0.3
 	return p
 }
@@ -491,13 +492,14 @@ func (p *documentsPage) declareConditions() {
 		ui.Row().Basis(0).Grow(1).FillHeight().Children(func() {
 			ui.Row().Width(p.split.Pos).Shrink(0).FillHeight().Clip().Children(func() {
 				p.find.declare(func() {
+					p.builders.declareFilter()
 					if ui.Checkbox(&p.filters, "Apply Filter").Size(14, 14).Shrink(0).Changed() {
 						ui.After(p.apply)
 					}
 				})
 			})
 			ui.SplitterBase(&p.split).Mins(90, 90).Label("Resize document filter and sort").SplitterThickness(8).Draw(drawConditionSplitter)
-			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(func() { p.order.declare(nil) })
+			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(func() { p.order.declare(p.builders.declareSort) })
 		})
 		ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
 		ui.Row().FillHeight().Shrink(0).PadX(4).Gap(4).Items(ui.Center).Children(func() {

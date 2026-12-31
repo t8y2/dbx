@@ -98,9 +98,9 @@ func (c *changes) declare(w *workspace) {
 	}
 	cancelID := dialogPart("change", "cancel")
 	cancel, agreed, rewrite := false, false, false
-	dismissed, closed := dialog{title: q.title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr(q.title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
-			ui.Wrap(q.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(q.message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if q.warning != "" {
 				ui.Wrap(q.warning).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 			}
@@ -116,8 +116,8 @@ func (c *changes) declare(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		agreed = enabled(textButton(action, dangerButton, nil), len(q.statements) > 0).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		agreed = enabled(textButton(tr(action), dangerButton, nil), len(q.statements) > 0).Clicked()
 	})
 	switch {
 	case rewrite:
@@ -135,8 +135,8 @@ func (c *changes) declare(w *workspace) {
 // checkOption is a choice in a question, with what it means below it.
 func checkOption(value *bool, label, hint string) (changed bool) {
 	ui.Column().FillWidth().PadX(12).PadY(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-		changed = ui.Checkbox(value, label).FontSize(14).Weight(gfx.WeightMedium).Gap(8).Changed()
-		ui.Wrap(hint).FontSize(12).LineHeight(20).Color(mutedInk).PadLeft(22).MarginTop(2).FillWidth()
+		changed = ui.Checkbox(value, tr(label)).FontSize(14).Weight(gfx.WeightMedium).Gap(8).Changed()
+		ui.Wrap(tr(hint)).FontSize(12).LineHeight(20).Color(mutedInk).PadLeft(22).MarginTop(2).FillWidth()
 	})
 	return changed
 }
@@ -207,7 +207,7 @@ func (w *workspace) toast(text string) { w.toaster.Show(text, "", ui.ToastDefaul
 
 // reportOperation tells why a change failed.
 func (w *workspace) reportOperation(err error) {
-	w.toaster.Show("Operation failed: "+err.Error(), "", ui.ToastError)
+	w.toaster.Show(trf("Operation failed: %s", err.Error()), "", ui.ToastError)
 }
 
 // changed is what follows statements that all have to run: a word about it and then, or
@@ -218,7 +218,7 @@ func (w *workspace) changed(message string, then func()) func(outcome []error) {
 			w.reportOperation(err)
 			return
 		}
-		w.toast(message)
+		w.toast(tr(message))
 		then()
 	}
 }

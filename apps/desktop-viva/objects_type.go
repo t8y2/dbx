@@ -100,7 +100,7 @@ func (p *typePanel) declare() {
 		declareNotice(p.failure, danger, false)
 		return
 	case p.info == nil:
-		declareNotice("Loading...", mutedInk, true)
+		declareNotice(tr("Loading..."), mutedInk, true)
 		return
 	}
 	ui.Row().FillWidth().Height(33).Shrink(0).PadX(8).Gap(4).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
@@ -108,13 +108,13 @@ func (p *typePanel) declare() {
 			if typeTab(tab) == typeMembers && p.info.Kind != "composite" && p.info.Kind != "enum" {
 				continue
 			}
-			button := ui.ButtonBase(name).Height(24).PadX(8).Radius(4).Items(ui.Center).Focus(focusLook())
+			button := ui.ButtonBase(tr(name)).Height(24).PadX(8).Radius(4).Items(ui.Center).Focus(focusLook())
 			color := mutedInk
 			if p.tab == typeTab(tab) {
 				button.Background(accent)
 				color = ink
 			}
-			button.Children(func() { ui.Text(name).FontSize(12).Color(color) })
+			button.Children(func() { ui.Text(tr(name)).FontSize(12).Color(color) })
 			if button.Clicked() {
 				p.tab = typeTab(tab)
 			}
@@ -137,7 +137,7 @@ func (p *typePanel) declare() {
 		case p.tab == typeProperties:
 			p.declareProperties()
 		case len(p.info.Members) == 0:
-			ui.Row().FillWidth().PadY(32).Center().Children(func() { ui.Text("This type has no members.").FontSize(12).Color(mutedInk) })
+			ui.Row().FillWidth().PadY(32).Center().Children(func() { ui.Text(tr("This type has no members.")).FontSize(12).Color(mutedInk) })
 		case p.info.Kind == "enum":
 			for i, member := range p.info.Members {
 				ui.KeyInt(i)
@@ -178,7 +178,7 @@ func (p *typePanel) declareFields() {
 	ui.Column().Width(max(width, p.width)).Children(func() {
 		ui.Row().FillWidth().Height(28).PadX(12).Gap(16).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.4)).DrawOver(drawLowerEdge).Children(func() {
 			for i, name := range names {
-				typeCell(widths[i]).Children(func() { ui.Text(name).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk) })
+				typeCell(widths[i]).Children(func() { ui.Text(tr(name)).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk) })
 			}
 		})
 		for i, line := range lines {
@@ -222,19 +222,19 @@ func typeRow(widths []float32, cells []string, muting int) {
 
 func (p *typePanel) declareProperties() {
 	rules := &p.info.Rules
-	lines := []detail{{name: "Comment", value: p.info.Comment}, {name: "Base type", value: rules.BaseType}}
+	lines := []detail{{name: tr("Comment"), value: p.info.Comment}, {name: tr("Base type"), value: rules.BaseType}}
 	if rules.NotNull {
-		lines = append(lines, detail{name: "Not null", value: "true"})
+		lines = append(lines, detail{name: tr("Not null"), value: "true"})
 	}
-	lines = append(lines, detail{name: "Default", value: rules.Default}, detail{name: "Collation", value: rules.Collation})
+	lines = append(lines, detail{name: tr("Default"), value: rules.Default}, detail{name: tr("Collation"), value: rules.Collation})
 	for _, constraint := range rules.Constraints {
-		name := "Constraint"
+		name := tr("Constraint")
 		if constraint.Name != "" {
 			name += " · " + constraint.Name
 		}
 		lines = append(lines, detail{name: name, value: constraint.Definition})
 	}
-	lines = append(lines, detail{name: "Range subtype", value: rules.RangeSubtype}, detail{name: "Multirange type", value: rules.RangeMultirange})
+	lines = append(lines, detail{name: tr("Range subtype"), value: rules.RangeSubtype}, detail{name: tr("Multirange type"), value: rules.RangeMultirange})
 	any := false
 	for i, line := range lines {
 		if line.value == "" {
@@ -245,7 +245,7 @@ func (p *typePanel) declareProperties() {
 		typeRow([]float32{120, 0}, []string{line.name, line.value}, 1)
 	}
 	if !any {
-		ui.Text("No attributes available.").FontSize(12).Color(mutedInk).MarginX(12).MarginY(8)
+		ui.Text(tr("No attributes available.")).FontSize(12).Color(mutedInk).MarginX(12).MarginY(8)
 	}
 }
 

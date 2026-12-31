@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -171,11 +170,11 @@ func (p *databasesPage) declare() {
 		p.declareToolbar()
 		switch {
 		case !p.loaded:
-			declareNotice("Loading...", mutedInk, true)
+			declareNotice(tr("Loading..."), mutedInk, true)
 		case p.failure != "":
-			declareNotice("Could not load databases: "+p.failure, danger, false)
+			declareNotice(trf("Could not load databases: %s", p.failure), danger, false)
 		case len(p.shown) == 0:
-			declareNotice("No databases found", mutedInk, false)
+			declareNotice(tr("No databases found"), mutedInk, false)
 		case prefs.ObjectView != listView:
 			p.declareCards()
 		default:
@@ -196,10 +195,10 @@ func (p *databasesPage) declareToolbar() {
 		declareSortStrip(p.headings(), &p.sortOpen, p.sort, p.descending, p.useSort)
 		declareViewStrip(w)
 		copyButtons("Copy names", &p.copyOpen, len(p.shown) > 0, p.copyNames, func(menu *ui.MenuItems) {
-			if menu.Item("Copy names").Icon(lucide.Copy).Clicked() {
+			if menu.Item(tr("Copy names")).Icon(lucide.Copy).Clicked() {
 				p.copyNames()
 			}
-			if menu.Item("Copy current list as table").Icon(lucide.Clipboard).Clicked() {
+			if menu.Item(tr("Copy current list as table")).Icon(lucide.Clipboard).Clicked() {
 				p.copyTable()
 			}
 		})
@@ -218,7 +217,7 @@ func (p *databasesPage) copyNames() {
 	for i, database := range p.shown {
 		names[i] = database.Name
 	}
-	p.workspace.copyAs(strings.Join(names, "\n"), fmt.Sprintf("Copied %d names", len(names)))
+	p.workspace.copyAs(strings.Join(names, "\n"), trf("Copied %d names", len(names)))
 }
 
 func (p *databasesPage) copyTable() {
@@ -228,7 +227,7 @@ func (p *databasesPage) copyTable() {
 		titles[i] = heading.title
 	}
 	text := spreadsheetText(titles, len(p.shown), func(row, column int) string { return p.shown[row].text(headings[column].column) })
-	p.workspace.copyAs(text, fmt.Sprintf("Copied %d rows as a table", len(p.shown)))
+	p.workspace.copyAs(text, trf("Copied %d rows as a table", len(p.shown)))
 }
 
 func (p *databasesPage) declareRows() {
@@ -237,7 +236,7 @@ func (p *databasesPage) declareRows() {
 		if clicked := p.table.declareHeader(p.sort, p.descending, nil); clicked != "" {
 			ui.After(func() { p.useSort(clicked) })
 		}
-		button := ui.ButtonBase("Configure columns").Absolute().Top(2).Right(4).Size(24, 24).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Tooltip("Configure columns")
+		button := ui.ButtonBase(tr("Configure columns")).Absolute().Top(2).Right(4).Size(24, 24).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Tooltip(tr("Configure columns"))
 		button.Children(func() { ui.Icon(lucide.Settings2).Size(14, 14).Color(mutedInk) })
 		if button.Clicked() {
 			p.columnsOpen = !p.columnsOpen
@@ -259,7 +258,7 @@ func (p *databasesPage) declareRows() {
 			}, func(column objectColumn) string { return cmp.Or(database.text(column), "-") })
 		})
 		p.declareMenu(element, database.Name)
-	}).Label("Databases").FillWidth().Basis(0).Grow(1)
+	}).Label(tr("Databases")).FillWidth().Basis(0).Grow(1)
 	if i, ok := list.Submitted(); ok {
 		name := p.shown[i].Name
 		ui.After(func() { p.open(name) })
@@ -289,17 +288,17 @@ func (p *databasesPage) declareMenu(element ui.Box, name string) {
 	ui.ContextMenu(element, func(menu *ui.MenuItems) {
 		menu.RowHeight(24)
 		menu.FontSize(13)
-		if menu.Item("Browse Objects").Icon(lucide.TableProperties).Clicked() {
+		if menu.Item(tr("Browse Objects")).Icon(lucide.TableProperties).Clicked() {
 			ui.After(func() { p.open(name) })
 		}
-		if menu.Item("New Query").Icon(lucide.FilePlus2).Clicked() {
+		if menu.Item(tr("New Query")).Icon(lucide.FilePlus2).Clicked() {
 			ui.After(func() { p.workspace.openQuery("", p.placeOf(name), "") })
 		}
-		if menu.Item("Refresh").Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
+		if menu.Item(tr("Refresh")).Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
 			p.load()
 		}
 		menu.Separator()
-		if menu.Item("Copy Name").Icon(lucide.Copy).Clicked() {
+		if menu.Item(tr("Copy Name")).Icon(lucide.Copy).Clicked() {
 			p.workspace.copyText(name)
 		}
 	})

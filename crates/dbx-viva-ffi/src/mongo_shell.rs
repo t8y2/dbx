@@ -670,4 +670,22 @@ mod tests {
         // dbx-core gives a find() without a limit one of 100.
         assert_eq!(find_page("db.getSiblingDB('x').a.find({})", 0, 100, 100, 100).unwrap().total(24_000), 24_000);
     }
+
+    #[test]
+    fn what_is_wrong_is_told_where_it_is() {
+        let find = |text: &str, cursor: i32| -> Vec<Value> {
+            mongo_script::call("problems", &json!({ "text": text, "cursor": cursor })).unwrap()
+        };
+        assert_eq!(find("db.a.find()\n// note\nshow collections", -1), Vec::<Value>::new());
+        let text = "db.a.find()\ndb.a.nope({x: 1})\ndb.a.deleteMany({})";
+        let found = find(text, -1);
+        let places: Vec<_> = found
+            .iter()
+            .map(|p| &text[p["from"].as_u64().unwrap() as usize..p["to"].as_u64().unwrap() as usize])
+            .collect();
+        assert_eq!(places, ["db.a.nope", "db.a.deleteMany"]);
+        assert_eq!((&found[0]["error"], &found[1]["error"]), (&json!(true), &json!(false)));
+        assert_eq!(find("db.a.find({x: ", 5), Vec::<Value>::new()); // it is still being typed
+        assert_eq!(find("db.a.find({x: ", -1).len(), 1);
+    }
 }

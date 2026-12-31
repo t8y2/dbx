@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
@@ -96,7 +95,7 @@ func (d *routineDialog) declare(w *workspace) {
 	cancelID := dialogPart("routine", "cancel")
 	cancel, edit, execute := false, false, false
 	focus := cancelID
-	dismissed, closed := dialog{title: "Execute Procedure", width: 780, focus: focus}.declare(func() {
+	dismissed, closed := dialog{title: tr("Execute Procedure"), width: 780, focus: focus}.declare(func() {
 		ui.Scroll().FillWidth().MaxHeight(520).Children(func() {
 			ui.Column().FillWidth().Gap(16).PadRight(4).Children(func() {
 				d.declareSubject()
@@ -105,7 +104,7 @@ func (d *routineDialog) declare(w *workspace) {
 					routineNote("Loading parameters...", true)
 				case d.failure != "":
 					ui.Column().FillWidth().PadX(12).PadY(8).Gap(4).Radius(8).Border(1, warning.WithAlpha(0.4)).Background(warning.WithAlpha(0.1)).Children(func() {
-						ui.Wrap("Could not load parameter metadata. You can still edit the SQL below and execute it.").FontSize(14).LineHeight(20).Color(ink).FillWidth()
+						ui.Wrap(tr("Could not load parameter metadata. You can still edit the SQL below and execute it.")).FontSize(14).LineHeight(20).Color(ink).FillWidth()
 						ui.Wrap(d.failure).FontSize(12).Mono().Color(ink).FillWidth()
 					})
 				case len(d.parameters) == 0:
@@ -115,22 +114,22 @@ func (d *routineDialog) declare(w *workspace) {
 				}
 				ui.Column().FillWidth().Gap(8).Children(func() {
 					ui.Row().FillWidth().Height(16).Items(ui.Center).Children(func() {
-						ui.Text("SQL Preview").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+						ui.Text(tr("SQL Preview")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 						ui.Spacer()
 						if d.sql != d.generated && sourceButton("Reset SQL", true).Clicked() {
 							d.sql = d.generated
 						}
 					})
-					ui.TextArea(&d.sql, "SQL Preview", "").FillWidth().Height(112).FontSize(12).Mono().Radius(8)
+					ui.TextArea(&d.sql, tr("SQL Preview"), "").FillWidth().Height(112).FontSize(12).Mono().Radius(8)
 				})
 			})
 		})
 	}, func() {
 		ready := d.sql != "" && !d.loading
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		edit = enabled(textButton("Open in Editor", outlineButton, nil), ready).Clicked()
-		execute = enabled(textButton("Execute Procedure", primaryButton, nil), ready).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		edit = enabled(textButton(tr("Open in Editor"), outlineButton, nil), ready).Clicked()
+		execute = enabled(textButton(tr("Execute Procedure"), primaryButton, nil), ready).Clicked()
 	})
 	if cancel || edit || execute || dismissed || closed {
 		d.open = false
@@ -138,7 +137,7 @@ func (d *routineDialog) declare(w *workspace) {
 	if edit || execute {
 		object, sql := d.object, d.sql
 		ui.After(func() {
-			tab := w.openQuery("Execute - "+object.Name, object.target, sql)
+			tab := w.openQuery(trf("Execute - %s", object.Name), object.target, sql)
 			if execute {
 				tab.editor.safety.ask(tab, tab.at, sql, func() { tab.execute(sql) })
 			}
@@ -151,14 +150,14 @@ func routineNote(text string, busy bool) {
 		if busy {
 			ui.Spinner().Size(16, 16)
 		}
-		ui.Text(text).FontSize(14).LineHeight(20).Color(mutedInk)
+		ui.Text(tr(text)).FontSize(14).LineHeight(20).Color(mutedInk)
 	})
 }
 
 func (d *routineDialog) declareSubject() {
 	ui.Row().FillWidth().Gap(8).Items(ui.Start).Children(func() {
 		ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-			ui.Text(fmt.Sprintf("Execute procedure %q? You can fill or adjust parameter values first.", d.object.Name)).FontSize(14).LineHeight(20).Color(mutedInk).Ellipsis()
+			ui.Text(trf("Execute procedure %q? You can fill or adjust parameter values first.", d.object.Name)).FontSize(14).LineHeight(20).Color(mutedInk).Ellipsis()
 			ui.Text(d.object.name()).FontSize(12).LineHeight(16).Mono().Color(mutedInk).Ellipsis()
 		})
 		in, out := 0, 0
@@ -170,10 +169,10 @@ func (d *routineDialog) declareSubject() {
 			}
 		}
 		if in > 0 {
-			outlineBadge(fmt.Sprintf("%d input parameters", in))
+			outlineBadge(trf("%d input parameters", in))
 		}
 		if out > 0 {
-			outlineBadge(fmt.Sprintf("%d output parameters", out))
+			outlineBadge(trf("%d output parameters", out))
 		}
 	})
 }
@@ -198,12 +197,12 @@ func (d *routineDialog) declareParameters() {
 	text := func(value string, size, weight float32, color gfx.Color) func() {
 		return func() { ui.Text(value).FontSize(size).Weight(weight).Color(color).Ellipsis().EllipsisTooltip(true) }
 	}
-	heading := func(value string) func() { return text(value, 12, gfx.WeightMedium, mutedInk) }
+	heading := func(value string) func() { return text(tr(value), 12, gfx.WeightMedium, mutedInk) }
 	ui.Column().FillWidth().Radius(8).Border(1, hairline).Background(paper).PadBottom(1).Clip().Children(func() {
 		line(heading("Name"), heading("Type"), heading("Mode"), heading("Value"), heading("NULL"), func() {
 			heading("DEFAULT")()
 			ui.Icon(lucide.CircleQuestionMark).Size(14, 14).Color(mutedInk).MarginLeft(4).
-				Hit(ui.ID(), "DEFAULT").Tooltip("When DEFAULT is checked, DBX omits that argument so the database uses the procedure default.")
+				Hit(ui.ID(), tr("DEFAULT")).Tooltip(tr("When DEFAULT is checked, DBX omits that argument so the database uses the procedure default."))
 		}).Height(33).Background(muted)
 		for i := range d.parameters {
 			p := &d.parameters[i]
@@ -213,11 +212,11 @@ func (d *routineDialog) declareParameters() {
 				if !p.takesValue() {
 					hint = "Output only"
 				}
-				ui.TextField(&p.Value, p.Name, hint).FillWidth().Height(32).Mono().Disabled(!p.takesValue() || p.Null || p.Default)
+				ui.TextField(&p.Value, p.Name, tr(hint)).FillWidth().Height(32).Mono().Disabled(!p.takesValue() || p.Null || p.Default)
 			}, func() {
-				ui.Checkbox(&p.Null, "").Label("NULL for "+p.Name).Size(16, 16).Disabled(!p.takesValue() || p.Default)
+				ui.Checkbox(&p.Null, "").Label(trf("NULL for %s", p.Name)).Size(16, 16).Disabled(!p.takesValue() || p.Default)
 			}, func() {
-				ui.Checkbox(&p.Default, "").Label("DEFAULT for "+p.Name).Size(16, 16).Disabled(!p.takesValue() || !p.HasDefault || p.Null)
+				ui.Checkbox(&p.Default, "").Label(trf("DEFAULT for %s", p.Name)).Size(16, 16).Disabled(!p.takesValue() || !p.HasDefault || p.Null)
 			})
 			row.Height(49)
 			row.Draw(func(d *ui.DrawContext) {

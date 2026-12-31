@@ -34,13 +34,12 @@ type table struct {
 	code    string
 	texts   map[string]string
 	formats sync.Map // of what Format was called with, to format
+	fold    sync.Once
+	folded  map[string]string // the texts by what they are without capitals
 }
 
 // current is the table in use. Work off the UI thread writes messages too.
 var current atomic.Pointer[table]
-
-// Missed, when set, is told each text that has no translation in the language in use.
-var Missed func(english string)
 
 // Code is the language in use.
 func Code() string {
@@ -109,13 +108,15 @@ func lines(code string) ([]string, error) {
 
 // tail is what the client puts after a text of the web client: the keys of a command, or
 // the value a word is about.
-var tail = regexp.MustCompile(`^(.*[^ ])( \(\x02\)|: ?\x02|: ?|…|\.\.\.)$`)
+var tail = regexp.MustCompile(`^(.*[^ ])( \(\x02\)|: \x02)$`)
 
+// find looks for a text, and for what it is put together from: "Refresh (Ctrl+R)" and
+// "Copy Name · Full Path" have texts in them, and the web client writes some with other
+// capitals or another end.
 func (t *table) find(english string) (string, bool) {
 	if text, ok := t.texts[english]; ok {
 		return text, true
 	}
-	// "Refresh (Ctrl+R)" and "Copy Name · Full Path" are put together from texts.
 	if parts := strings.Split(english, " · "); len(parts) > 1 && !strings.Contains(english, value) {
 		known := false
 		for i, part := range parts {
@@ -127,13 +128,30 @@ func (t *table) find(english string) (string, bool) {
 			return strings.Join(parts, " · "), true
 		}
 	}
-	if found := tail.FindStringSubmatch(english); found != nil && !strings.Contains(found[1], value) {
-		if text, ok := t.texts[found[1]]; ok {
-			return text + strings.Replace(found[2], value, value+"A", 1), true
+	if strings.HasSuffix(english, ": ") { // an error follows, which the web client has in the text
+		if text, ok := t.texts[english+value]; ok && strings.HasSuffix(text, value+"A") {
+			return strings.TrimSuffix(text, value+"A"), true
 		}
 	}
-	if Missed != nil && english != "" {
-		Missed(english)
+	if found := tail.FindStringSubmatch(english); found != nil && !strings.Contains(found[1], value) {
+		if text, ok := t.texts[found[1]]; ok {
+			return text + found[2][:strings.Index(found[2], value)] + value + "A" + strings.TrimPrefix(found[2][strings.Index(found[2], value):], value), true
+		}
+	}
+	bare := strings.Trim(english, " ·(),:…")
+	if text, ok := t.texts[bare]; ok && bare != "" && bare != english {
+		return strings.Replace(english, bare, text, 1), true
+	}
+	if strings.ToUpper(bare) != bare { // OR and TEXT are no words but SQL and names
+		t.fold.Do(func() {
+			t.folded = make(map[string]string, len(t.texts))
+			for text, translated := range t.texts {
+				t.folded[strings.ToLower(strings.Trim(text, " ·(),:…."))] = translated
+			}
+		})
+		if text, ok := t.folded[strings.ToLower(strings.Trim(bare, "."))]; ok {
+			return strings.Replace(english, strings.Trim(bare, "."), strings.Trim(text, " :….。："), 1), true
+		}
 	}
 	return "", false
 }
@@ -193,18 +211,32 @@ func Format(english string, values ...any) string {
 }
 
 func (t *table) format(english string) *format {
-	var verbs []string
-	key := verb.ReplaceAllStringFunc(english, func(found string) string {
-		if found == "%%" {
-			return "%"
+	// The web client writes "{name}" where the client has %q.
+	for _, quote := range []bool{true, false} {
+		if !quote && !strings.Contains(english, "%q") {
+			break
 		}
-		verbs = append(verbs, found)
-		return value
-	})
-	text, ok := t.find(key)
-	if !ok {
-		return nil
+		var verbs []string
+		key := verb.ReplaceAllStringFunc(english, func(found string) string {
+			switch {
+			case found == "%%":
+				return "%"
+			case found == "%q" && quote:
+				verbs = append(verbs, "%s")
+				return `"` + value + `"`
+			}
+			verbs = append(verbs, found)
+			return value
+		})
+		if text, ok := t.find(key); ok {
+			return arrange(key, text, verbs)
+		}
 	}
+	return nil
+}
+
+// arrange puts the verbs of an English format in their places in its translation.
+func arrange(key, text string, verbs []string) *format {
 	f := &format{}
 	if text == key { // nothing says which value is which, as they are in the English order
 		f.parts = strings.Split(text, value)
@@ -223,6 +255,16 @@ func (t *table) format(english string) *format {
 		f.parts, f.verbs, f.from = append(f.parts, part[1:]), append(f.verbs, verbs[at]), append(f.from, at)
 	}
 	return f
+}
+
+// Known reports whether the language in use has a text, which can be one for Format.
+func Known(english string) bool {
+	t := current.Load()
+	if t == nil {
+		return true
+	}
+	_, ok := t.find(english)
+	return ok || t.format(english) != nil
 }
 
 // Of is the language to use for someone who asked for these, the most wanted first.

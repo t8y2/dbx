@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -101,13 +100,13 @@ func (s *sidebar) triggerItems(n *treeNode, menu *ui.MenuItems) {
 		ui.After(func() {
 			w.changes.ask(w, changeQuestion{
 				at: n.at, source: fromSidebar, subject: trigger.Name, title: tr("Drop Trigger"), action: tr("Drop Trigger"),
-				message: fmt.Sprintf(`Are you sure you want to drop "%s" from "%s"?`, trigger.Name, trigger.Table),
+				message: trf(`Are you sure you want to drop "%s" from "%s"?`, trigger.Name, trigger.Table),
 				write: func() ([]string, error) {
 					var sql string
 					err := w.core.call("tree.alter", alterRequest{objectRequest: trigger, Action: dropAction}, &sql)
 					return []string{sql}, err
 				},
-				done: w.changed(fmt.Sprintf(`"%s" dropped`, trigger.Name), func() { s.refresh(n.parent) }),
+				done: w.changed(trf(`"%s" dropped`, trigger.Name), func() { s.refresh(n.parent) }),
 			})
 		})
 	}

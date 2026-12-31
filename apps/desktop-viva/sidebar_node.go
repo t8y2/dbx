@@ -27,6 +27,7 @@ const (
 	usersNode           // the users of a server
 	connectionGroupNode // connections the user put together
 	redisNode           // a database of Redis
+	gridFSNode          // the buckets of a database of MongoDB
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -66,7 +67,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode:
 		return false
 	case objectNode:
 		return n.of.opensData() || n.of == typeObjectKind && n.object.HasMembers

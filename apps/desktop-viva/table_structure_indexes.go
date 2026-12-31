@@ -202,7 +202,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			if field.Changed() {
 				index.named = true
 			}
-			if structureIcon("Regenerate index name", lucide.RefreshCw, enabled && len(index.Columns) > 0).Clicked() {
+			if structureIcon(tr("Regenerate index name"), lucide.RefreshCw, enabled && len(index.Columns) > 0).Clicked() {
 				s.nameIndex(index)
 				index.named = index.Original != nil
 			}
@@ -227,7 +227,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			s.structureChoice(name("type"), "Type", kind, "", 1, ink, enabled && len(limits.indexTypes) > 1, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range limits.indexTypes {
 					ui.KeyInt(i)
-					if s.lists.listItem(option, ink, option == kind) {
+					if s.lists.listItem(tr(option), ink, option == kind) {
 						index.Type = option
 						s.kindChanged(index)
 					}
@@ -259,7 +259,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 		cell(indexActions).Children(func() {
 			if index.Primary {
 				ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
-					ui.Text("Primary").FontSize(12).Weight(gfx.WeightMedium)
+					ui.Text(tr("Primary")).FontSize(12).Weight(gfx.WeightMedium)
 				})
 				return
 			}
@@ -279,9 +279,9 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 
 // rowCommand is a button of a row with a word.
 func (s *tableStructure) rowCommand(label string, icon gfx.Icon) ui.Box {
-	return ui.ButtonBase(label).Height(structureControl).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(s.saving).Children(func() {
+	return ui.ButtonBase(tr(label)).Height(structureControl).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(s.saving).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(ink)
-		ui.Text(label).FontSize(11).Weight(gfx.WeightMedium)
+		ui.Text(tr(label)).FontSize(11).Weight(gfx.WeightMedium)
 	})
 }
 
@@ -296,10 +296,10 @@ func (s *tableStructure) declarePicker(name, label string, chosen []string, togg
 		toggled := ""
 		ui.Column().FillWidth().Children(func() {
 			ui.Column().FillWidth().Pad(10).Gap(8).Children(func() {
-				ui.TextField(&s.lists.query, "Search columns...", "Search columns...").Icon(lucide.Search).FillWidth().Height(32).FontSize(12).AutoFocus()
+				ui.TextField(&s.lists.query, tr("Search columns..."), tr("Search columns...")).Icon(lucide.Search).FillWidth().Height(32).FontSize(12).AutoFocus()
 				ui.Row().FillWidth().Children(func() {
-					ui.Text(fmt.Sprintf("%d columns selected", len(chosen))).FontSize(11).Color(mutedInk).Basis(0).Grow(1)
-					ui.Text("Type").FontSize(11).Color(mutedInk)
+					ui.Text(trf("%d columns selected", len(chosen))).FontSize(11).Color(mutedInk).Basis(0).Grow(1)
+					ui.Text(tr("Type")).FontSize(11).Color(mutedInk)
 				})
 			})
 			rule()
@@ -326,7 +326,7 @@ func (s *tableStructure) declarePicker(name, label string, chosen []string, togg
 						}
 					}
 					if shown == 0 {
-						ui.Row().FillWidth().PadY(28).Justify(ui.Center).Children(func() { ui.Text("No matching columns").FontSize(12).Color(mutedInk) })
+						ui.Row().FillWidth().PadY(28).Justify(ui.Center).Children(func() { ui.Text(tr("No matching columns")).FontSize(12).Color(mutedInk) })
 					}
 				})
 			})

@@ -204,4 +204,33 @@ mod tests {
         assert_eq!(reply["items"][1]["text"], "{\"customer.city\": }");
         assert_eq!(reply["items"][0]["from"], 11);
     }
+
+    #[test]
+    fn rules_and_the_text_they_make_belong_together() {
+        let source = json!({
+            "documents": [{ "_id": 1, "n": 5, "at": "2026-01-01T00:00:00Z", "o": { "k": "v" }, "items": [{ "sku": "a" }] }],
+            "typed": [{ "_id": { "$numberInt": "1" }, "at": { "$date": { "$numberLong": "1767225600000" } } }],
+        });
+        let fields: Vec<Value> = call("filterFields", &source).unwrap();
+        let paths: Vec<_> = fields.iter().map(|field| field["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["_id", "n", "at", "o", "o.k", "items", "items.sku"]);
+        let rule = |field: &str, mode: &str, value: &str, conjunction: &str| json!({ "id": field, "fieldName": field, "mode": mode, "rawValue": value, "rawEndValue": "", "conjunction": conjunction, "valueType": "auto" });
+        let filter = |typed: &str, rules: Value| {
+            let request = json!({ "typed": typed, "rules": rules, "source": source });
+            call::<Value>("filterOf", &request).unwrap()
+        };
+        let both = filter("{}", json!([rule("n", "greater-than", "3", "AND"), rule("o.k", "equals", "v", "OR")]));
+        assert_eq!(both["filter"], r#"{"$or":[{"n":{"$gt":3}},{"o.k":"v"}]}"#);
+        let rules: Value = call("filterRules", &json!({ "filter": both["filter"] })).unwrap();
+        assert_eq!((rules[0]["mode"].as_str(), rules[1]["conjunction"].as_str()), (Some("greater-than"), Some("OR")));
+        assert_eq!(filter("{}", rules)["filter"], both["filter"]);
+        assert_eq!(
+            filter("{n: 1}", json!([rule("o.k", "equals", "v", "AND")]))["filter"],
+            r#"{"$and":[{"n":1},{"o.k":"v"}]}"#
+        );
+        assert!(filter("{}", json!([rule("n", "equals", "", "AND")]))["problem"].is_string());
+        assert_eq!(call::<Value>("filterRules", &json!({ "filter": "{$where: '1'}" })).unwrap(), Value::Null);
+        let order: Value = call("sortRules", &json!({ "sort": "{n: -1, at: 1}" })).unwrap();
+        assert_eq!(call::<String>("sortOf", &json!({ "rules": order })).unwrap(), r#"{"n":-1,"at":1}"#);
+    }
 }

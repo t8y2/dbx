@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
@@ -30,19 +29,19 @@ func (w *workspace) declareImport() {
 		ui.Spacer()
 		switch {
 		case running:
-			stop := textButton("Cancel", dangerButton, nil).Hit(frame.focus, "Cancel").Disabled(d.run.task.cancelling)
+			stop := textButton(tr("Cancel"), dangerButton, nil).Hit(frame.focus, tr("Cancel")).Disabled(d.run.task.cancelling)
 			if stop.Clicked() {
 				d.run.task.cancel()
 			}
 			return
 		case d.run != nil:
-			d.open = !wizardButton("Close", outlineButton, lucide.X).Hit(frame.focus, "Close").Clicked()
+			d.open = !wizardButton("Close", outlineButton, lucide.X).Hit(frame.focus, tr("Close")).Clicked()
 			if d.run.task.state == taskDone && wizardButton("Done", primaryButton, lucide.Check).Clicked() {
 				d.open = false
 			}
 			return
 		}
-		d.open = !wizardButton("Cancel", outlineButton, lucide.X).Hit(frame.focus, "Cancel").Clicked()
+		d.open = !wizardButton("Cancel", outlineButton, lucide.X).Hit(frame.focus, tr("Cancel")).Clicked()
 		if d.step > sourceStep && wizardButton("Back", outlineButton, lucide.ArrowLeft).Clicked() {
 			d.step--
 		}
@@ -62,7 +61,7 @@ func (w *workspace) declareImport() {
 func (d *tableImport) declare(w *workspace) {
 	ui.Row().FillWidth().Height(40).Shrink(0).Gap(8).Children(func() {
 		ui.Row().Basis(0).Grow(1).MinWidth(0).FillHeight().PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-			smallText("Target table").Shrink(0)
+			smallText(tr("Target table")).Shrink(0)
 			ui.Text(d.place(w)).FontSize(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 		})
 		label := "Select File"
@@ -96,7 +95,7 @@ func (d *tableImport) declare(w *workspace) {
 	if d.filling && d.step != runStep {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
 			turning(14, mutedInk)
-			smallText("Loading...")
+			smallText(tr("Loading..."))
 		})
 	}
 	if d.failure != "" && d.step != runStep {
@@ -110,7 +109,7 @@ func (d *tableImport) declare(w *workspace) {
 func (d *tableImport) declareScriptHint(w *workspace) {
 	ui.Row().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(func() {
 		hint := "This file is not a single-table INSERT script (a full-database export usually contains CREATE and INSERT statements for many tables). Run it with \"Execute SQL File\" instead, which streams the script in chunks and suits large files."
-		ui.Wrap(hint).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
+		ui.Wrap(tr(hint)).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
 		if workButton("Execute SQL File", outlineButton, nil).Height(24).PadX(8).Clicked() {
 			ui.After(func() { d.runInstead(w) })
 		}
@@ -135,7 +134,7 @@ func (d *tableImport) declareSource(w *workspace) {
 			if icon == nil {
 				icon = &lucide.FileText
 			}
-			if optionCard(format.label, format.about, icon, d.options.Format == format.id).Height(92).Clicked() {
+			if optionCard(format.label, tr(format.about), icon, d.options.Format == format.id).Height(92).Clicked() {
 				d.options = newImportOptions(format.id)
 				d.showRows()
 				if d.path != "" {
@@ -148,19 +147,19 @@ func (d *tableImport) declareSource(w *workspace) {
 
 // third is one of three fields in a row.
 func third(label string, field func()) {
-	titled(label, field).Basis(0).Grow(1).MinWidth(0)
+	titled(tr(label), field).Basis(0).Grow(1).MinWidth(0)
 }
 
 func itself(name string) string { return name }
 
 // countField is a field for a number, as typed.
 func countField(label string, typed *string) {
-	ui.TextField(typed, label, "").FillWidth().Height(32)
+	ui.TextField(typed, tr(label), "").FillWidth().Height(32)
 }
 
 // fitting is a list as wide as what is chosen in it.
 func fitting[T comparable](label string, value *T, choices []T, name func(T) string) ui.Box {
-	return ui.Select(value, choices, name).Label(label).FontSize(12).Height(32).Self(ui.Start)
+	return ui.Select(value, choices, name).Label(tr(label)).FontSize(12).Height(32).Self(ui.Start)
 }
 
 func (d *tableImport) declareOptions(w *workspace) {
@@ -171,7 +170,7 @@ func (d *tableImport) declareOptions(w *workspace) {
 			for _, format := range importFormats {
 				ids, names[format.id] = append(ids, format.id), format.label
 			}
-			fitting("Source format", &o.Format, ids, func(id string) string { return names[id] })
+			fitting("Source format", &o.Format, ids, func(id string) string { return tr(names[id]) })
 		})
 		third("Preview rows", func() { countField("Preview rows", &d.preview) })
 		third("Source file", func() { shownValue(d.fileName()) })
@@ -184,9 +183,9 @@ func (d *tableImport) declareOptions(w *workspace) {
 		panel().Children(func() { d.declareEncoding() })
 	case o.Format == "json":
 		panel().Children(func() {
-			titled("JSON rows", func() {
+			titled(tr("JSON rows"), func() {
 				names := map[string]string{"auto": "Auto-detect", "objects": "Objects", "arrays": "Arrays"}
-				fitting("JSON rows", &o.Shape, []string{"auto", "objects", "arrays"}, func(shape string) string { return names[shape] })
+				fitting("JSON rows", &o.Shape, []string{"auto", "objects", "arrays"}, func(shape string) string { return tr(names[shape]) })
 			})
 		})
 	case o.Format == "excel":
@@ -209,9 +208,9 @@ func (d *tableImport) declareOptions(w *workspace) {
 		case d.reading:
 			turning(14, mutedInk)
 		case d.file != nil && d.file.Exact:
-			smallText(fmt.Sprintf("%d rows, %d columns", d.file.Total, len(d.file.Columns)))
+			smallText(trf("%d rows, %d columns", d.file.Total, len(d.file.Columns)))
 		case d.file != nil:
-			smallText(fmt.Sprintf("Previewed %d rows, %d columns; total will be confirmed during import", len(d.file.Rows), len(d.file.Columns)))
+			smallText(trf("Previewed %d rows, %d columns; total will be confirmed during import", len(d.file.Rows), len(d.file.Columns)))
 		}
 	})
 	if d.path != "" {
@@ -222,37 +221,37 @@ func (d *tableImport) declareOptions(w *workspace) {
 func (d *tableImport) declareTarget(w *workspace) {
 	create, table, schema := d.create, d.table, d.at.Schema
 	ui.Row().FillWidth().Radius(6).Border(1, hairline).Pad(12).Gap(12).Children(func() {
-		titled("Target", func() {
+		titled(tr("Target"), func() {
 			ui.Row().FillWidth().Gap(8).Children(func() {
 				about := d.table
 				if about == "" {
-					about = "No table selected"
+					about = tr("No table selected")
 				}
 				if optionCard("Existing table", about, nil, !d.create).Height(67).Disabled(d.given == "" && len(d.tables) == 0).Clicked() {
 					d.create = false
 				}
-				if optionCard("Create table", "Infer columns from the file", nil, d.create).Height(67).Clicked() {
+				if optionCard("Create table", tr("Infer columns from the file"), nil, d.create).Height(67).Clicked() {
 					d.create = true
 				}
 			})
 		}).Basis(0).Grow(1.2).MinWidth(0)
 		if len(d.schemas) > 0 {
-			titled("Target Schema", func() {
+			titled(tr("Target Schema"), func() {
 				if d.given != "" {
 					shownValue(d.at.Schema)
 					return
 				}
-				choice("Target Schema", "Select schema", &d.at.Schema, d.schemas, itself)
+				choice(tr("Target Schema"), "Select schema", &d.at.Schema, d.schemas, itself)
 			}).Basis(0).Grow(1).MinWidth(0)
 		}
-		titled("Table name", func() {
+		titled(tr("Table name"), func() {
 			switch {
 			case d.create:
-				ui.TextField(&d.name, "Table name", "").FillWidth().Height(32).FontSize(12).Mono()
+				ui.TextField(&d.name, tr("Table name"), "").FillWidth().Height(32).FontSize(12).Mono()
 			case d.given != "":
 				shownValue(d.table)
 			default:
-				choice("Table name", "No table selected", &d.table, d.tables, itself)
+				choice(tr("Table name"), "No table selected", &d.table, d.tables, itself)
 			}
 		}).Basis(0).Grow(1.2).MinWidth(0)
 	})
@@ -280,9 +279,9 @@ func encodingName(encoding string) string { return textEncodingNames[encoding] }
 
 func (d *tableImport) declareEncoding() {
 	third("Encoding", func() {
-		fitting("Encoding", &d.options.Encoding, textEncodings, encodingName)
+		fitting("Encoding", &d.options.Encoding, textEncodings, func(encoding string) string { return tr(encodingName(encoding)) })
 		if d.options.Encoding == "auto" && d.file != nil && d.file.Encoding != nil {
-			ui.Text("Detected: " + encodingName(*d.file.Encoding)).FontSize(11).LineHeight(16.5).Color(mutedInk).Ellipsis()
+			ui.Text(trf("Detected: %s", tr(encodingName(*d.file.Encoding)))).FontSize(11).LineHeight(16.5).Color(mutedInk).Ellipsis()
 		}
 	})
 }
@@ -291,7 +290,7 @@ func (d *tableImport) declareTextOptions() {
 	o := &d.options
 	ui.Row().FillWidth().Gap(12).Children(func() {
 		d.declareEncoding()
-		third("Delimiter", func() { ui.TextField(&o.Delimiter, "Delimiter", "").FillWidth().Height(32).Mono() })
+		third("Delimiter", func() { ui.TextField(&o.Delimiter, tr("Delimiter"), "").FillWidth().Height(32).Mono() })
 		third("Decimal separator", func() { fitting("Decimal separator", &o.Decimal, []string{".", ","}, itself) })
 		third("Title row (0 for none)", func() { countField("Title row (0 for none)", &d.titleRow) })
 		third("Data start row", func() { countField("Data start row", &d.dataRow) })
@@ -314,7 +313,7 @@ func (d *tableImport) declareSheetOptions() {
 			if d.file != nil {
 				sheets = d.file.Sheets
 			}
-			fitting("Sheet", &o.Sheet, sheets, itself).Placeholder("First sheet")
+			fitting("Sheet", &o.Sheet, sheets, itself).Placeholder(tr("First sheet"))
 		})
 		third("Title row (0 for none)", func() { countField("Title row (0 for none)", &d.titleRow) })
 		third("Data start row", func() { countField("Data start row", &d.dataRow) })
@@ -341,8 +340,8 @@ func (d *tableImport) declareConflicts(w *workspace) {
 		choices = append(choices, conflictUpdate)
 	}
 	panel().Gap(6).Children(func() {
-		fieldLabel("On primary-key conflict")
-		choice("On primary-key conflict", "", &d.conflict, choices, func(policy string) string { return names[policy] })
+		fieldLabel(tr("On primary-key conflict"))
+		choice(tr("On primary-key conflict"), "", &d.conflict, choices, func(policy string) string { return tr(names[policy]) })
 		if keyless && !d.filling {
 			noteText("Updating conflicts requires primary-key metadata for the target table.")
 		}
@@ -354,7 +353,7 @@ func smallCheck(value *bool, label string) ui.Box {
 	line := ui.ToggleBase(value, label).Row().Height(16).Shrink(0).Gap(8).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 	return line.Children(func() {
 		tickBox(*value)
-		ui.Text(label).FontSize(12).LineHeight(16).Color(ink)
+		ui.Text(tr(label)).FontSize(12).LineHeight(16).Color(ink)
 	})
 }
 

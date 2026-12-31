@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
@@ -52,7 +51,7 @@ func (w *workspace) createSchema(at target) {
 	form := &w.admin.name
 	*form = nameForm{open: true, title: "Create Schema", hint: "Schema name", action: "Execute", width: 400, submit: func(name string) {
 		form.open = false
-		w.applyChange(at, createSchema, name, "", w.changed(fmt.Sprintf(`Schema "%s" created`, name), func() { w.sidebar.schemaChanged(at) }))
+		w.applyChange(at, createSchema, name, "", w.changed(trf(`Schema "%s" created`, name), func() { w.sidebar.schemaChanged(at) }))
 	}}
 }
 
@@ -68,7 +67,7 @@ func (w *workspace) renameForm(title, name string, rename func(value string, don
 				form.open, form.failure = true, err.Error()
 				return
 			}
-			w.toast(fmt.Sprintf(`"%s" renamed to "%s"`, name, value))
+			w.toast(trf(`"%s" renamed to "%s"`, name, value))
 			renamed()
 		})
 	}
@@ -133,9 +132,9 @@ func (w *workspace) editDatabaseComment(at target) {
 				}
 			}
 			w.admin.comment.show(w, commentForm{
-				title: fmt.Sprintf(`Edit Database Properties: "%s"`, at.Database), label: "Database comment", hint: "Enter database comment...",
+				title: trf(`Edit Database Properties: "%s"`, at.Database), label: "Database comment", hint: "Enter database comment...",
 				width: 460, at: at, change: commentDatabase, name: at.Database, value: comment,
-				message: fmt.Sprintf(`Database "%s" properties updated`, at.Database), saved: func() { w.databasesChanged(at.ConnectionID) },
+				message: trf(`Database "%s" properties updated`, at.Database), saved: func() { w.databasesChanged(at.ConnectionID) },
 			})
 		}
 	})
@@ -143,8 +142,8 @@ func (w *workspace) editDatabaseComment(at target) {
 
 func (w *workspace) editSchemaComment(at target, comment string) {
 	w.admin.comment.show(w, commentForm{
-		title: fmt.Sprintf(`Edit Comment: "%s"`, at.Schema), hint: "Enter schema comment...", width: 520, at: at, change: commentSchema,
-		name: at.Schema, value: comment, message: fmt.Sprintf(`Schema "%s" comment updated`, at.Schema),
+		title: trf(`Edit Comment: "%s"`, at.Schema), hint: "Enter schema comment...", width: 520, at: at, change: commentSchema,
+		name: at.Schema, value: comment, message: trf(`Schema "%s" comment updated`, at.Schema),
 		saved: func() { w.sidebar.schemaChanged(target{ConnectionID: at.ConnectionID, Database: at.Database}) },
 	})
 }
@@ -155,12 +154,12 @@ func (w *workspace) dropDatabase(at target) {
 	name := at.Database
 	w.changes.ask(w, changeQuestion{
 		at: target{ConnectionID: at.ConnectionID}, source: fromSidebar, subject: name, title: "Drop Database", action: "Drop Database",
-		message: fmt.Sprintf(`Are you sure you want to drop database "%s"? This will permanently delete the database and all its data.`, name),
+		message: trf(`Are you sure you want to drop database "%s"? This will permanently delete the database and all its data.`, name),
 		write: func() ([]string, error) {
 			sql, err := w.core.adminStatement(at, dropDatabase, name, "")
 			return []string{sql}, err
 		},
-		done: w.changed(fmt.Sprintf(`Database "%s" dropped`, name), func() {
+		done: w.changed(trf(`Database "%s" dropped`, name), func() {
 			w.closeTabsAt(at)
 			w.databasesChanged(at.ConnectionID)
 		}),
@@ -172,12 +171,12 @@ func (w *workspace) dropSchema(at target) {
 	on := target{ConnectionID: at.ConnectionID, Database: at.Database}
 	w.changes.ask(w, changeQuestion{
 		at: on, source: fromSidebar, subject: name, title: "Drop Schema", action: "Drop Schema",
-		message: fmt.Sprintf(`Are you sure you want to drop schema "%s"? This will permanently delete the schema and all its objects.`, name),
+		message: trf(`Are you sure you want to drop schema "%s"? This will permanently delete the schema and all its objects.`, name),
 		write: func() ([]string, error) {
 			sql, err := w.core.adminStatement(on, dropSchema, name, "")
 			return []string{sql}, err
 		},
-		done: w.changed(fmt.Sprintf(`Schema "%s" dropped`, name), func() { w.sidebar.schemaChanged(on) }),
+		done: w.changed(trf(`Schema "%s" dropped`, name), func() { w.sidebar.schemaChanged(on) }),
 	})
 }
 
@@ -191,7 +190,7 @@ func (w *workspace) openTemplate(at target, title string, change adminChange) {
 				w.reportOperation(err)
 				return
 			}
-			tab := w.openQuery(title, at, sql)
+			tab := w.openQuery(tr(title), at, sql)
 			tab.saved = "" // there is nothing yet that it could be the same as
 			if change == newView {
 				view := objectRequest{target: at, Name: "new_view", Kind: viewKind}

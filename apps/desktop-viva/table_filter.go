@@ -235,7 +235,7 @@ func (b *filterBuilder) declareButton() {
 
 // builderButton is a button that opens a builder, with how many of its rules are used.
 func builderButton(label string, icon gfx.Icon, count int) ui.Box {
-	button := ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Border(1, hairline).Center().Hover(ui.Look{}.Background(accent)).Children(func() {
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Border(1, hairline).Center().Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(mutedInk)
 	})
 	if count > 0 {
@@ -261,8 +261,8 @@ func (b *filterBuilder) declare() {
 					word = "OR"
 				}
 				ui.Row().FillWidth().Justify(ui.Center).Children(func() {
-					join := ui.ButtonBase("AND or OR").Height(20).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent))
-					join.Children(func() { ui.Text(word).FontSize(11).Weight(gfx.WeightMedium) })
+					join := ui.ButtonBase(tr("AND or OR")).Height(20).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent))
+					join.Children(func() { ui.Text(tr(word)).FontSize(11).Weight(gfx.WeightMedium) })
 					if join.Clicked() {
 						rule.Or = !rule.Or
 					}
@@ -295,7 +295,7 @@ func (b *filterBuilder) declare() {
 
 // declareGroups chooses the group of rules.
 func (b *filterBuilder) declareGroups() {
-	numbers, title := b.groups(), func(number int) string { return "Group " + strconv.Itoa(number) }
+	numbers, title := b.groups(), func(number int) string { return trf("Group %s", strconv.Itoa(number)) }
 	ui.Row().FillWidth().PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		b.lists.choice("group", "Filter group", title(b.group), "", 96, len(numbers) > 1, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 			for _, number := range numbers {
@@ -337,11 +337,11 @@ func (b *filterBuilder) declareRule(rule *filterRule) (removed bool) {
 		b.lists.columnChoice(b.table, name("column"), rule.Column, "Column", builderColumnWidth, enabled, func(column string) {
 			rule.Column, b.focus = column, rule.number
 		})
-		b.lists.choice(name("mode"), "Comparison", filterModes[rule.Mode], "", builderModeWidth, enabled, ui.PopoverSpec{Width: 284, Align: ui.Start, Padding: 4}, func() {
+		b.lists.choice(name("mode"), "Comparison", tr(filterModes[rule.Mode]), "", builderModeWidth, enabled, ui.PopoverSpec{Width: 284, Align: ui.Start, Padding: 4}, func() {
 			ui.Scroll().FillWidth().MaxHeight(320).Children(func() {
 				for i, mode := range b.table.info.Filters {
 					ui.KeyInt(i)
-					if b.lists.listItem(filterModes[mode], ink, mode == rule.Mode) {
+					if b.lists.listItem(tr(filterModes[mode]), ink, mode == rule.Mode) {
 						rule.Mode, b.focus = mode, rule.number
 					}
 				}
@@ -351,7 +351,7 @@ func (b *filterBuilder) declareRule(rule *filterRule) (removed bool) {
 		ui.Row().Basis(0).Grow(1).MinWidth(builderValueWidth).Gap(6).Children(func() {
 			switch {
 			case rule.takesNothing():
-				ui.Text("No value needed").FontSize(12).Color(mutedInk).PadX(4)
+				ui.Text(tr("No value needed")).FontSize(12).Color(mutedInk).PadX(4)
 			case !below:
 				b.declareValue(rule, &rule.Value, "Value", true)
 				b.offer(name("values"), rule, &rule.Value)
@@ -381,7 +381,7 @@ func (b *filterBuilder) declareRule(rule *filterRule) (removed bool) {
 		})
 	case rule.takesList():
 		ui.Row().FillWidth().Gap(6).Children(func() {
-			area := ui.TextArea(&rule.Value, "Values", "Values (comma or newline separated)").Basis(0).Grow(1).Height(52).FontSize(12).Disabled(!enabled)
+			area := ui.TextArea(&rule.Value, tr("Values"), tr("Values (comma or newline separated)")).Basis(0).Grow(1).Height(52).FontSize(12).Disabled(!enabled)
 			b.takeFocus(area, rule)
 			b.offer(name("values"), rule, &rule.Value)
 		})
@@ -397,7 +397,7 @@ func (b *filterBuilder) offer(name string, rule *filterRule, text *string) {
 }
 
 func (b *filterBuilder) declareValue(rule *filterRule, text *string, label string, first bool) {
-	field := ui.TextFieldBase(text, label, label).Basis(0).Grow(1).Height(builderControl).PadX(10).Radius(6).FontSize(12).
+	field := ui.TextFieldBase(text, tr(label), tr(label)).Basis(0).Grow(1).Height(builderControl).PadX(10).Radius(6).FontSize(12).
 		Border(1, hairline).Focused(ui.Look{}.Border(ring)).Disabled(rule.off)
 	if first {
 		b.takeFocus(field, rule)
@@ -416,7 +416,7 @@ func (b *filterBuilder) takeFocus(field ui.Box, rule *filterRule) {
 
 func builderHeading(title, clear string, cleared func()) {
 	ui.Row().FillWidth().Height(builderControl).Items(ui.Center).Children(func() {
-		ui.Text(title).FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+		ui.Text(tr(title)).FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 		if builderCommand(clear, &lucide.Trash2).Clicked() {
 			ui.After(cleared)
 		}
@@ -424,15 +424,15 @@ func builderHeading(title, clear string, cleared func()) {
 }
 
 func builderEmpty(text string) {
-	ui.Row().FillWidth().PadY(12).Radius(6).Border(1, hairline).Justify(ui.Center).Children(func() { ui.Text(text).FontSize(12).Color(mutedInk) })
+	ui.Row().FillWidth().PadY(12).Radius(6).Border(1, hairline).Justify(ui.Center).Children(func() { ui.Text(tr(text)).FontSize(12).Color(mutedInk) })
 }
 
 func builderCommand(label string, icon *gfx.Icon) ui.Box {
-	return ui.ButtonBase(label).Height(builderControl).Shrink(0).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Children(func() {
+	return ui.ButtonBase(tr(label)).Height(builderControl).Shrink(0).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Children(func() {
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(ink)
 		}
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium)
 	})
 }
 
@@ -452,25 +452,25 @@ func builderApply(label string, ready bool) ui.Box {
 	if !ready {
 		fill.Alpha *= 0.5
 	}
-	return ui.ButtonBase(label).Height(builderControl).Shrink(0).PadX(12).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!ready).Children(func() {
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+	return ui.ButtonBase(tr(label)).Height(builderControl).Shrink(0).PadX(12).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!ready).Children(func() {
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
 	})
 }
 
 func builderIcon(label string, icon gfx.Icon, enabled bool) ui.Box {
-	return ui.ButtonBase(label).Size(builderControl, builderControl).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).Disabled(!enabled).Children(func() {
+	return ui.ButtonBase(tr(label)).Size(builderControl, builderControl).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).Disabled(!enabled).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(faint(ink, enabled))
 	})
 }
 
 // choice is a button of a builder with a list behind it. It shows text, or a hint.
 func (l *lists) choice(name, label, text, hint string, width float32, enabled bool, spec ui.PopoverSpec, body func()) {
-	button := ui.ButtonBase(label).Width(width).Shrink(0).Height(builderControl).PadX(9).Gap(4).Radius(6).Border(1, hairline).Items(ui.Center).Justify(ui.Start).
+	button := ui.ButtonBase(tr(label)).Width(width).Shrink(0).Height(builderControl).PadX(9).Gap(4).Radius(6).Border(1, hairline).Items(ui.Center).Justify(ui.Start).
 		Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(!enabled)
 	button.Children(func() {
 		shown, color := text, ink
 		if text == "" {
-			shown, color = hint, mutedInk
+			shown, color = tr(hint), mutedInk
 		}
 		ui.Text(shown).FontSize(12).Color(faint(color, enabled)).Ellipsis().Basis(0).Grow(1)
 		ui.Icon(lucide.ChevronDown).Size(14, 14).Color(faint(mutedInk, enabled))
@@ -482,7 +482,7 @@ func (l *lists) choice(name, label, text, hint string, width float32, enabled bo
 // comment.
 func (l *lists) columnChoice(t *tablePage, name, chosen, hint string, width float32, enabled bool, choose func(column string)) {
 	l.choice(name, "Column", chosen, hint, width, enabled, ui.PopoverSpec{Width: 240, Align: ui.Start, Padding: 4}, func() {
-		field := ui.TextField(&l.query, "Search columns...", "Search columns...").Icon(lucide.Search).FillWidth().Height(28).FontSize(12).AutoFocus()
+		field := ui.TextField(&l.query, tr("Search columns..."), tr("Search columns...")).Icon(lucide.Search).FillWidth().Height(28).FontSize(12).AutoFocus()
 		search, first, picked := strings.ToLower(strings.TrimSpace(l.query.Text())), "", ""
 		ui.Scroll().FillWidth().MaxHeight(260).MarginTop(4).Children(func() {
 			for i, column := range t.info.Table.Columns {
@@ -499,7 +499,7 @@ func (l *lists) columnChoice(t *tablePage, name, chosen, hint string, width floa
 			}
 		})
 		if first == "" {
-			ui.Text("No matching columns").FontSize(12).Color(mutedInk).Pad(8)
+			ui.Text(tr("No matching columns")).FontSize(12).Color(mutedInk).Pad(8)
 		}
 		if field.Submitted() && first != "" {
 			picked, l.open = first, ""

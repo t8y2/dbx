@@ -105,14 +105,14 @@ func (p *resultPane) declareChart(current *statementResult) {
 		switch c.problem {
 		case noTimes:
 			ui.Column().Fill().Gap(12).Items(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Wrap("The current X column has no recognizable time values, so the time axis cannot be shown. Pick another column or switch X back to category.").
+				ui.Wrap(tr("The current X column has no recognizable time values, so the time axis cannot be shown. Pick another column or switch X back to category.")).
 					FontSize(14).LineHeight(20).Color(mutedInk).TextCenter().MaxWidth(900)
-				if textButton("Back to category", outlineButton, nil).Background(muted).Clicked() {
+				if textButton(tr("Back to category"), outlineButton, nil).Background(muted).Clicked() {
 					c.time = false
 				}
 			})
 		case tooManyGroups:
-			centered(fmt.Sprintf("Groups and Y columns produce more than %d series. Reduce the number of groups or Y columns.", maxChartSeries))
+			centered(trf("Groups and Y columns produce more than %d series. Reduce the number of groups or Y columns.", maxChartSeries))
 		case noChartProblem:
 			spec := c.spec
 			spec.Label, spec.Values, spec.Markers, spec.Step, spec.Smooth = "Chart", looks.Values, looks.Markers, looks.Step, c.smoothed()
@@ -129,7 +129,7 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 	if oneRow || len(groupable) > 0 {
 		height = 40
 	}
-	quiet := func(text string) { ui.Text(text).FontSize(12).Color(mutedInk).Shrink(0) }
+	quiet := func(text string) { ui.Text(tr(text)).FontSize(12).Color(mutedInk).Shrink(0) }
 	divide := func(height float32) { ui.Row().Width(1).Height(height).Background(hairline).Shrink(0) }
 	name := func(column int) string { return chartLabel(result.Columns, column) }
 	ui.Row().FillWidth().Height(height).Shrink(0).PadX(12).Gap(12).Items(ui.Center).Background(barFill).Children(func() {
@@ -199,7 +199,7 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 				}
 				if column, ok := chartSelect(&c.menus.group, "Group by column", c.group, append([]int{-1}, groupable...), func(column int) string {
 					if column < 0 {
-						return "No grouping"
+						return tr("No grouping")
 					}
 					return name(column)
 				}); ok {
@@ -224,8 +224,8 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 }
 
 func chartButton(label string, on bool) ui.Box {
-	button := ui.ButtonBase(label).Height(24).PadX(9).Shrink(0).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).
-		Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium) })
+	button := ui.ButtonBase(tr(label)).Height(24).PadX(9).Shrink(0).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).
+		Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium) })
 	if on {
 		button.Background(muted)
 	}
@@ -234,7 +234,7 @@ func chartButton(label string, on bool) ui.Box {
 
 // chartTrigger is a button that opens a list, with what is chosen.
 func chartTrigger(name, chosen string, weight float32) ui.Box {
-	return ui.ButtonBase(name).Height(24).MaxWidth(192).PadX(6).Gap(6).Shrink(0).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+	return ui.ButtonBase(tr(name)).Height(24).MaxWidth(192).PadX(6).Gap(6).Shrink(0).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Text(chosen).FontSize(12).Weight(weight).Ellipsis().Shrink(1)
 		ui.Icon(ChevronDown).Size(16, 16).Color(mutedInk)
 	})
@@ -266,20 +266,20 @@ func (c *chartPane) declareSettings(w *workspace, looks chartLooks) {
 		c.smooth = new(bool)
 		*c.smooth = c.round
 	}
-	dismissed, closed := dialog{title: "Settings", width: 448}.declare(func() {
+	dismissed, closed := dialog{title: tr("Settings"), width: 448}.declare(func() {
 		row := func(label string, control func()) {
 			ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
-				ui.Text(label).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
+				ui.Text(tr(label)).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
 				control()
 			})
 		}
 		note := func(text string) {
-			ui.Wrap(text).FontSize(11).LineHeight(18).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(text)).FontSize(11).LineHeight(18).Color(mutedInk).FillWidth()
 		}
 		ui.Column().FillWidth().Gap(16).Children(func() {
 			row("X-Axis Type", func() {
 				if c.named {
-					ui.Text("Category").FontSize(14).Color(faint(ink, false))
+					ui.Text(tr("Category")).FontSize(14).Color(faint(ink, false))
 					return
 				}
 				axisChoice("X-Axis Type", &c.time, []bool{false, true}, map[bool]string{false: "Category", true: "Time"})
@@ -296,7 +296,7 @@ func (c *chartPane) declareSettings(w *workspace, looks chartLooks) {
 			row("Y-Axis Type", func() {
 				axisChoice("Y-Axis Type", &c.log, []bool{false, true}, map[bool]string{false: "Linear", true: "Logarithmic"})
 			})
-			flip := func(label string, on *bool) ui.Box { return ui.Switch(on, "").Label(label).Size(32, 18) }
+			flip := func(label string, on *bool) ui.Box { return ui.Switch(on, "").Label(tr(label)).Size(32, 18) }
 			row("Smooth Line", func() {
 				if looks.Step { // steps are not rounded
 					flip("Smooth Line", new(bool)).Disabled(true)
@@ -320,5 +320,5 @@ func (c *chartPane) declareSettings(w *workspace, looks chartLooks) {
 }
 
 func axisChoice[T comparable](label string, value *T, choices []T, names map[T]string) {
-	ui.Select(value, choices, func(choice T) string { return names[choice] }).Label(label).Width(128).Height(32).Shrink(0)
+	ui.Select(value, choices, func(choice T) string { return tr(names[choice]) }).Label(tr(label)).Width(128).Height(32).Shrink(0)
 }

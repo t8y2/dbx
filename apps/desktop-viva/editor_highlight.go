@@ -1,10 +1,12 @@
 package main
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/vivaui/viva/components"
+	textedit "github.com/vivaui/viva/text"
 )
 
 // highlighter colors a document. It reads the whole text once after each change,
@@ -15,6 +17,7 @@ type highlighter struct {
 	tokens  []token
 	inks    []codeInk // one for each token
 	lines   []int     // where each line starts
+	wrong   []textedit.Span
 }
 
 func (h *highlighter) update(d *dialect, text string) {
@@ -79,9 +82,13 @@ func (h *highlighter) line(_ string, index int, line string, runs []components.C
 	end := start + len(line)
 	first := sort.Search(len(h.tokens), func(i int) bool { return h.tokens[i].End > start })
 	for i := first; i < len(h.tokens) && h.tokens[i].Start < end; i++ {
-		if h.inks[i] != plainInk {
+		color, colored := codeColors[h.inks[i]], h.inks[i] != plainInk
+		if slices.ContainsFunc(h.wrong, func(span textedit.Span) bool { return span.Start < h.tokens[i].End && h.tokens[i].Start < span.End }) {
+			color, colored = failedFill, true
+		}
+		if colored {
 			runs = append(runs, components.CodeEditorRun{
-				Start: max(h.tokens[i].Start, start) - start, End: min(h.tokens[i].End, end) - start, Color: codeColors[h.inks[i]],
+				Start: max(h.tokens[i].Start, start) - start, End: min(h.tokens[i].End, end) - start, Color: color,
 			})
 		}
 	}

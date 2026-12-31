@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -35,7 +34,8 @@ func TestTextsAreThoseOfTheWebClient(t *testing.T) {
 		t.Error(got)
 	}
 	for got, want := range map[string]string{
-		Format("Refresh (%s)", "F5"): "刷新 (F5)", Text("Copy Name · Name"): "复制名称 · 名称", Format("Theme: %s", "x"): "主题: x", Text("New Group..."): "新建分组...",
+		Format("Refresh (%s)", "F5"): "刷新 (F5)", Text("Copy Name · Name"): "复制名称 · 名称", Format("Theme: %s", "x"): "主题: x", Text("New Group..."): "新建分组...", Text("Failed to save SQL: "): "保存 SQL 失败：",
+		Format("Execute procedure %q? You can fill or adjust parameter values first.", "p"): `确认执行存储过程「p」？可先补充或调整参数值。`, Text("copy value"): "复制值", Text(" · Cancel"): " · 取消", Text("TEXT"): "TEXT",
 	} {
 		if got != want {
 			t.Errorf("%q is not %q", got, want)
@@ -71,6 +71,9 @@ func TestTablesFitTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, language := range Languages[1:] {
+		if words := dates[language.Code]; words.Months[11] == "" || words.Weekdays[6] == "" || !strings.Contains(words.Title, "{month}") {
+			t.Errorf("%s has no words for a calendar", language.Code)
+		}
 		translated, err := lines(language.Code)
 		if err != nil || len(translated) != len(english) {
 			t.Fatal(language.Code, len(translated), len(english), err)
@@ -118,26 +121,6 @@ func TestTablesAreMadeFromTheLocaleFiles(t *testing.T) {
 		for _, use := range regexp.MustCompile(`\btrIn\("([^"]+)"`).FindAllSubmatch(data, -1) {
 			if !slices.Contains(english, name+string(use[1])) {
 				t.Errorf("%s: %s is not in the tables: run node apps/desktop-viva/language/make.mjs", source, use[1])
-			}
-		}
-	}
-}
-
-// It fails for nothing: a text can be the same in all languages. Run it with -v.
-func TestListTextsWithoutTranslation(t *testing.T) {
-	use(t, "zh-CN")
-	Missed = func(english string) { t.Logf("%q", strings.ReplaceAll(english, value, "{}")) }
-	defer func() { Missed = nil }()
-	texts := regexp.MustCompile("\\btrf?\\((\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`)[,)]")
-	sources, _ := filepath.Glob("../*.go")
-	seen := map[string]bool{}
-	for _, source := range sources {
-		data, _ := os.ReadFile(source)
-		for _, found := range texts.FindAllSubmatch(data, -1) {
-			text, err := strconv.Unquote(string(found[1]))
-			if err == nil && !seen[text] && !strings.HasSuffix(source, "_test.go") {
-				seen[text] = true
-				current.Load().format(text)
 			}
 		}
 	}

@@ -57,7 +57,7 @@ func (d *cellDetail) declare(p *resultPane, current *statementResult) {
 		switch {
 		case !any:
 			ui.Column().FillWidth().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Text("Select a cell to view its value.").FontSize(12).Color(mutedInk)
+				ui.Text(tr("Select a cell to view its value.")).FontSize(12).Color(mutedInk)
 			})
 		case d.editor && set.canEdit(cell):
 			d.declareEditor(p, set, cell)
@@ -68,12 +68,12 @@ func (d *cellDetail) declare(p *resultPane, current *statementResult) {
 }
 
 func (d *cellDetail) tab(label string, editor bool) {
-	tab := ui.ButtonBase(label).Basis(0).Grow(1).FillHeight().Radius(4).Items(ui.Center).Justify(ui.Center)
+	tab := ui.ButtonBase(tr(label)).Basis(0).Grow(1).FillHeight().Radius(4).Items(ui.Center).Justify(ui.Center)
 	tint := mutedInk
 	if d.editor == editor {
 		tab, tint = tab.Background(paper).Border(1, hairline), ink
 	}
-	tab.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint) })
+	tab.Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(tint) })
 	if tab.Clicked() {
 		d.editor, d.version = editor, -1
 	}
@@ -84,13 +84,13 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 	v := set.at(cell)
 	comment := column.Note
 	if comment == "" {
-		comment = "No comment"
+		comment = tr("No comment")
 	}
 	ui.Column().FillWidth().Basis(0).Grow(1).PadX(12).PadY(10).Gap(8).Children(func() {
 		ui.Row().FillWidth().Shrink(0).Pad(8).Gap(12).Radius(4).Border(1, hairline).Background(barFill).Children(func() {
 			fact := func(grow float32, label, text string, tint gfx.Color) {
 				ui.Column().Basis(0).Grow(grow).Gap(4).Children(func() {
-					ui.Text(label).FontSize(12).Color(mutedInk)
+					ui.Text(tr(label)).FontSize(12).Color(mutedInk)
 					ui.Text(text).FontSize(12).Color(tint).Ellipsis()
 				})
 			}
@@ -102,11 +102,11 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 			fact(1, "Comment", comment, ink)
 		})
 		ui.Row().FillWidth().Height(20).Items(ui.Center).Children(func() {
-			ui.Text("Value").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Value")).FontSize(12).Color(mutedInk)
 			ui.Spacer()
 			if iconButton("Copy value", lucide.Copy).Clicked() {
 				_ = page.WriteClipboardText(v.text)
-				p.say("Copied")
+				p.say(tr("Copied"))
 			}
 		})
 		ui.Scroll().FillWidth().Basis(0).Grow(1).Radius(4).Border(1, hairline).Background(barFill).Children(func() {
@@ -118,7 +118,7 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 	d.declareCommands(set, cell, func() {
 		if resultButton("Copy Column Name", lucide.Copy, ink).Clicked() {
 			_ = page.WriteClipboardText(column.Title)
-			p.say("Copied")
+			p.say(tr("Copied"))
 		}
 	})
 }
@@ -136,7 +136,7 @@ func (d *cellDetail) declareEditor(p *resultPane, set *resultSet, cell datagrid.
 		d.field.SetText(d.filled)
 	}
 	ui.Column().FillWidth().Basis(0).Grow(1).PadX(12).PadTop(10).Children(func() {
-		ui.TextArea(&d.field, "Value Editor", "").FillWidth().Basis(0).Grow(1).FontSize(13).FontFace(gridFace).OnKey(func(event gfx.KeyEvent) gfx.EventResult {
+		ui.TextArea(&d.field, tr("Value Editor"), "").FillWidth().Basis(0).Grow(1).FontSize(13).FontFace(gridFace).OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 			if event.Key != gfx.KeyEscape {
 				return gfx.EventResult{}
 			}
@@ -164,7 +164,7 @@ func (d *cellDetail) declareEncode(p *resultPane, set *resultSet, cell datagrid.
 		return
 	}
 	if len(text) > mostEncoded {
-		p.say("The encoded text exceeds " + byteSize(mostEncoded) + " and was not converted.")
+		p.say(trf("The encoded text exceeds %s and was not converted.", byteSize(mostEncoded)))
 		return
 	}
 	d.held = false

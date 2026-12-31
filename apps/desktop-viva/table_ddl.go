@@ -273,7 +273,7 @@ func (v *ddlView) declareSteps(search string) {
 	ui.Row().Width(36).Justify(ui.Center).Children(func() { ui.Text(count).FontSize(11).FontFace(gridFace).Color(mutedInk) })
 	none := len(v.matches) == 0
 	step := func(label string, icon gfx.Icon, by int) {
-		button := ui.ButtonBase(label).Size(28, 28).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).Disabled(none)
+		button := ui.ButtonBase(tr(label)).Size(28, 28).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).Disabled(none)
 		button.Children(func() { ui.Icon(icon).Size(16, 16).Color(faint(ink, !none)) })
 		if button.Clicked() {
 			v.step(by)

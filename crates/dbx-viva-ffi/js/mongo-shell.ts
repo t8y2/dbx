@@ -1,6 +1,7 @@
 // What the web client makes of the commands of the MongoDB shell, for mongo_shell.rs. The
 // rules are those of queryStore.ts and useQueryEditorCompletion.ts. See build-mongo.mjs.
 import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
+import { buildMongoSyntaxDiagnostics } from "@/lib/mongo/mongoSyntaxDiagnostics";
 import {
   buildMongoCompletionItemsFromContext,
   foldMongoKeySeparator,
@@ -154,3 +155,15 @@ export function formatShell({ sql, anchor, head, settings }: { sql: string; anch
 
 /** SQL as commands of the shell. */
 export const translate = ({ sql }: { sql: string }) => translateMongoSqlScript(sql);
+
+/** What is wrong with the commands, and which change more than they may be meant to. */
+export function problems({ text, cursor }: { text: string; cursor: number }) {
+  const lines = text.split("\n");
+  const starts = [0];
+  for (const line of lines) starts.push(starts[starts.length - 1] + line.length + 1);
+  return buildMongoSyntaxDiagnostics(text, cursor).flatMap(({ span, message, severity }) => {
+    const from = starts[span.start_line - 1] + span.start_column - 1;
+    const to = starts[span.end_line - 1] + Math.min(span.end_column, lines[span.end_line - 1].length); // the last column is in it
+    return from < to ? [{ from, to, message, error: severity === "error" }] : [];
+  });
+}

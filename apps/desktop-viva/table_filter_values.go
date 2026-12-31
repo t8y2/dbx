@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,8 +35,8 @@ const typingPause = 300 * time.Millisecond
 
 // declareButton is the button beside the value of a rule. text is where a value goes.
 func (v *ruleValues) declareButton(name string, r *filterRule, text *string) {
-	button := ui.ButtonBase("Database value filter").Size(builderControl, builderControl).Shrink(0).Radius(6).Border(1, hairline).Center().
-		Hover(ui.Look{}.Background(accent)).Tooltip("Database value filter").Disabled(r.off)
+	button := ui.ButtonBase(tr("Database value filter")).Size(builderControl, builderControl).Shrink(0).Radius(6).Border(1, hairline).Center().
+		Hover(ui.Look{}.Background(accent)).Tooltip(tr("Database value filter")).Disabled(r.off)
 	button.Children(func() { ui.Icon(lucide.Database).Size(14, 14).Color(faint(ink, !r.off)) })
 	lists := &v.builder.lists
 	lists.declareList(button, name, ui.PopoverSpec{Width: 320, Align: ui.End, NoPadding: true}, func() {
@@ -141,13 +140,13 @@ func (v *ruleValues) declare(r *filterRule, text *string) {
 	}
 	ui.Row().FillWidth().Height(28).Shrink(0).PadX(10).Items(ui.Center).Background(barFill).Children(func() {
 		const label = "Get values from current page"
-		ui.Text(label).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
+		ui.Text(tr(label)).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
 		settingSwitch(label, &v.fromPage, 24, 14)
 	})
 	rule()
 	ui.Row().FillWidth().Height(40).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk)
-		ui.TextFieldBase(&v.builder.lists.query, "Search values...", "Search values...").Basis(0).Grow(1).FontSize(12).AutoFocus()
+		ui.TextFieldBase(&v.builder.lists.query, tr("Search values..."), tr("Search values...")).Basis(0).Grow(1).FontSize(12).AutoFocus()
 	})
 	rule()
 	ui.Row().FillWidth().Height(25).Shrink(0).PadX(8).Gap(12).Items(ui.Center).Background(barFill).Children(func() {
@@ -160,8 +159,8 @@ func (v *ruleValues) declare(r *filterRule, text *string) {
 				}
 			}
 		}
-		ui.Text("Value").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Basis(0).Grow(1)
-		ui.Text("Count").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(tr("Value")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Basis(0).Grow(1)
+		ui.Text(tr("Count")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 	})
 	rule()
 	v.declareState(len(options))
@@ -207,17 +206,17 @@ func (v *ruleValues) declareState(found int) {
 	switch {
 	case v.fromPage:
 	case v.asking:
-		note = "Loading values..."
+		note = tr("Loading values...")
 	case v.problem != "":
 		note = v.problem
 	case v.limited:
-		note = fmt.Sprintf("Showing first %d values", len(v.options))
+		note = trf("Showing first %d values", len(v.options))
 	}
 	if note != "" {
 		ui.Row().FillWidth().Height(24).Shrink(0).PadX(8).Items(ui.Center).Children(func() { ui.Text(note).FontSize(11).Color(mutedInk).Ellipsis() })
 		rule()
 	} else if found == 0 {
-		ui.Row().FillWidth().PadY(24).Justify(ui.Center).Children(func() { ui.Text("No matches").FontSize(12).Color(mutedInk) })
+		ui.Row().FillWidth().PadY(24).Justify(ui.Center).Children(func() { ui.Text(tr("No matches")).FontSize(12).Color(mutedInk) })
 	}
 }
 

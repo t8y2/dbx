@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/components"
@@ -58,31 +57,31 @@ func (q *sourceQuestion) declare() {
 	}
 	cancelID := dialogPart("source question", "cancel")
 	cancel, agreed := false, false
-	box := dialog{title: "Confirm Object Source Changes", width: 512, focus: cancelID}
+	box := dialog{title: tr("Confirm Object Source Changes"), width: 512, focus: cancelID}
 	if q.preview {
 		box.width = 1024
 	}
 	dismissed, closed := box.declare(func() {
 		ui.Column().FillWidth().Gap(16).Children(func() {
-			ui.Wrap("Submit changes to " + q.subject + " in the database?").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(trf("Submit changes to %s in the database?", q.subject)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			counts := ui.Flow()
 			if q.preview {
 				counts = ui.Row()
 			}
 			counts.FillWidth().PadX(12).PadY(8).Gap(8).Radius(8).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Items(ui.Center).Children(func() {
-				ui.Text("Changes:").FontSize(12).Color(mutedInk)
-				countBadge(fmt.Sprintf("+%d added", q.added), emerald, newLineInk)
-				countBadge(fmt.Sprintf("~%d modified", q.modified), amber500, changedLineInk)
-				countBadge(fmt.Sprintf("-%d deleted", q.removed), rose, goneLineInk)
+				ui.Text(tr("Changes:")).FontSize(12).Color(mutedInk)
+				countBadge(trf("+%d added", q.added), emerald, newLineInk)
+				countBadge(trf("~%d modified", q.modified), amber500, changedLineInk)
+				countBadge(trf("-%d deleted", q.removed), rose, goneLineInk)
 				label, icon := "Preview Changes", lucide.ChevronDown
 				if q.preview {
 					ui.Spacer()
 					label, icon = "Hide Diff", lucide.ChevronUp
 				}
-				toggle := ui.ButtonBase(label).Height(28).PadX(10).Gap(6).Radius(6).Border(1, hairline).Background(raised).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+				toggle := ui.ButtonBase(tr(label)).Height(28).PadX(10).Gap(6).Radius(6).Border(1, hairline).Background(raised).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 				toggle.Children(func() {
 					ui.Icon(lucide.FileText).Size(14, 14).Color(ink)
-					ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+					ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 					ui.Icon(icon).Size(14, 14).Color(ink)
 				})
 				if toggle.Clicked() {
@@ -94,7 +93,7 @@ func (q *sourceQuestion) declare() {
 					ui.Row().FillWidth().Height(28).Background(muted.WithAlpha(muted.Alpha * 0.4)).DrawOver(drawLowerEdge).Children(func() {
 						for _, side := range []string{"Original Source", "Modified Source"} {
 							ui.Row().Basis(0).Grow(1).FillHeight().PadX(12).Items(ui.Center).Children(func() {
-								ui.Text(side).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+								ui.Text(tr(side)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 							})
 						}
 					})
@@ -109,8 +108,8 @@ func (q *sourceQuestion) declare() {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		agreed = textButton("Confirm & Save", primaryButton, nil).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		agreed = textButton(tr("Confirm & Save"), primaryButton, nil).Clicked()
 	})
 	if cancel || agreed || dismissed || closed {
 		q.open = false

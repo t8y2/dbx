@@ -267,7 +267,7 @@ func formatSize(bytes *int64) string {
 	} else if size >= 10 {
 		decimals = 1
 	}
-	return strconv.FormatFloat(size, 'f', decimals, 64) + " " + units[unit]
+	return strconv.FormatFloat(size, 'f', decimals, 64) + " " + tr(units[unit])
 }
 
 // text is what the row shows in a column.
@@ -276,7 +276,7 @@ func (r *objectRow) text(column objectColumn) string {
 	case objectNameColumn:
 		return r.label
 	case objectTypeColumn:
-		return objectKindNames[r.Kind]
+		return tr(objectKindNames[r.Kind])
 	case rowsColumn:
 		return formatCount(r.rows)
 	case sizeColumn:

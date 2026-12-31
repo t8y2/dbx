@@ -128,16 +128,16 @@ func (d *tableDump) export(w *workspace) {
 			task.share = float32(progress.Rows) / float32(*progress.Total)
 			task.counts = grouped(progress.Rows) + " / " + grouped(*progress.Total)
 		} else {
-			task.counts = grouped(progress.Rows) + " rows"
+			task.counts = trf("%s rows", grouped(progress.Rows))
 		}
 	}, func() {
 		switch task.state {
 		case taskDone:
 			w.tasks.say(w, "Exported", path)
 		case taskFailed:
-			w.toaster.Show("Export failed: "+task.failure, "", ui.ToastError)
+			w.toaster.Show(trf("Export failed: %s", task.failure), "", ui.ToastError)
 		case taskCancelled:
-			task.detail = func() { smallText("No file was written.") }
+			task.detail = func() { smallText(tr("No file was written.")) }
 		}
 	})
 }
@@ -147,12 +147,12 @@ func (w *workspace) declareTableExport() {
 	if !d.open {
 		return
 	}
-	frame := dialog{title: "Export Options", width: 384, compact: true, stays: true}
+	frame := dialog{title: tr("Export Options"), width: 384, compact: true, stays: true}
 	switch d.format {
 	case "sql":
-		frame.title, frame.width = "SQL INSERT Export Mode", 448
+		frame.title, frame.width = tr("SQL INSERT Export Mode"), 448
 	case "csv", "json":
-		frame.title, frame.width = "Export "+strings.ToUpper(d.format), 448
+		frame.title, frame.width = trf("Export %s", strings.ToUpper(d.format)), 448
 	}
 	frame.focus = dialogPart("table export", "confirm")
 	confirmed, cancelled := false, false
@@ -172,8 +172,8 @@ func (w *workspace) declareTableExport() {
 		})
 	}, func() {
 		ui.Spacer()
-		cancelled = textButton("Cancel", outlineButton, nil).Clicked()
-		confirmed = textButton("Confirm", primaryButton, nil).Hit(frame.focus, "Confirm").Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		confirmed = textButton(tr("Confirm"), primaryButton, nil).Hit(frame.focus, tr("Confirm")).Clicked()
 	})
 	if confirmed {
 		ui.After(func() { d.export(w) })
@@ -183,15 +183,15 @@ func (w *workspace) declareTableExport() {
 }
 
 func (d *tableDump) declareInsert() {
-	ui.Text("Choose how rows are written to the SQL INSERT file:").FontSize(14).LineHeight(20).Color(mutedInk)
+	ui.Text(tr("Choose how rows are written to the SQL INSERT file:")).FontSize(14).LineHeight(20).Color(mutedInk)
 	card := func(single bool, label, about string) {
 		card := ui.RadioBase(&d.single, single, label).Row().FillWidth().Pad(12).Gap(12).Radius(6).Border(1, hairline).Justify(ui.Start).
 			Items(ui.Start).Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.5))).Focus(focusLook())
 		card.Children(func() {
 			radioDisc(d.single == single, 16).MarginTop(2)
 			ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-				ui.Text(label).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
-				ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Text(tr(label)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+				ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			})
 		})
 	}
@@ -201,7 +201,7 @@ func (d *tableDump) declareInsert() {
 
 func (d *tableDump) declareWorkbook() {
 	quiet := func(text string) {
-		ui.Wrap(text).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		ui.Wrap(tr(text)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}
 	if d.commented() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
@@ -209,11 +209,11 @@ func (d *tableDump) declareWorkbook() {
 			for mode, label := range headerModes {
 				ui.KeyInt(mode)
 				radioLine(&d.header, headerMode(mode), label, 16, func() ui.Box {
-					return ui.Wrap(label).FontSize(14).LineHeight(20).Color(ink).Basis(0).Grow(1)
+					return ui.Wrap(tr(label)).FontSize(14).LineHeight(20).Color(ink).Basis(0).Grow(1)
 				}).FillWidth()
 			}
 			if d.header == twoRowHeader {
-				ui.Wrap("Row 1 keeps the column names, row 2 lists the comments, and data starts at row 3 — delete the comment row before re-importing to match the column names.").
+				ui.Wrap(tr("Row 1 keeps the column names, row 2 lists the comments, and data starts at row 3 — delete the comment row before re-importing to match the column names.")).
 					FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			}
 		})
@@ -235,19 +235,19 @@ func (d *tableDump) declareAdvanced() {
 		summary := ui.DisclosureBase(&d.advanced, "Advanced settings").Row().Height(20).MarginTop(12).Gap(5).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 		summary.Children(func() {
 			disclosureMark(d.advanced)
-			ui.Text("Advanced settings").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Advanced settings")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
 			if batch != d.usual {
-				ui.Text(grouped(batch) + " rows per batch").FontSize(14).Color(mutedInk).MarginLeft(3)
+				ui.Text(trf("%s rows per batch", grouped(batch))).FontSize(14).Color(mutedInk).MarginLeft(3)
 			}
 		})
 		if !d.advanced {
 			return
 		}
 		ui.Row().FillWidth().MarginTop(12).Items(ui.Center).Gap(4).Children(func() {
-			ui.Text("Export batch size").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Export batch size")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 			helpMark("Rows fetched per batch when exporting data (100-100000).")
 			ui.Spacer()
-			ui.TextField(&d.batch, "Export batch size", "").Width(112).Height(32)
+			ui.TextField(&d.batch, tr("Export batch size"), "").Width(112).Height(32)
 		})
 		if batch != d.usual {
 			ui.Row().FillWidth().MarginTop(12).Justify(ui.End).Children(func() {
@@ -262,7 +262,7 @@ func (d *tableDump) declareAdvanced() {
 // tableExportMenu is the entries of the sidebar's menu that export the rows of a table.
 func (s *sidebar) tableExportMenu(menu *ui.MenuItems, n *treeNode) {
 	item := func(label, format string, standard, advanced bool) {
-		if menu.Item("Export Data · " + label).Icon(lucide.Upload).Clicked() {
+		if menu.Item(trf("Export Data · %s", tr(label))).Icon(lucide.Upload).Clicked() {
 			ui.After(func() { s.workspace.exportTable(n, format, standard, advanced) })
 		}
 	}

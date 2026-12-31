@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -23,15 +24,15 @@ func (w *workspace) declareDataTransfer() {
 		if d.closes == w.panes.layout.TransferStays {
 			w.keepLayout(func(l *layout) { l.TransferStays = !d.closes })
 		}
-		fieldLabel("Close this window when the transfer starts")
+		fieldLabel(tr("Close this window when the transfer starts"))
 		ui.Spacer()
 		if d.review.step == previewing {
-			smallText("Preparing transfer review")
+			smallText(tr("Preparing transfer review"))
 			ui.Slot().Width(160).Children(func() { progressBar(-1, primaryInk, 6) })
 		}
-		d.open = !workButton("Cancel", outlineButton, nil).Hit(frame.focus, "Cancel").Clicked()
+		d.open = !workButton("Cancel", outlineButton, nil).Hit(frame.focus, tr("Cancel")).Clicked()
 		start := enabled(workButton("Start Transfer", primaryButton, &lucide.ArrowRightLeft), d.ready())
-		if start.Tooltip("Data will only be written after confirmation.").Clicked() {
+		if start.Tooltip(tr("Data will only be written after confirmation.")).Clicked() {
 			ui.After(func() { d.start(w) })
 		}
 	})
@@ -67,14 +68,14 @@ func (d *dataTransfer) declareSide(w *workspace, name string, tint gfx.Color, si
 	at := &side.at
 	ui.Key(name)
 	ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(12).Children(func() {
-		ui.Text(name).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(tint)
-		field := func(label string, declare func()) { titled(name+" "+label, declare).FillWidth() }
-		field("Connection", func() { w.connectionChoice(name+" Connection", &at.ConnectionID, (*connection).hasTables) })
+		ui.Text(tr(name)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(tint)
+		field := func(label string, declare func()) { titled(tr(name+" "+label), declare).FillWidth() }
+		field("Connection", func() { w.connectionChoice(tr(name+" Connection"), &at.ConnectionID, (*connection).hasTables) })
 		field("Database", func() {
-			choice(name+" Database", "Select database", &at.Database, side.databases, itself).Disabled(len(side.databases) == 0)
+			choice(tr(name+" Database"), "Select database", &at.Database, side.databases, itself).Disabled(len(side.databases) == 0)
 		})
 		if len(side.schemas) > 0 {
-			field("Schema", func() { choice(name+" Schema", "Select schema", &at.Schema, side.schemas, itself) })
+			field("Schema", func() { choice(tr(name+" Schema"), "Select schema", &at.Schema, side.schemas, itself) })
 		}
 		if side.failure != "" {
 			ui.Wrap(side.failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
@@ -90,13 +91,13 @@ var kindTitles = map[objectKind]string{
 func (d *dataTransfer) declareObjects() {
 	tables := d.of(tableKind)
 	ui.Row().Gap(4).Children(func() {
-		ui.Text("OBJECTS").FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(strings.ToUpper(tr("Objects"))).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
 		if len(tables.names) > 0 {
 			ui.Textf("(%d/%d)", len(tables.chosen()), len(tables.names)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk.WithAlpha(0.6))
 		}
 	})
 	if d.from.at.Database == "" {
-		smallText("Select source connection and database first").Self(ui.Center).MarginTop(16)
+		smallText(tr("Select source connection and database first")).Self(ui.Center).MarginTop(16)
 		return
 	}
 	named := nameFilter(d.filter)
@@ -107,7 +108,7 @@ func (d *dataTransfer) declareObjects() {
 		}
 	}
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		ui.TextField(&d.filter, "Search object names...", "Search object names...").Icon(lucide.Search).FontSize(12).Basis(0).Grow(1).Height(32)
+		ui.TextField(&d.filter, tr("Search object names..."), tr("Search object names...")).Icon(lucide.Search).FontSize(12).Basis(0).Grow(1).Height(32)
 		smallCheck(&d.onlyPicked, "Selected only")
 		label := "Select All"
 		if all {
@@ -122,7 +123,7 @@ func (d *dataTransfer) declareObjects() {
 		}
 	})
 	if d.listing {
-		smallText("Loading...").Self(ui.Center).MarginTop(8)
+		smallText(tr("Loading...")).Self(ui.Center).MarginTop(8)
 		return
 	}
 	ui.Scroll().FillWidth().Height(240).Pad(6).Gap(6).Radius(6).Border(1, hairline.WithAlpha(hairline.Alpha*0.8)).Lazy().Children(func() {
@@ -149,27 +150,27 @@ func (d *dataTransfer) declareKind(group *movedKind, named func(string) bool) {
 				icon, tint = lucide.SquareMinus, primaryInk
 			}
 			title := kindTitles[group.kind]
-			pick := ui.ButtonBase("Select "+title).Size(16, 16).Focus(focusLook()).Disabled(hindrance != "")
+			pick := ui.ButtonBase(trf("Select %s", tr(title))).Size(16, 16).Focus(focusLook()).Disabled(hindrance != "")
 			pick.Children(func() { ui.Icon(icon).Size(16, 16).Color(tint) })
 			if pick.Clicked() {
 				group.pickAll(chosen < len(group.names), named)
 			}
-			mark, label := lucide.ChevronDown, "Collapse "+title
+			mark, label := lucide.ChevronDown, trf("Collapse %s", tr(title))
 			if group.folded {
-				mark, label = lucide.ChevronRight, "Expand "+title
+				mark, label = lucide.ChevronRight, trf("Expand %s", tr(title))
 			}
 			fold := ui.ButtonBase(label).Basis(0).Grow(1).FillHeight().Gap(6).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 			fold.Children(func() {
 				look := objectIcons[group.kind]
 				ui.Icon(*look.icon).Size(14, 14).Color(look.color)
-				ui.Text(title).FontSize(12).Weight(gfx.WeightSemibold).Color(ink.WithAlpha(0.9))
+				ui.Text(tr(title)).FontSize(12).Weight(gfx.WeightSemibold).Color(ink.WithAlpha(0.9))
 				ui.Spacer()
 				ui.Row().Height(18).PadX(4).Radius(9).Background(muted.WithAlpha(muted.Alpha * 0.6)).Items(ui.Center).Children(func() {
 					ui.Textf("%d/%d", chosen, len(group.names)).FontSize(10).Mono().Color(mutedInk)
 				})
 				if hindrance != "" {
 					ui.Row().Height(20).PadX(6).Radius(4).Border(1, cancelledFill.WithAlpha(0.2)).Background(cancelledFill.WithAlpha(0.1)).Items(ui.Center).Children(func() {
-						ui.Text(hindrance).FontSize(10).Weight(gfx.WeightMedium).Color(warnInk)
+						ui.Text(tr(hindrance)).FontSize(10).Weight(gfx.WeightMedium).Color(warnInk)
 					})
 				}
 				ui.Icon(mark).Size(14, 14).Color(mutedInk)
@@ -192,7 +193,7 @@ func (d *dataTransfer) declareKind(group *movedKind, named func(string) bool) {
 				d.declareObject(group, i, hindrance == "")
 			}
 			if shown == 0 {
-				smallText("No matches").Margin(4)
+				smallText(tr("No matches")).Margin(4)
 			}
 		})
 	})
@@ -217,13 +218,13 @@ func (d *dataTransfer) declareObject(group *movedKind, i int, movable bool) {
 
 func (d *dataTransfer) declareOptions(w *workspace) {
 	ui.Column().Gap(4).Children(func() {
-		fieldLabel("Transfer content")
+		fieldLabel(tr("Transfer content"))
 		option := func(content, label, about string) {
 			line := radioLine(&d.content, content, label, 14, func() ui.Box {
 				return ui.Row().Gap(8).Children(func() {
-					ui.Text(label).FontSize(12).LineHeight(16).Color(ink)
+					ui.Text(tr(label)).FontSize(12).LineHeight(16).Color(ink)
 					if about != "" {
-						smallText(about).Opacity(0.7)
+						smallText(tr(about)).Opacity(0.7)
 					}
 				})
 			})
@@ -239,30 +240,30 @@ func (d *dataTransfer) declareOptions(w *workspace) {
 	}
 	line := func(label string, field func()) {
 		ui.Row().Height(32).Gap(12).Items(ui.Center).Children(func() {
-			fieldLabel(label)
+			fieldLabel(tr(label))
 			field()
 		})
 	}
 	line("Target table handling", func() {
-		fitting("Target table handling", &d.strategy, strategies, func(strategy string) string { return strategyLabel(d.content, strategy) }).Self(ui.Center)
+		fitting("Target table handling", &d.strategy, strategies, func(strategy string) string { return tr(strategyLabel(d.content, strategy)) }).Self(ui.Center)
 	})
 	if d.strategy == skipDuplicates {
-		smallText("Direct MySQL only. Inserts one row at a time, skipping primary and unique key conflicts. Other errors are reported. Slower, with no rollback of earlier inserts.")
+		smallText(tr("Direct MySQL only. Inserts one row at a time, skipping primary and unique key conflicts. Other errors are reported. Slower, with no rollback of earlier inserts."))
 	}
 	if len(d.abilities.Kinds) > 0 {
 		if d.content == dataOnly {
-			smallText("Rebuild is unavailable for data-only transfers. Select structure and data or structure only.")
+			smallText(tr("Rebuild is unavailable for data-only transfers. Select structure and data or structure only."))
 		} else if !d.abilities.Rebuild {
-			smallText("The selected target engine does not support rebuilding target tables.")
+			smallText(tr("The selected target engine does not support rebuilding target tables."))
 		}
 	}
 	toggle := func(label, about string, on *bool) {
 		ui.Column().FillWidth().Gap(4).Children(func() {
 			ui.Row().Gap(12).Items(ui.Center).Children(func() {
-				fieldLabel(label)
+				fieldLabel(tr(label))
 				settingSwitch(label, on, 24, 14)
 			})
-			ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
 	}
 	if d.canCommitOnce() {
@@ -273,26 +274,26 @@ func (d *dataTransfer) declareOptions(w *workspace) {
 	}
 	cases := []string{"preserve", "lower", "upper"}
 	caseName := func(id string) string {
-		return map[string]string{"preserve": "Preserve", "lower": "Lowercase", "upper": "Uppercase"}[id]
+		return tr(map[string]string{"preserve": "Preserve", "lower": "Lowercase", "upper": "Uppercase"}[id])
 	}
 	line("Target table name case", func() { fitting("Target table name case", &d.tableCase, cases, caseName).Self(ui.Center) })
 	line("Target column name case", func() { fitting("Target column name case", &d.columnCase, cases, caseName).Self(ui.Center) })
 	if d.abilities.StripNotNull && d.content != dataOnly {
 		toggle("Strip NOT NULL constraints", "Cross-dialect table creation only: omit NOT NULL constraints on non-primary-key columns (e.g. for dialects like Oracle that treat empty strings as NULL). Same-dialect transfers keep native DDL unchanged.", &d.nullable)
 	}
-	line("Batch size", func() { ui.TextField(&d.batch, "Batch size", "Automatic").Width(96).Height(28) })
+	line("Batch size", func() { ui.TextField(&d.batch, tr("Batch size"), tr("Automatic")).Width(96).Height(28) })
 	line("Operation timeout (seconds)", func() {
 		fitting("Operation timeout", &d.ownTimeout, []bool{false, true}, func(own bool) string {
 			if own {
-				return "Custom"
+				return tr("Custom")
 			}
-			return "Inherit connections"
+			return tr("Inherit connections")
 		}).Self(ui.Center)
 		if d.ownTimeout {
-			ui.TextField(&d.timeout, "Seconds", "").Width(96).Height(28)
+			ui.TextField(&d.timeout, tr("Seconds"), "").Width(96).Height(28)
 		}
 	})
 	if hint := d.timeoutHint(); hint != "" {
-		ui.Wrap(hint).FontSize(12).LineHeight(20).Color(mutedInk).FillWidth()
+		ui.Wrap(tr(hint)).FontSize(12).LineHeight(20).Color(mutedInk).FillWidth()
 	}
 }

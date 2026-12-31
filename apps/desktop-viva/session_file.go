@@ -199,10 +199,10 @@ func (w *workspace) restoreSession(stateDir string) {
 	path, moving := f.setAside()
 	if moving != nil {
 		w.sessionFile = nil // nothing may replace the file then
-		w.toaster.Show("The tabs of the last session could not be restored: "+err.Error(), "They are not saved in this run either: "+moving.Error(), ui.ToastError)
+		w.toaster.Show(trf("The tabs of the last session could not be restored: %s", err.Error()), trf("They are not saved in this run either: %s", moving.Error()), ui.ToastError)
 		return
 	}
-	w.toaster.Show("The tabs of the last session could not be restored: "+err.Error(), "Their file is kept as "+path, ui.ToastError)
+	w.toaster.Show(trf("The tabs of the last session could not be restored: %s", err.Error()), trf("Their file is kept as %s", path), ui.ToastError)
 }
 
 // openSession opens the tabs of s and returns how many it could not.
@@ -331,21 +331,21 @@ func (t *tablePage) declareReload() {
 	read := t.tab.workspace.tab() == t.tab && ui.Shortcut(ui.Primary, "r")
 	ui.Column().Fill().Items(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
 		ui.Icon(lucide.Inbox).Size(32, 32).Color(mutedInk.WithAlpha(0.6))
-		ui.Text("Table data needs to be reloaded.").FontSize(14).LineHeight(20).Color(mutedInk)
+		ui.Text(tr("Table data needs to be reloaded.")).FontSize(14).LineHeight(20).Color(mutedInk)
 		ui.Row().Gap(4).Items(ui.Center).Children(func() {
 			tint := mutedInk.WithAlpha(0.7)
-			ui.Text("Press").FontSize(12).Color(tint)
+			ui.Text(tr("Press")).FontSize(12).Color(tint)
 			for _, key := range keyCaps("Mod+R") {
 				ui.Row().MinWidth(20).Height(18).PadX(6).Items(ui.Center).Justify(ui.Center).Radius(4).Border(1, hairline.WithAlpha(hairline.Alpha*0.6)).Background(muted.WithAlpha(muted.Alpha * 0.5)).
 					Children(func() { ui.Text(key).FontSize(12).Mono().Color(mutedInk) })
 			}
-			ui.Text("or click Refresh below to reload.").FontSize(12).Color(tint)
+			ui.Text(tr("or click Refresh below to reload.")).FontSize(12).Color(tint)
 		})
-		button := ui.ButtonBase("Refresh").Height(28).PadX(10).Gap(6).Items(ui.Center).Radius(6).Background(paper).Border(1, hairline).
+		button := ui.ButtonBase(tr("Refresh")).Height(28).PadX(10).Gap(6).Items(ui.Center).Radius(6).Background(paper).Border(1, hairline).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		button.Children(func() {
 			ui.Icon(lucide.RefreshCcw).Size(14, 14).Color(mutedInk)
-			ui.Text("Refresh").FontSize(13).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(tr("Refresh")).FontSize(13).Weight(gfx.WeightMedium).Color(mutedInk)
 		})
 		if button.Clicked() || read {
 			ui.After(t.open)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/ui"
@@ -76,20 +75,20 @@ func (view *resultGrid) freezeItems(menu *ui.MenuItems, column int, places []int
 		note = " (first column remains globally frozen)"
 	}
 	if count := view.frozenCount(); count > 0 {
-		if column < count && menu.Item("Unfreeze Current Column"+note).Clicked() {
+		if column < count && menu.Item(tr("Unfreeze Current Column")+tr(note)).Clicked() {
 			view.unfreeze(places)
 		}
-		if menu.Item(fmt.Sprintf("Unfreeze Columns (%d)%s", count, note)).Clicked() && view.frozen.count > 0 {
+		if menu.Item(trf("Unfreeze Columns (%d)", count)+tr(note)).Clicked() && view.frozen.count > 0 {
 			view.freezeFirst(nil, nil)
 		}
 	}
-	if len(view.grid.Selection.Columns()) > 0 && menu.Item(fmt.Sprintf("Freeze Selected Columns (%d)", len(places))).Clicked() {
+	if len(view.grid.Selection.Columns()) > 0 && menu.Item(trf("Freeze Selected Columns (%d)", len(places))).Clicked() {
 		view.freezeFirst(places, view.columnsBut(places))
 	}
-	if menu.Item("Freeze Current Column").Clicked() {
+	if menu.Item(tr("Freeze Current Column")).Clicked() {
 		view.freezeMore(places)
 	}
-	if menu.Item("Freeze to This Column").Clicked() {
+	if menu.Item(tr("Freeze to This Column")).Clicked() {
 		view.frozen.count = column + 1
 		view.grid.Selection.Clear()
 	}

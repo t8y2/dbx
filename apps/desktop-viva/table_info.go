@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -212,7 +211,7 @@ func (t *tablePage) declareBeside(rows func()) {
 	d.split.Pos = d.area.Width - *width
 	row.Children(func() {
 		ui.Column().Width(d.split.Pos).Shrink(0).FillHeight().Children(body)
-		ui.SplitterBase(&d.split).Mins(200, infoWidthMin).Label("Resize table info").SplitterThickness(1).Draw(func(draw *ui.DrawContext) {
+		ui.SplitterBase(&d.split).Mins(200, infoWidthMin).Label(tr("Resize table info")).SplitterThickness(1).Draw(func(draw *ui.DrawContext) {
 			line := hairline
 			if draw.State.Hovered || draw.State.Pressed {
 				line = ring
@@ -228,7 +227,7 @@ func (d *tableDrawer) declare(t *tablePage) {
 	if d.overview.Owner != "" || d.parts[overviewTab].loading && t.tab.databaseType() == "postgres" {
 		ui.Row().FillWidth().Height(27).Shrink(0).PadX(12).Gap(6).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.UserRound).Size(12, 12).Color(mutedInk)
-			ui.Text("Owner").FontSize(11).Color(mutedInk)
+			ui.Text(tr("Owner")).FontSize(11).Color(mutedInk)
 			ui.Text(d.overview.Owner).FontSize(11).Mono().Color(ink).Ellipsis()
 		})
 		rule()
@@ -260,7 +259,7 @@ func (d *tableDrawer) declareHeading(t *tablePage) {
 			page := ui.CurrentPage()
 			if drawerButton("Copy DDL", lucide.Copy, false).Disabled(d.ddl.sql == "").Clicked() {
 				_ = page.WriteClipboardText(d.ddl.sql)
-				t.tab.results.say("Copied")
+				t.tab.results.say(tr("Copied"))
 			}
 			if drawerButton("Word wrap", lucide.WrapText, !d.ddl.long).Clicked() {
 				d.ddl.long = !d.ddl.long
@@ -279,7 +278,7 @@ func (d *tableDrawer) declareHeading(t *tablePage) {
 
 // drawerButton is a button of the drawer with an icon alone.
 func drawerButton(label string, icon gfx.Icon, on bool) ui.Box {
-	button := ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label))
 	if on {
 		button.Background(accent)
 	}
@@ -301,7 +300,7 @@ func (d *tableDrawer) declareTabs(t *tablePage) {
 			}
 			ui.KeyInt(i)
 			color := mutedInk
-			button := ui.ButtonBase(tab.label).Basis(0).Grow(1).FillHeight().PadX(6).Tooltip(tab.label)
+			button := ui.ButtonBase(tr(tab.label)).Basis(0).Grow(1).FillHeight().PadX(6).Tooltip(tr(tab.label))
 			chosen := d.tab == infoTab(i)
 			if chosen {
 				color = ink
@@ -315,7 +314,7 @@ func (d *tableDrawer) declareTabs(t *tablePage) {
 				ui.Column().Basis(0).Grow(1).FillHeight().PadTop(2).Items(ui.Center).Children(func() {
 					ui.Icon(*tab.icon).Size(14, 14).Color(color)
 					ui.Row().FillWidth().Height(16).Justify(ui.Center).Items(ui.Center).Children(func() {
-						ui.Text(tab.label).FontSize(11).Color(color).Ellipsis()
+						ui.Text(tr(tab.label)).FontSize(11).Color(color).Ellipsis()
 					})
 				})
 			})
@@ -331,16 +330,16 @@ func (d *tableDrawer) declareSearch(t *tablePage) {
 	ui.Row().FillWidth().Height(40).Shrink(0).PadX(8).Gap(4).Items(ui.Center).Children(func() {
 		ui.Row().Basis(0).Grow(1).Height(28).PadX(8).Gap(6).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.5)).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk)
-			field := ui.TextFieldBase(&d.search, "Search", "Search...").Basis(0).Grow(1).FontSize(12)
+			field := ui.TextFieldBase(&d.search, tr("Search"), tr("Search...")).Basis(0).Grow(1).FontSize(12)
 			if d.tab == ddlTab {
 				field.OnKey(d.ddl.searchKey)
 			}
-			if d.search.Text() != "" && smallIcon("Clear search", lucide.X) {
+			if d.search.Text() != "" && smallIcon(tr("Clear search"), lucide.X) {
 				d.search.SetText("")
 			}
 		})
 		loading := d.parts[d.tab].loading
-		refresh := ui.ButtonBase("Refresh Structure").Size(28, 28).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip("Refresh Structure").Disabled(loading)
+		refresh := ui.ButtonBase(tr("Refresh Structure")).Size(28, 28).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr("Refresh Structure")).Disabled(loading)
 		refresh.Children(func() { ui.Icon(lucide.RefreshCw).Size(16, 16).Color(faint(ink, !loading)) })
 		if refresh.Clicked() {
 			if d.tab == columnsTab {
@@ -411,7 +410,7 @@ func declareNoInfo(search string) {
 	if search != "" {
 		message = "No results"
 	}
-	ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Text(message).FontSize(12).Color(mutedInk) })
+	ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Text(tr(message)).FontSize(12).Color(mutedInk) })
 }
 
 func infoTitle(text string) ui.Box {
@@ -466,7 +465,7 @@ func declareConstraint(c tableConstraint) {
 	ui.Flow().FillWidth().Gap(6).Items(ui.Center).Children(func() {
 		infoTitle(c.Name)
 		for _, badge := range []string{
-			c.Type, state(c.Enabled, "Enabled", "Disabled", "Enabled: Unknown"), state(c.Valid, "Validated", "Not validated", "Validation: Unknown"),
+			c.Type, tr(state(c.Enabled, "Enabled", "Disabled", "Enabled: Unknown")), tr(state(c.Valid, "Validated", "Not validated", "Validation: Unknown")),
 		} {
 			ui.Row().Height(17.33).PadX(4).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() { ui.Text(badge).FontSize(10).Color(mutedInk) })
 		}
@@ -527,7 +526,7 @@ func (d *tableDrawer) declareOverview(t *tablePage, finds func(...string) bool) 
 				}
 				ui.KeyInt(i)
 				ui.Row().FillWidth().PadX(12).PadY(8).Gap(12).Children(func() {
-					ui.Wrap(row.label).Width(80).Shrink(0).FontSize(12).LineHeight(16).Color(mutedInk)
+					ui.Wrap(tr(row.label)).Width(80).Shrink(0).FontSize(12).LineHeight(16).Color(mutedInk)
 					value := ui.Wrap(row.value).Basis(0).Grow(1).FontSize(12).LineHeight(16)
 					if row.mono {
 						value.FontSize(11).Mono()
@@ -572,5 +571,5 @@ func formatBytes(bytes *int64) string {
 	} else if size >= 10 {
 		digits = 1
 	}
-	return fmt.Sprintf("%.*f %s", digits, size, units[unit])
+	return trf("%.*f %s", digits, size, tr(units[unit]))
 }

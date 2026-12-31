@@ -89,9 +89,9 @@ func (t *browserTable) declareHeader(sorted objectColumn, descending bool, check
 			for i, heading := range t.columns {
 				ui.Key(string(heading.column))
 				t.cell(i).Children(func() {
-					title := ui.ButtonBase(heading.title).Gap(4).Items(ui.Center).MinWidth(0).Shrink(1).Tooltip(heading.hint)
+					title := ui.ButtonBase(tr(heading.title)).Gap(4).Items(ui.Center).MinWidth(0).Shrink(1).Tooltip(tr(heading.hint))
 					title.Children(func() {
-						ui.Text(heading.title).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Ellipsis()
+						ui.Text(tr(heading.title)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Ellipsis()
 						if heading.column == sorted {
 							icon := lucide.ArrowUp
 							if descending {

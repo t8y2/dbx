@@ -56,7 +56,7 @@ func (s *tableStructure) addForeignKey() {
 
 func (s *tableStructure) declareForeignKeys() {
 	if len(s.foreignKeys) == 0 {
-		ui.Row().FillWidth().PadY(40).Justify(ui.Center).Children(func() { ui.Text("No records").FontSize(14).Color(mutedInk) })
+		ui.Row().FillWidth().PadY(40).Justify(ui.Center).Children(func() { ui.Text(tr("No records")).FontSize(14).Color(mutedInk) })
 		return
 	}
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
@@ -126,17 +126,17 @@ var keyRules = []string{"", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"}
 func (s *tableStructure) declareRule(key *foreignKeyDraft, name, label string, rule *string, enabled bool) {
 	words := func(rule string) string {
 		if rule == "" {
-			return "Default"
+			return tr("Default")
 		}
 		return rule
 	}
 	ui.Row().Width(268).Gap(8).Items(ui.Center).Children(func() {
-		ui.Text(label).FontSize(11).Color(mutedInk).Width(56).Shrink(0)
+		ui.Text(tr(label)).FontSize(11).Color(mutedInk).Width(56).Shrink(0)
 		ui.Row().Width(130).Radius(6).Border(1, hairline).Children(func() {
 			s.structureChoice(name+strconv.Itoa(key.number), label, words(*rule), "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range keyRules {
 					ui.KeyInt(i)
-					if s.lists.listItem(words(option), ink, option == *rule) {
+					if s.lists.listItem(words(tr(option)), ink, option == *rule) {
 						*rule = option
 					}
 				}

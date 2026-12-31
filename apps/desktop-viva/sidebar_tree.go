@@ -163,7 +163,8 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		return nodes, err
 	case databaseNode:
 		if databaseType == "mongodb" {
-			return t.fetchObjects(n, 0)
+			nodes, err := t.fetchObjects(n, 0)
+			return slices.Insert(nodes, 0, &treeNode{kind: gridFSNode, label: "GridFS", at: n.at}), err
 		}
 		var nodes []*treeNode
 		if profile.Schemas {

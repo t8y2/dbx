@@ -125,6 +125,10 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenSearch(saved)
 	case documentsKind:
 		tab = w.reopenDocuments(saved)
+	case bucketsKind, bucketKind:
+		if tab = w.reopenStored(saved); tab == nil {
+			return nil
+		}
 	case redisKind:
 		tab = w.reopenRedis(saved)
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
@@ -174,6 +178,8 @@ func kindIcon(kind tabKind) gfx.Icon {
 		return lucide.PencilRuler
 	case searchKind:
 		return lucide.Search
+	case bucketsKind, bucketKind:
+		return lucide.Archive
 	case redisKind:
 		return lucide.Database
 	}
@@ -194,6 +200,8 @@ func kindLabel(kind tabKind) string {
 		return "Edit Structure"
 	case searchKind:
 		return "Search Database"
+	case bucketsKind, bucketKind:
+		return "GridFS"
 	case redisKind:
 		return "Redis"
 	}

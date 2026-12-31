@@ -45,7 +45,7 @@ func (s *tableStructure) declare() {
 		if s.problem != "" {
 			ui.Row().FillWidth().Shrink(0).PadX(6).PadY(5).Gap(8).Radius(6).Border(1, danger.WithAlpha(0.3)).Background(danger.WithAlpha(0.1)).Items(ui.Center).Children(func() {
 				ui.Paragraph(s.problem, 4).Basis(0).Grow(1).FontSize(11).Color(danger)
-				if smallIcon("Close", lucide.X) {
+				if smallIcon(tr("Close"), lucide.X) {
 					s.problem = ""
 				}
 			})
@@ -79,9 +79,9 @@ func structureButton(label string, icon gfx.Icon, enabled bool) ui.Box {
 	if !enabled {
 		fill.Alpha *= 0.5
 	}
-	return ui.ButtonBase(label).Height(structureControl).Shrink(0).PadX(8).Gap(8).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!enabled).Children(func() {
+	return ui.ButtonBase(tr(label)).Height(structureControl).Shrink(0).PadX(8).Gap(8).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!enabled).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(onPrimary)
-		ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(onPrimary)
+		ui.Text(tr(label)).FontSize(11).Weight(gfx.WeightMedium).Color(onPrimary)
 	})
 }
 
@@ -96,16 +96,16 @@ func (s *tableStructure) declareHeading() {
 		ui.Icon(lucide.Database).Size(14, 14).Color(mutedInk)
 		ui.Text(strings.Join(path, " / ")).FontSize(11).Weight(gfx.WeightMedium).Ellipsis().Basis(0).Grow(1)
 		ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
-			ui.Text(s.limits().name).FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(tr(s.limits().name)).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		if s.creating {
 			return // there is nothing to read again
 		}
 		enabled := !s.loading && !s.saving
-		refresh := ui.ButtonBase("Refresh Structure").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!enabled)
+		refresh := ui.ButtonBase(tr("Refresh Structure")).Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!enabled)
 		refresh.Children(func() {
 			ui.Icon(lucide.RefreshCw).Size(14, 14).Color(faint(ink, enabled))
-			ui.Text("Refresh Structure").FontSize(11).Weight(gfx.WeightMedium).Color(faint(ink, enabled))
+			ui.Text(tr("Refresh Structure")).FontSize(11).Weight(gfx.WeightMedium).Color(faint(ink, enabled))
 		})
 		if refresh.Clicked() {
 			s.load()
@@ -116,7 +116,7 @@ func (s *tableStructure) declareHeading() {
 func (s *tableStructure) declareComment() {
 	if s.creating {
 		ui.Row().Height(structureControl).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
-			ui.Text("Table Name").FontSize(11).Color(mutedInk).Shrink(0)
+			ui.Text(tr("Table Name")).FontSize(11).Color(mutedInk).Shrink(0)
 			ui.Row().Width(320).FillHeight().Children(func() {
 				field := structureField(&s.page.object.Name, "Table Name", "Table Name", s.was != nil && !s.saving).Border(1, hairline)
 				if s.focus == theTableName {
@@ -127,7 +127,7 @@ func (s *tableStructure) declareComment() {
 		})
 	}
 	ui.Row().Height(structureControl).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
-		ui.Text("Comment").FontSize(11).Color(mutedInk).Shrink(0)
+		ui.Text(tr("Comment")).FontSize(11).Color(mutedInk).Shrink(0)
 		ui.Row().Width(320).FillHeight().Children(func() {
 			structureField(&s.comment, "Comment", "Enter table comment...", s.was != nil && s.limits().comments).Border(1, hairline)
 		})
@@ -138,7 +138,7 @@ func (s *tableStructure) declareComment() {
 	if s.was != nil && s.was.Owner != "" {
 		ui.Row().Height(structureControl).Shrink(0).Gap(4).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.UserRound).Size(12, 12).Color(mutedInk)
-			ui.Text("Owner").FontSize(11).Color(mutedInk)
+			ui.Text(tr("Owner")).FontSize(11).Color(mutedInk)
 			ui.Text(s.was.Owner).FontSize(11).Mono().MarginLeft(8)
 		})
 	}
@@ -149,7 +149,7 @@ func (s *tableStructure) declareOptions() {
 	choices := &s.was.Choices
 	row := func(label string, width float32, choice func()) {
 		ui.Row().Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(label).FontSize(11).Color(mutedInk).Shrink(0)
+			ui.Text(tr(label)).FontSize(11).Color(mutedInk).Shrink(0)
 			ui.Row().Width(width).Radius(6).Border(1, hairline).Children(choice)
 		})
 	}
@@ -173,7 +173,7 @@ func (s *tableStructure) declareOptions() {
 // nameChoice is a cell with a list of names behind it, which can be searched.
 func (s *tableStructure) nameChoice(name, label, chosen, hint string, names []string, enabled bool, choose func(string)) {
 	s.structureChoice(name, label, chosen, hint, 1, ink, enabled, ui.PopoverSpec{Width: 240, Align: ui.Start, Padding: 4}, func() {
-		field := ui.TextField(&s.lists.query, label, "Search...").Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
+		field := ui.TextField(&s.lists.query, tr(label), tr("Search...")).Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
 		search, first, picked := strings.ToLower(strings.TrimSpace(s.lists.query.Text())), "", ""
 		ui.Scroll().FillWidth().MaxHeight(260).MarginTop(4).Children(func() {
 			for i, option := range names {
@@ -200,7 +200,7 @@ func (s *tableStructure) nameChoice(name, label, chosen, hint string, names []st
 
 // structureField is a line of text in a cell or a bar.
 func structureField(text *string, label, placeholder string, enabled bool) ui.Box {
-	field := ui.TextFieldBase(text, label, placeholder).Basis(0).Grow(1).Height(structureControl).PadX(8).Radius(6).FontSize(11).
+	field := ui.TextFieldBase(text, tr(label), tr(placeholder)).Basis(0).Grow(1).Height(structureControl).PadX(8).Radius(6).FontSize(11).
 		Border(1, gfx.Color{}).Focused(ui.Look{}.Border(ring)).Disabled(!enabled)
 	if !enabled {
 		field.Color(faint(ink, false))
@@ -238,12 +238,12 @@ func (s *tableStructure) declareBar() {
 				}
 				about := structureTabs[tab]
 				color := ink.WithAlpha(0.6)
-				button := ui.ButtonBase(about.label).FillHeight().PadX(7).Radius(5).Focus(focusLook())
+				button := ui.ButtonBase(tr(about.label)).FillHeight().PadX(7).Radius(5).Focus(focusLook())
 				if s.tab == tab {
 					color = ink
 					button.Background(raised)
 				}
-				button.Children(func() { ui.Text(about.label).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
+				button.Children(func() { ui.Text(tr(about.label)).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
 				if button.Clicked() {
 					s.tab, s.lists.open = tab, ""
 					s.search.SetText("")
@@ -266,7 +266,7 @@ func (s *tableStructure) declareBarTools() {
 	if about.hint != "" {
 		ui.Row().Size(160, structureControl).PadX(8).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Search).Size(12, 12).Color(mutedInk)
-			ui.TextFieldBase(&s.search, about.hint, about.hint).Basis(0).Grow(1).FontSize(11)
+			ui.TextFieldBase(&s.search, tr(about.hint), tr(about.hint)).Basis(0).Grow(1).FontSize(11)
 		})
 	}
 	able := s.tab != structureForeignKeys || s.limits().foreignKeys
@@ -351,7 +351,7 @@ func (s *tableStructure) declareTable(columns []structureColumn, heading float32
 				if column.center {
 					head.Justify(ui.Center)
 				}
-				head.Children(func() { ui.Wrap(column.label).FontSize(11).LineHeight(14.85).Weight(gfx.WeightBold) })
+				head.Children(func() { ui.Wrap(tr(column.label)).FontSize(11).LineHeight(14.85).Weight(gfx.WeightBold) })
 			}
 		})
 	})
@@ -404,18 +404,18 @@ func structureIcon(label string, icon gfx.Icon, enabled bool) ui.Box {
 
 // structureCheck is a check box of a row. It reports a change.
 func structureCheck(checked *bool, label string, enabled bool) bool {
-	return ui.Checkbox(checked, label).Size(14, 14).Disabled(!enabled).Changed()
+	return ui.Checkbox(checked, tr(label)).Size(14, 14).Disabled(!enabled).Changed()
 }
 
 // structureChoice is a cell with a list behind it, which shows text or else its hint, and
 // how many were chosen when that is more than one. Only one list of the page is open.
 func (s *tableStructure) structureChoice(name, label, text, hint string, chosen int, color gfx.Color, enabled bool, list ui.PopoverSpec, body func()) {
-	button := ui.ButtonBase(label).Basis(0).Grow(1).Height(structureControl).PadX(9).Gap(4).Radius(6).Items(ui.Center).Justify(ui.Start).
+	button := ui.ButtonBase(tr(label)).Basis(0).Grow(1).Height(structureControl).PadX(9).Gap(4).Radius(6).Items(ui.Center).Justify(ui.Start).
 		Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(!enabled)
 	button.Children(func() {
 		shown, color := text, faint(color, enabled)
 		if text == "" {
-			shown = hint
+			shown = tr(hint)
 		}
 		ui.Text(shown).FontSize(11).Color(color).Ellipsis().Basis(0).Grow(1)
 		if chosen > 1 {
@@ -445,11 +445,11 @@ func (s *tableStructure) declarePlan() {
 	statements, warnings := s.plan.Statements, s.plan.Warnings
 	box.Children(func() {
 		ui.Row().FillWidth().Height(34).Shrink(0).PadX(6).Gap(6).Items(ui.Center).Children(func() {
-			ui.Text("SQL Preview").FontSize(11).Weight(gfx.WeightMedium)
+			ui.Text(tr("SQL Preview")).FontSize(11).Weight(gfx.WeightMedium)
 			if len(statements) > 0 && len(warnings) == 0 {
 				ui.Row().Height(16).PadX(6).Gap(4).Radius(8).Border(1, hairline).Items(ui.Center).Children(func() {
 					ui.Icon(lucide.Check).Size(10, 10).Color(ink)
-					ui.Text("Ready").FontSize(11).Weight(gfx.WeightMedium)
+					ui.Text(tr("Ready")).FontSize(11).Weight(gfx.WeightMedium)
 				})
 			}
 			ui.Row().Basis(0).Grow(1)
@@ -457,18 +457,18 @@ func (s *tableStructure) declarePlan() {
 			if s.folded {
 				fold, icon = "Expand SQL Preview", lucide.ChevronUp
 			}
-			if structureIcon(fold, icon, true).Clicked() {
+			if structureIcon(tr(fold), icon, true).Clicked() {
 				s.folded = !s.folded
 			}
 			some := len(statements) > 0
-			copied := ui.ButtonBase("Copy SQL").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!some)
+			copied := ui.ButtonBase(tr("Copy SQL")).Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!some)
 			copied.Children(func() {
 				ui.Icon(lucide.Copy).Size(14, 14).Color(faint(ink, some))
-				ui.Text("Copy SQL").FontSize(11).Color(faint(ink, some))
+				ui.Text(tr("Copy SQL")).FontSize(11).Color(faint(ink, some))
 			})
 			if copied.Clicked() {
 				_ = ui.SetClipboardText(s.sql.sql)
-				s.page.tab.results.say("Copied")
+				s.page.tab.results.say(tr("Copied"))
 			}
 			ui.Row().Height(20).MinWidth(20).PadX(7).Radius(10).Center().Background(muted).Children(func() {
 				ui.Text(strconv.Itoa(len(statements))).FontSize(12).Weight(gfx.WeightMedium)
@@ -479,7 +479,7 @@ func (s *tableStructure) declarePlan() {
 		}
 		rule()
 		if len(statements) == 0 && len(warnings) == 0 {
-			ui.Column().FillWidth().Basis(0).Grow(1).Center().Children(func() { ui.Text("No changes").FontSize(11).Color(mutedInk) })
+			ui.Column().FillWidth().Basis(0).Grow(1).Center().Children(func() { ui.Text(tr("No changes")).FontSize(11).Color(mutedInk) })
 			return
 		}
 		ui.Column().FillWidth().Basis(0).Grow(1).Pad(10).Gap(8).Children(func() {
@@ -499,7 +499,7 @@ func (s *tableStructure) declarePlan() {
 			if s.plan.Rebuilds != "" {
 				ui.Row().FillWidth().Shrink(0).PadX(6).PadY(5).Gap(6).Radius(6).Border(1, hairline).Background(muted).Children(func() {
 					ui.Icon(lucide.Info).Size(14, 14).Color(ink)
-					ui.Wrap("SQLite retains an inert data snapshot as a backup, then rebuilds the table in one transaction and forcibly CASTs changed columns. Unrepresentable values may become 0/0.0; failures roll back.").
+					ui.Wrap(tr("SQLite retains an inert data snapshot as a backup, then rebuilds the table in one transaction and forcibly CASTs changed columns. Unrepresentable values may become 0/0.0; failures roll back.")).
 						Basis(0).Grow(1).FontSize(11).LineHeight(14.85)
 				})
 			}

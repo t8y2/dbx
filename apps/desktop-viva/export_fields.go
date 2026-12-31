@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -19,7 +20,7 @@ func (w *workspace) declareDatabaseExport() {
 	}
 	cancelID := dialogPart("database export", "cancel")
 	act, cancelled := false, false
-	_, closed := dialog{title: "Export Database", icon: &lucide.Download, width: 720, compact: true, foot: workFoot, stays: true, focus: cancelID}.declare(func() {
+	_, closed := dialog{title: tr("Export Database"), icon: &lucide.Download, width: 720, compact: true, foot: workFoot, stays: true, focus: cancelID}.declare(func() {
 		if d.run != nil {
 			d.run.declareProgress()
 			return
@@ -33,7 +34,7 @@ func (w *workspace) declareDatabaseExport() {
 		run := d.run
 		switch {
 		case run == nil:
-			cancelled = workButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
+			cancelled = workButton("Cancel", outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
 			label := "Export"
 			if d.whole {
 				label = "Export All Databases"
@@ -63,8 +64,8 @@ func (w *workspace) declareDatabaseExport() {
 
 func (d *databaseExport) declareFields(w *workspace) {
 	ui.Column().FillWidth().Gap(12).Children(func() {
-		titled("Source Connection", func() {
-			w.connectionChoice("Source Connection", &d.place.ConnectionID, (*connection).hasTables)
+		titled(tr("Source Connection"), func() {
+			w.connectionChoice(tr("Source Connection"), &d.place.ConnectionID, (*connection).hasTables)
 		}).FillWidth()
 		switch {
 		case d.whole && len(d.databases.names) > 0:
@@ -95,8 +96,8 @@ func (d *databaseExport) declareFields(w *workspace) {
 
 func (d *databaseExport) declarePlace(w *workspace) {
 	ui.Row().FillWidth().Gap(12).Children(func() {
-		titled("Source Database", func() {
-			choice("Source Database", "Select database", &d.place.Database, d.databaseNames, func(name string) string { return name })
+		titled(tr("Source Database"), func() {
+			choice(tr("Source Database"), "Select database", &d.place.Database, d.databaseNames, func(name string) string { return name })
 		}).Basis(0).Grow(1).MinWidth(0)
 		if len(d.schemas) == 0 {
 			return
@@ -105,10 +106,10 @@ func (d *databaseExport) declarePlace(w *workspace) {
 		if c := w.connection(d.place.ConnectionID); c != nil && c.DatabaseType == "postgres" {
 			schemas = append([]string{allSchemas}, schemas...)
 		}
-		titled("Select schema", func() {
-			choice("Select schema", "Select schema", &d.place.Schema, schemas, func(name string) string {
+		titled(tr("Select schema"), func() {
+			choice(tr("Select schema"), "Select schema", &d.place.Schema, schemas, func(name string) string {
 				if name == allSchemas {
-					return "All schemas"
+					return tr("All schemas")
 				}
 				return name
 			})
@@ -120,10 +121,10 @@ func (d *databaseExport) declarePlace(w *workspace) {
 func (d *databaseExport) declarePicks(label string, list *pickList, body func()) {
 	ui.Column().FillWidth().Gap(8).Children(func() {
 		ui.Row().FillWidth().Height(16).Items(ui.Center).Children(func() {
-			fieldLabel(label)
+			fieldLabel(tr(label))
 			ui.Spacer()
 			if len(list.names) > 0 {
-				ui.Text(fmt.Sprintf("%d/%d selected", len(list.chosen()), len(list.names))).FontSize(11).Color(mutedInk)
+				ui.Text(trf("%d/%d selected", len(list.chosen()), len(list.names))).FontSize(11).Color(mutedInk)
 			}
 		})
 		body()
@@ -134,11 +135,11 @@ func (d *databaseExport) declareTables() {
 	d.declarePicks("Tables", &d.tables, func() {
 		switch {
 		case d.loading:
-			smallText("Loading tables...")
+			smallText(tr("Loading tables..."))
 		case d.failure != "":
-			ui.Wrap("Failed to load tables: " + d.failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+			ui.Wrap(trf("Failed to load tables: %s", d.failure)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 		case len(d.tables.names) == 0:
-			smallText("No tables found")
+			smallText(tr("No tables found"))
 		default:
 			d.tables.declare("Filter tables (comma-separated or /regex/)...", 160, objectIcons[tableKind].icon, objectIcons[tableKind].color)
 		}
@@ -150,7 +151,7 @@ func (d *databaseExport) declareOptions(w *workspace) {
 	c := w.connection(d.place.ConnectionID)
 	mysql, postgres := c != nil && c.DatabaseType == "mysql", c != nil && c.DatabaseType == "postgres"
 	ui.Column().FillWidth().PadTop(4).Gap(10).Children(func() {
-		ui.Text("OPTIONS").FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(strings.ToUpper(tr("Options"))).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
 		tickLine("Table structure (DDL)", &o.Structure, true)
 		if mysql {
 			tickLine("Include database setup (CREATE DATABASE / USE)", &o.CreateDatabase, true)
@@ -185,14 +186,14 @@ func (d *databaseExport) declareOptions(w *workspace) {
 func (d *databaseExport) declareInsertMode() {
 	o := &d.options
 	ui.Column().FillWidth().PadTop(2).Gap(6).Children(func() {
-		fieldLabel("SQL INSERT Export Mode")
+		fieldLabel(tr("SQL INSERT Export Mode"))
 		ui.Row().Gap(20).Children(func() {
 			for _, single := range []bool{false, true} {
 				label := "Batch append"
 				if single {
 					label = "One row per statement"
 				}
-				radioLine(&o.Single, single, label, 14, func() ui.Box { return ui.Text(label).FontSize(12).LineHeight(16).Color(ink) })
+				radioLine(&o.Single, single, label, 14, func() ui.Box { return ui.Text(tr(label)).FontSize(12).LineHeight(16).Color(ink) })
 			}
 		})
 		about := "Combine multiple rows into each INSERT statement for smaller files and faster execution."
@@ -210,7 +211,7 @@ func (d *databaseExport) declareSplitting() {
 			o.SplitByTable = false
 		}
 		if o.SplitBySize {
-			ui.TextField(&d.partSize, "Maximum size per SQL part (MB)", "").Width(96).Height(28)
+			ui.TextField(&d.partSize, tr("Maximum size per SQL part (MB)"), "").Width(96).Height(28)
 		}
 	})
 	if o.SplitBySize {
@@ -229,7 +230,7 @@ func (d *databaseExport) declareLimit() {
 	ui.Row().MinHeight(16).Gap(12).Items(ui.Center).Children(func() {
 		tickLine("Limit rows per table", &o.LimitRows, o.Data)
 		if limited {
-			ui.TextField(&d.rowLimit, "Rows per table", "").Width(112).Height(28)
+			ui.TextField(&d.rowLimit, tr("Rows per table"), "").Width(112).Height(28)
 		}
 	})
 	if !limited {
@@ -239,15 +240,15 @@ func (d *databaseExport) declareLimit() {
 	ui.Column().FillWidth().PadLeft(20).Gap(6).Children(func() {
 		ui.Row().Gap(16).Items(ui.Center).Children(func() {
 			ui.Row().Gap(8).Items(ui.Center).Children(func() {
-				smallText("Sort column")
-				ui.TextField(&o.SortColumn, "Sort column", "e.g. id, created_at").Width(176).Height(28).FontSize(12)
+				smallText(tr("Sort column"))
+				ui.TextField(&o.SortColumn, tr("Sort column"), tr("e.g. id, created_at")).Width(176).Height(28).FontSize(12)
 			})
 			for _, descending := range []bool{false, true} {
 				label := "Earliest first"
 				if descending {
 					label = "Latest first"
 				}
-				radioLine(&o.SortDescending, descending, label, 13, func() ui.Box { return ui.Text(label).FontSize(12).LineHeight(16).Color(ink) })
+				radioLine(&o.SortDescending, descending, label, 13, func() ui.Box { return ui.Text(tr(label)).FontSize(12).LineHeight(16).Color(ink) })
 			}
 		})
 		noteText("Orders each table by this column before taking the first N rows. Leave blank to keep the existing read order; a table without this column falls back too, and the rows it exports may differ between runs.")

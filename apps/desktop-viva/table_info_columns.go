@@ -123,11 +123,11 @@ func (d *tableDrawer) declareColumnHeading(column infoColumn, label string, widt
 	if d.columnSort == column {
 		mark = [...]string{unsorted: "↕", ascending: "▲", descending: "▼"}[d.columnOrder]
 	}
-	heading := ui.ButtonBase("Sort by " + label).Width(width).Shrink(0).PadX(12).Gap(4).Items(ui.Center).Justify(ui.Start).Disabled(column == placeColumn)
+	heading := ui.ButtonBase(trf("Sort by %s", label)).Width(width).Shrink(0).PadX(12).Gap(4).Items(ui.Center).Justify(ui.Start).Disabled(column == placeColumn)
 	heading.Children(func() {
 		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		if column != placeColumn {
-			ui.Text(mark).FontSize(10).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(tr(mark)).FontSize(10).Weight(gfx.WeightMedium).Color(mutedInk)
 		}
 	})
 	if heading.Clicked() {

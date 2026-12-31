@@ -65,10 +65,10 @@ func TestMongoCollectionsInTheTree(t *testing.T) {
 	shop := func() *treeNode { return tree.roots[0].children[0] }
 	tree.open(tree.roots[0], nil)
 	tree.open(shop(), nil)
-	orders, paid := shop().children[0], shop().children[1]
+	files, orders, paid := shop().children[0], shop().children[1], shop().children[2]
 	tree.open(orders, nil)
 	tree.open(paid, nil)
-	if len(shop().children) != 2 || len(orders.children) != 2 || len(paid.children) != 1 {
+	if files.kind != gridFSNode || files.branch() || len(shop().children) != 3 || len(orders.children) != 2 || len(paid.children) != 1 {
 		t.Fatalf("there are %d collections, with %d and %d groups", len(shop().children), len(orders.children), len(paid.children))
 	}
 	tree.open(orders.children[1], nil)

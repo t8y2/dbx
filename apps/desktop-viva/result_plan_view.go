@@ -40,9 +40,9 @@ var _ = themed(func(pick shades) {
 
 // planTool is a button of the plan's bar, 24 high.
 func planTool(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
-	return ui.ButtonBase(label).Height(24).Shrink(0).PadX(9).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+	return ui.ButtonBase(tr(label)).Height(24).Shrink(0).PadX(9).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(tint)
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 
@@ -52,18 +52,18 @@ func (p *resultPane) declarePlan() {
 	ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Children(func() {
 		ui.Row().Height(22).Shrink(0).PadX(8).Gap(4).Radius(6).Border(1, hairline).Background(planChipFill).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.GitBranch).Size(14, 14).Color(ink)
-			ui.Text("Explain Plan").FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(tr("Explain Plan")).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		if drawn || tabular {
 			about := strings.ToUpper(plan.database)
 			if drawn {
-				about += fmt.Sprintf(" · %d nodes", len(plan.rows))
+				about += trf(" · %d nodes", len(plan.rows))
 			}
 			ui.Text(about).FontSize(12).Color(mutedInk).Shrink(0)
 		}
 		if plan.measured && drawn {
 			ui.Row().Height(19).Shrink(0).MarginLeft(4).PadX(6).Radius(4).Background(coolHeat.fill).Items(ui.Center).Children(func() {
-				ui.Text("ANALYZE").FontSize(10).Weight(gfx.WeightSemibold).Color(coolHeat.ink)
+				ui.Text(tr("ANALYZE")).FontSize(10).Weight(gfx.WeightSemibold).Color(coolHeat.ink)
 			})
 		}
 		ui.Spacer()
@@ -76,7 +76,7 @@ func (p *resultPane) declarePlan() {
 			ui.Menu(button, &plan.export, func(menu *ui.MenuItems) {
 				menu.Align(ui.End)
 				for _, format := range planFormats {
-					if menu.Item(format.label).Clicked() {
+					if menu.Item(tr(format.label)).Clicked() {
 						ui.After(func() { plan.save(p.tab, format) })
 					}
 				}
@@ -137,7 +137,7 @@ func (p *resultPane) declarePlan() {
 
 func centered(message string) {
 	ui.Column().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-		ui.Text(message).FontSize(14).Color(mutedInk)
+		ui.Text(tr(message)).FontSize(14).Color(mutedInk)
 	})
 }
 
@@ -206,7 +206,7 @@ func (p *planPane) declareTreeRow(node *planNode, folded bool) {
 			ui.Text(node.Type).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		word := func(text string, tint gfx.Color) ui.Box {
-			return ui.Text(text).FontSize(12).FontFace(gridFace).Color(tint).Shrink(0)
+			return ui.Text(tr(text)).FontSize(12).FontFace(gridFace).Color(tint).Shrink(0)
 		}
 		if node.Relation != "" {
 			ui.Text(node.Relation).FontSize(12).MaxWidth(120).Shrink(0).Ellipsis()
@@ -215,13 +215,13 @@ func (p *planPane) declareTreeRow(node *planNode, folded bool) {
 			ui.Text("[" + node.Index + "]").FontSize(12).Weight(gfx.WeightMedium).Color(soft).Shrink(0)
 		}
 		if node.Cost != "" {
-			word("c:"+node.Cost, soft)
+			word(fmt.Sprintf("c:%s", node.Cost), soft)
 		}
 		if node.Rows != "" {
-			word("e:"+node.Rows, soft)
+			word(fmt.Sprintf("e:%s", node.Rows), soft)
 		}
 		if actual := node.detail("Actual Rows"); actual != "" {
-			text := "a:" + actual
+			text := fmt.Sprintf("a:%s", actual)
 			if share := readPlanNumber(actual) / readPlanNumber(node.Rows) * 100; actual != node.Rows && !math.IsNaN(share) && !math.IsInf(share, 0) {
 				text += fmt.Sprintf("(%.0f%%)", math.Round(share))
 			}
@@ -252,9 +252,9 @@ func (p *planPane) declareTreeRow(node *planNode, folded bool) {
 
 func (p *planPane) declareDetails(node *planNode, details []planDetail) {
 	soft := ink.WithAlpha(ink.Alpha * 0.8)
-	button := ui.ButtonBase("Details").Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Border(1, hairline).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+	button := ui.ButtonBase(tr("Details")).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Border(1, hairline).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Icon(lucide.Info).Size(12, 12).Color(soft)
-		ui.Text("Details").FontSize(11).Color(soft)
+		ui.Text(tr("Details")).FontSize(11).Color(soft)
 	})
 	if button.Clicked() {
 		p.open = node
@@ -291,7 +291,11 @@ func (p *planPane) declareSummary() {
 	for i, row := range p.rows {
 		cells[i] = row.cells()
 	}
-	plainTable(planColumns, cells, func(row, column int, text ui.Box) {
+	headings := make([]string, len(planColumns))
+	for i, name := range planColumns {
+		headings[i] = tr(name)
+	}
+	plainTable(headings, cells, func(row, column int, text ui.Box) {
 		switch column {
 		case 0:
 			text.Weight(gfx.WeightMedium).Color(ink).MarginLeft(float32(p.rows[row].depth) * 18)
@@ -394,7 +398,7 @@ func (p *planPane) declareRaw(pane *resultPane) {
 		page := ui.CurrentPage()
 		if planTool(label, lucide.Copy, ink).Absolute().Top(20).Right(27).Border(1, hairline).Background(paper).Clicked() {
 			_ = page.WriteClipboardText(p.Raw)
-			pane.say("Copied")
+			pane.say(tr("Copied"))
 		}
 	})
 }

@@ -2834,6 +2834,7 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]

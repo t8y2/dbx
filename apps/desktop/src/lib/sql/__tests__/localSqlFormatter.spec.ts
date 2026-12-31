@@ -24,3 +24,19 @@ it("discards results if the original selection or document changed during native
   expect(localFormatSourceCurrent(initial, initial.update({ selection: { anchor: 7 } }).state)).toBe(false);
   expect(localFormatSourceCurrent(initial, initial.update({ changes: { from: 7, to: 8, insert: "2" } }).state)).toBe(false);
 });
+
+it("enforces the UTF-8 limit before opening the native formatter for either selections or documents", () => {
+  const boundary = "界".repeat(Math.floor((4 * 1024 * 1024) / 3)) + "x";
+  expect(localFormatRange(boundary, 0, 0)?.sql).toEqual(boundary);
+  const doc = EditorState.create({ doc: boundary + "y" }).doc;
+  let invalid = 0;
+  const reject = () => {
+    invalid++;
+  };
+  expect(localFormatRange(doc, 0, 0, reject)).toBeUndefined();
+  expect(localFormatRange(doc, 0, doc.length, reject)).toBeUndefined();
+  expect(localFormatRange(doc, doc.length - 2, doc.length, reject)?.sql).toBe("xy");
+  expect(localFormatRange("x".repeat(4 * 1024 * 1024 + 1), 0, 0, reject)).toBeUndefined();
+  expect(localFormatRange("a\0b", 0, 0, reject)).toBeUndefined();
+  expect(invalid).toBe(4);
+});

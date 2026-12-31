@@ -15,12 +15,24 @@ export function localFormatterOptions(raw: string, timeoutMs: number) {
   }
 }
 
-export function localFormatRange(text: string, from: number, to: number) {
+const MAX_LOCAL_FORMAT_BYTES = 4 * 1024 * 1024;
+
+export function localFormatRange(text: string | EditorState["doc"], from: number, to: number, onInvalid?: () => void) {
   if (from === to) {
     from = 0;
     to = text.length;
   }
-  const sql = text.slice(from, to);
+  // Never flatten an entire large editor document to format a small selection.
+  // UTF-16 code units give a cheap lower bound for the native UTF-8 limit.
+  if (to - from > MAX_LOCAL_FORMAT_BYTES) {
+    onInvalid?.();
+    return;
+  }
+  const sql = typeof text === "string" ? text.slice(from, to) : text.sliceString(from, to);
+  if (sql.includes("\0") || new TextEncoder().encode(sql).byteLength > MAX_LOCAL_FORMAT_BYTES) {
+    onInvalid?.();
+    return;
+  }
   return sql.trim() ? { sql, from, to } : undefined;
 }
 export function localFormatChange(range: { from: number; to: number; sql: string }, output: string | null) {

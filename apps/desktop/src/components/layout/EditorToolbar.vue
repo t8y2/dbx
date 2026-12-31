@@ -11,6 +11,7 @@ import {
   Check,
   Table2,
   AlignLeft,
+  SquareTerminal,
   GitBranch,
   Save,
   FolderOpen,
@@ -33,6 +34,8 @@ import {
   Copy,
   MessageSquareText,
 } from "@lucide/vue";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { resolveWindowContext } from "@/lib/app/windowContext";
 import { supportsInsertValueHints } from "@/lib/sql/insertValueHints";
 import { Button } from "@/components/ui/button";
 import { SearchableSelect } from "@/components/ui/searchable-select";
@@ -121,6 +124,7 @@ const emit = defineEmits<{
   explain: [];
   "update:explainMode": [mode: "explain" | "autotrace"];
   formatSql: [];
+  localFormatSql: [];
   compressSql: [];
   foldAll: [];
   toggleLineComment: [];
@@ -598,6 +602,7 @@ const showOverflowMenu = computed(() => toolbarTier.value >= 1);
 // notifies when the editor flips between empty and non-empty.
 const hasSqlText = computed(() => /\S/.test(props.activeTab.sql));
 const canFormatSql = computed(() => canFormatSqlForDatabaseType(props.activeConnection?.db_type));
+const localFormatterAvailable = isTauriRuntime() && resolveWindowContext().kind === "main";
 const showFormatButton = computed(() => canFormatSql.value && toolbarTier.value < 2);
 const showExplainAnalyzeToggle = computed(() => toolbarTier.value < 3);
 const showCompressButton = computed(() => toolbarTier.value < 1);
@@ -838,6 +843,14 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ formatSqlTooltip }}</TooltipContent>
       </Tooltip>
+      <Tooltip v-if="localFormatterAvailable && canFormatSql && !showOverflowMenu">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-6 w-6 text-amber-600 hover:bg-amber-500/10 dark:text-amber-300" :aria-label="t('toolbar.localFormatter')" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @mousedown.prevent @click="emit('localFormatSql')">
+            <SquareTerminal class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("toolbar.localFormatter") }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="showCompressButton">
         <TooltipTrigger as-child>
           <Button variant="ghost" size="icon" class="h-6 w-6 text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @click="emit('compressSql')">
@@ -1049,6 +1062,10 @@ defineExpose({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" class="w-max min-w-56 max-w-[calc(100vw-1rem)]">
+          <DropdownMenuItem v-if="localFormatterAvailable && canFormatSql" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @select="emit('localFormatSql')">
+            <SquareTerminal class="h-3.5 w-3.5" />
+            {{ t("toolbar.localFormatter") }}
+          </DropdownMenuItem>
           <DropdownMenuItem :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @select="emit('compressSql')">
             <Minimize2 class="h-3.5 w-3.5" />
             {{ t("toolbar.compressSql") }}

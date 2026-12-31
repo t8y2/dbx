@@ -48,6 +48,8 @@ vi.mock("vue-i18n", async () => {
 
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
+import * as tauriRuntime from "@/lib/backend/tauriRuntime";
+import * as windowContext from "@/lib/app/windowContext";
 import EditorToolbar from "../EditorToolbar.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -66,6 +68,41 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     host?.remove();
     app = undefined;
     host = undefined;
+  });
+
+  it.each(["main", "web", "detached-tab"])("offers the native formatter only in the main desktop editor (%s)", async (surface) => {
+    const runtime = vi.spyOn(tauriRuntime, "isTauriRuntime").mockReturnValue(surface !== "web");
+    const context = vi.spyOn(windowContext, "resolveWindowContext").mockReturnValue(surface === "detached-tab" ? { kind: "detached-tab", tabId: "t", windowLabel: "detached-tab-t" } : { kind: "main", windowLabel: "main" });
+    try {
+      const onLocalFormatSql = vi.fn(),
+        onFormatSql = vi.fn();
+      host = document.createElement("div");
+      document.body.append(host);
+      app = createApp(EditorToolbar, {
+        activeTab: { id: "t", title: "SQL", connectionId: "c", database: "db", sql: "select 1", mode: "query", isExecuting: false, isCancelling: false, isExplaining: false },
+        activeConnection: { id: "c", db_type: "postgres", name: "c" },
+        hasExecutableSql: true,
+        executableSqlMayContainDml: false,
+        explainMode: "explain",
+        blockDangerousRedisCommands: false,
+        sqlKeywordCase: "preserve",
+        databaseRequiredSignal: 0,
+        autoCommit: true,
+        onLocalFormatSql,
+        onFormatSql,
+      });
+      app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} } }));
+      app.mount(host);
+      await nextTick();
+      const button = host.querySelector<HTMLButtonElement>('button[aria-label="toolbar.localFormatter"]');
+      expect(!!button).toBe(surface === "main");
+      button?.click();
+      expect(onLocalFormatSql).toHaveBeenCalledTimes(surface === "main" ? 1 : 0);
+      expect(onFormatSql).not.toHaveBeenCalled();
+    } finally {
+      runtime.mockRestore();
+      context.mockRestore();
+    }
   });
 
   it("captures the selection before execute-all click and uses that snapshot", async () => {

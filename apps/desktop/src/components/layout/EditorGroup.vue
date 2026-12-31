@@ -281,6 +281,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @cancel="activeTab && toolbar.cancelExecution(activeTab.id)"
         @explain="activeTab && toolbar.explain(activeTab.id)"
         @format-sql="activeTab && toolbar.formatSql(activeTab.id)"
+        @local-format-sql="activeTab && toolbar.formatSql(activeTab.id, 'local')"
         @compress-sql="activeTab && toolbar.compressSql(activeTab.id)"
         @fold-all="activeSurfaceRef?.foldAll?.()"
         @toggle-line-comment="activeSurfaceRef?.toggleLineComment?.()"

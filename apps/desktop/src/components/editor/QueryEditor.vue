@@ -2500,13 +2500,13 @@ onBeforeUnmount(invalidateLocalFormatter);
 watch([() => props.tabId, () => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.databaseType, () => props.readOnly], invalidateLocalFormatter, { flush: "sync" });
 function openLocalFormatter() {
   const editor = view.value;
-  if (!editor || !editorIsActive || props.readOnly || localFormatterBusy.value || !isTauriRuntime() || !canFormatSqlForDatabaseType(props.databaseType)) return;
+  if (!editor || !editorIsActive || props.readOnly || localFormatterBusy.value || !isTauriRuntime() || resolveWindowContext().kind !== "main" || !canFormatSqlForDatabaseType(props.databaseType)) return;
   const { doc, selection } = editor.state;
   if (selection.ranges.length !== 1) {
     toast(t("toolbar.localFormatterSingle"), 4000);
     return;
   }
-  const range = localFormatRange(doc.toString(), selection.main.from, selection.main.to);
+  const range = localFormatRange(doc, selection.main.from, selection.main.to, () => toast(t("toolbar.localFormatterInvalid"), 4000));
   if (!range) return;
   const generation = ++formatterGeneration;
   const currentView = () => editorIsActive && view.value === editor && !props.readOnly && formatterGeneration === generation;
@@ -3427,7 +3427,8 @@ watch(
   (val) => {
     if (val && val > lastHandledFormatRequestId) {
       lastHandledFormatRequestId = val;
-      formatCurrentSql();
+      if (props.formatRequestMode === "local") openLocalFormatter();
+      else formatCurrentSql();
     }
   },
 );

@@ -73,7 +73,7 @@ export interface ContentAreaSurfaceProps {
   /** Whether the editor has anything to execute. Deliberately not the SQL text itself: the text changes on every keystroke and would re-render every layer it is threaded through. */
   hasExecutableSql: boolean;
   activeOutputView: TabOutputView;
-  formatSqlRequest: { id: number; tabId: string } | null;
+  formatSqlRequest: { id: number; tabId: string; mode?: "local" } | null;
   compressSqlRequest: { id: number; tabId: string } | null;
   /** Toolbar `a`/`A`: re-case keywords in the acting tab's editor (issue #11828). */
   keywordCaseRequest: { id: number; tabId: string; mode: "upper" | "lower" } | null;

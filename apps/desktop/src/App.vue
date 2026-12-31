@@ -770,7 +770,7 @@ const lastFocusedSidebarSurface = ref(false);
 const selectedSql = ref("");
 const cursorPos = ref(0);
 const previewChangesAvailable = ref(false);
-const formatSqlRequest = ref<{ id: number; tabId: string } | null>(null);
+const formatSqlRequest = ref<{ id: number; tabId: string; mode?: "local" } | null>(null);
 const compressSqlRequest = ref<{ id: number; tabId: string } | null>(null);
 /** Toolbar `a`/`A`: keyword-only re-case for the acting editor (issue #11828). */
 const keywordCaseRequest = ref<{ id: number; tabId: string; mode: "upper" | "lower" } | null>(null);
@@ -2670,7 +2670,7 @@ function resolveToolbarTab(tabId?: string) {
   return tabId ? queryStore.tabs.find((candidate) => candidate.id === tabId) : activeTab.value;
 }
 
-function formatActiveSql(tabId?: string) {
+function formatActiveSql(tabId?: string, mode?: "local") {
   const tab = resolveToolbarTab(tabId);
   if (!tab || tab.mode !== "query" || !tab.sql.trim()) return;
   const connection = connectionStore.getConfig(tab.connectionId);
@@ -2678,6 +2678,7 @@ function formatActiveSql(tabId?: string) {
   if (!canFormatSqlForDatabaseType(databaseType)) return;
   formatSqlRequest.value = {
     id: (formatSqlRequest.value?.id ?? 0) + 1,
+    mode,
     tabId: tab.id,
   };
 }

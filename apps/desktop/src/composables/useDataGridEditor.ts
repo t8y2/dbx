@@ -35,7 +35,7 @@ import { assessProductionSql, productionContextForDatabase } from "@/lib/databas
 import { ensureReadOnlyWriteAccess, isWriteUnlockActive } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
-import { DBX_NEO4J_ELEMENT_ID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
+import { DBX_NEO4J_ELEMENT_ID_COLUMN, DBX_ROWID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { uuid } from "@/lib/common/utils";
@@ -1122,6 +1122,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     if (isConditionalUpdateActive.value || (sources && sources[columnIndex] === undefined) || readonlyColumnIndexes.value?.has(columnIndex)) {
       return false;
     }
+    if (sources?.[columnIndex] === DBX_ROWID_COLUMN && resolvedDatabaseType.value === "oracle" && usesSyntheticRowIdKey("oracle", tableMeta.value?.primaryKeys ?? [])) return false;
     return !isComputedOrGeneratedColumnInfo(tableColumnForGridColumn(columnIndex));
   }
 

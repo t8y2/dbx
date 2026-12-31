@@ -10522,7 +10522,8 @@ async fn get_columns_core_for_session_inner_with_pool(
         let pool_key = if let Some(pool_key) = existing_pool_key.as_deref() {
             pool_key.to_string()
         } else {
-            state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?
+            Box::pin(state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id))
+                .await?
         };
         let db_config = connection_config(state, connection_id).await;
 
@@ -10849,7 +10850,8 @@ async fn get_columns_core_for_session_inner_with_pool(
         Some(database),
         client_session_id,
         allow_recovery,
-        operation,
+        // 列元数据包含各驱动的异步状态，避免恢复循环在导出调用栈上同时保留多份。
+        || Box::pin(operation()),
     ))
     .await
 }

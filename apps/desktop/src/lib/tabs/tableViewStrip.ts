@@ -1,13 +1,31 @@
 import type { QueryTab } from "@/types/database";
+import { normalizeSidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
+
+export function tableStructureKind(type?: string | null): QueryTab["structureTableType"] {
+  switch (normalizeSidebarObjectKind(type || "table")) {
+    case "TABLE":
+      return "table";
+    case "VIEW":
+      return "view";
+    case "MATERIALIZED_VIEW":
+      return "materialized_view";
+    default:
+      return undefined;
+  }
+}
+
+export function tableViewSlotIndex(section: readonly QueryTab[], pairs: ReadonlyMap<string, QueryTab>, id: string) {
+  return section.findIndex((item) => item.id === id || pairs.get(item.id)?.id === id);
+}
 
 function tableIdentity(tab: QueryTab) {
   if (!tab.connectionId || (tab.mode !== "data" && tab.mode !== "structure")) return;
   const meta = tab.mode === "data" ? tab.tableMeta : undefined;
   const name = tab.mode === "data" ? meta?.tableName : tab.structureTableName;
   if (!name || tab.structureExactIdentity) return;
-  const kind = (meta?.tableType || tab.structureTableType || "table").toLowerCase().replaceAll(" ", "_");
-  if (kind !== "table" && kind !== "base_table" && kind !== "view" && kind !== "materialized_view") return;
-  return JSON.stringify([tab.connectionId, meta?.database || tab.database, meta?.catalog || tab.catalog || "", meta?.schema || tab.schema || "", name, kind === "base_table" ? "table" : kind]);
+  const kind = tableStructureKind(meta?.tableType || tab.structureTableType);
+  if (!kind) return;
+  return JSON.stringify([tab.connectionId, meta?.database || tab.database, meta?.catalog || tab.catalog || "", meta?.schema || tab.schema || "", name, kind]);
 }
 
 /**

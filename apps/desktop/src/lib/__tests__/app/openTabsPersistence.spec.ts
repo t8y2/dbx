@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_PERSISTED_TAB_SQL_CHARS, planOpenTabSqlSpill, serializeOpenTabs, restoreOpenTabsPayload } from "@/lib/app/openTabsPersistence";
+import { tableViewStrip } from "@/lib/tabs/tableViewStrip";
 import type { QueryTab } from "@/types/database";
 
 function queryTab(overrides: Partial<QueryTab>): QueryTab {
@@ -541,4 +542,10 @@ describe("openTabsPersistence oversized SQL", () => {
     expect(saved.resultSortedSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(saved.resultRuns?.[0]?.sql.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
   });
+});
+
+it.each(["view", "materialized_view"] as const)("keeps %s structure identity paired after saving and restoring both tabs", (kind) => {
+  const restored = roundTrip([queryTab({ id: "data", mode: "data", tableMeta: { tableName: "v", tableType: kind.toUpperCase(), columns: [], primaryKeys: [] } }), queryTab({ id: "structure", mode: "structure", structureTableName: "v", structureTableType: kind })]);
+  expect(restored[1]?.structureTableType).toBe(kind);
+  expect(tableViewStrip(restored, "data", []).pairs.get("data")?.id).toBe("structure");
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableStructureKind } from "@/lib/tabs/tableViewStrip";
 import { blockingDesktopAiRunsForUpdate } from "@/lib/ai/desktopAiRunRegistry";
 import { setupUpdatePreparation, prepareUpdateWithDraftRecovery, isUpdatePreparationActive, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { describeConfigUpdateBlock, type UpdateBlockingConfigState, type UpdateConfigTranslator } from "@/lib/app/updatePreparationSurfaces";
@@ -2333,7 +2334,7 @@ function currentGlobalNavigationEntry(): GlobalNavigationEntry | null {
     catalog: tab?.tableMeta?.catalog ?? tab?.catalog,
     schema: tab?.objectSource?.schema ?? tab?.tableMeta?.schema ?? tab?.schema,
     tableName: tab?.tableMeta?.tableName ?? tab?.structureTableName ?? tab?.ddlViewer?.tableName,
-    tableType: tab?.tableMeta?.tableType,
+    tableType: tab?.tableMeta?.tableType ?? tab?.structureTableType,
     objectName: sourceIdentity?.name ?? tab?.ddlViewer?.tableName,
     objectType: sourceIdentity?.objectType ?? tab?.ddlViewer?.objectType,
     objectSignature: sourceIdentity?.signature,
@@ -2363,6 +2364,7 @@ watch(
       activeTab.value?.objectSource?.signature,
       activeTab.value?.ddlViewer?.tableName,
       activeTab.value?.structureTableName,
+      activeTab.value?.structureTableType,
       activeTab.value?.tableMeta?.schema,
       activeTab.value?.tableMeta?.catalog,
       activeTab.value?.tableMeta?.database,
@@ -5227,7 +5229,7 @@ async function restoreQueryNavigationEntry(entry: GlobalNavigationEntry, isCurre
     });
   }
   if (entry.kind === "structure" && entry.connectionId && entry.database && entry.tableName) {
-    return activate(queryStore.openTableStructure(entry.connectionId, entry.database, entry.schema, entry.tableName, entry.tableInfoTab as TableInfoTab | undefined, undefined, entry.catalog));
+    return activate(queryStore.openTableStructure(entry.connectionId, entry.database, entry.schema, entry.tableName, entry.tableInfoTab as TableInfoTab | undefined, undefined, entry.catalog, entry.tableType ? tableStructureKind(entry.tableType) : undefined));
   }
   if (existingTab) {
     existingTab.tableInfoTab = entry.tableInfoTab as TableInfoTab | undefined;

@@ -91,6 +91,7 @@ export interface SavedOpenTab {
   nacosNamespace?: string;
   nacosNamespaceName?: string;
   structureTableName?: string;
+  structureTableType?: QueryTab["structureTableType"];
   structureExactIdentity?: boolean;
   structureDraft?: QueryTab["structureDraft"];
   databaseSearchState?: QueryTab["databaseSearchState"];
@@ -295,6 +296,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.nacosNamespace !== undefined ? { nacosNamespace: tab.nacosNamespace } : {}),
       ...(tab.nacosNamespaceName !== undefined ? { nacosNamespaceName: tab.nacosNamespaceName } : {}),
       ...(tab.structureTableName !== undefined ? { structureTableName: tab.structureTableName } : {}),
+      ...(tab.structureTableType ? { structureTableType: tab.structureTableType } : {}),
       ...(tab.structureExactIdentity ? { structureExactIdentity: true } : {}),
       ...(tab.structureDraft ? { structureDraft: JSON.parse(JSON.stringify(tab.structureDraft)) } : {}),
       ...(tab.databaseSearchState ? { databaseSearchState: tab.databaseSearchState } : {}),

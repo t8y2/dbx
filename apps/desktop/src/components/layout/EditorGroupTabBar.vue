@@ -30,7 +30,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { tableViewStrip } from "@/lib/tabs/tableViewStrip";
+import { tableViewSlotIndex, tableViewStrip } from "@/lib/tabs/tableViewStrip";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -2230,13 +2230,13 @@ function tabsBehindPills(tabs: QueryTab[]) {
 
 function tabsToLeftInDisplayOrder(tab: QueryTab) {
   const section = tab.pinned ? sortedPinnedTabs.value : tableViews.value.tabs;
-  const targetIndex = section.findIndex((item) => item.id === tab.id);
+  const targetIndex = tableViewSlotIndex(section, tableViews.value.pairs, tab.id);
   return targetIndex < 0 ? [] : tabsBehindPills(section.slice(0, targetIndex));
 }
 
 function tabsToRightInDisplayOrder(tab: QueryTab) {
   const section = tab.pinned ? sortedPinnedTabs.value : tableViews.value.tabs;
-  const targetIndex = section.findIndex((item) => item.id === tab.id);
+  const targetIndex = tableViewSlotIndex(section, tableViews.value.pairs, tab.id);
   return targetIndex < 0 ? [] : tabsBehindPills(section.slice(targetIndex + 1));
 }
 

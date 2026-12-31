@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { tableViewStrip } from "@/lib/tabs/tableViewStrip";
+import { tableViewSlotIndex, tableViewStrip } from "@/lib/tabs/tableViewStrip";
 import type { QueryTab } from "@/types/database";
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
 
@@ -73,4 +73,15 @@ it("does not guess between different scopes, duplicate data tabs or specially na
   for (const changes of [{ schema: "other" }, { database: "else" }, { catalog: "b" }, { connectionId: "other" }, { structureTableName: "people" }, { structureTableType: "view" as const }, { structureExactIdentity: true }, { pinned: true }, { customTitle: true }]) {
     expect(render({ ...structure, ...changes }).pairs.size).toBe(0);
   }
+});
+
+it.each(["FOREIGN TABLE", "LOCAL TEMPORARY", "TEMP TABLE", "PARTITIONED TABLE"])("resolves overflow actions on either side of the shared %s slot", (kind) => {
+  const data = { id: "data", mode: "data", connectionId: "c", database: "db", tableMeta: { tableName: "people", tableType: kind } } as QueryTab;
+  const structure = { id: "structure", mode: "structure", connectionId: "c", database: "db", structureTableName: "people" } as QueryTab;
+  for (const active of [data, structure]) {
+    const { tabs, pairs } = tableViewStrip([{ id: "left" } as QueryTab, data, { id: "right" } as QueryTab, structure], active.id, []);
+    expect(tabs.map(({ id }) => id)).toEqual(["left", active.id, "right"]);
+    for (const tab of [data, structure]) expect(tableViewSlotIndex(tabs, pairs, tab.id)).toBe(1);
+  }
+  expect(tableViewSlotIndex([data], new Map(), "missing")).toBe(-1);
 });

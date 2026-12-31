@@ -4186,6 +4186,155 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void prestoListsSchemasInSelectedCatalogAndScopesTablesToTheSelectedSchema() throws Exception {
+        String url = "jdbc:presto://presto.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        try (Connection db = DriverManager.getConnection("jdbc:h2:mem:hive;DATABASE_TO_LOWER=TRUE", "sa", "");
+             Statement stmt = db.createStatement()) {
+            stmt.execute("CREATE SCHEMA pro_ads");
+            stmt.execute("CREATE SCHEMA pro_ods");
+            stmt.execute("CREATE SCHEMA empty_schema");
+            stmt.execute("CREATE TABLE pro_ads.daily_revenue (id INT)");
+            stmt.execute("CREATE TABLE pro_ods.raw_orders (id INT)");
+
+            // 模拟不支持按目录枚举 schema 的 JDBC 元数据，实际查询交给内存库执行。
+            Connection metadata = schemaMetadataConnection(new SQLFeatureNotSupportedException());
+            Connection connection = (Connection) Proxy.newProxyInstance(
+                DbxJdbcPluginTest.class.getClassLoader(),
+                new Class<?>[] { Connection.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getMetaData" -> metadata.getMetaData();
+                    case "getSchema" -> null;
+                    default -> method.invoke(db, args);
+                }
+            );
+            Driver driver = testDriver(url, connection);
+            DriverManager.registerDriver(driver);
+            try {
+                ObjectNode params = MAPPER.createObjectNode().put("database", "hive");
+                params.set("connection", config);
+                JsonNode schemas = request("listSchemas", params.toString());
+                assertFalse(schemas.has("error"), schemas.toString());
+                List<String> names = new ArrayList<>();
+                schemas.path("result").forEach(schema -> names.add(schema.asText()));
+                assertTrue(names.containsAll(List.of("pro_ads", "pro_ods", "empty_schema")), names.toString());
+
+                for (String schema : List.of("pro_ads", "pro_ods")) {
+                    params.put("schema", schema);
+                    JsonNode tables = request("listTables", params.toString());
+                    assertFalse(tables.has("error"), tables.toString());
+                    assertEquals(1, tables.path("result").size());
+                    assertEquals("pro_ads".equals(schema) ? "daily_revenue" : "raw_orders",
+                        tables.path("result").path(0).path("name").asText());
+                }
+            } finally {
+                closeAndDeregister(config.toString(), driver);
+            }
+        }
+    }
+
+    @Test
+    void prestoSchemaDiscoveryQuotesTheSelectedTrinoCatalogAndPreservesCase() throws Exception {
+        String url = "jdbc:trino://trino.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        List<String> calls = new ArrayList<>();
+        Driver driver = testDriver(url, prestoMetadataConnection(calls));
+        DriverManager.registerDriver(driver);
+        try {
+            ObjectNode params = MAPPER.createObjectNode().put("database", "hi\"ve");
+            params.set("connection", config);
+            JsonNode schemas = request("listSchemas", params.toString());
+            assertFalse(schemas.has("error"), schemas.toString());
+            assertEquals(MAPPER.valueToTree(List.of("Sales", "sales")), schemas.path("result"));
+            assertEquals(List.of(
+                "prepare:SELECT schema_name FROM \"hi\"\"ve\".information_schema.schemata ORDER BY schema_name",
+                "executeQuery"
+            ), calls);
+        } finally {
+            closeAndDeregister(config.toString(), driver);
+        }
+    }
+
+    @Test
+    void prestoSchemaDiscoveryFallsBackOnlyToTheSelectedCatalogWhenQueryFails() throws Exception {
+        String url = "jdbc:presto://presto.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        List<String> calls = new ArrayList<>();
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+            DbxJdbcPluginTest.class.getClassLoader(),
+            new Class<?>[] { DatabaseMetaData.class },
+            (proxy, method, args) -> {
+                if ("getSchemas".equals(method.getName())) {
+                    String catalog = args == null ? null : (String) args[0];
+                    calls.add("getSchemas:" + catalog);
+                    if ("restricted".equals(catalog)) {
+                        throw new SQLFeatureNotSupportedException();
+                    }
+                    // 模拟驱动忽略目录参数，混入其他目录和归属不明的 schema。
+                    return rowsResultSet(
+                        new String[] { "TABLE_SCHEM", "TABLE_CATALOG" },
+                        new Object[][] { { "runtime", "system" }, { "sales", "hive" }, { "unknown", null } }
+                    );
+                }
+                return defaultValue(method.getReturnType());
+            }
+        );
+        Connection connection = (Connection) Proxy.newProxyInstance(
+            DbxJdbcPluginTest.class.getClassLoader(),
+            new Class<?>[] { Connection.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "prepareStatement" -> {
+                    calls.add("prepare");
+                    throw new SQLException("Access denied to information_schema.schemata");
+                }
+                case "getMetaData" -> metadata;
+                case "getSchema" -> "system_default";
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Driver driver = testDriver(url, connection);
+        DriverManager.registerDriver(driver);
+        try {
+            ObjectNode params = MAPPER.createObjectNode().put("database", "hive");
+            params.set("connection", config);
+            JsonNode schemas = request("listSchemas", params.toString());
+            assertFalse(schemas.has("error"), schemas.toString());
+            assertEquals(MAPPER.valueToTree(List.of("sales")), schemas.path("result"));
+            assertEquals(List.of("prepare", "getSchemas:hive"), calls);
+
+            for (String catalog : List.of("missing", "restricted")) {
+                calls.clear();
+                params.put("database", catalog);
+                JsonNode empty = request("listSchemas", params.toString());
+                assertFalse(empty.has("error"), empty.toString());
+                assertEquals(MAPPER.createArrayNode(), empty.path("result"));
+                assertEquals(List.of("prepare", "getSchemas:" + catalog), calls);
+            }
+        } finally {
+            closeAndDeregister(config.toString(), driver);
+        }
+    }
+
+    @Test
+    void prestoSchemaDiscoveryUsesJdbcMetadataWithoutASelectedCatalog() throws Exception {
+        String url = "jdbc:trino://trino.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        List<String> calls = new ArrayList<>();
+        Driver driver = testDriver(url, hiveMetadataConnection(calls));
+        DriverManager.registerDriver(driver);
+        try {
+            ObjectNode params = MAPPER.createObjectNode().put("database", "");
+            params.set("connection", config);
+            JsonNode schemas = request("listSchemas", params.toString());
+            assertFalse(schemas.has("error"), schemas.toString());
+            assertEquals(MAPPER.valueToTree(List.of("default", "warehouse")), schemas.path("result"));
+            assertEquals(List.of("getSchemas"), calls);
+        } finally {
+            closeAndDeregister(config.toString(), driver);
+        }
+    }
+
+    @Test
     void prestoListTablesUsesInformationSchemaInsteadOfJdbcMetadata() throws Exception {
         List<String> calls = new ArrayList<>();
         Driver driver = new PrestoMetadataDriver(calls);
@@ -5860,6 +6009,11 @@ final class DbxJdbcPluginTest {
                 }
                 case "executeQuery" -> {
                     calls.add("executeQuery");
+                    if (sql.contains("information_schema.schemata")) {
+                        yield rowsResultSet(new String[] { "schema_name" }, new Object[][] {
+                            { "Sales" }, { "sales" }, { "sales" }, { " " }, { null }
+                        });
+                    }
                     yield sql.contains("information_schema.columns") ? prestoColumnMetadataResultSet() : prestoMetadataResultSet();
                 }
                 case "close" -> null;

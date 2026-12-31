@@ -7,7 +7,6 @@ import * as api from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 import { uuid } from "@/lib/common/utils";
 import { TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
-import { connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
 import { queryResultFailure } from "@/lib/query/queryResultError";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -41,7 +40,7 @@ async function load() {
       serverVersion: connection.database_info?.productVersion,
       identifierQuote: store.connectionIdentifierQuote(connectionId),
       database,
-      schema: connectionTableSqlSchema(connection, schema),
+      schema,
       tableName,
       tableType: "TABLE",
       includeDatabaseName: true,

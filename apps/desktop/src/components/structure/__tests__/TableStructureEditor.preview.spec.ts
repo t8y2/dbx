@@ -41,7 +41,7 @@ vi.mock("@/components/grid/DataGrid.vue", () => ({
 
 afterEach(() => vi.clearAllMocks());
 
-async function mountEditor(table = "order items") {
+async function mountEditor(table = "order items", dbType: "postgres" | "sqlite" = "postgres") {
   const host = document.createElement("div");
   document.body.append(host);
   const tableName = ref(table);
@@ -60,11 +60,11 @@ async function mountEditor(table = "order items") {
     loadedMetadataFacets: ["columns", "indexes", "comment"],
   };
   const viewData = vi.fn();
-  const app = createApp({ render: () => h(TooltipProvider, null, () => h(TableStructureEditor, { connectionId: "conn", database: "sales", schema: "app", tableName: tableName.value, draft, onViewData: viewData })) });
+  const app = createApp({ render: () => h(TooltipProvider, null, () => h(TableStructureEditor, { connectionId: "conn", database: "sales", schema: dbType === "sqlite" ? undefined : "app", tableName: tableName.value, draft, onViewData: viewData })) });
   const pinia = createPinia();
   app.use(pinia).use(i18n);
   const store = useConnectionStore(pinia);
-  store.connections = [{ id: "conn", name: "Local", db_type: "postgres", database: "sales" } as ConnectionConfig];
+  store.connections = [{ id: "conn", name: "Local", db_type: dbType, database: "sales" } as ConnectionConfig];
   vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   app.mount(host);
   const preview = () => host.querySelector<HTMLButtonElement>("[data-structure-preview]");
@@ -177,6 +177,17 @@ it("reports permission errors without replay and retries only on an explicit ref
     await vi.waitFor(() => expect(editor.host.textContent).toContain("physical value"));
     expect(editor.host.querySelector('[role="alert"]')).toBeNull();
     expect(api.executeMulti).toHaveBeenCalledTimes(2);
+  } finally {
+    editor.dispose();
+  }
+});
+
+it("keeps the selected SQLite database qualified when no explicit schema was supplied", async () => {
+  const editor = await mountEditor("order items", "sqlite");
+  try {
+    await editor.select(editor.preview());
+    await vi.waitFor(() => expect(api.buildTableSelectSql).toHaveBeenCalledOnce());
+    expect(api.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "sqlite", database: "sales", schema: "sales", tableName: "order items" }));
   } finally {
     editor.dispose();
   }

@@ -2223,7 +2223,7 @@ fn quote_sqlserver_identifier(identifier: &str) -> String {
 struct SqlServerToken {
     text: String,
     start: usize,
-    depth: usize,
+    outermost_parenthesis: Option<usize>,
 }
 
 fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
@@ -2235,6 +2235,7 @@ fn sqlserver_tokens(sql: &str, max_depth: usize) -> Vec<SqlServerToken> {
     let mut tokens = Vec::new();
     let mut i = 0;
     let mut depth = 0usize;
+    let mut outermost_parenthesis = None;
 
     while i < sql.len() {
         let ch = next_char(sql, i);
@@ -2274,12 +2275,18 @@ fn sqlserver_tokens(sql: &str, max_depth: usize) -> Vec<SqlServerToken> {
             continue;
         }
         if ch == '(' {
+            if depth == 0 {
+                outermost_parenthesis = Some(i);
+            }
             depth += 1;
             i += ch.len_utf8();
             continue;
         }
         if ch == ')' {
             depth = depth.saturating_sub(1);
+            if depth == 0 {
+                outermost_parenthesis = None;
+            }
             i += ch.len_utf8();
             continue;
         }
@@ -2289,7 +2296,7 @@ fn sqlserver_tokens(sql: &str, max_depth: usize) -> Vec<SqlServerToken> {
             while i < sql.len() && is_sqlserver_token_part(next_char(sql, i)) {
                 i += next_char(sql, i).len_utf8();
             }
-            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start, depth });
+            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start, outermost_parenthesis });
             continue;
         }
         i += ch.len_utf8();
@@ -4715,8 +4722,7 @@ pub async fn execute_query_with_max_rows_progress(
     progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
     timeout: Option<std::time::Duration>,
 ) -> Result<QueryResult, String> {
-    let returns_rows = starts_with_executable_sql_keyword(sql, &["SELECT", "EXEC", "WITH", "TABLE"])
-        || sqlserver_dml_output_returns_rows(sql);
+    let returns_rows = sqlserver_batch_may_return_result_set(sql) || sqlserver_dml_output_returns_rows(sql);
     if !returns_rows {
         // DDL/DML expose no incremental progress, so keep the original wall-clock
         // budget: a hung write must still be bounded by the configured timeout.
@@ -4782,7 +4788,7 @@ async fn execute_query_with_max_rows_inner(
         strip_dbx_sqlserver_row_number_column(&mut result, sql);
         Ok(result)
     } else if !sqlserver_batch_can_use_execute(sql) {
-        execute_simple_batch_first_result_with_max_rows(client, sql, max_rows).await
+        execute_simple_batch_first_result_with_max_rows(client, sql, max_rows, progress_clock).await
     } else {
         let (result, messages) = capture_sqlserver_messages(sqlserver_driver_result(client.execute(sql, &[]))).await;
         let result = result?;
@@ -4991,6 +4997,7 @@ async fn execute_simple_batch_first_result_with_max_rows(
     client: &mut SqlServerClient,
     sql: &str,
     max_rows: Option<usize>,
+    progress_clock: Option<&crate::execution::StreamProgressClock>,
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     let result_offset = crate::query_result_sql::sqlserver_result_offset(sql);
@@ -5004,7 +5011,7 @@ async fn execute_simple_batch_first_result_with_max_rows(
             result_offset,
             sql,
             &query,
-            None,
+            progress_clock,
             false,
         ))
         .await
@@ -5226,21 +5233,33 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
 /// to the write only when it supplies the rows of an INSERT.
 fn sqlserver_dml_precedes_result_set(sql: &str) -> bool {
     let mut insert_needs_source = false;
+    let mut insert_top_parenthesis = None;
     let mut previous = String::new();
-    for SqlServerToken { text, start, depth } in sqlserver_tokens(sql, usize::MAX) {
+    for SqlServerToken { text, start, outermost_parenthesis } in sqlserver_tokens(sql, usize::MAX) {
         // `@select` and `#select` are names, not keywords.
         if sql[..start].ends_with(['@', '#']) {
             previous.clear();
             continue;
         }
-        match (depth, text.as_str()) {
-            (0, "INSERT") => insert_needs_source = true,
-            (0, "VALUES") => insert_needs_source = false,
-            (0, "SELECT") if matches!(previous.as_str(), "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
+        if outermost_parenthesis.is_some() && outermost_parenthesis == insert_top_parenthesis {
+            continue;
+        }
+        match (outermost_parenthesis, text.as_str()) {
+            (None, "INSERT") => {
+                insert_needs_source = true;
+                insert_top_parenthesis = None;
+            }
+            (None, "TOP") if insert_needs_source => {
+                // The entire TOP expression precedes the insert source, including nested subqueries.
+                let tail = skip_sqlserver_leading_trivia(&sql[start + text.len()..]);
+                insert_top_parenthesis = tail.starts_with('(').then(|| sql.len() - tail.len());
+            }
+            (None, "VALUES") => insert_needs_source = false,
+            (None, "SELECT") if matches!(previous.as_str(), "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
             // The source may be parenthesized: `INSERT INTO t (id) (SELECT ...)`.
-            (_, "SELECT") if insert_needs_source && previous != "TOP" => insert_needs_source = false,
-            (0, "EXEC" | "EXECUTE") if insert_needs_source => insert_needs_source = false,
-            (0, "SELECT" | "EXEC" | "EXECUTE") => return true,
+            (_, "SELECT") if insert_needs_source => insert_needs_source = false,
+            (None, "EXEC" | "EXECUTE") if insert_needs_source => insert_needs_source = false,
+            (None, "SELECT" | "EXEC" | "EXECUTE") => return true,
             _ => {}
         }
         previous = text;
@@ -7223,7 +7242,9 @@ mod tests {
             "INSERT INTO dbo.users ((SELECT 1))\nEXEC dbo.list_users",
             "INSERT INTO dbo.users SELECT id FROM #insert\nSELECT id FROM dbo.users",
             "UPDATE dbo.users SET active = @all\nSELECT id FROM dbo.users",
+            "INSERT TOP /* limit */ (COALESCE((SELECT MAX(n) FROM dbo.limits), 1)) [dbo].[users] (id) (SELECT id FROM dbo.source) SELECT id FROM dbo.users",
         ] {
+            assert!(super::sqlserver_batch_may_return_result_set(sql), "{sql}");
             assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
         }
 
@@ -7238,10 +7259,13 @@ mod tests {
             "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nDELETE dbo.source",
             "INSERT INTO dbo.users(id) (SELECT 1) UNION ALL (SELECT 2)",
             "INSERT TOP ((SELECT 5)) INTO dbo.users SELECT id FROM dbo.source",
+            "INSERT TOP /* limit */ (COALESCE((SELECT MAX(n) FROM dbo.limits), 1)) INTO dbo.users (id) SELECT id FROM dbo.source",
+            "INSERT TOP (CASE WHEN EXISTS (SELECT 1 FROM dbo.limits) THEN 2 ELSE 1 END) [dbo].[users] (id) (SELECT id FROM dbo.source)",
             "INSERT INTO #select SELECT id FROM dbo.source",
             "UPDATE #select SET active = @exec",
             "MERGE dbo.users AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET active = 0 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
         ] {
+            assert!(!super::sqlserver_batch_may_return_result_set(sql), "{sql}");
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
         }
     }
@@ -7279,7 +7303,8 @@ mod tests {
         let execute_query = execute_query.split("pub async fn execute_batch(").next().unwrap();
 
         assert!(execute_query.contains("!sqlserver_batch_can_use_execute(sql)"));
-        assert!(execute_query.contains("execute_simple_batch_first_result_with_max_rows(client, sql, max_rows)"));
+        assert!(execute_query
+            .contains("execute_simple_batch_first_result_with_max_rows(client, sql, max_rows, progress_clock)"));
         assert!(!execute_query.contains("execute_simple_batch_with_max_rows(client, sql, max_rows)"));
 
         let first_result = source.split("async fn execute_simple_batch_first_result_with_max_rows").nth(1).unwrap();

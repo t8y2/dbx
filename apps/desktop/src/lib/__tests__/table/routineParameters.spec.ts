@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -8,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock("@/lib/backend/api", () => apiMocks);
 
 import { oraclePackageMemberEntries } from "@/lib/sql/oraclePackageMembers";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { buildProcedureExecutionSqlFromValues } from "@/lib/table/routineExecutionSql";
 import { loadOraclePackageProcedureParameters, loadRoutineParameters, routineParametersQuery, supportsRoutineParameterMetadata } from "@/lib/table/routineParameters";
 import type { QueryResult } from "@/types/database";
@@ -408,6 +410,23 @@ describe("达梦过程参数", () => {
     apiMocks.executeQuery.mockResolvedValue(queryResult(columns, [["P_ID", "INTEGER", "IN", 1, "N"]]));
     await expect(loadRoutineParameters(target)).resolves.toMatchObject([{ name: "P_ID", dataType: "INTEGER" }]);
     expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
+  });
+
+  it("达梦DM8集成用例使用从声明恢复参数后生成的完整调用块", async () => {
+    const fixture = readFileSync(new URL("../../../../../../agents/drivers/dameng/src/test/resources/routine-call.sql", import.meta.url), "utf8");
+    const [source, call] = fixture.trim().split(/\r?\n\/\r?\n/);
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source });
+    const options = { ...target, schema: undefined, routineName: "DBX_DM_12147" };
+    const parameters = await loadRoutineParameters(options);
+    expect(parameters.map(({ name, mode }) => [name, mode])).toEqual([
+      ["P_STEP", "IN"],
+      ["P_TOTAL", "INOUT"],
+      ["P_TEXT", "OUT"],
+    ]);
+    const sql = buildProcedureExecutionSqlFromValues({ ...options, parameters: parameters.map((parameter, index) => ({ ...parameter, value: ["5", "7", ""][index] })) });
+    expect(sql).toBe(call);
+    expect(splitSqlStatementRanges(sql, "dameng").map((range) => range.sql)).toEqual([sql]);
   });
 
   it("只读取声明头，跳过双斜线注释并保留字符串中的斜线", async () => {

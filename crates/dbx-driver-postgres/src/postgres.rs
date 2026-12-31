@@ -13226,6 +13226,14 @@ mod tests {
     }
 
     #[test]
+    fn postgres_numeric_accepts_decimal_text_in_binary_results_without_losing_scale() {
+        for value in ["12345.670", "20.00", "-0.003", "123456789012345678901234567890.0100"] {
+            let decoded = PgNumeric::from_sql(&Type::NUMERIC, value.as_bytes()).unwrap();
+            assert_eq!(decoded.0, value);
+        }
+    }
+
+    #[test]
     fn postgres_numeric_binary_values_preserve_special_values_and_reject_malformed_payloads() {
         assert_eq!(decode_pg_numeric_bytes(&postgres_numeric_binary(0, 0xC000, 0, &[])).as_deref(), Some("NaN"));
         assert_eq!(decode_pg_numeric_bytes(&postgres_numeric_binary(0, 0xD000, 0, &[])).as_deref(), Some("Infinity"));

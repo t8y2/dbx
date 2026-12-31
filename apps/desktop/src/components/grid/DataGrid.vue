@@ -16534,7 +16534,7 @@ function contextCellLookupItem(): ContextMenuItem | null {
   if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
   const type = allColumnTypes.value[cell.col];
   const masked = () => resolvedColumnFormatters.value[cell.col]?.kind === "mask";
-  if (masked() || row.data[cell.col] === undefined || isBinaryCellColumnType(type) || isGeometryColumnType(type)) return null;
+  if (masked() || row.data[cell.col] === undefined || isBinaryCellColumnType(type) || allColumnTypeVisualKinds.value[cell.col] === "spatial" || props.result.spatial_columns?.some((column) => column.column_index === cell.col)) return null;
   const sourceTable = currentForeignKeyTableIdentity.value;
   const sourceTab = queryStore.activeTabId;
   const columnName = props.result.columns[cell.col]!;

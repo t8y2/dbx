@@ -6,6 +6,7 @@ import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { loadObjectDdl, type ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
 import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { tableObjectSourceKind } from "@/lib/table/tableObjectSourceKind";
 import { columnIndexMetadataRequestCurrent, columnIndexTableIdentity } from "@/lib/dataGrid/dataGridColumnIndexIcon";
@@ -242,6 +243,8 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
     const requestIdentity = currentTableIdentity("indexes");
     if (!request || !requestIdentity || !options.canShowTableIndexes.value || state.indexesLoaded.value || state.indexesLoading.value) return;
     const requestGeneration = ++state.indexesRequestGeneration.value;
+    // PostgreSQL 首屏预览时表头和开表流程共用尚未完成的索引请求。
+    const source = options.resolvedDatabaseType.value === "postgres" && props.context === "table-data" ? tableReads : api;
     await runMetadataRequest({
       loading: state.indexesLoading,
       error: state.indexesError,
@@ -254,7 +257,7 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
           requestIdentity,
           currentIdentity: currentTableIdentity("indexes"),
         }),
-      load: () => api.listIndexes(request.connectionId, request.database, request.schema, request.tableName, request.catalog),
+      load: () => source.listIndexes(request.connectionId, request.database, request.schema, request.tableName, request.catalog),
       onSuccess: (value) => {
         state.indexes.value = value;
         state.indexesLoaded.value = true;

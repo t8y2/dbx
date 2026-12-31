@@ -21,7 +21,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   getColumns: vi.fn(),
   listIndexes: vi.fn(async () => []),
   listConstraints: vi.fn(),
-  getTablePartitionStatus: vi.fn(),
+  getTablePartitionStatus: vi.fn(async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false })),
   getTablePartitioning: vi.fn(),
   getTableComment: vi.fn(async () => null),
   executeQuery: vi.fn(async () => ({ columns: [], rows: [] })),

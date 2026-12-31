@@ -242,3 +242,37 @@ async fn live_postgres_sql_file_releases_session_before_constraint_restore() {
     query(&context.state, &context.database, &format!("DROP TABLE public.{table}")).await.expect("cleanup");
     context.state.shutdown(Duration::from_secs(10)).await;
 }
+
+/// Seed scripts look up the row that the previous INSERT added. Merging those
+/// INSERTs into one statement hides that row and stores NULL instead.
+#[tokio::test]
+#[ignore = "requires a writable PostgreSQL pointed at by DBX_LIVE_POSTGRES_*"]
+async fn live_postgres_sql_file_insert_subqueries_see_earlier_rows() {
+    let context = setup().await;
+    let request = request(&context.database, "insert-subqueries");
+    let table = format!("dbx_file_menu_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    let file = format!(
+        "CREATE TABLE public.{table} (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text, parent_id int);\n\
+         INSERT INTO public.{table} (name, parent_id) VALUES ('Root', NULL);\n\
+         INSERT INTO public.{table} (name, parent_id) VALUES ('Child', (SELECT id FROM public.{table} WHERE name = 'Root'));\n\
+         INSERT INTO public.{table} (name, parent_id) VALUES ('Leaf', (SELECT id FROM public.{table} WHERE name = 'Child'));\n"
+    );
+
+    let imported =
+        execute_sql_file_content(&context.state, &request, &file, CancellationToken::new(), Instant::now(), |_| {})
+            .await;
+    let rows = query(
+        &context.state,
+        &context.database,
+        &format!(
+            "SELECT string_agg(name || ':' || COALESCE(parent_id::text, 'NULL'), ',' ORDER BY id) FROM public.{table}"
+        ),
+    )
+    .await;
+    query(&context.state, &context.database, &format!("DROP TABLE IF EXISTS public.{table}")).await.expect("cleanup");
+
+    imported.expect("SQL file execution");
+    assert_eq!(rows.expect("read menu rows").rows, vec![vec![serde_json::json!("Root:NULL,Child:1,Leaf:2")]]);
+
+    context.state.shutdown(Duration::from_secs(10)).await;
+}

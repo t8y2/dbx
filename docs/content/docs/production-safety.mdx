@@ -133,6 +133,12 @@ Outside production protection, DBX applies additional rules to selected high-ris
 - MCP Data read/write rejects unbounded updates/deletes, DDL, `TRUNCATE`, and high-risk requests it cannot classify reliably
 - Cross-engine transfer and bulk import require separate review of type mappings, target tables, and truncate options
 
+### Checking transaction boundaries around MySQL DDL
+
+Use two independent connections to a disposable test database. On the first, insert a uniquely marked row into an InnoDB table inside a transaction. On the second, keep autocommit on and look up the marker. It should be absent. Roll back on the first connection and verify that the row is still absent on the second.
+
+Repeat the insert, then run an ordinary `CREATE TABLE` for a new table on the first connection. The second connection may already see the marked row before you click Commit. A subsequent rollback cannot remove that row. Temporary tables follow different rules, so do not substitute `CREATE TEMPORARY TABLE` in this check.
+
 ## Recommended Configuration
 
 | Scenario | Recommendation |

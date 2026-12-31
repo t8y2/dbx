@@ -2567,6 +2567,76 @@ class KafkaAgentTest {
         assertTrue(state.incomplete);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void latestKeywordScanSpendsTheBudgetOnTheNewestRecordsBeforeACompactedGap(int partitionCount) {
+        int scanLimit = KafkaAgent.peekScanLimit(20, partitionCount, KafkaAgent.PeekStartPosition.LATEST, true);
+        long denseEnd = 8_000L;
+        long share = scanLimit / partitionCount;
+        // 尾部只保留一条记录，紧邻空洞的 7999 和每个分区额度内的最早一条都必须可见。
+        long end = denseEnd + 500 + 1_000 + 2_000 + (partitionCount == 1 ? 4_000 : 0) + share - 1;
+        long oldest = denseEnd - share + 1;
+        List<TopicPartition> partitions = new ArrayList<>();
+        Map<TopicPartition, Long> beginnings = new HashMap<>();
+        Map<TopicPartition, Long> ends = new HashMap<>();
+        Map<TopicPartition, Long> positions = new HashMap<>();
+        for (int i = 0; i < partitionCount; i++) {
+            TopicPartition tp = new TopicPartition("orders", i);
+            partitions.add(tp);
+            beginnings.put(tp, 0L);
+            ends.put(tp, end);
+            positions.put(tp, end - 500);
+        }
+        AtomicInteger inspected = new AtomicInteger();
+        KafkaAgent.PeekCollectionState state = KafkaAgent.collectLatestPeekedMessages(
+            timeout -> {
+                for (TopicPartition tp : partitions) {
+                    long pos = positions.get(tp);
+                    if (pos >= end) {
+                        continue;
+                    }
+                    List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
+                    while (pos < end && records.size() < 500) {
+                        if (pos >= denseEnd) {
+                            pos = end - 1;
+                        }
+                        String key = pos == denseEnd - 1 || pos == oldest ? "match" : null;
+                        records.add(new ConsumerRecord<>(tp.topic(), tp.partition(), pos++, key, null));
+                    }
+                    positions.put(tp, pos);
+                    return new ConsumerRecords<>(Map.of(tp, records));
+                }
+                return ConsumerRecords.empty();
+            },
+            positions::get,
+            positions::put,
+            ignored -> { },
+            record -> {
+                inspected.incrementAndGet();
+                return KafkaAgent.recordMatchesKeyword(record, "match");
+            },
+            partitions,
+            beginnings,
+            new HashMap<>(positions),
+            ends,
+            20,
+            scanLimit,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        for (TopicPartition tp : partitions) {
+            assertEquals(List.of(oldest, denseEnd - 1), state.messages.stream()
+                .filter(message -> message.get("partition").equals(tp.partition()))
+                .map(message -> (Long) message.get("offset"))
+                .sorted()
+                .toList());
+        }
+        assertEquals(scanLimit, inspected.get());
+        assertEquals(scanLimit, state.scannedRecords);
+        assertTrue(state.incomplete);
+    }
+
     @Test
     void latestKeywordScanStillCrossesCompactedGapsWhenTheBudgetIsSmall() {
         TopicPartition tp = new TopicPartition("orders", 0);

@@ -29,21 +29,27 @@ Use JDBC when:
 | Item                   |         Required | Notes                                                                                  |
 | ---------------------- | ---------------: | -------------------------------------------------------------------------------------- |
 | DBX JDBC plugin        |              Yes | Installed from DBX settings; lets DBX call JDBC                                        |
-| Java Runtime           |              Yes | The local machine must be able to run `java`; Java 17 or newer is recommended          |
+| Java Runtime           |              Yes | The host running the plugin needs Java 21 or later                                    |
 | Vendor JDBC driver JAR |              Yes | For example PostgreSQL, MySQL, Dameng DM, Oracle, H2, SQLite, or another vendor driver |
 | JDBC URL               |              Yes | The URL usually contains host, port, database name, and parameters                     |
 | Username/password      |          Depends | File databases or some auth modes may not need them                                    |
 | Driver class           | Usually optional | Most modern JDBC drivers auto-register; enter it only when auto-discovery fails        |
 
-## Step 1: Install Java
+## Step 1: Choose a Java Runtime
 
-The JDBC plugin is a Java program, so your machine needs a Java runtime. After installation, verify it in a terminal:
+The current JDBC plugin requires **Java 21 or later**. Open [Driver Manager](/en/docs/driver-management) from the toolbar and select **Built-in Drivers → Java Runtime**. This setting also affects built-in drivers that use Java.
+
+- **DBX managed JRE** uses the managed JRE 21 when installed. If it is missing, the JDBC plugin launcher looks for Java on the system.
+- **System java** checks `JAVA_HOME` first, then `java` on `PATH`.
+- **Custom path** lets you choose a Java executable when several versions are installed. On Windows, select `bin/java.exe` and save the setting.
+
+For system Java, run the following command on the host running DBX. For Docker or Web, check inside the container or on the server.
 
 ```bash
 java -version
 ```
 
-If the command is missing, install Java first. DBX checks `JAVA_HOME` first, then common system locations and `java` from `PATH`.
+This command checks the Java resolved by your shell. If you use `JAVA_HOME` or a custom path, run the corresponding executable by its full path with `-version`. Use the examples below if you need to install system Java.
 
 <Tabs groupId="java-install" items={['macOS', 'Windows', 'Linux']}>
   <Tab value="macOS">
@@ -65,16 +71,16 @@ If the command is missing, install Java first. DBX checks `JAVA_HOME` first, the
 
   </Tab>
   <Tab value="Linux">
-    Debian / Ubuntu:
+    On Debian or Ubuntu releases that offer this Java 21 package, run the following command.
 
     ```bash
-    sudo apt install openjdk-17-jre
+    sudo apt install openjdk-21-jre
     ```
 
-    Fedora:
+    On Fedora, use the following command if the package is available.
 
     ```bash
-    sudo dnf install java-17-openjdk
+    sudo dnf install java-21-openjdk
     ```
 
   </Tab>

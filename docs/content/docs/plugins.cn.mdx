@@ -29,21 +29,27 @@ Desktop 导入的是本机 JAR；Docker/Web 中 JAR 和插件安装在服务器�
 | 项目                       |     是否必需 | 说明                                                        |
 | -------------------------- | -----------: | ----------------------------------------------------------- |
 | DBX JDBC 插件              |         必需 | 在 DBX 设置中一键安装，用来让 DBX 调用 JDBC                 |
-| Java Runtime               |         必需 | 本机需要能运行 `java`；建议 Java 17 或更高版本              |
+| Java Runtime               |         必需 | 运行插件的主机需要 Java 21 或更高版本                     |
 | 数据库厂商 JDBC driver JAR |         必需 | 例如 PostgreSQL、MySQL、达梦、Oracle、H2、SQLite 等驱动 JAR |
 | JDBC URL                   |         必需 | JDBC URL 通常已经包含主机、端口、数据库名和参数             |
 | 用户名/密码                | 视数据库而定 | 文件型数据库或部分认证方式可能不需要                        |
 | 驱动类                     |     通常可选 | 多数现代 JDBC 驱动可以自动注册；自动识别失败时再填写        |
 
-## 第一步：安装 Java
+## 第一步：选择 Java 运行时
 
-JDBC 插件是 Java 程序，需要本机有 Java runtime。安装后在终端确认：
+当前 JDBC 插件需要 **Java 21 或更高版本**。在顶部工具栏打开[驱动管理](/cn/docs/driver-management)，进入 **内置驱动 → Java 运行时**。此设置也会影响其他使用 Java 的内置驱动。
+
+- **DBX 托管 JRE** 优先使用已安装的托管 JRE 21。如果尚未安装，JDBC 插件启动脚本会尝试系统上的 Java。
+- **系统 java** 优先使用 `JAVA_HOME`，其次使用 `PATH` 中的 `java`。
+- **自定义路径** 适合装有多套 Java 的机器。选择要使用的 Java 可执行文件并保存，Windows 下选择 `bin/java.exe`。
+
+使用系统 Java 时，在运行 DBX 的主机上执行以下命令。Docker/Web 用户请在容器或服务器中检查。
 
 ```bash
 java -version
 ```
 
-如果系统提示找不到 `java`，需要先安装 Java。DBX 会优先使用 `JAVA_HOME`，其次尝试常见系统路径和 `PATH` 中的 `java`。
+该命令只检查当前终端解析到的 Java。如果配置了 `JAVA_HOME` 或自定义路径，请用对应可执行文件的完整路径运行 `-version`。需要安装系统 Java 时，可参考下方示例。
 
 <Tabs groupId="java-install" items={['macOS', 'Windows', 'Linux']}>
   <Tab value="macOS">
@@ -65,16 +71,16 @@ java -version
 
   </Tab>
   <Tab value="Linux">
-    Debian / Ubuntu：
+    若发行版提供对应的 Java 21 软件包，Debian / Ubuntu 可使用以下命令。
 
     ```bash
-    sudo apt install openjdk-17-jre
+    sudo apt install openjdk-21-jre
     ```
 
-    Fedora：
+    Fedora 可使用以下命令。
 
     ```bash
-    sudo dnf install java-17-openjdk
+    sudo dnf install java-21-openjdk
     ```
 
   </Tab>

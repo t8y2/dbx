@@ -1,3 +1,4 @@
+import { hasSapHanaDatabaseName } from "@/lib/connection/connectionDatabaseInfo";
 import { elasticsearchAuthTypeFromConfig } from "@/lib/connection/elasticsearchKibanaProxy";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
 import { GAUSSDB_M_JDBC_DRIVER_PROFILE } from "@/lib/database/jdbcDialect";
@@ -382,11 +383,6 @@ const ORACLE_SAFE_PROPERTY_VALUE = /^[A-Za-z0-9^%#_\-+!*'()]+$/;
 
 function isOracleSafePropertyValue(value: string): boolean {
   return ORACLE_SAFE_PROPERTY_VALUE.test(value);
-}
-
-export function hasSapHanaDatabaseName(urlParams?: string): boolean {
-  // 与 Agent 保持一致，显式的 databaseName（包括空值）优先于数据库字段。
-  return /(?:^|[&;])databaseName=/i.test((urlParams ?? "").trim().replace(/^\?+/, ""));
 }
 
 function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, withCredentials: boolean): string | null | undefined {

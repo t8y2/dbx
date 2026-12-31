@@ -143,10 +143,10 @@ import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisibl
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
 import { copyToClipboard } from "@/lib/common/clipboard";
-import { buildConnectionUrlCopy, connectionUrlCopyFormats, hasSapHanaDatabaseName } from "@/lib/connection/connectionUrlBuilder";
+import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, hasSapHanaDatabaseName, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
 import { JDBCX_DEFAULT_URL, JDBCX_DRIVER_PROFILE, JDBCX_JDBC_DRIVER_CLASS, ensureJdbcxRuntimeDrivers, isJdbcxRuntimeBundle, isJdbcxRuntimePath, jdbcxHighPrivilegeExtensionsEnabled, setJdbcxHighPrivilegeExtensionsEnabled } from "@/lib/database/jdbcxBuiltinDriver";
@@ -4754,7 +4754,7 @@ const configuredDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => {
     db_type: form.value.db_type,
     driver_label: form.value.driver_label,
   });
-  return normalizeDatabaseConnectionInfo(undefined, productName, hanaTenantFromParams.value ? undefined : form.value.database) ?? null;
+  return normalizeDatabaseConnectionInfo(undefined, productName, configuredCurrentDatabase(form.value)) ?? null;
 });
 const visibleDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value ?? configuredDatabaseInfo.value);
 const databaseInfoVerified = computed(() => !!visibleTestDatabaseInfo.value || !!visibleSavedDatabaseInfo.value);

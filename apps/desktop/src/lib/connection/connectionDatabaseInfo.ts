@@ -37,6 +37,15 @@ export function configuredDatabaseProductName(config: Pick<ConnectionConfig, "db
   return config.driver_label?.trim() || config.db_type;
 }
 
+export function hasSapHanaDatabaseName(urlParams?: string): boolean {
+  // 与 Agent 保持一致，显式的 databaseName（包括空值）优先于数据库字段。
+  return /(?:^|[&;])databaseName=/i.test((urlParams ?? "").trim().replace(/^\?+/, ""));
+}
+
+export function configuredCurrentDatabase(config: Pick<ConnectionConfig, "db_type" | "database" | "url_params">): string | undefined {
+  return config.db_type === "saphana" && hasSapHanaDatabaseName(config.url_params) ? undefined : config.database;
+}
+
 export function normalizeDatabaseConnectionInfo(value: unknown, fallbackProductName?: string, fallbackCurrentDatabase?: string): DatabaseConnectionInfo | undefined {
   const source = isRecord(value) ? value : {};
   const result: DatabaseConnectionInfo = {
@@ -58,7 +67,7 @@ export function normalizeDatabaseConnectionInfo(value: unknown, fallbackProductN
 
 export function normalizeConnectionTestResult(value: unknown, config: ConnectionConfig): ConnectionTestResult {
   const fallbackProductName = configuredDatabaseProductName(config);
-  const fallbackCurrentDatabase = config.database;
+  const fallbackCurrentDatabase = configuredCurrentDatabase(config);
   if (typeof value === "string") {
     return {
       message: value,

@@ -592,12 +592,16 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             return recoverRestrictedTables(schema, constraints, e);
         }
-        // 跨模式授权表可能只在 JDBC 元数据中可见。仅对未筛选的表分组首批空结果复查，并严格匹配所属模式。
-        if (tables.isEmpty() && !constraints.hasFilter() && !constraints.hasOffset()
-            && List.of("TABLE").equals(constraints.getObjectTypes())
+        // 跨模式授权表可能只在 JDBC 元数据中可见。分组和简单视图均需严格匹配所属模式。
+        if (tables.isEmpty() && (!constraints.hasObjectTypes() || List.of("TABLE").equals(constraints.getObjectTypes()))
             && connectedUsername != null && !connectedUsername.isBlank()
             && rawSchema != null && !rawSchema.isBlank() && !schemaMatchesConnectedUser(schema)) {
-            return executeJdbcMetadataTables(schema, constraints, true);
+            // 搜索无匹配或翻到末页时，先确认字典本身为空，避免每次无结果都读取整份模式元数据。
+            if (constraints.hasFilter() || constraints.hasOffset()) {
+                MetadataListConstraints probe = new MetadataListConstraints(null, 1, null, constraints.getObjectTypes());
+                if (!executeConstrainedTables(buildConstrainedTablesQuery(schema, probe), probe).isEmpty()) return tables;
+            }
+            return withViewValidity(executeJdbcMetadataTables(schema, constraints, true), schema);
         }
         return tables;
     }

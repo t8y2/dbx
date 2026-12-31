@@ -548,7 +548,50 @@ class DamengAgentMetadataTest {
     }
 
     @Test
-    void avoidsExtraMetadataReadsForOwnSchemaSearchAndOtherObjectGroups() {
+    void keepsCrossSchemaTableFallbackForSearchLaterPagesAndUngroupedLists() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "OTHER", "hidden"),
+                List.of("B", "TABLE", "APP", "first"),
+                List.of("C", "TABLE", "APP", "target")
+            ),
+            null, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+        List<String> tables = List.of("TABLE");
+
+        List<TableInfo> next = agent.listTables("APP", new MetadataListConstraints(null, 1, 1, tables));
+        List<TableInfo> search = agent.listTables("APP", new MetadataListConstraints("target", 1, null, tables));
+        List<TableInfo> simple = agent.listTables("APP");
+
+        Assertions.assertEquals(List.of("C"), next.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("C"), search.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("B", "C"), simple.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(3, calls.size());
+    }
+
+    @Test
+    void doesNotScanJdbcWhenOnlyTheFilteredDictionaryResultIsEmpty() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        int[] calls = {0};
+        TestSupport.setPrivateConnection(agent, advancedTableConnection(sqls, calls));
+        setConnectedUsername(agent, "READER");
+
+        List<TableInfo> result = agent.listTables("APP", new MetadataListConstraints("missing", 10, null, List.of("TABLE")));
+
+        Assertions.assertTrue(result.isEmpty());
+        Assertions.assertEquals(0, calls[0]);
+        Assertions.assertEquals(2, sqls.size());
+        Assertions.assertTrue(sqls.get(1).contains("LIMIT ?"));
+        Assertions.assertFalse(sqls.get(1).contains("UPPER(o.OBJECT_NAME)"));
+    }
+
+    @Test
+    void avoidsExtraMetadataReadsForOwnSchemaAndOtherObjectGroups() {
         DamengAgent agent = new DamengAgent();
         List<String> calls = new ArrayList<>();
         TestSupport.setPrivateConnection(agent, restrictedTableConnection(
@@ -558,11 +601,8 @@ class DamengAgentMetadataTest {
         List<String> tables = List.of("TABLE");
 
         Assertions.assertTrue(agent.listTables("READER", tables).isEmpty());
-        Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints("missing", 10, null, tables)).isEmpty());
-        Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints(null, 10, 10, tables)).isEmpty());
         Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints(null, null, null, tables, true)).isEmpty());
         Assertions.assertTrue(agent.listTables("APP", List.of("VIEW")).isEmpty());
-        Assertions.assertTrue(agent.listTables("APP").isEmpty());
         Assertions.assertTrue(calls.isEmpty(), calls.toString());
     }
 

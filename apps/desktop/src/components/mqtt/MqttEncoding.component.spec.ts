@@ -13,6 +13,7 @@ vi.mock("@/lib/backend/api", () => ({
   mqttGetBrokerInfo: vi.fn(async () => ({ connected: true, brokerUrl: "模拟 MQTT", protocolVersion: "v5" })),
   mqttListTopics: vi.fn(async () => []),
   mqttListSavedTopicConfigs: vi.fn(async () => []),
+  mqttListSubscriptionStatuses: vi.fn(async () => []),
   mqttGetMessages: vi.fn(async () => [{ topic: "test/encoding", payloadBase64: "SGVsbG8=", payloadText: "Hello", receivedAtMs: 1, qos: 0, retain: false }]),
   mqttPublish: vi.fn(async () => undefined),
   mqttSubscribe: vi.fn(),

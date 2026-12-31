@@ -39,6 +39,10 @@ export async function mqttListSavedTopicConfigs(_connectionId: string) {
   mqttWebNotAvailable("mqttListSavedTopicConfigs");
 }
 
+export async function mqttListSubscriptionStatuses(_connectionId: string) {
+  mqttWebNotAvailable("mqttListSubscriptionStatuses");
+}
+
 export async function mqttGetTopicTree(_connectionId: string) {
   mqttWebNotAvailable("mqttGetTopicTree");
 }

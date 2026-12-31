@@ -1477,6 +1477,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "Abunə olunub",
     mqttSubscriptionStatusPending: "Gözləyir",
     mqttSubscriptionStatusDisabled: "Deaktiv",
+    mqttSubscriptionStatusRejected: "Rədd edildi",
+    mqttSubscriptionStatusDisconnected: "Bağlantı kəsildi",
     mqttSubscriptionDisable: "Abunəliyi deaktiv et",
     mqttSubscriptionEnable: "Abunəliyi aktivləşdir",
     mqttSubscriptionEdit: "Konfiqurasiyanı redaktə et",

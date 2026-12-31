@@ -13770,7 +13770,7 @@ fn postgres_table_dependency_selection_sql(
     }
     let refclass_list = refclasses.join(", ");
     let extension_union = if has_pg_extension {
-        " UNION SELECT 'EXTENSION'::text, e.extname \
+        " UNION ALL SELECT 'EXTENSION'::text, e.extname \
          FROM selected_dependencies d JOIN pg_catalog.pg_extension e ON d.classid = 'pg_catalog.pg_extension'::regclass AND d.objid = e.oid"
     } else {
         ""
@@ -13801,7 +13801,7 @@ fn postgres_table_dependency_selection_sql(
          FROM selected_dependencies d JOIN pg_catalog.pg_type t ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
          WHERE t.typtype = 'e' AND n.nspname = {source_schema} \
-         UNION \
+         UNION ALL \
          SELECT 'DOMAIN'::text, t.typname \
          FROM selected_dependencies d JOIN pg_catalog.pg_type t ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \

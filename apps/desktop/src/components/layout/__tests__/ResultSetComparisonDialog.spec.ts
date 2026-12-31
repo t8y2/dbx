@@ -154,7 +154,7 @@ it("recalculates the row budget after later columns widen every earlier row", as
   expect(result.columns.length).toBe(500);
   expect(result.rows.length).toBe(1000);
   expect(result.rows[0]).toHaveLength(500);
-  expect(result.truncated).toBe(true);
+  expect(result.truncated).toBeUndefined();
   expect(document.body.textContent).toContain(i18n.global.t("tabs.compareResultsCellLimit", { count: 500000, rows: 1000 }));
   expect(a.result.rows).toHaveLength(2000);
 });

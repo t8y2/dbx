@@ -100,7 +100,7 @@ const merged = computed(() => {
     };
   });
   const { columns, rows, truncated } = mergeMultiSourceResults(sources, { sourceColumnLabel: t("multiDbExecute.mergedSourceColumn"), maxCells: maxPreviewCells, summarize: false });
-  return { columns, rows, truncated, unknownSource, execution_time_ms: 0, affected_rows: 0 };
+  return { result: { columns, rows, execution_time_ms: 0, affected_rows: 0 }, truncated, unknownSource };
 });
 </script>
 
@@ -115,17 +115,17 @@ const merged = computed(() => {
             {{ t("multiDbExecute.mergeResults") }}
           </Button>
           <span v-if="merged?.truncated" class="text-xs text-amber-700 dark:text-amber-300">{{
-            merged.rows.length < MULTI_SOURCE_MERGE_MAX_ROWS ? t("tabs.compareResultsCellLimit", { count: maxPreviewCells, rows: merged.rows.length }) : t("multiDbExecute.mergedTruncated", { count: MULTI_SOURCE_MERGE_MAX_ROWS })
+            merged.result.rows.length < MULTI_SOURCE_MERGE_MAX_ROWS ? t("tabs.compareResultsCellLimit", { count: maxPreviewCells, rows: merged.result.rows.length }) : t("multiDbExecute.mergedTruncated", { count: MULTI_SOURCE_MERGE_MAX_ROWS })
           }}</span>
           <span v-if="merged?.unknownSource" class="text-xs text-amber-700 dark:text-amber-300">{{ t("tabs.compareResultsUnknownSource") }}</span>
         </div>
       </DialogHeader>
       <div v-if="showMerged && canMerge && !merged" class="p-3 text-xs text-muted-foreground" role="status">{{ t("common.loading") }}</div>
       <DataGrid
-        v-else-if="merged && merged.columns.length <= maxPreviewCells"
+        v-else-if="merged && merged.result.columns.length <= maxPreviewCells"
         class="min-h-0 flex-1"
         context="results"
-        :result="merged"
+        :result="merged.result"
         :connection-id="connectionId"
         :database-type="databaseType"
         :database="database"

@@ -40,6 +40,7 @@ import {
   createGroup as createGroupOp,
   renameGroup as renameGroupOp,
   deleteGroups as deleteGroupsOp,
+  discardEmptyGroupCopy,
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
@@ -4293,6 +4294,7 @@ export const useConnectionStore = defineStore("connection", () => {
     for (let i = 2; names.has(name); i++) name = `${group.name} (Copy ${i})`;
     const copy = createGroupOp(source, name, parentId);
     updateLayoutAndRebuild(copy.layout);
+    let saved = false;
     for (const id of ids) {
       const config = getConfig(id);
       if (!config) continue;
@@ -4300,9 +4302,13 @@ export const useConnectionStore = defineStore("connection", () => {
       const duplicate = connectionCopy(config);
       try {
         await addConnection(duplicate, copy.groupId);
+        saved = true;
       } catch (error) {
         // 保存连接之前布局已记录新 ID。只清除未保存项，不覆盖已落盘的副本。
-        if (!getConfig(duplicate.id)) updateLayoutAndRebuild(removeConnectionFromSidebarLayout(sidebarLayout.value, duplicate.id));
+        if (!getConfig(duplicate.id)) {
+          const next = removeConnectionFromSidebarLayout(sidebarLayout.value, duplicate.id);
+          updateLayoutAndRebuild(saved ? next : discardEmptyGroupCopy(next, copy.groupId, name, parentId));
+        }
         throw error;
       }
     }

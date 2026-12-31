@@ -77,7 +77,7 @@ export function buildGeometryMapFeatureCollection(ctx: PreviewActionContext): Ge
       seen.add(geometryKey);
       const geometry = wktToGeoJson(wkt);
       if (!geometry) continue;
-      if (detectedSrid == null && srid != null) detectedSrid = srid;
+      if (detectedSrid == null && srid != null && srid > 0) detectedSrid = srid;
 
       const properties: Record<string, unknown> = {
         _column: ctx.result.columns[colIdx],

@@ -1,13 +1,24 @@
 # DBX Viva query page
 
-This is the first native query page. It runs one SQL statement at a time against an existing DBX connection. The Viva app loads the Rust library in-process, renders the `QueryResult` returned by `dbx-core`, and keeps edits of the result as drafts. Saving drafts to the database is not implemented yet, and running a query again drops them.
+This is the native DBX client in progress. It runs one SQL statement at a time against existing DBX connections. The Viva app loads the Rust library in-process, renders the `QueryResult` returned by `dbx-core`, and keeps edits of the result as drafts. Saving drafts to the database is not implemented yet, and running a query again drops them.
 
 ## Where things are
 
-- `ui/datagrid` in Viva owns the grid: virtual painting, the rectangular selection, keyboard navigation, the clipboard and the in-place editor.
-- `result_grid.go` maps a result to that grid: columns, widths, colors and copying.
-- `resultset.go` holds the drafts and decides what can be edited. `value.go` and `columntype.go` read input as column values. They follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
-- `crates/dbx-viva-ffi` runs queries, describes the table they read and renders copied cells with the `dbx-core` functions the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
+`workspace.go` is the window. Each area has its own files and state, and reaches the others only through the methods of `workspace` and `queryTab`:
+
+| Area | Files | Core methods |
+|---|---|---|
+| Window bar and tabs | `toolbar.go` | |
+| Sidebar | `sidebar.go` | |
+| Editor and its bar | `editor.go` | |
+| Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
+| Result bars and grid | `result_pane.go`, `result_grid.go` | `grid.*` in `query.rs` |
+| Drafts and values | `resultset.go`, `value.go`, `columntype.go` | |
+
+- `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
+- `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
+- `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
+- What works without DBX belongs in Viva, as `ui/datagrid` does.
 
 The web client's choice between DOM and canvas rendering (`DATA_GRID_RENDER_MODES`) is not carried over: Viva paints natively and has one renderer. Compare against the web grid in canvas mode, its default.
 
@@ -35,7 +46,7 @@ use (
 
 ## Run a query
 
-Use a JSON file containing one DBX `ConnectionConfig`. Keep this file outside the repository. Its host and port must be reachable from the Viva process, even when DBX Web reaches the same database by a container hostname.
+Use a JSON file containing one DBX `ConnectionConfig` or an array of them. Keep this file outside the repository. Its host and port must be reachable from the Viva process, even when DBX Web reaches the same database by a container hostname.
 
 ```sh
 target/debug/dbx-viva \

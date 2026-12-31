@@ -8,7 +8,7 @@ import (
 	"github.com/vivaui/viva/ui/datagrid"
 )
 
-// trace writes the state of the result grid as JSON lines, one for each change, for a
+// trace writes the state of the active tab's result grid as JSON lines, one for each change, for a
 // test that drives the window from outside and compares it with the web grid. A nil
 // trace writes nothing.
 type trace struct {
@@ -44,14 +44,15 @@ type tracedState struct {
 	Pending       int
 }
 
-func (t *trace) record(page *queryPage) {
-	if t == nil {
+func (t *trace) record(w *workspace) {
+	if t == nil || w.tab() == nil {
 		return
 	}
-	view := &page.results
+	pane := &w.tab().results
+	view := &pane.grid
 	set := &view.set
 	state := tracedState{
-		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: page.executed,
+		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: pane.executed,
 		Scroll: [2]float32{view.grid.Scroll.OffsetX, view.grid.Scroll.Offset}, Pending: set.pending(),
 	}
 	if selected, ok := view.grid.Selection.Range(); ok {

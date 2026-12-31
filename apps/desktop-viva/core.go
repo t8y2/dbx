@@ -6,16 +6,21 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
 
 type sessionOptions struct {
-	StateDir   string          `json:"stateDir"`
-	Database   string          `json:"database"`
-	Connection json.RawMessage `json:"connection"`
+	StateDir    string            `json:"stateDir"`
+	Connections []json.RawMessage `json:"connections"`
+}
+
+// target is the connection and database a call is for.
+type target struct {
+	ConnectionID string `json:"connectionId"`
+	Database     string `json:"database"`
+	Schema       string `json:"schema,omitempty"`
 }
 
 type coreReply struct {
@@ -27,9 +32,7 @@ type coreSession struct {
 	library      nativeLibrary
 	session      uintptr
 	openSession  func(string, *uintptr, *uintptr) unsafe.Pointer
-	querySession func(uintptr, string, *uintptr) unsafe.Pointer
-	describeSQL  func(uintptr, string, *uintptr) unsafe.Pointer
-	extractCells func(string, *uintptr) unsafe.Pointer
+	callMethod   func(uintptr, string, string, *uintptr) unsafe.Pointer
 	closeSession func(uintptr)
 	freeReply    func(unsafe.Pointer)
 }
@@ -79,9 +82,7 @@ func (core *coreSession) bind() error {
 	}{
 		{"dbx_viva_abi_version", &version},
 		{"dbx_viva_open", &core.openSession},
-		{"dbx_viva_query", &core.querySession},
-		{"dbx_viva_describe", &core.describeSQL},
-		{"dbx_viva_extract", &core.extractCells},
+		{"dbx_viva_call", &core.callMethod},
 		{"dbx_viva_close", &core.closeSession},
 		{"dbx_viva_free", &core.freeReply},
 	}
@@ -92,89 +93,26 @@ func (core *coreSession) bind() error {
 		}
 		purego.RegisterFunc(symbol.target, address)
 	}
-	if actual := version(); actual != 2 {
+	if actual := version(); actual != 3 {
 		return fmt.Errorf("unsupported DBX C ABI version %d", actual)
 	}
 	return nil
 }
 
-// queryPageReply is the first page of a query and the statement that read it.
-type queryPageReply struct {
-	ExecutedSQL string          `json:"executedSql"`
-	Query       json.RawMessage `json:"query"`
-}
-
-func (core *coreSession) query(sql string, pageSize int) (queryPageReply, error) {
-	var page queryPageReply
-	if strings.ContainsRune(sql, '\x00') {
-		return page, errors.New("SQL contains a NUL character")
-	}
-	request, err := json.Marshal(struct {
-		SQL      string `json:"sql"`
-		PageSize int    `json:"pageSize"`
-	}{sql, pageSize})
-	if err != nil {
-		return page, err
-	}
-	err = core.call(core.querySession, string(request), &page)
-	return page, err
-}
-
-func (core *coreSession) describe(sql string) (resultSource, error) {
-	var source resultSource
-	err := core.call(core.describeSQL, sql, &source)
-	return source, err
-}
-
-// extract is the clipboard text of a block of cells: the value itself for one, and
-// otherwise TSV that tells an empty string from NULL.
-func (core *coreSession) extract(columns []string, rows [][]value) (string, error) {
-	type column struct {
-		DisplayName string `json:"displayName"`
-		SourceIndex int    `json:"sourceIndex"`
-	}
-	request := struct {
-		Version   int       `json:"version"`
-		Extractor string    `json:"extractor"`
-		Columns   []column  `json:"columns"`
-		Selected  []int     `json:"selectedColumnIndexes"`
-		Rows      [][]value `json:"rows"`
-		Options   struct {
-			TSV struct {
-				NullText string `json:"nullText"`
-			} `json:"dsv"`
-		} `json:"options"`
-	}{Version: 1, Extractor: "tsv", Rows: rows}
-	if len(rows) == 1 && len(columns) == 1 {
-		request.Extractor = "raw"
-	}
-	for i, name := range columns {
-		request.Columns = append(request.Columns, column{name, i})
-		request.Selected = append(request.Selected, i)
-	}
-	input, err := json.Marshal(request)
-	if err != nil {
-		return "", err
-	}
-	var size uintptr
-	data, err := core.decodeReply(core.extractCells(string(input), &size), size)
-	if err != nil {
-		return "", err
-	}
-	var output struct {
-		Text string `json:"text"`
-	}
-	err = json.Unmarshal(data, &output)
-	return output.Text, err
-}
-
-func (core *coreSession) call(function func(uintptr, string, *uintptr) unsafe.Pointer, input string, into any) error {
-	var size uintptr
-	data, err := core.decodeReply(function(core.session, input, &size), size)
+// call runs a method of dbx-core and waits for it, so it is for a background
+// goroutine unless the method does no I/O. The methods are in
+// crates/dbx-viva-ffi/src/methods.rs; each area of the application wraps its own.
+func (core *coreSession) call(method string, params, result any) error {
+	input, err := json.Marshal(params)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, into)
+	var size uintptr
+	data, err := core.decodeReply(core.callMethod(core.session, method, string(input), &size), size)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, result)
 }
 
 func (core *coreSession) decodeReply(reply unsafe.Pointer, size uintptr) (json.RawMessage, error) {

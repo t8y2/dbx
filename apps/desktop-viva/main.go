@@ -2,7 +2,6 @@ package main
 
 import (
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -44,8 +43,8 @@ func useInterfaceFonts() error {
 
 func run() error {
 	library := flag.String("library", "", "Path to the DBX C ABI dynamic library")
-	connectionFile := flag.String("connection", "", "Path to a DBX ConnectionConfig JSON file")
-	database := flag.String("database", "main", "Database for the query tab")
+	connectionFile := flag.String("connection", "", "Path to a JSON file with a DBX ConnectionConfig or an array of them")
+	database := flag.String("database", "", "Database of the first query tab; the connection's own when empty")
 	state := flag.String("state-dir", "", "Directory for DBX core state")
 	initialSQL := flag.String("sql", "", "Initial SQL in the query editor")
 	resultFile := flag.String("result-json", "", "Save successful query results as DBX JSON for comparison")
@@ -59,48 +58,42 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	var target struct {
-		Name         string `json:"name"`
-		DatabaseType string `json:"db_type"`
-	}
-	if err := json.Unmarshal(data, &target); err != nil {
-		return fmt.Errorf("read DBX connection: %w", err)
+	configs, connections, err := parseConnections(data)
+	if err != nil {
+		return fmt.Errorf("read DBX connections: %w", err)
 	}
 	stateDir, err := filepath.Abs(*state)
 	if err != nil {
 		return err
 	}
-
-	core, err := openCore(*library, sessionOptions{
-		StateDir: stateDir, Database: *database, Connection: data,
-	})
+	core, err := openCore(*library, sessionOptions{StateDir: stateDir, Connections: configs})
 	if err != nil {
 		return err
 	}
 	defer core.close()
 
-	page := queryPage{
-		core: core, connection: target.Name, database: *database, resultFile: *resultFile,
-		updates: make(chan queryUpdate, 2),
-	}
-	page.results.databaseType = target.DatabaseType
-	page.results.extract = core.extract
-	page.results.failed = func(err error) { page.status = err.Error() }
+	w := workspace{core: core, connections: connections, resultFile: *resultFile}
 	if *traceFile != "" {
 		file, err := os.Create(*traceFile)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		page.trace = newTrace(file)
+		w.trace = newTrace(file)
 	}
 	if err := useInterfaceFonts(); err != nil {
 		return err
 	}
-	page.editor.SetText(*initialSQL)
-	defer page.pending.Wait()
+	if len(connections) > 0 {
+		name := *database
+		if name == "" {
+			name = connections[0].Database
+		}
+		w.openQuery("Query", target{ConnectionID: connections[0].ID, Database: name}, *initialSQL, false)
+	}
+	defer w.background.pending.Wait()
 	return desktop.Run(
 		app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780},
-		ui.PageConfig{View: page.view, Invalidator: &page.invalidate},
+		ui.PageConfig{View: w.view, Invalidator: &w.background.invalidate},
 	)
 }

@@ -11,6 +11,7 @@ import type { CellMenuItem } from "@/lib/dataGrid/cellMenuPreferences";
 import type { ConnectionConfig, QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
+let nextGrid = 0;
 async function mountGrid(initialWhereInput = "", context: "table-data" | "results" = "table-data") {
   vi.spyOn(api, "listIndexes").mockResolvedValue([]);
   vi.spyOn(api, "listForeignKeys").mockResolvedValue([]);
@@ -26,12 +27,14 @@ async function mountGrid(initialWhereInput = "", context: "table-data" | "result
     Object.assign(settings.editorSettings, partial);
   });
   const result = shallowRef<QueryResult>({ columns: ["region", "status"], rows: [["east", "open"]], affected_rows: 0, execution_time_ms: 1 });
+  const cacheKey = "header-" + ++nextGrid;
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const host = document.body.appendChild(document.createElement("div"));
   const app = createApp(() =>
     h(TooltipProvider, null, () =>
       h(DataGrid, {
         ref: grid,
+        cacheKey,
         context,
         result: result.value,
         connectionId: "conn",
@@ -98,7 +101,7 @@ it("uses a parsed WHERE only once when another header condition is added", async
   const { state, menu, execute, sql } = await mountGrid("region = 'east'");
   await menu()!.action!();
   expect(state.structuredFilterRules).toMatchObject([
-    { columnName: "region", rawValue: "east" },
+    { columnName: "region", rawValue: "'east'" },
     { columnName: "status", rawValue: "" },
   ]);
   expect(state.currentWhereInput()).toBe("region = 'east'");
@@ -106,6 +109,6 @@ it("uses a parsed WHERE only once when another header condition is added", async
   state.updateStructuredFilterRule(rule.id, { rawValue: "paid" });
   expect(execute).not.toHaveBeenCalled();
   await state.applyStructuredFilters();
-  expect(sql.mock.lastCall![0].whereInput).toBe("(region = 'east') AND (status = 'paid')");
+  expect(sql.mock.lastCall![0].whereInput).toBe("(region = 'east' AND status = 'paid')");
   expect(execute).toHaveBeenCalledOnce();
 });

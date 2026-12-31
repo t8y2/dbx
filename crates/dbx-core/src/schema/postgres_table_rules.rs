@@ -91,8 +91,8 @@ mod tests {
         let comment = r#"COMMENT ON TABLE "app"."events" IS '; CREATE TABLE "x"."y" (id int);';"#;
         let root_pair = ("app".to_string(), "events".to_string());
         let leaf_pair = ("a.b".to_string(), "leaf\"1".to_string());
-        assert_eq!(rendered_relations(root).collect::<Vec<_>>(), [root_pair.clone()]);
-        assert_eq!(rendered_relations(leaf).collect::<Vec<_>>(), [leaf_pair.clone()]);
+        assert_eq!(rendered_relations(root).collect::<Vec<_>>(), std::slice::from_ref(&root_pair));
+        assert_eq!(rendered_relations(leaf).collect::<Vec<_>>(), std::slice::from_ref(&leaf_pair));
         let tree = format!("{root}\n{comment}\n{leaf}");
         assert_eq!(rendered_relations(&tree).collect::<Vec<_>>(), [root_pair, leaf_pair]);
     }

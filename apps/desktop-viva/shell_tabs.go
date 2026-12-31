@@ -26,8 +26,8 @@ type closedTab struct {
 	name, sql, saved string
 	savedID          string
 	at               target
-	data             bool
 	index, number    int
+	table            *tablePage
 }
 
 // baseTitle is the name the tab has before it is told from others: the one it was
@@ -67,13 +67,13 @@ func (tab *queryTab) fullTitle() string {
 // while a higher one is open.
 func numberTabs(tabs []*queryTab) {
 	type kind struct {
-		data bool
-		name string
+		table bool
+		name  string
 	}
 	groups := map[kind][]*queryTab{}
 	highest := map[kind]int{}
 	for _, tab := range tabs {
-		k := kind{tab.data, tab.baseTitle()}
+		k := kind{tab.table != nil, tab.baseTitle()}
 		if tab.numbered != k.name {
 			tab.number, tab.numbered = 0, k.name
 		}
@@ -164,7 +164,7 @@ func (w *workspace) removeTab(tab *queryTab) {
 	}
 	shown := w.tab()
 	tab.runs++ // a reply on its way is for nobody
-	w.closed = append(w.closed, closedTab{tab.title, tab.editor.text(), tab.saved, tab.savedID, tab.at, tab.data, index, tab.number})
+	w.closed = append(w.closed, closedTab{tab.title, tab.editor.text(), tab.saved, tab.savedID, tab.at, index, tab.number, tab.table})
 	w.tabs = slices.Delete(w.tabs, index, index+1)
 	w.recent = slices.DeleteFunc(w.recent, func(other *queryTab) bool { return other == tab })
 	numberTabs(w.tabs)
@@ -254,8 +254,8 @@ func (w *workspace) reopenClosedTab() {
 	last := w.closed[len(w.closed)-1]
 	w.closed = w.closed[:len(w.closed)-1]
 	tab := w.newTab(last.name, last.at, last.sql)
-	tab.saved, tab.savedID, tab.data = last.saved, last.savedID, last.data
-	tab.results.init(tab)
+	tab.saved, tab.savedID = last.saved, last.savedID
+	tab.showTableAs(last.table)
 	taken := slices.ContainsFunc(w.tabs, func(other *queryTab) bool {
 		return other.number == last.number && other.baseTitle() == tab.baseTitle()
 	})
@@ -263,22 +263,20 @@ func (w *workspace) reopenClosedTab() {
 		tab.number, tab.numbered = last.number, tab.baseTitle()
 	}
 	w.insertTab(last.index, tab)
-	if tab.data {
-		tab.execute(last.sql)
+	if tab.table != nil {
+		tab.table.open()
 	}
 }
 
 // duplicateTab opens a copy of tab beside it. The SQL of a copied query was never
 // saved, so it counts as typed.
 func (w *workspace) duplicateTab(tab *queryTab) {
-	sql := tab.editor.text()
-	copied := w.newTab(tab.title, tab.at, sql)
-	copied.saved, copied.data = "", tab.data
-	copied.results.init(copied)
+	copied := w.newTab(tab.title, tab.at, tab.editor.text())
+	copied.saved = ""
+	copied.showTableAs(tab.table)
 	w.insertTab(slices.Index(w.tabs, tab)+1, copied)
-	if copied.data {
-		copied.saved = sql
-		copied.execute(sql)
+	if copied.table != nil {
+		copied.table.open()
 	}
 }
 

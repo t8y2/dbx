@@ -57,11 +57,17 @@ pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<
         "tree.extensions" => with(params, |target| session.tree_extensions(target)),
         "tree.eventTriggers" => with(params, |target| session.tree_event_triggers(target)),
         "tree.type" => with(params, |request| session.tree_type(request)),
-        "tree.open" => with(params, |request| session.tree_open(request)),
         "tree.select" => with(params, |request| session.tree_select(request)),
         "tree.ddl" => with(params, |request| session.tree_ddl(request)),
         "tree.alter" => with(params, |request| session.tree_alter(request)),
         "tree.disconnect" => with(params, |target| session.disconnect(target)),
+        "table.open" => with(params, |request| session.open_table(request)),
+        "table.overview" => with(params, |request| session.table_overview(request)),
+        "table.rows" => with(params, |request| session.table_rows(request)),
+        "table.structure" => with(params, |request| session.table_structure(request)),
+        "table.planChange" => with(params, |draft| session.plan_table_change(draft)),
+        "table.alter" => with(params, |request| session.alter_table(request)),
+        "table.values" => with(params, |request| session.table_values(request)),
         _ => Err(format!("Unknown DBX method: {method}")),
     }
 }

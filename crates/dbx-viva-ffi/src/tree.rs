@@ -91,17 +91,14 @@ pub(crate) struct ObjectsRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ObjectRequest {
     #[serde(flatten)]
-    target: Target,
-    name: String,
+    pub(crate) target: Target,
+    pub(crate) name: String,
     #[serde(default)]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    table_type: Option<String>,
+    pub(crate) table_type: Option<String>,
     #[serde(default)]
-    signature: Option<String>,
-    /// How many rows `tree.open` reads.
-    #[serde(default)]
-    limit: Option<usize>,
+    pub(crate) signature: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,9 +121,6 @@ enum AlterAction {
 
 /// How many objects a group shows at first, the web client's default.
 const PAGE_SIZE: usize = 1000;
-
-/// The rows of the first page of a table, the web client's default.
-const TABLE_LIMIT: usize = 100;
 
 impl Session {
     pub(crate) fn tree_profile(&self, target: Target) -> Result<TreeProfile, String> {
@@ -286,18 +280,6 @@ impl Session {
         })
     }
 
-    /// The statement that opens a table, as the web client shows it under its grid.
-    pub(crate) fn tree_open(&self, request: ObjectRequest) -> Result<String, String> {
-        let config = self.connection(&request.target.connection_id)?;
-        let options = TableDataSelectSqlOptions {
-            limit: Some(request.limit.unwrap_or(TABLE_LIMIT)),
-            offset: Some(0),
-            guard_unbounded_scan: true,
-            ..select_options(&config, request)
-        };
-        Ok(build_table_data_select_sql_with_database(options, false))
-    }
-
     /// The statement a new query on a table starts with.
     pub(crate) fn tree_select(&self, request: ObjectRequest) -> Result<String, String> {
         let config = self.connection(&request.target.connection_id)?;
@@ -358,13 +340,18 @@ impl Session {
 
     fn query_schema(&self, target: &Target) -> Result<String, String> {
         let config = self.connection(&target.connection_id)?;
-        Ok(query_schema(&database_type(&config), target))
+        Ok(query_schema_of(&config, target))
     }
+}
+
+/// The schema to ask for an object of a connection with.
+pub(crate) fn query_schema_of(config: &ConnectionConfig, target: &Target) -> String {
+    query_schema(&database_type(config), target)
 }
 
 /// The schema that qualifies an object in a statement, or none where its name alone
 /// is right.
-fn statement_schema(config: &ConnectionConfig, target: &Target) -> Option<String> {
+pub(crate) fn statement_schema(config: &ConnectionConfig, target: &Target) -> Option<String> {
     let database_type = database_type(config);
     // GBase 8s lists owners as schemas and does not take them in statements.
     if config.db_type == DatabaseType::Gbase8s {

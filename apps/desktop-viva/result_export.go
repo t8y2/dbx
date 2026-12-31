@@ -194,17 +194,31 @@ type exportJob struct {
 
 func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob {
 	r := p.current()
+	label := r.title(p.shown)
+	if table := p.tab.table; table != nil {
+		label = table.object.Name
+	}
 	return exportJob{
-		result: r, format: format, scope: scope, label: r.title(p.shown), columns: r.exportColumns(scope),
+		result: r, format: format, scope: scope, label: label, columns: r.exportColumns(scope),
 		again: scope == allResults && !r.whole(),
 	}
 }
 
 // export begins an export: with the options of the format, when it has some.
 func (p *resultPane) export(format exportFormat, scope exportScope) {
-	p.current().grid.finish()
+	view := &p.current().grid
+	view.finish()
 	job := p.newExport(format, scope)
-	switch format.id {
+	if !job.again {
+		view.inFull(numbersTo(len(view.set.result.Rows)), func() { p.choose(job) })
+		return
+	}
+	p.choose(job)
+}
+
+// choose asks for the options of an export, when its format has some, and writes it.
+func (p *resultPane) choose(job exportJob) {
+	switch job.format.id {
 	case "xlsx", "sql":
 		p.exports.options.ask(job)
 	default:

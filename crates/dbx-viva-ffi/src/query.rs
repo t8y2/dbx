@@ -283,7 +283,7 @@ fn page_plan(
 }
 
 /// The message of a failed statement.
-fn statement_error(item: &ExecuteMultiResult) -> String {
+pub(crate) fn statement_error(item: &ExecuteMultiResult) -> String {
     match item.result.rows.first().and_then(|row| row.first()) {
         Some(Value::String(message)) => message.clone(),
         _ => "The statement failed".into(),
@@ -293,7 +293,7 @@ fn statement_error(item: &ExecuteMultiResult) -> String {
 /// The message of a query that failed as a whole. The web client puts the stage it
 /// failed in before what the database said. Where in the statement the error is comes at
 /// the end, in the form of dbx-core.
-fn query_error(error: QueryExecutionError) -> String {
+pub(crate) fn query_error(error: QueryExecutionError) -> String {
     let marker = match &error {
         QueryExecutionError::SqlWithPosition { position, .. } => encode_marker(position.offset + 1),
         _ => String::new(),

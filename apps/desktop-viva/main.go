@@ -86,7 +86,7 @@ func run() error {
 		return err
 	}
 	if len(given) > 0 {
-		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL, false)
+		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL)
 	}
 	defer w.background.pending.Wait()
 	return desktop.Run(
@@ -120,6 +120,7 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 	w.report(err)
 	w.look.system = app.SystemAppearance
 	w.look.use(mode)
+	w.report(w.conditions.load(stateDir))
 	w.panes.file = newLayoutFile(stateDir)
 	kept, err := w.panes.file.load()
 	w.report(err)

@@ -31,15 +31,16 @@ type workspace struct {
 	open        []string // the connections in use, as of the last look
 	resultFile  string
 
-	metadata metadata
-	sidebar  sidebar
-	tabs     []*queryTab
-	active   int
-	nextTab  int
-	recent   []*queryTab // in the order they were last shown
-	closed   []closedTab
-	closing  []*queryTab // asked to close, waiting for an answer
-	trace    *trace
+	metadata   metadata
+	conditions conditionHistory
+	sidebar    sidebar
+	tabs       []*queryTab
+	active     int
+	nextTab    int
+	recent     []*queryTab // in the order they were last shown
+	closed     []closedTab
+	closing    []*queryTab // asked to close, waiting for an answer
+	trace      *trace
 
 	look     appearance
 	watching bool // the system's look
@@ -78,16 +79,10 @@ func (w *workspace) newTab(title string, at target, sql string) *queryTab {
 }
 
 // openQuery opens a tab on a database with sql in its editor and shows it. A tab
-// without a title is named after its connection. run executes the SQL at once and makes
-// it a tab of table data, as opening a table does.
-func (w *workspace) openQuery(title string, at target, sql string, run bool) *queryTab {
+// without a title is named after its connection.
+func (w *workspace) openQuery(title string, at target, sql string) *queryTab {
 	tab := w.newTab(title, at, sql)
-	tab.data = run
-	tab.results.init(tab) // tables have a page size of their own
 	w.insertTab(len(w.tabs), tab)
-	if run {
-		tab.execute(sql)
-	}
 	return tab
 }
 
@@ -150,6 +145,10 @@ func (w *workspace) declareContent() {
 	}
 	if tab == nil {
 		w.declareWelcome()
+		return
+	}
+	if tab.table != nil {
+		w.declareTable()
 		return
 	}
 	page := ui.Column().FillWidth()

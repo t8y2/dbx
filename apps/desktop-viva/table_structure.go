@@ -1,0 +1,487 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/vivaui/viva/ui"
+)
+
+// tableStructure makes the page of a table one that changes the table: it has the
+// columns and indexes as drafts, and the statements that make the changes. Nothing
+// happens to the table before the statements are applied.
+type tableStructure struct {
+	page    *tablePage
+	was     *structureInfo // nil until it was read
+	columns []*columnDraft
+	indexes []*indexDraft
+	comment string
+
+	loading, saving bool
+	reads           int    // tells the reply of the last read from one it replaced
+	failure         string // why the structure could not be read
+	problem         string // why the changes could not be applied
+
+	plan     changePlan
+	planned  string // the draft plan is for
+	planning bool
+	sql      ddlView
+
+	tab       structureTab
+	search    ui.Field
+	made      int      // numbers the drafts
+	chosen    int      // the draft whose row is selected, by its number
+	focus     int      // the draft whose name takes the keyboard next
+	open      string   // the cell whose list is open
+	query     ui.Field // what that list is searched for
+	scrolls   [2]*ui.ScrollState
+	folded    bool    // the statements are out of the way
+	planWidth float32 // the room their lines have
+}
+
+type structureTab uint8
+
+const (
+	structureColumns structureTab = iota
+	structureIndexes
+)
+
+// structureInfo is what table.structure tells; see Structure in table_structure.rs.
+type structureInfo struct {
+	Columns     []*columnDraft `json:"columns"`
+	Indexes     []*indexDraft  `json:"indexes"`
+	Comment     string         `json:"comment"`
+	Owner       string         `json:"owner"`
+	Types       []dataType     `json:"types"`
+	Partitioned bool           `json:"partitioned"`
+	Foreign     bool           `json:"foreign"`
+}
+
+type dataType struct {
+	Name string `json:"name"`
+	// Length is what the type starts with, or nil when it takes none.
+	Length *string `json:"length"`
+}
+
+// columnDraft is a column as it shall be. Original is what it was, for the core.
+type columnDraft struct {
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	DataType     string          `json:"dataType"`
+	Nullable     bool            `json:"isNullable"`
+	Default      string          `json:"defaultValue"`
+	Comment      string          `json:"comment"`
+	Key          bool            `json:"isPrimaryKey"`
+	Extra        columnExtra     `json:"extra"`
+	Original     json.RawMessage `json:"original,omitempty"`
+	Position     *int            `json:"originalPosition,omitempty"`
+	Dropped      bool            `json:"markedForDrop"`
+	CharacterSet string          `json:"characterSet"`
+	Collation    string          `json:"collation"`
+
+	number          int
+	length          string // the length in DataType, as it is typed
+	seed, increment string // of the identity, as they are typed
+}
+
+type columnExtra struct {
+	Identity *columnIdentity `json:"identity,omitempty"`
+}
+
+type columnIdentity struct {
+	Generation string `json:"generation"`
+	Seed       *int64 `json:"seed,omitempty"`
+	Increment  *int64 `json:"increment,omitempty"`
+}
+
+type indexDraft struct {
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Columns      []string        `json:"columns"`
+	Unique       bool            `json:"isUnique"`
+	Primary      bool            `json:"isPrimary"`
+	Filter       string          `json:"filter"`
+	Type         string          `json:"indexType"`
+	Included     []string        `json:"includedColumns"`
+	Opclasses    []*string       `json:"columnOpclasses"`
+	Comment      string          `json:"comment"`
+	Concurrently bool            `json:"concurrently"`
+	Original     json.RawMessage `json:"original,omitempty"`
+	Dropped      bool            `json:"markedForDrop"`
+
+	number int
+	named  bool // the user has typed its name
+}
+
+// changePlan is the statements that make the drafts of the table, or what is wrong with
+// the drafts.
+type changePlan struct {
+	Statements []string `json:"statements"`
+	Warnings   []string `json:"warnings"`
+}
+
+// changesStructure reports whether the structure of the table can be changed here.
+func (t *tablePage) changesStructure() bool {
+	return t.tab.databaseType() == "postgres" && t.object.Kind == "TABLE"
+}
+
+// openStructure shows the tab that changes the table, and opens it when there is none.
+func (t *tablePage) openStructure() {
+	w := t.tab.workspace
+	for _, tab := range w.tabs {
+		if tab.table != nil && tab.table.structure != nil && tab.table.object == t.object {
+			w.activate(tab)
+			return
+		}
+	}
+	tab := w.newTab("Edit: "+t.object.Name, t.object.target, "")
+	tab.showTable(t.object)
+	tab.table.changeStructure()
+	w.insertTab(len(w.tabs), tab)
+	tab.table.open()
+}
+
+func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t} }
+
+// load reads the structure of the table, and drops the drafts.
+func (s *tableStructure) load() {
+	s.loading = true
+	s.reads++
+	read, core, object := s.reads, s.page.tab.workspace.core, s.page.object
+	s.page.tab.workspace.background.run(func() func() {
+		info := new(structureInfo)
+		err := core.call("table.structure", object, info)
+		return func() {
+			if s.reads != read {
+				return
+			}
+			s.loading, s.failure, s.problem = false, "", ""
+			if err != nil {
+				s.was, s.failure = nil, err.Error()
+				return
+			}
+			s.take(info)
+		}
+	})
+}
+
+func (s *tableStructure) take(info *structureInfo) {
+	s.was, s.columns, s.indexes, s.comment = info, info.Columns, info.Indexes, info.Comment
+	s.plan, s.chosen, s.open = changePlan{}, 0, ""
+	for _, c := range s.columns {
+		c.number = s.number()
+		c.readLength(s)
+		c.readIdentity()
+	}
+	for _, index := range s.indexes {
+		index.number, index.named = s.number(), true
+	}
+	s.planned = s.draft()
+	s.showPlan()
+}
+
+func (s *tableStructure) number() int {
+	s.made++
+	return s.made
+}
+
+// draft is the parameters that ask for the plan.
+func (s *tableStructure) draft() string {
+	draft, _ := json.Marshal(struct {
+		objectRequest
+		Columns         []*columnDraft `json:"columns"`
+		Indexes         []*indexDraft  `json:"indexes"`
+		Comment         string         `json:"comment"`
+		OriginalComment string         `json:"originalComment"`
+		Partitioned     bool           `json:"partitioned"`
+		Foreign         bool           `json:"foreign"`
+	}{s.page.object, s.columns, s.indexes, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign})
+	return string(draft)
+}
+
+// keepPlan has the plan made again when a draft has changed since. One plan is made at a
+// time, so typing asks no faster than the answers come.
+func (s *tableStructure) keepPlan() {
+	if s.was == nil || s.loading || s.saving || s.planning {
+		return
+	}
+	draft := s.draft()
+	if draft == s.planned {
+		return
+	}
+	s.planning = true
+	was, core := s.was, s.page.tab.workspace.core
+	s.page.tab.workspace.background.run(func() func() {
+		var plan changePlan
+		err := core.call("table.planChange", json.RawMessage(draft), &plan)
+		return func() {
+			s.planning = false
+			if s.was != was {
+				return // the table was read again since
+			}
+			if err != nil {
+				plan = changePlan{Warnings: []string{err.Error()}}
+			}
+			s.plan, s.planned = plan, draft
+			s.showPlan()
+		}
+	})
+}
+
+func (s *tableStructure) showPlan() {
+	s.sql.show(dialectFor(s.page.tab.databaseType()), strings.Join(s.plan.Statements, "\n"))
+	s.sql.view.Snapshot.Style, s.sql.view.Snapshot.Wrap = &planStyle, true
+}
+
+// ready reports whether the statements can be applied: they are for the drafts as they
+// are now, and nothing is wrong with those.
+func (s *tableStructure) ready() bool {
+	return s.was != nil && !s.loading && !s.saving && !s.planning && len(s.plan.Statements) > 0 && len(s.plan.Warnings) == 0 && s.planned == s.draft()
+}
+
+func (s *tableStructure) changed() bool {
+	return s.was != nil && (len(s.plan.Statements) > 0 || len(s.plan.Warnings) > 0)
+}
+
+// apply runs the statements on screen once the user has agreed to them, and calls done
+// with whether they all ran.
+func (s *tableStructure) apply(done func(applied bool)) {
+	tab, statements := s.page.tab, s.plan.Statements
+	if !s.ready() || tab.editor.safety.asking {
+		done(false)
+		return
+	}
+	tab.editor.safety.ask(tab, s.page.object.target, strings.Join(statements, "\n"), func() { s.run(statements, done) })
+}
+
+// run changes the table and reads it again.
+func (s *tableStructure) run(statements []string, done func(applied bool)) {
+	s.saving, s.problem = true, ""
+	w, object := s.page.tab.workspace, s.page.object
+	w.background.run(func() func() {
+		var nothing any
+		err := w.core.call("table.alter", struct {
+			objectRequest
+			Statements []string `json:"statements"`
+		}{object, statements}, &nothing)
+		return func() {
+			s.saving = false
+			w.historyChanged()
+			if err != nil {
+				s.problem = err.Error()
+				done(false)
+				return
+			}
+			w.toaster.Show("Table structure updated", "", ui.ToastDefault)
+			w.tableChanged(object)
+			s.plan = changePlan{}
+			s.load()
+			done(true)
+		}
+	})
+}
+
+// tableChanged has what is known of a table read again when it is next needed.
+func (w *workspace) tableChanged(object objectRequest) {
+	for _, tab := range w.tabs {
+		if tab.table != nil && tab.table.object == object {
+			tab.table.stale = true
+			tab.table.drawer.forget()
+		}
+	}
+	var node *treeNode
+	for _, root := range w.sidebar.contents.roots {
+		if root.at.ConnectionID == object.ConnectionID {
+			node = root
+		}
+	}
+	for _, step := range []struct {
+		kind nodeKind
+		name string
+	}{{databaseNode, object.Database}, {schemaNode, object.Schema}, {groupNode, groupLabels[object.Kind]}, {objectNode, object.Name}} {
+		if node != nil {
+			node = node.find(step.kind, step.name)
+		}
+	}
+	if node != nil {
+		w.sidebar.refresh(node)
+	} else {
+		w.metadata.forget(object.ConnectionID)
+	}
+}
+
+func (s *tableStructure) addColumn() {
+	c := &columnDraft{DataType: "varchar(255)", Nullable: true, length: "255"}
+	at := len(s.columns)
+	if i := s.columnAt(s.chosen); i >= 0 && !s.columns[i].Dropped {
+		at = i + 1
+	}
+	s.insertColumn(at, c)
+}
+
+func (s *tableStructure) copyColumn(c *columnDraft) {
+	copied := &columnDraft{
+		Name: c.Name, DataType: c.DataType, Nullable: c.Nullable, Default: c.Default, Comment: c.Comment,
+		CharacterSet: c.CharacterSet, Collation: c.Collation, length: c.length,
+	}
+	s.insertColumn(s.columnAt(c.number)+1, copied)
+}
+
+func (s *tableStructure) insertColumn(at int, c *columnDraft) {
+	c.number = s.number()
+	c.ID = "new:" + strconv.Itoa(c.number)
+	s.columns = slices.Insert(s.columns, at, c)
+	s.chosen, s.focus = c.number, c.number
+}
+
+// columnAt is the place of the column with a number, or -1.
+func (s *tableStructure) columnAt(number int) int {
+	return slices.IndexFunc(s.columns, func(c *columnDraft) bool { return c.number == number })
+}
+
+// dropColumn marks a column to be dropped, or takes the mark back. A new column goes at
+// once.
+func (s *tableStructure) dropColumn(c *columnDraft) {
+	if s.chosen == c.number {
+		s.chosen = 0
+	}
+	if c.Original == nil {
+		s.columns = slices.Delete(s.columns, s.columnAt(c.number), s.columnAt(c.number)+1)
+		return
+	}
+	c.Dropped = !c.Dropped
+}
+
+// takesLength reports whether a type can have a length. A type nobody listed may.
+func (s *tableStructure) takesLength(base string) bool {
+	if strings.HasSuffix(base, "[]") {
+		return false
+	}
+	known := s.typeNamed(base)
+	return known == nil || known.Length != nil
+}
+
+func (s *tableStructure) typeNamed(name string) *dataType {
+	for i := range s.was.Types {
+		if strings.EqualFold(s.was.Types[i].Name, name) {
+			return &s.was.Types[i]
+		}
+	}
+	return nil
+}
+
+// setType gives a column another type, with the length that type starts with.
+func (c *columnDraft) setType(s *tableStructure, name string) {
+	length := ""
+	if known := s.typeNamed(name); known != nil && known.Length != nil {
+		length = *known.Length
+	}
+	c.DataType = joinType(name, length)
+	c.readLength(s)
+}
+
+func (c *columnDraft) setLength() {
+	base, _ := splitType(c.DataType)
+	c.DataType = joinType(base, c.length)
+}
+
+func (c *columnDraft) readLength(s *tableStructure) {
+	base, length := splitType(c.DataType)
+	if c.length = length; !s.takesLength(base) {
+		c.length = ""
+	}
+}
+
+// splitType takes the length or precision out of a type. PostgreSQL writes the precision
+// of a time before "with time zone", which is a part of the type.
+func splitType(name string) (base, length string) {
+	name = strings.TrimSpace(name)
+	open, end := strings.IndexByte(name, '('), strings.LastIndexByte(name, ')')
+	if open < 0 || end < open {
+		return name, ""
+	}
+	base, length = strings.TrimSpace(name[:open]), strings.TrimSpace(name[open+1:end])
+	switch after := strings.TrimSpace(name[end+1:]); {
+	case strings.HasPrefix(after, "["):
+		base += after
+	case after != "":
+		base += " " + after
+	}
+	return base, length
+}
+
+func joinType(base, length string) string {
+	length = strings.TrimSpace(length)
+	if length == "" {
+		return base
+	}
+	name, after := base, ""
+	for _, word := range []string{" with time zone", " without time zone"} {
+		if found, ok := strings.CutSuffix(base, word); ok {
+			name, after = found, word
+		}
+	}
+	return name + "(" + length + ")" + after
+}
+
+func (c *columnDraft) readIdentity() {
+	if identity := c.Extra.Identity; identity != nil {
+		text := func(number *int64) string {
+			if number == nil {
+				return ""
+			}
+			return strconv.FormatInt(*number, 10)
+		}
+		c.seed, c.increment = text(identity.Seed), text(identity.Increment)
+	}
+}
+
+// setIdentity takes over what was typed or chosen for the identity.
+func (c *columnDraft) setIdentity(generation string) {
+	if generation == "" {
+		c.Extra.Identity = nil
+		return
+	}
+	number := func(text string) *int64 {
+		if n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil {
+			return &n
+		}
+		return nil
+	}
+	c.Extra.Identity = &columnIdentity{generation, number(c.seed), number(c.increment)}
+}
+
+// keyOf is how a column is found by the server.
+type keyOf uint8
+
+const (
+	noKey keyOf = iota
+	plainKey
+	uniqueKey
+	primaryKey
+)
+
+func (s *tableStructure) keyOf(c *columnDraft) keyOf {
+	if c.Key {
+		return primaryKey
+	}
+	best := noKey
+	for _, index := range s.indexes {
+		if !index.Dropped && !index.Primary && c.Name != "" && slices.Contains(index.Columns, c.Name) {
+			best = max(best, index.key())
+		}
+	}
+	return best
+}
+
+func (index *indexDraft) key() keyOf {
+	switch {
+	case index.Primary:
+		return primaryKey
+	case index.Unique:
+		return uniqueKey
+	}
+	return plainKey
+}

@@ -1,0 +1,370 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// tablePage makes a tab one of the rows of a table: it has conditions in the place of a
+// SQL editor, over the result area of a query.
+type tablePage struct {
+	tab    *queryTab
+	object objectRequest
+	info   *tableInfo // nil until it was read
+	stale  bool       // the table was changed since
+	where  conditionField
+	order  conditionField
+	// query is what the rows on screen were read with.
+	query  tableQuery
+	shown  *tableInfo // what the result area was told of the table
+	split  ui.SplitterState
+	room   float32 // the width of the bar with the conditions
+	fill   fullValues
+	drawer tableDrawer
+	// structure is set when the tab changes the table in place of showing its rows.
+	structure *tableStructure
+}
+
+// openTable opens a tab on the rows of a table and shows it.
+func (w *workspace) openTable(object objectRequest) *queryTab {
+	tab := w.newTab(object.Name, object.target, "")
+	tab.showTable(object)
+	w.insertTab(len(w.tabs), tab)
+	tab.table.open()
+	return tab
+}
+
+// showTable makes tab one of a table.
+func (tab *queryTab) showTable(object objectRequest) {
+	page := &tablePage{tab: tab, object: object}
+	page.where.init(page, whereCondition)
+	page.order.init(page, orderCondition)
+	page.split.Ratio, page.room = 0.5, narrowBar
+	tab.output, tab.table = true, page
+	tab.results.init(tab) // tables have a page size of their own
+}
+
+// showTableAs makes tab one of the table and the conditions another tab was on, if any.
+func (tab *queryTab) showTableAs(other *tablePage) {
+	if other != nil {
+		tab.showTable(other.object)
+		tab.table.where.set(other.where.text())
+		tab.table.order.set(other.order.text())
+		if other.structure != nil {
+			tab.table.changeStructure()
+		}
+	}
+}
+
+// open reads what the tab shows: the table and its first page, or its structure.
+func (t *tablePage) open() {
+	if t.structure != nil {
+		t.structure.load()
+		return
+	}
+	t.read(tableQuery{t.where.text(), t.order.text()}, t.firstPage(), true, nil)
+}
+
+func (t *tablePage) firstPage() resultPage { return resultPage{Size: t.tab.results.size} }
+
+// read reads a page of the rows that query finds. again looks the table up as well,
+// which may have changed since. then is called once the rows are here, or are not.
+func (t *tablePage) read(query tableQuery, page resultPage, again bool, then func()) {
+	pane := &t.tab.results
+	core, at, info := t.tab.workspace.core, t.at(), t.info
+	again = again || info == nil || t.stale
+	pane.load(func() func() {
+		var err error
+		if again {
+			info, err = core.openTable(t.object)
+		}
+		var reply queryPageReply
+		if err == nil {
+			reply, err = core.tableRows(at, info.Table, query, page)
+		}
+		return func() {
+			if then != nil {
+				defer then()
+			}
+			if err != nil {
+				t.fail(query, err)
+				return
+			}
+			t.show(info, query, page, reply)
+		}
+	})
+}
+
+// at is where the statements of the page run. They name the schema themselves.
+func (t *tablePage) at() target {
+	return target{ConnectionID: t.object.ConnectionID, Database: t.object.Database}
+}
+
+// fail shows why rows could not be read: in place of the ones that were read with other
+// conditions, or over them when another page of them was asked for.
+func (t *tablePage) fail(query tableQuery, err error) {
+	pane := &t.tab.results
+	if pane.current() != nil && query == t.query {
+		pane.report("Query Error", err)
+		return
+	}
+	pane.fail(err)
+	t.query, t.shown = query, nil
+}
+
+// show shows a page. The columns the user has sized and the values chosen to be shown
+// stay as long as the table has the same columns.
+func (t *tablePage) show(info *tableInfo, query tableQuery, page resultPage, reply queryPageReply) {
+	pane := &t.tab.results
+	result := pane.current()
+	same := t.query.Where == query.Where
+	t.info, t.query, t.stale = info, query, false
+	if result == nil || !slices.Equal(result.result.Columns, reply.result.Columns) {
+		pane.show(t.at(), reply.SQL, reply)
+		result = pane.current()
+	} else {
+		pane.settle()
+		moved := page.Offset != result.page.Offset || page.Size != result.page.Size || !same
+		result.statementRun = reply.statementRun
+		result.grid.unsaved = false
+		result.grid.replace(reply.result)
+		if moved {
+			result.grid.grid.Selection.Clear()
+			result.grid.grid.Scroll.ScrollTo(0)
+		}
+		if !same {
+			result.counted = false
+		}
+	}
+	result.page, result.grid.offset, result.loaded = page, page.Offset, false
+	if t.shown != info {
+		t.drawer.forget()
+		t.shown = info
+		pane.describe(info.resultSource, nil)
+	}
+	result.grid.set.view.sort = t.sorted()
+	result.grid.set.arrange()
+	result.learnTotal()
+	if page.Offset == 0 && len(reply.result.Rows) == 0 {
+		result.total, result.counted = 0, true
+	}
+	pane.refreshPreview()
+	t.fill.dismissed = t.fill.dismissed && same
+}
+
+// apply reads the rows the conditions find, from the first page on.
+func (t *tablePage) apply() {
+	query := tableQuery{t.where.text(), t.order.text()}
+	t.where.remember()
+	t.order.remember()
+	t.read(query, t.firstPage(), false, nil)
+}
+
+// refresh reads the page again, with conditions that were typed and not applied yet.
+func (t *tablePage) refresh() {
+	pane := &t.tab.results
+	if pane.loading || pane.saving {
+		return
+	}
+	query, page := tableQuery{t.where.text(), t.order.text()}, t.firstPage()
+	if current := pane.current(); current != nil && query == t.query {
+		page.Offset = current.page.Offset
+	}
+	t.read(query, page, true, nil)
+}
+
+// sortBy has the database order the rows by a column, or by nothing. As in the web
+// client the order is written into ORDER BY.
+func (t *tablePage) sortBy(by *columnSort) {
+	order := ""
+	if by != nil {
+		order = t.info.Names[by.column].Quoted + " ASC"
+		if by.descending {
+			order = t.info.Names[by.column].Quoted + " DESC"
+		}
+	}
+	t.order.set(order)
+	t.read(tableQuery{t.query.Where, order}, t.firstPage(), false, nil)
+}
+
+// sorted is the column the rows are ordered by, when it is one.
+func (t *tablePage) sorted() *columnSort {
+	column, direction := strings.TrimSpace(t.query.OrderBy), ""
+	if at := strings.LastIndexByte(column, ' '); at > 0 {
+		if word := strings.ToUpper(column[at+1:]); word == "ASC" || word == "DESC" {
+			column, direction = strings.TrimSpace(column[:at]), word
+		}
+	}
+	for i, name := range t.info.Names {
+		if column == name.Quoted || strings.EqualFold(column, name.Plain) {
+			return &columnSort{column: i, descending: direction == "DESC"}
+		}
+	}
+	return nil
+}
+
+// sorts takes over a sort of the result area when it is for the table, and reports
+// whether it did.
+func (t *tablePage) sorts(by *columnSort) bool {
+	set := &t.tab.results.current().grid.set
+	if by == nil && set.view.sort != nil && set.view.sort.local {
+		return false
+	}
+	if by == nil || !by.local {
+		t.sortBy(by)
+		return true
+	}
+	for cell := range set.result.shortened {
+		if cell.Column == by.column {
+			t.tab.results.say("This column contains large-value previews and cannot be sorted locally by preview content. Use database sorting instead.")
+			return true
+		}
+	}
+	return false
+}
+
+// declareTable is the page beside the sidebar for a table: the tab bar and the rows.
+func (w *workspace) declareTable() {
+	ui.Column().Fill().Children(func() {
+		w.declareTabBar()
+		tab := w.tab()
+		if tab == nil || tab.table == nil {
+			ui.Canvas().RequestFrame() // the tab bar went to another kind of tab
+			return
+		}
+		ui.KeyInt(tab.id)
+		if tab.table.structure != nil {
+			tab.table.structure.declare()
+			return
+		}
+		ui.Column().FillWidth().Basis(0).Grow(1).PadBottom(3).Children(func() {
+			tab.table.declareHeading()
+			tab.results.declare(tab)
+		})
+	})
+}
+
+// declareHeading is the first bar: where the table is, and what can be shown of it.
+func (t *tablePage) declareHeading() {
+	ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(paper).Children(func() {
+		ui.Row().Basis(0).Grow(1).MinWidth(288).Gap(4).Items(ui.Center).Children(func() {
+			quiet := func(text string) ui.Box { return ui.Text(text).FontSize(12).Color(mutedInk) }
+			connection := t.tab.at.ConnectionID
+			if c := t.tab.workspace.connection(connection); c != nil {
+				connection = c.Name
+			}
+			ui.Row().Height(20).MaxWidth(208).PadX(4).Gap(4).Items(ui.Center).Children(func() {
+				ui.Icon(lucide.Database).Size(12, 12).Color(mutedInk.WithAlpha(0.7))
+				quiet(connection).Ellipsis()
+			})
+			quiet("/").Color(mutedInk.WithAlpha(0.4))
+			scope := t.object.Database
+			if t.object.Schema != "" {
+				scope = t.object.Schema + "@" + scope
+			}
+			ui.Row().Height(20).MaxWidth(192).PadX(4).Items(ui.Center).Children(func() { quiet(scope).Ellipsis() })
+			ui.Icon(lucide.ChevronRight).Size(12, 12).Color(mutedInk.WithAlpha(0.4))
+			ui.Row().Height(20).MinWidth(96).PadX(8).Radius(6).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.6)).Children(func() {
+				ui.Text(t.object.Name).FontSize(12).Weight(gfx.WeightMedium).Ellipsis()
+			})
+			if t.info != nil {
+				quiet(fmt.Sprintf("%d Columns", len(t.info.Table.Columns)))
+			}
+		})
+		if t.info != nil {
+			info := headingButton("Table Info", lucide.TableProperties)
+			if t.drawer.open {
+				info.Background(accent)
+			}
+			if info.Clicked() {
+				t.drawer.open = !t.drawer.open
+			}
+			if t.changesStructure() && headingButton("Edit Structure", lucide.PencilRuler).Clicked() {
+				t.openStructure()
+			}
+			if current := t.tab.results.current(); current != nil && current.hasRows() {
+				t.tab.results.declareColumnButtons(&current.grid)
+			}
+		}
+	})
+	rule()
+}
+
+// headingButton is a button of the first bar.
+func headingButton(label string, icon gfx.Icon) ui.Box {
+	return ui.ButtonBase(label).Height(20).Shrink(0).PadX(7).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(ink)
+		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+	})
+}
+
+// narrowBar is the width under which the commands have a bar of their own.
+const narrowBar = 860
+
+// declareConditions is the second bar: which rows are read, and what can be done with
+// them.
+func (t *tablePage) declareConditions() {
+	pane := &t.tab.results
+	current := pane.current()
+	commands := func() {
+		ui.Row().FillHeight().Shrink(0).PadX(4).Gap(4).Items(ui.Center).Children(func() {
+			if current != nil {
+				current.grid.declareConditions()
+				pane.declareActions(current)
+			} else if resultButton("Refresh", lucide.RefreshCcw, faint(ink, !pane.loading)).Disabled(pane.loading).Clicked() {
+				pane.refresh()
+			}
+		})
+	}
+	narrow := t.room < narrowBar
+	bar := func() ui.Box {
+		return ui.Row().FillWidth().Height(31).Shrink(0).Items(ui.Center).Clip().Background(barFill)
+	}
+	bar().DrawOver(t.measure).Children(func() {
+		if current != nil && current.grid.set.editable {
+			ui.Row().FillHeight().Shrink(0).PadX(8).Items(ui.Center).Children(func() { declareRowFilter(&current.grid.set) })
+			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
+		}
+		ui.Row().Basis(0).Grow(1).FillHeight().Children(func() {
+			ui.Row().Width(t.split.Pos).Shrink(0).FillHeight().Clip().Children(t.where.declare)
+			ui.SplitterBase(&t.split).Mins(90, 90).Label("Resize WHERE and ORDER BY").SplitterThickness(8).Draw(drawConditionSplitter)
+			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(t.order.declare)
+		})
+		if !narrow {
+			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
+			commands()
+		}
+	})
+	if narrow {
+		rule()
+		bar().Children(commands)
+	}
+	rule()
+	t.fill.declare(t)
+}
+
+// measure keeps how wide the bar is for the next paint, and asks for that when it matters.
+func (t *tablePage) measure(d *ui.DrawContext) {
+	before := t.room
+	if t.room = d.Rect.Width; before < narrowBar != (t.room < narrowBar) {
+		ui.Canvas().RequestFrame()
+	}
+}
+
+func drawConditionSplitter(d *ui.DrawContext) {
+	r, line := d.Rect, hairline
+	fill := muted.WithAlpha(muted.Alpha * 0.15)
+	if d.State.Hovered || d.State.Pressed {
+		fill, line = primaryInk.WithAlpha(0.1), primaryInk.WithAlpha(0.6)
+	}
+	d.Canvas.Fill(r, fill)
+	d.Canvas.Fill(gfx.Rect{X: r.X, Y: r.Y, Width: 1, Height: r.Height}, hairline)
+	d.Canvas.Fill(gfx.Rect{X: r.X + r.Width - 1, Y: r.Y, Width: 1, Height: r.Height}, hairline)
+	d.Canvas.Fill(gfx.Rect{X: r.X + 3.5, Y: r.Y + (r.Height-20)/2, Width: 1, Height: 20}, line)
+}

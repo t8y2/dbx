@@ -1,0 +1,262 @@
+package main
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// structureInks color a type by its kind.
+var structureInks map[typeKind]gfx.Color
+
+var _ = themed(func(pick shades) {
+	number, text := pick(gfx.RGB(37, 99, 235), gfx.RGB(147, 197, 253)), pick(gfx.RGB(21, 128, 61), gfx.RGB(134, 239, 172))
+	structureInks = map[typeKind]gfx.Color{
+		unknownType:    pick(gfx.RGB(115, 115, 35), gfx.RGB(212, 212, 134)),
+		integerType:    number,
+		booleanType:    number,
+		numericType:    pick(gfx.RGB(99, 102, 209), gfx.RGB(165, 180, 252)),
+		stringType:     text,
+		structuredType: text,
+		identifierType: text,
+		temporalType:   pick(gfx.RGB(180, 83, 9), gfx.RGB(252, 211, 77)),
+		binaryType:     pick(gfx.RGB(147, 51, 184), gfx.RGB(216, 180, 254)),
+		spatialType:    pick(gfx.RGB(14, 116, 144), gfx.RGB(103, 232, 249)),
+	}
+})
+
+func structureInk(dataType string) gfx.Color {
+	kind := typeKindOf(dataType)
+	if kind == stringType && strings.HasPrefix(strings.ToLower(dataType), "character") {
+		kind = unknownType // as the web client has it
+	}
+	return structureInks[kind]
+}
+
+const (
+	draftPlace = iota
+	draftActions
+	draftName
+	draftType
+	draftLength
+	draftNotNull
+	draftKey
+	draftDefault
+	draftComment
+	draftExtended
+)
+
+var columnTable = []structureColumn{
+	draftPlace: {"#", 38, true}, draftActions: {"Actions", 86, true}, draftName: {"Column", 168, false}, draftType: {"Type", 136, false},
+	draftLength: {"Length", 82, false}, draftNotNull: {"Not null", 60, true}, draftKey: {"Primary Key", 52, true},
+	draftDefault: {"Default", 108, false}, draftComment: {"Comment", 220, false}, draftExtended: {"Extended", 144, false},
+}
+
+func (s *tableStructure) declareColumns() {
+	search := strings.ToLower(strings.TrimSpace(s.search.Text()))
+	shown := s.columns
+	if search != "" {
+		shown = slices.DeleteFunc(slices.Clone(shown), func(c *columnDraft) bool {
+			return !strings.Contains(strings.ToLower(c.Name), search) && !strings.Contains(strings.ToLower(c.Comment), search)
+		})
+	}
+	columns := slices.Clone(columnTable)
+	if slices.ContainsFunc(shown, func(c *columnDraft) bool { return c.Extra.Identity != nil }) {
+		columns[draftExtended].width = 252 // the start and the step are beside the choice
+	}
+	s.declareTable(columns, 41, len(shown), func(i int, cell func(int) ui.Box) {
+		s.declareColumn(shown[i], cell)
+	})
+}
+
+func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
+	key, enabled := s.keyOf(c), !c.Dropped && !s.saving
+	name := func(part string) string { return part + strconv.Itoa(c.number) }
+	s.structureRow(c.number, key, c.Dropped).Children(func() {
+		place := cell(draftPlace).Hit(ui.ID(), "Select column").PadX(0).Justify(ui.Center).Gap(2)
+		place.Children(func() {
+			ui.Text(strconv.Itoa(s.columnAt(c.number) + 1)).FontSize(11).Color(mutedInk)
+			if key != noKey {
+				ui.Icon(KeyRound).Size(12, 12).Color(keyInks[key])
+			}
+		})
+		if place.Clicked() && !c.Dropped {
+			s.chosen = c.number
+		}
+		cell(draftActions).Gap(2).Children(func() {
+			if structureIcon("Copy Column", lucide.Copy, enabled).Clicked() {
+				ui.After(func() { s.copyColumn(c) })
+			}
+			label, icon, able := "Drop", lucide.Trash2, !c.Key
+			switch {
+			case c.Original == nil:
+				label, icon, able = "Remove", lucide.X, true
+			case c.Dropped:
+				label, icon = "Restore", lucide.RefreshCw
+			}
+			if structureIcon(label, icon, able && !s.saving).Clicked() {
+				ui.After(func() { s.dropColumn(c) })
+			}
+		})
+		cell(draftName).Children(func() {
+			field := structureField(&c.Name, "Column", "", enabled)
+			if key != noKey {
+				field.Color(faint(keyInks[key], enabled)).Weight(gfx.WeightSemibold)
+			}
+			if s.focus == c.number {
+				field.AutoFocus()
+			}
+			s.follow(field, c)
+		})
+		cell(draftType).Children(func() { s.declareType(c, name("type"), enabled) })
+		cell(draftLength).Children(func() {
+			base, _ := splitType(c.DataType)
+			field := structureField(&c.length, "Length", "", enabled && s.takesLength(base))
+			if s.follow(field, c); field.Changed() {
+				c.setLength()
+			}
+		})
+		cell(draftNotNull).Justify(ui.Center).Children(func() {
+			if notNull := !c.Nullable; structureCheck(&notNull, "Not null", enabled && !c.Key) {
+				c.Nullable = !notNull
+			}
+		})
+		cell(draftKey).Justify(ui.Center).Children(func() {
+			if structureCheck(&c.Key, "Primary Key", enabled) && c.Key {
+				c.Nullable = false
+			}
+		})
+		cell(draftDefault).Gap(4).Children(func() { s.declareDefault(c, name("default"), enabled) })
+		cell(draftComment).Gap(4).Children(func() { s.declareComments(c, name("comment"), enabled) })
+		cell(draftExtended).Gap(4).Children(func() { s.declareIdentity(c, name("identity"), enabled) })
+	})
+}
+
+// follow selects the row of the field that has the keyboard. The name of a new row gets it
+// first.
+func (s *tableStructure) follow(field ui.Box, c *columnDraft) {
+	if c.Dropped || !field.State().Focused || s.focus != 0 && s.focus != c.number {
+		return
+	}
+	s.focus = 0
+	if s.chosen != c.number {
+		s.chosen = c.number
+		ui.Canvas().RequestFrame()
+	}
+}
+
+func (s *tableStructure) declareType(c *columnDraft, name string, enabled bool) {
+	base, _ := splitType(c.DataType)
+	s.structureChoice(name, "Type", base, "Select or type...", 1, structureInk(c.DataType), enabled, ui.PopoverSpec{Width: 240, Align: ui.Start, Padding: 4}, func() {
+		field := ui.TextField(&s.query, "Type", "Select or type...").Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
+		typed := strings.TrimSpace(s.query.Text())
+		search, chosen, first := strings.ToLower(typed), "", ""
+		ui.Scroll().FillWidth().MaxHeight(260).MarginTop(4).Children(func() {
+			for i := range s.was.Types {
+				option := s.was.Types[i].Name
+				if !strings.Contains(strings.ToLower(option), search) {
+					continue
+				}
+				if first == "" {
+					first = option
+				}
+				ui.KeyInt(i)
+				if s.structureItem(option, structureInk(option), option == base) {
+					chosen = option
+				}
+			}
+			if typed != "" && !slices.ContainsFunc(s.was.Types, func(known dataType) bool { return known.Name == typed }) {
+				if first == "" {
+					first = typed
+				}
+				ui.KeyInt(len(s.was.Types))
+				if s.structureItem(typed, structureInk(typed), false) {
+					chosen = typed
+				}
+			}
+		})
+		if field.Submitted() && search != "" {
+			chosen, s.open = first, ""
+		}
+		if chosen != "" {
+			c.setType(s, chosen)
+		}
+	})
+}
+
+// defaultPresets are what the list of the default offers, with the type that colors it.
+var defaultPresets = [][2]string{
+	{"''", "text"}, {"NULL", ""}, {"0", "int"}, {"1", "int"}, {"CURRENT_TIMESTAMP", "timestamp"}, {"CURRENT_DATE", "date"},
+	{"now()", "timestamp"}, {"gen_random_uuid()", "uuid"},
+}
+
+func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled bool) {
+	field := structureField(&c.Default, "Default", "", enabled)
+	if c.Default != "" && !strings.EqualFold(strings.TrimSpace(c.Default), "null") {
+		field.Color(faint(structureInk(c.DataType), enabled))
+	}
+	s.follow(field, c)
+	button := structureIcon("Default value presets", lucide.ChevronDown, enabled)
+	s.declareList(button, name, ui.PopoverSpec{Width: 190, Align: ui.End, Padding: 4}, func() {
+		for i, preset := range defaultPresets {
+			ui.KeyInt(i)
+			color := mutedInk
+			if preset[1] != "" {
+				color = structureInk(preset[1])
+			}
+			if s.structureItem(preset[0], color, preset[0] == c.Default) {
+				c.Default = preset[0]
+			}
+		}
+	})
+}
+
+func (s *tableStructure) declareComments(c *columnDraft, name string, enabled bool) {
+	s.follow(structureField(&c.Comment, "Comment", "", enabled), c)
+	button := structureIcon("Edit comment", lucide.Maximize2, enabled)
+	s.declareList(button, name, ui.PopoverSpec{Width: 420, Align: ui.End, Padding: 10}, func() {
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text("Edit comment").FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+			ui.Text(c.Name).FontSize(11).Mono().Color(mutedInk).MaxWidth(176).Ellipsis()
+		})
+		ui.TextArea(&c.Comment, "Edit comment", "Enter column comment...").FillWidth().Height(144).MarginTop(8).FontSize(11).AutoFocus()
+	})
+}
+
+var identityKinds = []struct{ generation, label string }{{"", "No"}, {"BY DEFAULT", "BY DEFAULT"}, {"ALWAYS", "ALWAYS"}}
+
+func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bool) {
+	generation, label := "", "No"
+	if c.Extra.Identity != nil {
+		generation = c.Extra.Identity.Generation
+		label = generation
+	}
+	ui.Row().Width(112).Shrink(0).Children(func() {
+		s.structureChoice(name, "Extended", label, "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
+			for i, kind := range identityKinds {
+				ui.KeyInt(i)
+				if s.structureItem(kind.label, ink, kind.generation == generation) {
+					c.setIdentity(kind.generation)
+				}
+			}
+		})
+	})
+	if c.Extra.Identity == nil {
+		return
+	}
+	for _, number := range []struct {
+		text  *string
+		label string
+	}{{&c.seed, "Seed"}, {&c.increment, "Increment"}} {
+		ui.Row().Width(56).Shrink(0).Children(func() {
+			if structureField(number.text, number.label, number.label, enabled).Border(1, hairline).Changed() {
+				c.setIdentity(generation)
+			}
+		})
+	}
+}

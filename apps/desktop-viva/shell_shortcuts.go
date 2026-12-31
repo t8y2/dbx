@@ -60,12 +60,12 @@ func (w *workspace) declareShortcuts() {
 // shown, or else on the first connection.
 func (w *workspace) newQuery() {
 	if tab := w.tab(); tab != nil && slices.ContainsFunc(w.connections, func(c connection) bool { return c.ID == tab.at.ConnectionID }) {
-		w.openQuery("", tab.at, "", false)
+		w.openQuery("", tab.at, "")
 	} else if len(w.connections) > 0 {
 		w.openConnectionQuery(&w.connections[0])
 	}
 }
 
 func (w *workspace) openConnectionQuery(c *connection) {
-	w.openQuery("", target{ConnectionID: c.ID, Database: c.Database}, "", false)
+	w.openQuery("", target{ConnectionID: c.ID, Database: c.Database}, "")
 }

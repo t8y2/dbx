@@ -56,11 +56,11 @@ func (view *resultGrid) cellItems(menu *ui.MenuItems, at datagrid.Cell) {
 			view.pane.detail.open = true
 		}
 		if menu.Item("Open Column Details").Icon(lucide.TableProperties).Clicked() {
-			view.pane.record.openColumn(view, place)
+			view.inFull(numbersTo(set.rows()), func() { view.pane.record.openColumn(view, place) })
 		}
 	}
 	if menu.Item("Open Row Details").Icon(lucide.ListTree).Clicked() {
-		view.pane.record.openRow(view, at.Row)
+		view.inFull([]int{at.Row}, func() { view.pane.record.openRow(view, at.Row) })
 	}
 	menu.Separator()
 	menu.Sub("Copy", func(menu *ui.MenuItems) { smallMenu(menu); view.copyItems(menu, at) }).Icon(lucide.Copy)
@@ -122,8 +122,10 @@ func (view *resultGrid) rowItems(menu *ui.MenuItems) {
 		return one
 	}
 	if menu.Item(several("Clone as New Row", "Clone %d as New Rows", len(rows))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
-		set.clone(rows)
-		view.last = true
+		view.inFull(rows, func() {
+			set.clone(rows)
+			view.last = true
+		})
 	}
 	edited := map[int]bool{}
 	var cells []datagrid.Cell
@@ -187,7 +189,7 @@ func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 	}
 	menu.Sub("Copy Column Names", func(menu *ui.MenuItems) { smallMenu(menu); view.columnNameItems(menu) }).Icon(lucide.Copy)
 	if menu.Item("Open Column Details").Icon(lucide.TableProperties).Clicked() {
-		view.pane.record.openColumn(view, place)
+		view.inFull(numbersTo(set.rows()), func() { view.pane.record.openColumn(view, place) })
 	}
 	menu.Separator()
 	menu.Sub("Highlight", func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, places) }).Icon(lucide.Highlighter)

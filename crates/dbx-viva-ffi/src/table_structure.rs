@@ -1,0 +1,455 @@
+//! Changing the structure of a table: what it has now as the drafts of
+//! `TableStructureEditor.vue`, and the statements that turn it into what was drafted.
+//!
+//! `dbx-core` makes the statements. How a column becomes a draft follows
+//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL only.
+
+use std::collections::HashSet;
+use std::time::Instant;
+
+use dbx_core::connection::AppState;
+use dbx_core::db::{ColumnInfo, IndexInfo};
+use dbx_core::models::connection::DatabaseType;
+use dbx_core::query::execute_statements_with_transaction_option;
+use dbx_core::schema::{
+    get_columns_core, get_table_comment_core, get_table_owner_core, list_data_types_core, list_indexes_core,
+    list_invalid_indexes_core, table_partition_status_core,
+};
+use dbx_core::table_structure_sql::{
+    ColumnExtra, ColumnIdentity, EditableStructureColumn, EditableStructureIndex, TableStructureSqlOptions,
+    TableStructureSqlResult, build_table_structure_change_sql_plan,
+};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::history::record_structure;
+use crate::session::{Session, Target, configured};
+use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
+
+#[derive(Serialize)]
+pub(crate) struct Structure {
+    columns: Vec<EditableStructureColumn>,
+    indexes: Vec<EditableStructureIndex>,
+    comment: String,
+    owner: Option<String>,
+    types: Vec<DataType>,
+    /// The table is a parent of partitions, or nobody could tell.
+    partitioned: bool,
+    foreign: bool,
+}
+
+/// A type a column can have.
+#[derive(Serialize)]
+struct DataType {
+    name: String,
+    /// The length it starts with, which may be none. A type without this takes none.
+    length: Option<&'static str>,
+}
+
+/// What a table shall be, next to what it was.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Draft {
+    #[serde(flatten)]
+    object: ObjectRequest,
+    columns: Vec<EditableStructureColumn>,
+    indexes: Vec<EditableStructureIndex>,
+    comment: String,
+    original_comment: String,
+    partitioned: bool,
+    foreign: bool,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AlterTableRequest {
+    #[serde(flatten)]
+    object: ObjectRequest,
+    /// The statements of the plan the user has seen.
+    statements: Vec<String>,
+}
+
+impl Session {
+    pub(crate) fn table_structure(&self, request: ObjectRequest) -> Result<Structure, String> {
+        let ObjectRequest { target, name, .. } = request;
+        self.run(move |state| async move {
+            let config = configured(&state, &target.connection_id).await?;
+            if config.db_type != DatabaseType::Postgres {
+                return Err("Editing the structure of a table is only available for PostgreSQL".into());
+            }
+            let schema = query_schema_of(&config, &target);
+            let (id, database) = (&target.connection_id, &target.database);
+            let columns = get_columns_core(&state, id, database, &schema, &name).await?;
+            let indexes = list_indexes_core(&state, id, database, &schema, &name).await?;
+            let comment = get_table_comment_core(&state, id, database, &schema, &name).await?;
+            let owner = get_table_owner_core(&state, id, database, &schema, &name).await.ok().flatten();
+            // Without its own list the server still takes the types everyone has.
+            let types = list_data_types_core(&state, id, database).await.unwrap_or_default();
+            let status = table_partition_status_core(&state, id, database, &schema, &name).await.ok();
+            Ok(Structure {
+                columns: columns.into_iter().enumerate().map(column_draft).collect::<Result<_, _>>()?,
+                indexes: indexes.into_iter().map(index_draft).collect::<Result<_, _>>()?,
+                comment: comment.unwrap_or_default(),
+                owner,
+                types: data_types(types),
+                partitioned: status.as_ref().is_none_or(|status| status.is_partitioned_parent),
+                foreign: status.is_some_and(|status| status.is_foreign),
+            })
+        })
+    }
+
+    /// The statements that make the change, or what is wrong with it.
+    pub(crate) fn plan_table_change(&self, draft: Draft) -> Result<TableStructureSqlResult, String> {
+        self.run(move |state| async move {
+            let target = &draft.object.target;
+            let config = configured(&state, &target.connection_id).await?;
+            let mut columns = draft.columns;
+            for column in &mut columns {
+                // A name that was typed ends where its last letter does.
+                if column.original.as_ref().is_none_or(|original| original.name != column.name) {
+                    column.name.truncate(column.name.trim_end().len());
+                }
+            }
+            let kept = |column: &&EditableStructureColumn| column.is_primary_key && !column.marked_for_drop;
+            let keys: Vec<_> = columns.iter().filter(kept).map(|column| column.name.clone()).collect();
+            let original_key = draft.indexes.iter().find(|index| index.is_primary).map(|index| index.columns.clone());
+            let keys = key_order(&columns, keys, original_key);
+            let options: TableStructureSqlOptions = serde_json::from_value(json!({
+                "databaseType": config.db_type,
+                "driverProfile": config.driver_profile,
+                "schema": statement_schema(&config, target),
+                "tableName": draft.object.name,
+                "columns": columns,
+                "indexes": draft.indexes,
+                "tableComment": draft.comment,
+                "originalTableComment": draft.original_comment,
+                "partitioned": draft.partitioned,
+                "foreignTable": draft.foreign,
+                "primaryKeyColumns": Some(keys).filter(|keys| !keys.is_empty()),
+            }))
+            .map_err(|error| error.to_string())?;
+            let plan = build_table_structure_change_sql_plan(options, None);
+            Ok(plan.sql)
+        })
+    }
+
+    /// Run the statements of a plan. The user has answered the questions about them.
+    pub(crate) fn alter_table(&self, request: AlterTableRequest) -> Result<(), String> {
+        let AlterTableRequest { object, statements } = request;
+        self.run(move |state| async move {
+            let target = &object.target;
+            let config = configured(&state, &target.connection_id).await?;
+            let schema = query_schema_of(&config, target);
+            refuse_invalid_indexes(&state, target, &schema, &object.name, &statements).await?;
+            let started = Instant::now();
+            // Not one transaction: an index that is built concurrently cannot be in one.
+            let (id, database) = (&target.connection_id, &target.database);
+            let result = execute_statements_with_transaction_option(
+                &state,
+                id,
+                database,
+                &statements,
+                Some(&schema),
+                false,
+                None,
+            )
+            .await
+            .map(|result| result.affected_rows);
+            record_structure(&state, target, object.name.clone(), statements.join("\n"), started, result.clone()).await;
+            result.map(|_| ())
+        })
+    }
+}
+
+/// An index whose concurrent build was stopped is left behind, invalid, and has the name
+/// the new one is to have.
+async fn refuse_invalid_indexes(
+    state: &AppState,
+    target: &Target,
+    schema: &str,
+    table: &str,
+    statements: &[String],
+) -> Result<(), String> {
+    let concurrent: Vec<_> = statements.iter().filter(|statement| statement.contains("CONCURRENTLY")).collect();
+    if concurrent.is_empty() {
+        return Ok(());
+    }
+    let (id, database) = (&target.connection_id, &target.database);
+    let mut invalid = list_invalid_indexes_core(state, id, database, schema, table).await.unwrap_or_default();
+    invalid.retain(|name| {
+        let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+        concurrent.iter().any(|statement| statement.contains(&quoted))
+    });
+    if invalid.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Save blocked: an INVALID index (left behind by a cancelled concurrent build) already exists with the same name: {}. Drop it first.",
+        invalid.join(", ")
+    ))
+}
+
+/// The columns of the key: those it had in the order it had them, then the new ones.
+fn key_order(columns: &[EditableStructureColumn], keys: Vec<String>, original: Option<Vec<String>>) -> Vec<String> {
+    let mut ordered: Vec<String> = original
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| {
+            let column = columns.iter().find(|column| column.original.as_ref().is_some_and(|was| &was.name == name))?;
+            keys.contains(&column.name).then(|| column.name.clone())
+        })
+        .collect();
+    let added: Vec<_> = keys.into_iter().filter(|name| !ordered.contains(name)).collect();
+    ordered.extend(added);
+    ordered
+}
+
+fn column_draft((position, mut column): (usize, ColumnInfo)) -> Result<EditableStructureColumn, String> {
+    column.column_default =
+        column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
+    Ok(EditableStructureColumn {
+        id: format!("existing:{}", column.name),
+        name: column.name.clone(),
+        data_type: column.data_type.clone(),
+        is_nullable: column.is_nullable,
+        default_value: column.column_default.clone().unwrap_or_default(),
+        comment: column.comment.clone().unwrap_or_default(),
+        is_primary_key: column.is_primary_key,
+        extra: Some(ColumnExtra { identity: identity(column.extra.as_deref()), ..Default::default() }),
+        original: Some(converted(&column)?),
+        original_position: Some(position),
+        marked_for_drop: false,
+        character_set: String::new(),
+        collation: column.collation.unwrap_or_default(),
+    })
+}
+
+fn index_draft(index: IndexInfo) -> Result<EditableStructureIndex, String> {
+    Ok(EditableStructureIndex {
+        id: format!("existing:{}", index.name),
+        original: Some(converted(&index)?),
+        name: index.name,
+        columns: index.columns,
+        is_unique: index.is_unique,
+        is_primary: index.is_primary,
+        filter: index.filter.unwrap_or_default(),
+        index_type: index.index_type.unwrap_or_default().trim().to_uppercase(),
+        included_columns: index.included_columns.unwrap_or_default(),
+        key_directions: None,
+        mysql_order_context: None,
+        column_opclasses: index.column_opclasses,
+        comment: index.comment.unwrap_or_default(),
+        concurrently: false,
+        oracle_original_missing: false,
+        marked_for_drop: false,
+    })
+}
+
+/// The builder has types of its own for what is known of a table, with the same fields.
+fn converted<T: Serialize, U: for<'a> Deserialize<'a>>(value: &T) -> Result<U, String> {
+    serde_json::to_value(value).and_then(serde_json::from_value).map_err(|error| error.to_string())
+}
+
+/// `'x'::character varying` is what the server makes of `'x'`.
+fn without_text_cast<'a>(default: &'a str, data_type: &str) -> &'a str {
+    const TEXTUAL: &str = r"(?:character varying|character|varchar|char|text|bpchar|name|jsonb?|xml|bytea|uuid)";
+    let matches = |pattern: String| Regex::new(&pattern).expect("the pattern is constant");
+    if !matches(format!(r"(?i)^{TEXTUAL}(?:\s*\(.*)?$")).is_match(data_type.trim()) {
+        return default;
+    }
+    matches(format!(r"(?i)^('(?:''|[^'])*')::\s*{TEXTUAL}(?:\s*\(\s*\d+\s*\))?$"))
+        .captures(default.trim())
+        .and_then(|found| found.get(1))
+        .map_or(default, |literal| literal.as_str())
+}
+
+fn identity(extra: Option<&str>) -> Option<ColumnIdentity> {
+    let extra = extra?.to_lowercase();
+    let pattern = |pattern| Regex::new(pattern).expect("the pattern is constant");
+    let kind = pattern(r"generated\s+(by\s+default|always)\s+as\s+identity").captures(&extra)?;
+    let generation = if &kind[1] == "always" { "ALWAYS" } else { "BY DEFAULT" };
+    let sequence = pattern(r"start\s+with\s*(-?\d+)\s+increment\s+by\s*(-?\d+)").captures(&extra);
+    let number = |group: usize| sequence.as_ref().and_then(|found| found[group].parse().ok());
+    Some(ColumnIdentity {
+        generation: Some(generation.into()),
+        seed: number(1),
+        increment: number(2),
+        current_value: None,
+    })
+}
+
+/// The types everyone has, in the order of the web client.
+const COMMON_TYPES: &[&str] = &[
+    "smallint",
+    "int2",
+    "integer",
+    "int",
+    "int4",
+    "bigint",
+    "int8",
+    "smallserial",
+    "serial",
+    "bigserial",
+    "decimal",
+    "numeric",
+    "real",
+    "float",
+    "float4",
+    "double precision",
+    "float8",
+    "money",
+    "boolean",
+    "bool",
+    "char",
+    "character",
+    "varchar",
+    "character varying",
+    "text",
+    "bytea",
+    "date",
+    "time",
+    "time without time zone",
+    "time with time zone",
+    "timetz",
+    "timestamp",
+    "timestamp without time zone",
+    "timestamp with time zone",
+    "timestamptz",
+    "interval",
+    "uuid",
+    "json",
+    "jsonb",
+    "xml",
+    "bit",
+    "bit varying",
+    "varbit",
+    "tsvector",
+    "tsquery",
+    "cidr",
+    "inet",
+    "macaddr",
+    "macaddr8",
+    "point",
+    "line",
+    "lseg",
+    "box",
+    "path",
+    "polygon",
+    "circle",
+    "int4range",
+    "int8range",
+    "numrange",
+    "tsrange",
+    "tstzrange",
+    "daterange",
+    "oid",
+];
+
+/// The types that take no length.
+const WITHOUT_LENGTH: &[&str] = &[
+    "bigint",
+    "int8",
+    "bigserial",
+    "serial8",
+    "boolean",
+    "bool",
+    "box",
+    "bytea",
+    "cidr",
+    "circle",
+    "date",
+    "double precision",
+    "float",
+    "float8",
+    "inet",
+    "integer",
+    "int",
+    "int4",
+    "json",
+    "jsonb",
+    "line",
+    "lseg",
+    "macaddr",
+    "macaddr8",
+    "money",
+    "path",
+    "pg_lsn",
+    "pg_snapshot",
+    "point",
+    "polygon",
+    "real",
+    "float4",
+    "smallint",
+    "int2",
+    "smallserial",
+    "serial2",
+    "serial",
+    "serial4",
+    "text",
+    "tsquery",
+    "tsvector",
+    "txid_snapshot",
+    "uuid",
+    "xml",
+];
+
+/// The types of the server, and those everyone has after them.
+fn data_types(listed: Vec<String>) -> Vec<DataType> {
+    let arrays = COMMON_TYPES.iter().filter(|name| !name.ends_with("serial")).map(|name| format!("{name}[]"));
+    let common = COMMON_TYPES.iter().map(|name| name.to_string());
+    let mut seen = HashSet::new();
+    listed
+        .into_iter()
+        .chain(common)
+        .chain(arrays)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+        .map(|name| DataType { length: starting_length(&name.to_lowercase()), name })
+        .collect()
+}
+
+fn starting_length(name: &str) -> Option<&'static str> {
+    if name.ends_with("[]") || WITHOUT_LENGTH.contains(&name) {
+        return None;
+    }
+    Some(match name {
+        "decimal" | "numeric" => "10,0",
+        "char" | "character" | "bit" => "1",
+        "varchar" | "character varying" => "255",
+        _ => "",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_default_loses_the_cast_the_server_adds() {
+        assert_eq!(without_text_cast("'it''s'::character varying", "character varying(40)"), "'it''s'");
+        assert_eq!(without_text_cast("'a'::bpchar(3)", "character(3)"), "'a'");
+        assert_eq!(without_text_cast("'a'::text || 'b'::text", "text"), "'a'::text || 'b'::text");
+        assert_eq!(without_text_cast("'1'::integer", "integer"), "'1'::integer");
+    }
+
+    #[test]
+    fn an_identity_is_read_from_what_the_catalog_says() {
+        let found = identity(Some("GENERATED BY DEFAULT AS IDENTITY (START WITH 5 INCREMENT BY 2)")).unwrap();
+        assert_eq!((found.generation.as_deref(), found.seed, found.increment), (Some("BY DEFAULT"), Some(5), Some(2)));
+        assert_eq!(identity(Some("generated always as identity")).unwrap().generation.as_deref(), Some("ALWAYS"));
+        assert!(identity(Some("generated always as (a + 1) stored")).is_none());
+        assert!(identity(None).is_none());
+    }
+
+    #[test]
+    fn a_type_is_listed_once_and_knows_its_length() {
+        let types = data_types(vec!["integer".into(), "Mood".into()]);
+        let length = |name: &str| types.iter().find(|entry| entry.name == name).map(|entry| entry.length);
+        assert_eq!(types.iter().filter(|entry| entry.name == "integer").count(), 1);
+        assert_eq!(length("integer"), Some(None));
+        assert_eq!(length("Mood"), Some(Some("")));
+        assert_eq!(length("varchar"), Some(Some("255")));
+        assert_eq!(length("varchar[]"), Some(None));
+        assert_eq!(length("serial[]"), None);
+    }
+}

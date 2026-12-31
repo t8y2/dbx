@@ -121,7 +121,6 @@ type objectRequest struct {
 	Kind      objectKind `json:"kind,omitempty"`
 	TableType string     `json:"tableType,omitempty"`
 	Signature string     `json:"signature,omitempty"`
-	Limit     int        `json:"limit,omitempty"` // of the rows to open
 }
 
 type alterAction string

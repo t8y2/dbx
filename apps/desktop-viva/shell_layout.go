@@ -37,6 +37,8 @@ type layout struct {
 	LibraryWidth float32 `json:"libraryWidth"`
 	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
 	LibraryFolders string `json:"libraryFolders"`
+
+	TableInfoWidth float32 `json:"tableInfoWidth"`
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.

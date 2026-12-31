@@ -13,8 +13,11 @@ type openedObject struct {
 	object treeObject
 }
 
-func (s *sidebar) openTab(n *treeNode, title, sql string, run bool) {
-	tab := s.workspace.openQuery(title, n.at, sql, run)
+func (s *sidebar) openTab(n *treeNode, title, sql string) {
+	s.keepOpened(n, s.workspace.openQuery(title, n.at, sql))
+}
+
+func (s *sidebar) keepOpened(n *treeNode, tab *queryTab) {
 	s.opened = slices.DeleteFunc(s.opened, func(opened openedObject) bool { return !slices.Contains(s.workspace.tabs, opened.tab) })
 	s.opened = append(s.opened, openedObject{tab, n.at, n.object})
 }
@@ -40,16 +43,14 @@ func (s *sidebar) ask(n *treeNode, method string, params any, show func(sql stri
 func (s *sidebar) openData(n *treeNode, another bool) {
 	if !another {
 		for _, opened := range s.opened {
-			same := opened.tab.data && opened.at == n.at && opened.object.Name == n.object.Name && opened.object.Kind == n.object.Kind
+			same := opened.tab.table != nil && opened.tab.table.structure == nil && opened.at == n.at && opened.object.Name == n.object.Name && opened.object.Kind == n.object.Kind
 			if same && slices.Contains(s.workspace.tabs, opened.tab) {
 				s.workspace.activate(opened.tab)
 				return
 			}
 		}
 	}
-	request := n.request()
-	request.Limit = prefs.TablePageSize
-	s.ask(n, "tree.open", request, func(sql string) { s.openTab(n, n.label, sql, true) })
+	s.keepOpened(n, s.workspace.openTable(n.request()))
 }
 
 func (s *sidebar) openSource(n *treeNode) {
@@ -57,12 +58,12 @@ func (s *sidebar) openSource(n *treeNode) {
 	if n.of.opensData() {
 		title = "DDL - " + n.label
 	}
-	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, title, sql, false) })
+	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, title, sql) })
 }
 
 func (s *sidebar) newQuery(n *treeNode) {
 	if n.kind == objectNode && n.of.opensData() {
-		s.ask(n, "tree.select", n.request(), func(sql string) { s.openTab(n, "", sql, false) })
+		s.ask(n, "tree.select", n.request(), func(sql string) { s.openTab(n, "", sql) })
 		return
 	}
 	at := n.at
@@ -71,7 +72,7 @@ func (s *sidebar) newQuery(n *treeNode) {
 			at.Database = connection.Database
 		}
 	}
-	s.workspace.openQuery("", at, "", false)
+	s.workspace.openQuery("", at, "")
 }
 
 // locateTab selects what the active tab is on, opening what is around it.

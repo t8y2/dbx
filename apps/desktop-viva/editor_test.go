@@ -33,7 +33,7 @@ func testEditor(script string) *sqlEditor {
 			},
 		},
 	}}
-	e := &w.openQuery("", at, "", false).editor
+	e := &w.openQuery("", at, "").editor
 	e.tab, e.dialect = w.tab(), dialectFor("postgres")
 	parts := strings.Split(script, "|")
 	e.setText(strings.Join(parts, ""))

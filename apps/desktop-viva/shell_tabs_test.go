@@ -17,7 +17,7 @@ func testWorkspace() *workspace {
 
 func (w *workspace) openTabs(titles ...string) []*queryTab {
 	for _, title := range titles {
-		w.openQuery(title, target{ConnectionID: "a", Database: "shop"}, "", false)
+		w.openQuery(title, target{ConnectionID: "a", Database: "shop"}, "")
 	}
 	return slices.Clone(w.tabs)
 }

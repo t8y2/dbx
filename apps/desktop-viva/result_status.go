@@ -43,7 +43,7 @@ func (p *resultPane) declareStatus(r *statementResult) {
 		}
 		sql := strings.Join(strings.Fields(r.ExecutedSQL), " ")
 		prefix := ""
-		if r.CountSQL != "" {
+		if r.CountSQL != "" && p.tab.table == nil {
 			prefix = "Current page SQL: "
 		}
 		page := ui.CurrentPage()

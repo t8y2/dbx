@@ -132,7 +132,7 @@ func (w *workspace) openSaved(file savedFile, here bool) *queryTab {
 			return tab
 		}
 	}
-	tab := w.openQuery(file.Name, at, file.SQL, false)
+	tab := w.openQuery(file.Name, at, file.SQL)
 	tab.savedID, tab.editor.focus = file.ID, true
 	return tab
 }

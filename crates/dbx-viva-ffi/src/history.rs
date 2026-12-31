@@ -157,6 +157,28 @@ impl SaveRecord {
     }
 }
 
+/// Remember a change of a table's structure as TableStructureEditor.vue does.
+pub(crate) async fn record_structure(
+    state: &Arc<AppState>,
+    target: &Target,
+    table: String,
+    sql: String,
+    started: Instant,
+    result: Result<u64, String>,
+) {
+    let entry = HistoryEntry {
+        execution_time_ms: started.elapsed().as_millis(),
+        success: result.is_ok(),
+        affected_rows: result.as_ref().ok().map(|rows| *rows as i64),
+        error: result.err(),
+        activity_kind: "schema_change".into(),
+        operation: operation(&sql),
+        target: table,
+        ..new_entry(target, sql)
+    };
+    record(state, entry).await;
+}
+
 fn new_entry(target: &Target, sql: String) -> HistoryEntry {
     HistoryEntry {
         id: Uuid::new_v4().to_string(),

@@ -55,7 +55,7 @@ func (s *sidebar) declareQueryMenu(row ui.Box, n *treeNode) {
 			ui.After(func() { s.openQuery(n) })
 		}
 		if menu.Item("New Query").Icon(lucide.FilePlus2).Clicked() {
-			ui.After(func() { w.openQuery("", target{ConnectionID: n.at.ConnectionID, Database: n.at.Database}, "", false) })
+			ui.After(func() { w.openQuery("", target{ConnectionID: n.at.ConnectionID, Database: n.at.Database}, "") })
 		}
 		if n.kind == queriesNode {
 			return

@@ -61,7 +61,7 @@ func TestAResultKeepsTheDatabaseItCameFrom(t *testing.T) {
 	w := testWorkspace()
 	w.core = core.session(t)
 	shop := target{ConnectionID: "a", Database: "shop", Schema: "public"}
-	tab := w.openQuery("", shop, "select * from people", false)
+	tab := w.openQuery("", shop, "select * from people")
 	tab.execute("select * from people")
 	w.settle()
 	pane := &tab.results
@@ -103,7 +103,7 @@ func TestRefreshRunsTheWholeScriptAgain(t *testing.T) {
 	w := testWorkspace()
 	w.core = core.session(t)
 	shop := target{ConnectionID: "a", Database: "shop"}
-	tab := w.openQuery("", shop, "", false)
+	tab := w.openQuery("", shop, "")
 	tab.execute("select * from people; select * from people")
 	w.settle()
 	tab.results.open(1)
@@ -133,7 +133,7 @@ func TestAFailedSaveKeepsTheDrafts(t *testing.T) {
 	}}
 	w := testWorkspace()
 	w.core = core.session(t)
-	tab := w.openQuery("", target{ConnectionID: "a", Database: "shop"}, "select * from people", false)
+	tab := w.openQuery("", target{ConnectionID: "a", Database: "shop"}, "select * from people")
 	tab.saved = tab.editor.text()
 	tab.execute("select * from people")
 	w.settle()
@@ -161,7 +161,7 @@ func TestEachStatementHasItsOwnResult(t *testing.T) {
 	w := testWorkspace()
 	w.core = core.session(t)
 	sql := "select 1 as a;select nope;select 2"
-	tab := w.openQuery("", target{ConnectionID: "a", Database: "shop"}, sql, false)
+	tab := w.openQuery("", target{ConnectionID: "a", Database: "shop"}, sql)
 	tab.editor.tab, tab.editor.dialect = tab, dialectFor("postgres")
 	tab.editor.outcome = outcome{script: sql, sql: sql, at: -1}
 	tab.execute(sql)

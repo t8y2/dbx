@@ -59,6 +59,7 @@ type safetyGate struct {
 	tab       *queryTab
 	at        target // where the answers are for
 	sql       string
+	source    string // where the SQL is from, in words
 	questions runQuestions
 	shown     safetyQuestion
 	focus     bool // the next paint gives the answer the keyboard, also after another question
@@ -73,7 +74,10 @@ type safetyGate struct {
 // ask calls proceed once the user has agreed to everything there is to agree to before
 // sql runs on at. Whatever runs a statement of the user, also again, goes through here.
 func (g *safetyGate) ask(tab *queryTab, at target, sql string, proceed func()) {
-	*g = safetyGate{asking: true, tab: tab, at: at, sql: sql, proceed: proceed}
+	*g = safetyGate{asking: true, tab: tab, at: at, sql: sql, source: "SQL editor", proceed: proceed}
+	if tab.table != nil {
+		g.source = "Structure editor"
+	}
 	w := tab.workspace
 	w.background.run(func() func() {
 		questions, err := w.core.questions(at, sql)
@@ -159,7 +163,7 @@ func (g *safetyGate) declare() {
 	case unlockQuestion:
 		title, action = "Unlock writes", "Unlock writes"
 		message = "This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off."
-		details = fmt.Sprintf("Connection: %s\nSource: SQL editor\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name)
+		details = fmt.Sprintf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, g.source)
 	case productionQuestion:
 		title, action = "Confirm production write", "Execute in production"
 		message = "This operation changes a production database and requires explicit confirmation."
@@ -167,7 +171,7 @@ func (g *safetyGate) declare() {
 		if database == "" {
 			database = "-"
 		}
-		details = fmt.Sprintf("Connection: %s\nDatabase: %s\nSource: SQL editor", name, database)
+		details = fmt.Sprintf("Connection: %s\nDatabase: %s\nSource: %s", name, database, g.source)
 	}
 	ui.Key("run question")
 	ui.KeyInt(int(g.shown))

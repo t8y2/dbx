@@ -47,10 +47,13 @@ type tabStrip struct {
 }
 
 func (tab *queryTab) icon() (gfx.Icon, gfx.Color) {
-	if tab.data {
-		return lucide.Table, tableIconColor
+	switch {
+	case tab.table == nil:
+		return lucide.FileCode, queryIconColor
+	case tab.table.structure != nil:
+		return lucide.PencilRuler, queryIconColor
 	}
-	return lucide.FileCode, queryIconColor
+	return lucide.Table, tableIconColor
 }
 
 // declareTabBar is the row of open tabs above the active one.
@@ -250,7 +253,7 @@ func (w *workspace) describeTab(tab *queryTab, pill ui.Box) {
 			lines = append(lines, [2]string{label, value})
 		}
 	}
-	if !tab.data {
+	if tab.table == nil {
 		line("Title:", tab.title)
 	}
 	line("Connection:", name)
@@ -258,8 +261,8 @@ func (w *workspace) describeTab(tab *queryTab, pill ui.Box) {
 	if tab.at.Schema != tab.at.Database {
 		line("Schema:", tab.at.Schema)
 	}
-	if tab.data {
-		line("Table:", tab.title)
+	if tab.table != nil {
+		line("Table:", tab.table.object.Name)
 	}
 	card := &hovercard.Card{
 		Anchor: pill, Offset: 10,
@@ -368,7 +371,7 @@ func (w *workspace) dropTab(source, target gfx.ID) {
 }
 
 func (w *workspace) startRename(tab *queryTab) {
-	if tab.data {
+	if tab.table != nil {
 		return // it is named after its table
 	}
 	strip := &w.tabStrip
@@ -411,7 +414,7 @@ func (w *workspace) tabMenu(menu *ui.MenuItems, tab *queryTab) {
 	menu.RowHeight(24)
 	menu.FontSize(13)
 	menu.WidthRange(300, 0)
-	if !tab.data && menu.Item("Rename Tab").Icon(lucide.Pencil).Clicked() {
+	if tab.table == nil && menu.Item("Rename Tab").Icon(lucide.Pencil).Clicked() {
 		w.startRename(tab)
 	}
 	if menu.Item("Duplicate Tab").Icon(lucide.Copy).Clicked() {

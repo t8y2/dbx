@@ -30,6 +30,10 @@ func (p *resultPane) readThen(page resultPage, then func()) {
 		return
 	}
 	result.grid.finish()
+	if table := p.tab.table; table != nil {
+		table.read(table.query, page, false, then)
+		return
+	}
 	at, sql, core := result.at, result.SQL, p.tab.workspace.core
 	p.load(func() func() {
 		reply, err := core.readPage(at, sql, page)
@@ -60,6 +64,10 @@ func (p *resultPane) readThen(page resultPage, then func()) {
 // refresh runs again what gave the result: all statements of the script when there were
 // several, as in the web client, and otherwise the one, from its first page.
 func (p *resultPane) refresh() {
+	if table := p.tab.table; table != nil {
+		table.refresh() // it reads and nothing else; see table_rows
+		return
+	}
 	gate, result := &p.tab.editor.safety, p.current()
 	if p.loading || p.saving || result == nil || gate.asking {
 		return
@@ -77,10 +85,13 @@ func (p *resultPane) refresh() {
 	})
 }
 
-// readAgain reads a result from its first page, and then calls then.
+// readAgain reads a result from its first page, and then calls then. The rows of a table
+// stay on the page they are on, as in the web client.
 func (p *resultPane) readAgain(result *statementResult, then func()) {
 	page := result.page
-	page.Offset, page.Size = 0, p.size
+	if p.tab.table == nil || result.loaded || page.Size != p.size {
+		page.Offset, page.Size = 0, p.size
+	}
 	p.readThen(page, then)
 }
 
@@ -143,6 +154,9 @@ func (p *resultPane) count(next func()) {
 // sort has the database or the grid order the rows by a column; nil is the query's own
 // order.
 func (p *resultPane) sort(by *columnSort) {
+	if table := p.tab.table; table != nil && table.sorts(by) {
+		return
+	}
 	result := p.current()
 	set, page := &result.grid.set, result.page
 	sorted := page.Sort != nil

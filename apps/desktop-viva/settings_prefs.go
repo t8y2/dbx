@@ -201,7 +201,7 @@ func (w *workspace) keepPreferences(change func(*preferences)) {
 // keepPageSize makes size the default for tabs like this one.
 func (tab *queryTab) keepPageSize(size int) {
 	tab.workspace.keepPreferences(func(p *preferences) {
-		if tab.data {
+		if tab.table != nil {
 			p.TablePageSize = size
 		} else {
 			p.PageSize = size

@@ -148,6 +148,9 @@ func (view *resultGrid) extraction(rows, columns []int, format copyFormat) extra
 // copy is what Primary+C puts on the clipboard: the value itself for one cell, and
 // otherwise TSV that tells an empty string from NULL.
 func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
+	if table := view.pane.tab.table; table != nil && table.fill.holdsCopy(table, view, area) {
+		return "", false
+	}
 	rows, columns, ok := area.Block()
 	if !ok {
 		view.pane.say("This extractor requires the same columns to be selected in every row.")
@@ -211,10 +214,12 @@ func (view *resultGrid) copyItems(menu *ui.MenuItems, cell datagrid.Cell) {
 	rows, columns, block := area.Block()
 	icon := func(item ui.MenuItem) ui.MenuItem { return item.Icon(lucide.Copy) }
 	copyAs := func(rows, columns []int, format copyFormat, null string) {
-		request := view.extraction(rows, columns, format)
-		request.Options.DSV.NullText = null
-		output, err := core.extract(request)
-		view.put(page, output.Text, err)
+		view.inFull(rows, func() {
+			request := view.extraction(rows, columns, format)
+			request.Options.DSV.NullText = null
+			output, err := core.extract(request)
+			view.put(page, output.Text, err)
+		})
 	}
 	if menu.Item("Smart Copy").Icon(lucide.Check).Keys(ui.Primary, "c").Clicked() {
 		if text, ok := view.copy(area); ok {
@@ -223,7 +228,7 @@ func (view *resultGrid) copyItems(menu *ui.MenuItems, cell datagrid.Cell) {
 	}
 	menu.Separator()
 	if cell.Row >= 0 && cell.Column >= 0 && icon(menu.Item("Copy Cell")).Clicked() {
-		view.put(page, view.text(cell), nil)
+		view.inFull([]int{cell.Row}, func() { view.put(page, view.text(cell), nil) })
 	}
 	records := view.targetRows()
 	label := "Copy Entire Row (JSON Object)"
@@ -231,8 +236,10 @@ func (view *resultGrid) copyItems(menu *ui.MenuItems, cell datagrid.Cell) {
 		label = fmt.Sprintf("Copy %d Rows (JSON Array)", len(records))
 	}
 	if icon(menu.Item(label)).Disabled(len(records) == 0).Clicked() {
-		text, err := set.recordsJSON(records)
-		view.put(page, text, err)
+		view.inFull(records, func() {
+			text, err := set.recordsJSON(records)
+			view.put(page, text, err)
+		})
 	}
 	if icon(menu.Item(inListFormat.label)).Disabled(!block).Clicked() {
 		copyAs(rows, columns, inListFormat, "")
@@ -337,8 +344,9 @@ func (view *resultGrid) exportItems(menu *ui.MenuItems) {
 	}
 	menu.Separator()
 	view.formatItems(menu, rows, columns, func(item ui.MenuItem) ui.MenuItem { return item.Icon(lucide.Upload) }, func(format copyFormat) {
-		request := view.extraction(rows, columns, format)
-		ui.After(func() { pane.saveText(request) })
+		ui.After(func() {
+			view.inFull(rows, func() { pane.saveText(view.extraction(rows, columns, format)) })
+		})
 	})
 }
 

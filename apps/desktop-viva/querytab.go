@@ -13,14 +13,14 @@ type queryTab struct {
 	id        int
 	title     string // "" shows the connection's name
 	at        target
-	data      bool   // the rows of a table, not a query
 	saved     string // the SQL that is not a change: what the tab opened with
 	savedID   string // the saved query it shows, or ""
 	editor    sqlEditor
 	results   resultPane
 	busy      bool
-	runs      int  // tells the reply of the last run from one it replaced
-	output    bool // the results are shown under the editor
+	runs      int        // tells the reply of the last run from one it replaced
+	output    bool       // the results are shown under the editor
+	table     *tablePage // the table the tab is on, which has no editor then
 
 	number   int    // tells it from other tabs named numbered
 	numbered string // the name number was given for
@@ -43,7 +43,7 @@ func (tab *queryTab) databaseType() string {
 // sqlChanged reports SQL that was typed and is nowhere else.
 func (tab *queryTab) sqlChanged() bool {
 	sql := tab.editor.text()
-	return !tab.data && sql != tab.saved && strings.TrimSpace(sql) != ""
+	return sql != tab.saved && strings.TrimSpace(sql) != ""
 }
 
 // draftedRows is how many rows of the results have changes that are not in the
@@ -53,16 +53,25 @@ func (tab *queryTab) draftedRows() int { return tab.results.pending() }
 // saveDrafts writes the changes of the results to the database and reports whether all
 // of them are there. The tab has to be on screen: a production database asks first, and
 // an error is shown with the result.
-func (tab *queryTab) saveDrafts(done func(saved bool)) { tab.results.saveAll(done) }
+func (tab *queryTab) saveDrafts(done func(saved bool)) {
+	if tab.table != nil && tab.table.structure != nil {
+		tab.table.structure.apply(done)
+		return
+	}
+	tab.results.saveAll(done)
+}
 
 // unsaved reports whether closing the tab loses something.
 func (tab *queryTab) unsaved() bool {
+	if tab.table != nil && tab.table.structure != nil {
+		return tab.table.structure.changed()
+	}
 	return prefs.ConfirmClose && tab.sqlChanged() || tab.draftedRows() > 0
 }
 
 // pageSize is how many rows the tab reads at first.
 func (tab *queryTab) pageSize() int {
-	if tab.data {
+	if tab.table != nil {
 		return prefs.TablePageSize
 	}
 	return prefs.PageSize
@@ -71,7 +80,7 @@ func (tab *queryTab) pageSize() int {
 // clearResults takes the results away and reports whether there were any to take. It
 // leaves results with drafts alone.
 func (tab *queryTab) clearResults() bool {
-	if !tab.output || tab.busy || tab.data || tab.draftedRows() > 0 {
+	if !tab.output || tab.busy || tab.table != nil || tab.draftedRows() > 0 {
 		return false
 	}
 	tab.output, tab.results = false, resultPane{}
@@ -102,12 +111,8 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 		}
 	}
 	size := tab.results.size
-	var record *recording
-	if !tab.data {
-		record = &recording{}
-	}
 	w.background.run(func() func() {
-		reply, err := w.core.query(at, sql, size, record)
+		reply, err := w.core.query(at, sql, size)
 		if err == nil && w.resultFile != "" {
 			err = os.WriteFile(w.resultFile, reply.Query, 0o600)
 		}

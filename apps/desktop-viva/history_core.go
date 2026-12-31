@@ -241,9 +241,9 @@ func (w *workspace) restoreHistory(e *historyEntry) {
 		return
 	}
 	tab := w.tab()
-	unused := tab != nil && !tab.data && !tab.output && tab.at == at && tab.editor.path == "" && strings.TrimSpace(tab.editor.text()) == ""
+	unused := tab != nil && tab.table == nil && !tab.output && tab.at == at && tab.editor.path == "" && strings.TrimSpace(tab.editor.text()) == ""
 	if !unused {
-		tab = w.openQuery("", at, "", false)
+		tab = w.openQuery("", at, "")
 	}
 	tab.editor.setText(e.SQL)
 	tab.editor.focus = true

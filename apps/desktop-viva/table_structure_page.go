@@ -1,0 +1,406 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/codeeditor"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+var keyInks [primaryKey + 1]gfx.Color
+
+// planStyle is how the statements are shown.
+var planStyle components.CodeEditorStyle
+
+var cautionInk, cautionFill, cautionLine gfx.Color
+
+var _ = themed(func(pick shades) {
+	keyInks = [primaryKey + 1]gfx.Color{
+		noKey:      mutedInk,
+		plainKey:   pick(gfx.RGB(21, 128, 61), gfx.RGB(134, 239, 172)),
+		uniqueKey:  pick(gfx.RGB(220, 38, 38), gfx.RGB(248, 113, 113)),
+		primaryKey: pick(gfx.RGB(217, 119, 6), gfx.RGB(251, 191, 36)),
+	}
+	planStyle = ddlStyle
+	planStyle.TextInset = 0
+	planStyle.Background = muted.WithAlpha(muted.Alpha * 0.4).Over(paper)
+	cautionInk = pick(gfx.RGB(151, 60, 0), gfx.RGB(254, 230, 133))
+	cautionFill, cautionLine = pick(gfx.RGBA(254, 243, 198, 0.5), gfx.RGBA(70, 25, 1, 0.3)), pick(gfx.RGB(254, 230, 133), gfx.RGB(123, 51, 6))
+})
+
+const structureControl = 24 // the height of what a cell or a bar holds
+
+func (s *tableStructure) declare() {
+	s.keepPlan()
+	s.page.tab.editor.safety.declare()
+	if ui.Shortcut(0, "f5") && !s.loading && !s.saving {
+		s.load()
+	}
+	ui.Column().FillWidth().Basis(0).Grow(1).Pad(10).Gap(8).Children(func() {
+		s.declareHeading()
+		s.declareComment()
+		if s.problem != "" {
+			ui.Row().FillWidth().Shrink(0).PadX(6).PadY(5).Gap(8).Radius(6).Border(1, danger.WithAlpha(0.3)).Background(danger.WithAlpha(0.1)).Items(ui.Center).Children(func() {
+				ui.Paragraph(s.problem, 4).Basis(0).Grow(1).FontSize(11).Color(danger)
+				if smallIcon("Close", lucide.X) {
+					s.problem = ""
+				}
+			})
+		}
+		structureBox().Basis(0).Grow(1).Children(func() {
+			s.declareBar()
+			rule()
+			ui.Column().FillWidth().Basis(0).Grow(1).PadTop(8).Children(s.declareTab)
+		})
+		s.declarePlan()
+		ui.Row().FillWidth().Height(structureControl).Shrink(0).Justify(ui.End).Children(func() {
+			ready := s.ready() && !s.page.tab.editor.safety.asking
+			if structureButton("Apply Changes", lucide.Save, ready).Clicked() {
+				s.apply(func(bool) {})
+			}
+		})
+	})
+}
+
+func structureBox() ui.Box {
+	return ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip()
+}
+
+// structureButton is one of the page's black buttons.
+func structureButton(label string, icon gfx.Icon, enabled bool) ui.Box {
+	fill := primaryInk
+	if !enabled {
+		fill.Alpha *= 0.5
+	}
+	return ui.ButtonBase(label).Height(structureControl).Shrink(0).PadX(8).Gap(8).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!enabled).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(onPrimary)
+		ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(onPrimary)
+	})
+}
+
+func (s *tableStructure) declareHeading() {
+	object := s.page.object
+	path := []string{object.ConnectionID, object.Database, object.Schema, object.Name}
+	if connection := s.page.tab.workspace.connection(object.ConnectionID); connection != nil {
+		path[0] = connection.Name
+	}
+	ui.Row().FillWidth().Height(36).Shrink(0).PadX(6).Gap(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Items(ui.Center).Children(func() {
+		ui.Icon(lucide.Database).Size(14, 14).Color(mutedInk)
+		ui.Text(strings.Join(path, " / ")).FontSize(11).Weight(gfx.WeightMedium).Ellipsis().Basis(0).Grow(1)
+		ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
+			ui.Text("PostgreSQL").FontSize(12).Weight(gfx.WeightMedium)
+		})
+		enabled := !s.loading && !s.saving
+		refresh := ui.ButtonBase("Refresh Structure").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!enabled)
+		refresh.Children(func() {
+			ui.Icon(lucide.RefreshCw).Size(14, 14).Color(faint(ink, enabled))
+			ui.Text("Refresh Structure").FontSize(11).Weight(gfx.WeightMedium).Color(faint(ink, enabled))
+		})
+		if refresh.Clicked() {
+			s.load()
+		}
+	})
+}
+
+func (s *tableStructure) declareComment() {
+	ui.Row().Height(structureControl).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
+		ui.Text("Comment").FontSize(11).Color(mutedInk).Shrink(0)
+		ui.Row().Width(320).FillHeight().Children(func() {
+			structureField(&s.comment, "Comment", "Enter table comment...", s.was != nil).Border(1, hairline)
+		})
+	})
+	if s.was != nil && s.was.Owner != "" {
+		ui.Row().Height(structureControl).Shrink(0).Gap(4).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.UserRound).Size(12, 12).Color(mutedInk)
+			ui.Text("Owner").FontSize(11).Color(mutedInk)
+			ui.Text(s.was.Owner).FontSize(11).Mono().MarginLeft(8)
+		})
+	}
+}
+
+// structureField is a line of text in a cell or a bar.
+func structureField(text *string, label, placeholder string, enabled bool) ui.Box {
+	field := ui.TextFieldBase(text, label, placeholder).Basis(0).Grow(1).Height(structureControl).PadX(8).Radius(6).FontSize(11).
+		Border(1, gfx.Color{}).Focused(ui.Look{}.Border(ring)).Disabled(!enabled)
+	if !enabled {
+		field.Color(faint(ink, false))
+	}
+	return field
+}
+
+// declareBar chooses between the columns and the indexes, searches them and adds to
+// them.
+func (s *tableStructure) declareBar() {
+	add, hint := "Add Column", "Search column"
+	if s.tab == structureIndexes {
+		add, hint = "Add Index", "Search index"
+	}
+	ui.Row().FillWidth().Height(42).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
+			for tab, label := range []string{structureColumns: "Columns", structureIndexes: "Indexes"} {
+				color := ink.WithAlpha(0.6)
+				button := ui.ButtonBase(label).FillHeight().PadX(7).Radius(5).Focus(focusLook())
+				if s.tab == structureTab(tab) {
+					color = ink
+					button.Background(raised)
+				}
+				button.Children(func() { ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
+				if button.Clicked() {
+					s.tab, s.open = structureTab(tab), ""
+					s.search.SetText("")
+				}
+			}
+		})
+		ui.Row().Basis(0).Grow(1)
+		ui.Row().Size(160, structureControl).PadX(8).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.Search).Size(12, 12).Color(mutedInk)
+			ui.TextFieldBase(&s.search, hint, hint).Basis(0).Grow(1).FontSize(11)
+		})
+		if structureButton(add, lucide.Plus, s.was != nil && !s.saving).Clicked() {
+			s.search.SetText("")
+			if s.tab == structureColumns {
+				s.addColumn()
+			} else {
+				s.addIndex()
+			}
+		}
+	})
+}
+
+func (s *tableStructure) declareTab() {
+	ui.KeyInt(int(s.tab))
+	switch {
+	case s.failure != "":
+		ui.Wrap(s.failure).FontSize(12).Color(danger).Pad(12)
+	case s.was == nil:
+		ui.Column().FillWidth().Basis(0).Grow(1).Center().Children(func() { ui.Spinner().Size(16, 16).Color(mutedInk) })
+	case s.tab == structureColumns:
+		s.declareColumns()
+	default:
+		s.declareIndexes()
+	}
+}
+
+// structureColumn is a column of one of the page's two tables.
+type structureColumn struct {
+	label  string
+	width  float32
+	center bool
+}
+
+// declareTable is a table with a heading that stays. row declares the cells of row i,
+// each with cell.
+func (s *tableStructure) declareTable(columns []structureColumn, heading float32, rows int, row func(i int, cell func(int) ui.Box)) {
+	room, across, total := float32(0), float32(0), float32(0)
+	if area := s.scrolls[s.tab]; area != nil {
+		room, across = area.ViewportWidth, area.OffsetX
+	}
+	if room == 0 {
+		ui.Canvas().RequestFrame() // the room is known once the table was laid out
+	}
+	for _, column := range columns {
+		total += column.width
+	}
+	grow := max(room/total, 1)
+	cell := func(i int) ui.Box {
+		return ui.Row().Width(columns[i].width * grow).Shrink(0).FillHeight().PadX(6).Items(ui.Center).Clip().DrawOver(drawCellLines)
+	}
+	ui.Row().FillWidth().Height(heading).Shrink(0).Clip().Children(func() {
+		ui.Row().Width(total * grow).Shrink(0).FillHeight().MarginLeft(-across).Children(func() {
+			for i, column := range columns {
+				head := cell(i).PadRight(1) // a long word may come up to the line
+				if column.center {
+					head.Justify(ui.Center)
+				}
+				head.Children(func() { ui.Wrap(column.label).FontSize(11).LineHeight(14.85).Weight(gfx.WeightBold) })
+			}
+		})
+	})
+	area := ui.Scroll().FillWidth().Basis(0).Grow(1).Sideways()
+	s.scrolls[s.tab] = area.ScrollState()
+	area.Children(func() {
+		for i := range rows {
+			row(i, cell)
+		}
+	})
+}
+
+func drawCellLines(d *ui.DrawContext) {
+	r := d.Rect
+	d.Canvas.Fill(gfx.Rect{X: r.X + r.Width - 1, Y: r.Y, Width: 1, Height: r.Height}, hairline)
+	d.Canvas.Fill(gfx.Rect{X: r.X, Y: r.Y + r.Height - 1, Width: r.Width, Height: 1}, hairline)
+}
+
+// structureRow is a row of one of the tables, marked by its key on the left and by what
+// happens to it.
+func (s *tableStructure) structureRow(number int, key keyOf, dropped bool) ui.Box {
+	ui.KeyInt(number)
+	row := ui.Row().Height(33).Shrink(0)
+	chosen := s.chosen == number
+	if dropped {
+		row.Background(danger.WithAlpha(0.05)).Opacity(0.6)
+	} else if chosen {
+		row.Background(ink.WithAlpha(0.075))
+	}
+	return row.DrawOver(func(d *ui.DrawContext) {
+		bar := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 3, Height: d.Rect.Height - 1}
+		if chosen {
+			line := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}
+			d.Canvas.Fill(line, mutedInk)
+			line.Y += d.Rect.Height - 1
+			d.Canvas.Fill(line, mutedInk)
+			d.Canvas.Fill(bar, ink)
+		} else if key != noKey {
+			d.Canvas.Fill(bar, keyInks[key])
+		}
+	})
+}
+
+// structureIcon is an icon button of a row.
+func structureIcon(label string, icon gfx.Icon, enabled bool) ui.Box {
+	return ui.ButtonBase(label).Size(structureControl, structureControl).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).Disabled(!enabled).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(faint(ink, enabled))
+	})
+}
+
+// structureCheck is a check box of a row. It reports a change.
+func structureCheck(checked *bool, label string, enabled bool) bool {
+	return ui.Checkbox(checked, label).Size(14, 14).Disabled(!enabled).Changed()
+}
+
+// structureChoice is a cell with a list behind it, which shows text or else its hint, and
+// how many were chosen when that is more than one. Only one list of the page is open.
+func (s *tableStructure) structureChoice(name, label, text, hint string, chosen int, color gfx.Color, enabled bool, list ui.PopoverSpec, body func()) {
+	button := ui.ButtonBase(label).Basis(0).Grow(1).Height(structureControl).PadX(9).Gap(4).Radius(6).Items(ui.Center).Justify(ui.Start).
+		Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(!enabled)
+	button.Children(func() {
+		shown, color := text, faint(color, enabled)
+		if text == "" {
+			shown = hint
+		}
+		ui.Text(shown).FontSize(11).Color(color).Ellipsis().Basis(0).Grow(1)
+		if chosen > 1 {
+			ui.Text(strconv.Itoa(chosen)).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk).MarginRight(4)
+		}
+		ui.Icon(lucide.ChevronDown).Size(14, 14).Color(faint(mutedInk, enabled))
+	})
+	s.declareList(button, name, list, body)
+}
+
+// declareList has button open and close the list of the cell called name.
+func (s *tableStructure) declareList(button ui.Box, name string, list ui.PopoverSpec, body func()) {
+	open := s.open == name
+	if button.Clicked() {
+		s.query.SetText("")
+		if open = !open; open {
+			s.open = name
+		}
+	}
+	list.Instant, list.Radius, list.Offset = true, 6, 4
+	ui.Popover(button, &open, list, body)
+	if !open && s.open == name {
+		s.open = ""
+	}
+}
+
+// structureItem is a row of a list. It reports that it was chosen, which closes the list.
+func (s *tableStructure) structureItem(text string, color gfx.Color, chosen bool) bool {
+	item := ui.ButtonBase(text).FillWidth().Height(28).Shrink(0).PadX(8).Gap(8).Radius(4).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(accent))
+	item.Children(func() {
+		ui.Row().Size(14, 14).Shrink(0).Children(func() {
+			if chosen {
+				ui.Icon(lucide.Check).Size(14, 14).Color(ink)
+			}
+		})
+		ui.Text(text).FontSize(11).Color(color).Ellipsis()
+	})
+	if item.Clicked() {
+		s.open = ""
+		return true
+	}
+	return false
+}
+
+// planHeight is how high the statements are, with the lines that are wrapped.
+func (s *tableStructure) planHeight() float32 {
+	cell, _ := ui.Canvas().CellSize(12)
+	lines := 0
+	for line := range strings.Lines(s.sql.sql) {
+		lines += int(float32(textUnits(line))*cell/max(s.planWidth-20, 1)) + 1
+	}
+	return float32(lines)*20 + 20
+}
+
+// declarePlan shows the statements the drafts make, or what keeps them from it.
+func (s *tableStructure) declarePlan() {
+	box := structureBox().Shrink(0).DrawOver(func(d *ui.DrawContext) { s.planWidth = d.Rect.Width - 22 })
+	if !s.folded {
+		box.Height(160)
+	}
+	statements, warnings := s.plan.Statements, s.plan.Warnings
+	box.Children(func() {
+		ui.Row().FillWidth().Height(34).Shrink(0).PadX(6).Gap(6).Items(ui.Center).Children(func() {
+			ui.Text("SQL Preview").FontSize(11).Weight(gfx.WeightMedium)
+			if len(statements) > 0 && len(warnings) == 0 {
+				ui.Row().Height(16).PadX(6).Gap(4).Radius(8).Border(1, hairline).Items(ui.Center).Children(func() {
+					ui.Icon(lucide.Check).Size(10, 10).Color(ink)
+					ui.Text("Ready").FontSize(11).Weight(gfx.WeightMedium)
+				})
+			}
+			ui.Row().Basis(0).Grow(1)
+			fold, icon := "Collapse SQL Preview", lucide.ChevronDown
+			if s.folded {
+				fold, icon = "Expand SQL Preview", lucide.ChevronUp
+			}
+			if structureIcon(fold, icon, true).Clicked() {
+				s.folded = !s.folded
+			}
+			some := len(statements) > 0
+			copied := ui.ButtonBase("Copy SQL").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!some)
+			copied.Children(func() {
+				ui.Icon(lucide.Copy).Size(14, 14).Color(faint(ink, some))
+				ui.Text("Copy SQL").FontSize(11).Color(faint(ink, some))
+			})
+			if copied.Clicked() {
+				_ = ui.SetClipboardText(s.sql.sql)
+				s.page.tab.results.say("Copied")
+			}
+			ui.Row().Height(20).MinWidth(20).PadX(7).Radius(10).Center().Background(muted).Children(func() {
+				ui.Text(strconv.Itoa(len(statements))).FontSize(12).Weight(gfx.WeightMedium)
+			})
+		})
+		if s.folded {
+			return
+		}
+		rule()
+		if len(statements) == 0 && len(warnings) == 0 {
+			ui.Column().FillWidth().Basis(0).Grow(1).Center().Children(func() { ui.Text("No changes").FontSize(11).Color(mutedInk) })
+			return
+		}
+		ui.Column().FillWidth().Basis(0).Grow(1).Pad(10).Gap(8).Children(func() {
+			if len(warnings) > 0 {
+				ui.Scroll().FillWidth().MaxHeight(80).Shrink(0).Children(func() {
+					ui.Column().FillWidth().Gap(4).Children(func() {
+						for i, warning := range warnings {
+							ui.KeyInt(i)
+							ui.Row().FillWidth().PadX(6).PadY(5).Gap(6).Radius(6).Border(1, cautionLine).Background(cautionFill).Children(func() {
+								ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(cautionInk)
+								ui.Wrap(warning).Basis(0).Grow(1).FontSize(11).LineHeight(14.85).Color(cautionInk)
+							})
+						}
+					})
+				})
+			}
+			if len(statements) > 0 {
+				ui.Column().FillWidth().Height(s.planHeight()).Radius(6).Clip().PadY(10).Background(planStyle.Background).Children(func() {
+					codeeditor.View("SQL Preview", &s.sql.view).FillWidth().Basis(0).Grow(1)
+				})
+			}
+		})
+	})
+}

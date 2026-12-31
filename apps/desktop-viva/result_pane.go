@@ -202,10 +202,16 @@ func (p *resultPane) say(message string) {
 }
 
 func (p *resultPane) declare(*queryTab) {
+	table := p.tab.table
 	pane := ui.Column().FillWidth().Basis(0).Grow(1).Children(func() {
-		p.declareTabs()
-		p.declareToolbar()
-		ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
+		if table != nil {
+			table.declareConditions()
+			table.declareBeside(p.declareView)
+		} else {
+			p.declareTabs()
+			p.declareToolbar()
+			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
+		}
 		p.declareProblem()
 		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
 			p.detail.declare(p, current)

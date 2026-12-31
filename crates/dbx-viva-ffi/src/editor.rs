@@ -65,7 +65,7 @@ pub(crate) struct TableColumns {
 }
 
 /// Write a name as it is where that means the same, as the web client completes it.
-fn applied_name(database_type: DatabaseType, name: &str) -> String {
+pub(crate) fn applied_name(database_type: DatabaseType, name: &str) -> String {
     const RESERVED: &[&str] = &[
         "all",
         "and",

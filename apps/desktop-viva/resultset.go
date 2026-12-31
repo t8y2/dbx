@@ -18,6 +18,11 @@ type queryResult struct {
 	ExecutionMS  float64         `json:"execution_time_ms"`
 	Truncated    bool            `json:"truncated"`
 	Messages     []serverMessage `json:"messages"`
+
+	// shortened are the cells that hold only the start of their value.
+	shortened map[datagrid.Cell]bool
+	// locators are where the server keeps each row of a table without a key.
+	locators []value
 }
 
 // serverMessage is what the server said while a statement ran.
@@ -64,6 +69,8 @@ type resultSource struct {
 	} `json:"editability"`
 	Table   *resultTable `json:"table"`
 	Indexes []tableIndex `json:"indexes"`
+	// Addressed says that the core can find the rows, whichever columns are in the result.
+	Addressed bool `json:"addressed"`
 }
 
 // resultTable is the table of a result. DBX core takes it back as it gave it to
@@ -72,7 +79,9 @@ type resultTable struct {
 	Schema  string        `json:"schema"`
 	Name    string        `json:"tableName"`
 	Columns []tableColumn `json:"columns"`
-	raw     json.RawMessage
+	// PrimaryKeys are the columns that tell the rows apart.
+	PrimaryKeys []string `json:"primaryKeys"`
+	raw         json.RawMessage
 }
 
 func (t *resultTable) UnmarshalJSON(data []byte) error {
@@ -189,7 +198,7 @@ func (set *resultSet) describe(source resultSource) {
 			mark(name, kind)
 		}
 	}
-	set.editable = source.Editability.Editable && keys > 0 && found >= keys
+	set.editable = source.Editability.Editable && (source.Addressed || keys > 0 && found >= keys)
 }
 
 // indexOf is the strongest index a result column's table column is in.
@@ -281,7 +290,7 @@ func (set *resultSet) dirty(cell datagrid.Cell) bool {
 }
 
 func (set *resultSet) canEdit(cell datagrid.Cell) bool {
-	return set.takesInput(set.column(cell.Column)) && !set.deleted(cell.Row)
+	return set.takesInput(set.column(cell.Column)) && !set.deleted(cell.Row) && !set.shortened(cell)
 }
 
 // takesInput reports whether the cells of a column of the result can be changed.
@@ -651,6 +660,9 @@ func (set *resultSet) changes() tableChanges {
 		if added.touched {
 			changes.New = append(changes.New, added.values)
 		}
+	}
+	if len(set.result.locators) > 0 {
+		changes.locate(set.result.locators)
 	}
 	return changes
 }

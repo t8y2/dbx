@@ -12,6 +12,8 @@ mod save;
 mod session;
 mod settings;
 mod statements;
+mod table;
+mod table_structure;
 mod tree;
 
 use std::ffi::{CStr, CString, c_char};

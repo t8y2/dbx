@@ -63,7 +63,7 @@ func (e *sqlEditor) open() {
 	}
 	name, sql, tab := filepath.Base(paths[0]), string(data), e.tab
 	if e.text() != "" {
-		tab = tab.workspace.openQuery(name, tab.at, sql, false)
+		tab = tab.workspace.openQuery(name, tab.at, sql)
 	} else {
 		e.setText(sql)
 		tab.title, tab.saved = name, sql

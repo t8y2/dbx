@@ -87,6 +87,7 @@ import org.apache.zookeeper.server.NIOServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -2568,13 +2569,13 @@ class KafkaAgentTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void latestKeywordScanSpendsTheBudgetOnTheNewestRecordsBeforeACompactedGap(int partitionCount) {
+    @CsvSource({"1, false", "2, false", "2, true"})
+    void latestKeywordScanSpendsTheBudgetOnTheNewestRecordsBeforeACompactedGap(int partitionCount, boolean densePeer) {
         int scanLimit = KafkaAgent.peekScanLimit(20, partitionCount, KafkaAgent.PeekStartPosition.LATEST, true);
         long denseEnd = 8_000L;
         long share = scanLimit / partitionCount;
         // 尾部只保留一条记录，紧邻空洞的 7999 和每个分区额度内的最早一条都必须可见。
-        long end = denseEnd + 500 + 1_000 + 2_000 + (partitionCount == 1 ? 4_000 : 0) + share - 1;
+        long end = partitionCount == 1 ? 20_499L : 13_999L;
         long oldest = denseEnd - share + 1;
         List<TopicPartition> partitions = new ArrayList<>();
         Map<TopicPartition, Long> beginnings = new HashMap<>();
@@ -2595,12 +2596,14 @@ class KafkaAgentTest {
                     if (pos >= end) {
                         continue;
                     }
+                    boolean compacted = !densePeer || tp.partition() != 0;
                     List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
                     while (pos < end && records.size() < 500) {
-                        if (pos >= denseEnd) {
+                        if (compacted && pos >= denseEnd) {
                             pos = end - 1;
                         }
-                        String key = pos == denseEnd - 1 || pos == oldest ? "match" : null;
+                        boolean match = compacted ? pos == denseEnd - 1 || pos == oldest : pos == end - 1 || pos == end - share;
+                        String key = match ? "match" : null;
                         records.add(new ConsumerRecord<>(tp.topic(), tp.partition(), pos++, key, null));
                     }
                     positions.put(tp, pos);
@@ -2626,7 +2629,8 @@ class KafkaAgentTest {
         );
 
         for (TopicPartition tp : partitions) {
-            assertEquals(List.of(oldest, denseEnd - 1), state.messages.stream()
+            List<Long> expected = densePeer && tp.partition() == 0 ? List.of(end - share, end - 1) : List.of(oldest, denseEnd - 1);
+            assertEquals(expected, state.messages.stream()
                 .filter(message -> message.get("partition").equals(tp.partition()))
                 .map(message -> (Long) message.get("offset"))
                 .sorted()
@@ -2634,6 +2638,48 @@ class KafkaAgentTest {
         }
         assertEquals(scanLimit, inspected.get());
         assertEquals(scanLimit, state.scannedRecords);
+        assertTrue(state.incomplete);
+    }
+
+    @Test
+    void latestKeywordScanReusesTheBudgetOfAnExhaustedSparsePartition() {
+        TopicPartition dense = new TopicPartition("orders", 0);
+        TopicPartition sparse = new TopicPartition("orders", 1);
+        Map<TopicPartition, Long> positions = new LinkedHashMap<>(Map.of(dense, 6L, sparse, 8L));
+        Set<TopicPartition> paused = new HashSet<>();
+        KafkaAgent.PeekCollectionState state = KafkaAgent.collectLatestPeekedMessages(
+            timeout -> {
+                Map<TopicPartition, List<ConsumerRecord<String, byte[]>>> polled = new LinkedHashMap<>();
+                List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
+                for (long offset = positions.get(dense); offset < 8; offset++) {
+                    records.add(new ConsumerRecord<>(dense.topic(), dense.partition(), offset, offset == 1 ? "match" : null, null));
+                }
+                positions.put(dense, 8L);
+                polled.put(dense, records);
+                if (!paused.contains(sparse)) {
+                    long offset = positions.get(sparse) == 0L ? 0L : 10L;
+                    polled.put(sparse, List.of(new ConsumerRecord<>(sparse.topic(), sparse.partition(), offset, null, null)));
+                    positions.put(sparse, 11L);
+                }
+                return new ConsumerRecords<>(polled);
+            },
+            positions::get,
+            positions::put,
+            paused::add,
+            record -> "match".equals(record.key()),
+            List.of(dense, sparse),
+            Map.of(dense, 0L, sparse, 0L),
+            new LinkedHashMap<>(positions),
+            Map.of(dense, 8L, sparse, 10L),
+            2,
+            8,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertTrue(paused.contains(sparse));
+        assertEquals(List.of(1L), state.messages.stream().map(message -> message.get("offset")).toList());
+        assertEquals(8, state.scannedRecords);
         assertTrue(state.incomplete);
     }
 

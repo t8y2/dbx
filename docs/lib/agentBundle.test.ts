@@ -355,3 +355,8 @@ test("mirror and proxy URLs map GitHub assets to their alternates", () => {
     `https://dbxio.com/api/agent-asset?url=${encodeURIComponent(`${RELEASE}/dbx-agent-h2-1.0.0.tar.zst`)}`,
   );
 });
+
+test("custom offline bundles use the same registry version as full bundles", () => {
+  const plan = computeBundlePlan({ offline_bundle_version: "v1.2.3" }, "linux-x64", new Set(), false);
+  assert.equal(plan.filename, "dbx-agents-offline-custom-linux-x64-v1.2.3.zip");
+});

@@ -70,12 +70,15 @@ async function main() {
   if (!existsSync(payloadDir)) fail(`Offline JDBC payload not found: ${payloadDir}`);
   await validatePayload(payloadDir, assetManifestPath);
 
+  const { offline_bundle_version: version } = JSON.parse(readFileSync(join(releaseDir, "agent-registry.json"), "utf8"));
+  if (version !== undefined && !/^v[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) fail("Invalid offline bundle version");
+  const suffix = version ? `-${version}` : "";
   const expectedFiles = filesBelow(payloadDir);
   const expectedHashes = new Map();
   for (const file of expectedFiles) expectedHashes.set(file, await sha256(join(payloadDir, file)));
 
   for (const platform of PLATFORMS) {
-    const zip = join(releaseDir, `dbx-agents-offline-${platform}.zip`);
+    const zip = join(releaseDir, `dbx-agents-offline-${platform}${suffix}.zip`);
     if (!existsSync(zip)) fail(`Offline ZIP not found: ${zip}`);
     const extractionRoot = mkdtempSync(join(tmpdir(), `dbx-offline-verify-${platform}-`));
     try {
@@ -91,7 +94,7 @@ async function main() {
     } finally {
       rmSync(extractionRoot, { recursive: true, force: true });
     }
-    console.log(`Verified complete jdbc/ payload in dbx-agents-offline-${platform}.zip`);
+    console.log(`Verified complete jdbc/ payload in dbx-agents-offline-${platform}${suffix}.zip`);
   }
 }
 

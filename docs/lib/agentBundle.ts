@@ -1,5 +1,5 @@
 import { decompress } from "fzstd";
-import { labelForDriver, platformLabels, type AgentRegistry, type AgentRegistryArtifact, type AgentRegistryDriver } from "./agentRegistry";
+import { labelForDriver, offlineBundleSuffix, platformLabels, type AgentRegistry, type AgentRegistryArtifact, type AgentRegistryDriver } from "./agentRegistry";
 
 /**
  * Custom offline bundle builder.
@@ -163,7 +163,7 @@ export function computeBundlePlan(registry: AgentRegistry, platform: string, sel
     requiresJre,
     includeJre: effectiveIncludeJre,
     totalDownloadBytes,
-    filename: `dbx-agents-offline-custom-${platform}.zip`,
+    filename: `dbx-agents-offline-custom-${platform}${offlineBundleSuffix(registry)}.zip`,
   };
 }
 

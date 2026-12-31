@@ -13,6 +13,22 @@ if [ ! -f "$RELEASE_DIR/agent-registry.json" ]; then
   exit 1
 fi
 
+# Only tagged releases advertise the versioned layout. Registries published
+# before this field existed must still resolve their original asset URLs.
+suffix=""
+if [[ "${GITHUB_REF_NAME:-}" =~ ^agents-(v[0-9]+[.][0-9]+[.][0-9]+)$ ]]; then
+  suffix="-${BASH_REMATCH[1]}"
+  python3 - "$RELEASE_DIR/agent-registry.json" "${suffix#-}" <<'PYTHON'
+import json, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+registry = json.loads(path.read_text(encoding="utf-8"))
+registry["offline_bundle_version"] = sys.argv[2]
+path.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PYTHON
+fi
+
 PLATFORMS=(
   "macos-aarch64"
   "macos-x64"
@@ -69,7 +85,7 @@ for platform in "${PLATFORMS[@]}"; do
     cp "$worker_file" "$WORK/drivers/"
   done
 
-  ZIP_NAME="dbx-agents-offline-${platform}.zip"
+  ZIP_NAME="dbx-agents-offline-${platform}${suffix}.zip"
   ZIP_ENTRIES=(agent-registry.json jre/ drivers/)
   [ -d "$WORK/jdbc" ] && ZIP_ENTRIES+=(jdbc/)
   (cd "$WORK" && zip -r "$RELEASE_DIR/$ZIP_NAME" "${ZIP_ENTRIES[@]}")

@@ -17,6 +17,7 @@ const i18n = {
     jdbcPluginDesc: "Install this optional DBX sidecar before using custom JDBC connections. Database vendor JDBC driver JARs still need to be imported separately.",
     jdbcPluginFile: "Plugin package",
     jdbcPluginInstallHint: "Import this ZIP in DBX from Settings > Driver Manager > JDBC Drivers > Local Install.",
+    registryUpdated: "Registry updated",
     bundles: "Offline Bundles",
     bundlesDesc: "Platform-specific ZIP packages that include the agent registry, database drivers, native agents, and the matching JRE.",
     currentPlatform: "Current platform",
@@ -75,6 +76,7 @@ const i18n = {
     jdbcPluginDesc: "使用自定义 JDBC 连接前先安装这个 DBX 可选插件。数据库厂商的 JDBC Driver JAR 仍需单独导入。",
     jdbcPluginFile: "插件包",
     jdbcPluginInstallHint: "在 DBX 的“设置 > 驱动管理 > JDBC 驱动 > 本地安装”中导入这个 ZIP。",
+    registryUpdated: "驱动清单更新时间",
     bundles: "整包下载",
     bundlesDesc: "按平台提供的 ZIP 离线包，包含 Agent registry、数据库驱动、原生 Agent 和匹配的 JRE。",
     currentPlatform: "当前平台",
@@ -555,7 +557,13 @@ export function DriversClient({ initialCatalog, initialRegistry }: { initialCata
 
               {activeTab === "bundles" && (
                 <>
-                  <p className="border-b border-landing-line px-5 py-3 text-sm text-landing-muted whitespace-nowrap max-[760px]:whitespace-normal max-[760px]:px-4">{t.bundlesDesc}</p>
+                  <p className="border-b border-landing-line px-5 py-3 text-sm text-landing-muted whitespace-nowrap max-[760px]:whitespace-normal max-[760px]:px-4">{t.bundlesDesc}
+                    {catalog.registryUpdatedAt && (
+                      <span className="mt-1 block text-xs">
+                        {t.registryUpdated} · <time dateTime={catalog.registryUpdatedAt}>{catalog.registryUpdatedAt.slice(0, 19).replace("T", " ")} UTC</time>
+                      </span>
+                    )}
+                  </p>
                   <table className="w-full table-fixed border-collapse text-sm max-[760px]:block">
                     <thead className="bg-landing-panel text-xs font-medium text-landing-muted max-[760px]:hidden">
                       <tr className="border-b border-landing-line">

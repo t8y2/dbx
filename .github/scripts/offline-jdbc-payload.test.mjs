@@ -150,9 +150,14 @@ process.stdout.write(JSON.stringify({ ...bundles[coordinate], repositories: [rep
 
     writeFileSync(join(releaseDir, "agent-registry.json"), "{}\n");
     for (const platform of PLATFORMS) writeFileSync(join(releaseDir, `dbx-jre-21-${platform}.tar.zst`), platform);
-    run("bash", [ZIP_BUILDER, releaseDir]);
+    run("bash", [ZIP_BUILDER, releaseDir], { env: { ...process.env, GITHUB_REF_NAME: "main" } });
     run(process.execPath, [RELEASE_VERIFIER, releaseDir, testManifestPath]);
     for (const platform of PLATFORMS) assert.equal(existsSync(join(releaseDir, `dbx-agents-offline-${platform}.zip`)), true);
+
+    run("bash", [ZIP_BUILDER, releaseDir], { env: { ...process.env, GITHUB_REF_NAME: "agents-v1.2.3" } });
+    run(process.execPath, [RELEASE_VERIFIER, releaseDir, testManifestPath]);
+    assert.equal(JSON.parse(readFileSync(join(releaseDir, "agent-registry.json"), "utf8")).offline_bundle_version, "v1.2.3");
+    for (const platform of PLATFORMS) assert.ok(existsSync(join(releaseDir, `dbx-agents-offline-${platform}-v1.2.3.zip`)));
 
     flattenBundles(testManifest)[0].artifact.sha256 = "0".repeat(64);
     writeFileSync(testManifestPath, JSON.stringify(testManifest));

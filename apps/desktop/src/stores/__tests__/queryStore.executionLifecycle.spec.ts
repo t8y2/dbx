@@ -123,6 +123,44 @@ describe("query execution ownership", () => {
       expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
     });
 
+    it.each(["rowid", "t.RoWiD"])("uses explicit Oracle %s with a qualified star without appending a hidden key", async (locator) => {
+      const { store, id, tab } = oracle();
+      const sql = `SELECT ${locator}, t.* FROM APP.TEMP_IDS_A t ORDER BY "ID_A" DESC`;
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "ID_A", "ID_B", "V_1"])]);
+
+      await store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(api.executeMulti).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+      expect(tab.queryEditabilityReason).toBeUndefined();
+      expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+      expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
+      expect(tab.result?.hidden_column_indexes ?? []).toEqual([]);
+    });
+
+    it("keeps a physical primary key ahead of a selected Oracle ROWID", async () => {
+      const { store, id, tab } = oracle();
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "ID_B", "V_2"])]);
+
+      await store.executeTabSql(id, "SELECT rowid, t.* FROM APP.KEYED t");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.tableMeta?.primaryKeys).toEqual(["ID_B"]);
+      expect(tab.querySourceColumns).toEqual([undefined, "ID_B", "V_2"]);
+    });
+
+    it("does not bind an unqualified Oracle ROWID to either side of a join", async () => {
+      const { store, id, tab } = oracle();
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "V_1", "V_2"])]);
+
+      await store.executeTabSql(id, "SELECT rowid, t.V_1, u.V_2 FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.queryEditabilityReason).toBe("primary-key-not-returned");
+      expect(tab.queryWriteTargets).toBeUndefined();
+    });
+
     it("sends one batch, keeps source ranges and rebinds each hidden locator after refresh and pagination", async () => {
       const { store, id, tab, execute } = oracle();
       await store.executeTabSql(id, batch, { sourceOffset: 0 });

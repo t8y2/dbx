@@ -91,6 +91,39 @@ afterEach(() => {
 });
 
 describe("TableImportDialog", () => {
+  it("downloads the terminal failure report without copying source rows or retrying the import", async () => {
+    const failure = { table: "订单", row: 7, error: 'invalid "value"\nsecond line', sourceValue: "private" };
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 3, totalRows: 1005, elapsedMs: 10, rowsFailed: 1002, failures: [failure], failuresTruncated: true }));
+    await openWithCsv("customers");
+    await click("Next");
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
+
+    const blobUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:report");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await click("Export JSON");
+      await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+      expect(download.mock.contexts[0]?.download).toMatch(/\.json$/);
+      const file = blobUrl.mock.calls[0]![0] as Blob;
+      expect(JSON.parse(await file.text())).toEqual({
+        status: "done",
+        rowsImported: 3,
+        rowsFailed: 1002,
+        failuresTruncated: true,
+        failures: [{ table: "订单", row: 7, error: failure.error }],
+      });
+      expect(revoke).toHaveBeenCalledWith("blob:report");
+      expect(backend.importTableFile).toHaveBeenCalledOnce();
+    } finally {
+      download.mockRestore();
+      revoke.mockRestore();
+      blobUrl.mockRestore();
+    }
+  });
+
   it.each([
     ["mysql", undefined, 10_000],
     ["mysql", "mysql", 10_000],

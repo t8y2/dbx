@@ -123,8 +123,12 @@ async fn proxy_forward_loop(listener: TcpListener, proxy: ProxyEndpoint, remote:
         let proxy = proxy.clone();
         let remote = remote.clone();
         tokio::spawn(async move {
-            let Ok(mut outbound) = connect_via_proxy(&proxy, &remote).await else {
-                return;
+            let mut outbound = match connect_via_proxy(&proxy, &remote).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    log::warn!("Proxy tunnel handshake failed: {error}");
+                    return;
+                }
             };
             let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
         });
@@ -139,10 +143,14 @@ async fn connect_via_proxy(proxy: &ProxyEndpoint, remote: &RemoteEndpoint) -> Re
             dbx_driver_support::dns_cache::TcpConnectError::Io(e) => format!("Failed to connect proxy: {e}"),
         })?;
 
-    match proxy.proxy_type {
-        ProxyType::Http => http_connect(stream, proxy, remote).await,
-        ProxyType::Socks5 => socks5_connect(stream, proxy, remote).await,
-    }
+    timeout(CONNECT_TIMEOUT, async {
+        match proxy.proxy_type {
+            ProxyType::Http => http_connect(stream, proxy, remote).await,
+            ProxyType::Socks5 => socks5_connect(stream, proxy, remote).await,
+        }
+    })
+    .await
+    .map_err(|_| format!("Proxy handshake timed out ({CONNECT_TIMEOUT:?})"))?
 }
 
 #[cfg(feature = "mq-admin")]
@@ -372,9 +380,9 @@ fn parse_http_status_code(header: &[u8]) -> Result<u16, String> {
     let version = parts.next().unwrap_or("");
     let status = parts.next().unwrap_or("");
     if version != "HTTP/1.0" && version != "HTTP/1.1" {
-        return Err(format!("HTTP proxy CONNECT failed: {first_line}"));
+        return Err("Invalid HTTP proxy status line".to_string());
     }
-    status.parse::<u16>().map_err(|_| format!("HTTP proxy CONNECT failed: {first_line}"))
+    status.parse::<u16>().map_err(|_| "Invalid HTTP proxy status line".to_string())
 }
 
 async fn read_http_connect_response(stream: &mut TcpStream) -> Result<Vec<u8>, String> {

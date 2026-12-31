@@ -146,6 +146,7 @@ function persistExportOptions() {
 // `AUTO_INCREMENT` stripping is a MySQL-only DDL transform (backend gates on
 // db_type == mysql, which also covers MariaDB / TiDB / OceanBase-MySQL-mode).
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
+const supportsOmitDatabaseQualifier = computed(() => ["mysql", "goldendb", "doris", "starrocks"].includes(store.getConfig(connectionId.value)?.db_type ?? ""));
 const canDropIfExists = computed(() => includeStructure.value || (isMysqlFamily.value && includeObjects.value));
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
@@ -168,7 +169,7 @@ const sqlRequestOptions = computed(() => ({
   includeCreateDatabase: isMysqlFamily.value && includeCreateDatabase.value,
   dropTableIfExists: canDropIfExists.value && dropTableIfExists.value,
   omitAutoIncrement: includeStructure.value && isMysqlFamily.value && omitAutoIncrement.value,
-  omitDatabaseQualifier: includeData.value && isMysqlFamily.value && omitDatabaseQualifier.value,
+  omitDatabaseQualifier: includeData.value && supportsOmitDatabaseQualifier.value && omitDatabaseQualifier.value,
   preserveOriginalLanguage: includeData.value && preserveOriginalLanguage.value,
   insertDialect: includeData.value ? insertDialect.value : undefined,
   insertMode: includeData.value ? insertMode.value : undefined,
@@ -1431,7 +1432,7 @@ watch(
               {{ t("databaseExport.omitAutoIncrement") }}
             </button>
             <button
-              v-if="isMysqlFamily"
+              v-if="supportsOmitDatabaseQualifier"
               type="button"
               class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50"
               :disabled="!includeData"

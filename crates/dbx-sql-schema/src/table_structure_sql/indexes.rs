@@ -270,6 +270,10 @@ fn build_dameng_constraint_index_edit(
 }
 
 pub fn has_existing_index_change(index: &EditableStructureIndex) -> bool {
+    existing_index_changed(index, false)
+}
+
+fn existing_index_changed(index: &EditableStructureIndex, mysql: bool) -> bool {
     let Some(original) = &index.original else {
         return false;
     };
@@ -281,19 +285,24 @@ pub fn has_existing_index_change(index: &EditableStructureIndex) -> bool {
         || index_list_changed(&index.included_columns, original.included_columns.as_ref())
         || clean(&index.filter) != clean(original.filter.as_deref().unwrap_or(""))
         || clean(&index.comment) != clean(original.comment.as_deref().unwrap_or(""))
-        || index_opclasses_changed(
+        || (mysql && index.key_directions.as_ref().is_some_and(|directions| {
+            index.columns != original.columns || directions.iter().map(|direction| direction.keyword()).ne(original.key_directions.iter().map(String::as_str))
+        }))
+        // Selecting a key can pad the PostgreSQL-only array with nulls. That is
+        // not a MySQL index change, and must not trigger a destructive rebuild.
+        || (!mysql && index_opclasses_changed(
             &index.column_opclasses,
             &original.column_opclasses,
             &index.columns,
             &original.columns,
-        )
+        ))
 }
 
 pub(super) fn has_existing_index_change_for_database(
     index: &EditableStructureIndex,
     database_type: Option<DatabaseType>,
 ) -> bool {
-    has_existing_index_change(index)
+    existing_index_changed(index, database_type == Some(DatabaseType::Mysql))
         || (matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng))
             && index.original.as_ref().is_some_and(|original| {
                 index.columns != original.columns
@@ -365,7 +374,12 @@ pub(super) fn mysql_inline_index_definition(index: &EditableStructureIndex) -> O
     }
     let unique = if index.is_unique { "UNIQUE " } else { "" };
     let (prefix, using) = mysql_index_parts(&normalized_index_type(index));
-    let cols = columns.iter().map(|column| mysql_index_column_sql(column)).collect::<Vec<_>>().join(", ");
+    let cols = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| mysql_index_column_sql(index, i, column))
+        .collect::<Vec<_>>()
+        .join(", ");
     let comment = clean(&index.comment);
     let comment = if comment.is_empty() { String::new() } else { format!(" COMMENT {}", quote_string(&comment)) };
     Some(format!("{unique}{prefix}INDEX {}{using} ({cols}){comment}", quote_ident(StructureDialect::Mysql, &name)))
@@ -394,7 +408,11 @@ fn gaussdbm_index_column_sql(column: &str, is_expression: bool) -> String {
     quote_ident(StructureDialect::GaussdbM, trimmed)
 }
 
-fn mysql_index_column_sql(column: &str) -> String {
+fn mysql_index_column_sql(index: &EditableStructureIndex, position: usize, column: &str) -> String {
+    if let Some(directions) = &index.key_directions {
+        // Validated before plan generation; use the original identifier bytes.
+        return super::mysql_index_order::ordered_mysql_key_sql(&index.columns[position], directions[position]);
+    }
     let trimmed = column.trim();
     // Keep the wrapped expression from MySQL metadata instead of quoting it as a column identifier.
     if trimmed.starts_with("((") && trimmed.ends_with("))") {
@@ -743,7 +761,7 @@ pub(super) fn build_create_index_statements(
         .enumerate()
         .map(|(i, column)| {
             let key = if dialect == StructureDialect::Mysql {
-                mysql_index_column_sql(column)
+                mysql_index_column_sql(index, i, column)
             } else if dialect == StructureDialect::GaussdbM {
                 gaussdbm_index_column_sql(column, key_is_expression[i])
             } else if dialect == StructureDialect::Postgres {

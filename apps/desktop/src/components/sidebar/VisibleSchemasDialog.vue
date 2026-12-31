@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { useConnectionStore } from "@/stores/connectionStore";
 import { filterSchemaNamesForVisiblePicker, normalizeVisibleSchemaSelection } from "@/lib/database/visibleDatabases";
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { isKyuubiTrinoConnection } from "@/lib/database/jdbcDialect";
 import type { DatabaseType } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { initialVisibleSchemaSelection, resolveVisibleSchemaSaveAction, selectVisibleSchemas } from "./visibleSchemasDialogState";
@@ -50,7 +51,7 @@ const isDraftMode = computed(() => props.draftMode);
 const isLoadingState = computed(() => (isDraftMode.value ? props.draftLoading : isLoading.value));
 const errorMessageState = computed(() => (isDraftMode.value ? props.draftError || "" : errorMessage.value));
 const connection = computed(() => (isDraftMode.value ? { db_type: props.databaseType, username: props.username || "" } : connectionStore.getConfig(props.connectionId)));
-const showDatabaseScope = computed(() => !isDraftMode.value && !!props.database && usesTreeSchemaMode(connection.value?.db_type));
+const showDatabaseScope = computed(() => !isDraftMode.value && !!props.database && (usesTreeSchemaMode(connection.value?.db_type) || isKyuubiTrinoConnection(connection.value)));
 const allSchemaNames = computed(() => (isDraftMode.value ? props.draftSchemaNames || [] : schemaNames.value));
 const listedSchemaNames = computed(() => (showSystemSchemas.value ? allSchemaNames.value : filterSchemaNamesForVisiblePicker(allSchemaNames.value, connection.value)));
 const hasSystemSchemas = computed(() => filterSchemaNamesForVisiblePicker(allSchemaNames.value, connection.value).length < allSchemaNames.value.length);

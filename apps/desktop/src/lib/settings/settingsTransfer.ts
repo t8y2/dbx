@@ -334,6 +334,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "multiStatementDefaultView",
     "defaultExplainView",
     "dataGridAutoTransposeSingleRow",
+    "dataGridAutoLoadTableText",
     "dataGridCellDetailButtonVisible",
     "dataGridCellDetailDialogDefault",
     "dataGridSqlPreviewDialogDefault",

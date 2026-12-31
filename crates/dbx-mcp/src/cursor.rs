@@ -244,6 +244,7 @@ impl QueryCursorStore {
         // Row-indexed preview metadata is only valid for the full un-sliced result.
         snapshot.deferred_large_value_cells.clear();
         snapshot.raw_key_cells.clear();
+        snapshot.raw_blob_cells = None;
 
         let budget = self.read_budget();
         let byte_cap = budget.remaining_bytes;
@@ -417,6 +418,7 @@ impl QueryCursorStore {
             spatial_values,
             rows,
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             affected_rows: 0,
             execution_time_ms: 0,
             server_execute_time_us: None,
@@ -510,6 +512,7 @@ mod tests {
             spatial_values: Vec::new(),
             rows: (1..=count).map(|id| vec![json!(id)]).collect(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             affected_rows: 0,
             execution_time_ms: 3,
             server_execute_time_us: None,

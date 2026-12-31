@@ -770,14 +770,14 @@ function documentGridColumns(documentsToRender: JsonRecord[]): string[] {
   return [...keySet];
 }
 
-function documentGridRow(doc: JsonRecord, columns: string[], kind: DocumentStoreKind): QueryResult["rows"][number] {
+function documentGridRow(doc: JsonRecord, columns: string[], kind: DocumentStoreKind, typedDoc?: JsonRecord): QueryResult["rows"][number] {
   return columns.map((column) => {
     const rawValue = doc[column];
     // MongoDB distinguishes a missing field from an explicit BSON null. Keep a
     // missing field visually blank; the NULL grid sentinel is reserved for an
     // existing field whose BSON value is null.
     if (kind === "mongodb" && rawValue === undefined) return "";
-    const value = kind === "mongodb" ? mongoDocumentGridValue(rawValue) : mongoDocumentDisplayValue(rawValue);
+    const value = kind === "mongodb" ? mongoDocumentGridValue(rawValue, typedDoc?.[column]) : mongoDocumentDisplayValue(rawValue);
     if (value === undefined || value === null) return null;
     if (column === "_id") return kind === "mongodb" ? mongoDocumentIdForGrid(value) : documentStoreValueForGrid(value, kind);
     if (typeof value === "object") return documentStoreValueForGrid(value, kind);
@@ -813,12 +813,12 @@ function commitLoadedDocuments(nextDocuments: JsonRecord[], nextCopyDocuments: J
 
   if (canAppendGridRows) {
     appendedFromRowCount.value = previousDocumentCount;
-    gridRows.value = [...gridRows.value, ...nextDocuments.map((document) => documentGridRow(document, nextColumns, kind))];
+    gridRows.value = [...gridRows.value, ...nextDocuments.map((document, index) => documentGridRow(document, nextColumns, kind, nextCopyDocuments[index]))];
     return;
   }
 
   appendedFromRowCount.value = undefined;
-  gridRows.value = combinedDocuments.map((document) => documentGridRow(document, nextColumns, kind));
+  gridRows.value = combinedDocuments.map((document, index) => documentGridRow(document, nextColumns, kind, copyDocuments.value[index]));
 }
 
 const gridResult = computed<QueryResult>(() => {

@@ -566,7 +566,7 @@ WHERE n.nspname = %s AND t.typname = %s`, classTable, typeTable, namespaceTable,
 FROM %s e
 WHERE e.enumtypid = %%d ORDER BY e.enumsortorder`, enumTable),
 		compositeMembers: fmt.Sprintf(`SELECT a.attname, %s, a.attnum,
-NOT a.attnotnull, a.atthasdef, %s(ad.adbin, ad.adrelid), col_description(%%d, a.attnum)
+NOT a.attnotnull, a.atthasdef, %s(ad.adbin, ad.adrelid), %%s
 FROM %s a
 JOIN %s at ON at.oid = a.atttypid
 JOIN %s atn ON atn.oid = at.typnamespace
@@ -695,7 +695,7 @@ func (s *server) getTypeDetails(schema, name string) (*customTypeDetails, error)
 			return nil, err
 		}
 	case customTypeKindComposite:
-		details.Members, err = s.customTypeCompositeMembers(queries.compositeMembers, typrelid)
+		details.Members, err = s.customTypeCompositeMembers(catalog, prefix, queries.compositeMembers, typrelid)
 		if err != nil {
 			return nil, err
 		}
@@ -773,8 +773,10 @@ func (s *server) customTypeEnumMembers(sqlTemplate string, oid int64) ([]customT
 	return members, rows.Err()
 }
 
-func (s *server) customTypeCompositeMembers(sqlTemplate string, typrelid int64) ([]customTypeMember, error) {
-	rows, err := s.metadataQuery(fmt.Sprintf(sqlTemplate, typrelid, typrelid))
+func (s *server) customTypeCompositeMembers(catalog, prefix, sqlTemplate string, typrelid int64) ([]customTypeMember, error) {
+	rows, err := s.queryColumnMetadata(catalog, prefix, func(comment string) string {
+		return fmt.Sprintf(sqlTemplate, comment, typrelid)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to read composite fields: %w", err)
 	}
@@ -1239,6 +1241,94 @@ func (s *server) finishCatalogColumns(schema, table string, result []columnInfo,
 	return result, nil
 }
 
+// sys_class can itself be a compatibility view. Its OID does not identify
+// the catalog owning relation comments. Resolve only the physical pg_class
+// identity, and fall back to col_description if the mapping is unavailable.
+const sysColumnClassQuery = `SELECT CASE WHEN count(*) = 1 THEN min(CAST(k.oid AS bigint)) END
+    FROM sys_catalog.sys_class k
+    JOIN sys_catalog.sys_namespace ns ON ns.oid = k.relnamespace
+    WHERE ns.nspname = 'pg_catalog' AND k.relname = 'pg_class' AND k.relkind = 'r'`
+
+func (s *server) resolveColumnClassOID() (uint32, error) {
+	if s.columnClassOID != 0 {
+		return s.columnClassOID, nil
+	}
+	var oid sql.NullInt64
+	err := s.requireDBQueryRow(sysColumnClassQuery, &oid)
+	if err != nil {
+		var dbErr *pq.Error
+		if errors.Is(err, sql.ErrNoRows) || (errors.As(err, &dbErr) && (dbErr.Code == "42501" || dbErr.Code == "42P01" || dbErr.Code == "42704")) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if !oid.Valid || oid.Int64 <= 0 || oid.Int64 > 1<<32-1 {
+		return 0, nil
+	}
+	return uint32(oid.Int64), nil
+}
+
+// A missing comment can be NULL or an empty string. Match physical
+// attribute numbers, since a dropped column can leave holes in the numbering.
+func (s *server) queryColumnMetadata(catalog, prefix string, query func(string) string) (*sql.Rows, error) {
+	const original = "col_description(a.attrelid, a.attnum)"
+	classID := "'pg_catalog.pg_class'::regclass"
+	fnMissing, catalogMissing := s.columnFunctionUnavailable, s.columnCatalogUnavailable
+	var classOID uint32
+	if prefix == "sys" && !catalogMissing {
+		var err error
+		classOID, err = s.resolveColumnClassOID()
+		if err != nil {
+			return nil, err
+		}
+		catalogMissing = classOID == 0
+		classID = strconv.FormatUint(uint64(classOID), 10)
+	}
+	lookup := fmt.Sprintf("(SELECT d.description FROM %s.%s_description d WHERE d.classoid = %s AND d.objoid = a.attrelid AND d.objsubid = a.attnum)", catalog, prefix, classID)
+	for {
+		comment := "COALESCE(NULLIF(" + original + ", ''), " + lookup + ")"
+		switch {
+		case fnMissing && catalogMissing:
+			comment = "CAST(NULL AS text)"
+		case fnMissing:
+			comment = lookup
+		case catalogMissing:
+			comment = original
+		}
+		rows, err := s.metadataQuery(query(comment))
+		if err == nil {
+			// Cache only routes that succeeded. Unrelated metadata errors
+			// must never disable comments on subsequent requests.
+			s.columnFunctionUnavailable, s.columnCatalogUnavailable = fnMissing, catalogMissing
+			if prefix == "sys" && !catalogMissing {
+				s.columnClassOID = classOID
+			}
+			return rows, nil
+		}
+		var dbErr *pq.Error
+		if !errors.As(err, &dbErr) {
+			return nil, err
+		}
+		switch string(dbErr.Code) {
+		case "42883":
+			if fnMissing || !strings.Contains(strings.ToLower(dbErr.Message), "col_description") {
+				return nil, err
+			}
+			fnMissing = true
+		case "42501", "42P01", "42704":
+			if !fnMissing && strings.Contains(strings.ToLower(dbErr.Message), "col_description") {
+				fnMissing = true
+			} else if !catalogMissing {
+				catalogMissing = true
+			} else {
+				return nil, err
+			}
+		default:
+			return nil, err
+		}
+	}
+}
+
 func (s *server) queryCatalogColumns(
 	schema, table string,
 	catalog, prefix, expression string,
@@ -1252,8 +1342,9 @@ func (s *server) queryCatalogColumns(
 		visibilityFunction := vastbaseCatalogFunction(catalog, "sys_table_is_visible", "pg_table_is_visible")
 		relationPredicate = fmt.Sprintf("c.relname = %s AND %s(c.oid)", quoteLiteral(table), visibilityFunction)
 	}
-	query := fmt.Sprintf(`SELECT n.nspname, a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
-	%s(ad.adbin, ad.adrelid), col_description(a.attrelid, a.attnum),
+	rows, err := s.queryColumnMetadata(catalog, prefix, func(comment string) string {
+		return fmt.Sprintf(`SELECT n.nspname, a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
+	%s(ad.adbin, ad.adrelid), %s,
 	CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 THEN ((a.atttypmod - 4) >> 16) & 65535 END,
 	CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 THEN (a.atttypmod - 4) & 65535 END,
 	CASE WHEN t.typname IN ('varchar','bpchar') AND a.atttypmod > 0 THEN a.atttypmod - 4 END,
@@ -1261,8 +1352,8 @@ func (s *server) queryCatalogColumns(
 	FROM %s.%s_attribute a JOIN %s.%s_type t ON t.oid = a.atttypid
 	JOIN %s.%s_class c ON c.oid = a.attrelid JOIN %s.%s_namespace n ON n.oid = c.relnamespace
 	LEFT JOIN %s.%s_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, expression, identityExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
-	rows, err := s.metadataQuery(query)
+WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, expression, comment, identityExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
+	})
 	if err != nil && !s.catalogIdentityUnsupported && isUndefinedColumn(err, "attidentity") {
 		s.catalogIdentityUnsupported = true
 		return s.queryCatalogColumns(schema, table, catalog, prefix, expression)
@@ -1348,14 +1439,15 @@ func (s *server) queryInformationSchemaColumns(schema, table string, primary map
 	if s.mode.postgresCatalog {
 		catalog, prefix = "pg_catalog", "pg"
 	}
-	query := fmt.Sprintf(`SELECT c.column_name, c.data_type, %s, c.is_nullable, c.column_default,
-	col_description(a.attrelid, a.attnum), c.numeric_precision, c.numeric_scale, c.character_maximum_length
+	rows, err := s.queryColumnMetadata(catalog, prefix, func(comment string) string {
+		return fmt.Sprintf(`SELECT c.column_name, c.data_type, %s, c.is_nullable, c.column_default,
+	%s, c.numeric_precision, c.numeric_scale, c.character_maximum_length
 	FROM information_schema.columns c
 	LEFT JOIN %s.%s_namespace n ON n.nspname = c.table_schema
 	LEFT JOIN %s.%s_class rel ON rel.relnamespace = n.oid AND rel.relname = c.table_name
 	LEFT JOIN %s.%s_attribute a ON a.attrelid = rel.oid AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped
-	WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`, fullDataTypeExpression, catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(table))
-	rows, err := s.metadataQuery(query)
+	WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`, fullDataTypeExpression, comment, catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(table))
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -2508,10 +2600,10 @@ func (s *server) listPackages(schema string) ([]objectInfo, error) {
 // package table (sys_package) together with the namespace and description
 // tables, so each candidate keeps its own catalog family.
 //
-// The body probe must not compare with '': A-compatibility kernels evaluate ''
-// as NULL (Oracle semantics), which turns `COALESCE(col, '') <> ''` into NULL
-// for every row and fails the boolean scan. length() is NULL-safe in every
-// compatibility mode.
+// A-compatibility kernels treat the empty SQL string as NULL, so the
+// following predicate breaks the boolean scan. Use length() instead.
+//
+//	COALESCE(col, '') <> ''
 func vastbasePackageListQueries(schema string) []string {
 	queries := make([]string, 0, 2)
 	for _, catalogs := range [][3]string{

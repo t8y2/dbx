@@ -138,6 +138,31 @@ SELECT mv.MVIEW_NAME AS OBJECT_NAME,
 FROM ALL_MVIEWS mv
 WHERE mv.OWNER = :3
 )`
+
+// Older and Oracle-compatible servers may not expose USER_MVIEWS/USER_VIEWS;
+// this USER_OBJECTS-based form is the fallback when the split dictionaries fail.
+const oracleListTablesSessionUserLegacyBaseSQL = `
+SELECT OBJECT_NAME, TABLE_TYPE, COMMENTS
+FROM (
+SELECT t.TABLE_NAME AS OBJECT_NAME,
+       'TABLE' AS TABLE_TYPE,
+       CAST(NULL AS VARCHAR2(4000)) AS COMMENTS
+FROM USER_TABLES t
+WHERE t.NESTED = 'NO'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM USER_OBJECTS mv
+    WHERE mv.OBJECT_NAME = t.TABLE_NAME
+      AND mv.OBJECT_TYPE = 'MATERIALIZED VIEW'
+  )
+UNION ALL
+SELECT o.OBJECT_NAME,
+       CASE o.OBJECT_TYPE WHEN 'MATERIALIZED VIEW' THEN 'MATERIALIZED_VIEW' ELSE o.OBJECT_TYPE END AS TABLE_TYPE,
+       CAST(NULL AS VARCHAR2(4000)) AS COMMENTS
+FROM USER_OBJECTS o
+WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW')
+)`
+
 const oracleListTablesSessionUserBaseSQL = `
 SELECT OBJECT_NAME, TABLE_TYPE, COMMENTS
 FROM (
@@ -2422,6 +2447,22 @@ func oracleListSessionUserTablesQuery(constraints metadataListConstraints) oracl
 	)
 }
 
+func oracleListSessionUserTablesLegacyQuery(constraints metadataListConstraints) oracleMetadataListQuery {
+	return oracleConstrainedMetadataListQuery(
+		oracleListTablesSessionUserLegacyBaseSQL,
+		"OBJECT_NAME, TABLE_TYPE, COMMENTS",
+		"TABLE_TYPE",
+		oracleListTablesOrderSQL,
+		nil,
+		constraints,
+	)
+}
+
+func oracleMissingDictionaryView(err error) bool {
+	code := oracleVendorCode(err)
+	return code != nil && *code == 942
+}
+
 func oracleListObjectsQuery(schema string, constraints metadataListConstraints) oracleMetadataListQuery {
 	return oracleListObjectsQueryWithTypeOwner(schema, schema, constraints)
 }
@@ -2563,10 +2604,19 @@ func (s *server) listTables(schema string, constraints metadataListConstraints) 
 		return nil, err
 	}
 	query := oracleListTablesQuery(schema, constraints)
-	if s.metadataSchemaIsSessionUser(schema, constraints.ExactIdentity) {
+	sessionUser := s.metadataSchemaIsSessionUser(schema, constraints.ExactIdentity)
+	if sessionUser {
 		query = oracleListSessionUserTablesQuery(constraints)
 	}
 	rows, err := s.queryRows(query.SQL, query.Args)
+	if err != nil && sessionUser && oracleMissingDictionaryView(err) {
+		fallback := oracleListSessionUserTablesLegacyQuery(constraints)
+		primaryErr := err
+		rows, err = s.queryRows(fallback.SQL, fallback.Args)
+		if err != nil {
+			err = fmt.Errorf("Oracle table metadata fallback after %v: %w", primaryErr, err)
+		}
+	}
 	if err != nil {
 		if isOraclePGALimitError(err) && !constraints.ExactIdentity {
 			return []tableInfo{}, nil

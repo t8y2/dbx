@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -848,7 +849,7 @@ final class DbxJdbcPluginTest {
             int commit = callIndex(calls, call -> call.equals("commit"));
             int restore = callIndex(calls, call -> call.equals("setAutoCommit:true"));
             assertTrue(begin >= 0 && begin < commit && commit < restore, calls.toString());
-            assertTrue(calls.contains("rollback"), "the broken transaction must be cleared: " + calls);
+            assertEquals(1, java.util.Collections.frequency(calls, "rollback"), "the broken transaction must be cleared once: " + calls);
         } finally {
             closeAndDeregister(connection, driver);
         }
@@ -856,8 +857,23 @@ final class DbxJdbcPluginTest {
 
     @Test
     void executeQueryPageRollsBackWhenPagingFailsMidStream() throws Exception {
+        assertFailedPageCleanup(true, false, "connection closed mid-stream");
+    }
+
+    @Test
+    void executeQueryPagePreservesReadErrorWhenCursorCloseHasLinkageError() throws Exception {
+        assertFailedPageCleanup(true, true, "connection closed mid-stream");
+    }
+
+    @Test
+    void executeQueryPageRollsBackWhenDrainedCursorCloseHasLinkageError() throws Exception {
+        assertFailedPageCleanup(false, true, "cursor close unavailable");
+    }
+
+    private static void assertFailedPageCleanup(boolean readFails, boolean closeFails, String message) throws Exception {
         List<String> calls = new ArrayList<>();
-        Driver driver = testDriver("jdbc:postgresql:dbx-midstream-fail", failingCursorPostgresConnection(calls));
+        Driver driver = testDriver("jdbc:postgresql:dbx-midstream-fail",
+            pagingFailurePostgresConnection(calls, readFails, closeFails));
         DriverManager.registerDriver(driver);
         String connection = """
             { "connection_string": "jdbc:postgresql:dbx-midstream-fail" }
@@ -872,8 +888,11 @@ final class DbxJdbcPluginTest {
                 }
                 """.formatted(connection));
 
-            assertTrue(response.has("error"), response.toString());
-            assertTrue(calls.contains("rollback"), calls.toString());
+            assertTrue(response.path("error").path("message").asText().contains(message), response.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "setAutoCommit:true"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "rollback"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "statement.close"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "resultSet.close"), calls.toString());
             assertFalse(calls.contains("commit"), calls.toString());
         } finally {
             closeAndDeregister(connection, driver);
@@ -2030,6 +2049,207 @@ final class DbxJdbcPluginTest {
         assertEquals("a=b", properties.getProperty("phoenix.query.custom"));
         assertFalse(properties.containsKey("broken"));
         assertFalse(properties.containsKey(""));
+    }
+
+    @Test
+    void phoenixThinUsesSchemasWhenRemoteCatalogsAreUnsupported() throws Exception {
+        List<String> calls = new ArrayList<>();
+        SQLException unsupported = new SQLException("Remote driver error: RuntimeException: java.sql.SQLFeatureNotSupportedException");
+        JsonNode response = phoenixThinDatabases(unsupported, calls);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(2, response.path("result").size());
+        assertEquals("APP", response.path("result").get(0).path("name").asText());
+        assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "tables:APP", "schema:\"APP\"", "SELECT 1"), calls);
+    }
+
+    @Test
+    void phoenixThinUsesSchemasWhenNoCatalogsAreReturned() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = phoenixThinDatabases(null, calls);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(2, response.path("result").size());
+        assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "tables:APP", "schema:\"APP\"", "SELECT 1"), calls);
+    }
+
+    @Test
+    void phoenixThinKeepsTransportFailuresVisible() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = phoenixThinDatabases(new SQLException("transport failed", "08006"), calls);
+        assertEquals("transport failed", response.path("error").path("message").asText());
+        assertEquals(List.of("getCatalogs"), calls);
+    }
+
+    @Test
+    void phoenixThinKeepsDefaultSchemaAloneAndAlongsideNamedSchemas() throws Exception {
+        for (boolean mixed : List.of(false, true)) {
+            List<String> calls = new ArrayList<>();
+            Object[][] schemas = mixed ? new Object[][] { { "APP" }, { null }, { " " } } : new Object[][] { { null } };
+            JsonNode response = phoenixThinDatabases(null, calls, schemas, true, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(mixed ? 2 : 1, response.path("result").size());
+            assertEquals("", response.path("result").get(0).get("name").asText());
+            assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "schema:\"APP\"", "SELECT 1", "schema:\"\"", "SELECT 1"), calls);
+        }
+    }
+
+    @Test
+    void phoenixThinFindsDefaultTablesWithoutDefaultSchemaRegistryEntry() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = phoenixThinDatabases(null, calls, new Object[][] { { "APP" } }, true, true);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals("", response.path("result").get(0).get("name").asText());
+        assertEquals("APP", response.path("result").get(1).get("name").asText());
+        assertEquals(List.of("getCatalogs", "getSchemas", "tables:", "tables:", "schema:\"APP\"", "SELECT 1", "schema:\"\"", "SELECT 1"), calls);
+    }
+
+    @Test
+    void phoenixThinResetsTheEffectiveSchemaBeforeRunningUnqualifiedSql() throws Exception {
+        try (Connection server = DriverManager.getConnection("jdbc:h2:mem:phoenix_schema_switch", "sa", "");
+             Statement setup = server.createStatement()) {
+            setup.execute("CREATE SCHEMA SALES");
+            setup.execute("CREATE SCHEMA \"Sales\"");
+            setup.execute("CREATE TABLE SALES.LOGS AS SELECT 'uppercase' AS SCOPE_NAME");
+            setup.execute("CREATE TABLE \"Sales\".LOGS AS SELECT 'named' AS SCOPE_NAME");
+            setup.execute("CREATE TABLE PUBLIC.LOGS AS SELECT 'default' AS SCOPE_NAME");
+            boolean[] ignoreReset = { false };
+            List<String> executions = new ArrayList<>();
+            Connection thin = (Connection) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { Connection.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "setSchema" -> {
+                        String value = (String) args[0];
+                        // 模拟远端忽略空属性，Phoenix将带引号的空标识符规范化为默认模式。
+                        if (value != null && !value.isEmpty()) {
+                            String effectiveSchema = value.charAt(0) == '"'
+                                ? value.substring(1, value.length() - 1)
+                                : value.toUpperCase(Locale.ROOT);
+                            if (!effectiveSchema.isEmpty()) server.setSchema(effectiveSchema);
+                            else if (!ignoreReset[0]) server.setSchema("PUBLIC");
+                        }
+                        yield null;
+                    }
+                    case "getSchema" -> "PUBLIC".equals(server.getSchema()) ? "" : server.getSchema();
+                    case "createStatement" -> {
+                        executions.add(server.getSchema());
+                        yield server.createStatement();
+                    }
+                    case "isValid", "getAutoCommit" -> true;
+                    default -> defaultValue(method.getReturnType());
+                }
+            );
+            Driver driver = testDriver("jdbc:phoenix:thin:", thin);
+            DriverManager.registerDriver(driver);
+            String connection = """
+                { "connection_string": "jdbc:phoenix:thin:url=http://example.test:8765" }
+                """;
+            String query = """
+                { "connection": %s, "database": "%s", "sql": "SELECT SCOPE_NAME FROM LOGS" }
+                """;
+            try {
+                String named = query.formatted(connection, "Sales");
+                String unqualified = query.formatted(connection, "");
+                assertEquals("named", request("executeQuery", named).at("/result/rows/0/0").asText());
+                assertEquals("default", request("executeQuery", unqualified).at("/result/rows/0/0").asText());
+                assertEquals("named", request("executeQuery", named).at("/result/rows/0/0").asText());
+                ignoreReset[0] = true;
+                assertTrue(request("executeQuery", unqualified).has("error"));
+                assertEquals(List.of("Sales", "PUBLIC", "Sales"), executions);
+                ignoreReset[0] = false;
+                assertEquals("default", request("executeQueryPage", unqualified).at("/result/rows/0/0").asText());
+            } finally {
+                closeAndDeregister(connection, driver);
+            }
+        }
+    }
+
+    private JsonNode phoenixThinDatabases(SQLException failure, List<String> calls) throws Exception {
+        return phoenixThinDatabases(failure, calls, new Object[][] { { "APP" }, { "SYSTEM" }, { "APP" } }, false, false);
+    }
+
+    private JsonNode phoenixThinDatabases(SQLException failure, List<String> calls, Object[][] schemas,
+                                           boolean defaultTables, boolean checkDefault) throws Exception {
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getCatalogs" -> {
+                    calls.add("getCatalogs");
+                    if (failure != null) throw failure;
+                    yield rowsResultSet(new String[] { "TABLE_CAT" }, new Object[0][]);
+                }
+                case "getTableTypes" -> tableTypesResultSet(new String[] { "TABLE" });
+                case "getTables" -> {
+                    assertNull(args[0]);
+                    calls.add("tables:" + args[1]);
+                    Object[][] tables = "".equals(args[1]) && !defaultTables
+                        ? new Object[0][]
+                        : new Object[][] { { "LOGS", "TABLE", null } };
+                    yield rowsResultSet(new String[] { "TABLE_NAME", "TABLE_TYPE", "REMARKS" }, tables);
+                }
+                case "getSchemas" -> {
+                    calls.add("getSchemas");
+                    yield rowsResultSet(new String[] { "TABLE_SCHEM" }, schemas);
+                }
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getMetaData" -> metadata;
+                case "getCatalog", "setCatalog" -> throw new SQLException("Remote driver error: java.sql.SQLFeatureNotSupportedException");
+                case "setSchema" -> calls.add("schema:" + args[0]);
+                case "isValid", "getAutoCommit" -> true;
+                case "createStatement" -> Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { Statement.class },
+                    (statement, action, values) -> {
+                        if (action.getName().equals("execute")) {
+                            calls.add((String) values[0]);
+                            return true;
+                        }
+                        if (action.getName().equals("getResultSet")) return rowsResultSet(new String[] { "N" }, new Object[][] { { "1" } });
+                        return defaultValue(action.getReturnType());
+                    }
+                );
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Driver driver = testDriver("jdbc:phoenix:thin:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:phoenix:thin:url=http://example.test:8765" }
+            """;
+        try {
+            JsonNode result = request("listDatabases", """
+                { "connection": %s }
+                """.formatted(connection));
+            if (!result.has("error") && !result.path("result").isEmpty()) {
+                String database = checkDefault ? "" : "APP";
+                JsonNode children = request("listSchemas", """
+                    { "connection": %s, "database": "%s" }
+                    """.formatted(connection, database));
+                assertFalse(children.has("error"), children.toString());
+                assertEquals(checkDefault ? List.of() : List.of("APP"), MAPPER.convertValue(children.path("result"), List.class));
+                JsonNode tables = request("listTables", """
+                    { "connection": %s, "database": "%s" }
+                    """.formatted(connection, database));
+                assertFalse(tables.has("error"), tables.toString());
+                assertEquals("LOGS", tables.path("result").path(0).path("name").asText());
+                JsonNode query = request("executeQuery", """
+                    { "connection": %s, "database": "APP", "sql": "SELECT 1" }
+                    """.formatted(connection));
+                assertFalse(query.has("error"), query.toString());
+                assertEquals("1", query.path("result").path("rows").path(0).path(0).asText());
+                if (checkDefault) {
+                    JsonNode reset = request("executeQuery", """
+                        { "connection": %s, "database": "", "sql": "SELECT 1" }
+                        """.formatted(connection));
+                    assertFalse(reset.has("error"), reset.toString());
+                }
+            }
+            return result;
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
     }
 
     @Test
@@ -3966,6 +4186,155 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void prestoListsSchemasInSelectedCatalogAndScopesTablesToTheSelectedSchema() throws Exception {
+        String url = "jdbc:presto://presto.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        try (Connection db = DriverManager.getConnection("jdbc:h2:mem:hive;DATABASE_TO_LOWER=TRUE", "sa", "");
+             Statement stmt = db.createStatement()) {
+            stmt.execute("CREATE SCHEMA pro_ads");
+            stmt.execute("CREATE SCHEMA pro_ods");
+            stmt.execute("CREATE SCHEMA empty_schema");
+            stmt.execute("CREATE TABLE pro_ads.daily_revenue (id INT)");
+            stmt.execute("CREATE TABLE pro_ods.raw_orders (id INT)");
+
+            // 模拟不支持按目录枚举 schema 的 JDBC 元数据，实际查询交给内存库执行。
+            Connection metadata = schemaMetadataConnection(new SQLFeatureNotSupportedException());
+            Connection connection = (Connection) Proxy.newProxyInstance(
+                DbxJdbcPluginTest.class.getClassLoader(),
+                new Class<?>[] { Connection.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getMetaData" -> metadata.getMetaData();
+                    case "getSchema" -> null;
+                    default -> method.invoke(db, args);
+                }
+            );
+            Driver driver = testDriver(url, connection);
+            DriverManager.registerDriver(driver);
+            try {
+                ObjectNode params = MAPPER.createObjectNode().put("database", "hive");
+                params.set("connection", config);
+                JsonNode schemas = request("listSchemas", params.toString());
+                assertFalse(schemas.has("error"), schemas.toString());
+                List<String> names = new ArrayList<>();
+                schemas.path("result").forEach(schema -> names.add(schema.asText()));
+                assertTrue(names.containsAll(List.of("pro_ads", "pro_ods", "empty_schema")), names.toString());
+
+                for (String schema : List.of("pro_ads", "pro_ods")) {
+                    params.put("schema", schema);
+                    JsonNode tables = request("listTables", params.toString());
+                    assertFalse(tables.has("error"), tables.toString());
+                    assertEquals(1, tables.path("result").size());
+                    assertEquals("pro_ads".equals(schema) ? "daily_revenue" : "raw_orders",
+                        tables.path("result").path(0).path("name").asText());
+                }
+            } finally {
+                closeAndDeregister(config.toString(), driver);
+            }
+        }
+    }
+
+    @Test
+    void prestoSchemaDiscoveryQuotesTheSelectedTrinoCatalogAndPreservesCase() throws Exception {
+        String url = "jdbc:trino://trino.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        List<String> calls = new ArrayList<>();
+        Driver driver = testDriver(url, prestoMetadataConnection(calls));
+        DriverManager.registerDriver(driver);
+        try {
+            ObjectNode params = MAPPER.createObjectNode().put("database", "hi\"ve");
+            params.set("connection", config);
+            JsonNode schemas = request("listSchemas", params.toString());
+            assertFalse(schemas.has("error"), schemas.toString());
+            assertEquals(MAPPER.valueToTree(List.of("Sales", "sales")), schemas.path("result"));
+            assertEquals(List.of(
+                "prepare:SELECT schema_name FROM \"hi\"\"ve\".information_schema.schemata ORDER BY schema_name",
+                "executeQuery"
+            ), calls);
+        } finally {
+            closeAndDeregister(config.toString(), driver);
+        }
+    }
+
+    @Test
+    void prestoSchemaDiscoveryFallsBackOnlyToTheSelectedCatalogWhenQueryFails() throws Exception {
+        String url = "jdbc:presto://presto.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        List<String> calls = new ArrayList<>();
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+            DbxJdbcPluginTest.class.getClassLoader(),
+            new Class<?>[] { DatabaseMetaData.class },
+            (proxy, method, args) -> {
+                if ("getSchemas".equals(method.getName())) {
+                    String catalog = args == null ? null : (String) args[0];
+                    calls.add("getSchemas:" + catalog);
+                    if ("restricted".equals(catalog)) {
+                        throw new SQLFeatureNotSupportedException();
+                    }
+                    // 模拟驱动忽略目录参数，混入其他目录和归属不明的 schema。
+                    return rowsResultSet(
+                        new String[] { "TABLE_SCHEM", "TABLE_CATALOG" },
+                        new Object[][] { { "runtime", "system" }, { "sales", "hive" }, { "unknown", null } }
+                    );
+                }
+                return defaultValue(method.getReturnType());
+            }
+        );
+        Connection connection = (Connection) Proxy.newProxyInstance(
+            DbxJdbcPluginTest.class.getClassLoader(),
+            new Class<?>[] { Connection.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "prepareStatement" -> {
+                    calls.add("prepare");
+                    throw new SQLException("Access denied to information_schema.schemata");
+                }
+                case "getMetaData" -> metadata;
+                case "getSchema" -> "system_default";
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Driver driver = testDriver(url, connection);
+        DriverManager.registerDriver(driver);
+        try {
+            ObjectNode params = MAPPER.createObjectNode().put("database", "hive");
+            params.set("connection", config);
+            JsonNode schemas = request("listSchemas", params.toString());
+            assertFalse(schemas.has("error"), schemas.toString());
+            assertEquals(MAPPER.valueToTree(List.of("sales")), schemas.path("result"));
+            assertEquals(List.of("prepare", "getSchemas:hive"), calls);
+
+            for (String catalog : List.of("missing", "restricted")) {
+                calls.clear();
+                params.put("database", catalog);
+                JsonNode empty = request("listSchemas", params.toString());
+                assertFalse(empty.has("error"), empty.toString());
+                assertEquals(MAPPER.createArrayNode(), empty.path("result"));
+                assertEquals(List.of("prepare", "getSchemas:" + catalog), calls);
+            }
+        } finally {
+            closeAndDeregister(config.toString(), driver);
+        }
+    }
+
+    @Test
+    void prestoSchemaDiscoveryUsesJdbcMetadataWithoutASelectedCatalog() throws Exception {
+        String url = "jdbc:trino://trino.example.test:8080/system";
+        ObjectNode config = MAPPER.createObjectNode().put("connection_string", url);
+        List<String> calls = new ArrayList<>();
+        Driver driver = testDriver(url, hiveMetadataConnection(calls));
+        DriverManager.registerDriver(driver);
+        try {
+            ObjectNode params = MAPPER.createObjectNode().put("database", "");
+            params.set("connection", config);
+            JsonNode schemas = request("listSchemas", params.toString());
+            assertFalse(schemas.has("error"), schemas.toString());
+            assertEquals(MAPPER.valueToTree(List.of("default", "warehouse")), schemas.path("result"));
+            assertEquals(List.of("getSchemas"), calls);
+        } finally {
+            closeAndDeregister(config.toString(), driver);
+        }
+    }
+
+    @Test
     void prestoListTablesUsesInformationSchemaInsteadOfJdbcMetadata() throws Exception {
         List<String> calls = new ArrayList<>();
         Driver driver = new PrestoMetadataDriver(calls);
@@ -5640,6 +6009,11 @@ final class DbxJdbcPluginTest {
                 }
                 case "executeQuery" -> {
                     calls.add("executeQuery");
+                    if (sql.contains("information_schema.schemata")) {
+                        yield rowsResultSet(new String[] { "schema_name" }, new Object[][] {
+                            { "Sales" }, { "sales" }, { "sales" }, { " " }, { null }
+                        });
+                    }
                     yield sql.contains("information_schema.columns") ? prestoColumnMetadataResultSet() : prestoMetadataResultSet();
                 }
                 case "close" -> null;
@@ -5965,12 +6339,7 @@ final class DbxJdbcPluginTest {
         );
     }
 
-    /**
-     * PostgreSQL connection mock whose cursor dies mid-stream: the first
-     * {@code next()} succeeds, the second throws, simulating a connection
-     * dropped while a paged session is still open.
-     */
-    private static Connection failingCursorPostgresConnection(List<String> calls) {
+    private static Connection pagingFailurePostgresConnection(List<String> calls, boolean readFails, boolean closeFails) {
         return (Connection) Proxy.newProxyInstance(
             DbxJdbcPluginTest.class.getClassLoader(),
             new Class<?>[] { Connection.class },
@@ -6010,17 +6379,24 @@ final class DbxJdbcPluginTest {
                                                 case "next" -> {
                                                     nextCalls++;
                                                     if (nextCalls == 1) yield true;
-                                                    throw new SQLException("connection closed mid-stream");
+                                                    if (readFails) throw new SQLException("connection closed mid-stream");
+                                                    yield false;
                                                 }
                                                 case "getMetaData" -> columnMeta(Types.INTEGER);
                                                 case "getObject" -> 1;
+                                                case "close" -> {
+                                                    calls.add("resultSet.close");
+                                                    if (closeFails) throw new AbstractMethodError("cursor close unavailable");
+                                                    yield null;
+                                                }
                                                 default -> defaultValue(method.getReturnType());
                                             };
                                         }
                                     }
                                 );
                                 case "getUpdateCount" -> -1;
-                                case "setMaxRows", "setFetchSize", "setQueryTimeout", "close" -> null;
+                                case "close" -> { calls.add("statement.close"); yield null; }
+                                case "setMaxRows", "setFetchSize", "setQueryTimeout" -> null;
                                 default -> defaultValue(method.getReturnType());
                             };
                         }

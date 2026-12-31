@@ -352,3 +352,15 @@ export function resolveProcessListDriverForConnection(connection: ConnectionConf
 export function connectionSupportsProcessList(connection: ConnectionConfig | undefined): boolean {
   return resolveProcessListDriverForConnection(connection) !== null;
 }
+
+export function matchesActiveProcess(row: ProcessRow, engine: "mysql" | "postgres", minSeconds: number, locksOnly: boolean): boolean {
+  if (Number(row.time) < minSeconds) return false;
+  if (engine === "mysql") {
+    // SHOW FULL PROCESSLIST 的 Time 只统计当前状态，不能从 updating 等普通状态推断行锁。
+    if ((row.command !== "Query" && row.command !== "Execute") || !String(row.info ?? "").trim()) return false;
+    return !locksOnly || /^(?:waiting for .*\block|locked|user lock)$/i.test(String(row.state ?? "").trim());
+  }
+  const query = String(row.query ?? "").trim();
+  if (row.state !== "active" || !query || query === "<insufficient privilege>") return false;
+  return !locksOnly || /^Lock(?::|$)/.test(String(row.wait ?? ""));
+}

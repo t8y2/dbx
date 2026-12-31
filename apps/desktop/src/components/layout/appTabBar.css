@@ -397,12 +397,40 @@
   max-width: var(--tab-max-width, none);
 }
 
+/* Keep horizontal tab edge insets compact in both modern and classic layouts. */
+.app-tab-bar:is(.separated-tab-layout, .classic-tab-layout):not(.vertical-tab-layout) .app-tab-pill {
+  padding-inline: 0.25rem;
+}
+
+.app-tab-bar:is(.separated-tab-layout, .classic-tab-layout):not(.vertical-tab-layout) .tab-close-button {
+  margin-inline-start: 0;
+}
+
 .app-tab-bar:not(.vertical-tab-layout) .app-tab-pill[data-active-tab="true"] {
   border-color: color-mix(in oklch, var(--foreground) 42%, var(--border));
 }
 
 .app-tab-bar:not(.vertical-tab-layout) .app-tab-pill[data-active-tab="false"]:hover {
   border-color: color-mix(in oklch, var(--foreground) 28%, var(--border));
+}
+
+/* Keep a stable close-button slot in every tab. The inactive control fades in
+ * on hover or focus, so switching tabs never moves the tab or covers its title. */
+.app-tab-pill > .tab-close-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  margin-inline-start: -0.25rem;
+  padding: 0.125rem;
+  transition: opacity 100ms ease;
+}
+
+.app-tab-pill[data-active-tab="false"]:not(:hover):not(:focus-within) > .tab-close-button {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .dirty-tab-marker {

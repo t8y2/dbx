@@ -10,7 +10,7 @@ import type { TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { canPreviewOracleTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewNativeTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -429,8 +429,8 @@ export function useSidebarDataOpenRuntime() {
       }
 
       const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !deferTableMetaRefresh && defaultSortMode === "none";
-      const oraclePreview = canPreviewOracleTable(config, effectiveDbType, tableType, defaultSortMode, savedQuery?.whereInput, savedQuery?.orderBy);
-      const preview = shouldRefreshTableMeta && (mysqlPreview || oraclePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
+      const nativePreview = canPreviewNativeTable(config, effectiveDbType, tableType, defaultSortMode, savedQuery?.whereInput, savedQuery?.orderBy);
+      const preview = shouldRefreshTableMeta && (mysqlPreview || nativePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
       const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady, sharedMysqlRead && !config.mysql_connection_limit) : undefined;
       let firstPageMetadata: TablePreviewMetadata | undefined;
       if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {

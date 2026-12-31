@@ -62,13 +62,19 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 	}
 	var branches []string
 	if requested["TABLE"] {
+		mvDictionary := prefix + "MVIEWS mv"
 		mvOwner := "mv.OWNER = t.OWNER AND "
+		mvName := "mv.MVIEW_NAME = t.TABLE_NAME"
 		if sessionUser {
+			// USER_MVIEWS is absent on some Oracle-compatible servers; classify
+			// materialized views through USER_OBJECTS like the broad object query.
+			mvDictionary = prefix + "OBJECTS mv"
 			mvOwner = ""
+			mvName = "mv.OBJECT_NAME = t.TABLE_NAME AND mv.OBJECT_TYPE = 'MATERIALIZED VIEW'"
 		}
 		branches = append(branches, projection("t.TABLE_NAME", "TABLE")+statusProjection("CAST(NULL AS VARCHAR2(8))")+nullTimestamps+
 			" FROM "+prefix+"TABLES t WHERE "+ownerPredicate("t", schema)+" AND t.NESTED = 'NO'"+
-			" AND NOT EXISTS (SELECT 1 FROM "+prefix+"MVIEWS mv WHERE "+mvOwner+"mv.MVIEW_NAME = t.TABLE_NAME)")
+			" AND NOT EXISTS (SELECT 1 FROM "+mvDictionary+" WHERE "+mvOwner+mvName+")")
 	}
 	if requested["VIEW"] {
 		if tablesOnly {

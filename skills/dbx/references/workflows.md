@@ -9,6 +9,13 @@
 5. Execute with `--limit 50 --timeout 10s --json` unless the user requested different bounds.
 6. Report the query, connection, row count, truncation state, and relevant results.
 
+## Inspect Redis Keys
+
+1. Confirm the connection and DB. Start with `dbx redis cache --db 1 --json SCAN 0 MATCH 'cart:*' COUNT 20`, substituting the intended target and pattern.
+2. `value` contains the next cursor and a batch of keys. An empty batch does not mean completion. Stop at cursor `0` or the requested sample size. If `truncated`, narrow the pattern or count instead of assuming the batch is complete.
+3. Check `TYPE` and `TTL` for a chosen key (`-1` means no expiry, `-2` means missing). For strings, use `STRLEN` then `GETRANGE key 0 255`; for lists, `LLEN` then `LRANGE key 0 9`; for hashes, check `HLEN` then use `HGET key field` rather than fetching the entire hash.
+4. Report only requested details, the DB and any truncation. Do not expose unrelated keys or values.
+
 ## Generate Prompt Context
 
 1. Identify the smallest relevant table set.

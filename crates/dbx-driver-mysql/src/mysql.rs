@@ -3429,8 +3429,8 @@ fn mysql_connection_charset(url: &str) -> Option<&str> {
 
 fn mysql_connection_database(url: &str) -> Option<String> {
     let rest = url.strip_prefix("mysql://")?;
-    let (_, path_and_query) = rest.split_once('/')?;
-    let path = path_and_query.split(['?', '#']).next().unwrap_or(path_and_query);
+    let authority_and_path = rest.split(['?', '#']).next()?;
+    let (_, path) = authority_and_path.split_once('/')?;
     let database = path.trim_start_matches('/').split('/').next().unwrap_or("").trim();
     if database.is_empty() {
         return None;

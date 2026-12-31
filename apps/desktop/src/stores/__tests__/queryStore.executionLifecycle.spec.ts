@@ -79,6 +79,34 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  it.each(["SELECT DISTINCT tenant_id FROM events;", "SELECT kind, COUNT(*) FROM events GROUP BY kind HAVING COUNT(*) > 1", "SELECT id FROM events ORDER BY id DESC LIMIT 5"])("keeps a single MySQL read unchanged when automatic pagination is off: %s", async (sql) => {
+    const { store, id, tab } = setupSql("mysql");
+    const settings = useSettingsStore().editorSettings;
+    settings.mysqlQueryAutoPagination = false;
+    settings.queryResultMaxRows = 800;
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["id"], rows: [[1]] }]);
+
+    await store.executeTabSql(id, sql);
+
+    expect(api.prepareQueryPaginationExecutionPlan).not.toHaveBeenCalled();
+    expect(api.executeMulti).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toBe(sql);
+    expect(vi.mocked(api.executeMulti).mock.calls[0]?.[5]?.maxRows).toBe(800);
+    expect(tab.resultPageLimit).toBeUndefined();
+    expect(tab.result?.rows).toEqual([[1]]);
+  });
+
+  it.each(["default", "postgres", "batch", "page", "write"])("leaves existing planning intact for %s", async (scenario) => {
+    const { store, id } = setupSql(scenario === "postgres" ? "postgres" : "mysql");
+    if (scenario !== "default") useSettingsStore().editorSettings.mysqlQueryAutoPagination = false;
+    const sql = scenario === "batch" ? "SELECT 1; SELECT 2" : scenario === "write" ? "UPDATE events SET value = 1 WHERE id = 42" : "SELECT DISTINCT tenant_id FROM events";
+    vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+
+    await store.executeTabSql(id, sql, scenario === "page" ? { pagination: { limit: 10, offset: 20 } } : undefined);
+
+    expect(api.prepareQueryPaginationExecutionPlan).toHaveBeenCalled();
+  });
+
   describe("Oracle batch row identity (#18280)", () => {
     const a = "SELECT * FROM TEMP_IDS_A T WHERE 1=1";
     const b = "SELECT * FROM TEMP_IDS_B T WHERE 1=1";

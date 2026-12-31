@@ -171,6 +171,7 @@ import {
   isClickHouseExistingRowReadonlyColumn,
   isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
+  isKnownBaseTableType,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
   isTdengineExistingRowReadonlyColumn,
@@ -6346,7 +6347,7 @@ function prepareFullReload() {
   beginDataGridNativeSelectionBlock(dataGridNativeSelectionBlockOwner);
 }
 
-const showCachedRefresh = computed(() => props.context === "table-data" && props.tableMeta?.tableType === "TABLE" && !props.customSaveHandler);
+const showCachedRefresh = computed(() => props.context === "table-data" && isKnownBaseTableType(props.tableMeta?.tableType) && !props.customSaveHandler);
 const canRefreshWithCachedMetadata = computed(() => showCachedRefresh.value && canReloadWithoutDiscardingEdits.value && !transactionActive.value);
 
 async function onToolbarRefresh(intent: "refresh" | "cached-refresh" = "refresh") {

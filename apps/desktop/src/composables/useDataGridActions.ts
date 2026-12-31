@@ -10,7 +10,7 @@ import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/table
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/lib/dataGrid/dataGridLargeValues";
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
-import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { DBX_ROWID_COLUMN, editablePrimaryKeys, isKnownBaseTableType, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
@@ -368,7 +368,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
 
   function canReuseRefreshMetadata(tab: QueryTab) {
     const meta = tab.tableMeta;
-    if (tab.mode !== "data" || meta?.tableType !== "TABLE" || !meta.columns.length || tab.tableMetaPending) return false;
+    if (tab.mode !== "data" || !meta || !isKnownBaseTableType(meta.tableType) || !meta.columns.length || tab.tableMetaPending) return false;
     const config = connectionStore.getConfig(tab.connectionId);
     const database = meta.database ?? tab.database;
     const cached = getCachedTableMetadata({
@@ -392,7 +392,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     const cachedRefresh = intent === "cached-refresh";
-    if (cachedRefresh && (tab.mode !== "data" || tab.tableMeta?.tableType !== "TABLE" || tab.isExecuting || tab.pendingDataChangeCount || tab.hasPendingDataEditorDraft)) return;
+    if (cachedRefresh && (tab.mode !== "data" || !isKnownBaseTableType(tab.tableMeta?.tableType) || tab.isExecuting || tab.pendingDataChangeCount || tab.hasPendingDataEditorDraft)) return;
     if (tab.mode === "data" && tableMetaForDataTab(tab)) {
       if ((intent === "auto-refresh" || cachedRefresh) && dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration)) return;
       if (pendingDataReloads.has(tab)) return;

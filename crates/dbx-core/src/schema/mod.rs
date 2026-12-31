@@ -93,8 +93,8 @@ impl EphemeralAgentMetadataSession {
         task_kind: &str,
         config: Option<&ConnectionConfig>,
     ) -> Self {
-        // 同库只读列表沿用列库会话，避免每次展开都重新发现ZooKeeper节点并启动Kyuubi会话。
-        let client_session_id = if matches!(task_kind, "tables" | "objects")
+        // 同库只读目录查询沿用列库会话。展开表时也不再为列、索引或外键重新发现节点并打开会话。
+        let client_session_id = if matches!(task_kind, "tables" | "objects" | "columns" | "indexes" | "foreign-keys")
             && config.is_some_and(|config| crate::connection::uses_kyuubi_database_list_pool(config, database))
         {
             None

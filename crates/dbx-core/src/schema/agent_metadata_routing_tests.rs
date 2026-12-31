@@ -513,7 +513,7 @@ async fn enumeration_creates_metadata_pool_when_only_workload_exists() {
 }
 
 #[tokio::test]
-async fn kyuubi_zookeeper_lists_tables_and_objects_with_the_database_session_at_capacity() {
+async fn kyuubi_zookeeper_reads_table_metadata_with_the_database_session_at_capacity() {
     let fixture = AgentFixture::new(DatabaseType::Kyuubi).await;
     let state = &fixture.state;
     state.configs.write().await.get_mut("conn").unwrap().url_params =
@@ -530,13 +530,18 @@ async fn kyuubi_zookeeper_lists_tables_and_objects_with_the_database_session_at_
         list_objects_core(state, "conn", "configured", "sales", None, None, None, Some(&types), None).await.unwrap();
     assert_eq!(objects[0].name, "ORDERS");
     assert_eq!(objects[0].schema.as_deref(), Some("sales"));
+    let columns = super::get_columns_core(state, "conn", "configured", "", "root_table").await.unwrap();
+    assert_eq!(columns[0].name, "id");
+    assert!(super::list_indexes_core(state, "conn", "configured", "", "root_table").await.unwrap().is_empty());
+    assert!(super::list_foreign_keys_core(state, "conn", "configured", "", "root_table").await.unwrap().is_empty());
 
     let opens = fixture.requests("open_session");
     assert_eq!(opens.len(), 2);
     assert_eq!(opens[1]["params"]["database"], "configured");
     let session = &opens[1]["params"]["agentSessionId"];
     assert_ne!(session, &opens[0]["params"]["agentSessionId"]);
-    for method in ["list_databases", "list_tables", "list_objects"] {
+    for method in ["list_databases", "list_tables", "list_objects", "get_columns", "list_indexes", "list_foreign_keys"]
+    {
         assert_eq!(&fixture.requests(method)[0]["params"]["agentSessionId"], session);
     }
     assert!(fixture.requests("close_session").is_empty());
@@ -585,8 +590,36 @@ async fn kyuubi_zookeeper_keeps_other_databases_and_direct_connections_isolated(
         );
         let closes = fixture.wait_for_requests("close_session", 1).await;
         assert_eq!(closes[0]["params"]["agentSessionId"], opens[1]["params"]["agentSessionId"]);
+
+        super::get_columns_core(state, "conn", database, "", "root_table").await.unwrap();
+        let opens = fixture.requests("open_session");
+        assert_eq!(opens.len(), 3);
+        assert_eq!(opens[2]["params"]["database"], database);
+        assert_eq!(
+            fixture.requests("get_columns")[0]["params"]["agentSessionId"],
+            opens[2]["params"]["agentSessionId"]
+        );
+        let closes = fixture.wait_for_requests("close_session", 2).await;
+        assert_eq!(closes[1]["params"]["agentSessionId"], opens[2]["params"]["agentSessionId"]);
         fixture.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn kyuubi_zookeeper_keeps_explicit_table_metadata_sessions_isolated() {
+    let fixture = AgentFixture::new(DatabaseType::Kyuubi).await;
+    let state = &fixture.state;
+    state.configs.write().await.get_mut("conn").unwrap().url_params = Some("serviceDiscoveryMode=zooKeeperHA".into());
+    list_databases_core(state, "conn").await.unwrap();
+    super::get_columns_core_for_session(state, "conn", "configured", "", "root_table", Some("explicit")).await.unwrap();
+
+    let opens = fixture.requests("open_session");
+    assert_eq!(opens.len(), 2);
+    let columns = fixture.requests("get_columns");
+    assert_eq!(columns[0]["params"]["agentSessionId"], opens[1]["params"]["agentSessionId"]);
+    assert_ne!(columns[0]["params"]["agentSessionId"], opens[0]["params"]["agentSessionId"]);
+    assert!(fixture.requests("close_session").is_empty());
+    fixture.shutdown().await;
 }
 
 #[tokio::test]

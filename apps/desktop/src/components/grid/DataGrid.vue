@@ -615,7 +615,9 @@ const largeValueResolutionVersion = ref(0);
 // let the user explicitly expand the current page (and then bypass the display
 // cache for this table) instead of guessing from a column width (#12289).
 const tableDataFullTextMode = ref(false);
-const tableDataFullTextLoading = ref(false);
+const tableDataFullTextRequest = shallowRef<{ result: QueryResult }>();
+const tableDataFullTextLoading = computed(() => tableDataFullTextRequest.value?.result === props.result);
+const autoLoadTablePageText = computed(() => props.context === "table-data" && !!props.tableMeta && settingsStore.editorSettings.dataGridAutoLoadTableText);
 const tableDataPreviewNoticeDismissed = ref(false);
 // Dismissing the banner only silences it for the current result, so every new
 // table or page brought it back. The "don't show again" action persists here
@@ -5454,6 +5456,7 @@ async function calculateTotalRowCount() {
 // --- Editing (composable) ---
 
 async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolean> {
+  if (props.result.raw_blob_cells?.some((cell) => request.dirtyRows.has(cell.row_index))) return false;
   const tableMeta = props.tableMeta;
   const connectionId = props.connectionId;
   if (!tableMeta || !connectionId) return false;
@@ -5527,7 +5530,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
     primaryKeys: tableMeta.primaryKeys,
     largeValuePreview: "largeValuePreviewSize" in largeValuePreviewOptions,
   });
-  if (!refreshed || !request.isCurrent()) return false;
+  if (!refreshed || refreshed.raw_blob_cells?.length || !request.isCurrent()) return false;
   const patches = dataGridSavedRowRefreshPatches(planResult.plan, request.columns, props.sourceColumns, refreshed.columns, refreshed.rows);
   if (!patches) return false;
 
@@ -5681,6 +5684,7 @@ const editor = useDataGridEditor({
   confirmSaveRequest: computed(() => (isSalesforceGrid.value || isInfluxDbV1DeleteGrid.value ? requestDataGridSaveConfirmation : undefined)),
   confirmRevertSavedChange: computed(() => requestRevertSavedConfirmation),
   includeDatabaseNameInSaveSql: computed(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName),
+  quoteIdentifiersInSaveSql: computed(() => settingsStore.editorSettings.generateSqlQuoteIdentifiers),
   initialEditColumn: firstVisibleColumnIndex,
   cellEditorText: cellEditorTextForValue,
   normalizeEditorInput: (value) => (usesMongoDocumentGridValues.value ? mongoDocumentGridInputValue(value) : value),
@@ -7517,34 +7521,44 @@ const largeValueRuntimeInstance = useDataGridLargeValues({
 largeValueRuntime = largeValueRuntimeInstance;
 const { isLargeValuePreview, isPendingDecode, formatGridItemCell, formatGridItemCellForConfirmation, resolveLargeValueCells, hydrateLargeValueCells, reportLargeValueLoadError, cloneRow, cloneRows } = largeValueRuntimeInstance;
 
-// Pagination/refresh replaces tab.result without remounting the grid, so the
-// page-scoped full-text state must follow the result it was loaded for; the
-// next page starts from the byte-budgeted preview again (#12289).
+// A replacement result is a new page, with its own preview and load request.
 watch(
-  () => props.result,
-  () => {
-    tableDataFullTextMode.value = false;
-    tableDataPreviewNoticeDismissed.value = false;
+  [() => props.result, autoLoadTablePageText],
+  ([result, automatic], [previousResult]) => {
+    if (result !== previousResult) {
+      tableDataFullTextMode.value = false;
+      tableDataPreviewNoticeDismissed.value = false;
+    }
+    if (automatic && tableDataPreviewTruncated.value && !tableDataFullTextMode.value) {
+      void loadCurrentPageFullText("automatic");
+    }
   },
+  { immediate: true, flush: "post" },
 );
 
-async function loadCurrentPageFullText() {
+async function loadCurrentPageFullText(source: "manual" | "automatic" = "manual") {
   if (tableDataFullTextLoading.value || !props.tableMeta) return;
   const sourceResult = props.result;
-  tableDataFullTextLoading.value = true;
+  const request = { result: sourceResult };
+  tableDataFullTextRequest.value = request;
+  const isCurrent = () => props.result === sourceResult && tableDataFullTextRequest.value === request;
+  logDataGridTiming("[DBX][DataGrid:full-text:start]", { source });
   try {
     const rowIds = displayRowRefs.value.filter((ref) => !("isDraft" in ref)).map((ref) => ref.id);
     const columnIndexes = sourceResult.columns.map((_, index) => index);
     const count = await hydrateLargeValueCells(rowIds, columnIndexes);
-    if (props.result !== sourceResult) return;
+    if (!isCurrent()) return;
     tableDataFullTextMode.value = true;
     tableDataPreviewNoticeDismissed.value = true;
     clearCellFormatCache();
-    toast(t("grid.tableDataPreviewLoaded", { count }), 3000);
-  } catch (error: any) {
+    logDataGridTiming("[DBX][DataGrid:full-text:complete]", { source, count });
+    if (source === "manual") toast(t("grid.tableDataPreviewLoaded", { count }), 3000);
+  } catch (error: unknown) {
+    if (!isCurrent()) return;
+    appendDebugLog("warn", "[DBX][DataGrid:full-text:failed]", { source, errorName: error instanceof Error ? error.name : undefined });
     toast(t("grid.tableDataPreviewLoadFailed", { message: translateBackendError(t, error) }), 5000);
   } finally {
-    tableDataFullTextLoading.value = false;
+    if (tableDataFullTextRequest.value === request) tableDataFullTextRequest.value = undefined;
   }
 }
 
@@ -15091,7 +15105,14 @@ async function copyAlterColumnSql(operation: "alter" | "add") {
   const database = tableMeta.database ?? props.database;
 
   const sqlPromise = (async () => {
-    const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
+    // Kingbase compatibility mode is database-specific. A connection-wide
+    // quote cannot authorize a MySQL AUTO_INCREMENT preview for another DB.
+    let identifierQuote: string | undefined;
+    if (connectionId && databaseType === "kingbase") {
+      if (database) identifierQuote = await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database);
+    } else if (connectionId) {
+      identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+    }
     return buildDataGridMultiColumnAlterSql({
       operation,
       columns: targetColumns,
@@ -17948,7 +17969,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :aria-label="t('grid.tableDataPreviewLoadPageShortTitle')"
                     class="data-grid-topbar-action-button h-5 shrink-0 text-xs px-1.5"
                     :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }"
-                    @click="loadCurrentPageFullText"
+                    @click="loadCurrentPageFullText()"
                   >
                     <Info class="data-grid-topbar-action-icon w-3 h-3 text-amber-600 dark:text-amber-400" />
                     <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.tableDataPreviewLoadPageShort") }}</span>
@@ -18148,7 +18169,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         <div v-if="showTableDataPreviewNotice" data-grid-preview-notice class="shrink-0 px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 flex flex-wrap items-center gap-x-2 gap-y-1">
           <Info class="h-3.5 w-3.5 shrink-0" />
           <span>{{ t("grid.tableDataPreviewNotice") }}</span>
-          <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 disabled:opacity-50 dark:hover:text-amber-100" :disabled="tableDataFullTextLoading" @click="loadCurrentPageFullText">
+          <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 disabled:opacity-50 dark:hover:text-amber-100" :disabled="tableDataFullTextLoading" @click="loadCurrentPageFullText()">
             {{ tableDataFullTextLoading ? t("grid.tableDataPreviewLoading") : t("grid.tableDataPreviewLoadPage") }}
           </button>
           <div class="ml-auto flex shrink-0 items-center gap-1.5">

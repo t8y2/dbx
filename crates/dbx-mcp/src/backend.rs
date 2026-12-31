@@ -25,7 +25,9 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::{
     mongo::MongoCommand,
-    transaction::{MysqlTransactionIo, TransactionOwner, TransactionOwnerConfig, TransactionOwnerRegistry},
+    transaction::{
+        MysqlTransactionIo, SqlServerTransactionIo, TransactionOwner, TransactionOwnerConfig, TransactionOwnerRegistry,
+    },
 };
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -187,6 +189,15 @@ pub(crate) fn native_mysql_transaction_connection(connection: &ConnectionConfig)
             let profile = profile.trim();
             profile.is_empty() || profile.eq_ignore_ascii_case("mysql")
         })
+}
+
+pub(crate) fn native_transaction_connection(connection: &ConnectionConfig) -> bool {
+    native_mysql_transaction_connection(connection)
+        || (connection.db_type == DatabaseType::SqlServer
+            && connection.driver_profile.as_deref().is_none_or(|profile| {
+                let profile = profile.trim();
+                profile.is_empty() || profile.eq_ignore_ascii_case("sqlserver")
+            }))
 }
 
 fn transaction_operation_timeout(
@@ -468,7 +479,7 @@ pub trait DbxBackend: Send + Sync {
         client_session_id: &str,
     ) -> Result<Arc<TransactionOwner>, String> {
         let _ = (connection, database, client_session_id);
-        Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL connection.".to_string())
+        Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL or SQL Server connection.".to_string())
     }
     /// Execute a multi-statement SQL script, returning one result per statement.
     ///
@@ -1826,8 +1837,8 @@ impl DbxBackend for LocalBackend {
         database: &str,
         client_session_id: &str,
     ) -> Result<Arc<TransactionOwner>, String> {
-        if !native_mysql_transaction_connection(connection) {
-            return Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL connection."
+        if !native_transaction_connection(connection) {
+            return Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL or SQL Server connection."
                 .to_string());
         }
         let lifecycle = self.state.connection_lifecycle_snapshot(&connection.id);
@@ -1839,7 +1850,27 @@ impl DbxBackend for LocalBackend {
         let pool_database = (!database.trim().is_empty()).then_some(database);
         let pool_key =
             self.state.get_or_create_pool_for_session(&connection.id, pool_database, Some(client_session_id)).await?;
-        let pool = match self.state.pool_handle(&pool_key).await {
+        let mut owner_config = self.transaction_owner_config;
+        owner_config.operation_timeout = transaction_operation_timeout(connection, owner_config.operation_timeout);
+        let pool = self.state.pool_handle(&pool_key).await;
+        if connection.db_type == DatabaseType::SqlServer {
+            // A native SQL Server pool is one Arc<Mutex<Client>>. Remove it
+            // from routing and stop its keepalive before taking ownership.
+            // Dropping the client now guarantees a physical disconnect.
+            let isolated =
+                self.state.close_client_session_pool(&connection.id, pool_database, client_session_id).await?;
+            let Some(dbx_core::connection::PoolKind::SqlServer(client)) = pool.filter(|_| isolated) else {
+                return Err("TRANSACTION_UNSUPPORTED: a dedicated native SQL Server connection is required.".into());
+            };
+            let io = tokio::time::timeout(dbx_core::db::connection_timeout(), async {
+                SqlServerTransactionIo::new(client.lock_owned().await, database).await
+            })
+            .await
+            .map_err(|_| "SQL Server transaction session initialization timed out.".to_string())??;
+            let owner = TransactionOwner::spawn_with_resource_permit(io, owner_config, resource_permit);
+            return self.finalize_transaction_owner(&connection.id, lifecycle, owner).await;
+        }
+        let pool = match pool {
             Some(dbx_core::connection::PoolKind::Mysql(pool, dbx_core::connection::MysqlMode::Normal)) => pool,
             _ => {
                 let _ = self.state.close_client_session_pool(&connection.id, pool_database, client_session_id).await;
@@ -1855,8 +1886,6 @@ impl DbxBackend for LocalBackend {
                 return Err(format!("Failed to acquire the fixed MySQL session connection: {error}"));
             }
         };
-        let mut owner_config = self.transaction_owner_config;
-        owner_config.operation_timeout = transaction_operation_timeout(connection, owner_config.operation_timeout);
         let owner = TransactionOwner::spawn_with_resource_permit(
             MysqlTransactionIo::new(
                 conn,
@@ -3494,6 +3523,7 @@ fn query_result(columns: Vec<String>, rows: Vec<Vec<Value>>, affected_rows: u64)
         column_sortables: Vec::new(),
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows,
         affected_rows,
@@ -4460,6 +4490,83 @@ mod tests {
         .unwrap();
         assert_eq!(connection.db_type, DatabaseType::Solr);
         assert_eq!(connection.port, 8983);
+    }
+
+    // Configure DBX_LIVE_SQLSERVER_TRANSACTION_JSON with a ConnectionConfig for
+    // an isolated writable test database. One unique dbo table is created and
+    // dropped. A second physical connection verifies persistence and lock release.
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_TRANSACTION_JSON for a disposable SQL Server database"]
+    async fn sqlserver_live_transaction_owner_round_trip() {
+        use crate::transaction::{TransactionOutcome, TransactionState};
+        use dbx_core::persistence::secret_codec::SecretKeyPolicy;
+
+        async fn run(owner: &Arc<TransactionOwner>, sql: &str) -> Vec<Vec<Value>> {
+            owner.acquire().await.unwrap().query(sql, None).await.unwrap().result.rows
+        }
+
+        let config = std::env::var("DBX_LIVE_SQLSERVER_TRANSACTION_JSON").unwrap();
+        let mut connection: ConnectionConfig = serde_json::from_str(&config).unwrap();
+        assert_eq!(connection.db_type, DatabaseType::SqlServer);
+        let database = connection.database.clone().filter(|name| !name.is_empty()).unwrap();
+        connection.query_timeout_secs = 10;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dbx.db");
+        let storage = Storage::open_with_secret_key_policy(&path, SecretKeyPolicy::ManagedDataDir).await.unwrap();
+        storage.add_connection_for_mcp(connection.clone()).await.unwrap();
+        drop(storage);
+        let mut backend = LocalBackend::open(&path).await.unwrap();
+        let observer = backend.open_transaction_owner(&connection, &database, "observer").await.unwrap();
+        let table = format!("dbo.dbx_test_{}", uuid::Uuid::new_v4().simple());
+        run(&observer, &format!("CREATE TABLE {table} (v INT NOT NULL PRIMARY KEY)")).await;
+        let cleanup = format!("DROP TABLE {table}");
+        let check = observer.clone();
+        let exercise = tokio::spawn(async move {
+            let owner = backend.open_transaction_owner(&connection, &database, "writer").await.unwrap();
+            let status = "SELECT @@SPID, @@TRANCOUNT, XACT_STATE()";
+            let spid = run(&owner, status).await[0][0].clone();
+            assert_ne!(run(&check, status).await[0][0], spid);
+            let insert = format!("INSERT INTO {table} (v) VALUES (1)");
+            let values = format!("SELECT v FROM {table}");
+            let column =
+                format!("SELECT name FROM sys.columns WHERE object_id=OBJECT_ID('{table}') AND name='test_col'");
+
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            run(&owner, &insert).await;
+            assert_eq!(run(&owner, &values).await[0][0], 1);
+            run(&owner, &format!("ALTER TABLE {table} ADD test_col INT NULL")).await;
+            assert_eq!(run(&owner, &column).await[0][0], "test_col");
+            assert_eq!(run(&owner, status).await[0], [spid, json!(1), json!(1)]);
+            owner.acquire().await.unwrap().rollback().await.unwrap();
+            assert!(run(&check, &values).await.is_empty());
+            assert!(run(&check, &column).await.is_empty());
+
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            run(&owner, &insert).await;
+            owner.acquire().await.unwrap().commit().await.unwrap();
+            assert_eq!(run(&check, &values).await[0][0], 1);
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            let duplicate = owner.acquire().await.unwrap().query(&insert, None).await.unwrap_err();
+            assert_eq!(duplicate.state, TransactionState::Active);
+            assert_eq!(run(&owner, status).await[0][1], 1);
+            let update = format!("UPDATE {table} SET v=2");
+            run(&owner, &update).await;
+            assert_eq!(owner.close().await.unwrap().outcome, Some(TransactionOutcome::RolledBack));
+            assert_eq!(run(&check, &values).await[0][0], 1);
+
+            backend.transaction_owner_config.idle_ttl = Duration::from_secs(1);
+            let idle = backend.open_transaction_owner(&connection, &database, "expiry").await.unwrap();
+            idle.acquire().await.unwrap().begin().await.unwrap();
+            run(&idle, &update).await;
+            tokio::time::timeout(Duration::from_secs(15), idle.wait_closed()).await.unwrap();
+            assert_eq!(idle.status().outcome, Some(TransactionOutcome::RolledBack));
+            assert_eq!(run(&check, &values).await[0][0], 1);
+            backend
+        })
+        .await;
+        run(&observer, &cleanup).await;
+        observer.close().await.unwrap();
+        exercise.unwrap();
     }
 
     #[test]

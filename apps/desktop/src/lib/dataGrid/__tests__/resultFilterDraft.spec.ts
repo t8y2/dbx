@@ -33,6 +33,19 @@ describe("query result WHERE drafts", () => {
     expect(resultFilterDraftSource(source, "postgres")).toBeUndefined();
   });
 
+  it.each(["SELECT name FROM users WITH (NOLOCK)", "SELECT u.name FROM dbo.users AS u WITH /* hint */ (INDEX(ix_name), ROWLOCK)"])("keeps SQL Server table hints inside the draft: %s", (sql) => {
+    const source = resultFilterDraftSource(result(sql), "sqlserver");
+    expect(source).toBe(sql);
+    expect(resultFilterDraftSql(source!, ["[name] IS NULL"])).toBe(`SELECT * FROM (\n${sql}\n) dbx_filtered_result\nWHERE ([name] IS NULL)`);
+  });
+
+  it.each(["WITH c AS (SELECT name FROM users) SELECT name FROM c", "SELECT name FROM users WITH (NOLOCK) ORDER BY name", "SELECT name FROM users WITH (NOLOCK) OPTION (RECOMPILE)", "SELECT name INTO backup FROM users WITH (NOLOCK)"])(
+    "still rejects unsafe or incompatible SQL Server clauses: %s",
+    (sql) => {
+      expect(resultFilterDraftSource(result(sql), "sqlserver")).toBeUndefined();
+    },
+  );
+
   it("does not wrap incompatible dialect clauses or incomplete conditions", () => {
     expect(resultFilterDraftSource(result("SELECT name FROM t ORDER BY name"), "sqlserver")).toBeUndefined();
     expect(resultFilterDraftSource(result("SELECT name FROM t FORMAT JSONCompact"), "clickhouse")).toBeUndefined();

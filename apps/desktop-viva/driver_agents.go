@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,12 +69,12 @@ func (w *workspace) declareJava(narrow bool) {
 	ui.Column().FillWidth().Shrink(0).Pad(16).Gap(12).Radius(10).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			settingLabel("Java Runtime")
-			mode, box := choose("Java Runtime", firstText(s.draft.Mode, "managed"), options{{"managed", "DBX managed JRE"}, {"system", "System java"}, {"custom", "Custom path"}})
+			mode, box := choose("Java Runtime", firstText(s.draft.Mode, "managed"), words{{"managed", "DBX managed JRE"}, {"system", "System java"}, {"custom", "Custom path"}}.options())
 			box.FontSize(12).Shrink(0)
 			s.draft.Mode = mode
 			submitted := false
 			if mode == "custom" {
-				submitted = ui.TextField(&s.draft.Path, "Custom path", "/path/to/java or /path/to/jdk").FontSize(12).Height(32).Basis(0).Grow(1).MinWidth(0).Submitted()
+				submitted = ui.TextField(&s.draft.Path, tr("Custom path"), tr("/path/to/java or /path/to/jdk")).FontSize(12).Height(32).Basis(0).Grow(1).MinWidth(0).Submitted()
 				if driverButton("Choose", outlineButton, &lucide.FolderOpen, 32).Clicked() {
 					ui.After(w.chooseJava)
 				}
@@ -84,7 +83,7 @@ func (w *workspace) declareJava(narrow bool) {
 				if mode == "system" {
 					about = "Resolve java from JAVA_HOME first, then PATH."
 				}
-				ui.Text(about).FontSize(12).Color(mutedInk).Ellipsis().Basis(0).Grow(1).MinWidth(0)
+				ui.Text(tr(about)).FontSize(12).Color(mutedInk).Ellipsis().Basis(0).Grow(1).MinWidth(0)
 			}
 			label := "Save"
 			if s.saving {
@@ -114,7 +113,7 @@ func (w *workspace) declareJava(narrow bool) {
 func (w *workspace) declareJavaRuntime(key string, present bool) {
 	s := &w.drivers
 	ui.Row().FillWidth().Height(52).PadX(12).Gap(12).Items(ui.Center).Children(func() {
-		ui.Text("JRE " + key + " Runtime").FontSize(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+		ui.Text(trf("JRE %s Runtime", key)).FontSize(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 		ui.Spacer()
 		if size := s.usage.java(key); size > 0 {
 			driverBadge(storedSize(size), muted, mutedInk)
@@ -124,7 +123,7 @@ func (w *workspace) declareJavaRuntime(key string, present bool) {
 			ui.Icon(lucide.Check).Size(16, 16).Color(installedInk)
 			label, icon, kind = "Reinstall", &lucide.RotateCcw, outlineButton
 		} else {
-			ui.Text("Not installed").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Not installed")).FontSize(12).Color(mutedInk)
 		}
 		free := s.work == noDriverWork
 		if s.work == installingJava && s.of == key {
@@ -142,7 +141,7 @@ func (w *workspace) declareJavaRuntime(key string, present bool) {
 					w.warn(err.Error())
 					return
 				}
-				w.say("JRE " + key + " uninstalled")
+				w.say(trf("JRE %s uninstalled", key))
 			})
 		}
 	})
@@ -151,10 +150,10 @@ func (w *workspace) declareJavaRuntime(key string, present bool) {
 func (w *workspace) installJava(key string) {
 	w.workOn(installingJava, key, "drivers.installJava", map[string]string{"driver": key}, func(failure string, _ bool) {
 		if failure != "" {
-			w.warn("Failed to reinstall JRE " + key + ": " + failure)
+			w.warn(trf("Failed to reinstall JRE %s: %s", key, failure))
 			return
 		}
-		w.say("JRE " + key + " reinstalled")
+		w.say(trf("JRE %s reinstalled", key))
 	})
 }
 
@@ -177,11 +176,11 @@ func (w *workspace) useJava() {
 		err := w.core.call("drivers.useJava", config, &used)
 		return func() {
 			if s.saving = false; err != nil {
-				w.warn("Failed to save Java runtime settings: " + err.Error())
+				w.warn(trf("Failed to save Java runtime settings: %s", err.Error()))
 				return
 			}
 			s.Java, s.draft = used, used
-			w.say("Java runtime settings saved")
+			w.say(tr("Java runtime settings saved"))
 			w.readDrivers(false)
 		}
 	})
@@ -193,7 +192,7 @@ func (s *driverStore) declareFilter(narrow bool) {
 		row = ui.Column().FillWidth().Shrink(0).Gap(8)
 	}
 	row.Children(func() {
-		field := ui.TextField(&s.search, "Search driver name, type, version...", "Search driver name, type, version...").Icon(lucide.Search).Height(32)
+		field := ui.TextField(&s.search, tr("Search driver name, type, version..."), tr("Search driver name, type, version...")).Icon(lucide.Search).Height(32)
 		if narrow {
 			field.FillWidth()
 		} else {
@@ -206,7 +205,7 @@ func (s *driverStore) declareFilter(narrow bool) {
 			}
 		}
 		ui.Row().Height(34).Pad(2).Shrink(0).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-			for i, label := range []string{"All " + strconv.Itoa(len(s.Drivers)), "Installed " + strconv.Itoa(installed), "Available " + strconv.Itoa(len(s.Drivers)-installed)} {
+			for i, label := range []string{trf("All %s", strconv.Itoa(len(s.Drivers))), trf("Installed %s", strconv.Itoa(installed)), trf("Available %s", strconv.Itoa(len(s.Drivers)-installed))} {
 				status := driverStatus(i)
 				ui.KeyInt(i)
 				tint, weight := mutedInk, gfx.WeightRegular
@@ -231,7 +230,7 @@ func (s *driverStore) declareCategories(narrow bool) {
 	if narrow {
 		area.FillWidth().Height(44).WheelSideways()
 	} else {
-		area.Width(158).FillHeight()
+		area.Width(158 + min(max(wider("Docs/Cache/Search"), 0), 60)).FillHeight()
 	}
 	area.Children(func() {
 		row := ui.Column().FillWidth().Gap(4).PadSides(2, 14, 2, 2)
@@ -255,7 +254,7 @@ func (s *driverStore) declareCategories(narrow bool) {
 
 func (s *driverStore) declareCategory(key, title string, narrow bool) {
 	tint, weight := mutedInk, gfx.WeightRegular
-	button := ui.ButtonBase(title).Height(36).PadLeft(12).PadRight(4).Items(ui.Center).Justify(ui.Start).Radius(4).Shrink(0).Focus(focusLook())
+	button := ui.ButtonBase(tr(title)).Height(36).PadLeft(12).PadRight(4).Items(ui.Center).Justify(ui.Start).Radius(4).Shrink(0).Focus(focusLook())
 	if !narrow {
 		button.FillWidth()
 	}
@@ -265,7 +264,7 @@ func (s *driverStore) declareCategory(key, title string, narrow bool) {
 	} else {
 		button.Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.7)))
 	}
-	button.Children(func() { ui.Text(title).FontSize(14).Weight(float32(weight)).Color(tint) })
+	button.Children(func() { ui.Text(tr(title)).FontSize(14).Weight(float32(weight)).Color(tint) })
 	if button.Clicked() {
 		s.category, s.search = key, ""
 	}
@@ -276,18 +275,18 @@ func (w *workspace) declareOutdated(outdated []*driver) {
 	ui.Scroll().FillWidth().Shrink(1).MaxHeight(260).Radius(10).Border(1, hairline).Children(func() {
 		ui.Row().FillWidth().PadX(16).PadY(10).Gap(12).Items(ui.Center).Shrink(0).Background(outdatedFill.WithAlpha(0.1)).Children(func() {
 			ui.Column().Basis(0).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(fmt.Sprintf("Updates Available (%d)", len(outdated))).FontSize(14).LineHeight(20).Weight(gfx.WeightSemibold).Color(ink)
-				ui.Wrap("New versions are available for the drivers below. Update to get the latest features and fixes.").FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Text(trf("Updates Available (%d)", len(outdated))).FontSize(14).LineHeight(20).Weight(gfx.WeightSemibold).Color(ink)
+				ui.Wrap(tr("New versions are available for the drivers below. Update to get the latest features and fixes.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			})
 			upgrading := s.work == upgradingDrivers
 			label, icon := "Upgrade all", &lucide.Download
 			if upgrading {
-				label, icon = fmt.Sprintf("Upgrading (%d/%d)", s.done, s.total), nil
+				label, icon = trf("Upgrading (%d/%d)", s.done, s.total), nil
 			}
 			if (upgrading || s.status.upgradesAll(s.Drivers)) && enabled(driverButton(label, primaryButton, icon, 28), s.work == noDriverWork).Clicked() {
 				w.upgradeDrivers()
 			}
-			if upgrading && squareButton("Cancel batch upgrade", lucide.X).Size(28, 28).Clicked() {
+			if upgrading && squareButton(tr("Cancel batch upgrade"), lucide.X).Size(28, 28).Clicked() {
 				s.stop()
 			}
 		})
@@ -350,7 +349,7 @@ func (w *workspace) declareDriverList(outdated, rest []*driver, query string) {
 					continue
 				}
 				ui.Key("found in " + category.key)
-				ui.Text(category.title).FontSize(14).Weight(gfx.WeightMedium).Color(mutedInk).MarginLeft(16)
+				ui.Text(tr(category.title)).FontSize(14).Weight(gfx.WeightMedium).Color(mutedInk).MarginLeft(16)
 				list(group, (*driver).category)
 			}
 		})
@@ -360,12 +359,12 @@ func (w *workspace) declareDriverList(outdated, rest []*driver, query string) {
 // nothingHere is a list without a driver to show, with a way back to all of them.
 func nothingHere(text, about string, s *driverStore) {
 	ui.Column().FillWidth().PadY(48).Gap(12).Items(ui.Center).Children(func() {
-		message := ui.Text(text).FontSize(14).Color(mutedInk)
+		message := ui.Text(tr(text)).FontSize(14).Color(mutedInk)
 		if about == "" {
 			return
 		}
 		message.Color(ink).Weight(gfx.WeightMedium)
-		smallText(about)
+		smallText(tr(about))
 		if driverButton("Show all drivers", outlineButton, noIcon, 28).Clicked() {
 			s.status = allDrivers
 		}
@@ -423,18 +422,18 @@ func (w *workspace) declareDriverHead(d *driver, category string) {
 	ui.Row().Basis(0).Grow(1).MinWidth(0).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(d.Label).FontSize(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 		if d.Installed {
-			driverBadge("Installed", installedFill.WithAlpha(0.15), installedInk)
+			driverBadge(tr("Installed"), installedFill.WithAlpha(0.15), installedInk)
 		}
 	})
 	ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 		if category != "" {
-			driverBadge(category, muted, mutedInk)
+			driverBadge(tr(category), muted, mutedInk)
 		}
 		switch {
 		case d.NeedsJava && d.Java != "" && d.Java != "21":
-			driverBadge("JRE "+d.Java, otherJavaInk.WithAlpha(0.1), otherJavaInk)
+			driverBadge(trf("JRE %s", d.Java), otherJavaInk.WithAlpha(0.1), otherJavaInk)
 		case d.NeedsJava && d.Java != "":
-			driverBadge("JRE "+d.Java, muted, mutedInk)
+			driverBadge(trf("JRE %s", d.Java), muted, mutedInk)
 		}
 		switch {
 		case d.Installed:
@@ -446,9 +445,9 @@ func (w *workspace) declareDriverHead(d *driver, category string) {
 			driverBadge("v"+d.Version, muted, mutedInk)
 		}
 		if d.Size > 0 {
-			size := fmt.Sprintf("%.0f KB", float64(d.Size)/1024)
+			size := trf("%.0f KB", float64(d.Size)/1024)
 			if d.Size >= 1024*1024 {
-				size = fmt.Sprintf("%.1f MB", float64(d.Size)/1024/1024)
+				size = trf("%.1f MB", float64(d.Size)/1024/1024)
 			}
 			driverBadge(size, muted, mutedInk)
 		}
@@ -503,11 +502,11 @@ func (w *workspace) declareDriverActionsOf(d *driver) {
 			w.cancelDriver(d.Key)
 		}
 	case wants && s.queued(d.Key):
-		button := ui.ButtonBase("Queued").Height(28).PadX(10).Gap(8).Items(ui.Center).Radius(6).Border(1, installedFill.WithAlpha(0.3)).Background(installedFill.WithAlpha(0.1)).
+		button := ui.ButtonBase(tr("Queued")).Height(28).PadX(10).Gap(8).Items(ui.Center).Radius(6).Border(1, installedFill.WithAlpha(0.3)).Background(installedFill.WithAlpha(0.1)).
 			Hover(ui.Look{}.Background(installedFill.WithAlpha(0.15))).Focus(focusLook())
 		button.Children(func() {
 			ui.Icon(lucide.Clock3).Size(14, 14).Color(installedInk)
-			ui.Text("Queued").FontSize(12).Weight(gfx.WeightMedium).Color(installedInk)
+			ui.Text(tr("Queued")).FontSize(12).Weight(gfx.WeightMedium).Color(installedInk)
 		})
 		if enabled(button, idle).Clicked() {
 			key := d.Key
@@ -550,10 +549,10 @@ func (w *workspace) importDriver(key string) {
 	}
 	w.doWork(importingDriver, key, "drivers.import", map[string]string{"driver": key, "path": path}, new(any), func(err error) {
 		if err != nil {
-			w.warn(fmt.Sprintf("Failed to import %s driver: %s", label, err))
+			w.warn(trf("Failed to import %s driver: %s", label, err))
 			return
 		}
-		w.say(label + " driver imported")
+		w.say(trf("%s driver imported", label))
 	})
 }
 
@@ -571,14 +570,14 @@ func (w *workspace) importPackage(path string) {
 		result := s.result.Imported
 		w.readJDBC(false)
 		if failure != "" || result == nil {
-			w.warn("Offline import failed: " + failure)
+			w.warn(trf("Offline import failed: %s", failure))
 			return
 		}
 		switch message := result.message(s.label); {
 		case len(result.Failures) > 0:
-			w.warn(message)
+			w.warn(tr(message))
 		default:
-			w.say(message)
+			w.say(tr(message))
 		}
 	})
 }
@@ -592,13 +591,13 @@ func (r *driverImport) message(label func(string) string) string {
 		if first.Java {
 			item = "JRE " + first.Key
 		}
-		return fmt.Sprintf("Offline import finished with problems: %d item(s) failed, installed %d JRE(s) and %d driver(s). %s: %s", len(r.Failures), r.Runtimes, r.Drivers, item, first.Error)
+		return trf("Offline import finished with problems: %d item(s) failed, installed %d JRE(s) and %d driver(s). %s: %s", len(r.Failures), r.Runtimes, r.Drivers, item, first.Error)
 	case r.Runtimes > 0 && r.Drivers > 0:
-		return fmt.Sprintf("Offline import complete. Installed %d JRE(s) and %d driver(s).", r.Runtimes, r.Drivers)
+		return trf("Offline import complete. Installed %d JRE(s) and %d driver(s).", r.Runtimes, r.Drivers)
 	case r.Runtimes > 0:
-		return fmt.Sprintf("Offline import complete. Installed %d JRE(s).", r.Runtimes)
+		return trf("Offline import complete. Installed %d JRE(s).", r.Runtimes)
 	}
-	return fmt.Sprintf("Offline import complete. Installed %d driver(s).", r.Drivers)
+	return trf("Offline import complete. Installed %d driver(s).", r.Drivers)
 }
 
 // driverBadge is a small text on a rounded ground.
@@ -611,7 +610,7 @@ func driverBadge(text string, fill, tint gfx.Color) {
 // progressRing is how far an installation is, in a circle.
 func progressRing(progress *driverProgress, doing string) {
 	percent := max(progress.percent(), 0)
-	title := firstText(progress.text(), doing)
+	title := firstText(progress.text(), tr(doing))
 	ui.Row().Hit(ui.ID(), title).Size(32, 32).Shrink(0).Center().Tooltip(title).Draw(func(d *ui.DrawContext) {
 		drawArc(d, 1, installedInk.WithAlpha(0.2))
 		if percent > 0 {

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-
 	"github.com/vivaui/viva/ui"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
@@ -99,8 +97,8 @@ func (w *workspace) declareBatchTest() {
 	}
 	ui.Key("test connections")
 	stop, finish := false, false
-	dismissed, closed := dialog{title: "Test connections", width: 520, asks: batch.running}.declare(func() {
-		describe(fmt.Sprintf("Tested %d of %d connections", done, len(batch.rows)))
+	dismissed, closed := dialog{title: tr("Test connections"), width: 520, asks: batch.running}.declare(func() {
+		describe(trf("Tested %d of %d connections", done, len(batch.rows)))
 		ui.Scroll().FillWidth().MaxHeight(429).Radius(6).Border(1, hairline).Children(func() {
 			ui.Column().FillWidth().Children(func() {
 				for i := range batch.rows {
@@ -145,7 +143,7 @@ func (r *batchRow) declare(line bool) {
 				case batchSkipped:
 					text = "Not tested"
 				}
-				ui.Text(text).FontSize(12).Color(tint)
+				ui.Text(tr(text)).FontSize(12).Color(tint)
 			})
 		})
 		if r.failure != "" {

@@ -34,16 +34,16 @@ type serverNotice struct {
 }
 
 func (n serverNotice) text() string {
-	at := fmt.Sprintf("%s:%d", n.Host, n.Port)
+	text := "SSH host key verification failed for %s:%d."
 	switch n.Kind {
 	case "Changed":
-		return "Host key for " + at + " changed — this may indicate a man-in-the-middle attack. Remove the old entry and reconnect only if you expect this change."
+		text = "Host key for %s:%d changed — this may indicate a man-in-the-middle attack. Remove the old entry and reconnect only if you expect this change."
 	case "Rejected":
-		return "You rejected the host key for " + at + "; the connection was aborted and no credentials were sent."
+		text = "You rejected the host key for %s:%d; the connection was aborted and no credentials were sent."
 	case "LearnFailed":
-		return "Could not save the host key for " + at + " — the host is trusted for this session only and you will be asked to verify it again next time."
+		text = "Could not save the host key for %s:%d — the host is trusted for this session only and you will be asked to verify it again next time."
 	}
-	return "SSH host key verification failed for " + at + "."
+	return fmt.Sprintf(text, n.Host, n.Port)
 }
 
 // serverQuestions are the questions that wait for the user, the first of which shows.
@@ -130,7 +130,7 @@ func (w *workspace) declareServerQuestion() {
 		if changed {
 			title = "Host fingerprint has changed"
 		}
-		dismissed, closed = dialog{title: title, asks: true, width: 510}.declare(func() {
+		dismissed, closed = dialog{title: tr(title), asks: true, width: 510}.declare(func() {
 			ui.Column().FillWidth().Gap(12).Children(func() { q.declareKey(question, changed) })
 		}, func() {
 			ui.Spacer()
@@ -150,10 +150,10 @@ func (w *workspace) declareServerQuestion() {
 			}
 		})
 	default:
-		dismissed, closed = dialog{title: "SSH Verification Required", asks: true, width: 440}.declare(func() {
+		dismissed, closed = dialog{title: tr("SSH Verification Required"), asks: true, width: 440}.declare(func() {
 			ui.Column().FillWidth().Gap(12).Children(func() {
-				paragraph(fmt.Sprintf("The SSH server at %s:%d requires additional verification.", question.Host, question.Port))
-				ui.Wrap(firstText(question.Prompt, "Enter the requested verification response.")).FontSize(14).Color(ink).FillWidth()
+				paragraph(trf("The SSH server at %s:%d requires additional verification.", question.Host, question.Port))
+				ui.Wrap(firstText(question.Prompt, tr("Enter the requested verification response."))).FontSize(14).Color(ink).FillWidth()
 				answer := q.fields.secret(&q.code, "Verification code", "Enter verification code").AutoFocus()
 				if answer.Submitted() && q.code != "" {
 					w.answer(question, map[string]string{"Secret": q.code})
@@ -173,7 +173,7 @@ func (w *workspace) declareServerQuestion() {
 }
 
 func paragraph(text string) {
-	ui.Wrap(text).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	ui.Wrap(tr(text)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 }
 
 func (q *serverQuestions) declareKey(question serverQuestion, changed bool) {
@@ -187,21 +187,21 @@ func (q *serverQuestions) declareKey(question serverQuestion, changed bool) {
 		ui.Column().FillWidth().Pad(12).Gap(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(content)
 	}
 	if changed {
-		paragraph(fmt.Sprintf("The saved fingerprint for %s does not match the current server.", question.Host))
+		paragraph(trf("The saved fingerprint for %s does not match the current server.", question.Host))
 		frame(func() {
-			key(question.KeyType+" fingerprint is SHA256:", question.Key)
-			key("Saved fingerprint", question.KnownKey)
+			key(trf("%s fingerprint is SHA256:", question.KeyType), question.Key)
+			key(tr("Saved fingerprint"), question.KnownKey)
 		})
 		paragraph("Continue only if you are sure this host has actually changed.")
 		return
 	}
-	paragraph(fmt.Sprintf("The authenticity of host '%s:%d' could not be established. To protect against man-in-the-middle attacks, verify the host key fingerprint with your server administrator before continuing.", question.Host, question.Port))
+	paragraph(trf("The authenticity of host '%s:%d' could not be established. To protect against man-in-the-middle attacks, verify the host key fingerprint with your server administrator before continuing.", question.Host, question.Port))
 	frame(func() {
-		key("Key type", question.KeyType)
-		key("Fingerprint", question.Key)
+		key(tr("Key type"), question.KeyType)
+		key(tr("Fingerprint"), question.Key)
 	})
 	ui.Row().Gap(8).Items(ui.Center).Children(func() {
-		box := ui.Checkbox(&q.remember, "Trust this host (remember this key for future connections)").Size(16, 16)
-		ui.Text("Trust this host (remember this key for future connections)").FontSize(14).Color(ink).LabelFor(box.N().ID)
+		box := ui.Checkbox(&q.remember, tr("Trust this host (remember this key for future connections)")).Size(16, 16)
+		ui.Text(tr("Trust this host (remember this key for future connections)")).FontSize(14).Color(ink).LabelFor(box.N().ID)
 	})
 }

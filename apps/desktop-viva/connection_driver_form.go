@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -80,8 +79,8 @@ func (w *workspace) declareDriverHint(before, after, driver string) {
 			}
 		}
 		words(before)
-		link := ui.ButtonBase("Driver Manager").Focus(focusLook()).Children(func() {
-			ui.Text("Driver Manager").FontSize(12).LineHeight(20).Color(primaryInk)
+		link := ui.ButtonBase(tr("Driver Manager")).Focus(focusLook()).Children(func() {
+			ui.Text(tr("Driver Manager")).FontSize(12).LineHeight(20).Color(primaryInk)
 		}).Draw(func(d *ui.DrawContext) {
 			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 4, Width: d.Rect.Width, Height: 1}, primaryInk)
 		})
@@ -105,7 +104,7 @@ func segments(label, value string, from options) string {
 			} else if segment.State().Hovered {
 				tint = ink
 			}
-			segment.Children(func() { ui.Text(option.name).FontSize(14).Color(tint).Ellipsis() })
+			segment.Children(func() { ui.Text(tr(option.name)).FontSize(14).Color(tint).Ellipsis() })
 		}
 	})
 	return value
@@ -148,14 +147,14 @@ func (d *connectionDialog) declareIgnite() {
 		ui.Row().FillWidth().Gap(8).Children(func() {
 			for _, version := range []struct{ profile, name string }{{"ignite", "Ignite 2.x"}, {"ignite3", "Ignite 3.x"}} {
 				ui.Key(version.profile)
-				card := ui.ButtonBase(version.name).Basis(0).Grow(1).Height(42).PadX(13).Items(ui.Center).Justify(ui.Start).Radius(6).Border(1, hairline).Focus(focusLook())
+				card := ui.ButtonBase(tr(version.name)).Basis(0).Grow(1).Height(42).PadX(13).Items(ui.Center).Justify(ui.Start).Radius(6).Border(1, hairline).Focus(focusLook())
 				if d.kind.is(version.profile) {
 					card.Border(1, primaryInk).Background(primaryInk.WithAlpha(0.05)).Shadow(gfx.ShadowSM)
 				} else {
 					card.Background(paper).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5)))
 				}
 				card.Children(func() {
-					ui.Text(version.name).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+					ui.Text(tr(version.name)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 				})
 				if card.Clicked() && !d.kind.is(version.profile) {
 					d.changeMode(kindByProfile(version.profile))
@@ -204,7 +203,7 @@ func (d *connectionDialog) declareDriverMode() {
 	if config.customDriver() || config.DatabaseType == "sqlserver" && config.legacySQLServer() {
 		now = mode.from[1].value
 	}
-	basicGrid.row("Driver", func() {
+	basicGrid.row(tr("Driver"), func() {
 		chosen := choices(now, mode.about, mode.from)
 		if chosen == now {
 			return
@@ -232,9 +231,9 @@ func (w *workspace) declareAddress() {
 	if kind.isType("oracle") && config.oracleMode() == oracleTNS {
 		return
 	}
-	grid.row("Host", func() {
+	grid.row(tr("Host"), func() {
 		ui.Row().FillWidth().Gap(16).Children(func() {
-			ui.TextField(&config.Host, "Host", "").Basis(0).Grow(2.11)
+			ui.TextField(&config.Host, tr("Host"), "").Basis(0).Grow(2.11)
 			d.number("port", "Port", &config.Port).Basis(0).Grow(1)
 		})
 	})
@@ -254,7 +253,7 @@ func (d *connectionDialog) declareServerName() {
 	case "gbase8s":
 		basicGrid.tall("GBASEDBTSERVER", func() {
 			lineField(&config.GBaseServer, "GBASEDBTSERVER", "gbase01")
-			hint("Must match the server DBSERVERNAME or DBSERVERALIASES.")
+			hint(tr("Must match the server DBSERVERNAME or DBSERVERALIASES."))
 		})
 	case "informix":
 		basicGrid.row("INFORMIXSERVER", func() { lineField(&config.InformixServer, "INFORMIXSERVER", "ol_informix1170") })
@@ -266,21 +265,21 @@ func (d *connectionDialog) declareDatabase() {
 	if !kind.hasDatabase() {
 		return
 	}
-	label, placeholder := "Database", "Optional"
+	label, placeholder := "Database", tr("Optional")
 	switch {
 	case kind.isType("oracle") && config.oracleMode() == oracleTNS:
-		label, placeholder = "Network Alias", "Alias from tnsnames.ora"
+		label, placeholder = "Network Alias", tr("Alias from tnsnames.ora")
 	case kind.isType("oracle"):
-		label, placeholder = "Service/SID", "Optional, defaults to ORCL"
+		label, placeholder = "Service/SID", tr("Optional, defaults to ORCL")
 	case kind.isType("h2"):
-		placeholder = "Optional, defaults to test"
+		placeholder = tr("Optional, defaults to test")
 	case kind.needsDatabase() != "":
-		placeholder = "Required, enter an existing database"
+		placeholder = tr("Required, enter an existing database")
 	case kind.defaultDatabase != "":
-		placeholder = "Optional, defaults to " + kind.defaultDatabase
+		placeholder = trf("Optional, defaults to %s", kind.defaultDatabase)
 	}
 	if !kind.isType("saphana") {
-		grid.row(label, func() { lineField(&config.Database, label, placeholder) })
+		grid.row(tr(label), func() { lineField(&config.Database, label, placeholder) })
 		return
 	}
 	given := hasParameter(strings.ReplaceAll(config.URLParams, ";", "&"), "databasename")
@@ -288,10 +287,10 @@ func (d *connectionDialog) declareDatabase() {
 		field := lineField(&config.Database, "Tenant database", placeholder)
 		if given {
 			field.Disabled(true)
-			hint("The databaseName connection parameter takes precedence. Remove it to enter the tenant database name here.")
+			hint(tr("The databaseName connection parameter takes precedence. Remove it to enter the tenant database name here."))
 			return
 		}
-		hint("To connect to a tenant, enter its database name (databaseName) here and use the SQL port configured on the server.")
+		hint(tr("To connect to a tenant, enter its database name (databaseName) here and use the SQL port configured on the server."))
 	})
 }
 
@@ -307,7 +306,7 @@ func (w *workspace) declareOwn() {
 			if lineField(typed, "CnosDB Tenant", "cnosdb"); strings.TrimSpace(*typed) != tenant {
 				config.setTenant(*typed)
 			}
-			hint("Multi-tenant isolation namespace, not the login username. Optional; defaults to cnosdb for open-source deployments.")
+			hint(tr("Multi-tenant isolation namespace, not the login username. Optional; defaults to cnosdb for open-source deployments."))
 		})
 	case d.kind.isType("spanner"):
 		d.declareSpanner()
@@ -328,7 +327,7 @@ func (w *workspace) declareOwn() {
 	if d.kind.isType("dameng") {
 		grid.tall("JVM system properties", func() {
 			d.multiline(&config.JavaOptions, "JVM system properties", "-Djava.net.preferIPv4Stack=true", 64)
-			hint("One -Dkey or -Dkey=value per line. Values with spaces do not need shell quotes.")
+			hint(tr("One -Dkey or -Dkey=value per line. Values with spaces do not need shell quotes."))
 		})
 	}
 	about := ""
@@ -369,7 +368,7 @@ func (f *fieldStates) text(name, value string) *string {
 func (d *connectionDialog) multiline(of *[]string, label, placeholder string, height float32) ui.Box {
 	text := strings.Join(*of, "\n")
 	before := text
-	area := ui.TextArea(&text, label, placeholder).FillWidth().Height(height)
+	area := ui.TextArea(&text, tr(label), placeholder).FillWidth().Height(height)
 	if text != before {
 		if *of = strings.Split(text, "\n"); text == "" {
 			*of = nil
@@ -380,8 +379,8 @@ func (d *connectionDialog) multiline(of *[]string, label, placeholder string, he
 
 func (d *connectionDialog) declareInitScript(placeholder, about string) {
 	basicGrid.tall("Init Script", func() {
-		ui.TextArea(&d.config.InitScript, "Init Script", placeholder).FillWidth().Height(76)
-		hint(about)
+		ui.TextArea(&d.config.InitScript, tr("Init Script"), tr(placeholder)).FillWidth().Height(76)
+		hint(tr(about))
 	})
 }
 
@@ -390,7 +389,7 @@ func (d *connectionDialog) declareCharset(label, name string, known []string, ab
 	config := &d.config
 	basicGrid.tall(label, func() {
 		value := queryParameter(config.URLParams, name)
-		from := options{{"", "Default"}}
+		from := options{{"", tr("Default")}}
 		if value != "" && !slices.Contains(known, value) {
 			known = append([]string{value}, known...)
 		}
@@ -403,7 +402,7 @@ func (d *connectionDialog) declareCharset(label, name string, known []string, ab
 				config.URLParams = setQueryParameter(config.URLParams, name, chosen)
 			}
 		})
-		hint(about)
+		hint(tr(about))
 	})
 }
 
@@ -414,8 +413,8 @@ func (d *connectionDialog) declareOracle() {
 			directory, _ := config.tnsAdmin()
 			before := directory
 			ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-				ui.TextField(&directory, "TNS_ADMIN", "Directory containing tnsnames.ora").Basis(0).Grow(1)
-				if squareButton("Select the TNS_ADMIN directory", lucide.FolderOpen).Clicked() {
+				ui.TextField(&directory, "TNS_ADMIN", tr("Directory containing tnsnames.ora")).Basis(0).Grow(1)
+				if squareButton(tr("Select the TNS_ADMIN directory"), lucide.FolderOpen).Clicked() {
 					chosen, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: "Select the TNS_ADMIN directory"})
 					if err == nil && chosen != "" {
 						directory = chosen
@@ -425,10 +424,10 @@ func (d *connectionDialog) declareOracle() {
 			if directory != before {
 				config.setTNSAdmin(directory)
 			}
-			hint("The DBX backend/Oracle agent reads this path. Desktop paths are local; Web and Docker paths are on the server.")
+			hint(tr("The DBX backend/Oracle agent reads this path. Desktop paths are local; Web and Docker paths are on the server."))
 		})
 	}
-	grid.row("Connection Mode", func() {
+	grid.row(tr("Connection Mode"), func() {
 		mode := config.oracleMode()
 		if chosen := segments("Connection Mode", mode, options{{oracleService, "Service Name"}, {oracleSID, "SID"}, {oracleTNS, "TNS"}}); chosen != mode {
 			config.OracleType = chosen
@@ -468,7 +467,7 @@ func (d *connectionDialog) declareLegacyCharset() {
 				break
 			}
 		}
-		from := options{{"", "Default (recommended)"}}
+		from := options{{"", tr("Default (recommended)")}}
 		for _, charset := range []string{"ZHS16GBK", "ZHS32GB18030", "AL32UTF8", "ZHT16MSWIN950"} {
 			from = append(from, struct{ value, name string }{charset, charset})
 		}
@@ -479,14 +478,14 @@ func (d *connectionDialog) declareLegacyCharset() {
 				config.URLParams = setQueryParameter(rest, name, chosen)
 			}
 		})
-		hint("Only for legacy text in US7ASCII databases. Use the Thin driver and select the encoding verified from the original data.")
+		hint(tr("Only for legacy text in US7ASCII databases. Use the Thin driver and select the encoding verified from the original data."))
 	})
 }
 
 func (d *connectionDialog) declareSpanner() {
 	config, grid := &d.config, basicGrid
 	grid.row("", func() {
-		hint("Leave the host empty for Google Cloud. For the local emulator, set the host to localhost with port 9010; plaintext gRPC is enabled automatically for loopback hosts.")
+		hint(tr("Leave the host empty for Google Cloud. For the local emulator, set the host to localhost with port 9010; plaintext gRPC is enabled automatically for loopback hosts."))
 	})
 	const names, path = "Resource IDs", "Resource path"
 	if d.spanner == "" {
@@ -494,23 +493,23 @@ func (d *connectionDialog) declareSpanner() {
 			d.spanner = path
 		}
 	}
-	grid.row("Connection Mode", func() { d.spanner = segments("Connection Mode", d.spanner, options{{names, names}, {path, path}}) })
+	grid.row(tr("Connection Mode"), func() { d.spanner = segments("Connection Mode", d.spanner, options{{names, names}, {path, path}}) })
 	if d.spanner == path {
-		grid.row(path, func() {
+		grid.row(tr(path), func() {
 			lineField(&config.Database, path, "projects/my-project/instances/my-instance/databases/my-database")
 		})
 	} else {
 		parts := spannerNames(config.Database)
 		before := parts
 		for i, label := range []string{"Project ID", "Instance ID", "Database ID"} {
-			grid.row(label, func() { lineField(&parts[i], label, []string{"my-project", "my-instance", "my-database"}[i]) })
+			grid.row(tr(label), func() { lineField(&parts[i], label, tr([]string{"my-project", "my-instance", "my-database"}[i])) })
 		}
 		if parts != before {
 			config.Database = spannerDatabase(parts)
 		}
 	}
 	grid.row("", func() {
-		hint("Authentication uses Application Default Credentials. To use a service account key file, add credentials=/path/key.json to URL Params.")
+		hint(tr("Authentication uses Application Default Credentials. To use a service account key file, add credentials=/path/key.json to URL Params."))
 	})
 }
 
@@ -529,7 +528,7 @@ func (d *connectionDialog) declareHive() {
 	case impala && ldap:
 		mode = password
 	}
-	grid.row("Auth", func() {
+	grid.row(tr("Auth"), func() {
 		from := options{{none, none}, {kerberos, kerberos}}
 		if impala {
 			from = options{{none, none}, {password, password}, {kerberos, kerberos}}
@@ -549,27 +548,27 @@ func (d *connectionDialog) declareHive() {
 		}
 	})
 	if mode == none && impala && mechanism {
-		hint("The built-in Impala driver does not enable LDAP from AuthMech=3. For LDAP authentication, select LDAP above.")
+		hint(tr("The built-in Impala driver does not enable LDAP from AuthMech=3. For LDAP authentication, select LDAP above."))
 	}
 	if mode == kerberos {
 		example := "hive/_HOST@EXAMPLE.COM"
 		if impala {
 			example = "impala/_HOST@EXAMPLE.COM"
 		}
-		grid.row("Principal", func() { lineField(&login.principal, "Principal", example) })
+		grid.row(tr("Principal"), func() { lineField(&login.principal, "Principal", example) })
 		file := func(label, placeholder, browse string, value *string) {
-			grid.row(label, func() {
+			grid.row(tr(label), func() {
 				ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-					ui.TextField(value, label, placeholder).Basis(0).Grow(1)
-					d.browse(value, browse, true)
+					ui.TextField(value, tr(label), placeholder).Basis(0).Grow(1)
+					d.browse(value, tr(browse), true)
 				})
 			})
 		}
 		file("krb5.conf", "/etc/krb5.conf", "Choose krb5.conf", &login.krb5)
 		file("JAAS", "/etc/hive-jaas.conf", "Choose JAAS config", &login.jaas)
-		grid.row("Ticket Cache", func() { checkRow(&login.ticketCache, "Ticket Cache", "Set useSubjectCredsOnly=false") })
+		grid.row(tr("Ticket Cache"), func() { checkRow(&login.ticketCache, "Ticket Cache", "Set useSubjectCredsOnly=false") })
 		grid.tall("JVM Options", func() {
-			ui.TextArea(&login.options, "JVM Options", "-Dsun.security.krb5.debug=true").FillWidth().Height(64)
+			ui.TextArea(&login.options, tr("JVM Options"), "-Dsun.security.krb5.debug=true").FillWidth().Height(64)
 		})
 	}
 	if login != before {
@@ -589,16 +588,16 @@ func (w *workspace) declareFileDatabase() {
 	case "access":
 		placeholder = "/path/to/database.accdb"
 	}
-	grid.row("File Path", func() {
+	grid.row(tr("File Path"), func() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-			ui.TextField(&config.Host, "File Path", placeholder).Basis(0).Grow(1)
-			d.browse(&config.Host, "Browse", true)
+			ui.TextField(&config.Host, tr("File Path"), tr(placeholder)).Basis(0).Grow(1)
+			d.browse(&config.Host, tr("Browse"), true)
 			if kind.isType("duckdb") {
 				d.create(&config.Host, "Create DuckDB file", "database.duckdb")
 			}
 		})
 		if kind.isType("duckdb") {
-			hint("Use :memory: to create an in-memory SQLite or DuckDB database.")
+			hint(tr("Use :memory: to create an in-memory SQLite or DuckDB database."))
 		}
 	})
 	if kind.isType("duckdb") {
@@ -611,7 +610,7 @@ func (w *workspace) declareFileDatabase() {
 				config.DriverProfile = chosen
 			}
 			if profile == duckdbPreview {
-				caution("Databases created by DuckDB 2.0.1 use the 2.0 storage format, which 1.x cannot open, and some SQL syntax and defaults differ from 1.5.6. Existing database files stay readable.")
+				caution(trf("Databases created by DuckDB 2.0.1 use the 2.0 storage format, which 1.x cannot open, and some SQL syntax and defaults differ from %s. Existing database files stay readable.", "1.5.6"))
 			}
 		})
 		d.declareInitScript("INSTALL quack;\nLOAD quack;\nATTACH 'quack:host' AS remote (TOKEN '...');",
@@ -623,8 +622,8 @@ func (w *workspace) declareFileDatabase() {
 	if kind.isType("access") {
 		user, password, example = "User (optional)", "Password (optional)", ""
 	}
-	grid.row(user, func() { lineField(&config.Username, "User", example) })
-	grid.row(password, func() { d.secret(&config.Password, "Password", "") })
+	grid.row(tr(user), func() { lineField(&config.Username, "User", tr(example)) })
+	grid.row(tr(password), func() { d.secret(&config.Password, "Password", "") })
 	d.declareSavePassword()
 	if kind.isType("access") {
 		w.declareNeededDriver()
@@ -633,7 +632,7 @@ func (w *workspace) declareFileDatabase() {
 
 // create is the button that names a file that does not have to be there.
 func (d *connectionDialog) create(value *string, name, suggested string) {
-	if !squareButton(name, lucide.FilePlus2).Clicked() {
+	if !squareButton(tr(name), lucide.FilePlus2).Clicked() {
 		return
 	}
 	path, err := app.SaveFile(app.SaveFileOptions{Title: name, SuggestedName: suggested})
@@ -650,12 +649,12 @@ func (w *workspace) declareH2() {
 	config, grid := &d.config, basicGrid
 	file := config.isH2File()
 	mode := map[bool]string{true: "file", false: "tcp"}[file]
-	grid.row("Connection Mode", func() {
+	grid.row(tr("Connection Mode"), func() {
 		if chosen := choices(mode, "", options{{"file", "File"}, {"tcp", "TCP"}}); chosen != mode {
 			config.setH2File(chosen == "file")
 		}
 	})
-	grid.row("Driver", func() {
+	grid.row(tr("Driver"), func() {
 		profile := map[string]string{"h2-v1": "h2-v1", "h2-v2": "h2-v2", "h2-legacy": "h2-v2", "h2-v3": "h2-v3", h2Custom: h2Custom}[config.DriverProfile]
 		chosen := choices(profile, "", options{{"", "Auto"}, {"h2-v1", "H2 1.x"}, {"h2-v2", "H2 2.0–2.1"}, {"h2-v3", "H2 2.2+"}, {h2Custom, "Custom JAR"}})
 		if chosen != profile {
@@ -689,7 +688,7 @@ func (w *workspace) declareJDBCDriver() {
 	modes := jdbcModesOf(kind)
 	if len(modes) > 1 {
 		now := config.jdbcMode(modes)
-		grid.row("Connection Mode", func() {
+		grid.row(tr("Connection Mode"), func() {
 			from := options{}
 			for _, mode := range modes {
 				from = append(from, struct{ value, name string }{mode.name, mode.name})
@@ -709,7 +708,7 @@ func (w *workspace) declareJDBCDriver() {
 		})
 		if about := modes[now].about; about != "" {
 			grid.row("", func() {
-				hint(about)
+				hint(tr(about))
 				w.declareDriverHint("Install or uninstall the default runtime in ", ". Manually selected compatible driver paths take precedence.", kind.profile)
 			})
 		}
@@ -727,8 +726,8 @@ func (w *workspace) declareJDBCDriver() {
 			}
 			card.Children(func() {
 				ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text("Allow high-privilege extensions").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
-					hint("Disabled by default. Enabling allows Shell, Script, Web, MCP, and other extensions to execute local commands or access the network.")
+					ui.Text(tr("Allow high-privilege extensions")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+					hint(tr("Disabled by default. Enabling allows Shell, Script, Web, MCP, and other extensions to execute local commands or access the network."))
 				})
 				if settingSwitch("Allow high-privilege extensions", &on, 32, 18).Changed() {
 					config.setJDBCXPrivileged(on)
@@ -740,8 +739,8 @@ func (w *workspace) declareJDBCDriver() {
 	if kind.is("dremio", "phoenix") {
 		user = ""
 	}
-	grid.row("User", func() { lineField(&config.Username, "User", user) })
-	grid.row("Password", func() { d.secret(&config.Password, "Password", "") })
+	grid.row(tr("User"), func() { lineField(&config.Username, "User", tr(user)) })
+	grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 	d.declareSavePassword()
 	w.declareJARs()
 	w.declareDriverClass(classExample)
@@ -764,7 +763,7 @@ func (w *workspace) declareJARs() {
 	basicGrid.tall("Driver JARs", func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			if choices := store.classpaths(); len(choices) > 0 {
-				from := options{{"", "Choose imported driver"}}
+				from := options{{"", tr("Choose imported driver")}}
 				now := ""
 				for _, choice := range choices {
 					from = append(from, struct{ value, name string }{choice.id, choice.name})
@@ -791,9 +790,9 @@ func (w *workspace) declareJARs() {
 			}
 			custom := config.customDriver()
 			ui.Row().FillWidth().Height(36).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-				ui.Text("Manual classpath").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr("Manual classpath")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 				ui.Row().Height(20).PadX(7).Items(ui.Center).Radius(10).Border(1, hairline).Children(func() {
-					ui.Text(fmt.Sprintf("%d paths", len(lines(config.DriverPaths)))).FontSize(10).Weight(gfx.WeightMedium).Color(ink)
+					ui.Text(trf("%d paths", len(lines(config.DriverPaths)))).FontSize(10).Weight(gfx.WeightMedium).Color(ink)
 				})
 				ui.Spacer()
 				open := d.manual || (custom || d.kind.isType("bigquery")) && len(lines(config.DriverPaths)) == 0
@@ -807,7 +806,7 @@ func (w *workspace) declareJARs() {
 			d.manual = true
 			ui.Row().FillWidth().Gap(4).Children(func() {
 				d.multiline(&config.DriverPaths, "Driver JARs", "/path/to/driver.jar\n/path/to/another-driver.jar", 52).Basis(0).Grow(1)
-				if squareButton("Choose JDBC driver JAR", lucide.FolderOpen).Clicked() {
+				if squareButton(tr("Choose JDBC driver JAR"), lucide.FolderOpen).Clicked() {
 					paths, err := app.OpenFiles(app.OpenFileOptions{Title: "Choose JDBC driver JAR", AllowMultiple: true, Filters: []app.FileFilter{{Name: "JDBC Driver", Pattern: "*.jar"}}})
 					if _, ok := w.picked(paths, err); ok {
 						config.DriverPaths = append(lines(config.DriverPaths), paths...)
@@ -819,8 +818,8 @@ func (w *workspace) declareJARs() {
 }
 
 func (w *workspace) declareDriverClass(example string) {
-	basicGrid.row("Driver Class (optional)", func() {
-		lineField(&w.dialog.config.DriverClass, "Driver Class (optional)", example)
+	basicGrid.row(tr("Driver Class (optional)"), func() {
+		lineField(&w.dialog.config.DriverClass, "Driver Class (optional)", tr(example))
 	})
 }
 
@@ -828,7 +827,7 @@ func (w *workspace) declareDriverLinks(about string, documented bool) {
 	basicGrid.row("", func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			if about != "" {
-				hint(about)
+				hint(tr(about))
 			}
 			ui.Flow().Gap(8).Children(func() {
 				if compactButton("Driver Manager", &lucide.FolderOpen).Clicked() {
@@ -918,13 +917,13 @@ func (b *urlBuilder) declare(fields *fieldStates, apply func(string)) {
 		b.profile, b.port = "postgres", 5432
 	}
 	ui.Column().FillWidth().PadX(12).PadY(8).Gap(12).Radius(4).Border(1, hairline).Children(func() {
-		head := ui.ButtonBase("Build a JDBC URL").FillWidth().Gap(6).Items(ui.Center).Focus(focusLook()).Children(func() {
+		head := ui.ButtonBase(tr("Build a JDBC URL")).FillWidth().Gap(6).Items(ui.Center).Focus(focusLook()).Children(func() {
 			icon := lucide.ChevronRight
 			if b.open {
 				icon = lucide.ChevronDown
 			}
 			ui.Icon(icon).Size(12, 12).Color(ink)
-			ui.Text("Build a JDBC URL").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Build a JDBC URL")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		})
 		if head.Clicked() {
 			b.open = !b.open
@@ -934,7 +933,7 @@ func (b *urlBuilder) declare(fields *fieldStates, apply func(string)) {
 		}
 		labelled := func(label string, field func()) {
 			ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text(label).FontSize(12).Color(ink)
+				ui.Text(tr(label)).FontSize(12).Color(ink)
 				field()
 			})
 		}

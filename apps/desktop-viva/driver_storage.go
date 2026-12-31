@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -113,9 +114,9 @@ func (w *workspace) clearDriverCache() {
 		err := w.core.call("drivers.clearCache", struct{}{}, new(any))
 		return func() {
 			if s.clearing = false; err != nil {
-				w.warn("Failed to clear download cache: " + err.Error())
+				w.warn(trf("Failed to clear download cache: %s", err.Error()))
 			} else {
-				w.say("Download cache cleared")
+				w.say(tr("Download cache cleared"))
 			}
 			w.readDriverUsage()
 		}
@@ -125,18 +126,18 @@ func (w *workspace) clearDriverCache() {
 // controlRuntime stops a runtime or starts it again.
 func (w *workspace) controlRuntime(runtime driverRuntime, restart bool) {
 	r := &w.drivers.runtimes
-	method, done, failed := "drivers.stopRuntime", " runtime stopped", "Failed to stop "
+	method, done, failed := "drivers.stopRuntime", "%s runtime stopped", "Failed to stop %s: %s"
 	if restart {
-		method, done, failed = "drivers.restartRuntime", " runtime restarted", "Failed to restart "
+		method, done, failed = "drivers.restartRuntime", "%s runtime restarted", "Failed to restart %s: %s"
 	}
 	r.busy = runtime.ID
 	w.background.run(func() func() {
 		err := w.core.call(method, map[string]string{"driver": runtime.ID}, new(any))
 		return func() {
 			if r.busy = ""; err != nil {
-				w.warn(failed + runtime.Label + ": " + err.Error())
+				w.warn(fmt.Sprintf(failed, runtime.Label, err.Error()))
 			} else {
-				w.say(runtime.Label + done)
+				w.say(fmt.Sprintf(done, runtime.Label))
 			}
 			w.readRuntimes(false)
 		}
@@ -161,7 +162,7 @@ func (w *workspace) declareDriverStorage(narrow bool) {
 			driverCard().Children(func() { w.declareUsage(narrow) })
 			driverCard().Children(func() {
 				ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
-					ui.Wrap("For air-gapped environments, download offline driver packages on an internet-connected machine, then import them here.").FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
+					ui.Wrap(tr("For air-gapped environments, download offline driver packages on an internet-connected machine, then import them here.")).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
 					if driverButton("Offline driver downloads", outlineButton, &lucide.ExternalLink, 28).Clicked() {
 						w.openURL("https://dbxio.com/cn/drivers")
 					}
@@ -175,12 +176,12 @@ func (w *workspace) declareDriverStorage(narrow bool) {
 func (w *workspace) declareUsage(narrow bool) {
 	s := &w.drivers
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		ui.Text("Storage usage").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Storage usage")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 		ui.Spacer()
 		if s.usage == nil {
-			smallText("Calculating...")
+			smallText(tr("Calculating..."))
 		} else {
-			smallText("Total " + storedSize(s.usage.Total))
+			smallText(trf("Total %s", storedSize(s.usage.Total)))
 		}
 		label, icon := "Clear cache", &lucide.Trash2
 		if s.clearing {
@@ -206,7 +207,7 @@ func (w *workspace) declareUsage(narrow bool) {
 		ui.Row().FillWidth().Gap(8).Children(func() {
 			for _, part := range parts[start:min(start+columns, len(parts))] {
 				ui.Column().Basis(0).Grow(1).MinWidth(0).PadX(10).PadY(8).Items(ui.Center).Radius(10).Border(1, hairline).Background(paper.WithAlpha(0.5)).Children(func() {
-					ui.Text(part.label).FontSize(11).LineHeight(15.7).Color(mutedInk).Ellipsis()
+					ui.Text(tr(part.label)).FontSize(11).LineHeight(15.7).Color(mutedInk).Ellipsis()
 					ui.Text(storedSize(part.bytes)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).MarginTop(2)
 				})
 			}
@@ -225,7 +226,7 @@ func (w *workspace) declareRuntimes(narrow bool) {
 		ui.Row().FillWidth().PadX(16).PadY(12).Gap(10).Items(ui.Center).Children(func() {
 			ui.Row().Size(32, 32).Shrink(0).Radius(6).Background(muted).Center().Children(func() { ui.Icon(lucide.Activity).Size(16, 16).Color(mutedInk) })
 			ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text("Driver runtime").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr("Driver runtime")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
 				ui.Row().Gap(8).Children(func() {
 					health, tint := "Healthy", installedInk
 					switch r.Health {
@@ -236,13 +237,13 @@ func (w *workspace) declareRuntimes(narrow bool) {
 					}
 					fact := func(label, value string, tint gfx.Color) {
 						ui.Row().Gap(6).Children(func() {
-							smallText(label)
+							smallText(tr(label))
 							ui.Text(value).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(tint)
 						})
 					}
 					fact("Running", strconv.Itoa(r.Running), ink)
 					fact("Memory", runtimeMemory(r.Memory), ink)
-					fact("Health", health, tint)
+					fact("Health", tr(health), tint)
 				})
 			})
 			if r.loading && r.asked {
@@ -254,7 +255,7 @@ func (w *workspace) declareRuntimes(narrow bool) {
 		rule()
 		if r.Error != "" {
 			ui.Column().FillWidth().PadX(16).PadY(10).Gap(4).Background(outdatedFill.WithAlpha(0.1)).Children(func() {
-				ui.Text("Last error").FontSize(12).Weight(gfx.WeightMedium).Color(outdatedInk)
+				ui.Text(tr("Last error")).FontSize(12).Weight(gfx.WeightMedium).Color(outdatedInk)
 				ui.Scroll().FillWidth().MaxHeight(80).Children(func() { ui.Wrap(r.Error).FontSize(11).Mono().Color(mutedInk).FillWidth() })
 			})
 			rule()
@@ -264,9 +265,9 @@ func (w *workspace) declareRuntimes(narrow bool) {
 		case r.failure != "":
 			message, tint = r.failure, danger
 		case !r.loaded:
-			message = "Loading..."
+			message = tr("Loading...")
 		case len(r.All) == 0:
-			message = "No driver runtimes yet. Open an agent-driven connection to start one."
+			message = tr("No driver runtimes yet. Open an agent-driven connection to start one.")
 		}
 		if message != "" {
 			ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Wrap(message).FontSize(14).LineHeight(20).Color(tint) })
@@ -275,7 +276,7 @@ func (w *workspace) declareRuntimes(narrow bool) {
 		if !narrow {
 			ui.Row().FillWidth().Height(32).PadX(16).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 				for i, column := range runtimeColumns {
-					cell := ui.Text(column.title).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk)
+					cell := ui.Text(tr(column.title)).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk)
 					if i == 0 {
 						cell.Basis(0).Grow(1)
 					} else {
@@ -328,20 +329,21 @@ func (w *workspace) declareRuntime(runtime *driverRuntime, narrow bool) {
 					ui.Row().PadX(6).Height(19).Shrink(0).Items(ui.Center).Radius(4).Background(muted).Children(func() { ui.Text("v" + runtime.Version).FontSize(10).Color(mutedInk) })
 				}
 			})
-			about := "Agent / Daemon"
+			kind, source := "Agent", "Daemon"
 			if runtime.Kind == "plugin" {
-				about = "Plugin / Daemon"
+				kind = "Plugin"
 			}
 			if runtime.Source == "connection" {
-				about = about[:len(about)-len("Daemon")] + "Connection"
+				source = "Connection"
 			}
+			about := []string{tr(kind), tr(source)}
 			switch runtime.Protocol {
 			case "multi_session":
-				about += fmt.Sprintf(" / Multi-session · %d sessions", runtime.Sessions)
+				about = append(about, trf("Multi-session · %d sessions", runtime.Sessions))
 			case "legacy":
-				about += " / Legacy"
+				about = append(about, tr("Legacy"))
 			}
-			ui.Text(about).FontSize(11).Color(mutedInk).Ellipsis()
+			ui.Text(strings.Join(about, " / ")).FontSize(11).Color(mutedInk).Ellipsis()
 		})
 		if narrow {
 			ui.Flow().FillWidth().Gap(8).Items(ui.Center).Children(func() { w.declareRuntimeFacts(runtime, status, tint, true) })
@@ -364,11 +366,11 @@ func (w *workspace) declareRuntimeFacts(runtime *driverRuntime, status string, t
 	if runtime.CPU != nil {
 		cpu = fmt.Sprintf("%.1f%%", max(*runtime.CPU, 0))
 	}
-	ui.Row().Width(72).Shrink(0).Children(func() { driverBadge(status, tint.WithAlpha(0.1), tint) })
+	ui.Row().Width(72).Shrink(0).Children(func() { driverBadge(tr(status), tint.WithAlpha(0.1), tint) })
 	for i, value := range []string{pid, runtimeMemory(runtime.Memory), cpu, runtimeUptime(runtime.Uptime)} {
 		ui.KeyInt(i)
 		if narrow {
-			value = runtimeColumns[i+2].title + ": " + value
+			value = tr(runtimeColumns[i+2].title) + ": " + value
 			smallText(value)
 		} else {
 			smallText(value).Width(runtimeColumns[i+2].width).Shrink(0)
@@ -398,9 +400,9 @@ func runtimeMemory(bytes int64) string {
 	case bytes <= 0:
 		return "-"
 	case math.Round(float64(bytes)/1024) < 1024:
-		return fmt.Sprintf("%.0f KB", float64(bytes)/1024)
+		return trf("%.0f KB", float64(bytes)/1024)
 	}
-	return fmt.Sprintf("%.1f MB", float64(bytes)/1024/1024)
+	return trf("%.1f MB", float64(bytes)/1024/1024)
 }
 
 func runtimeUptime(seconds int64) string {

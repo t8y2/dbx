@@ -362,7 +362,10 @@ var verb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)
 
 var word = regexp.MustCompile(`\pL{2}`)
 
-func hasWords(text string) bool { return word.MatchString(text) }
+// code is what a user types as it is shown: an address, a path or a setting.
+var code = regexp.MustCompile(`\S*(://|[_=@])\S*|(^|\s)~?/\S+|jdbc:\S+|\w+(/%\w)+\S*`)
+
+func hasWords(text string) bool { return word.MatchString(code.ReplaceAllString(text, " ")) }
 
 // isSentence tells the texts from names, SQL and types among constants that are drawn like
 // data: it begins with a capital, or has several words.

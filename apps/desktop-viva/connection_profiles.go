@@ -84,11 +84,11 @@ func (w *workspace) saveTunnelProfiles() {
 		return func() {
 			m.saving = false
 			if err != nil {
-				w.toaster.Show("Failed to save tunnel profiles: "+err.Error(), "", ui.ToastError)
+				w.toaster.Show(trf("Failed to save tunnel profiles: %s", err.Error()), "", ui.ToastError)
 				return
 			}
 			m.stored = saving
-			w.toaster.Show("Tunnel profiles saved", "", ui.ToastDefault)
+			w.toaster.Show(tr("Tunnel profiles saved"), "", ui.ToastDefault)
 		}
 	})
 }
@@ -105,9 +105,9 @@ func (w *workspace) testTunnelProfile(profile transportLayer) {
 				return
 			}
 			m.testing, m.failed, m.tested = false, err != nil, profile.fingerprint()
-			m.outcome = "Tunnel test successful: " + message
+			m.outcome = trf("Tunnel test successful: %s", message)
 			if err != nil {
-				m.outcome = "Tunnel test failed: " + err.Error()
+				m.outcome = trf("Tunnel test failed: %s", err.Error())
 			}
 		}
 	})
@@ -124,11 +124,11 @@ func (w *workspace) declareTunnelSettings() {
 	if !m.loaded {
 		m.load(w)
 	}
-	hint("Reusable SSH / proxy / HTTP tunnel configurations. Configure once, then select the profile from a connection's tunnel tab; edits here apply to every connection using the profile.")
+	hint(tr("Reusable SSH / proxy / HTTP tunnel configurations. Configure once, then select the profile from a connection's tunnel tab; edits here apply to every connection using the profile."))
 	ui.Column().FillWidth().Gap(8).Children(func() {
 		if len(m.draft) == 0 {
 			ui.Row().FillWidth().Height(50).Items(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Wrap("No tunnel profiles yet. Create one here, then select it in a connection's tunnel settings.").FontSize(12).LineHeight(16).Color(mutedInk).TextCenter().PadX(12)
+				ui.Wrap(tr("No tunnel profiles yet. Create one here, then select it in a connection's tunnel settings.")).FontSize(12).LineHeight(16).Color(mutedInk).TextCenter().PadX(12)
 			}).Draw(func(d *ui.DrawContext) { d.DashedBorder(d.Rect, 6, 1, hairline) })
 		}
 		for i := range m.draft {
@@ -157,7 +157,7 @@ func (w *workspace) declareTunnelSettings() {
 		grid := formGrid{170}
 		ui.Key(profile.ID)
 		ui.Column().FillWidth().Gap(16).Children(func() {
-			grid.row("Profile Name", func() { lineField(&profile.Name, "Profile Name", "e.g. Office bastion") })
+			grid.row(tr("Profile Name"), func() { lineField(&profile.Name, "Profile Name", tr("e.g. Office bastion")) })
 			form := layerForm{workspace: w, fields: &m.fields, agent: &m.agent, hosts: w.sshHosts, grid: grid, fail: func(text string) { m.outcome, m.failed, m.tested = text, true, profile.fingerprint() }}
 			form.declare(profile, true)
 			if profile.Type == proxyLayer {
@@ -169,12 +169,12 @@ func (w *workspace) declareTunnelSettings() {
 }
 
 func (f *layerForm) declareTestTarget(layer *transportLayer) {
-	f.grid.row("Test Target", func() {
+	f.grid.row(tr("Test Target"), func() {
 		target := ""
 		if layer.TestTarget != nil {
 			target = *layer.TestTarget
 		}
-		lineField(&target, "Test Target", "host:port — empty = endpoint check, fill for full tunnel test")
+		lineField(&target, "Test Target", tr("host:port — empty = endpoint check, fill for full tunnel test"))
 		layer.TestTarget = nil
 		if target != "" {
 			layer.TestTarget = &target
@@ -184,7 +184,7 @@ func (f *layerForm) declareTestTarget(layer *transportLayer) {
 
 func (m *tunnelManager) declareProfile(profile *transportLayer) {
 	ui.Key(profile.ID)
-	name := firstText(strings.TrimSpace(profile.Name), profile.summary(), "Unnamed profile")
+	name := firstText(strings.TrimSpace(profile.Name), profile.summary(), tr("Unnamed profile"))
 	row := ui.ButtonBase(name).FillWidth().Height(40).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Focus(focusLook())
 	if profile.ID == m.selected {
 		row.Border(1, primaryInk).Background(primaryInk.WithAlpha(0.05))
@@ -194,7 +194,7 @@ func (m *tunnelManager) declareProfile(profile *transportLayer) {
 	row.Children(func() {
 		kind := map[string]string{sshLayer: "SSH", proxyLayer: "PROXY", httpLayer: "HTTP TUNNEL"}[profile.Type]
 		ui.Row().PadX(6).PadY(3).Radius(4).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(func() {
-			ui.Text(kind).FontSize(10).Color(mutedInk)
+			ui.Text(tr(kind)).FontSize(10).Color(mutedInk)
 		})
 		ui.Text(name).FontSize(12).Color(ink).Ellipsis().Basis(0).Grow(1)
 		ui.Text(profile.summary()).FontSize(12).Color(mutedInk).Ellipsis()
@@ -230,7 +230,7 @@ func (m *tunnelManager) declareButtons(w *workspace, profile *transportLayer) {
 			}
 		}
 		if changed {
-			ui.Text("Unsaved changes").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Unsaved changes")).FontSize(12).Color(mutedInk)
 		}
 	})
 }

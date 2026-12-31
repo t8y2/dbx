@@ -87,7 +87,7 @@ func (s *driverStore) declareTabs(narrow bool) {
 	if narrow {
 		row.FillWidth()
 	} else {
-		row.Width(380).Shrink(0)
+		row.Width(380 + 3*max(wider(string(agentTab)), 0)).Shrink(0)
 	}
 	row.Children(func() {
 		for _, tab := range []driverTab{agentTab, jdbcTab, storageTab} {
@@ -102,7 +102,7 @@ func (s *driverStore) declareTabs(narrow bool) {
 			}
 			news := tab == agentTab && s.outdated() > 0 || tab == jdbcTab && s.jdbc.outdated()
 			button.Children(func() {
-				ui.Text(string(tab)).FontSize(14).Weight(gfx.WeightMedium).Color(tint)
+				ui.Text(tr(string(tab))).FontSize(14).Weight(gfx.WeightMedium).Color(tint).Ellipsis()
 				if news {
 					ui.Slot().Size(8, 8).Radius(4).Background(newsDot)
 				}
@@ -116,8 +116,8 @@ func (w *workspace) declareDriverActions() {
 	free := s.work == noDriverWork && len(s.queue) == 0
 	if s.tab == agentTab {
 		ui.Row().Gap(6).Items(ui.Center).Children(func() {
-			ui.Text("Update download source").FontSize(12).Color(mutedInk)
-			source, box := choose("Update download source", s.Source, options{{"official", "Official source (recommended)"}, {"cnb", "CNB"}})
+			ui.Text(tr("Update download source")).FontSize(12).Color(mutedInk)
+			source, box := choose("Update download source", s.Source, words{{"official", "Official source (recommended)"}, {"cnb", "CNB"}}.options())
 			box.Width(130).Height(28).FontSize(12).Disabled(!free || s.refreshing || !s.loaded)
 			if box.Changed() {
 				w.setDriverSource(source)
@@ -167,14 +167,14 @@ var noIcon = new(gfx.Icon)
 
 // quietGlyph is a square button with a faint icon.
 func quietGlyph(name string, size float32, icon gfx.Icon, glyph float32) ui.Box {
-	button := ui.ButtonBase(name).Size(size, size).Shrink(0).Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(name)
+	button := ui.ButtonBase(tr(name)).Size(size, size).Shrink(0).Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(name))
 	return button.Children(func() { ui.Icon(icon).Size(glyph, glyph).Color(mutedInk) })
 }
 
 // driverButton is a button with small text.
 func driverButton(label string, kind buttonKind, icon *gfx.Icon, height float32) ui.Box {
 	tint, look := ink, ui.Look{}.Background(muted)
-	button := ui.ButtonBase(label).Height(height).Shrink(0).PadX(10).Gap(4).Items(ui.Center).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(height).Shrink(0).PadX(10).Gap(4).Items(ui.Center).Radius(6).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -195,7 +195,7 @@ func driverButton(label string, kind buttonKind, icon *gfx.Icon, height float32)
 		} else if icon != noIcon {
 			ui.Icon(*icon).Size(14, 14).Color(tint)
 		}
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 
@@ -227,7 +227,7 @@ func asideTab(label string, icon gfx.Icon, tint gfx.Color, front, bottom bool) (
 	})
 	pill.Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(tint)
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginBottom(2)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginBottom(2)
 		if !front {
 			ui.Slot().Size(16, 16).Shrink(0)
 		} else {

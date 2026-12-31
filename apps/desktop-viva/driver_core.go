@@ -87,16 +87,16 @@ func (p *driverProgress) text() string {
 	label := "Downloading driver"
 	switch p.Step {
 	case "jre-extract":
-		return "Extracting JRE..."
+		return tr("Extracting JRE...")
 	case "jdbc-plugin-extract":
-		return "Installing JDBC plugin..."
+		return tr("Installing JDBC plugin...")
 	case "jre":
 		label = "Downloading JRE"
 	case "jdbc-plugin":
 		label = "Downloading JDBC plugin"
 	}
 	if p.Total <= 0 {
-		return label + "..."
+		return tr(label) + "..."
 	}
 	return fmt.Sprintf("%s  %s / %s  (%d%%)", label, downloadSize(p.Downloaded), downloadSize(p.Total), p.percent())
 }
@@ -117,9 +117,9 @@ func storedSize(bytes int64) string {
 	case bytes < 1024:
 		return fmt.Sprintf("%d B", bytes)
 	case bytes < 1024*1024:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/1024)
+		return trf("%.1f KB", float64(bytes)/1024)
 	}
-	return fmt.Sprintf("%.1f MB", float64(bytes)/1024/1024)
+	return trf("%.1f MB", float64(bytes)/1024/1024)
 }
 
 // driverCategories are those of driver-category-definitions.ts, and driverPlaces the one of
@@ -455,11 +455,11 @@ func (w *workspace) installDriver(key string) {
 	w.workOn(installingDriver, key, "drivers.install", map[string]string{"driver": key}, func(failure string, stopped bool) {
 		switch {
 		case stopped:
-			w.say(label + " driver install cancelled")
+			w.say(trf("%s driver install cancelled", label))
 		case failure != "":
-			w.warn(fmt.Sprintf("Failed to install %s driver: %s", label, failure))
+			w.warn(trf("Failed to install %s driver: %s", label, failure))
 		default:
-			w.say(label + " driver installed")
+			w.say(trf("%s driver installed", label))
 		}
 	})
 }
@@ -485,15 +485,15 @@ func (w *workspace) upgradeDrivers() {
 			for i, failed := range result.Failed {
 				names[i] = s.label(failed.Driver)
 			}
-			w.warn(fmt.Sprintf("%d driver(s) upgraded. Skipped: %s", result.Upgraded, strings.Join(names, ", ")))
+			w.warn(trf("%d driver(s) upgraded. Skipped: %s", result.Upgraded, strings.Join(names, ", ")))
 		case result != nil && result.Cancelled > 0:
-			w.say(fmt.Sprintf("Upgrade cancelled (%d driver(s) aborted)", result.Cancelled))
+			w.say(trf("Upgrade cancelled (%d driver(s) aborted)", result.Cancelled))
 		case result != nil:
-			w.say(fmt.Sprintf("%d driver(s) upgraded", result.Upgraded))
+			w.say(trf("%d driver(s) upgraded", result.Upgraded))
 		case stopped:
-			w.say("Upgrade cancelled (0 driver(s) aborted)")
+			w.say(trf("Upgrade cancelled (%d driver(s) aborted)", 0))
 		default:
-			w.warn("Batch upgrade failed: " + failure)
+			w.warn(trf("Batch upgrade failed: %s", failure))
 		}
 	})
 	s.total = len(outdated)
@@ -518,10 +518,10 @@ func (w *workspace) uninstallDriver(key string) {
 	label := w.drivers.label(key)
 	w.doWork(removingDriver, key, "drivers.uninstall", map[string]string{"driver": key}, new(any), func(err error) {
 		if err != nil {
-			w.warn(fmt.Sprintf("Failed to uninstall %s driver: %s", label, err))
+			w.warn(trf("Failed to uninstall %s driver: %s", label, err))
 			return
 		}
-		w.say(label + " driver uninstalled")
+		w.say(trf("%s driver uninstalled", label))
 	})
 }
 

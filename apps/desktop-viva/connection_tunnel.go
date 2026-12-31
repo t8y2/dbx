@@ -159,7 +159,7 @@ func (d *connectionDialog) declareLayers() {
 		row.Children(func() {
 			ui.Icon(lucide.GripVertical).Size(16, 16).Shrink(0).Color(mutedInk)
 			ui.Text(fmt.Sprint(i + 1)).FontSize(14).Color(mutedInk).Width(20).Shrink(0)
-			ui.Checkbox(&layer.Enabled, "Use "+layer.displayName(i, d.profiles)).Size(14, 14).Shrink(0)
+			ui.Checkbox(&layer.Enabled, trf("Use %s", layer.displayName(i, d.profiles))).Size(14, 14).Shrink(0)
 			ui.Text(layer.displayName(i, d.profiles)).FontSize(14).Color(ink).Ellipsis().Basis(0).Grow(1)
 			if enabled(glyphButton("Move up", 28, lucide.ArrowUp, 14), i > 0).Clicked() {
 				from, to = i, i-1
@@ -210,11 +210,11 @@ const customLayer = "custom"
 
 func (w *workspace) declareLayer(layer *transportLayer) {
 	d, grid := &w.dialog, tunnelGrid
-	grid.row("Layer Name", func() { lineField(&layer.Name, "Layer Name", "Bastion, jump host, production gateway") })
+	grid.row(tr("Layer Name"), func() { lineField(&layer.Name, "Layer Name", tr("Bastion, jump host, production gateway")) })
 	if len(d.profiles) > 0 || layer.ProfileID != "" {
-		grid.row("Tunnel Profile", func() {
+		grid.row(tr("Tunnel Profile"), func() {
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				offered := options{{customLayer, "Custom (this connection only)"}}
+				offered := options{{customLayer, tr("Custom (this connection only)")}}
 				for _, profile := range d.profiles {
 					offered = append(offered, struct{ value, name string }{profile.ID, profile.profileLabel()})
 				}
@@ -238,21 +238,21 @@ func (w *workspace) declareLayer(layer *transportLayer) {
 			ui.Column().FillWidth().PadX(12).PadY(8).Gap(4).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 				profile := profileByID(d.profiles, layer.ProfileID)
 				if profile == nil {
-					ui.Wrap("The referenced tunnel profile no longer exists. Select another profile or switch to custom.").FontSize(12).Color(danger).FillWidth()
+					ui.Wrap(tr("The referenced tunnel profile no longer exists. Select another profile or switch to custom.")).FontSize(12).Color(danger).FillWidth()
 					return
 				}
 				ui.Text(firstText(profile.Name, profile.summary())).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 				if profile.Name != "" && profile.summary() != "" {
 					ui.Text(profile.summary()).FontSize(12).Color(mutedInk).Ellipsis()
 				}
-				hint("Managed by a shared tunnel profile. Edit it in Settings > Tunnels — changes apply to every connection using it on its next connection.")
+				hint(tr("Managed by a shared tunnel profile. Edit it in Settings > Tunnels — changes apply to every connection using it on its next connection."))
 			})
 		})
 		return
 	}
-	grid.row("Type", func() {
-		types := options{{sshLayer, "SSH"}, {proxyLayer, "Proxy"}, {httpLayer, "HTTP Tunnel"}}
-		chosen, box := choose("Type", layer.Type, types)
+	grid.row(tr("Type"), func() {
+		types := words{{sshLayer, "SSH"}, {proxyLayer, "Proxy"}, {httpLayer, "HTTP Tunnel"}}
+		chosen, box := choose("Type", layer.Type, types.options())
 		box.FillWidth()
 		if chosen != layer.Type {
 			fresh := newLayer(chosen)
@@ -312,9 +312,9 @@ func unlessOff(box ui.Box, layer *transportLayer) {
 }
 
 func (f *layerForm) address(label, placeholder string, layer *transportLayer) {
-	f.grid.row(label, func() {
+	f.grid.row(tr(label), func() {
 		ui.Row().FillWidth().Gap(16).Children(func() {
-			host := ui.TextField(&layer.Host, label, placeholder).Basis(0).Grow(2.11)
+			host := ui.TextField(&layer.Host, tr(label), tr(placeholder)).Basis(0).Grow(2.11)
 			unlessOff(host, layer)
 			unlessOff(f.fields.number("port of "+layer.ID, "Port", &layer.Port).Basis(0).Grow(1), layer)
 			if layer.Type == sshLayer {
@@ -349,16 +349,16 @@ func (f *layerForm) offerHosts(field ui.Box, layer *transportLayer) {
 	}
 }
 
-var authMethods = options{
+var authMethods = words{
 	{"password", "Password"}, {"key", "Private Key"}, {"key+password", "Private Key + Password"}, {"agent", "Use ssh-agent"}, {"none", "None"},
 }
 
 func (f *layerForm) declareSSH(layer *transportLayer) {
 	grid := f.grid
 	f.address("SSH Host", "ssh.example.com or an alias from ~/.ssh/config", layer)
-	grid.row("SSH User", func() { unlessOff(lineField(&layer.User, "SSH User", "root"), layer) })
-	grid.row("Login Method", func() {
-		method, box := choose("Login Method", layer.AuthMethod, authMethods)
+	grid.row(tr("SSH User"), func() { unlessOff(lineField(&layer.User, "SSH User", "root"), layer) })
+	grid.row(tr("Login Method"), func() {
+		method, box := choose("Login Method", layer.AuthMethod, authMethods.options())
 		unlessOff(box.FillWidth(), layer)
 		if method != layer.AuthMethod {
 			layer.logInWith(method)
@@ -366,25 +366,25 @@ func (f *layerForm) declareSSH(layer *transportLayer) {
 	})
 	method := layer.AuthMethod
 	if method == "key" || method == "key+password" {
-		grid.row("Key Path", func() {
+		grid.row(tr("Key Path"), func() {
 			ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-				unlessOff(ui.TextField(&layer.KeyPath, "Key Path", "~/.ssh/id_rsa").Basis(0).Grow(1), layer)
-				browse(&layer.KeyPath, "Browse", layer.Enabled, f.fail)
+				unlessOff(ui.TextField(&layer.KeyPath, tr("Key Path"), "~/.ssh/id_rsa").Basis(0).Grow(1), layer)
+				browse(&layer.KeyPath, tr("Browse"), layer.Enabled, f.fail)
 			})
 		})
-		grid.row("Key Passphrase", func() {
+		grid.row(tr("Key Passphrase"), func() {
 			unlessOff(f.fields.secret(&layer.KeyPassphrase, "Key Passphrase", "Leave empty if key is not encrypted"), layer)
 		})
 	}
 	if method == "password" || method == "key+password" {
-		grid.row("SSH Password", func() {
+		grid.row(tr("SSH Password"), func() {
 			unlessOff(f.fields.secret(&layer.Password, "SSH Password", "Leave empty to use key"), layer)
 		})
 	}
 	switch method {
 	case "none":
 		grid.row("", func() {
-			hint("No credentials will be sent. Use this for bastions or proxies that accept unauthenticated connections.")
+			hint(tr("No credentials will be sent. Use this for bastions or proxies that accept unauthenticated connections."))
 		})
 	case "agent":
 		f.declareAgent(layer)
@@ -396,34 +396,34 @@ func (f *layerForm) declareSSH(layer *transportLayer) {
 			text = fmt.Sprint(*layer.LocalPort)
 		}
 		before := text
-		unlessOff(lineField(&text, "Local Port", "Auto"), layer)
+		unlessOff(lineField(&text, "Local Port", tr("Auto")), layer)
 		if text != before {
 			layer.LocalPort = nil
 			if n := wholeNumber(text); n != noNumber {
 				layer.LocalPort = &n
 			}
 		}
-		hint("Leave empty for a random free port. A fixed port keeps the tunnel on that local port while the connection is open, so other tools can use it. Last layer only.")
+		hint(tr("Leave empty for a random free port. A fixed port keeps the tunnel on that local port while the connection is open, so other tools can use it. Last layer only."))
 	})
 	grid.row("", func() { labeledCheck(&layer.AllowExecChannel, "Enable SSH exec-channel fallback (nc)", layer) })
 	grid.tall("ProxyCommand", func() {
-		unlessOff(lineField(&layer.ProxyCommand, "ProxyCommand", "nc %h %p"), layer)
-		hint("Optional OpenSSH ProxyCommand used to reach this host, for example nc %h %p or cloudflared access ssh --hostname %h. Accepted helpers: nc, ncat, netcat, cloudflared, socat, connect, corkscrew, ssh.")
+		unlessOff(lineField(&layer.ProxyCommand, "ProxyCommand", tr("nc %h %p")), layer)
+		hint(tr("Optional OpenSSH ProxyCommand used to reach this host, for example nc %h %p or cloudflared access ssh --hostname %h. Accepted helpers: nc, ncat, netcat, cloudflared, socat, connect, corkscrew, ssh."))
 	})
 	f.timeout("SSH Timeout (seconds)", layer)
 }
 
 func (f *layerForm) timeout(label string, layer *transportLayer) {
-	f.grid.row(label, func() {
+	f.grid.row(tr(label), func() {
 		unlessOff(f.fields.number("timeout of "+layer.ID, label, &layer.ConnectTimeout).FillWidth(), layer)
 	})
 }
 
 func labeledCheck(on *bool, label string, layer *transportLayer) {
 	ui.Row().Gap(8).Items(ui.Center).Children(func() {
-		box := ui.Checkbox(on, label).Size(14, 14)
+		box := ui.Checkbox(on, tr(label)).Size(14, 14)
 		unlessOff(box, layer)
-		ui.Text(label).FontSize(14).Color(mutedInk).LabelFor(box.N().ID)
+		ui.Text(tr(label)).FontSize(14).Color(mutedInk).LabelFor(box.N().ID)
 	})
 }
 
@@ -432,16 +432,16 @@ const anyKey = "all"
 
 func (f *layerForm) declareAgent(layer *transportLayer) {
 	agent := f.agent
-	f.grid.row("Agent Socket Path", func() {
-		socket := lineField(&layer.AgentSocket, "Agent Socket Path", "e.g. ~/.ssh/agent.sock")
+	f.grid.row(tr("Agent Socket Path"), func() {
+		socket := lineField(&layer.AgentSocket, "Agent Socket Path", tr("e.g. ~/.ssh/agent.sock"))
 		unlessOff(socket, layer)
 		if !agent.asked || agent.socket != layer.AgentSocket && !socket.State().Focused {
 			f.askAgent(layer.AgentSocket)
 		}
 	})
-	f.grid.row("Agent key", func() {
+	f.grid.row(tr("Agent key"), func() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-			offered := options{{anyKey, "All identities (try in order)"}}
+			offered := options{{anyKey, tr("All identities (try in order)")}}
 			for _, key := range agent.keys {
 				offered = append(offered, struct{ value, name string }{key.Fingerprint, key.label()})
 			}
@@ -454,13 +454,13 @@ func (f *layerForm) declareAgent(layer *transportLayer) {
 			if chosen != current {
 				layer.AgentFingerprint = strings.TrimPrefix(chosen, anyKey)
 			}
-			if enabled(squareButton("Refresh", lucide.RefreshCw), layer.Enabled && !agent.loading).Clicked() {
+			if enabled(squareButton(tr("Refresh"), lucide.RefreshCw), layer.Enabled && !agent.loading).Clicked() {
 				f.askAgent(layer.AgentSocket)
 			}
 		})
-		hint("Pick the key this host authorizes. Servers limit authentication attempts per connection, so offering every agent key can exhaust the limit before the right one is tried.")
+		hint(tr("Pick the key this host authorizes. Servers limit authentication attempts per connection, so offering every agent key can exhaust the limit before the right one is tried."))
 		if agent.failure != "" {
-			hint("Could not read the SSH agent's identities: " + agent.failure)
+			hint(trf("Could not read the SSH agent's identities: %s", agent.failure))
 		}
 	})
 }
@@ -484,20 +484,20 @@ func (f *layerForm) askAgent(socket string) {
 
 func (f *layerForm) declareProxy(layer *transportLayer) {
 	grid := f.grid
-	grid.row("Proxy Type", func() {
+	grid.row(tr("Proxy Type"), func() {
 		kind, box := choose("Proxy Type", firstText(layer.ProxyType, "socks5"), options{{"socks5", "SOCKS5"}, {"http", "HTTP CONNECT"}})
 		unlessOff(box.FillWidth(), layer)
 		layer.ProxyType = kind
 	})
 	f.address("Proxy Host", "127.0.0.1", layer)
-	grid.row("Proxy User", func() { unlessOff(lineField(&layer.Username, "Proxy User", "Optional"), layer) })
-	grid.row("Proxy Password", func() { unlessOff(f.fields.secret(&layer.Password, "Proxy Password", "Optional"), layer) })
+	grid.row(tr("Proxy User"), func() { unlessOff(lineField(&layer.Username, "Proxy User", tr("Optional")), layer) })
+	grid.row(tr("Proxy Password"), func() { unlessOff(f.fields.secret(&layer.Password, "Proxy Password", "Optional"), layer) })
 }
 
 func (f *layerForm) declareHTTP(layer *transportLayer, mysql bool) {
 	grid := f.grid
-	grid.row("Tunnel Protocol", func() {
-		offered := options{{"dbx_tcp", "DBX TCP script"}}
+	grid.row(tr("Tunnel Protocol"), func() {
+		offered := options{{"dbx_tcp", tr("DBX TCP script")}}
 		if mysql {
 			offered = append(offered, options{{"navicat_mysql", "Navicat MySQL HTTP"}, {"sqlyog_mysql", "SQLyog MySQL HTTP"}}...)
 		}
@@ -508,16 +508,16 @@ func (f *layerForm) declareHTTP(layer *transportLayer, mysql bool) {
 		}
 	})
 	script := map[string]string{"navicat_mysql": "https://example.com/ntunnel_mysql.php", "sqlyog_mysql": "https://example.com/SQLyogTunnel.php"}[layer.Protocol]
-	grid.row("Tunnel Script URL", func() {
-		unlessOff(lineField(&layer.URL, "Tunnel Script URL", firstText(script, "https://dbx.example.com/dbx_tunnel.php")), layer)
+	grid.row(tr("Tunnel Script URL"), func() {
+		unlessOff(lineField(&layer.URL, "Tunnel Script URL", firstText(tr(script), "https://dbx.example.com/dbx_tunnel.php")), layer)
 	})
 	switch layer.Protocol {
 	case "navicat_mysql":
-		hint("MySQL only. Get ntunnel_mysql.php from your Navicat installation, upload it to a PHP server, and enter its full URL. HTTP and HTTPS are supported; HTTP sends credentials and SQL in cleartext, so use it only on a trusted private network. If the server redirects, enter the final HTTPS URL. MySQL SSL and other tunnel layers are not supported.")
+		hint(tr("MySQL only. Get ntunnel_mysql.php from your Navicat installation, upload it to a PHP server, and enter its full URL. HTTP and HTTPS are supported; HTTP sends credentials and SQL in cleartext, so use it only on a trusted private network. If the server redirects, enter the final HTTPS URL. MySQL SSL and other tunnel layers are not supported."))
 	case "sqlyog_mysql":
-		hint("MySQL only. Uses the SQLyog HTTP tunnel script (SQLyogTunnel.php / tunnel.php) already deployed on a PHP server; enter its full URL. The script opens a new MySQL connection for every statement, so transactions, temporary tables and session variables are not supported. MySQL SSL and other tunnel layers are not supported.")
+		hint(tr("MySQL only. Uses the SQLyog HTTP tunnel script (SQLyogTunnel.php / tunnel.php) already deployed on a PHP server; enter its full URL. The script opens a new MySQL connection for every statement, so transactions, temporary tables and session variables are not supported. MySQL SSL and other tunnel layers are not supported."))
 	default:
-		grid.row("Tunnel Token", func() {
+		grid.row(tr("Tunnel Token"), func() {
 			unlessOff(f.fields.secret(&layer.Token, "Tunnel Token", "Token configured in dbx_tunnel.php"), layer)
 		})
 	}

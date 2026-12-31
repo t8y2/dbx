@@ -13,6 +13,254 @@
       "zh-CN": " · 已打开 {count} 次",
       "zh-TW": " · 已開啟 {count} 次"
     },
+    "/path/to/database.db or :memory:": {
+      "zh-CN": "/path/to/database.db 或 :memory:",
+      "zh-TW": "/path/to/database.db 或 :memory:"
+    },
+    "/path/to/database.duckdb or :memory:": {
+      "zh-CN": "/path/to/database.duckdb 或 :memory:",
+      "zh-TW": "/path/to/database.duckdb 或 :memory:"
+    },
+    "Aliyun": {
+      "zh-CN": "阿里云",
+      "zh-TW": "阿里雲"
+    },
+    "Allow the cleartext authentication plugin.": {
+      "zh-CN": "允许明文密码认证插件。",
+      "zh-TW": "允許明文密碼認證外掛程式。"
+    },
+    "An explicitly configured SQLite extension to load.": {
+      "zh-CN": "明确指定要加载的 SQLite 扩展。",
+      "zh-TW": "明確指定要載入的 SQLite 擴充功能。"
+    },
+    "Application name reported to the server.": {
+      "zh-CN": "向服务端报告的应用名称。",
+      "zh-TW": "向伺服器回報的應用程式名稱。"
+    },
+    "Auth Token": {
+      "zh-CN": "认证令牌",
+      "zh-TW": "認證權杖"
+    },
+    "Browse for {file}": {
+      "zh-CN": "浏览{file}",
+      "zh-TW": "瀏覽{file}"
+    },
+    "Client certificate path on the machine running DBX.": {
+      "zh-CN": "运行 DBX 的主机上的客户端证书路径。",
+      "zh-TW": "執行 DBX 的主機上的用戶端憑證路徑。"
+    },
+    "Client private key path on the machine running DBX.": {
+      "zh-CN": "运行 DBX 的主机上的客户端私钥路径。",
+      "zh-TW": "執行 DBX 的主機上的用戶端私密金鑰路徑。"
+    },
+    "Conflicting Databend ssl and sslmode parameters": {
+      "zh-CN": "Databend 的 ssl 与 sslmode 参数冲突",
+      "zh-TW": "Databend 的 ssl 與 sslmode 參數衝突"
+    },
+    "Connection character set. DBX uses utf8mb4 when omitted.": {
+      "zh-CN": "连接字符集；未指定时 DBX 使用 utf8mb4。",
+      "zh-TW": "連線字元集；未指定時 DBX 使用 utf8mb4。"
+    },
+    "Connection timeout in seconds.": {
+      "zh-CN": "连接超时时间，单位为秒。",
+      "zh-TW": "連線逾時時間，單位為秒。"
+    },
+    "Connection URL is empty": {
+      "zh-CN": "连接 URL 为空",
+      "zh-TW": "連線 URL 為空"
+    },
+    "Copy Connection URL": {
+      "zh-CN": "复制连接 URL",
+      "zh-TW": "複製連線 URL"
+    },
+    "Create a token with: turso db tokens create <database-name>": {
+      "zh-CN": "创建令牌：turso db tokens create <database-name>",
+      "zh-TW": "建立權杖：turso db tokens create <database-name>"
+    },
+    "Create SQLite file": {
+      "zh-CN": "新建 SQLite 文件",
+      "zh-TW": "新增 SQLite 檔案"
+    },
+    "Custom JAR": {
+      "zh-CN": "自定义 JAR",
+      "zh-TW": "自訂 JAR"
+    },
+    "DBX connection initialization mode for MySQL-compatible gateways.": {
+      "zh-CN": "DBX 对 MySQL 兼容网关执行的连接初始化模式。",
+      "zh-TW": "DBX 對 MySQL 相容閘道執行的連線初始化模式。"
+    },
+    "Default schema translated by DBX into PostgreSQL startup options.": {
+      "zh-CN": "默认 Schema；DBX 将其转换为 PostgreSQL 启动选项。",
+      "zh-TW": "預設 Schema；DBX 會將其轉換為 PostgreSQL 啟動選項。"
+    },
+    "Driver path": {
+      "zh-CN": "驱动路径",
+      "zh-TW": "驅動程式路徑"
+    },
+    "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.": {
+      "zh-CN": "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。",
+      "zh-TW": "DBX 原生 SQL Server 驅動程式的加密設定；未設定時自動協商。"
+    },
+    "Explicitly allow a file for LOAD DATA LOCAL INFILE. Repeat for multiple files.": {
+      "zh-CN": "明确授权 LOAD DATA LOCAL INFILE 可读取的文件；多个文件可重复添加。",
+      "zh-TW": "明確授權 LOAD DATA LOCAL INFILE 可讀取的檔案；多個檔案可重複新增。"
+    },
+    "External catalog selected before the database.": {
+      "zh-CN": "进入数据库前切换的外部 Catalog。",
+      "zh-TW": "進入資料庫前切換的外部 Catalog。"
+    },
+    "For TCP forwarding, enter the database DNS name for SNI and certificate verification. This forces Verify Identity and keeps the configured host and port.": {
+      "zh-CN": "使用 TCP 转发时，填写数据库的真实域名，用于 SNI 和证书校验。填写后强制验证 CA 和域名，连接地址和端口保持不变。",
+      "zh-TW": "使用 TCP 轉送時，填寫資料庫的真實網域名稱，用於 SNI 和憑證驗證。填寫後強制驗證 CA 和網域名稱，連線位址和連接埠保持不變。"
+    },
+    "Historical byte compatibility for US7ASCII databases using the Thin driver.": {
+      "zh-CN": "Thin 驱动对 US7ASCII 数据库历史字节的兼容编码。",
+      "zh-TW": "Thin 驅動程式對 US7ASCII 資料庫歷史位元組的相容編碼。"
+    },
+    "HTTP tunnel must be the first tunnel / proxy layer": {
+      "zh-CN": "HTTP 隧道必须是第一个隧道/代理层",
+      "zh-TW": "HTTP 通道必須是第一個通道/代理層"
+    },
+    "HTTP tunnel timeout must be between 1 and 300 seconds": {
+      "zh-CN": "HTTP 隧道超时必须在 1 到 300 秒之间",
+      "zh-TW": "HTTP 通道逾時必須介於 1 到 300 秒"
+    },
+    "Huawei Cloud": {
+      "zh-CN": "华为云",
+      "zh-TW": "華為雲"
+    },
+    "Invalid connection URL": {
+      "zh-CN": "连接 URL 无效",
+      "zh-TW": "連線 URL 無效"
+    },
+    "Invalid Databend ssl parameter: expected true or false": {
+      "zh-CN": "Databend 的 ssl 参数无效：应为 true 或 false",
+      "zh-TW": "Databend 的 ssl 參數無效：應為 true 或 false"
+    },
+    "Invalid Databend sslmode parameter: expected enable, require or disable": {
+      "zh-CN": "Databend 的 sslmode 参数无效：应为 enable、require 或 disable",
+      "zh-TW": "Databend 的 sslmode 參數無效：應為 enable、require 或 disable"
+    },
+    "Local port is not supported for this connection type": {
+      "zh-CN": "此连接类型不支持本地端口",
+      "zh-TW": "此連線類型不支援本機連接埠"
+    },
+    "Local port must be between 1 and 65535": {
+      "zh-CN": "本地端口必须在 1 到 65535 之间",
+      "zh-TW": "本機連接埠必須介於 1 到 65535"
+    },
+    "Local port only applies to the last enabled layer": {
+      "zh-CN": "本地端口仅适用于最后一个启用的层",
+      "zh-TW": "本機連接埠僅適用於最後一個啟用的層"
+    },
+    "Maven coordinate": {
+      "zh-CN": "Maven 坐标",
+      "zh-TW": "Maven 座標"
+    },
+    "Maven repository": {
+      "zh-CN": "Maven 仓库",
+      "zh-TW": "Maven 儲存庫"
+    },
+    "Multi-session · {count} sessions": {
+      "zh-CN": "多会话 · {count} 个会话",
+      "zh-TW": "多工作階段 · {count} 個工作階段"
+    },
+    "Optional, defaults to ORCL": {
+      "zh-CN": "可选，默认为 ORCL",
+      "zh-TW": "選填，預設為 ORCL"
+    },
+    "Optional, defaults to test": {
+      "zh-CN": "可选，默认为 test",
+      "zh-TW": "選填，預設為 test"
+    },
+    "Password (optional)": {
+      "zh-CN": "密码（可选）",
+      "zh-TW": "密碼（選填）"
+    },
+    "Proxy {number}": {
+      "zh-CN": "代理 {number}",
+      "zh-TW": "代理 {number}"
+    },
+    "Repository": {
+      "zh-CN": "仓库",
+      "zh-TW": "儲存庫"
+    },
+    "Root CA certificate path.": {
+      "zh-CN": "根 CA 证书路径。",
+      "zh-TW": "根 CA 憑證路徑。"
+    },
+    "Server startup options, such as -c search_path=app,public.": {
+      "zh-CN": "服务端启动选项，例如 -c search_path=app,public。",
+      "zh-TW": "伺服器啟動選項，例如 -c search_path=app,public。"
+    },
+    "Session variable assignments using Connector/J syntax.": {
+      "zh-CN": "按 MySQL Connector/J 语法填写会话变量赋值。",
+      "zh-TW": "依 MySQL Connector/J 語法填寫工作階段變數指派。"
+    },
+    "Set the session time zone, for example +08:00 or UTC.": {
+      "zh-CN": "设置会话时区，例如 +08:00 或 UTC。",
+      "zh-TW": "設定工作階段時區，例如 +08:00 或 UTC。"
+    },
+    "SSH port must be between 1 and 65535": {
+      "zh-CN": "SSH 端口必须在 1 到 65535 之间",
+      "zh-TW": "SSH 連接埠必須介於 1 到 65535"
+    },
+    "SSH timeout must be between 1 and 300 seconds": {
+      "zh-CN": "SSH 超时必须在 1 到 300 秒之间",
+      "zh-TW": "SSH 逾時必須介於 1 到 300 秒"
+    },
+    "Tencent Cloud": {
+      "zh-CN": "腾讯云",
+      "zh-TW": "騰訊雲"
+    },
+    "Text encoding for new local SQLite databases only.": {
+      "zh-CN": "仅用于新建本地 SQLite 数据库的字符集。",
+      "zh-TW": "僅用於新建本機 SQLite 資料庫的字元集。"
+    },
+    "The connection is still loading": {
+      "zh-CN": "连接仍在加载",
+      "zh-TW": "連線仍在載入"
+    },
+    "This client cannot edit {type} connections": {
+      "zh-CN": "此客户端无法编辑 {type} 连接",
+      "zh-TW": "此用戶端無法編輯 {type} 連線"
+    },
+    "TLS mode, shared with the TLS/SSL tab.": {
+      "zh-CN": "TLS 连接模式，与 TLS/SSL 页共用配置。",
+      "zh-TW": "TLS 連線模式，與 TLS/SSL 頁共用設定。"
+    },
+    "tunnel script URL is required": {
+      "zh-CN": "必须填写隧道脚本 URL",
+      "zh-TW": "必須填寫通道腳本 URL"
+    },
+    "Unsupported connection URL scheme: {scheme}": {
+      "zh-CN": "不支持的连接 URL 协议：{scheme}",
+      "zh-TW": "不支援的連線 URL 協定：{scheme}"
+    },
+    "Unsupported MySQL JDBC URL variant: {variant}": {
+      "zh-CN": "不支持的 MySQL JDBC URL 变体：{variant}",
+      "zh-TW": "不支援的 MySQL JDBC URL 變體：{variant}"
+    },
+    "Unsupported OceanBase JDBC URL variant: loadbalance": {
+      "zh-CN": "不支持的 OceanBase JDBC URL 变体：loadbalance",
+      "zh-TW": "不支援的 OceanBase JDBC URL 變體：loadbalance"
+    },
+    "Use initialization compatible with ProxySQL.": {
+      "zh-CN": "使用兼容 ProxySQL 的初始化方式。",
+      "zh-TW": "使用相容 ProxySQL 的初始化方式。"
+    },
+    "Use {layer}": {
+      "zh-CN": "使用 {layer}",
+      "zh-TW": "使用 {layer}"
+    },
+    "User (optional)": {
+      "zh-CN": "用户名（可选）",
+      "zh-TW": "使用者名稱（選填）"
+    },
+    "{count} JARs - {names}": {
+      "zh-CN": "{count} 个 JAR - {names}",
+      "zh-TW": "{count} 個 JAR - {names}"
+    },
     "{count} SQL tabs you are closing have unsaved changes. DBX is currently showing {title}.": {
       "zh-CN": "你正在关闭的 {count} 个 SQL 标签页有未保存的更改。DBX 当前显示的是 {title}。",
       "zh-TW": "你正在關閉的 {count} 個 SQL 分頁有未儲存的變更。DBX 目前顯示的是 {title}。"

@@ -124,14 +124,18 @@ type structureLimits struct {
 	// Of an index: what it can be, what PostgreSQL has beyond that, and its condition.
 	indexTypes  []string
 	indexExtras bool
+	concurrent  bool // it can be made while the table is written to
 	indexFilter bool
+	column      string      // the type a new column has, when it is not varchar(255)
 	presets     [][2]string // for the default of a column
 }
 
 var limitsOf = map[string]*structureLimits{
-	"postgres": {name: "PostgreSQL", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, indexFilter: true, presets: defaultPresets},
+	"postgres": {name: "PostgreSQL", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, concurrent: true, indexFilter: true, presets: defaultPresets},
 	"mysql":    {name: "MySQL", columns: true, comments: true, moves: true, foreignKeys: true, triggers: true, indexTypes: mysqlIndexTypes, presets: timePresets},
-	"sqlite":   {name: "SQLite", indexTypes: []string{"BTREE"}, indexFilter: true, presets: timePresets},
+	"dameng":   {name: "Dameng", columns: true, comments: true, indexTypes: oracleIndexTypes, presets: oraclePresets, column: "varchar2(255)"},
+	"kingbase": {name: "KingbaseES", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, indexFilter: true, presets: defaultPresets},
+	"sqlite":   {name: "SQLite", column: "text", indexTypes: []string{"BTREE"}, indexFilter: true, presets: timePresets},
 }
 
 type dataType struct {
@@ -172,7 +176,7 @@ type columnExtra struct {
 }
 
 type columnIdentity struct {
-	Generation string `json:"generation"`
+	Generation string `json:"generation,omitempty"`
 	Seed       *int64 `json:"seed,omitempty"`
 	Increment  *int64 `json:"increment,omitempty"`
 }
@@ -388,6 +392,7 @@ func (s *tableStructure) run(plan changePlan, draft string, done func(applied bo
 			w.historyChanged()
 			if err != nil {
 				s.problem = err.Error()
+				w.tableChanged(object) // by the statements before the one that failed
 				done(false)
 				return
 			}
@@ -451,10 +456,11 @@ func (s *tableStructure) addKeyColumn() {
 }
 
 func (s *tableStructure) addColumn() {
-	c := &columnDraft{DataType: "varchar(255)", Nullable: true, length: "255"}
-	if s.page.tab.databaseType() == "sqlite" {
-		c.DataType, c.length = "text", ""
+	c := &columnDraft{DataType: "varchar(255)", Nullable: true}
+	if usual := s.limits().column; usual != "" {
+		c.DataType = usual
 	}
+	_, c.length = splitType(c.DataType)
 	at := len(s.columns)
 	if i := s.columnAt(s.chosen); i >= 0 && !s.columns[i].Dropped {
 		at = i + 1

@@ -65,7 +65,7 @@ func (w *workspace) beginDriverExport() {
 		err := w.core.call("drivers.exportable", struct{}{}, &read)
 		return func() {
 			if e.loaded = true; err != nil {
-				e.failure = "Unable to prepare the export: " + err.Error()
+				e.failure = trf("Unable to prepare the export: %s", err.Error())
 				return
 			}
 			e.Platform, e.Drivers = read.Platform, read.Drivers
@@ -96,11 +96,11 @@ func (w *workspace) exportDrivers() {
 	})
 	w.doWork(exportingDrivers, "", "drivers.export", map[string]any{"path": path, "drivers": keys, "runtimes": e.java}, result, func(err error) {
 		if err != nil {
-			w.warn("Offline package export failed: " + err.Error())
+			w.warn(trf("Offline package export failed: %s", err.Error()))
 			return
 		}
 		e.open = false
-		w.say(fmt.Sprintf("Exported %s: %d driver(s), %d JRE(s), %s.", filepath.Base(path), result.Drivers, result.Java, storedSize(result.Bytes)))
+		w.say(trf("Exported %s: %d driver(s), %d JRE(s), %s.", filepath.Base(path), result.Drivers, result.Java, storedSize(result.Bytes)))
 	})
 }
 
@@ -121,14 +121,14 @@ func (w *workspace) declareDriverExport() {
 		}
 	}
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "Export offline Agent package", icon: &lucide.FileArchive, calm: true, width: 640}.declare(func() {
+	dismissed, closed := dialog{title: tr("Export offline Agent package"), icon: &lucide.FileArchive, calm: true, width: 640}.declare(func() {
 		ui.Column().FillWidth().Gap(12).PadY(8).Children(func() {
 			paragraph("Select the DBX-managed Agent drivers to include. The package is compatible with the current platform only.")
 			switch {
 			case !e.loaded:
 				ui.Row().FillWidth().Height(256).Gap(8).Center().Children(func() {
 					turning(16, mutedInk)
-					ui.Text("Preparing export preview...").FontSize(14).Color(mutedInk)
+					ui.Text(tr("Preparing export preview...")).FontSize(14).Color(mutedInk)
 				})
 				return
 			case e.failure != "":
@@ -141,10 +141,10 @@ func (w *workspace) declareDriverExport() {
 				return ui.Row().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2))
 			}
 			note().Children(func() {
-				ui.Text("Platform").FontSize(12).Color(ink)
+				ui.Text(tr("Platform")).FontSize(12).Color(ink)
 				ui.Row().Height(20).PadX(8).Items(ui.Center).Radius(6).Border(1, hairline).Children(func() { ui.Text(e.Platform).FontSize(12).Mono().Color(ink) })
 				ui.Spacer()
-				smallText(fmt.Sprintf("%d of %d selected", len(e.chosen), eligible))
+				smallText(trf("%d of %d selected", len(e.chosen), eligible))
 			})
 			ui.Row().Gap(8).Children(func() {
 				if enabled(compactButton("Select all", nil), !busy && eligible > 0).Clicked() {
@@ -157,7 +157,7 @@ func (w *workspace) declareDriverExport() {
 			ui.Scroll().FillWidth().Height(240).Radius(6).Border(1, hairline).Children(func() {
 				if len(e.Drivers) == 0 {
 					ui.Row().FillWidth().PadY(48).Justify(ui.Center).Children(func() {
-						ui.Text("No eligible DBX-managed Agent drivers are installed.").FontSize(14).Color(mutedInk)
+						ui.Text(tr("No eligible DBX-managed Agent drivers are installed.")).FontSize(14).Color(mutedInk)
 					})
 				}
 				for i := range e.Drivers {
@@ -174,14 +174,14 @@ func (w *workspace) declareDriverExport() {
 				ui.Spacer()
 				settingSwitch("Include JRE runtime", &e.java, 32, 18)
 			})
-			about := fmt.Sprintf("%d managed JRE(s) will be included automatically.", len(java))
+			about := trf("%d managed JRE(s) will be included automatically.", len(java))
 			if !e.java {
 				about = "The JRE runtime will not be included; install a managed JRE on the target machine before running JAR drivers."
 			}
-			note().Children(func() { ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1) })
+			note().Children(func() { ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1) })
 			note().Background(installedFill.WithAlpha(0.05)).Border(1, installedFill.WithAlpha(0.2)).Children(func() {
 				ui.Icon(lucide.ShieldCheck).Size(16, 16).Shrink(0).Color(installedInk)
-				ui.Wrap("Only DBX-managed artifacts and required managed JREs are included. Local paths, settings, and external drivers are excluded.").FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
+				ui.Wrap(tr("Only DBX-managed artifacts and required managed JREs are included. Local paths, settings, and external drivers are excluded.")).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
 			})
 		})
 	}, func() {
@@ -223,17 +223,17 @@ func (e *driverExport) declareDriver(d *exportableDriver, busy bool) {
 				ui.Text(d.Label).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 				driverBadge("v"+d.Version, gfx.Color{}, ink)
 				if artifact := map[string]string{"jar": "Java JAR", "native": "Native"}[d.Artifact]; artifact != "" {
-					driverBadge(artifact, muted, ink)
+					driverBadge(tr(artifact), muted, ink)
 				}
 				if d.Java != "" {
-					driverBadge("JRE "+d.Java, muted, ink)
+					driverBadge(trf("JRE %s", d.Java), muted, ink)
 				}
 				if d.Size > 0 {
 					ui.Text(storedSize(d.Size)).FontSize(11).Color(mutedInk)
 				}
 			})
 			if !d.Eligible {
-				ui.Wrap(notExportable[d.Why]).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Wrap(tr(notExportable[d.Why])).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			}
 		})
 	})

@@ -47,7 +47,7 @@ func (p *kindPicker) offers(kind *connectionKind) bool {
 
 func (d *connectionDialog) declarePicker() (dismissed, closed bool) {
 	p := &d.picker
-	return dialog{title: "New Connection", width: 880, height: 720}.declare(func() {
+	return dialog{title: tr("New Connection"), width: 880, height: 720}.declare(func() {
 		ui.Row().FillWidth().Height(36).Shrink(0).Gap(8).Items(ui.Center).MarginSides(0, 0, 0, 2).Children(func() {
 			ui.Row().Height(36).PadX(3).Items(ui.Center).Radius(8).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(func() {
 				if viewButton("Icon view", lucide.Grid3x3, !p.list).Clicked() {
@@ -57,7 +57,7 @@ func (d *connectionDialog) declarePicker() (dismissed, closed bool) {
 					p.list = true
 				}
 			})
-			ui.TextField(&p.search, "Search database types", "Search database types").Icon(lucide.Search).Width(256).Height(36).AutoFocus()
+			ui.TextField(&p.search, tr("Search database types"), tr("Search database types")).Icon(lucide.Search).Width(256).Height(36).AutoFocus()
 		})
 		ui.Row().FillWidth().Basis(0).Grow(1).MarginTop(18).Children(func() {
 			ui.Column().Width(158).FillHeight().Shrink(0).Gap(4).PadSides(2, 14, 0, 2).Children(func() { p.declareCategories() })
@@ -69,10 +69,10 @@ func (d *connectionDialog) declarePicker() (dismissed, closed bool) {
 		})
 	}, func() {
 		kindLogo(d.kind, 16)
-		ui.Text("Selected: " + d.kind.label).FontSize(14).Color(mutedInk)
+		ui.Text(trf("Selected: %s", d.kind.label)).FontSize(14).Color(mutedInk)
 		ui.Spacer()
-		next := ui.ButtonBase("Next").Height(32).PadX(10).Gap(8).Items(ui.Center).Radius(6).Background(primaryInk).Focus(focusLook()).Children(func() {
-			ui.Text("Next").FontSize(14).Weight(gfx.WeightMedium).Color(onPrimary)
+		next := ui.ButtonBase(tr("Next")).Height(32).PadX(10).Gap(8).Items(ui.Center).Radius(6).Background(primaryInk).Focus(focusLook()).Children(func() {
+			ui.Text(tr("Next")).FontSize(14).Weight(gfx.WeightMedium).Color(onPrimary)
 			ui.Icon(lucide.ChevronRight).Size(16, 16).Color(onPrimary)
 		})
 		if enabled(next, p.offers(d.kind)).Clicked() {
@@ -83,7 +83,7 @@ func (d *connectionDialog) declarePicker() (dismissed, closed bool) {
 
 func viewButton(name string, icon gfx.Icon, pressed bool) ui.Box {
 	tint := ink
-	button := ui.ButtonBase(name).Size(28, 28).Radius(6).Tooltip(name).Focus(focusLook())
+	button := ui.ButtonBase(tr(name)).Size(28, 28).Radius(6).Tooltip(tr(name)).Focus(focusLook())
 	if pressed {
 		tint = onPrimary
 		button.Background(primaryInk)
@@ -97,7 +97,7 @@ func (p *kindPicker) declareCategories() {
 	searching := strings.TrimSpace(p.search) != ""
 	for _, category := range kindCategories {
 		tint := mutedInk
-		button := ui.ButtonBase(string(category)).FillWidth().Height(36).PadLeft(12).Items(ui.Center).Justify(ui.Start).Radius(4).Focus(focusLook())
+		button := ui.ButtonBase(tr(string(category))).FillWidth().Height(36).PadLeft(12).Items(ui.Center).Justify(ui.Start).Radius(4).Focus(focusLook())
 		weight := float32(gfx.WeightRegular)
 		if !searching && p.category == category {
 			tint, weight = primaryInk, gfx.WeightMedium
@@ -105,7 +105,7 @@ func (p *kindPicker) declareCategories() {
 		} else {
 			button.Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.7)))
 		}
-		button.Children(func() { ui.Text(string(category)).FontSize(14).Weight(weight).Color(tint) })
+		button.Children(func() { ui.Text(tr(string(category))).FontSize(14).Weight(weight).Color(tint) })
 		if button.Clicked() {
 			p.category, p.search = category, ""
 		}
@@ -116,7 +116,7 @@ func (d *connectionDialog) declareKinds() {
 	p, none := &d.picker, true
 	searching := strings.TrimSpace(p.search) != ""
 	if searching {
-		ui.Text("Search results").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Search results")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 	}
 	for _, category := range kindCategories {
 		kinds := p.kinds(category)
@@ -126,7 +126,7 @@ func (d *connectionDialog) declareKinds() {
 		none = false
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			if searching {
-				ui.Text(string(category)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr(string(category))).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 			}
 			if p.list {
 				for _, kind := range kinds {
@@ -143,7 +143,7 @@ func (d *connectionDialog) declareKinds() {
 	}
 	if none {
 		ui.Row().FillWidth().Height(118).Items(ui.Center).Justify(ui.Center).Radius(12).Children(func() {
-			ui.Text("No matching databases").FontSize(14).Color(mutedInk)
+			ui.Text(tr("No matching databases")).FontSize(14).Color(mutedInk)
 		}).Draw(func(d *ui.DrawContext) { d.DashedBorder(d.Rect, 12, 1, hairline) })
 	}
 }
@@ -161,7 +161,7 @@ func (d *connectionDialog) declareKind(kind *connectionKind, categorized bool) {
 			kindLogo(kind, 20)
 			ui.Text(kind.label).FontSize(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
 			if categorized {
-				ui.Text(string(kind.category)).FontSize(12).Color(mutedInk)
+				ui.Text(tr(string(kind.category))).FontSize(12).Color(mutedInk)
 			}
 		})
 	} else {

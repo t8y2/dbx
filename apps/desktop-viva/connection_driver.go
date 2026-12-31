@@ -27,7 +27,7 @@ func (c *connectionConfig) completeDriver(kind *connectionKind) error {
 		return c.completeH2()
 	case "spanner":
 		if !spannerPath.MatchString(strings.Trim(strings.TrimSpace(c.Database), "/")) {
-			return errors.New("Cloud Spanner project, instance, and database are required.")
+			return errors.New(tr("Cloud Spanner project, instance, and database are required."))
 		}
 	case "dameng":
 		return c.completeDameng()
@@ -35,7 +35,7 @@ func (c *connectionConfig) completeDriver(kind *connectionKind) error {
 		if !c.customDriver() {
 			c.ConnectionString, c.DriverClass, c.DriverPaths = "", "", []string{}
 		} else if len(c.DriverPaths) == 0 {
-			return errors.New("Select a GoldenDB JDBC driver JAR.")
+			return errors.New(tr("Select a GoldenDB JDBC driver JAR."))
 		} else {
 			c.DriverClass = firstText(c.DriverClass, goldenClass)
 		}
@@ -139,11 +139,11 @@ func (c *connectionConfig) completeOracle() error {
 	}
 	switch {
 	case slices.ContainsFunc(c.Layers, func(l transportLayer) bool { return l.Enabled }):
-		return errors.New("Oracle TNS connections cannot use SSH, proxy, or HTTP tunnel layers. Remove the transport layer or use Service Name/SID mode.")
+		return errors.New(tr("Oracle TNS connections cannot use SSH, proxy, or HTTP tunnel layers. Remove the transport layer or use Service Name/SID mode."))
 	case strings.TrimSpace(c.Database) == "":
-		return errors.New("Oracle TNS mode requires a network alias.")
+		return errors.New(tr("Oracle TNS mode requires a network alias."))
 	case directory == "":
-		return errors.New("Oracle TNS mode requires the TNS_ADMIN directory containing tnsnames.ora.")
+		return errors.New(tr("Oracle TNS mode requires the TNS_ADMIN directory containing tnsnames.ora."))
 	}
 	c.setTNSAdmin(directory)
 	return nil
@@ -207,7 +207,7 @@ func (c *connectionConfig) completeH2() error {
 	}
 	block, path, settings, _ := h2Path(c.ConnectionString)
 	if path = firstText(strings.TrimSpace(c.Host), path); path == "" {
-		return errors.New("H2 file path cannot be empty")
+		return errors.New(tr("H2 file path cannot be empty"))
 	}
 	c.Host, c.Port, c.Layers = path, 0, []transportLayer{}
 	base := path
@@ -290,7 +290,7 @@ var systemProperty = regexp.MustCompile(`^-D[^\s="']+(=[^"']*)?$`)
 func (c *connectionConfig) completeDameng() error {
 	for i, option := range c.JavaOptions {
 		if !systemProperty.MatchString(option) {
-			return fmt.Errorf("Line %d must be a -Dkey or -Dkey=value system property without shell quotes.", i+1)
+			return errors.New(trf("Line %d must be a -Dkey or -Dkey=value system property without shell quotes.", i+1))
 		}
 	}
 	files, password, protocol := c.damengTLS()
@@ -303,7 +303,7 @@ func (c *connectionConfig) completeDameng() error {
 		return nil
 	}
 	if len(c.DriverPaths) == 0 {
-		return errors.New("Select a Dameng JDBC driver JAR.")
+		return errors.New(tr("Select a Dameng JDBC driver JAR."))
 	}
 	c.DriverProfile, c.DriverClass = damengCustom, firstText(c.DriverClass, damengClass)
 	c.ConnectionString = firstText(c.ConnectionString, c.damengURL())
@@ -387,7 +387,7 @@ func spannerDatabase(names [3]string) string {
 	if names == [3]string{} {
 		return ""
 	}
-	return "projects/" + names[0] + "/instances/" + names[1] + "/databases/" + names[2]
+	return fmt.Sprintf("projects/%s/instances/%s/databases/%s", names[0], names[1], names[2])
 }
 
 // tenant is the namespace of a CnosDB connection.

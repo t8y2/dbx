@@ -1518,10 +1518,9 @@ async fn get_table_comment_core_with_pool_key(
             }
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
-            if db_config
-                .as_ref()
-                .is_some_and(|config| matches!(config.db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
-            {
+            if db_config.as_ref().is_some_and(|config| {
+                matches!(config.db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
+            }) {
                 let sql = oracle_table_comment_sql(schema, table);
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -172,7 +173,7 @@ func (c *connectionConfig) specialJDBC(kind *connectionKind, secret bool) (text 
 		return "jdbc:inceptor2://" + c.address() + "/" + firstText(database, "default") + after(";", join(";", params, tls)), true
 	case "informix", "gbase8s":
 		driver := map[string]string{"informix": "informix-sqli", "gbase8s": "gbasedbt-sqli"}[kind.databaseType]
-		return "jdbc:" + driver + "://" + c.address() + "/" + database + after(":", join(";", params, login(";"))), true
+		return fmt.Sprintf("jdbc:%s://%s/%s%s", driver, c.address(), database, after(":", join(";", params, login(";")))), true
 	}
 	return "", false
 }
@@ -405,7 +406,7 @@ func (w *workspace) copyConnection(id, label string) {
 			for _, text := range texts {
 				if text.label == label {
 					_ = ui.SetClipboardText(text.text)
-					w.toaster.Show("Copied", "", ui.ToastSuccess)
+					w.toaster.Show(tr("Copied"), "", ui.ToastSuccess)
 				}
 			}
 		}
@@ -414,7 +415,7 @@ func (w *workspace) copyConnection(id, label string) {
 
 func (w *workspace) declareCopies(menu *ui.MenuItems, id string) {
 	for _, text := range w.copyLabels(id) {
-		if menu.Item("Copy Connection Info · " + text.label).Icon(lucide.Link).Clicked() {
+		if menu.Item(trf("Copy Connection Info · %s", tr(text.label))).Icon(lucide.Link).Clicked() {
 			ui.After(func() {
 				if text.secret {
 					w.copying.asked = &text
@@ -435,11 +436,11 @@ func (w *workspace) declareCopyQuestion() {
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "Copy with Password", icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Copy with Password"), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
 		paragraph("The copied text will contain the stored password in plain text. Continue?")
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
+		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
 		confirmed = textButton("Copy", dangerButton, nil).Clicked()
 	})
 	if confirmed {

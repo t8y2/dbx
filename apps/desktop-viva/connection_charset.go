@@ -22,11 +22,11 @@ func (d *connectionDialog) declareSQLiteEncoding() {
 	basicGrid.tall(label, func() {
 		if info := d.verified(); info != nil && info.Charset != "" {
 			lineField(&info.Charset, label, "").ReadOnly(true)
-			hint("Last detected encoding. SQLite cannot change the encoding of an existing database.")
+			hint(tr("Last detected encoding. SQLite cannot change the encoding of an existing database."))
 			return
 		}
 		value := strings.ToUpper(strings.TrimSpace(queryParameter(config.URLParams, name)))
-		choices := options{{"", "Default"}}
+		choices := options{{"", tr("Default")}}
 		for _, encoding := range sqliteEncodings {
 			choices = append(choices, struct{ value, name string }{encoding, encoding})
 		}
@@ -36,7 +36,7 @@ func (d *connectionDialog) declareSQLiteEncoding() {
 				config.URLParams = setQueryParameter(config.URLParams, name, chosen)
 			}
 		})
-		hint("Applies only when creating the first table in a new database. Test the connection to see an existing database’s encoding.")
+		hint(tr("Applies only when creating the first table in a new database. Test the connection to see an existing database’s encoding."))
 	})
 }
 
@@ -49,7 +49,7 @@ func (d *connectionDialog) declareDataCharset() {
 	config := &d.config
 	basicGrid.tall("Data character set (read-only)", func() {
 		value := strings.ToUpper(queryParameter(config.URLParams, "dataCharset"))
-		choices := options{{"", "Default"}}
+		choices := options{{"", tr("Default")}}
 		if value != "" && !slices.Contains(dataCharsets, value) {
 			choices = append(choices, struct{ value, name string }{value, value})
 		}
@@ -61,9 +61,10 @@ func (d *connectionDialog) declareDataCharset() {
 				config.URLParams = setQueryParameter(config.URLParams, "dataCharset", chosen)
 			}
 		})
-		hint("For legacy GBK/GB18030/BIG5 bytes stored in latin1 text columns. Requires the default or explicit charset=utf8mb4 session. This is not automatic detection: genuine Western text may be reinterpreted; failed decoding keeps the original text.")
+		hint(tr("For legacy GBK/GB18030/BIG5 bytes stored in latin1 text columns. Requires the default or explicit charset=utf8mb4 session. This is not automatic detection: genuine Western text may be reinterpreted; failed decoding keeps the original text."))
 		if value != "" {
-			hint(dataCharsetReadOnly + " Only decoded CSV, JSON and XLSX presentation exports are supported, not reversible byte backups. SQL exports/backups and data transfer are disabled.")
+			hint(tr(dataCharsetReadOnly))
+			hint(tr("Only decoded CSV, JSON and XLSX presentation exports are supported, not reversible byte backups. SQL exports/backups and data transfer are disabled."))
 		}
 	})
 }

@@ -110,14 +110,41 @@ func (w *workspace) focusSearch() {
 	w.sidebar.focusSearch()
 }
 
-// newQuery opens an empty tab where the user is working: on the database of the tab
-// shown, or else on the first connection.
+// newQuery opens an empty tab where the user is working: on what is selected in the tree
+// when they were there last, or else on the database of the tab shown.
 func (w *workspace) newQuery() {
-	if tab := w.page(); tab != nil && slices.ContainsFunc(w.connections, func(c connection) bool { return c.ID == tab.place().ConnectionID }) {
-		w.openQuery("", tab.place(), "")
-	} else if len(w.connections) > 0 {
-		w.openConnectionQuery(&w.connections[0])
+	var tab, node target
+	if page := w.page(); page != nil {
+		tab = page.place()
 	}
+	if w.sidebar.selected != nil {
+		node = w.sidebar.selected.at
+	}
+	if w.sidebar.used {
+		tab, node = node, tab
+	}
+	w.openQuery("", newQueryTarget(w.connections, w.open, tab, node), "")
+}
+
+// newQueryTarget is the first of the places that takes a query, or else the connection
+// there is no doubt about. Without one the user has to choose.
+func newQueryTarget(connections []connection, open []string, places ...target) target {
+	connections = slices.DeleteFunc(slices.Clone(connections), func(c connection) bool { return !c.takesQueries() })
+	for _, at := range places {
+		if i := slices.IndexFunc(connections, func(c connection) bool { return c.ID == at.ConnectionID }); i >= 0 {
+			if at.Database == "" {
+				at.Database = connections[i].Database
+			}
+			return at
+		}
+	}
+	if len(connections) != 1 {
+		connections = slices.DeleteFunc(connections, func(c connection) bool { return !slices.Contains(open, c.ID) })
+	}
+	if len(connections) != 1 {
+		return target{}
+	}
+	return target{ConnectionID: connections[0].ID, Database: connections[0].Database}
 }
 
 func (w *workspace) openConnectionQuery(c *connection) {

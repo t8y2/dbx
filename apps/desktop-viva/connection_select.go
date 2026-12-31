@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -115,7 +114,7 @@ func (s *sidebar) declarePick(n *treeNode) {
 		icon, tint = lucide.Minus, primaryInk
 	}
 	ui.Part("pick")
-	button := ui.ButtonBase(name).Size(16, 16).Shrink(0).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).TabStop(false)
+	button := ui.ButtonBase(tr(name)).Size(16, 16).Shrink(0).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).TabStop(false)
 	button.Children(func() {
 		mark := ui.Icon(icon).Size(12, 12).Color(tint).StateFrom(button)
 		if len(s.picks.ids) == 0 {
@@ -137,12 +136,12 @@ func (s *sidebar) paintPick(canvas *gfx.Canvas, row gfx.Rect, n *treeNode) {
 
 // declarePickBar is what the bar at the top has while connections are chosen.
 func (s *sidebar) declarePickBar(ids []string) {
-	ui.Text("CONNECTIONS").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Ellipsis().Basis(0).Grow(1).MinWidth(0)
-	ui.Text(fmt.Sprintf("Selected %d", len(ids))).FontSize(11).Color(mutedInk).Shrink(0).MarginSides(0, 4, 0, 6)
+	ui.Text(tr("CONNECTIONS")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Ellipsis().Basis(0).Grow(1).MinWidth(0)
+	ui.Text(trf("Selected %d", len(ids))).FontSize(11).Color(mutedInk).Shrink(0).MarginSides(0, 4, 0, 6)
 	if sidebarButton("New Group", 20, lucide.FolderPlus) {
 		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
-	move := ui.ButtonBase("Move to Group").Size(20, 20).Shrink(0).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(accent)).Tooltip("Move to Group")
+	move := ui.ButtonBase(tr("Move to Group")).Size(20, 20).Shrink(0).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(accent)).Tooltip(tr("Move to Group"))
 	move.Children(func() { ui.Icon(lucide.FolderInput).Size(14, 14).Color(mutedInk) })
 	if move.Clicked() {
 		s.groups.menu = !s.groups.menu
@@ -165,9 +164,9 @@ func (s *sidebar) declarePickBar(ids []string) {
 		if len(paths) > 0 {
 			menu.Separator()
 		}
-		into("Ungrouped", "")
+		into(tr("Ungrouped"), "")
 	})
-	if dangerSidebarButton(fmt.Sprintf("Delete Selected %d Connections", len(ids)), lucide.Trash2) {
+	if dangerSidebarButton(trf("Delete Selected %d Connections", len(ids)), lucide.Trash2) {
 		ui.After(func() { s.workspace.deleteConnections(ids) })
 	}
 	every := s.groups.layout.all()

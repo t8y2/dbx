@@ -41,15 +41,15 @@ func (w *workspace) declareBasics() {
 		d.declareURL()
 	}
 
-	grid.row("Name", func() {
-		lineField(&config.Name, "Name", "Connection name, auto-generated if empty").AutoFocus()
+	grid.row(tr("Name"), func() {
+		lineField(&config.Name, "Name", tr("Connection name, auto-generated if empty")).AutoFocus()
 	})
-	grid.row("Type", func() { d.declareType() })
+	grid.row(tr("Type"), func() { d.declareType() })
 	d.declareModes()
 	if kind.customName() {
-		grid.row("Driver Name", func() { lineField(&config.DriverLabel, "Driver Name", "Vendor or environment name") })
+		grid.row(tr("Driver Name"), func() { lineField(&config.DriverLabel, "Driver Name", tr("Vendor or environment name")) })
 	}
-	grid.row("Color", func() { d.declareColors(w.sidebar.groups.layout.paths()) })
+	grid.row(tr("Color"), func() { d.declareColors(w.sidebar.groups.layout.paths()) })
 	switch {
 	case kind.isType("h2"):
 		w.declareH2()
@@ -71,11 +71,11 @@ func (w *workspace) declareBasics() {
 	d.declareInfo()
 	grid.tall("Notes", func() {
 		ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
-			ui.TextArea(&config.Note, "Notes", "Do not store passwords in plaintext in notes").Basis(0).Grow(1).MinHeight(32).MaxHeight(160)
+			ui.TextArea(&config.Note, tr("Notes"), tr("Do not store passwords in plaintext in notes")).Basis(0).Grow(1).MinHeight(32).MaxHeight(160)
 			ui.Row().Shrink(0).MarginTop(6).Gap(8).Items(ui.Center).Children(func() {
 				const about = "Show the note in the connection list"
 				ui.Row().Gap(4).Items(ui.Center).Children(func() {
-					ui.Text("Show").FontSize(14).Color(mutedInk)
+					ui.Text(tr("Show")).FontSize(14).Color(mutedInk)
 					help(about)
 				})
 				settingSwitch(about, &d.showNotes, 32, 18)
@@ -90,20 +90,20 @@ func (d *connectionDialog) declareURL() {
 	if config.isH2File() {
 		example = "jdbc:h2:file:/path/to/database"
 	}
-	grid.row("URL (optional)", func() {
+	grid.row(tr("URL (optional)"), func() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-			field := ui.TextField(&d.url, "URL (optional)", example).Basis(0).Grow(1)
-			if enabled(squareButton("Parse connection URL", lucide.Link2).Size(36, 36), strings.TrimSpace(d.url) != "").Clicked() || field.Submitted() {
+			field := ui.TextField(&d.url, tr("URL (optional)"), example).Basis(0).Grow(1)
+			if enabled(squareButton(tr("Parse connection URL"), lucide.Link2).Size(36, 36), strings.TrimSpace(d.url) != "").Clicked() || field.Submitted() {
 				d.applyURL()
 			}
 		})
 	})
 	if text := strings.TrimSpace(d.url); text == "" || text == d.applied {
 		if generated := generatedURL(config, kind); generated != "" {
-			grid.row("Generated URL", func() {
+			grid.row(tr("Generated URL"), func() {
 				ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-					ui.TextField(&generated, "Generated URL", "").Basis(0).Grow(1).ReadOnly(true)
-					if squareButton("Copy Connection URL", lucide.Copy).Size(36, 36).Clicked() {
+					ui.TextField(&generated, tr("Generated URL"), "").Basis(0).Grow(1).ReadOnly(true)
+					if squareButton(tr("Copy Connection URL"), lucide.Copy).Size(36, 36).Clicked() {
 						_ = ui.SetClipboardText(generated)
 					}
 				})
@@ -117,7 +117,7 @@ func (d *connectionDialog) declareType() {
 	if d.editing {
 		row = ui.Row()
 	} else {
-		row = ui.ButtonBase("Type").Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
+		row = ui.ButtonBase(tr("Type")).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
 	}
 	row.FillWidth().Height(38).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).
 		Children(func() {
@@ -143,8 +143,8 @@ func (w *workspace) declareServer() {
 	w.declareAddress()
 	d.declareServerName()
 	if !d.kind.isType("spanner") { // which takes who the program runs as
-		grid.row("User", func() { lineField(&config.Username, "User", "") })
-		grid.row("Password", func() { d.secret(&config.Password, "Password", "") })
+		grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+		grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 		d.declareSavePassword()
 	}
 	d.declareDatabase()
@@ -153,15 +153,15 @@ func (w *workspace) declareServer() {
 
 func (d *connectionDialog) declareFile() {
 	config, grid := &d.config, basicGrid
-	grid.row("File Path", func() {
+	grid.row(tr("File Path"), func() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-			ui.TextField(&config.Host, "File Path", "/path/to/database.db or :memory:").Basis(0).Grow(1)
-			d.browse(&config.Host, "Browse", true)
+			ui.TextField(&config.Host, tr("File Path"), tr("/path/to/database.db or :memory:")).Basis(0).Grow(1)
+			d.browse(&config.Host, tr("Browse"), true)
 			d.create(&config.Host, "Create SQLite file", "database.db")
 		})
-		hint("Use :memory: to create an in-memory SQLite or DuckDB database.")
+		hint(tr("Use :memory: to create an in-memory SQLite or DuckDB database."))
 	})
-	grid.row("SQLite Encryption Key", func() {
+	grid.row(tr("SQLite Encryption Key"), func() {
 		d.secret(&config.Password, "SQLite Encryption Key", "Leave empty for unencrypted SQLite")
 	})
 	d.declareSavePassword()
@@ -169,25 +169,25 @@ func (d *connectionDialog) declareFile() {
 	grid.tall("SQLite Extensions", func() {
 		paths := config.sqliteExtensions()
 		before := paths
-		ui.TextArea(&paths, "SQLite Extensions", "/path/to/regexp.dylib\n/path/to/text.dylib|sqlite3_text_init").FillWidth().Height(76)
+		ui.TextArea(&paths, tr("SQLite Extensions"), "/path/to/regexp.dylib\n/path/to/text.dylib|sqlite3_text_init").FillWidth().Height(76)
 		if paths != before {
 			config.setSQLiteExtensions(paths)
 		}
-		hint("One .dylib/.so/.dll per line. Use “path|entry point” when an entry point is required. Loaded on connect, then load_extension is disabled.")
+		hint(tr("One .dylib/.so/.dll per line. Use “path|entry point” when an entry point is required. Loaded on connect, then load_extension is disabled."))
 	})
 }
 
 func (d *connectionDialog) declareTurso() {
 	config, grid := &d.config, basicGrid
-	grid.row("Host", func() {
-		lineField(&config.Host, "Host", "your-database.turso.io or libsql://your-database.turso.io")
-		hint("Supports the libsql:// and https:// protocols. You can also enter just the host name (HTTPS is used automatically).")
+	grid.row(tr("Host"), func() {
+		lineField(&config.Host, "Host", tr("your-database.turso.io or libsql://your-database.turso.io"))
+		hint(tr("Supports the libsql:// and https:// protocols. You can also enter just the host name (HTTPS is used automatically)."))
 	})
-	grid.row("Auth Token", func() { d.secret(&config.Password, "Auth Token", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...") })
+	grid.row(tr("Auth Token"), func() { d.secret(&config.Password, "Auth Token", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...") })
 	d.declareSavePassword()
-	grid.row("", func() { hint("Create a token with: turso db tokens create <database-name>") })
-	grid.row("URL Params", func() {
-		lineField(&config.URLParams, "URL Params", "authToken=xxx (optional, the Auth Token field above takes precedence)")
+	grid.row("", func() { hint(tr("Create a token with: turso db tokens create <database-name>")) })
+	grid.row(tr("URL Params"), func() {
+		lineField(&config.URLParams, "URL Params", tr("authToken=xxx (optional, the Auth Token field above takes precedence)"))
 	})
 }
 
@@ -195,8 +195,8 @@ func (d *connectionDialog) declareSavePassword() {
 	config := &d.config
 	basicGrid.row("", func() {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			save := ui.Checkbox(&config.SavePassword, "Save password").Size(16, 16)
-			ui.Text("Save password").FontSize(14).Color(ink).LabelFor(save.N().ID)
+			save := ui.Checkbox(&config.SavePassword, tr("Save password")).Size(16, 16)
+			ui.Text(tr("Save password")).FontSize(14).Color(ink).LabelFor(save.N().ID)
 			about := "The password is saved, so you won't need to enter it again."
 			if !config.SavePassword {
 				about = "The password is kept only for this session and cleared when you quit the app."
@@ -210,16 +210,16 @@ func (d *connectionDialog) declareParameters() {
 	if !d.kind.hasParameters() {
 		return
 	}
-	basicGrid.row("Connection parameters", func() {
+	basicGrid.row(tr("Connection parameters"), func() {
 		ui.Row().FillWidth().Height(32).PadLeft(11).PadRight(3).Items(ui.Center).Radius(6).Border(1, hairline).Children(func() {
 			summary := "Default"
 			if n := parseParameters(d.config.URLParams, parametersOf(&d.config)).configured(); n > 0 {
-				summary = fmt.Sprintf("%d configured", n)
+				summary = trf("%d configured", n)
 			}
-			ui.Text(summary).FontSize(14).Color(mutedInk)
+			ui.Text(tr(summary)).FontSize(14).Color(mutedInk)
 			ui.Spacer()
-			configure := ui.ButtonBase("Configure…").Height(26).PadX(8).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-			configure.Children(func() { ui.Text("Configure…").FontSize(14).Weight(gfx.WeightMedium).Color(ink) })
+			configure := ui.ButtonBase(tr("Configure…")).Height(26).PadX(8).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+			configure.Children(func() { ui.Text(tr("Configure…")).FontSize(14).Weight(gfx.WeightMedium).Color(ink) })
 			if configure.Clicked() {
 				d.parameters.begin(d)
 			}
@@ -248,12 +248,12 @@ func (d *connectionDialog) declareColors(groups []groupPath) {
 		if d.editing || len(groups) == 0 {
 			return
 		}
-		choices := options{{"", "Default"}}
+		choices := options{{"", tr("Default")}}
 		for _, group := range groups {
 			choices = append(choices, struct{ value, name string }{group.id, strings.Join(group.names, " / ")})
 		}
 		ui.Slot().Width(1).Height(32).Background(hairline).MarginLeft(12)
-		ui.Text("Group").FontSize(12).Color(mutedInk).Shrink(0).MarginSides(0, 8, 0, 12)
+		ui.Text(tr("Group")).FontSize(12).Color(mutedInk).Shrink(0).MarginSides(0, 8, 0, 12)
 		ui.Row().Basis(0).Grow(1).MinWidth(0).Children(func() {
 			var box ui.Box
 			d.group, box = choose("Group", d.group, choices)
@@ -268,7 +268,7 @@ func declareColors(value *string, custom *ui.ColorPickerState) {
 		known := false
 		for _, color := range connectionColors {
 			ui.Key(color.name)
-			button := ui.ButtonBase(color.name).Size(24, 24).Radius(12).Background(color.shown).Border(1, hairline).Tooltip(color.name).Focus(focusLook())
+			button := ui.ButtonBase(tr(color.name)).Size(24, 24).Radius(12).Background(color.shown).Border(1, hairline).Tooltip(tr(color.name)).Focus(focusLook())
 			if strings.EqualFold(*value, color.value) {
 				known = true
 				button.DrawOver(drawChosenColor)
@@ -283,7 +283,7 @@ func declareColors(value *string, custom *ui.ColorPickerState) {
 			own = gfx.Color{}
 		}
 		before := own
-		picker := ui.ColorPicker(custom, &own, "Custom color").Size(24, 24).Radius(12).Tooltip("Custom color")
+		picker := ui.ColorPicker(custom, &own, "Custom color").Size(24, 24).Radius(12).Tooltip(tr("Custom color"))
 		fill := own
 		picker.DrawOver(func(d *ui.DrawContext) {
 			r, tint := d.Rect, mutedInk

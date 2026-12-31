@@ -25,13 +25,13 @@ func (g formGrid) row(label string, content func()) {
 
 // tall is a row whose label stays at its first line.
 func (g formGrid) tall(label string, content func()) {
-	g.explained(label, "", ui.Start, content)
+	g.explained(tr(label), "", ui.Start, content)
 }
 
 // explained is a row with a hint on its label.
 func (g formGrid) explained(label, about string, items ui.Align, content func()) {
 	ui.Row().FillWidth().Shrink(0).Gap(16).Items(items).Children(func() {
-		head := ui.Row().Width(g.label).Shrink(0).Gap(4).Items(ui.Center)
+		head := ui.Row().Width(g.label + widerLabels()).Shrink(0).Gap(4).Items(ui.Center)
 		if items == ui.Start && label != "" {
 			head.MarginTop(6)
 		}
@@ -47,68 +47,71 @@ func (g formGrid) explained(label, about string, items ui.Align, content func())
 	})
 }
 
+// widerLabels is how much more room the labels get in a language with longer words.
+func widerLabels() float32 { return min(max(wider("Username"), 0), 40) }
+
 // help is a question mark that explains what is before it.
 func help(about string) {
-	ui.Row().Hit(ui.ID(), about).Shrink(0).Tooltip(about).Children(func() {
+	ui.Row().Hit(ui.ID(), tr(about)).Shrink(0).Tooltip(tr(about)).Children(func() {
 		ui.Icon(lucide.CircleQuestionMark).Size(14, 14).Color(mutedInk)
 	})
 }
 
 func hint(text string) {
-	ui.Wrap(text).FontSize(12).LineHeight(20).Color(mutedInk).FillWidth()
+	ui.Wrap(tr(text)).FontSize(12).LineHeight(20).Color(mutedInk).FillWidth()
 }
 
 // checkRow is a check box with what it does.
 func checkRow(on *bool, label, about string) ui.Box {
 	var box ui.Box
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		box = ui.Checkbox(on, label).Size(14, 14).Shrink(0)
-		ui.Wrap(about).FontSize(12).LineHeight(20).Color(mutedInk).Basis(0).Grow(1).LabelFor(box.N().ID)
+		box = ui.Checkbox(on, tr(label)).Size(14, 14).Shrink(0)
+		ui.Wrap(tr(about)).FontSize(12).LineHeight(20).Color(mutedInk).Basis(0).Grow(1).LabelFor(box.N().ID)
 	})
 	return box
 }
 
 // glyphButton is a square button without a border.
 func glyphButton(name string, size float32, icon gfx.Icon, glyph float32) ui.Box {
-	button := ui.ButtonBase(name).Size(size, size).Shrink(0).Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(name)
+	button := ui.ButtonBase(tr(name)).Size(size, size).Shrink(0).Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(name))
 	return button.Children(func() { ui.Icon(icon).Size(glyph, glyph).Color(ink) })
 }
 
 // squareButton is a button with an icon beside a field.
 func squareButton(name string, icon gfx.Icon) ui.Box {
-	button := ui.ButtonBase(name).Size(32, 32).Shrink(0).Radius(6).Border(1, hairline).Background(raised).
-		Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(name)
+	button := ui.ButtonBase(tr(name)).Size(32, 32).Shrink(0).Radius(6).Border(1, hairline).Background(raised).
+		Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(name))
 	return button.Children(func() { ui.Icon(icon).Size(16, 16).Color(ink) })
 }
 
 // compactButton is the web client's Button at its small size.
 func compactButton(label string, icon *gfx.Icon) ui.Box {
-	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).
+	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).
 		Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	return button.Children(func() {
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(ink)
 		}
-		ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 	})
 }
 
 // choiceButton is one of a few buttons of which one is pressed.
 func choiceButton(label string, chosen bool) ui.Box {
 	tint := ink
-	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).Focus(focusLook())
 	if chosen {
 		tint = onPrimary
 		button.Background(primaryInk).Border(1, primaryInk)
 	} else {
 		button.Hover(ui.Look{}.Background(muted))
 	}
-	return button.Children(func() { ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
+	return button.Children(func() { ui.Text(tr(label)).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
 }
 
 // lineField is a line of text of the form.
 func lineField(value *string, label, placeholder string) ui.Box {
-	return ui.TextField(value, label, placeholder).FillWidth()
+	return ui.TextField(value, tr(label), placeholder).FillWidth()
 }
 
 // fieldStates is what the fields of a form keep that is not in what they edit.
@@ -124,7 +127,7 @@ func newFieldStates() fieldStates {
 
 // secret is a field for a password, which the user can have shown.
 func (f *fieldStates) secret(value *string, label, placeholder string) ui.Box {
-	field := ui.TextField(value, label, placeholder).FillWidth()
+	field := ui.TextField(value, tr(label), tr(placeholder)).FillWidth()
 	if f.reveal[label] {
 		field.Action(lucide.EyeOff, "Hide password")
 	} else {
@@ -149,7 +152,7 @@ func (f *fieldStates) number(name, label string, value *int) ui.Box {
 	} else if wholeNumber(*typed) != *value { // it was changed elsewhere
 		*typed = strconv.Itoa(*value)
 	}
-	field := ui.TextField(typed, label, "")
+	field := ui.TextField(typed, tr(label), "")
 	*value = wholeNumber(*typed)
 	return field
 }
@@ -164,6 +167,17 @@ func wholeNumber(text string) int {
 
 // options are what a select offers: the values it stores and their names.
 type options []struct{ value, name string }
+
+// words are choices that are texts of the client, where options can be names and values.
+type words []struct{ value, text string }
+
+func (w words) options() options {
+	said := make(options, len(w))
+	for i, one := range w {
+		said[i].value, said[i].name = one.value, tr(one.text)
+	}
+	return said
+}
 
 func (o options) name(value string) string {
 	for _, option := range o {
@@ -180,6 +194,6 @@ func choose(label, value string, from options) (string, ui.Box) {
 	for i, option := range from {
 		values[i] = option.value
 	}
-	box := ui.Select(&value, values, from.name).Label(label).Height(32)
+	box := ui.Select(&value, values, from.name).Label(tr(label)).Height(32)
 	return value, box
 }

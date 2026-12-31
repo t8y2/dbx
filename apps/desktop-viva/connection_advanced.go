@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
@@ -51,7 +50,7 @@ func (l *timeLimits) load(config *connectionConfig, draft savedDraft) {
 // draft is what the core gets of a connection with these limits.
 func (l *timeLimits) draft(config *connectionConfig) (connectionDraft, error) {
 	if !l.loaded {
-		return connectionDraft{}, errors.New("The connection is still loading")
+		return connectionDraft{}, errors.New(tr("The connection is still loading"))
 	}
 	draft := connectionDraft{Config: *config, Follows: []string{}, Globals: map[string]int{}}
 	for _, limit := range timeLimitFields {
@@ -70,7 +69,7 @@ func (l *timeLimits) draft(config *connectionConfig) (connectionDraft, error) {
 // section is a part of the advanced settings in a frame of its own.
 func section(title string, content func()) {
 	ui.Column().FillWidth().Shrink(0).PadSides(15, 17, 17, 17).Gap(16).Radius(8).Border(1, hairline).Children(func() {
-		ui.Text(title).FontSize(16).LineHeight(24).Bold().Color(ink)
+		ui.Text(tr(title)).FontSize(16).LineHeight(24).Bold().Color(ink)
 		content()
 	})
 }
@@ -79,7 +78,7 @@ func (w *workspace) declareAdvanced() {
 	d := &w.dialog
 	section("Connection behavior", d.declareBehavior)
 	section("Access and protection", func() {
-		advancedGrid.explained("Read Only", "Read-only mode directly blocks writes on this connection. You must temporarily unlock writes before changing data.", ui.Center, func() {
+		advancedGrid.explained(tr("Read Only"), "Read-only mode directly blocks writes on this connection. You must temporarily unlock writes before changing data.", ui.Center, func() {
 			checkRow(&d.config.ReadOnly, "Read Only", "Block all write operations (INSERT, UPDATE, DELETE, etc.)")
 		})
 		w.declareProduction()
@@ -93,7 +92,7 @@ func (w *workspace) declareAdvanced() {
 			if d.kind.hasSchemas() {
 				label, about = "Show System Schemas", "Show built-in and metadata schemas in the sidebar and schema pickers for this connection."
 			}
-			advancedGrid.row(label, func() { checkRow(&d.config.ShowSystem, label, about) })
+			advancedGrid.row(tr(label), func() { checkRow(&d.config.ShowSystem, label, about) })
 		})
 	}
 }
@@ -101,7 +100,7 @@ func (w *workspace) declareAdvanced() {
 func (d *connectionDialog) declareBehavior() {
 	config, grid := &d.config, advancedGrid
 	limit := func(limit timeLimit) {
-		grid.explained(limit.label, limit.about, ui.Center, func() {
+		grid.explained(tr(limit.label), limit.about, ui.Center, func() {
 			d.declareLimit(limit)
 			if limit.name == "idleDisconnect" {
 				idle, keepalive := d.effective("idleDisconnect"), d.effective("keepalive")
@@ -114,19 +113,19 @@ func (d *connectionDialog) declareBehavior() {
 	for _, l := range timeLimitFields[:3] {
 		limit(l)
 	}
-	grid.row("Schema Changes", func() {
-		hint("No timeout applies. CREATE/ALTER/DROP keep running until they finish or you cancel them.")
+	grid.row(tr("Schema Changes"), func() {
+		hint(tr("No timeout applies. CREATE/ALTER/DROP keep running until they finish or you cancel them."))
 	})
 	if d.kind.hasConnectionLimit() {
-		grid.explained("Maximum connections", "0 keeps the default behavior. Set 1–100 to share a pool across tabs and metadata queries after reconnecting. Use 1 for serial access or 3 for low concurrency. Temporary tables and session variables do not persist between runs. Use manual transactions, which reserve one connection.", ui.Start, func() {
+		grid.explained(tr("Maximum connections"), "0 keeps the default behavior. Set 1–100 to share a pool across tabs and metadata queries after reconnecting. Use 1 for serial access or 3 for low concurrency. Temporary tables and session variables do not persist between runs. Use manual transactions, which reserve one connection.", ui.Start, func() {
 			d.number("connections", "Maximum connections", &config.ConnectionLimit).FillWidth()
-			hint("Reduces the number of local ports used to access the database.")
+			hint(tr("Reduces the number of local ports used to access the database."))
 		})
 	}
 	if d.kind.hasIdleTimeout() {
 		grid.tall("Idle Timeout (seconds)", func() {
 			d.number("idle", "Idle Timeout (seconds)", &config.IdleTimeout).FillWidth()
-			hint("Only applies to MySQL-family and MongoDB: reclaims idle physical connections inside the pool without changing the connection state (it stays connected).")
+			hint(tr("Only applies to MySQL-family and MongoDB: reclaims idle physical connections inside the pool without changing the connection state (it stays connected)."))
 		})
 	}
 	for _, l := range timeLimitFields[3:] {
@@ -144,7 +143,7 @@ func (d *connectionDialog) effective(name string) int {
 }
 
 func caution(text string) {
-	ui.Wrap(text).FontSize(12).LineHeight(20).Color(warningInk).FillWidth().MarginTop(8).PadX(8).PadY(4).Radius(6).
+	ui.Wrap(tr(text)).FontSize(12).LineHeight(20).Color(warningInk).FillWidth().MarginTop(8).PadX(8).PadY(4).Radius(6).
 		Background(warning.WithAlpha(0.05)).Border(1, warning.WithAlpha(0.3))
 }
 
@@ -174,7 +173,7 @@ func (d *connectionDialog) declareLimit(limit timeLimit) {
 			box.Children(func() {
 				radioDot(&follows, global, limit.label+" · "+name)
 				ui.Row().Shrink(0).Gap(4).Items(ui.Center).Children(func() {
-					ui.Text(name).FontSize(14).Color(tint)
+					ui.Text(tr(name)).FontSize(14).Color(tint)
 					if global {
 						help(limit.globalAbout)
 					}
@@ -213,7 +212,7 @@ var _ = themed(func(pick shades) {
 	productionFill, productionEdge = gfx.RGBA(251, 44, 54, 0.035), gfx.RGBA(251, 44, 54, 0.25)
 })
 
-var badgeScopes = options{{"connection", "Connection"}, {"database", "Database / schema (default)"}, {"table", "Table / object"}}
+var badgeScopes = words{{"connection", "Connection"}, {"database", "Database / schema (default)"}, {"table", "Table / object"}}
 
 var badgeScopeHints = map[string]string{
 	"connection": "Show PROD on connection rows, and keep it on pinned objects while scrolling.",
@@ -227,26 +226,28 @@ func (w *workspace) declareProduction() {
 	ui.Row().FillWidth().Gap(16).PadX(13).PadY(11).Radius(6).Border(1, productionEdge).Background(productionFill).Children(func() {
 		ui.Row().Width(120).Shrink(0).Height(20).Gap(4).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.ShieldAlert).Size(14, 14).Color(productionInk)
-			ui.Text("PROD").FontSize(14).Weight(gfx.WeightMedium).Color(productionInk)
+			ui.Text(tr("PROD")).FontSize(14).Weight(gfx.WeightMedium).Color(productionInk)
 			help("Production protection: writes, DDL, imports, exports, and other changes on production databases require an extra confirmation before they run. Ordinary queries are unaffected. It does not make the connection read-only.")
 		})
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(8).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Children(func() {
-				ui.Text("Enable production safeguards").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr("Enable production safeguards")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 				ui.Spacer()
 				if settingSwitch("Enable production safeguards", &d.protects, 32, 18).Changed() {
 					config.Production, config.ProductionDatabases = d.protects, nil
 				}
 			})
 			if !d.protects {
-				hint("Enable this to protect every database or selected databases.")
+				hint(tr("Enable this to protect every database or selected databases."))
 				return
 			}
 			w.declareProductionScope()
-			ui.Text("PROD badge display scope").FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(4)
-			ui.Row().Children(func() { config.BadgeScope, _ = choose("PROD badge display scope", config.BadgeScope, badgeScopes) })
-			hint(badgeScopeHints[config.BadgeScope])
-			hint("Only affects sidebar badges; production protection rules stay unchanged.")
+			ui.Text(tr("PROD badge display scope")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(4)
+			ui.Row().Children(func() {
+				config.BadgeScope, _ = choose("PROD badge display scope", config.BadgeScope, badgeScopes.options())
+			})
+			hint(tr(badgeScopeHints[config.BadgeScope]))
+			hint(tr("Only affects sidebar badges; production protection rules stay unchanged."))
 		})
 	})
 }
@@ -258,7 +259,7 @@ func (w *workspace) declareProductionScope() {
 	if single {
 		config.Production = true
 	}
-	ui.Text("Protection scope").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+	ui.Text(tr("Protection scope")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	ui.Row().FillWidth().Height(32).Pad(3).Radius(6).Background(muted).Children(func() {
 		for _, all := range []bool{true, false} {
 			name := "Selected databases"
@@ -271,25 +272,25 @@ func (w *workspace) declareProductionScope() {
 				tab.Background(paper).Shadow(gfx.ShadowSM)
 			}
 			if !all && single {
-				tab.Disabled(true).Opacity(0.5).Tooltip("This database type supports connection-level production safeguards only.")
+				tab.Disabled(true).Opacity(0.5).Tooltip(tr("This database type supports connection-level production safeguards only."))
 			}
-			tab.Children(func() { ui.Text(name).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
+			tab.Children(func() { ui.Text(tr(name)).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
 		}
 	})
 	if config.Production {
 		config.ProductionDatabases = nil
-		hint("Every database on this connection uses production safeguards.")
+		hint(tr("Every database on this connection uses production safeguards."))
 		return
 	}
-	hint("Choose the databases that need production safeguards. The first selection includes all databases.")
+	hint(tr("Choose the databases that need production safeguards. The first selection includes all databases."))
 	ui.Row().FillWidth().Children(func() {
-		ui.Text("Production databases").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Production databases")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		ui.Spacer()
 		summary := "No databases selected"
 		if n := len(config.ProductionDatabases); n > 0 {
-			summary = fmt.Sprintf("%d selected", n)
+			summary = trf("%d selected", n)
 		}
-		ui.Text(summary).FontSize(12).Color(mutedInk)
+		ui.Text(tr(summary)).FontSize(12).Color(mutedInk)
 	})
 	button := compactButton("Select production databases", &lucide.ListFilter).FillWidth()
 	if enabled(button, d.busy == noWork).Clicked() {

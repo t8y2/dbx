@@ -340,7 +340,7 @@ func (d *mongoDump) declareForm(w *workspace) {
 						d.read(w, "mongo.openDump", map[string]any{"path": d.path, "format": d.format, "gzip": d.gzip})
 					})
 				}
-			} else if squareButton("Choose destination", lucide.FolderOpen).Clicked() {
+			} else if squareButton(tr("Choose destination"), lucide.FolderOpen).Clicked() {
 				ui.After(func() { d.choose(w) })
 			}
 		})

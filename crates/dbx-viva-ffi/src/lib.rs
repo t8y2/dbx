@@ -6,6 +6,7 @@ mod connections;
 mod diagram;
 mod drivers;
 mod editor;
+mod errors;
 mod explain;
 mod export;
 mod export_tables;
@@ -46,6 +47,7 @@ mod statements;
 mod table;
 mod table_filter;
 mod table_structure;
+mod table_structure_agents;
 mod table_structure_mysql;
 mod tasks;
 mod timeouts;
@@ -147,8 +149,8 @@ pub unsafe extern "C" fn dbx_viva_call(
         methods::dispatch(session, method, params)
     });
     let reply = match result {
-        Ok(result) => Reply::Result { result },
-        Err(error) => Reply::Error { error },
+        Ok(result) => Reply::Result { result: errors::readable_result(result) },
+        Err(error) => Reply::Error { error: errors::readable(error) },
     };
     write_reply(reply, size)
 }

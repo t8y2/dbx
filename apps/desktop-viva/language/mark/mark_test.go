@@ -8,7 +8,7 @@ import (
 )
 
 // pending are the files that are not marked yet.
-var pending = []string{"connection_", "driver_", "mongo_", "redis_"}
+var pending = []string{"mongo_", "redis_"}
 
 // Whoever adds a text gets here what is missing for the other languages. Put tr where it is
 // drawn, or run go run ./language/mark with the file. A text the web client does not have

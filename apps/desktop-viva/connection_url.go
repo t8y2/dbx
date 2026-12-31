@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"regexp"
@@ -69,7 +68,7 @@ func kindOfScheme(scheme string, chosen *connectionKind) *connectionKind {
 func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return connectionURL{}, errors.New("Connection URL is empty")
+		return connectionURL{}, errors.New(tr("Connection URL is empty"))
 	}
 	jdbc := len(text) > 5 && strings.EqualFold(text[:5], "jdbc:")
 	if parsed, ok, err := parseDriverURL(text, chosen); ok || err != nil {
@@ -86,7 +85,7 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 	}
 	scheme, rest, ok := strings.Cut(text, "://")
 	if !ok || scheme == "" {
-		return connectionURL{}, errors.New("Invalid connection URL")
+		return connectionURL{}, errors.New(tr("Invalid connection URL"))
 	}
 	scheme = strings.ToLower(scheme)
 	if mongo, ok := parseMongoURL(scheme + "://" + rest); ok {
@@ -94,7 +93,7 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 	}
 	kind := kindOfScheme(scheme, chosen)
 	if kind == nil {
-		return connectionURL{}, fmt.Errorf("Unsupported connection URL scheme: %s", scheme)
+		return connectionURL{}, errors.New(trf("Unsupported connection URL scheme: %s", scheme))
 	}
 	parsed := connectionURL{kind: kind, port: kind.port}
 	// A connection URL has no fragment: a # is part of a password or of a parameter.
@@ -152,13 +151,13 @@ func (u *connectionURL) address(text string) error {
 	}
 	host = strings.Trim(host, "[]")
 	if host == "" || strings.ContainsAny(host, " \\") {
-		return errors.New("Invalid connection URL")
+		return errors.New(tr("Invalid connection URL"))
 	}
 	u.host = unescapeURL(host)
 	if port != "" {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil {
-			return errors.New("Invalid connection URL")
+			return errors.New(tr("Invalid connection URL"))
 		}
 		u.port = int(n)
 	}
@@ -435,10 +434,10 @@ func portOr(text string, usual int) int {
 // for the rest.
 func parseDriverURL(text string, chosen *connectionKind) (u connectionURL, ok bool, err error) {
 	if variant := variantURL.FindStringSubmatch(text); variant != nil {
-		return u, false, fmt.Errorf("Unsupported MySQL JDBC URL variant: %s", variant[1])
+		return u, false, errors.New(trf("Unsupported MySQL JDBC URL variant: %s", variant[1]))
 	}
 	if _, balanced := cutPrefix(text, "jdbc:oceanbase:loadbalance://"); balanced || strings.HasPrefix(strings.ToLower(text), "jdbc:oceanbase:oracle:loadbalance://") {
-		return u, false, errors.New("Unsupported OceanBase JDBC URL variant: loadbalance")
+		return u, false, errors.New(tr("Unsupported OceanBase JDBC URL variant: loadbalance"))
 	}
 	if m := hiveURL.FindStringSubmatch(text); m != nil {
 		u.kind = kindByProfile("hive")
@@ -580,7 +579,7 @@ func parseOracleURL(text, address string) (u connectionURL, ok bool, err error) 
 			return strings.TrimSpace(found[1])
 		}
 		if u.host = value("HOST"); u.host == "" {
-			return u, false, errors.New("Invalid connection URL")
+			return u, false, errors.New(tr("Invalid connection URL"))
 		}
 		service, id := value("SERVICE_NAME"), value("SID")
 		u.port, u.database, u.connectionString, u.oracleType = portOr(value("PORT"), 1521), firstText(service, id), text, oracleService
@@ -600,7 +599,7 @@ func parseOracleURL(text, address string) (u connectionURL, ok bool, err error) 
 		u.host, u.port, u.database, u.params, u.oracleType = m[1], portOr(m[2], 1521), unescapeURL(m[3]), m[4], oracleSID
 		return u, true, nil
 	}
-	return u, false, errors.New("Invalid connection URL")
+	return u, false, errors.New(tr("Invalid connection URL"))
 }
 
 // takeDatabend settles TLS, which its own URLs have unless they say otherwise and those of
@@ -618,11 +617,11 @@ func (u *connectionURL) takeDatabend(jdbc bool) error {
 	mode, moded := given["sslmode"]
 	switch {
 	case asked && ssl != "true" && ssl != "false":
-		return errors.New("Invalid Databend ssl parameter: expected true or false")
+		return errors.New(tr("Invalid Databend ssl parameter: expected true or false"))
 	case moded && !slices.Contains([]string{"enable", "require", "disable"}, mode):
-		return errors.New("Invalid Databend sslmode parameter: expected enable, require or disable")
+		return errors.New(tr("Invalid Databend sslmode parameter: expected enable, require or disable"))
 	case asked && moded && (ssl == "true") != (mode != "disable"):
-		return errors.New("Conflicting Databend ssl and sslmode parameters")
+		return errors.New(tr("Conflicting Databend ssl and sslmode parameters"))
 	}
 	u.ssl = ssl == "true" || moded && mode != "disable" || !asked && !moded && !jdbc
 	if !asked && (u.ssl || !jdbc) {

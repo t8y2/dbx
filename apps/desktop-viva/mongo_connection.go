@@ -184,7 +184,7 @@ func (d *connectionDialog) declareMongo() {
 		grid.tall("URL", func() {
 			ui.TextArea(&config.ConnectionString, "Connection string", "mongodb+srv://user:pass@cluster.mongodb.net/mydb").FillWidth().Height(80)
 			if config.mongoBrowserLogin(true) {
-				hint(browserLogin)
+				hint(tr(browserLogin))
 			}
 		})
 		return
@@ -248,7 +248,7 @@ func (d *connectionDialog) declareMongo() {
 		}
 	})
 	if browser {
-		grid.row("", func() { hint(browserLogin) })
+		grid.row("", func() { hint(tr(browserLogin)) })
 	}
 	grid.row("URL Params", func() { lineField(&config.URLParams, "URL Params", "replicaSet=rs0&authSource=admin") })
 }

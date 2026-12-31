@@ -141,8 +141,8 @@ func (e *parameterEditor) remove(entry int) {
 func (e *parameterEditor) declare(d *connectionDialog) {
 	cancel := false
 	ui.Key("connection parameters")
-	dismissed, closed := dialog{title: "Connection parameters", width: 920, height: 720}.declare(func() {
-		hint("Configure parameters for this connection. Changes take effect after applying.")
+	dismissed, closed := dialog{title: tr("Connection parameters"), width: 920, height: 720}.declare(func() {
+		hint(tr("Configure parameters for this connection. Changes take effect after applying."))
 		ui.Row().FillWidth().Shrink(0).MarginTop(16).Items(ui.Center).Children(func() {
 			ui.Row().Pad(3).Radius(6).Border(1, hairline).Children(func() {
 				if modeButton("Parameters", !e.raw).Clicked() && e.raw {
@@ -181,22 +181,22 @@ func (e *parameterEditor) declare(d *connectionDialog) {
 }
 
 func modeButton(label string, pressed bool) ui.Box {
-	button := ui.ButtonBase(label).Height(28).PadX(10).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(28).PadX(10).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	if pressed {
 		button.Background(muted)
 	}
-	return button.Children(func() { ui.Text(label).FontSize(13).Weight(gfx.WeightMedium).Color(ink) })
+	return button.Children(func() { ui.Text(tr(label)).FontSize(13).Weight(gfx.WeightMedium).Color(ink) })
 }
 
 func (e *parameterEditor) declareRaw() {
 	ui.Column().FillWidth().Basis(0).Grow(1).MarginTop(16).Gap(12).Children(func() {
-		hint("The original text is retained exactly unless you edit it. Unknown parameters and repeated names are supported.")
+		hint(tr("The original text is retained exactly unless you edit it. Unknown parameters and repeated names are supported."))
 		if e.exposed {
-			ui.TextArea(&e.text, "Raw text", "").Mono().FillWidth().Basis(0).Grow(1)
+			ui.TextArea(&e.text, tr("Raw text"), "").Mono().FillWidth().Basis(0).Grow(1)
 			return
 		}
 		ui.Column().FillWidth().Basis(0).Grow(1).Gap(12).Items(ui.Center).Justify(ui.Center).Radius(6).Border(1, hairline).Children(func() {
-			ui.Text("The raw text contains sensitive parameters.").FontSize(14).Color(ink)
+			ui.Text(tr("The raw text contains sensitive parameters.")).FontSize(14).Color(ink)
 			if textButton("Show raw text", outlineButton, nil).Clicked() {
 				e.exposed = true
 			}
@@ -207,19 +207,19 @@ func (e *parameterEditor) declareRaw() {
 func (e *parameterEditor) declareTable() {
 	rows := e.rows()
 	ui.Row().FillWidth().Shrink(0).MarginTop(16).Gap(8).Children(func() {
-		ui.TextField(&e.search, "Search names or descriptions", "Search names or descriptions").Icon(lucide.Search).Basis(0).Grow(1)
+		ui.TextField(&e.search, tr("Search names or descriptions"), tr("Search names or descriptions")).Icon(lucide.Search).Basis(0).Grow(1)
 		ui.Select(&e.filter, []parameterFilter{allParameters, configuredParameters, customParameters}, func(f parameterFilter) string { return string(f) }).
-			Label("Show parameters").Width(144).Height(32)
+			Label(tr("Show parameters")).Width(144).Height(32)
 	})
 	if slices.ContainsFunc(e.list.entries, func(p parameter) bool { return p.opaque && !p.blank }) {
-		ui.Wrap("Some existing parameters contain an unrecognized escape or format. They are preserved unchanged; use raw text to edit them.").
+		ui.Wrap(tr("Some existing parameters contain an unrecognized escape or format. They are preserved unchanged; use raw text to edit them.")).
 			FontSize(12).Color(warningInk).FillWidth().MarginTop(8)
 	}
 	ui.Row().FillWidth().Basis(0).Grow(1).MinHeight(0).MarginTop(16).Gap(16).Children(func() {
 		ui.Column().Basis(0).Grow(1).MinWidth(0).FillHeight().Radius(6).Border(1, hairline).Clip().Children(func() {
 			ui.Row().FillWidth().Height(36).Shrink(0).Items(ui.Center).Background(muted).Children(func() {
 				for i, title := range []string{"Parameter", "Value", "State"} {
-					ui.Text(title).FontSize(14).Weight(gfx.WeightMedium).Color(ink).WidthPercent(parameterColumns[i]).PadX(12)
+					ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightMedium).Color(ink).WidthPercent(parameterColumns[i]).PadX(12)
 				}
 			})
 			none := true
@@ -233,12 +233,12 @@ func (e *parameterEditor) declareTable() {
 				}
 			})
 			if none {
-				ui.Text("No matching parameters. Custom parameters can be added above.").FontSize(14).Color(mutedInk).Absolute().Left(24).Top(60)
+				ui.Text(tr("No matching parameters. Custom parameters can be added above.")).FontSize(14).Color(mutedInk).Absolute().Left(24).Top(60)
 			}
 		})
 		ui.Column().Width(280).FillHeight().Shrink(0).Pad(17).Gap(16).Radius(6).Border(1, hairline).Children(func() {
 			if e.selected < 0 || e.selected >= len(rows) {
-				hint("Select a parameter to edit its value and view its description.")
+				hint(tr("Select a parameter to edit its value and view its description."))
 				return
 			}
 			ui.KeyInt(e.selected)
@@ -246,7 +246,7 @@ func (e *parameterEditor) declareTable() {
 		})
 	})
 	if _, err := e.list.text(); err != nil {
-		ui.Text("Check parameter names and values. This driver may require a different escaping format; raw text can preserve its original syntax.").
+		ui.Text(tr("Check parameter names and values. This driver may require a different escaping format; raw text can preserve its original syntax.")).
 			FontSize(12).Color(danger).MarginTop(8)
 	}
 }
@@ -257,14 +257,14 @@ var parameterColumns = [3]float32{45, 35, 20}
 const hiddenValue = "••••••••"
 
 func (e *parameterEditor) declareRow(i int, row parameterRow) {
-	value, state, tint := "Not set", "Default", mutedInk
+	value, state, tint := tr("Not set"), "Default", mutedInk
 	if row.entry < 0 {
 		value = firstText(row.definition.fallback, value)
 	} else {
 		entry := e.list.entries[row.entry]
-		tint, value, state = ink, firstText(entry.value, "Empty value"), "Custom"
+		tint, value, state = ink, firstText(entry.value, tr("Empty value")), "Custom"
 		if entry.flag {
-			value = "Flag without a value"
+			value = tr("Flag without a value")
 		}
 		if e.secret(row) {
 			value = hiddenValue
@@ -273,16 +273,16 @@ func (e *parameterEditor) declareRow(i int, row parameterRow) {
 			state = "Configured"
 		}
 	}
-	line := ui.ButtonBase(firstText(e.key(row), "New parameter")).FillWidth().Height(33).Shrink(0).Items(ui.Center).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5)))
+	line := ui.ButtonBase(firstText(e.key(row), tr("New parameter"))).FillWidth().Height(33).Shrink(0).Items(ui.Center).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5)))
 	if e.selected == i {
 		line.Background(accent)
 	}
 	line.Draw(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, hairline)
 	}).Children(func() {
-		ui.Text(firstText(e.key(row), "New parameter")).FontSize(12).Mono().Color(ink).Ellipsis().WidthPercent(parameterColumns[0]).PadX(12)
+		ui.Text(firstText(e.key(row), tr("New parameter"))).FontSize(12).Mono().Color(ink).Ellipsis().WidthPercent(parameterColumns[0]).PadX(12)
 		ui.Text(value).FontSize(12).Mono().Color(tint).Ellipsis().WidthPercent(parameterColumns[1]).PadX(12)
-		ui.Text(state).FontSize(12).Color(mutedInk).WidthPercent(parameterColumns[2]).PadX(8)
+		ui.Text(tr(state)).FontSize(12).Color(mutedInk).WidthPercent(parameterColumns[2]).PadX(8)
 	})
 	if line.Clicked() {
 		e.selected = i
@@ -291,33 +291,33 @@ func (e *parameterEditor) declareRow(i int, row parameterRow) {
 
 func (e *parameterEditor) declareDetails(row parameterRow) {
 	key := e.key(row)
-	ui.Wrap(firstText(key, "New parameter")).FontSize(14).Mono().Bold().Color(ink).FillWidth()
+	ui.Wrap(firstText(key, tr("New parameter"))).FontSize(14).Mono().Bold().Color(ink).FillWidth()
 	definition := row.definition
 	about := "A custom parameter supplied to the selected driver. Existing unknown parameters are preserved."
 	if definition != nil {
 		about = definition.about
 	}
-	hint(about)
+	hint(tr(about))
 	opaque := row.entry >= 0 && e.list.entries[row.entry].opaque
 	if definition == nil {
 		entry := &e.list.entries[row.entry]
 		ui.Column().FillWidth().Gap(6).Children(func() {
-			ui.Text("Parameter").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Parameter")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 			lineField(&entry.key, "Parameter", "").Disabled(opaque && entry.raw != "")
 		})
 	} else {
 		if definition.fallback != "" {
-			ui.Text("Default value: " + definition.fallback).FontSize(12).Color(mutedInk)
+			ui.Text(trf("Default value: %s", definition.fallback)).FontSize(12).Color(mutedInk)
 		}
 		if definition.shared {
-			hint("This parameter shares its value with an existing connection setting. Applying updates both views.")
+			hint(tr("This parameter shares its value with an existing connection setting. Applying updates both views."))
 		}
 	}
 	ui.Column().FillWidth().Gap(6).Children(func() {
-		ui.Text("Value").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Value")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 		e.declareValue(row, opaque)
 		if complaint := e.complaint(row); complaint != "" {
-			ui.Wrap(complaint).FontSize(12).Color(danger).FillWidth()
+			ui.Wrap(tr(complaint)).FontSize(12).Color(danger).FillWidth()
 		}
 	})
 	if row.entry < 0 {
@@ -326,8 +326,8 @@ func (e *parameterEditor) declareDetails(row parameterRow) {
 	entry := &e.list.entries[row.entry]
 	if definition == nil && !opaque {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			box := ui.Checkbox(&entry.flag, "Flag without a value").Size(14, 14)
-			ui.Text("Flag without a value").FontSize(12).Color(ink).LabelFor(box.N().ID)
+			box := ui.Checkbox(&entry.flag, tr("Flag without a value")).Size(14, 14)
+			ui.Text(tr("Flag without a value")).FontSize(12).Color(ink).LabelFor(box.N().ID)
 		})
 	}
 	ui.Flow().FillWidth().Gap(8).Children(func() {
@@ -362,9 +362,9 @@ func (e *parameterEditor) declareValue(row parameterRow, opaque bool) {
 		if !slices.Contains(choices, value) {
 			choices = append([]string{value}, choices...)
 		}
-		ui.Select(&value, choices, func(choice string) string { return firstText(choice, "Default") }).Label("Value").FillWidth().Height(32).Disabled(opaque)
+		ui.Select(&value, choices, func(choice string) string { return firstText(choice, tr("Default")) }).Label(tr("Value")).FillWidth().Height(32).Disabled(opaque)
 	default:
-		placeholder := "Not set"
+		placeholder := tr("Not set")
 		if definition != nil {
 			placeholder = firstText(definition.fallback, placeholder)
 		}

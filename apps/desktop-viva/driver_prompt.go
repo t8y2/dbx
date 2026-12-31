@@ -78,15 +78,15 @@ func (w *workspace) installMissing(key, label string, then func(), failed func(s
 func (p *driverPrompt) text() string {
 	switch {
 	case p.failure != "":
-		return "Installation failed"
+		return tr("Installation failed")
 	case p.progress == nil:
-		return "Preparing driver installation..."
+		return tr("Preparing driver installation...")
 	case p.progress.Step == "jre-extract":
-		return "Extracting JRE..."
+		return tr("Extracting JRE...")
 	}
-	label := map[string]string{"jre": "Downloading JRE", "driver": "Downloading driver"}[p.progress.Step]
+	label := tr(map[string]string{"jre": "Downloading JRE", "driver": "Downloading driver"}[p.progress.Step])
 	if label == "" {
-		label = firstText(p.progress.Step, "Installing driver")
+		label = firstText(p.progress.Step, tr("Installing driver"))
 	}
 	if p.progress.Total <= 0 {
 		return label + "..."
@@ -105,7 +105,7 @@ func (w *workspace) declareDriverPrompt() {
 		title = "Driver installation failed"
 	}
 	done := false
-	dialog{name: "missing driver", title: title, width: 520, asks: true}.declare(func() {
+	dialog{name: "missing driver", title: tr(title), width: 520, asks: true}.declare(func() {
 		ui.Column().FillWidth().Pad(16).Gap(16).Radius(10).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 			ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
 				ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
@@ -125,7 +125,7 @@ func (w *workspace) declareDriverPrompt() {
 			}
 		})
 		if p.failure != "" {
-			ui.Text("Full error").FontSize(14).Weight(gfx.WeightMedium).Color(danger).MarginTop(16)
+			ui.Text(tr("Full error")).FontSize(14).Weight(gfx.WeightMedium).Color(danger).MarginTop(16)
 			ui.Scroll().FillWidth().MaxHeight(224).MarginTop(8).Pad(12).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 				ui.Wrap(p.failure).FontSize(12).LineHeight(20).Mono().Color(danger).FillWidth()
 			})

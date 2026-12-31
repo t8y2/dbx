@@ -189,7 +189,9 @@ impl Session {
             // A failed statement comes back as a result that shows its error.
             run.error =
                 item.execution_error.then(|| statement_error(&item) + &error_marker(&item, &script, database_type));
-            run.query = Some(item.result);
+            let mut result = item.result;
+            drop_row_number(&mut result, &run.executed_sql, &run.sql);
+            run.query = Some(result);
         }
         Ok(QueryRun { statements: runs, database: None })
     }
@@ -296,6 +298,21 @@ fn page_plan(
     })
 }
 
+/// Take the column out of a page that only counts its rows. Oracle and what is like it need
+/// one for each page after the first; the core does this for SQL Server.
+pub(crate) fn drop_row_number(result: &mut QueryResult, executed: &str, written: &str) {
+    const NUMBER: &str = "__dbx_row_num";
+    let own = result.columns.last().is_some_and(|column| column.eq_ignore_ascii_case(NUMBER));
+    if !own || !executed.contains(NUMBER) || written.contains(NUMBER) {
+        return;
+    }
+    result.columns.pop();
+    let left = result.columns.len();
+    result.column_types.truncate(left);
+    result.column_sortables.truncate(left);
+    result.rows.iter_mut().for_each(|row| row.truncate(left));
+}
+
 /// The message of a failed statement.
 pub(crate) fn statement_error(item: &ExecuteMultiResult) -> String {
     match item.result.rows.first().and_then(|row| row.first()) {
@@ -339,4 +356,26 @@ fn error_marker(failed: &ExecuteMultiResult, script: &str, database_type: Databa
 /// pasted into a spreadsheet must not run as a formula.
 pub(crate) fn extract(request: DataGridExtractRequest) -> Result<DataGridExtractResult, String> {
     extract_data_grid_selection(neutralize_spreadsheet_formulas(request)).map_err(|error| error.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_does_not_show_what_numbers_its_rows() {
+        let page = || -> QueryResult {
+            serde_json::from_value(serde_json::json!({
+                "columns": ["ID", "__dbx_row_num"], "column_types": ["INT", "BIGINT"], "rows": [[101, 101]],
+                "affected_rows": 0, "execution_time_ms": 1, "truncated": false,
+            }))
+            .unwrap()
+        };
+        let (mut result, executed) = (page(), r#"SELECT * FROM (SELECT a.*, ROWNUM AS "__dbx_row_num" FROM t a)"#);
+        drop_row_number(&mut result, executed, "SELECT * FROM t");
+        assert_eq!((result.columns.len(), result.column_types.len(), result.rows[0].len()), (1, 1, 1));
+        let mut asked = page();
+        drop_row_number(&mut asked, executed, executed);
+        assert_eq!(asked.columns.len(), 2);
+    }
 }

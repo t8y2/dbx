@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,11 +21,11 @@ func passwordExpired(databaseType, message string) bool {
 // failure is the message of a failed connection with what can be done about it,
 // and the way it took.
 func (c *connectionConfig) failure(message string, profiles []transportLayer) string {
-	parts := []string{c.explain(message)}
+	explained := c.explain(message)
 	if route := c.routeHint(profiles); route != "" {
-		parts = append(parts, route)
+		return explained + "\n\n" + route
 	}
-	return strings.Join(parts, "\n\n")
+	return explained
 }
 
 func (c *connectionConfig) explain(message string) string {
@@ -45,7 +44,7 @@ func (c *connectionConfig) explain(message string) string {
 	case passwordExpired(c.DatabaseType, message):
 		hint = "This MySQL account's password has expired. Set a new password when prompted or update it on the server."
 	case c.Password == "" && deniedWithoutPassword.MatchString(message):
-		return "No database password was sent. Enter the password and try again."
+		return tr("No database password was sent. Enter the password and try again.")
 	case mode == "disabled" && strings.Contains(text, "1045") && strings.Contains(text, "access denied for user"):
 		hint = "With TLS disabled, 1045 may mean the account requires SSL, not only an incorrect password or grants. From a working administrator session, check the account's SHOW GRANTS. SSH alone does not satisfy REQUIRE SSL."
 	case mode == "disabled":
@@ -57,7 +56,7 @@ func (c *connectionConfig) explain(message string) string {
 	if hint == "" {
 		return message
 	}
-	return message + "\n\n" + hint
+	return message + "\n\n" + tr(hint)
 }
 
 // routeHint tells which way a connection took, when it has layers. A driver only names
@@ -74,9 +73,9 @@ func (c *connectionConfig) routeHint(profiles []transportLayer) string {
 	case len(c.Layers) == 0:
 		return ""
 	case off == len(c.Layers):
-		return fmt.Sprintf("This attempt connected directly — %d configured transport layer(s) are disabled.", off)
+		return trf("This attempt connected directly — %d configured transport layer(s) are disabled.", off)
 	case off > 0:
-		return fmt.Sprintf("Route: %s — %d configured layer(s) are disabled.", path, off)
+		return trf("Route: %s — %d configured layer(s) are disabled.", path, off)
 	}
-	return "Route: " + path
+	return trf("Route: %s", path)
 }

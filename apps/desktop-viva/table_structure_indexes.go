@@ -14,8 +14,11 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-// The access methods of PostgreSQL, and the kinds of indexes of MySQL.
+// The access methods of PostgreSQL, and the kinds of indexes of MySQL and of those that are
+// like Oracle. The first is the usual one.
 var (
+	oracleIndexTypes = []string{"NORMAL", "BITMAP", "FUNCTION-BASED NORMAL", "FUNCTION-BASED DOMAIN", "DOMAIN", "CLUSTER"}
+
 	indexTypes      = []string{"BTREE", "HASH", "GIST", "SPGIST", "GIN", "BRIN"}
 	mysqlIndexTypes = []string{"BTREE", "HASH", "FULLTEXT", "SPATIAL", "RTREE"}
 )
@@ -222,7 +225,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 		cell(indexType).PadX(4).Children(func() {
 			kind := index.Type
 			if kind == "" {
-				kind = "BTREE"
+				kind = limits.indexTypes[0]
 			}
 			s.structureChoice(name("type"), "Type", kind, "", 1, ink, enabled && len(limits.indexTypes) > 1, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range limits.indexTypes {
@@ -250,7 +253,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 		cell(indexFilter).Children(func() { structureField(&index.Filter, "Filter", "", enabled && limits.indexFilter).Mono() })
 		cell(indexComment).Children(func() { structureField(&index.Comment, "Comment", "", enabled && limits.comments) })
 		cell(indexConcurrent).Justify(ui.Center).Children(func() {
-			if !limits.indexExtras {
+			if !limits.concurrent {
 				structureText("—")
 				return
 			}

@@ -78,11 +78,11 @@ func (s *jdbcStore) items() []jdbcItem {
 		for j, file := range b.Files {
 			names[j] = file.FileName
 		}
-		items = append(items, jdbcItem{"local", b.ID, b.Name, fmt.Sprintf("%d JARs - %s", len(names), strings.Join(names, ", ")), "Manual", b.size()})
+		items = append(items, jdbcItem{"local", b.ID, b.Name, trf("%d JARs - %s", len(names), strings.Join(names, ", ")), "Manual", b.size()})
 	}
 	for i := range s.Maven {
 		b := &s.Maven[i]
-		items = append(items, jdbcItem{"maven", b.ID, b.Coordinate, fmt.Sprintf("%d JARs - %s", len(b.Files), strings.Join(b.Repositories, ", ")), "Maven", b.size()})
+		items = append(items, jdbcItem{"maven", b.ID, b.Coordinate, trf("%d JARs - %s", len(b.Files), strings.Join(b.Repositories, ", ")), "Maven", b.size()})
 	}
 	for _, file := range s.Drivers {
 		if file.Bundle == "" {
@@ -128,7 +128,7 @@ func (w *workspace) installJDBCPlugin() {
 		if failure != "" {
 			w.warn(failure)
 		} else {
-			w.say("JDBC plugin installed")
+			w.say(tr("JDBC plugin installed"))
 		}
 		w.readJDBC(true)
 	})
@@ -140,7 +140,7 @@ func (w *workspace) changeJDBC(work driverWork, method string, params any, done 
 		if err != nil {
 			w.warn(err.Error())
 		} else {
-			w.say(done)
+			w.say(tr(done))
 			if then != nil {
 				then()
 			}
@@ -150,7 +150,7 @@ func (w *workspace) changeJDBC(work driverWork, method string, params any, done 
 }
 
 func (w *workspace) importJARs(paths []string) {
-	w.changeJDBC(importingDriver, "jdbc.import", map[string][]string{"paths": paths}, fmt.Sprintf("Imported %d driver file(s)", len(paths)), func() { w.drivers.jdbc.path = "" })
+	w.changeJDBC(importingDriver, "jdbc.import", map[string][]string{"paths": paths}, trf("Imported %d driver file(s)", len(paths)), func() { w.drivers.jdbc.path = "" })
 }
 
 func (w *workspace) installMaven() {
@@ -159,7 +159,7 @@ func (w *workspace) installMaven() {
 	w.changeJDBC(installingMaven, "jdbc.installMaven", params, "JDBC Maven driver installed", func() { s.coordinate = "" })
 }
 
-var mavenRepositories = options{
+var mavenRepositories = words{
 	{"https://repo.maven.apache.org/maven2/", "Maven Central"},
 	{"https://maven.aliyun.com/repository/public", "Aliyun"},
 	{"https://repo.huaweicloud.com/repository/maven", "Huawei Cloud"},
@@ -185,9 +185,9 @@ func (w *workspace) declareJDBC(narrow bool) {
 		w.declareJDBCPlugin(narrow)
 		ui.Column().FillWidth().Shrink(0).Gap(12).Children(func() {
 			settingLabel("JDBC driver JARs")
-			ui.TextField(&s.search, "Search JDBC driver name or path...", "Search JDBC driver name or path...").Icon(lucide.Search).FillWidth().Height(32)
+			ui.TextField(&s.search, tr("Search JDBC driver name or path..."), tr("Search JDBC driver name or path...")).Icon(lucide.Search).FillWidth().Height(32)
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				field := ui.TextField(&s.path, "Driver path", "/path/to/driver.jar").Basis(0).Grow(1).MinWidth(0)
+				field := ui.TextField(&s.path, tr("Driver path"), "/path/to/driver.jar").Basis(0).Grow(1).MinWidth(0)
 				given := strings.TrimSpace(s.path) != "" && free
 				if (enabled(textButton("Import Path", outlineButton, nil), given).Clicked() || field.Submitted()) && given {
 					w.importJARs([]string{strings.TrimSpace(s.path)})
@@ -203,14 +203,14 @@ func (w *workspace) declareJDBC(narrow bool) {
 			ready := strings.TrimSpace(s.coordinate) != "" && s.from() != "" && free
 			install := false
 			maven.Children(func() {
-				field := ui.TextField(&s.coordinate, "Maven coordinate", "Maven coordinate, e.g. org.postgresql:postgresql:42.7.7")
+				field := ui.TextField(&s.coordinate, tr("Maven coordinate"), tr("Maven coordinate, e.g. org.postgresql:postgresql:42.7.7"))
 				if narrow {
 					field.FillWidth()
 				} else {
 					field.Basis(0).Grow(1).MinWidth(0)
 				}
 				var box ui.Box
-				s.repository, box = choose("Maven repository", s.repository, mavenRepositories)
+				s.repository, box = choose("Maven repository", s.repository, mavenRepositories.options())
 				box.Width(180).FontSize(12).Shrink(0)
 				install = field.Submitted()
 				if w.drivers.work == installingMaven {
@@ -220,7 +220,7 @@ func (w *workspace) declareJDBC(narrow bool) {
 				install = enabled(button, ready).Clicked() || install
 			})
 			if s.repository == "custom" {
-				install = ui.TextField(&s.own, "Repository", "https://repo.example.com/repository/maven-public").FillWidth().Submitted() || install
+				install = ui.TextField(&s.own, tr("Repository"), "https://repo.example.com/repository/maven-public").FillWidth().Submitted() || install
 			}
 			if install && ready {
 				w.installMaven()
@@ -241,7 +241,7 @@ func (w *workspace) declareJDBC(narrow bool) {
 				message = "No matching drivers."
 			}
 			if message != "" {
-				ui.Text(message).FontSize(14).Color(mutedInk).MarginSides(16, 16, 16, 16)
+				ui.Text(tr(message)).FontSize(14).Color(mutedInk).MarginSides(16, 16, 16, 16)
 			}
 			for i, item := range shown {
 				ui.Key(item.kind + item.id)
@@ -260,7 +260,7 @@ func (w *workspace) declareJDBCItem(item jdbcItem, free bool) {
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(item.title).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 				ui.Row().Height(20).PadX(8).Shrink(0).Items(ui.Center).Radius(10).Border(1, hairline).Children(func() {
-					ui.Text(item.source).FontSize(10).Weight(gfx.WeightMedium).Color(ink)
+					ui.Text(tr(item.source)).FontSize(10).Weight(gfx.WeightMedium).Color(ink)
 				})
 			})
 			ui.Text(item.about).FontSize(12).LineHeight(16).Color(mutedInk).Ellipsis()
@@ -280,9 +280,9 @@ func (w *workspace) declareJDBCPlugin(narrow bool) {
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			settingLabel("DBX JDBC plugin")
 			if plugin == nil {
-				smallText("Loading...")
+				smallText(tr("Loading..."))
 			} else if !plugin.Installed {
-				smallText("Not installed")
+				smallText(tr("Not installed"))
 			}
 		})
 		if plugin != nil {
@@ -291,9 +291,9 @@ func (w *workspace) declareJDBCPlugin(narrow bool) {
 					progressRing(s.progress[""], "Downloading JDBC plugin")
 				}
 				if plugin.Installed {
-					text, tint := "Installed: v"+firstText(plugin.Version, "-"), installedInk
+					text, tint := trf("Installed: v%s", firstText(plugin.Version, "-")), installedInk
 					if !plugin.Compatible {
-						text, tint = "Incompatible protocol", danger
+						text, tint = tr("Incompatible protocol"), danger
 					}
 					ui.Text(text).FontSize(12).Color(tint)
 					if plugin.Outdated {
@@ -308,7 +308,7 @@ func (w *workspace) declareJDBCPlugin(narrow bool) {
 				} else if enabled(textButton("Install JDBC plugin", primaryButton, nil), free).Clicked() {
 					w.installJDBCPlugin()
 				}
-				local := textButton("Local install", outlineButton, &lucide.FolderOpen).Tooltip("For air-gapped machines: on another computer with internet access, download the official dbx-jdbc-plugin-*.zip from the DBX GitHub Releases page, transfer it here, and select it — no network access is needed on this machine.")
+				local := textButton("Local install", outlineButton, &lucide.FolderOpen).Tooltip(tr("For air-gapped machines: on another computer with internet access, download the official dbx-jdbc-plugin-*.zip from the DBX GitHub Releases page, transfer it here, and select it — no network access is needed on this machine."))
 				if enabled(local, free).Clicked() {
 					ui.After(w.chooseJDBCPlugin)
 				}

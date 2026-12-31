@@ -160,6 +160,11 @@ var notSQL = []string{
 	"chromadb", "etcd", "zookeeper", "consul", "mq", "nacos", "plugin", "salesforce", "neo4j", "nebula",
 }
 
+// notQueried are the types of connections that nothing can be asked in an editor.
+var notQueried = []string{"nacos", "consul", "hbase", "etcd", "zookeeper", "plugin", "mq", "mqtt", "meilisearch", "salesforce"}
+
+func (c *connection) takesQueries() bool { return !slices.Contains(notQueried, c.DatabaseType) }
+
 func (c *connection) hasTables() bool { return !slices.Contains(notSQL, c.DatabaseType) }
 
 // workFoot is the height of a dialog's band with compact buttons.

@@ -61,7 +61,7 @@ func (w *workspace) tabsOf(group *editorGroup) []tabPage {
 }
 
 func (w *workspace) focusGroup(group *editorGroup) {
-	w.focused, w.settings.front, w.drivers.front = group, false, false
+	w.focused, w.settings.front, w.drivers.front, w.sidebar.used = group, false, false, false
 }
 
 func (w *workspace) canSplit() bool { return len(w.groups) < maxGroups && len(w.tabs) > 1 }
@@ -230,9 +230,12 @@ func (w *workspace) declareGroup(group *editorGroup) ui.Box {
 	})
 	if focused := pane.StateWithin().Focused; focused && w.keyboardLeaves {
 		ui.Canvas().ReleaseFocus(ui.Canvas().Focused())
-	} else if focused && w.keyboardMoved && group != w.focused {
-		w.use(group)
-		ui.Canvas().RequestFrame()
+	} else if focused && w.keyboardMoved {
+		w.sidebar.used = false
+		if group != w.focused {
+			w.use(group)
+			ui.Canvas().RequestFrame()
+		}
 	}
 	return pane
 }

@@ -213,11 +213,11 @@ func (l *transportLayer) logInWith(method string) {
 func (l *transportLayer) defaultName(index int) string {
 	switch l.Type {
 	case proxyLayer:
-		return fmt.Sprintf("Proxy %d", index+1)
+		return trf("Proxy %d", index+1)
 	case httpLayer:
-		return fmt.Sprintf("HTTP Tunnel %d", index+1)
+		return trf("HTTP Tunnel %d", index+1)
 	}
-	return fmt.Sprintf("Layer %d", index+1)
+	return trf("Layer %d", index+1)
 }
 
 func (l *transportLayer) target() string {
@@ -234,7 +234,7 @@ func (l *transportLayer) displayName(index int, profiles []transportLayer) strin
 		if profile := profileByID(profiles, l.ProfileID); profile != nil {
 			return firstText(strings.TrimSpace(profile.Name), profile.summary(), profile.defaultName(index))
 		}
-		return firstText(name, "Missing tunnel profile")
+		return firstText(name, tr("Missing tunnel profile"))
 	}
 	return firstText(name, l.target(), l.defaultName(index))
 }
@@ -281,7 +281,7 @@ func (c *connectionConfig) route(profiles []transportLayer) []string {
 			n++
 		}
 	}
-	return append(route, firstText(c.Host, "Database"))
+	return append(route, firstText(c.Host, tr("Database")))
 }
 
 // complete checks a connection and gives it what the web client makes up for it.
@@ -340,19 +340,19 @@ func (l *transportLayer) problem(index int, last bool, databaseType string) stri
 	if l.Type == httpLayer {
 		switch {
 		case index != 0:
-			return "HTTP tunnel must be the first tunnel / proxy layer"
+			return tr("HTTP tunnel must be the first tunnel / proxy layer")
 		case strings.TrimSpace(l.URL) == "":
-			return "tunnel script URL is required"
+			return tr("tunnel script URL is required")
 		case timeout:
-			return "HTTP tunnel timeout must be between 1 and 300 seconds"
+			return tr("HTTP tunnel timeout must be between 1 and 300 seconds")
 		}
 		return ""
 	}
 	switch {
 	case strings.TrimSpace(l.Host) == "":
-		return "SSH host is required"
+		return tr("SSH host is required")
 	case l.Port < 1 || l.Port > 65535:
-		return "SSH port must be between 1 and 65535"
+		return tr("SSH port must be between 1 and 65535")
 	}
 	if l.Type != sshLayer {
 		return ""
@@ -360,14 +360,14 @@ func (l *transportLayer) problem(index int, last bool, databaseType string) stri
 	l.User = firstText(strings.TrimSpace(l.User), "root")
 	switch {
 	case timeout:
-		return "SSH timeout must be between 1 and 300 seconds"
+		return tr("SSH timeout must be between 1 and 300 seconds")
 	case l.LocalPort == nil:
 	case *l.LocalPort < 1 || *l.LocalPort > 65535:
-		return "Local port must be between 1 and 65535"
+		return tr("Local port must be between 1 and 65535")
 	case !last:
-		return "Local port only applies to the last enabled layer"
+		return tr("Local port only applies to the last enabled layer")
 	case databaseType == "clickhouse" || databaseType == "turso":
-		return "Local port is not supported for this connection type"
+		return tr("Local port is not supported for this connection type")
 	}
 	return ""
 }

@@ -128,7 +128,7 @@ def handle(request):
             else:
                 control = root / 'statistics'
                 mode = control.read_text() if control.exists() else 'success'
-                while mode == 'block' and not (root / 'release-statistics').exists():
+                while mode == 'block' and 'ALL_TAB_COMMENTS' not in params['sql'] and not (root / 'release-statistics').exists():
                     if cancelled[session].wait(0.01):
                         respond(request, error=rpc_error('canceled'))
                         return

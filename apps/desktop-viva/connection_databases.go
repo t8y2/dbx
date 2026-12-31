@@ -134,11 +134,22 @@ func matchesSearch(name, query string) bool {
 	return strings.HasSuffix(name, parts[last])
 }
 
-func (p *databasePicker) noun() string {
+// pickerWords are the texts of the picker, which has databases or schemas.
+type pickerWords struct{ title, about, failed, empty, system, wildcard string }
+
+func (p *databasePicker) words() pickerWords {
 	if p.schemas {
-		return "schemas"
+		return pickerWords{
+			title: "Schema Filter", about: "Choose which schemas are shown under \"%s\".", failed: "Failed to load schemas: %s",
+			empty: "Select at least one schema, or use Show all to clear the filter.", system: "Show system schemas",
+			wildcard: "Search supports the % wildcard: app_% shows only schemas starting with app_",
+		}
 	}
-	return "databases"
+	return pickerWords{
+		title: "Visible Databases", about: "Choose which databases are shown under \"%s\".", failed: "Failed to load databases: %s",
+		empty: "Select at least one database, or use Show all to clear the filter.", system: "Show system databases",
+		wildcard: "Search supports the % wildcard: app_% shows only databases starting with app_",
+	}
 }
 
 // chosen are the selected names in their order.
@@ -209,15 +220,12 @@ func (p *databasePicker) declare(d *connectionDialog) {
 	}
 	ui.Key("visible databases")
 	cancel := false
-	title, one, all := "Visible Databases", "database", "databases"
-	if p.schemas {
-		title, one, all = "Schema Filter", "schema", "schemas"
-	}
-	dismissed, closed := dialog{title: title, width: 720}.declare(func() {
+	words := p.words()
+	dismissed, closed := dialog{title: tr(words.title), width: 720}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(fmt.Sprintf("Choose which %s are shown under %q.", all, name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(fmt.Sprintf(words.about, name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if p.failure != "" {
-				failureBox("Failed to load " + all + ": " + p.failure)
+				failureBox(fmt.Sprintf(words.failed, p.failure))
 				return
 			}
 			if p.rules != nil {
@@ -227,14 +235,14 @@ func (p *databasePicker) declare(d *connectionDialog) {
 						matching++
 					}
 				}
-				ui.Text(fmt.Sprintf("%s · %d matching", strings.Join(p.rules, ", "), matching)).FontSize(12).Color(mutedInk).Ellipsis()
+				ui.Text(strings.Join(p.rules, ", ") + " · " + trf("%d matching", matching)).FontSize(12).Color(mutedInk).Ellipsis()
 			} else if len(p.selected) == 0 {
-				ui.Text("Select at least one " + one + ", or use Show all to clear the filter.").FontSize(12).Color(danger)
+				ui.Text(tr(words.empty)).FontSize(12).Color(danger)
 			}
 			if slices.ContainsFunc(p.names, func(c databaseChoice) bool { return c.System }) {
 				ui.Row().Gap(8).Items(ui.Center).Children(func() {
-					box := ui.Checkbox(&p.showSystem, "Show system "+all).Size(14, 14)
-					ui.Text("Show system " + all).FontSize(12).Color(mutedInk).LabelFor(box.N().ID)
+					box := ui.Checkbox(&p.showSystem, tr(words.system)).Size(14, 14)
+					ui.Text(tr(words.system)).FontSize(12).Color(mutedInk).LabelFor(box.N().ID)
 				})
 			}
 			p.declareTransfer()
@@ -304,7 +312,7 @@ func (p *databasePicker) declareTransfer() {
 				ui.Key(button.name)
 				names, _ := p.listed(side)
 				names = slices.DeleteFunc(names, func(name string) bool { return !p.checked[side][name] })
-				if enabled(squareButton(button.name, button.icon).Size(28, 28), len(names) > 0).Clicked() {
+				if enabled(squareButton(tr(button.name), button.icon).Size(28, 28), len(names) > 0).Clicked() {
 					ui.After(func() { p.move(side, names) })
 				}
 			}
@@ -312,8 +320,8 @@ func (p *databasePicker) declareTransfer() {
 		p.declareSide(selectedSide, "Selected")
 	})
 	ui.Row().Gap(12).Children(func() {
-		ui.Text(fmt.Sprintf("Manually selected: %d", len(p.selected))).FontSize(12).Color(mutedInk)
-		ui.Text(fmt.Sprintf("Visible: %d", len(p.selected))).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(trf("Manually selected: %d", len(p.selected))).FontSize(12).Color(mutedInk)
+		ui.Text(trf("Visible: %d", len(p.selected))).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
 }
 
@@ -328,9 +336,9 @@ func (p *databasePicker) declareSide(side int, title string) {
 				count = fmt.Sprintf("%d/%d", len(names), all)
 			}
 			ui.Text(fmt.Sprintf("%s (%s)", title, count)).FontSize(12).Bold().Color(ink)
-			label := "Search " + strings.ToLower(title) + "..."
+			label := trf("Search %s...", strings.ToLower(tr(title)))
 			ui.TextField(&p.search[side], label, label).Icon(lucide.Search).FillWidth().Height(34).
-				Tooltip("Search supports the % wildcard: app_% shows only " + p.noun() + " starting with app_")
+				Tooltip(tr(p.words().wildcard))
 			ui.Row().Height(28).Gap(8).Items(ui.Center).Children(func() {
 				marked := 0
 				for _, name := range names {
@@ -339,8 +347,8 @@ func (p *databasePicker) declareSide(side int, title string) {
 					}
 				}
 				every := marked > 0 && marked == len(names)
-				box := ui.Checkbox(&every, "Select search results").Size(14, 14).Mixed(marked > 0 && marked < len(names)).Disabled(len(names) == 0)
-				ui.Text("Select search results").FontSize(12).Color(ink).LabelFor(box.N().ID)
+				box := ui.Checkbox(&every, tr("Select search results")).Size(14, 14).Mixed(marked > 0 && marked < len(names)).Disabled(len(names) == 0)
+				ui.Text(tr("Select search results")).FontSize(12).Color(ink).LabelFor(box.N().ID)
 				if box.Changed() {
 					for _, name := range names {
 						checked[name] = every
@@ -350,7 +358,7 @@ func (p *databasePicker) declareSide(side int, title string) {
 		})
 		ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 		if len(names) == 0 {
-			ui.Text("No matching rows").FontSize(12).Color(mutedInk).Margin(12)
+			ui.Text(tr("No matching rows")).FontSize(12).Color(mutedInk).Margin(12)
 			return
 		}
 		ui.Scroll().Lazy().FillWidth().Basis(0).Grow(1).Pad(4).Children(func() {
@@ -388,16 +396,16 @@ func checkMark(on bool) {
 
 func (p *databasePicker) declareProduction(d *connectionDialog, name string) {
 	cancel := false
-	dismissed, closed := dialog{title: "Select production databases", width: 460}.declare(func() {
+	dismissed, closed := dialog{title: tr("Select production databases"), width: 460}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(fmt.Sprintf("Choose the databases on %q that need production safeguards.", name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
-			ui.TextField(&p.search[availableSide], "Search databases...", "Search databases...").Icon(lucide.Search).FillWidth()
+			ui.Wrap(trf("Choose the databases on %q that need production safeguards.", name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.TextField(&p.search[availableSide], tr("Search databases..."), tr("Search databases...")).Icon(lucide.Search).FillWidth()
 			if p.failure != "" {
-				failureBox("Could not load databases: " + p.failure)
+				failureBox(trf("Could not load databases: %s", p.failure))
 				return
 			}
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(fmt.Sprintf("%d/%d selected", len(p.selected), len(p.names))).FontSize(12).Color(mutedInk)
+				ui.Text(trf("%d/%d selected", len(p.selected), len(p.names))).FontSize(12).Color(mutedInk)
 				ui.Spacer()
 				if linkButton("Select all") {
 					for _, choice := range p.names {
@@ -409,7 +417,7 @@ func (p *databasePicker) declareProduction(d *connectionDialog, name string) {
 				}
 			})
 			if len(p.selected) == 0 {
-				ui.Text("Select at least one database.").FontSize(12).Color(danger)
+				ui.Text(tr("Select at least one database.")).FontSize(12).Color(danger)
 			}
 			ui.Scroll().Lazy().FillWidth().Height(288).Pad(4).Radius(6).Border(1, hairline).Children(func() {
 				for _, choice := range p.names {
@@ -446,10 +454,10 @@ func (p *databasePicker) declareProduction(d *connectionDialog, name string) {
 }
 
 func linkButton(label string) bool {
-	button := ui.ButtonBase(label).Focus(focusLook()).Radius(4)
+	button := ui.ButtonBase(tr(label)).Focus(focusLook()).Radius(4)
 	tint := mutedInk
 	if button.State().Hovered {
 		tint = ink
 	}
-	return button.Children(func() { ui.Text(label).FontSize(12).Color(tint) }).Clicked()
+	return button.Children(func() { ui.Text(tr(label)).FontSize(12).Color(tint) }).Clicked()
 }

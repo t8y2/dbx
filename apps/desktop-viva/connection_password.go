@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
@@ -77,10 +76,10 @@ func (w *workspace) changePassword() {
 	case q.changing:
 		return
 	case q.password == "":
-		q.failure = "Please enter a new password."
+		q.failure = tr("Please enter a new password.")
 		return
 	case q.password != q.confirmed:
-		q.failure = "The two passwords do not match."
+		q.failure = tr("The two passwords do not match.")
 		return
 	}
 	q.failure, q.changing = "", true
@@ -117,9 +116,9 @@ func (w *workspace) declarePasswordQuestion() {
 		return
 	}
 	submitted, cancel := false, false
-	dismissed, closed := dialog{title: "Enter password", icon: &KeyRound, asks: true, width: 420}.declare(func() {
+	dismissed, closed := dialog{title: tr("Enter password"), icon: &KeyRound, asks: true, width: 420}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			describe(fmt.Sprintf("Enter the password for connection “%s”. For an empty password, connect directly.", question.Connection))
+			describe(trf("Enter the password for connection “%s”. For an empty password, connect directly.", question.Connection))
 			submitted = q.fields.secret(&q.password, "Password", "Password").AutoFocus().Submitted()
 			q.declareRemember("Remember password")
 		})
@@ -144,25 +143,25 @@ func describe(text string) {
 
 func (q *passwordQuestions) declareRemember(label string) {
 	ui.Row().Gap(8).Items(ui.Center).Children(func() {
-		box := ui.Checkbox(&q.remember, label).Size(16, 16)
-		ui.Text(label).FontSize(14).Color(ink).LabelFor(box.N().ID)
+		box := ui.Checkbox(&q.remember, tr(label)).Size(16, 16)
+		ui.Text(tr(label)).FontSize(14).Color(ink).LabelFor(box.N().ID)
 	})
 }
 
 func (w *workspace) declareExpired(question passwordQuestion) {
 	q := &w.passwords
 	submitted, cancel := false, false
-	dismissed, closed := dialog{title: "Password expired", icon: &KeyRound, asks: true, width: 440}.declare(func() {
+	dismissed, closed := dialog{title: tr("Password expired"), icon: &KeyRound, asks: true, width: 440}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			about := fmt.Sprintf("The password for connection “%s” has expired. Set a new password to continue.", question.Connection)
+			about := trf("The password for connection “%s” has expired. Set a new password to continue.", question.Connection)
 			if question.Username != "" {
-				about = fmt.Sprintf("The password for account “%s” on connection “%s” has expired. Set a new password to continue.", question.Username, question.Connection)
+				about = trf("The password for account “%s” on connection “%s” has expired. Set a new password to continue.", question.Username, question.Connection)
 			}
 			describe(about)
 			field := func(value *string, label, placeholder string) ui.Box {
 				var box ui.Box
 				ui.Column().FillWidth().Gap(6).Children(func() {
-					ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+					ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 					box = q.fields.secret(value, label, placeholder)
 				})
 				return box

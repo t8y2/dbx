@@ -24,6 +24,7 @@ type sidebar struct {
 	rows      []treeRow
 	stale     bool // the rows have to be made again before the next paint of them
 	selected  *treeNode
+	used      bool      // rather than a tab, by the user's last step
 	seeking   bool      // the field is to have the keyboard
 	focused   gfx.ID    // the row the keyboard was on in the last paint
 	shown     *treeNode // to scroll to in the next paint
@@ -323,14 +324,14 @@ func (s *sidebar) declareTree() {
 	if i, ok := s.tree.Toggled(); ok {
 		canvas.RequestFocus(s.tree.RowID(i))
 		row := s.rows[i]
-		s.selected = row.node
+		s.selected, s.used = row.node, true
 		ui.After(func() { s.toggle(row) })
 	}
 	if i, ok := s.tree.Chosen(); ok {
 		click, _ := canvas.ClickInfo()
 		row := s.rows[i]
 		several := s.pickWith(click.Modifiers, row.node)
-		s.selected = row.node
+		s.selected, s.used = row.node, true
 		ui.After(func() {
 			if several {
 				return
@@ -369,7 +370,7 @@ func (s *sidebar) followFocus(canvas *gfx.Canvas) {
 	first, last := s.tree.Visible()
 	for i := max(first, 0); i <= last && i < len(s.rows); i++ {
 		if s.tree.RowID(i) == s.focused && s.selected != s.rows[i].node {
-			s.selected = s.rows[i].node
+			s.selected, s.used = s.rows[i].node, true
 			s.uncover(i)
 			canvas.RequestFrame()
 		}

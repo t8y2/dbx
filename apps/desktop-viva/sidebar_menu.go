@@ -32,7 +32,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 	}
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {
 		if s.selected != n {
-			s.selected = n
+			s.selected, s.used = n, true
 			ui.Canvas().RequestFrame()
 		}
 		menu.RowHeight(24)

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -45,8 +43,8 @@ func (s *sidebar) noteFailure(id string, err error) {
 func (s *sidebar) declareConnectionFailure(n *treeNode) {
 	id := n.at.ConnectionID
 	ui.Key("failure of " + id)
-	sign := ui.ButtonBase("Connection error. Click to view details").Size(16, 16).Shrink(0).Radius(4).
-		Hover(ui.Look{}.Background(warning.WithAlpha(0.1))).Tooltip("Connection error. Click to view details")
+	sign := ui.ButtonBase(tr("Connection error. Click to view details")).Size(16, 16).Shrink(0).Radius(4).
+		Hover(ui.Look{}.Background(warning.WithAlpha(0.1))).Tooltip(tr("Connection error. Click to view details"))
 	sign.Children(func() { ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(amber500) })
 	if sign.Clicked() {
 		s.rowState.failed, s.rowState.showsFailure = id, s.rowState.failed != id || !s.rowState.showsFailure
@@ -57,15 +55,15 @@ func (s *sidebar) declareConnectionFailure(n *treeNode) {
 	ui.Popover(sign, &s.rowState.showsFailure, ui.PopoverSpec{Side: ui.PopoverTop, Width: 384, Padding: 8}, func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Start).Children(func() {
 			ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Text("Connection error").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr("Connection error")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 				ui.Scroll().FillWidth().Height(80).Radius(4).Border(1, hairline).Background(muted.WithAlpha(0.3)).Children(func() {
 					ui.TextSelectionArea(&s.rowState.selected).FillWidth().Pad(8).Children(func() {
 						ui.Wrap(n.failure).Mono().FontSize(11).LineHeight(16).Color(mutedInk).FillWidth()
 					})
 				})
 			})
-			clearing := ui.ButtonBase("Clear connection error").Height(20).PadX(6).Shrink(0).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-			clearing.Children(func() { ui.Text("Clear connection error").FontSize(12).Color(mutedInk) })
+			clearing := ui.ButtonBase(tr("Clear connection error")).Height(20).PadX(6).Shrink(0).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+			clearing.Children(func() { ui.Text(tr("Clear connection error")).FontSize(12).Color(mutedInk) })
 			if clearing.Clicked() {
 				ui.After(func() { s.noteFailure(id, nil) })
 			}
@@ -103,8 +101,8 @@ func (w *workspace) declareReconnectQuestion() {
 	}
 	ui.Key("reconnect")
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "Reconnect", width: 448}.declare(func() {
-		paragraph(fmt.Sprintf("Reconnect %s? This replaces the database session and rolls back uncommitted transactions. Open query tabs and their SQL are kept.", asked.Name))
+	dismissed, closed := dialog{title: tr("Reconnect"), width: 448}.declare(func() {
+		paragraph(trf("Reconnect %s? This replaces the database session and rolls back uncommitted transactions. Open query tabs and their SQL are kept.", asked.Name))
 	}, func() {
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()

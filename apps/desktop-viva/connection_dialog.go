@@ -114,7 +114,7 @@ func (w *workspace) fillDialog(id string) {
 			if id != "" {
 				kind := kindOf(config.DatabaseType, config.DriverProfile)
 				if kind == nil {
-					w.toaster.Show("This client cannot edit "+firstText(config.DriverLabel, config.DatabaseType)+" connections", "", ui.ToastWarning)
+					w.toaster.Show(trf("This client cannot edit %s connections", firstText(config.DriverLabel, config.DatabaseType)), "", ui.ToastWarning)
 					return
 				}
 				*d = connectionDialog{open: true, editing: true, task: task + 1}
@@ -192,7 +192,7 @@ func (d *connectionDialog) ready() (connectionDraft, error) {
 	config.Layers = append([]transportLayer{}, d.config.Layers...)
 	config.ProductionDatabases = append([]string{}, d.config.ProductionDatabases...)
 	if d.kerberos && d.kind.isHive() && config.hiveLogin().principal == "" {
-		return connectionDraft{}, errors.New("Kerberos principal is required")
+		return connectionDraft{}, errors.New(tr("Kerberos principal is required"))
 	}
 	if err := config.complete(); err != nil {
 		return connectionDraft{}, err
@@ -351,7 +351,7 @@ func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
 	if d.outcome != "" && d.outdated() {
 		d.forget()
 	}
-	return dialog{title: title, width: 660, height: 800}.declare(func() {
+	return dialog{title: tr(title), width: 660 + widerLabels() + max(wider("Back", "Select Visible Databases", "Test", "Save & Connect"), 0), height: 800}.declare(func() {
 		d.declareTabs()
 		ui.Key(string(d.tab))
 		ui.Scroll().FillWidth().Basis(0).Grow(1).MarginRight(-17).Children(func() {
@@ -388,7 +388,7 @@ func (d *connectionDialog) declareTabs() {
 				} else if button.State().Hovered {
 					tint = ink
 				}
-				button.Children(func() { ui.Text(string(tab)).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
+				button.Children(func() { ui.Text(tr(string(tab))).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
 			}
 		})
 	})
@@ -462,8 +462,8 @@ func (w *workspace) declareFailure() {
 // declareErrorText shows an error in full. It reports when the user has seen it, and when
 // the user wants what the action does about it, if there is one.
 func declareErrorText(title, text, action string) (done, acted bool) {
-	dismissed, closed := dialog{title: title, width: 680}.declare(func() {
-		ui.Text("Full error message").FontSize(14).Color(mutedInk)
+	dismissed, closed := dialog{title: tr(title), width: 680}.declare(func() {
+		ui.Text(tr("Full error message")).FontSize(14).Color(mutedInk)
 		ui.Scroll().FillWidth().MaxHeight(288).MarginTop(8).Pad(12).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.3)).
 			Children(func() {
 				ui.Wrap(text).FontSize(12).LineHeight(20).Mono().Color(danger).FillWidth()
@@ -483,20 +483,20 @@ func declareErrorText(title, text, action string) (done, acted bool) {
 
 func (w *workspace) declareDeleteQuestion() {
 	asked := w.dialog.deleting
-	title, about := "Delete Connection", fmt.Sprintf("Are you sure you want to delete %q? This cannot be undone.", asked[0].Name)
+	title, about := "Delete Connection", trf("Are you sure you want to delete %q? This cannot be undone.", asked[0].Name)
 	if n := len(asked); n > 1 {
 		title = fmt.Sprintf("Delete Selected %d Connections", n)
-		about = fmt.Sprintf("Are you sure you want to delete the selected %d connections? This cannot be undone.", n)
+		about = trf("Are you sure you want to delete the selected %d connections? This cannot be undone.", n)
 	}
 	ui.Key("delete connection")
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "Delete Connection", width: 400, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Delete Connection"), width: 400, focus: cancelID}.declare(func() {
 		paragraph(about)
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
+		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
 		confirmed = textButton(title, dangerButton, nil).Clicked()
 	})
 	if !cancel && !confirmed && !dismissed && !closed {

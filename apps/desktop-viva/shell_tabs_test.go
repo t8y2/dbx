@@ -149,3 +149,27 @@ func TestGoingBack(t *testing.T) {
 	w.goBack(1) // nothing follows a tab that was just opened
 	w.expectTabs(t, "e", "a", "c", "d", "e")
 }
+
+func TestNewQueryGoesWhereTheUserIsWorking(t *testing.T) {
+	w := testWorkspace()
+	w.connections = append(w.connections, connection{ID: "b", DatabaseType: "kingbase", Database: "main"}, connection{ID: "c", DatabaseType: "etcd"})
+	main := target{ConnectionID: "b", Database: "main"}
+	if got := newQueryTarget(w.connections, nil); got != (target{}) {
+		t.Fatalf("%+v was taken for the user, who has the choice", got)
+	}
+	if got := newQueryTarget(w.connections, []string{"b", "c"}, target{ConnectionID: "c"}); got != main {
+		t.Fatalf("the query is on %+v, want the only open connection that takes one", got)
+	}
+	w.openTabs("one")
+	w.sidebar.selected = &treeNode{kind: connectionNode, at: target{ConnectionID: "b"}}
+	for _, step := range []struct {
+		used bool
+		want target
+	}{{false, target{ConnectionID: "a", Database: "shop"}}, {true, main}} {
+		w.sidebar.used = step.used
+		w.newQuery()
+		if got := w.page().place(); got != step.want {
+			t.Fatalf("the query is on %+v, want %+v", got, step.want)
+		}
+	}
+}

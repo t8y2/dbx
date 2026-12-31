@@ -351,6 +351,7 @@ pub(crate) async fn run(
         return Err(statement_error(&result));
     }
     let mut query = result.result;
+    crate::query::drop_row_number(&mut query, sql, "");
     query.deferred_large_value_cells = result.large_value_cells;
     Ok(query)
 }

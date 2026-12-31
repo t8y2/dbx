@@ -23,10 +23,14 @@ import (
 
 // keptInEnglish are variables, fields and constants that are drawn and are no texts to
 // translate: labels that are kept longer than a paint, which what draws them translates,
-// and SQL.
+// SQL, and what is translated where it is made.
 var keptInEnglish = []string{
+	"connection_copy.go name", "connection_copy.go driver", "connection_copy.go jdbc:%s://%s/%s%s", "connection_failure.go route", "connection_driver.go projects/%s/instances/%s/databases/%s",
+	"connection_driver_form.go SQL Server", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
+	"connection_kinds.go label", "connection_kinds.go urlExample", "connection_kinds.go defaultDatabase", "connection_kinds.go Custom",
+	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"sidebar_node.go label",
-	"table_structure.go after", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
+	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
 	"table_suggest.go label",
 }
 
@@ -38,6 +42,9 @@ var sameEverywhere = []string{
 	"kind", "kind:column", "kind:file", "kind:table", "source:remote",
 	"%d ms", "%s ms", "%s µs", "%dpx", "%gpx", "px",
 	"Aa", "Ctrl", "Ctrl+1–%d", "Del", "Esc",
+	"my-database", "my-instance", "my-project", "org.h2.Driver", "sa", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...",
+	"Apache Hive", "Apache Kylin", "ArgoDB (Transwarp)", "Dameng", "DuckDB 1.5.6", "DuckDB 2.0.1", "GBase 8a", "GBase 8c", "GBase 8s", "Ignite 2.x", "Ignite 3.x",
+	"KingbaseES", "Maven Central", "南大通用 GBase 8a",
 	"DbUnit", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
 }
 

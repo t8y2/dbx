@@ -77,17 +77,17 @@ func (w *workspace) declareUnlockQuestion() {
 	ui.Part("agree")
 	agreeID := ui.ID()
 	cancel, agreed := false, false
-	dismissed, closed := dialog{title: "Unlock writes", icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Unlock writes"), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID}.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
 			paragraph("This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off.")
-			ui.Wrap(fmt.Sprintf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", u.asked.Name, u.source)).
+			ui.Wrap(trf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", u.asked.Name, tr(u.source))).
 				FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			declareUnlockDuration(&u.duration)
 		})
 	}, func() {
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Unlock writes", dangerButton, nil).Hit(agreeID, "Unlock writes"), !u.unlocking).Clicked()
+		agreed = enabled(textButton("Unlock writes", dangerButton, nil).Hit(agreeID, tr("Unlock writes")), !u.unlocking).Clicked()
 	})
 	switch {
 	case agreed:
@@ -120,17 +120,17 @@ func (w *workspace) declareUnlockQuestion() {
 func (w *workspace) declareLock(id string) {
 	ui.Part("read-only")
 	left, clock := w.unlocks.left(id), ""
-	action, about, icon, tint := "Unlock writes…", "Read-only", lucide.Lock, mutedInk
+	action, about, icon, tint := "Unlock writes…", tr("Read-only"), lucide.Lock, mutedInk
 	if c := w.connection(id); c != nil && c.Decoded {
-		action, about = dataCharsetReadOnly, dataCharsetReadOnly
+		action, about = dataCharsetReadOnly, tr(dataCharsetReadOnly)
 	}
 	if left > 0 {
 		seconds := int((left + time.Second - 1) / time.Second)
 		clock = fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
-		action, about, icon, tint = "Lock writes now", "Writes unlocked · "+clock+" left", lucide.LockOpen, amber500
+		action, about, icon, tint = "Lock writes now", trf("Writes unlocked · %s left", clock), lucide.LockOpen, amber500
 		defer ui.Canvas().RequestFrameIn(left%time.Second + time.Millisecond)
 	}
-	button := ui.ButtonBase(action).Height(16).PadX(2).Gap(2).Shrink(0).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(mutedInk.WithAlpha(0.15))).Tooltip(about)
+	button := ui.ButtonBase(tr(action)).Height(16).PadX(2).Gap(2).Shrink(0).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(mutedInk.WithAlpha(0.15))).Tooltip(about)
 	button.Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(tint)
 		if clock != "" {

@@ -2,8 +2,8 @@
 //! `TableStructureEditor.vue`, and the statements that turn it into what was drafted.
 //!
 //! `dbx-core` makes the statements. How a column becomes a draft follows
-//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL,
-//! MySQL and SQLite.
+//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL, MySQL,
+//! SQLite, Dameng and KingbaseES.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -28,6 +28,7 @@ use serde_json::json;
 
 use crate::history::record_structure;
 use crate::session::{Session, Target, configured};
+use crate::table_structure_agents as agents;
 use crate::table_structure_mysql::{self as mysql, MysqlOptions, MysqlTable};
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
@@ -109,16 +110,19 @@ pub(crate) struct AlterTableRequest {
     rebuilds: Option<String>,
 }
 
+fn changes(database_type: DatabaseType) -> bool {
+    use DatabaseType::*;
+    matches!(database_type, Postgres | Mysql | Sqlite | Dameng | Kingbase)
+}
+
 impl Session {
     pub(crate) fn table_structure(&self, request: ObjectRequest) -> Result<Structure, String> {
         let ObjectRequest { target, name, .. } = request;
         self.run(move |state| async move {
             let config = configured(&state, &target.connection_id).await?;
             let database_type = config.db_type;
-            if !matches!(database_type, DatabaseType::Postgres | DatabaseType::Mysql | DatabaseType::Sqlite) {
-                return Err(
-                    "Editing the structure of a table is only available for PostgreSQL, MySQL and SQLite".into()
-                );
+            if !changes(database_type) {
+                return Err("The structure of tables of this database cannot be changed here".into());
             }
             let schema = query_schema_of(&config, &target);
             let (id, database) = (&target.connection_id, &target.database);
@@ -195,7 +199,8 @@ impl Session {
             let target = draft.object.target.clone();
             let config = configured(&state, &target.connection_id).await?;
             if draft.creating {
-                let plan = creation(&config, draft)?;
+                let quote = identifier_quote(&state, &config, &target).await?;
+                let plan = creation(&config, draft, quote)?;
                 return Ok(Plan { statements: plan.statements, warnings: plan.warnings, rebuilds: None });
             }
             if config.db_type == DatabaseType::Sqlite && changes_type(&draft.columns) {
@@ -212,13 +217,19 @@ impl Session {
                 (Some(table), Some(options)) => Some((table.clone(), options.clone(), draft.columns.clone())),
                 _ => None,
             };
-            let options = change_options(&config, draft)?;
+            let name = draft.object.name.clone();
+            let mut options = change_options(&config, draft)?;
+            options.identifier_quote = identifier_quote(&state, &config, &target).await?;
             let mut more = Plan { statements: Vec::new(), warnings: Vec::new(), rebuilds: None };
             if let Some((table, changed, columns)) = after {
                 let made = table.option_statements(&options, &target.database, &changed, &columns);
                 (more.statements, more.warnings) = made?;
             }
             let mut plan = build_table_structure_change_sql_plan(options, None).sql;
+            if config.db_type == DatabaseType::Dameng {
+                let schema = query_schema_of(&config, &target);
+                agents::name_dropped_key(&state, &target, &schema, &name, &mut plan.statements).await?;
+            }
             plan.statements.append(&mut more.statements);
             plan.warnings.append(&mut more.warnings);
             Ok(Plan { statements: plan.statements, warnings: plan.warnings, rebuilds: None })
@@ -250,8 +261,24 @@ impl Session {
     }
 }
 
+/// A database of KingbaseES can be one that takes MySQL's quotes, and then only those.
+async fn identifier_quote(
+    state: &AppState,
+    config: &ConnectionConfig,
+    target: &Target,
+) -> Result<Option<String>, String> {
+    if config.db_type != DatabaseType::Kingbase {
+        return Ok(None);
+    }
+    state.connection_identifier_quote(&target.connection_id, Some(&target.database)).await
+}
+
 /// The statements that make a new table.
-fn creation(config: &ConnectionConfig, mut draft: Draft) -> Result<TableStructureSqlResult, String> {
+fn creation(
+    config: &ConnectionConfig,
+    mut draft: Draft,
+    quote: Option<String>,
+) -> Result<TableStructureSqlResult, String> {
     draft.object.name = draft.object.name.trim().into();
     if draft.object.name.is_empty() {
         return Ok(TableStructureSqlResult { statements: Vec::new(), warnings: vec!["Table name is required".into()] });
@@ -262,7 +289,9 @@ fn creation(config: &ConnectionConfig, mut draft: Draft) -> Result<TableStructur
         Some(MysqlTableCharsetChange { charset, collation: filled(&options.collation) })
     });
     let dialect = CreateTableDialectOptions { mysql_table_charset: charset, ..Default::default() };
-    Ok(build_create_table_sql_with_dialect_options(change_options(config, draft)?, None, dialect))
+    let mut options = change_options(config, draft)?;
+    options.identifier_quote = quote;
+    Ok(build_create_table_sql_with_dialect_options(options, None, dialect))
 }
 
 /// What `dbx-core` makes the statements from.
@@ -381,11 +410,21 @@ fn column_draft(
         let extra = column.extra.as_deref().unwrap_or_default().to_lowercase();
         let counts = extra.contains("auto_increment") || extra.contains("autoincrement");
         ColumnExtra { auto_increment: Some(counts), ..Default::default() }
+    } else if database_type == DatabaseType::Dameng {
+        agents::counted(column.extra.as_deref())
+    } else if database_type == DatabaseType::Kingbase {
+        match identity(column.extra.as_deref()) {
+            None => agents::counted(column.extra.as_deref()),
+            identity => ColumnExtra { identity, ..Default::default() },
+        }
     } else {
         column.column_default =
             column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
         ColumnExtra { identity: identity(column.extra.as_deref()), ..Default::default() }
     };
+    if matches!(database_type, DatabaseType::Dameng | DatabaseType::Kingbase) {
+        column.data_type = agents::whole_type(database_type, &column); // also what a change is told from
+    }
     Ok(EditableStructureColumn {
         id: format!("existing:{}", column.name),
         name: column.name.clone(),
@@ -614,6 +653,15 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         let names = ["integer", "real", "text", "blob", "numeric"];
         return names.into_iter().map(|name| DataType { name: name.into(), length: Some("") }).collect();
     }
+    if database_type == DatabaseType::Dameng {
+        let mut seen = HashSet::new();
+        let names = listed.into_iter().chain(agents::DAMENG_TYPES.iter().map(|name| name.to_string()));
+        return names
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .map(|name| DataType { length: agents::dameng_length(&name.to_lowercase()), name })
+            .collect();
+    }
     let arrays = COMMON_TYPES.iter().filter(|name| !name.ends_with("serial")).map(|name| format!("{name}[]"));
     let common = COMMON_TYPES.iter().map(|name| name.to_string());
     let mut seen = HashSet::new();
@@ -644,6 +692,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_column_with_its_length_beside_the_type_starts_unchanged() {
+        let column = serde_json::from_value(serde_json::json!({
+            "name": "CREATED", "data_type": "TIMESTAMP", "is_nullable": true, "column_default": "SYSTIMESTAMP",
+            "is_primary_key": false, "extra": null, "comment": null, "numeric_precision": null, "numeric_scale": 6,
+            "character_maximum_length": null,
+        }));
+        let draft = column_draft(DatabaseType::Dameng, 0, column.unwrap()).unwrap();
+        assert_eq!(draft.data_type, "TIMESTAMP(6)");
+        assert_eq!(draft.original.unwrap().data_type, draft.data_type);
+    }
+
+    #[test]
     fn a_new_table_is_created_with_what_was_drafted() {
         let config: ConnectionConfig = serde_json::from_value(json!({
             "id": "1", "name": "", "db_type": "mysql", "host": "", "port": 3306, "username": "", "password": ""
@@ -662,8 +722,8 @@ mod tests {
             }))
             .unwrap()
         };
-        assert_eq!(creation(&config, draft(" ")).unwrap().warnings, ["Table name is required"]);
-        let plan = creation(&config, draft("parts")).unwrap();
+        assert_eq!(creation(&config, draft(" "), None).unwrap().warnings, ["Table name is required"]);
+        let plan = creation(&config, draft("parts"), None).unwrap();
         let sql = plan.statements.join("\n");
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
         for part in [

@@ -166,6 +166,8 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 				s.declareMysqlExtra(c, name("counter"), enabled)
 			case "sqlite":
 				s.declareCounts(c, enabled)
+			case "dameng":
+				s.declareDamengIdentity(c, enabled)
 			default:
 				s.declareIdentity(c, name("identity"), enabled)
 			}
@@ -233,6 +235,8 @@ var defaultPresets = [][2]string{
 
 // timePresets are those of MySQL and SQLite.
 var timePresets = append(slices.Clone(defaultPresets[:6]), [2]string{"CURRENT_TIME", "time"})
+
+var oraclePresets = append(slices.Clone(defaultPresets[:4]), [2]string{"SYSDATE", "date"}, [2]string{"SYSTIMESTAMP", "timestamp"}, defaultPresets[4])
 
 func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled bool) {
 	field := structureField(&c.Default, "Default", "", enabled)
@@ -420,4 +424,54 @@ func (s *tableStructure) declareCharset(c *columnDraft, name func(string) string
 	cell(draftCollation).PadX(4).Children(func() {
 		s.nameChoice(name("collation"), "Collation", c.Collation, "Collation", s.was.Choices.collations(c.CharacterSet), enabled, func(collation string) { c.Collation = collation })
 	})
+}
+
+var damengCounting = regexp.MustCompile(`(?i)^(?:tinyint|smallint|int|integer|bigint|(?:number|numeric|decimal|dec)\s*(?:\(\s*\d+\s*(?:,\s*0\s*)?\))?)$`)
+
+// counts reports whether a column of Dameng is filled by the server.
+func (c *columnDraft) counts() bool { return c.Extra.AutoIncrement || c.Extra.Identity != nil }
+
+// declareDamengIdentity is what a column of Dameng counts with. One column of a table can,
+// and how is only said when it begins to.
+func (s *tableStructure) declareDamengIdentity(c *columnDraft, enabled bool) {
+	fits := damengCounting.MatchString(strings.TrimSpace(c.DataType))
+	if !fits && c.counts() {
+		c.Extra.AutoIncrement, c.Extra.Identity = false, nil
+	}
+	taken := slices.ContainsFunc(s.columns, func(other *columnDraft) bool { return other != c && !other.Dropped && other.counts() })
+	on := c.counts()
+	if structureCheck(&on, "Auto Increment", enabled && fits && (on || !taken)) {
+		if c.Extra.AutoIncrement = on; on {
+			c.seed, c.increment, c.Nullable = firstText(c.seed, "1"), firstText(c.increment, "1"), false
+			c.readCounting()
+		} else {
+			c.Extra.Identity = nil
+		}
+	}
+	ui.Text(tr("Auto Increment")).FontSize(11).Color(faint(ink, enabled && fits)).Shrink(0)
+	if !c.counts() {
+		return
+	}
+	asked := enabled && !strings.Contains(strings.ToLower(string(c.Original)), `identity`)
+	for _, number := range []struct {
+		text  *string
+		label string
+	}{{&c.seed, "Seed"}, {&c.increment, "Increment"}} {
+		ui.Row().Width(56).Shrink(0).Children(func() {
+			if structureField(number.text, number.label, number.label, asked).Border(1, hairline).Changed() {
+				c.readCounting()
+			}
+		})
+	}
+}
+
+// readCounting takes over the numbers that were typed for the identity.
+func (c *columnDraft) readCounting() {
+	number := func(text string) *int64 {
+		if n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil {
+			return &n
+		}
+		return nil
+	}
+	c.Extra.Identity = &columnIdentity{Seed: number(c.seed), Increment: number(c.increment)}
 }

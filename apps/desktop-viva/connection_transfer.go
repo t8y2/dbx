@@ -143,7 +143,7 @@ func (w *workspace) openBundle() {
 				t.step = askingPhrase
 			case len(contents.Connections) == 0:
 				t.step = noTransfer
-				w.toaster.Show("No new connections to import", "", ui.ToastInfo)
+				w.toaster.Show(tr("No new connections to import"), "", ui.ToastInfo)
 			default:
 				layout := connectionLayout{}
 				if contents.Layout != nil {
@@ -179,9 +179,9 @@ func (w *workspace) takeBundle() {
 			if n := len(imported.Connections); n > 0 {
 				message = fmt.Sprintf(t.source.success, n)
 			}
-			w.toaster.Show(message, "", ui.ToastSuccess)
+			w.toaster.Show(tr(message), "", ui.ToastSuccess)
 			if imported.GuessedUsers {
-				w.toaster.Show("Some DataGrip connections could not determine usernames and used default database usernames. Please verify and update connection credentials.", "", ui.ToastWarning)
+				w.toaster.Show(tr("Some DataGrip connections could not determine usernames and used default database usernames. Please verify and update connection credentials."), "", ui.ToastWarning)
 			}
 			w.transfer.begin(true)
 			if imported.Layout != nil && len(imported.Layout.Order) > 0 {
@@ -210,14 +210,14 @@ func (w *workspace) writeBundle(encrypted bool) {
 		return func() {
 			t.busy = false
 			if err != nil {
-				t.step, t.failure = askingPhrase, "Failed to export connections: "+err.Error()
+				t.step, t.failure = askingPhrase, trf("Failed to export connections: %s", err.Error())
 				return
 			}
 			if encrypted {
 				t.remembered = t.passphrase
 			}
 			t.begin(false)
-			w.toaster.Show("Connections exported successfully", "", ui.ToastSuccess)
+			w.toaster.Show(tr("Connections exported successfully"), "", ui.ToastSuccess)
 		}
 	})
 }
@@ -225,10 +225,10 @@ func (w *workspace) writeBundle(encrypted bool) {
 // declareTransferMenu is the button of the sidebar with the ways in and out.
 func (w *workspace) declareTransferMenu() {
 	t := &w.transfer
-	button := ui.ButtonBase("Import / Export").Height(24).PadX(5).Gap(5).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(accent)).Focus(focusLook())
+	button := ui.ButtonBase(tr("Import / Export")).Height(24).PadX(5).Gap(5).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(accent)).Focus(focusLook())
 	button.Children(func() {
 		ui.Icon(lucide.ArrowDownUp).Size(12, 12).Shrink(0).Color(mutedInk)
-		ui.Text("Import / Export").FontSize(12).Color(mutedInk)
+		ui.Text(tr("Import / Export")).FontSize(12).Color(mutedInk)
 		ui.Icon(lucide.ChevronDown).Size(12, 12).Shrink(0).Color(mutedInk.WithAlpha(0.6))
 	})
 	if button.Clicked() {
@@ -238,12 +238,12 @@ func (w *workspace) declareTransferMenu() {
 		menu.RowHeight(28)
 		menu.FontSize(13)
 		for _, source := range importSources {
-			if menu.Item(source.label).Icon(lucide.Download).Clicked() {
+			if menu.Item(tr(source.label)).Icon(lucide.Download).Clicked() {
 				ui.After(func() { w.importFrom(source) })
 			}
 		}
 		menu.Separator()
-		if menu.Item("Export Connections").Icon(lucide.Upload).Clicked() {
+		if menu.Item(tr("Export Connections")).Icon(lucide.Upload).Clicked() {
 			ui.After(w.exportConnections)
 		}
 	})
@@ -272,7 +272,7 @@ func (w *workspace) declareTransferChoice() {
 	}
 	ids := t.ids()
 	next := false
-	dismissed, closed := dialog{title: title, width: 520}.declare(func() {
+	dismissed, closed := dialog{title: tr(title), width: 520}.declare(func() {
 		ui.Text(fmt.Sprintf("%d / %d", len(ids), len(t.connections))).FontSize(14).Color(mutedInk).Absolute().Top(-37).Right(48)
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).MarginTop(8).Children(func() {
 			for _, all := range []bool{true, false} {
@@ -288,13 +288,13 @@ func (w *workspace) declareTransferChoice() {
 				}
 			}
 			ui.Spacer()
-			ui.TextField(&t.search, "Search groups or connections", "Search groups or connections").Icon(lucide.Search).Width(208).Height(32).FontSize(12)
+			ui.TextField(&t.search, tr("Search groups or connections"), tr("Search groups or connections")).Icon(lucide.Search).Width(208).Height(32).FontSize(12)
 		})
 		ui.Scroll().FillWidth().Height(288).MarginSides(12, 0, 6, 0).Radius(6).Border(1, hairline).Children(func() {
 			ui.Column().FillWidth().Children(func() {
 				if !t.declareEntries(t.layout.Order, 0, strings.TrimSpace(t.search) == "") {
 					ui.Row().FillWidth().Justify(ui.Center).PadY(32).Children(func() {
-						ui.Text("No matching groups or connections").FontSize(14).Color(mutedInk)
+						ui.Text(tr("No matching groups or connections")).FontSize(14).Color(mutedInk)
 					})
 				}
 			})
@@ -385,7 +385,7 @@ func (t *connectionTransfer) declareTransferGroup(group *connectionGroup, inside
 		}
 		ui.Key("all of the group")
 		all := count == len(inside)
-		box := ui.Checkbox(&all, "Select "+group.Name).Size(14, 14).Shrink(0).Disabled(t.busy)
+		box := ui.Checkbox(&all, trf("Select %s", group.Name)).Size(14, 14).Shrink(0).Disabled(t.busy)
 		if count > 0 && count < len(inside) {
 			box.DrawOver(func(d *ui.DrawContext) {
 				r := d.Rect
@@ -408,7 +408,7 @@ func (t *connectionTransfer) declareConnection(c *connection, depth int) {
 	ui.Row().FillWidth().Height(52).Shrink(0).PadLeft(48 + 20*float32(depth)).PadRight(12).PadTop(8).Gap(12).Items(ui.Start).
 		Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5))).Children(func() {
 		chosen := t.chosen[c.ID]
-		box := ui.Checkbox(&chosen, "Select "+c.Name).Size(14, 14).Shrink(0).MarginTop(4).Disabled(t.busy)
+		box := ui.Checkbox(&chosen, trf("Select %s", c.Name)).Size(14, 14).Shrink(0).MarginTop(4).Disabled(t.busy)
 		if box.Changed() {
 			t.chosen[c.ID] = chosen
 		}
@@ -436,13 +436,13 @@ func (w *workspace) declareTransferPassphrase() {
 		title, about, label = "Decrypt File", "This file is encrypted. Enter the passphrase to decrypt it, then choose which connections to import.", "Decrypt"
 	}
 	confirmed, plain := false, false
-	dismissed, closed := dialog{title: title, icon: &lucide.Lock, calm: true, width: 440}.declare(func() {
+	dismissed, closed := dialog{title: tr(title), icon: &lucide.Lock, calm: true, width: 440}.declare(func() {
 		ui.Column().FillWidth().Gap(16).MarginTop(14).Children(func() {
 			paragraph(about)
 			field := func(value *string, label, placeholder string) ui.Box {
 				var box ui.Box
 				ui.Column().FillWidth().Gap(8).Children(func() {
-					ui.Text(label).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink)
+					ui.Text(tr(label)).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink)
 					box = t.fields.secret(value, label, placeholder).Disabled(t.busy)
 				})
 				return box
@@ -465,7 +465,7 @@ func (w *workspace) declareTransferPassphrase() {
 	})
 	switch {
 	case confirmed && !t.busy:
-		if t.failure = t.refused(); t.failure == "" && t.importing {
+		if t.failure = tr(t.refused()); t.failure == "" && t.importing {
 			ui.After(w.openBundle)
 		} else if t.failure == "" {
 			ui.After(func() { w.writeBundle(true) })
@@ -495,11 +495,11 @@ func (w *workspace) declareTransferWarning() {
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "Export without encryption?", width: 440, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Export without encryption?"), width: 440, focus: cancelID}.declare(func() {
 		paragraph("An unencrypted configuration file may contain database passwords, SSH Tunnel credentials, and other sensitive information. Anyone who can access the file may read these credentials. Use this only for temporary migration in a trusted environment.")
 	}, func() {
 		ui.Spacer()
-		cancel = enabled(textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel"), !t.busy).Clicked()
+		cancel = enabled(textButton("Cancel", outlineButton, nil).Hit(cancelID, tr("Cancel")), !t.busy).Clicked()
 		confirmed = enabled(textButton("Export without encryption", dangerButton, nil), !t.busy).Clicked()
 	})
 	if confirmed {
@@ -512,7 +512,7 @@ func (w *workspace) declareTransferWarning() {
 func (w *workspace) declareTransferGroups() {
 	t := &w.transfer
 	cancel, apply := false, false
-	dismissed, closed := dialog{title: "Import Groups", width: 400}.declare(func() {
+	dismissed, closed := dialog{title: tr("Import Groups"), width: 400}.declare(func() {
 		paragraph("The imported file contains connection groups. Apply them?")
 	}, func() {
 		ui.Spacer()

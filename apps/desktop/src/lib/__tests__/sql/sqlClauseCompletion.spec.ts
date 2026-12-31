@@ -155,9 +155,7 @@ describe("JOIN clause completion", () => {
         ],
       ],
     ]);
-    const foreignKeysByTable = new Map([
-      ["dbo.v_pf_phlrmx", [{ column: "HzID", ref_table: "pf_phlrhz", ref_column: "HzID", ref_schema: "dbo", constraint_name: "fk_hz" }]],
-    ]);
+    const foreignKeysByTable = new Map([["dbo.v_pf_phlrmx", [{ column: "HzID", ref_table: "pf_phlrhz", ref_column: "HzID", ref_schema: "dbo", constraint_name: "fk_hz" }]]]);
     const opts = { databaseType: "sqlserver", syntaxDialect: "sqlserver", semanticCompletionEnabled: true } as const;
     const providerBase = {
       databaseType: "sqlserver" as const,

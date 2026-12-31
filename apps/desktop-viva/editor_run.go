@@ -128,15 +128,18 @@ func (e *sqlEditor) runAll() {
 	e.run(sql, start)
 }
 
-// run executes the part of the script that starts at start.
+// run executes the part of the script that starts at start, when the user agrees to it.
 func (e *sqlEditor) run(sql string, start int) {
-	if sql == "" || e.tab.busy {
+	if sql == "" || e.tab.busy || e.safety.asking {
 		return
 	}
 	e.focus = true
 	e.closeCompletion()
-	e.outcome = outcome{script: e.text(), sql: sql, start: start, at: -1}
-	e.tab.execute(sql)
+	script := e.text()
+	e.safety.ask(e.tab, sql, func() {
+		e.outcome = outcome{script: script, sql: sql, start: start, at: -1}
+		e.tab.execute(sql)
+	})
 }
 
 // moveStatement puts the caret at the start of the statement after or before the one

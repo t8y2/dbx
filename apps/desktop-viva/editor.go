@@ -34,6 +34,7 @@ type sqlEditor struct {
 	hover      hoverCard
 	outcome    outcome
 	target     targetBar
+	safety     safetyGate
 	path       string // the file the script is saved to
 	wrap       bool
 	lowerCase  bool    // write keywords in lower case
@@ -96,6 +97,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		e.declareCompletion()
 		e.declareHover()
 		e.declareGoToLine()
+		e.safety.declare()
 		if e.focus {
 			e.focus = false
 			ui.Canvas().RequestFocus(box.N().ID)

@@ -4,6 +4,7 @@ mod connections;
 mod editor;
 mod methods;
 mod query;
+mod safety;
 mod save;
 mod session;
 mod settings;

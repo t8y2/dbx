@@ -179,6 +179,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { resultFilterDraftSource, resultFilterDraftSql } from "@/lib/dataGrid/resultFilterDraft";
 import { clickHouseResultFilterSource } from "@/lib/dataGrid/clickHouseResultFilterSql";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
@@ -786,6 +787,7 @@ interface DataGridProps {
   exportSql?: string;
   pageSql?: string;
   onExecuteSql?: (sql: string) => Promise<void>;
+  onEditResultFilter?: (sql: string) => void;
   onExecuteResultFilter?: (sql: string) => void;
   fullExportResult?: (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void) => Promise<QueryResult | undefined>;
   captureFullExportResult?: UseDataGridExportOptions["captureFullExportResult"];
@@ -9453,6 +9455,40 @@ async function applyContextFilter(mode: FilterMode) {
   }
 }
 
+const preparingResultFilterDraft = ref(false);
+const resultWhereSource = computed(() => {
+  if (!isResultsContext.value || !props.onEditResultFilter || !props.connectionId || !hasLocalColumnFilters.value) return undefined;
+  return resultFilterDraftSource(props.result, resolvedDatabaseType.value);
+});
+
+async function editResultWhere() {
+  const source = resultWhereSource.value;
+  const edit = props.onEditResultFilter;
+  if (!source || !edit || preparingResultFilterDraft.value || props.loading) return;
+  const operation = dataGridResultLifecycle.beginOperation();
+  const lifecycle = gridClipboardLifecycle;
+  const local = localColumnFilters.value;
+  const cells = resultClientFilters.value;
+  const version = pendingChangesVersion.value;
+  const isCurrent = () => {
+    if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return false;
+    if (props.loading || edit !== props.onEditResultFilter || source !== resultWhereSource.value) return false;
+    return local === localColumnFilters.value && cells === resultClientFilters.value && version === pendingChangesVersion.value;
+  };
+  preparingResultFilterDraft.value = true;
+  try {
+    const conditions = await localColumnFilterRuntime.resultFilterDraftConditions(cells);
+    if (!isCurrent()) return;
+    const sql = resultFilterDraftSql(source, conditions);
+    if (sql) edit(sql);
+    else toast(t("grid.resultWhereUnavailable"), 5000);
+  } catch (error) {
+    if (isCurrent()) toast(translateBackendError(t, error), 5000);
+  } finally {
+    preparingResultFilterDraft.value = false;
+  }
+}
+
 async function filterClickHouseResultOnServer() {
   const target = contextFilterTarget.value;
   const source = clickHouseFilterSource.value;
@@ -17835,6 +17871,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     {{ localFilterCount }}
                     <X class="h-3 w-3" />
                   </button>
+                  <Button v-if="resultWhereSource" variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-xs" :title="t('grid.editResultWhereHint')" :disabled="loading || preparingResultFilterDraft" @click="editResultWhere">
+                    {{ t("grid.editResultWhere") }}
+                  </Button>
                 </div>
               </template>
               <template v-if="canShowWhereSearch">

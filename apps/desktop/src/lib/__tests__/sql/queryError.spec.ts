@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isConnectionTimeoutErrorMessage, isMysqlCollationError, isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
+import { isConnectionTimeoutErrorMessage, isMysqlCollationError, isQueryTimeoutErrorMessage, oracleQueryErrorHint } from "@/lib/sql/queryError";
 
 describe("isConnectionTimeoutErrorMessage", () => {
   it("detects connection creation and handshake timeouts", () => {
@@ -137,5 +137,15 @@ describe("isMysqlCollationError", () => {
 
   it.each(["ERROR 12710: other", "ERROR 1064 (42000): near '1271'", "at line 1267: invalid input", "ERROR 1271 (42000): other"])("ignores unrelated messages: %s", (message) => {
     expect(isMysqlCollationError(message)).toBe(false);
+  });
+});
+
+describe("oracleQueryErrorHint", () => {
+  it("explains the first Oracle error without altering the server text", () => {
+    const error = "ORA-00955: name is already used by an existing object\nError at position: 22";
+    expect(oracleQueryErrorHint(error)).toEqual({ title: "ORA-00955", messageKey: "editor.oracleNameInUse" });
+    expect(oracleQueryErrorHint("Agent RPC error (-1): java.sql.SQLSyntaxErrorException: ORA-00942: table or view does not exist")?.messageKey).toBe("editor.oracleMissingTable");
+    expect(oracleQueryErrorHint("ORA-00904: invalid identifier\nORA-06512: at line 10")?.messageKey).toBe("editor.oracleInvalidIdentifier");
+    expect(oracleQueryErrorHint("ORA-00001: unique constraint violated")?.messageKey).toBe("editor.oracleDuplicateKey");
   });
 });

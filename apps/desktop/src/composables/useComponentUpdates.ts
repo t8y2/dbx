@@ -2,7 +2,7 @@ import { computed, ref } from "vue";
 import * as api from "@/lib/backend/api";
 import i18n, { currentLocale } from "@/i18n";
 import { buildMarketplacePluginListings, markPluginRequiresNewerDbx, parsePluginIncompatibility, pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
-import { mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
+import { mcpUpdateAvailability, mcpUpdateBlockedBySource, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isUpdatePreviewMockEnabled, previewDriverUpdates, previewJdbcUpdate, previewMcpUpdate, previewPluginUpdates } from "@/lib/updates/updatePreviewMock";
 import type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
@@ -19,6 +19,7 @@ export interface ComponentUpdateResult {
   drivers: number;
   jdbc: boolean;
   mcp: boolean;
+  blockedMcp: string | null;
   plugins: number;
   skippedDrivers: number;
   blockedDrivers: AgentUpdateBlocker[];
@@ -31,7 +32,7 @@ interface ComponentUpdateRefreshOptions {
 }
 
 function emptyResult(): ComponentUpdateResult {
-  return { drivers: 0, jdbc: false, mcp: false, plugins: 0, skippedDrivers: 0, blockedDrivers: [], failed: [], blockedPlugins: [] };
+  return { drivers: 0, jdbc: false, mcp: false, blockedMcp: null, plugins: 0, skippedDrivers: 0, blockedDrivers: [], failed: [], blockedPlugins: [] };
 }
 
 function pluginUpdateBlock(pluginName: string, message: string): PluginUpdateBlock | null {
@@ -193,6 +194,11 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
 
   async function updateMcp(result: ComponentUpdateResult) {
     if (!mcpUpdateAvailable.value) return;
+    const blockedBySource = mcpUpdateBlockedBySource(mcpStatus.value);
+    if (blockedBySource) {
+      result.blockedMcp = blockedBySource;
+      return;
+    }
     if (isUpdatePreviewMockEnabled()) {
       result.mcp = true;
       return;
@@ -309,7 +315,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     const categories: ComponentUpdateCategory[] = [];
     if (settingsStore.editorSettings.autoUpdateDrivers) categories.push("drivers");
     if (settingsStore.editorSettings.autoUpdateJdbc) categories.push("jdbc");
-    if (settingsStore.editorSettings.autoUpdateMcp) categories.push("mcp");
+    if (settingsStore.editorSettings.autoUpdateMcp && !mcpUpdateBlockedBySource(mcpStatus.value)) categories.push("mcp");
     if (settingsStore.editorSettings.autoUpdatePlugins) categories.push("plugins");
     return runUpdateOperation(categories);
   }

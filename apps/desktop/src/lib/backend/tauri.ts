@@ -4049,6 +4049,7 @@ export interface UpdateInfo {
   update_available: boolean;
   portable_mode: boolean;
   manual_update_only: boolean;
+  install_source: Exclude<UpdateInstallSource, null>;
   release_name: string;
   release_url: string;
   release_notes: string;
@@ -4058,6 +4059,7 @@ export interface UpdateInfo {
   promoted_from?: string;
 }
 
+export type UpdateInstallSource = "native" | "scoop" | null;
 export type UpdateDownloadSource = "official" | "cnb";
 export type UpdateChannel = "stable" | "beta";
 
@@ -4093,7 +4095,7 @@ export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "d
 export interface McpServerStatus {
   windows_native_platform?: "win32-x64" | "win32-arm64" | null;
   installed: boolean;
-  installation_source: "native" | "homebrew" | "npm" | null;
+  installation_source: "native" | "homebrew" | "npm" | "scoop" | null;
   npm_available: boolean;
   npm_installed: boolean;
   node_path: string | null;
@@ -4140,6 +4142,10 @@ export async function uninstallMcpServer(): Promise<string> {
 
 export async function uninstallNpmMcpServer(): Promise<string> {
   return invoke("uninstall_npm_mcp_server");
+}
+
+export async function getUpdateInstallSource(): Promise<UpdateInstallSource> {
+  return invoke("get_install_source");
 }
 
 export async function checkForUpdates(locale?: string, source?: UpdateDownloadSource, channel: UpdateChannel = "stable"): Promise<UpdateInfo> {

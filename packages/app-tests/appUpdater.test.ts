@@ -14,6 +14,7 @@ function updateInfo(overrides: Partial<UpdateInfo> = {}): UpdateInfo {
     update_available: true,
     portable_mode: false,
     manual_update_only: false,
+    install_source: "native",
     release_name: "DBX v0.5.26",
     release_url: "https://github.com/t8y2/dbx/releases/tag/v0.5.26",
     release_notes: "",
@@ -33,6 +34,10 @@ test("blocks in-app update installation outside desktop runtime or without an up
   assert.equal(canDownloadAndInstallUpdate(updateInfo(), false), false);
   assert.equal(canDownloadAndInstallUpdate(updateInfo({ update_available: false }), true), false);
   assert.equal(canDownloadAndInstallUpdate(null, true), false);
+});
+
+test("blocks in-app update installation for Scoop-managed builds", () => {
+  assert.equal(canDownloadAndInstallUpdate(updateInfo({ install_source: "scoop" }), true), false);
 });
 
 test("keeps the ignored state for the same or an older stable version", () => {
@@ -72,7 +77,7 @@ test("normalizes update download source", () => {
   assert.equal(normalizeUpdateDownloadSource("official"), "official");
   assert.equal(normalizeUpdateDownloadSource("cnb"), "cnb");
   assert.equal(normalizeUpdateDownloadSource("atomgit"), "cnb");
-  assert.equal(normalizeUpdateDownloadSource("unknown"), "official");
+  assert.equal(normalizeUpdateDownloadSource("unknown"), normalizeUpdateDownloadSource(undefined));
 });
 
 test("normalizes release tag versions", () => {

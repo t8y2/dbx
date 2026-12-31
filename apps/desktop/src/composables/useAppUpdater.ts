@@ -4,7 +4,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import * as api from "@/lib/backend/api";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { UpdateChannel as SettingsUpdateChannel, UpdateDownloadSource as SettingsUpdateDownloadSource } from "@/stores/settingsStore";
-import type { UpdateDownloadProgress, UpdateDownloadState } from "@/lib/backend/tauri";
+import type { UpdateDownloadProgress, UpdateDownloadState, UpdateInstallSource } from "@/lib/backend/tauri";
 import { currentLocale } from "@/i18n";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { shouldBlockAppUpdate } from "@/lib/app/appUpdateTaskGuard";
@@ -43,7 +43,7 @@ export function shouldOpenUpdateDialog(options: Pick<CheckUpdatesOptions, "silen
 }
 
 export function canDownloadAndInstallUpdate(info: api.UpdateInfo | null, isDesktop: boolean) {
-  return isDesktop && info?.update_available === true && info.manual_update_only !== true;
+  return isDesktop && info?.install_source === "native" && info.update_available === true && info.manual_update_only !== true;
 }
 
 interface ParsedUpdateVersion {
@@ -220,6 +220,8 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const phase = ref<Phase>("idle");
   const downloaded = ref<api.DownloadedUpdate | null>(null);
   const updateInfo = ref<api.UpdateInfo | null>(null);
+  const updateInstallSource = ref<UpdateInstallSource>(null);
+  const updateInstallSourceKnown = ref(false);
   const updateCheckMessage = ref("");
   const updateCheckFailed = ref(false);
   const showUpdateDialog = ref(false);
@@ -240,7 +242,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const isInstallingUpdate = computed(() => phase.value === "installing" || isPreparingUpdate.value);
   const updateReady = computed(() => phase.value === "restart");
   const activeTaskCount = computed(() => Math.max(0, Math.trunc(options.getActiveTaskCount?.() ?? 0)));
-  const autoUpdateEnabled = computed(() => settingsStore.editorSettings.autoUpdateApp !== false);
+  const autoUpdateEnabled = computed(() => settingsStore.editorSettings.autoUpdateApp !== false && updateInstallSource.value !== "scoop");
   const updateChannel = computed<SettingsUpdateChannel>(() => settingsStore.editorSettings.updateChannel ?? "stable");
   // Hiding the toolbar update entry opts the app out of background update
   // nagging (#11041): silent startup/hourly/retry checks stop, while the
@@ -313,6 +315,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       update_available: true,
       portable_mode: cache.portable_mode,
       manual_update_only: false,
+      install_source: updateInstallSource.value === "scoop" ? "scoop" : "native",
       release_name: tagVersion(cache.version),
       release_url: cache.release_url,
       release_notes: cache.release_notes,
@@ -386,11 +389,17 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     try {
       if (isUpdatePreviewMockEnabled()) {
         if (token !== generation || disposed) return;
+        updateInstallSource.value = "native";
+        updateInstallSourceKnown.value = true;
         updateInfo.value = previewAppUpdateInfo(updateInfo.value?.current_version || "");
         phase.value = "idle";
         return;
       }
       if (isTauriRuntime() && !settingsStore.isEditorSettingsLoaded) await settingsStore.initEditorSettings();
+      if (isTauriRuntime() && !updateInstallSourceKnown.value) {
+        updateInstallSource.value = await api.getUpdateInstallSource();
+        updateInstallSourceKnown.value = true;
+      }
       if (token !== generation || disposed) return;
       if (checkOptions.silent && !updateEntryVisible.value) {
         phase.value = downloaded.value ? "ready" : "idle";
@@ -409,8 +418,11 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if (state?.state === "ready") await adoptNativeDownload(state.update, token, "checking");
         if (token !== generation || disposed) return;
       }
+      if (token !== generation || disposed) return;
       const info = await api.checkForUpdates(currentLocale(), normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource), updateChannel.value);
       if (token !== generation || disposed) return;
+      updateInstallSource.value = info.install_source ?? updateInstallSource.value;
+      updateInstallSourceKnown.value = updateInstallSource.value !== null;
       updateInfo.value = info;
       recordPromotedBuild(info);
       await recordPromotionFromStableChannel(info);
@@ -431,6 +443,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
           if (token !== generation || disposed) return;
         }
       }
+      if (updateInstallSource.value === "scoop" || info.install_source === "scoop") return;
       if (canDownloadAndInstallUpdate(info, isTauriRuntime()) && !isUpdateIgnored(info, settingsStore.editorSettings.ignoredUpdateVersion)) {
         const cached = downloaded.value;
         if (cached && !isNewerRemoteVersion(info.latest_version, cached.version)) {
@@ -521,7 +534,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   }
 
   async function downloadUpdateInBackground(automatic = false) {
-    if (updaterDisabled || disposed || isIgnoringUpdate.value || phase.value !== "idle" || activeDownload || downloaded.value || !canDownloadAndInstallUpdate(updateInfo.value, isTauriRuntime())) return;
+    if (updaterDisabled || disposed || isIgnoringUpdate.value || phase.value !== "idle" || activeDownload || downloaded.value || !updateInstallSourceKnown.value || !canDownloadAndInstallUpdate(updateInfo.value, isTauriRuntime())) return;
     if (automatic && !autoUpdateEnabled.value) return;
     automaticDownload = automatic;
     const version = updateInfo.value!.latest_version;
@@ -702,7 +715,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     await checkUpdates();
   }
   async function performInstall(restartOnly: boolean) {
-    if (!isTauriRuntime() || isInstallingUpdate.value || isIgnoringUpdate.value || (!restartOnly && !downloaded.value)) return;
+    if (!isTauriRuntime() || !updateInstallSourceKnown.value || updateInstallSource.value !== "native" || isInstallingUpdate.value || isIgnoringUpdate.value || (!restartOnly && !downloaded.value)) return;
     const cache = downloaded.value;
     let release: (() => void) | undefined;
     phase.value = "preparing";
@@ -792,8 +805,19 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     }
     if (initialized || disposed) return;
     initialized = true;
+    // Read the install source before restoring a cached package or adopting a
+    // native download: Scoop-managed builds must never surface an install entry.
+    if (isTauriRuntime() && !updateInstallSourceKnown.value) {
+      try {
+        updateInstallSource.value = await api.getUpdateInstallSource();
+        updateInstallSourceKnown.value = updateInstallSource.value !== null;
+      } catch (error) {
+        if (!disposed) fail(error);
+      }
+    }
+    if (disposed) return;
     // The first check also restores the cache if it started before initialization.
-    if (isTauriRuntime() && phase.value === "idle" && !activeDownload) {
+    if (isTauriRuntime() && updateInstallSourceKnown.value && phase.value === "idle" && !activeDownload) {
       const token = ++generation;
       phase.value = "checking";
       await restoreStartupCache(token);
@@ -861,6 +885,8 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     phase,
     checkingUpdates,
     updateInfo,
+    updateInstallSource,
+    updateInstallSourceKnown,
     visibleUpdateInfo,
     updateCheckMessage,
     updateCheckFailed,

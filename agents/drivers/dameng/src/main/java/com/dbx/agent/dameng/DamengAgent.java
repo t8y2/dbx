@@ -580,9 +580,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
         if (!constraints.includesTableLikeTypes()) {
             return List.of();
         }
-        RuntimeException permissionError;
+        List<TableInfo> tables;
         try {
-            return withViewValidity(executeConstrainedTables(buildConstrainedTablesQuery(schema, constraints), constraints), schema);
+            tables = withViewValidity(executeConstrainedTables(buildConstrainedTablesQuery(schema, constraints), constraints), schema);
         } catch (RuntimeException e) {
             if (isDamengInvalidDatetimeMetadataError(e)) {
                 return withViewValidity(executeJdbcMetadataTables(schema, constraints), schema);
@@ -590,8 +590,19 @@ public final class DamengAgent extends AbstractJdbcAgent {
             if (!isDamengMetadataDictionaryUnavailableError(e)) {
                 throw e;
             }
-            permissionError = e;
+            return recoverRestrictedTables(schema, constraints, e);
         }
+        // 跨模式授权表可能只在 JDBC 元数据中可见。仅对未筛选的表分组首批空结果复查，并严格匹配所属模式。
+        if (tables.isEmpty() && !constraints.hasFilter() && !constraints.hasOffset()
+            && List.of("TABLE").equals(constraints.getObjectTypes())
+            && connectedUsername != null && !connectedUsername.isBlank()
+            && rawSchema != null && !rawSchema.isBlank() && !schemaMatchesConnectedUser(schema)) {
+            return executeJdbcMetadataTables(schema, constraints, true);
+        }
+        return tables;
+    }
+
+    private List<TableInfo> recoverRestrictedTables(String schema, MetadataListConstraints constraints, RuntimeException permissionError) {
         if (needsMaterializedViewClassification(constraints)) {
             try {
                 return withViewValidity(executeConstrainedTables(

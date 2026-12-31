@@ -2903,7 +2903,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             unfold: () => t("editor.contextMenu.toggleFold"),
           },
           foldingChanged: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => !!codeMirrorRuntime.statementBoundariesRefreshEffect && effect.is(codeMirrorRuntime.statementBoundariesRefreshEffect))),
-          foldRangeEndingAtLine: statementBoundaries.foldRangeEndingAtLine,
+          foldRangeEndingAtLine: (state, from, to) => (settingsStore.editorSettings.showStatementEndFoldMarkers ? statementBoundaries.foldRangeEndingAtLine(state, from, to) : null),
         }),
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),
@@ -3658,6 +3658,14 @@ watch(
     clearScheduledSemanticDiagnostics();
     setSemanticDiagnostics([]);
     if (!shouldSkipSqlSemanticDiagnostics()) scheduleSemanticDiagnostics(0);
+  },
+);
+
+watch(
+  () => settingsStore.editorSettings.showStatementEndFoldMarkers,
+  () => {
+    const refresh = codeMirrorRuntime.statementBoundariesRefreshEffect;
+    if (refresh) view.value?.dispatch({ effects: refresh.of(null) });
   },
 );
 

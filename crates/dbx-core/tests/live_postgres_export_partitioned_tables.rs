@@ -10,6 +10,8 @@
 //!   cargo test -p dbx-core --no-default-features --features sqlite-bundled \
 //!     --test live_postgres_export_partitioned_tables -- --include-ignored
 
+#![recursion_limit = "256"]
+
 use dbx_core::connection::AppState;
 use dbx_core::database_export::{begin_database_backup_snapshot_core, export_database_sql_core, DatabaseExportRequest};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};

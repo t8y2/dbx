@@ -4,7 +4,7 @@ import { isSchemaAware, spannerObjectTreeSchema, usesDatabaseObjectTreeMode, use
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 
-export type JdbcDialectConnection = Partial<Pick<ConnectionConfig, "db_type" | "driver_profile" | "driver_label" | "connection_string" | "jdbc_dialect" | "url_params" | "jdbc_driver_class" | "jdbc_driver_paths" | "database_info" | "external_config" | "username">>;
+export type JdbcDialectConnection = Partial<Pick<ConnectionConfig, "db_type" | "host" | "driver_profile" | "driver_label" | "connection_string" | "jdbc_dialect" | "url_params" | "jdbc_driver_class" | "jdbc_driver_paths" | "database_info" | "external_config" | "username">>;
 
 export type GaussdbIdentifierQuoteStyle = "auto" | "double" | "backtick";
 export type GaussdbConnectionMode = "native" | "m-jdbc" | "dws";
@@ -324,6 +324,53 @@ export function connectionUsesDatabaseObjectTreeMode(connection?: JdbcDialectCon
   return !usesTreeSchemaMode(dialect);
 }
 
+// Split before decoding so an escaped delimiter never becomes another
+// setting. Like hive-go, keep the last assignment for each key.
+function kyuubiEngineSetting(raw: string | undefined): string | undefined {
+  if (!raw) return;
+  const key = "kyuubi.engine.type";
+  const params = (section = "", standardQuery = false) => {
+    const values = new Map<string, string>();
+    // net/url rejects query fields containing an unescaped semicolon.
+    const query = standardQuery
+      ? section
+          .split("&")
+          .filter((entry) => !entry.includes(";"))
+          .join("&")
+      : section.replace(/;/g, "&");
+    for (const [name, value] of new URLSearchParams(query)) {
+      const setting = standardQuery ? name : name.trim().replace(/^[?#]+/, "");
+      values.set(setting.toLowerCase(), value.trim().toLowerCase());
+    }
+    return values;
+  };
+
+  // hive:// uses only standard query parameters. JDBC and DBX URL params
+  // have separate session, ?HiveConf and #HiveVar sections.
+  const [beforeVars, vars] = raw.trim().split(/#(.*)/s, 2);
+  const [session, conf] = beforeVars.split(/\?(.*)/s, 2);
+  const hiveUrl = /^hive:\/\//i.test(session);
+  // JDBC session parameters begin after the database path, never in user info.
+  const jdbcSession = /^jdbc:hive2:\/\//i.test(session) ? session.match(/^jdbc:hive2:\/\/[^/]*\/[^;]*;(.*)/i)?.[1] : session;
+  const settings = hiveUrl ? params(conf, true) : params(jdbcSession);
+  const scoped = hiveUrl ? undefined : (params(vars).get(key) ?? params(conf).get(key));
+  return scoped ?? settings.get("hivevar:" + key) ?? settings.get("hiveconf:" + key) ?? settings.get(key);
+}
+
+// Kyuubi is still a HiveServer2 transport. Only sessions explicitly selecting
+// its Trino engine have a separate catalog and schema in the database tree.
+export function isKyuubiTrinoConnection(connection?: JdbcDialectConnection): boolean {
+  if (connection?.db_type !== "kyuubi") return false;
+  // hive-go ignores a stale JDBC URL for a structured host.
+  const jdbcEngine = connection.host?.trim() ? undefined : kyuubiEngineSetting(connection.connection_string);
+  const engine = kyuubiEngineSetting(connection.url_params) ?? jdbcEngine ?? connection.database_info?.compatibilityMode?.trim().toLowerCase();
+  return engine === "trino";
+}
+
+export function connectionUsesTreeSchemaMode(connection?: JdbcDialectConnection): boolean {
+  return isKyuubiTrinoConnection(connection) || (usesTreeSchemaMode(effectiveDatabaseTypeForConnection(connection)) && !connectionUsesDatabaseObjectTreeMode(connection));
+}
+
 export function connectionShouldDiscoverJdbcSchemas(connection?: JdbcDialectConnection): boolean {
   // GBase 8s exposes owner schemas only when the current database can use them
   // in DML; non-ANSI databases fall back to the flat table tree.
@@ -346,6 +393,7 @@ export function sqlServerQualifiesSqlWithTabSchema(connection?: JdbcDialectConne
 }
 
 export function connectionQueryExecutionSchema(connection: JdbcDialectConnection | undefined, database: string | undefined, schema: string | undefined, dataMode: boolean): string | undefined {
+  if (isKyuubiTrinoConnection(connection)) return schema || undefined;
   if (connectionUsesSchemaExecutionContext(connection)) return schema || database || undefined;
   if (dataMode || connectionUsesDatabaseObjectTreeMode(connection)) return undefined;
   if (schema) return schema;
@@ -379,7 +427,7 @@ export function connectionObjectTreeQuerySchema(connection: JdbcDialectConnectio
   // file) would otherwise send the database name and match no objects at all, so
   // sidebar locate silently did nothing (issue #7648). The blank schema is the
   // established "resolve it on the backend" value used by the completion paths.
-  if (!schema && databaseNameIsNotASchema(type)) return "";
+  if (!schema && (databaseNameIsNotASchema(type) || isKyuubiTrinoConnection(connection))) return "";
   return schema || database;
 }
 
@@ -402,12 +450,12 @@ export function objectListSchemaForConnection(connection: JdbcDialectConnection 
  * Metadata schema for query paths that treat the database name as the schema when a
  * connection exposes no schema level (MySQL, HBase, and the other flat engines).
  * Cloud Spanner is the exception: its database is a resource path, so the blank
- * GoogleSQL schema has to be sent instead of the path. Behavior for every other
- * database type is exactly `schema || database`.
+ * GoogleSQL schema has to be sent instead of the path. Kyuubi Trino also
+ * keeps catalogs separate from schema names.
  */
 export function connectionDatabaseMetadataSchema(connection: JdbcDialectConnection | undefined, database: string, schema?: string): string {
   if (schema) return schema;
-  return effectiveDatabaseTypeForConnection(connection) === "spanner" ? "" : database;
+  return effectiveDatabaseTypeForConnection(connection) === "spanner" || isKyuubiTrinoConnection(connection) ? "" : database;
 }
 
 export function metadataSchemaForConnection(connection: JdbcDialectConnection | undefined, database: string, schema?: string): string {
@@ -426,7 +474,7 @@ export function connectionObjectTreeNodeSchema(connection: JdbcDialectConnection
   if (type === "sqlite") return schema || database;
   if (type === "spanner") return spannerObjectTreeSchema(schema);
   if (!type) return schema;
-  if (!schema && databaseNameIsNotASchema(type)) return undefined;
+  if (!schema && (databaseNameIsNotASchema(type) || isKyuubiTrinoConnection(connection))) return undefined;
   return isSchemaAware(type) ? schema || database : undefined;
 }
 

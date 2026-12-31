@@ -594,6 +594,9 @@ describe("query editor extend selection", () => {
       selection: EditorSelection.create([EditorSelection.cursor(firstCursor), EditorSelection.cursor(secondCursor)]),
     });
 
+    // Both cursors need a published syntax tree, including the second statement.
+    expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+    state = state.update({}).state;
     state = runCommand(selectParentSyntax, state);
     expect(selectedTexts(state)).toEqual(["customer_name", "order_total"]);
     const wordRanges = state.selection.ranges;

@@ -1314,7 +1314,10 @@ fn is_sqlserver_non_insertable_export_column(
     if database_type != Some(DatabaseType::SqlServer) {
         return false;
     }
-    if column_extra.is_some_and(|extra| extra.trim().eq_ignore_ascii_case("computed")) {
+    if column_extra.is_some_and(|extra| {
+        let lower = extra.trim().to_ascii_lowercase();
+        lower == "computed" || lower.starts_with("computed ") || lower.starts_with("as (")
+    }) {
         return true;
     }
     column_type.is_some_and(|column_type| {
@@ -12337,6 +12340,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "row_version".to_string(),
                 "stamp_alias".to_string(),
                 "total".to_string(),
+                "total_amount".to_string(),
             ],
             column_types: vec![
                 Some("int".to_string()),
@@ -12344,8 +12348,16 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 Some("timestamp".to_string()),
                 Some("rowversion".to_string()),
                 Some("int".to_string()),
+                Some("decimal(18,2)".to_string()),
             ],
-            column_extras: vec![None, None, None, None, Some("computed".to_string())],
+            column_extras: vec![
+                None,
+                None,
+                None,
+                None,
+                Some("computed".to_string()),
+                Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+            ],
             spatial_columns: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![vec![
@@ -12354,6 +12366,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 json!("0x00000000000007D1"),
                 json!("0x00000000000007D2"),
                 json!(42),
+                json!(84.5),
             ]],
             batch_size: Some(10),
             preserve_original_language: false,

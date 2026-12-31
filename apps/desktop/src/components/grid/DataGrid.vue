@@ -12902,6 +12902,8 @@ function startIncrementFill(event: PointerEvent) {
   if (event.button !== 0 || !source || incrementFillDrag) return;
   incrementFillDrag = new AbortController();
   const options = { capture: true, signal: incrementFillDrag.signal };
+  const stopTrackingRows = watch([() => props.result, displayRowModel], cancelIncrementFill);
+  options.signal.addEventListener("abort", stopTrackingRows, { once: true });
   const rows = displayRowModel.value;
   const result = props.result;
   const targetRow = (pointer: PointerEvent) => {

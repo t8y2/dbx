@@ -5475,11 +5475,13 @@ fn validate_oracle_blob_save(options: &DataGridSaveStatementOptions) -> Option<S
 }
 
 #[derive(Clone, Copy)]
-enum BlobPlaceholderStyle {
+enum BlobPlaceholderStyle<'a> {
     NamedBind,
     PositionalBind,
-    BlockScopedVar,
+    BlockScopedVar(&'a str),
 }
+
+const ORACLE_BLOB_LITERAL_PREFIX: &str = "TO_BLOB(HEXTORAW('";
 
 // Only rewrite our generated BLOB literal outside quoted strings/identifiers. The SQL text
 // uses binds so temporary PL variables cannot resolve to an identically named table column.
@@ -5499,15 +5501,14 @@ pub fn oracle_blob_statement(sql: &str) -> Option<String> {
     oracle_temporary_blob_statement(sql, false)
 }
 
-fn oracle_blob_literals(sql: &str, placeholder: BlobPlaceholderStyle) -> (String, Vec<&str>) {
-    const PREFIX: &str = "TO_BLOB(HEXTORAW('";
+fn oracle_blob_literals<'sql>(sql: &'sql str, placeholder: BlobPlaceholderStyle<'_>) -> (String, Vec<&'sql str>) {
     let sql = sql.trim_end().trim_end_matches(';');
     let mut rewritten = String::new();
     let mut blobs = Vec::new();
     let mut index = 0;
     while index < sql.len() {
         let rest = &sql[index..];
-        if let Some(hex_start) = rest.strip_prefix(PREFIX) {
+        if let Some(hex_start) = rest.strip_prefix(ORACLE_BLOB_LITERAL_PREFIX) {
             if let Some(end) = hex_start.find("'))") {
                 let hex = &hex_start[..end];
                 if hex.len() > 4000 && hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -5515,12 +5516,12 @@ fn oracle_blob_literals(sql: &str, placeholder: BlobPlaceholderStyle) -> (String
                     match placeholder {
                         BlobPlaceholderStyle::NamedBind => rewritten.push_str(&format!(":dbx_lob_{slot}")),
                         BlobPlaceholderStyle::PositionalBind => rewritten.push('?'),
-                        BlobPlaceholderStyle::BlockScopedVar => {
-                            rewritten.push_str(&format!("dbx_blob_blk.dbx_lob_{slot}"))
+                        BlobPlaceholderStyle::BlockScopedVar(label) => {
+                            rewritten.push_str(&format!("{label}.dbx_lob_{slot}"))
                         }
                     }
                     blobs.push(hex);
-                    index += PREFIX.len() + end + 3;
+                    index += ORACLE_BLOB_LITERAL_PREFIX.len() + end + 3;
                     continue;
                 }
             }
@@ -5560,12 +5561,31 @@ fn append_temporary_blob_chunks(statement: &mut String, blobs: &[&str]) {
     }
 }
 
+fn oracle_blob_block_label(sql: &str) -> String {
+    const BASE: &str = "dbx_blob_blk";
+    // Oracle resolves table and alias references in static SQL before PL/SQL locals.
+    // Reserve candidate names in the entire input, including quoted identifiers.
+    // Conservatively reserving matching words within literals is harmless.
+    let reserved: HashSet<_> = sql
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '#')))
+        .filter(|word| word.get(..BASE.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(BASE)))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    // Even a 16-digit hexadecimal suffix keeps the label below Oracle 10g's 30-byte limit.
+    std::iter::once(BASE.to_string())
+        .chain((1_u64..).map(|suffix| format!("{BASE}_{suffix:x}")))
+        .find(|label| !reserved.contains(label))
+        .expect("SQL cannot reserve every block label")
+}
+
 fn oracle_temporary_blob_statement(sql: &str, guard_row_count: bool) -> Option<String> {
-    let (rewritten, blobs) = oracle_blob_literals(sql, BlobPlaceholderStyle::BlockScopedVar);
+    sql.find(ORACLE_BLOB_LITERAL_PREFIX)?;
+    let label = oracle_blob_block_label(sql);
+    let (rewritten, blobs) = oracle_blob_literals(sql, BlobPlaceholderStyle::BlockScopedVar(&label));
     if blobs.is_empty() {
         return None;
     }
-    let mut statement = "BEGIN\n<<dbx_blob_blk>>\nDECLARE\n".to_string();
+    let mut statement = format!("BEGIN\n<<{label}>>\nDECLARE\n");
     let mut cleanup = String::new();
     for index in 0..blobs.len() {
         statement.push_str(&format!("dbx_lob_{index} BLOB;\n"));
@@ -12539,6 +12559,44 @@ mod tests {
         assert!(!statement.contains("dbx_lob_1"));
         assert_eq!(oracle_blob_statement("UPDATE T SET B = TO_BLOB(HEXTORAW('00ff'))"), None);
         assert_eq!(oracle_blob_statement(&format!("UPDATE T SET TXT = 'TO_BLOB(HEXTORAW(''{hex}''))'")), None);
+    }
+
+    #[test]
+    fn oracle_blob_statement_avoids_block_label_collisions_in_sql() {
+        let hex = "abcd".repeat(1001);
+        let statements = [
+            (
+                format!(r#"UPDATE "APP"."DBX_BLOB_BLK" SET "DBX_LOB_0" = TO_BLOB(HEXTORAW('{hex}')) WHERE "ID" = 1"#),
+                "dbx_blob_blk_1",
+                r#"SET "DBX_LOB_0" = dbx_blob_blk_1.dbx_lob_0"#,
+            ),
+            (
+                format!(
+                    r#"UPDATE "DBX_BLOB_BLK"."FILES" dbx_blob_blk_1 SET "DBX_LOB_0" = TO_BLOB(HEXTORAW('{hex}')) WHERE "ID" = 1"#
+                ),
+                "dbx_blob_blk_2",
+                r#"SET "DBX_LOB_0" = dbx_blob_blk_2.dbx_lob_0"#,
+            ),
+            (
+                format!(
+                    r#"INSERT INTO "APP"."DBX_BLOB_BLK" ("ID", "DBX_LOB_0") VALUES (1, TO_BLOB(HEXTORAW('{hex}')))"#
+                ),
+                "dbx_blob_blk_1",
+                "VALUES (1, dbx_blob_blk_1.dbx_lob_0)",
+            ),
+            (
+                format!(
+                    r#"DELETE FROM Dbx_Blob_Blk WHERE DBMS_LOB.COMPARE("DBX_LOB_0", TO_BLOB(HEXTORAW('{hex}'))) = 0"#
+                ),
+                "dbx_blob_blk_1",
+                r#"DBMS_LOB.COMPARE("DBX_LOB_0", dbx_blob_blk_1.dbx_lob_0) = 0"#,
+            ),
+        ];
+        for (sql, label, expected) in statements {
+            let statement = oracle_blob_statement(&sql).unwrap();
+            assert!(statement.starts_with(&format!("BEGIN\n<<{label}>>\nDECLARE\n")));
+            assert!(statement.contains(expected));
+        }
     }
 
     #[test]

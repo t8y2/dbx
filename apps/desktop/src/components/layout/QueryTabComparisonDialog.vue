@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { compareLoadedRows, comparableQueryColumns } from "@/lib/query/queryTabComparison";
+import { canCompareQueryTab, compareLoadedRows, comparableQueryColumns } from "@/lib/query/queryTabComparison";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { resultSqlForGrid } from "@/lib/tabs/tabPresentation";
 import { resolveColumnFormatter } from "@/lib/dataGrid/columnFormatter";
@@ -24,10 +24,9 @@ const summary = shallowRef<ReturnType<typeof compareLoadedRows> | null>(null);
 
 function resultInfo(tab: QueryTab) {
   const result = tab.result;
-  if (tab.mode !== "query" || tab.isExecuting || !result?.columns.length || result.execution_error || result.server_message || result.graph_data || result.mongo_documents) return undefined;
-  const run = tab.resultRuns?.find((item) => item.id === tab.activeResultRunId);
+  if (!result || !canCompareQueryTab(tab)) return undefined;
   const target = queries.activeResultExecutionTarget(tab.id);
-  const connection = connections.getConfig(target?.connectionId ?? run?.connectionId ?? tab.connectionId);
+  const connection = connections.getConfig(target?.connectionId ?? tab.connectionId);
   if (!connection) return undefined;
   const scope = { connectionId: connection.id, database: target?.database ?? tab.database, schema: target?.schema ?? tab.schema, databaseType: effectiveDatabaseTypeForConnection(connection) };
   return { tab, result, scope, label: [connection.name, scope.database, tab.title].filter(Boolean).join(" / ") };

@@ -4,6 +4,14 @@ import { uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrde
 import { isHiddenGridColumn } from "@/lib/table/tableEditing";
 import type { QueryResult, QueryTab } from "@/types/database";
 
+export function canCompareQueryTab(tab: Pick<QueryTab, "mode" | "isExecuting" | "result" | "resultRuns" | "activeResultRunId" | "connectionId">) {
+  const result = tab.result;
+  if (tab.mode !== "query" || tab.isExecuting || !result?.columns.length || result.execution_error || result.server_message || result.graph_data || result.mongo_documents || result.neo4j_node_cells?.length) return false;
+  const run = tab.resultRuns?.find((item) => item.id === tab.activeResultRunId);
+  // 旧批次没有完整执行目标时，切换连接后不能将当前网格的掩码与原连接的字段混用。
+  return !!result.sourceExecutionTarget || run?.multiDbExecution?.kind === "multi-db" || !run?.connectionId || run.connectionId === tab.connectionId;
+}
+
 export function comparableQueryColumns(result: QueryResult, tab: Pick<QueryTab, "querySourceColumns" | "queryDisplaySourceColumns" | "tableMeta">, scope: Pick<DataGridColumnLayoutScope, "database" | "schema" | "databaseType" | "sql"> & { connectionId: string }, masks: ReadonlySet<string>) {
   const hidden = new Set(result.hidden_column_indexes);
   const keys = uniqueDataGridColumnOrderKeys(result.columns, tab.querySourceColumns);

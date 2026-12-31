@@ -519,8 +519,9 @@ pub trait DbxBackend: Send + Sync {
         database: &str,
         sql: &str,
     ) -> dbx_core::sql::SqlExecutionPlan {
-        let _ = database;
-        dbx_core::sql::sql_execution_plan_for_database(sql, connection.db_type)
+        let dialect = dbx_core::query::statement_split_database_type(connection);
+        let mode = self.sql_file_compatibility_mode(connection, database).await;
+        dbx_core::query::query_execution_plan_with_compatibility(sql, Some(dialect), false, mode.as_deref())
     }
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String>;
     async fn update_connection_credentials_for_mcp(
@@ -779,8 +780,11 @@ impl WebBackend {
             // does NOT receive the confirmed_write_sql binding from the MCP
             // layer.  Without this, a CLI/MCP agent could execute a different
             // write/DDL statement after a single user confirmation.
-            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
-                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
+            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(
+                sql,
+                dbx_core::connection::sql_database_type(connection),
+            )
+            .map_err(|error| format!("SQL risk classification failed: {error}"))?;
             if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
                 if let Some(ref confirmed) = permissions.confirmed_write_sql {
                     let normalized = agent_tools::normalize_sql_for_confirmation(sql);
@@ -2078,11 +2082,14 @@ impl DbxBackend for LocalBackend {
         // routing `db_type`: a JDBC SQL Server connection keeps control-flow
         // batches whole (#13514), a JDBC Oracle connection keeps PL/SQL units
         // whole, matching the core's own execution plan.
-        dbx_core::query::query_execution_plan(
+        dbx_core::data::sql_file_import::script_execution_plan(
+            &self.state,
+            &connection.id,
+            database,
             sql,
-            Some(dbx_core::query::statement_split_database_type(connection)),
             is_sqlserver_agent,
         )
+        .await
     }
 
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {

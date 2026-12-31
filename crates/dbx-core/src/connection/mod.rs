@@ -1657,7 +1657,7 @@ pub fn prestosql_jdbc_config_for_endpoint(
 
 /// SQL semantics only. Pool creation, capabilities and error recovery still
 /// use the configured transport, including for a custom Kingbase JDBC driver.
-pub(crate) fn sql_database_type(config: &ConnectionConfig) -> DatabaseType {
+pub fn sql_database_type(config: &ConnectionConfig) -> DatabaseType {
     use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
     if config.db_type != DatabaseType::Jdbc
         || config.driver_profile.as_deref().is_some_and(|p| p.trim().eq_ignore_ascii_case("gbase8s"))

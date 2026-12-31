@@ -944,7 +944,7 @@ pub async fn check_read_only_for_connection(state: &AppState, pool_key: &str, sq
         let configs = state.configs.read().await;
         crate::connection::config_for_pool_key(pool_key, &configs)
             .filter(|config| config.read_only)
-            .map(|config| (config.id.clone(), config.name.clone(), config.db_type))
+            .map(|config| (config.id.clone(), config.name.clone(), crate::connection::sql_database_type(config)))
     };
     if let Some((connection_id, name, database_type)) = connection {
         if database_type == DatabaseType::DuckDb || !state.write_unlock_windows.is_active(&connection_id).await {
@@ -970,7 +970,7 @@ pub async fn check_read_only_for_connection_multi(
         let configs = state.configs.read().await;
         crate::connection::config_for_pool_key(pool_key, &configs)
             .filter(|config| config.read_only)
-            .map(|config| (config.id.clone(), config.name.clone(), config.db_type))
+            .map(|config| (config.id.clone(), config.name.clone(), crate::connection::sql_database_type(config)))
     };
     if let Some((connection_id, name, database_type)) = connection {
         if database_type == DatabaseType::DuckDb || !state.write_unlock_windows.is_active(&connection_id).await {
@@ -13819,6 +13819,14 @@ for line in sys.stdin:
         assert_eq!(connection_database_type_for_pool_key(&state, "conn-1:app:session:tab").await, kind);
         assert_eq!(crate::data::table_read_dialect(&config), DatabaseType::Kingbase);
         assert_eq!(connection_statement_split_database_type(&state, &config.id).await, kind);
+        assert_eq!(crate::transfer::get_db_type(&state, &config.id).await.unwrap(), DatabaseType::Kingbase);
+        state.configs.write().await.get_mut(&config.id).unwrap().read_only = true;
+        let write = "SELECT * INTO copied_users FROM users";
+        check_read_only_for_connection(&state, "conn-1:app", "SELECT * FROM users").await.unwrap();
+        assert!(check_read_only_for_connection(&state, "conn-1:app", write).await.is_err());
+        assert!(check_read_only_for_connection_multi(&state, "conn-1:app:session:tab", &["SELECT 1", write])
+            .await
+            .is_err());
         let opts = QueryExecutionOptions { page_size: Some(50), ..Default::default() };
         let params = external_driver_query_params(&config, "SELECT * FROM t", "app", Some("sales-2026"), &opts);
         assert_eq!(params["connection"]["db_type"], "jdbc");

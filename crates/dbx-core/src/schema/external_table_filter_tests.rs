@@ -21,6 +21,20 @@ for line in sys.stdin:
     params = request.get('params', {})
     if request['method'] == 'listDatabases':
         result = [{'name': params['connection']['database']}]
+    elif request['method'] == 'listObjects':
+        result = [{'name': 'orders', 'object_type': 'TABLE', 'schema': 'APP'}]
+    elif request['method'] == 'executeQuery':
+        sql = params['sql']
+        if 'obj_description' in sql:
+            rows = [['Orders summary']]
+        elif 'sequence_last_value' in sql:
+            rows = [['id_seq', '23']]
+        elif 'create sequence' in sql:
+            rows = [['create sequence id_seq;']]
+        else:
+            assert 'sys_catalog.sys_sequence' in sql and "n.nspname = 'APP'" in sql
+            rows = [['id_seq', 'bigint', '1', '1', '1000', '1', 'NO']]
+        result = {'columns': ['col%d' % i for i in range(len(rows[0]))], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 0}
     elif request['method'] == 'listTables':
         with pathlib.Path(__file__).with_name('calls.jsonl').open('a') as log:
             log.write(json.dumps(params) + '\n')
@@ -129,5 +143,62 @@ async fn jdbc_table_filters_keep_plugin_paging_for_empty_filters() {
     let params: serde_json::Value = serde_json::from_str(calls.lines().last().unwrap()).unwrap();
     assert_eq!(params["limit"], 2);
     assert_eq!(params["offset"], 1001);
+    state.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn kingbase_jdbc_uses_the_live_pool_for_metadata_quotes_and_script_mode() {
+    use crate::models::connection::{DatabaseConnectionInfo, DatabaseType};
+    let (_dir, state) = jdbc_state().await;
+    let id = "jdbc-tables";
+    let mut config = state.configs.read().await[id].clone();
+    config.connection_string = Some("jdbc:kingbase8://127.0.0.1:54321/demo".into());
+    config.database_info = Some(DatabaseConnectionInfo { compatibility_mode: Some("pg".into()), ..Default::default() });
+    state.configs.write().await.insert(id.into(), config.clone());
+    config.database_info.as_mut().unwrap().compatibility_mode = Some("mysql".into());
+    state
+        .update_connection_pools(|pools| {
+            let mut pool = pools.get(id).unwrap().clone();
+            let PoolKind::ExternalDriver { config: live, .. } = &mut pool else { panic!() };
+            *live = Arc::new(config);
+            pools.insert(id.into(), pool);
+        })
+        .await;
+
+    let objects =
+        super::list_objects_core(&state, id, "demo", "APP", Some("id_"), None, None, Some(&["SEQUENCE".into()]), None)
+            .await
+            .unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].name, "id_seq");
+    let sequences = super::list_sequences_core(&state, id, "demo", "APP", true).await.unwrap();
+    assert_eq!(sequences[0].last_value.as_deref(), Some("23"));
+    let source = super::get_object_source_core(
+        &state,
+        id,
+        "demo",
+        "APP",
+        "id_seq",
+        crate::db::ObjectSourceKind::Sequence,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(source.source, "create sequence id_seq;");
+    assert_eq!(
+        super::get_table_comment_core(&state, id, "demo", "APP", "summary").await.unwrap().as_deref(),
+        Some("Orders summary")
+    );
+    let dialect = crate::transfer::get_db_type(&state, id).await.unwrap();
+    assert_eq!(dialect, DatabaseType::Kingbase);
+    assert_eq!(
+        crate::transfer::opengauss_pool_identifier_quote(&state, id, id, &dialect).await.unwrap().as_deref(),
+        Some("`")
+    );
+    let sql = "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\nDELIMITER ;\nSELECT 3;";
+    let plan = crate::data::sql_file_import::script_execution_plan(&state, id, "demo", sql, false).await;
+    assert_eq!(plan.statements.len(), 2);
+    assert!(plan.statements[0].contains("SELECT 1; SELECT 2;"));
     state.shutdown(Duration::from_secs(1)).await;
 }

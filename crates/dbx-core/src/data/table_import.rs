@@ -6695,6 +6695,10 @@ fn jdbc_import_identifier_quote(config: &ConnectionConfig) -> Option<&'static st
     if config.db_type != DatabaseType::Jdbc {
         return None;
     }
+    // Kingbase must use the selected live pool, never saved URL options or metadata.
+    if crate::connection::sql_database_type(config) == DatabaseType::Kingbase {
+        return None;
+    }
     let info = config.database_info.as_ref();
     let haystack = [
         config.driver_profile.as_deref(),
@@ -6741,8 +6745,11 @@ pub async fn preview_table_import_create_sql(
             return Err(format!("Target data type cannot be empty: {}", mapping.target_column));
         }
     }
-    let identifier_quote = if crate::transfer::is_opengauss_quote_target(state, &request.connection_id, &db_type).await
-    {
+    let identifier_quote = if db_type == DatabaseType::Kingbase {
+        let database = request.database.as_deref().filter(|name| !name.trim().is_empty());
+        let pool_key = state.get_or_create_pool(&request.connection_id, database).await?;
+        crate::transfer::kingbase_pool_identifier_quote(state, &pool_key).await
+    } else if crate::transfer::is_opengauss_quote_target(state, &request.connection_id, &db_type).await {
         // The wizard may target a database with a different compatibility mode.
         let database = request.database.as_deref().filter(|name| !name.trim().is_empty());
         let pool_key = state.get_or_create_pool(&request.connection_id, database).await?;
@@ -8446,12 +8453,17 @@ async fn kingbase_oracle_compatibility_mode(state: &AppState, pool_key: &str, db
     if *db_type != DatabaseType::Kingbase {
         return false;
     }
-    let client = {
-        let pool_handle = state.pool_handle(pool_key).await;
-        match pool_handle.as_ref() {
-            Some(PoolKind::Agent(client)) => client.clone(),
-            _ => return false,
+    let client = match state.pool_handle(pool_key).await {
+        Some(PoolKind::ExternalDriver { config, .. }) => {
+            return crate::connection::sql_database_type(&config) == DatabaseType::Kingbase
+                && config
+                    .database_info
+                    .as_ref()
+                    .and_then(|info| info.compatibility_mode.as_deref())
+                    .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("oracle"));
         }
+        Some(PoolKind::Agent(client)) => client,
+        _ => return false,
     };
     let mut agent = client.lock().await;
     agent
@@ -8990,7 +9002,9 @@ where
     state.touch_pool_activity(pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key);
     let kingbase_oracle_mode = kingbase_oracle_compatibility_mode(state, pool_key, db_type).await;
-    let opengauss_quote = if target_is_opengauss {
+    let pool_quote = if *db_type == DatabaseType::Kingbase {
+        crate::transfer::kingbase_pool_identifier_quote(state, pool_key).await
+    } else if target_is_opengauss {
         match opengauss_import_identifier_quote(state, &request.connection_id, pool_key, db_type).await {
             Ok(quote) => Some(quote),
             Err(error) => return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error)),
@@ -8998,7 +9012,7 @@ where
     } else {
         None
     };
-    let identifier_quote = opengauss_quote.as_deref().or(jdbc_quote);
+    let identifier_quote = pool_quote.as_deref().or(jdbc_quote);
     let conflict_policy = request.effective_conflict_policy();
     if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));

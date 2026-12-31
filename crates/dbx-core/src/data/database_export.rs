@@ -5055,7 +5055,7 @@ pub async fn export_database_sql_core(
         .read()
         .await
         .get(&request.connection_id)
-        .map(|config| config.db_type)
+        .map(crate::connection::sql_database_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
     if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
         if request.split_max_mb.is_some() {
@@ -5177,7 +5177,7 @@ async fn create_database_export_writer(
             .read()
             .await
             .get(&request.connection_id)
-            .map(|config| config.db_type)
+            .map(crate::connection::sql_database_type)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
         crate::navicat_nb3::ensure_supported_database_type(db_type)?;
         Some(db_type)
@@ -5859,13 +5859,6 @@ async fn database_export_identifier_quote(
     pool_key: &str,
     db_type: &DatabaseType,
 ) -> Result<Option<String>, String> {
-    // 金仓的兼容模式由实际导出连接决定，建连时驱动已缓存标识符引号
-    if *db_type == DatabaseType::Kingbase {
-        return Ok(match state.pool_handle(pool_key).await {
-            Some(PoolKind::Agent(client)) => client.identifier_quote().map(str::to_owned),
-            _ => None,
-        });
-    }
     crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
 }
 
@@ -5893,7 +5886,7 @@ async fn export_database_sql_core_inner_with_phases(
         .read()
         .await
         .get(&request.connection_id)
-        .map(|c| (c.db_type, iotdb_export::tree_mode(c)))
+        .map(|c| (crate::connection::sql_database_type(c), iotdb_export::tree_mode(c)))
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
     let mut tree_request;
     let request = if tree_mode && request.schema.trim().is_empty() {

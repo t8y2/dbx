@@ -757,6 +757,18 @@ pub(super) async fn is_opengauss_quote_target(state: &AppState, connection_id: &
         .is_some_and(|config| is_opengauss_quote_config(db_type, config.driver_profile.as_deref()))
 }
 
+pub(crate) async fn kingbase_pool_identifier_quote(state: &AppState, pool_key: &str) -> Option<String> {
+    match state.pool_handle(pool_key).await {
+        Some(PoolKind::Agent(client)) => client.identifier_quote().map(str::to_owned),
+        Some(PoolKind::ExternalDriver { config, .. })
+            if crate::connection::sql_database_type(&config) == DatabaseType::Kingbase =>
+        {
+            Some(crate::connection::kingbase_jdbc_identifier_quote(&config).to_string())
+        }
+        _ => None,
+    }
+}
+
 /// The selected database can differ from the one used when the connection was
 /// opened. Probe its actual pool, never the connection-wide UI quote cache.
 /// Successful lookups are cached per live pool publication identity so later
@@ -778,6 +790,9 @@ pub(crate) async fn opengauss_pool_identifier_quote_for_transfer(
     db_type: &DatabaseType,
     transfer_id: Option<&str>,
 ) -> Result<Option<String>, String> {
+    if *db_type == DatabaseType::Kingbase {
+        return Ok(kingbase_pool_identifier_quote(state, pool_key).await);
+    }
     if !is_opengauss_quote_target(state, connection_id, db_type).await {
         return Ok(None);
     }
@@ -11874,8 +11889,9 @@ pub async fn get_db_type(state: &AppState, connection_id: &str) -> Result<Databa
 }
 
 fn effective_transfer_database_type(config: &ConnectionConfig) -> DatabaseType {
-    if config.db_type != DatabaseType::Jdbc {
-        return config.db_type;
+    let dialect = crate::connection::sql_database_type(config);
+    if dialect != DatabaseType::Jdbc {
+        return dialect;
     }
     // The OceanBase JDBC URL and driver class are shared by MySQL and Oracle
     // compatibility modes, so neither is a safe mode discriminator. The

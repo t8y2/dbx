@@ -2916,6 +2916,24 @@ pub async fn sql_file_compatibility_mode(state: &AppState, connection_id: &str, 
     target.compatibility_mode.as_mode_str().map(str::to_owned)
 }
 
+/// Use the selected database's mode, including for JDBC Kingbase. A saved
+/// connection's mode may describe a different database than this script.
+pub async fn script_execution_plan(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    sql: &str,
+    preserve_sqlserver_batches: bool,
+) -> crate::sql::SqlExecutionPlan {
+    let target = sql_file_import_target(state, connection_id, database).await;
+    crate::query::query_execution_plan_with_compatibility(
+        sql,
+        target.as_ref().map(|target| target.db_type),
+        preserve_sqlserver_batches,
+        target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()),
+    )
+}
+
 async fn sql_file_import_target(state: &AppState, connection_id: &str, database: &str) -> Option<SqlFileImportTarget> {
     let config = state.configs.read().await.get(connection_id).cloned()?;
     // Probing must never drop db_type: even when the pool is unavailable the file

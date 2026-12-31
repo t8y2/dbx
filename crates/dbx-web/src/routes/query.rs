@@ -1033,13 +1033,15 @@ pub async fn execute_script(
     Json(req): Json<ExecuteQueryRequest>,
 ) -> Result<Json<dbx_core::db::QueryResult>, AppError> {
     tracing::debug!(connection_id = %req.connection_id, "execute_script");
-    let db_type = {
-        let configs = state.app.configs.read().await;
-        configs.get(&req.connection_id).map(|config| config.db_type)
-    };
-    let statements = db_type
-        .map(|db_type| dbx_core::sql::split_sql_statements_for_database(&req.sql, db_type))
-        .unwrap_or_else(|| dbx_core::sql::split_sql_statements(&req.sql));
+    let statements = dbx_core::data::sql_file_import::script_execution_plan(
+        &state.app,
+        &req.connection_id,
+        &req.database,
+        &req.sql,
+        false,
+    )
+    .await
+    .statements;
     let result = dbx_core::query::execute_statements(
         &state.app,
         &req.connection_id,

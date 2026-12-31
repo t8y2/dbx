@@ -45,7 +45,14 @@ class OceanbaseMetadataTest {
                 case "setQueryTimeout" -> { timeout.set((Integer) args[0]); yield null; }
                 case "executeQuery" -> {
                     assertTrue(timeout.get() > 0 && timeout.get() <= 5);
-                    assertEquals(product.equals("OceanBase") ? "SHOW VARIABLES LIKE 'ob_compatibility_mode'" : "SHOW database_mode", args[0]);
+                    if (product.equals("OceanBase")) {
+                        assertEquals("SHOW VARIABLES LIKE 'ob_compatibility_mode'", args[0]);
+                    } else {
+                        String sql = (String) args[0];
+                        assertTrue(sql.equals("SHOW database_mode") || sql.contains("sys_catalog.sys_settings"));
+                        if ("legacy".equals(url) && sql.equals("SHOW database_mode")) throw new SQLException("unknown setting");
+                        if ("oldest".equals(url) && !sql.contains("'sql_mode'")) throw new SQLException("unknown setting");
+                    }
                     if (fail) throw new SQLException("isolated metadata unavailable");
                     yield rows;
                 }
@@ -102,6 +109,19 @@ class OceanbaseMetadataTest {
         assertFalse(metadata("KingbaseES", new String[][]{{"future"}}, false, new AtomicInteger()).has("compatibilityMode"));
         assertFalse(metadata("KingbaseES", new String[][]{{"pg"}, {"mysql"}}, false, new AtomicInteger()).has("compatibilityMode"));
         assertEquals("KingbaseES", metadata("KingbaseES", new String[0][], true, new AtomicInteger()).path("productName").asText());
+    }
+
+    @Test
+    void kingbaseFallsBackToCatalogSettingsOnlyWhenNeeded() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        JsonNode legacy = metadata("KingbaseES", "legacy", true, new String[][]{{"Oracle"}}, false, calls);
+        assertEquals("oracle", legacy.path("compatibilityMode").asText());
+        assertEquals(2, calls.getAndSet(0));
+        JsonNode oldest = metadata("KingbaseES", "oldest", true, new String[][]{{"mysql"}}, false, calls);
+        assertEquals("mysql", oldest.path("compatibilityMode").asText());
+        assertEquals(3, calls.getAndSet(0));
+        assertFalse(metadata("KingbaseES", "oldest", true, new String[0][], true, calls).has("compatibilityMode"));
+        assertEquals(3, calls.get());
     }
 
     @Test

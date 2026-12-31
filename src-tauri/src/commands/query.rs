@@ -7,7 +7,6 @@ use dbx_core::backend_error::BackendError;
 use dbx_core::db;
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query_cancel::RunningTaskMetadata;
-use dbx_core::sql::split_sql_statements;
 
 /// Mirror driver query messages onto the observation bus. Split from the
 /// Tauri callback so the payload contract is unit-testable without an
@@ -626,23 +625,11 @@ pub async fn execute_script(
     sql: String,
     schema: Option<String>,
 ) -> Result<db::QueryResult, String> {
-    let db_type = {
-        let configs = state.configs.read().await;
-        configs.get(&connection_id).map(|config| config.db_type)
-    };
-
-    dbx_core::query::execute_statements(
-        &state,
-        &connection_id,
-        &database,
-        &db_type.map_or_else(
-            || split_sql_statements(&sql),
-            |db_type| dbx_core::sql::split_sql_statements_for_database(&sql, db_type),
-        ),
-        schema.as_deref(),
-        None,
-    )
-    .await
+    let statements =
+        dbx_core::data::sql_file_import::script_execution_plan(&state, &connection_id, &database, &sql, false)
+            .await
+            .statements;
+    dbx_core::query::execute_statements(&state, &connection_id, &database, &statements, schema.as_deref(), None).await
 }
 
 #[tauri::command]

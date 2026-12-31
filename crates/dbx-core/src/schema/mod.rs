@@ -1488,6 +1488,16 @@ async fn get_table_comment_core_with_pool_key(
         let pool_handle = state.pool_handle(pool_key).await;
         try_sqlserver!(pool_handle, get_table_comment, schema, table);
         if let Some(PoolKind::ExternalDriver { config, session, .. }) = pool_handle.as_ref() {
+            if crate::connection::sql_database_type(config) == DatabaseType::Kingbase {
+                return agent_pg_sequences::relation_comment(
+                    pool_handle.as_ref().ok_or("Pool not found")?,
+                    database,
+                    schema,
+                    table,
+                    agent_metadata_timeout(Some(config.as_ref())),
+                )
+                .await;
+            }
             if is_oracle_external_driver_config(config.as_ref()) {
                 return external_driver_oracle_table_comment(session.clone(), config.as_ref(), database, schema, table)
                     .await;
@@ -9674,14 +9684,18 @@ async fn list_objects_once(
             if let Some(object_types) = object_types {
                 params["object_types"] = serde_json::json!(object_types);
             }
-            return session
-                .invoke_with_timeout::<Vec<db::ObjectInfo>>(
-                    "listObjects",
-                    params,
-                    agent_metadata_timeout(Some(config.as_ref())),
-                )
-                .await
-                .map(unpaged_object_list);
+            let timeout = agent_metadata_timeout(Some(config.as_ref()));
+            let mut objects =
+                session.invoke_with_timeout::<Vec<db::ObjectInfo>>("listObjects", params, timeout).await?;
+            if crate::connection::sql_database_type(&config) == DatabaseType::Kingbase
+                && object_types_include_sequences(object_types)
+            {
+                let sequences =
+                    agent_pg_sequence_objects(pool_handle.as_ref().ok_or("Pool not found")?, database, schema, timeout)
+                        .await;
+                objects = with_agent_pg_sequence_objects(objects, &sequences);
+            }
+            return Ok(unpaged_object_list(objects));
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) {
             let mut client = lock_sqlserver_metadata_client(&client).await?;
@@ -9725,7 +9739,13 @@ async fn list_objects_once(
             let sequence_objects = if db_config.as_ref().is_some_and(is_agent_pg_sequence_config)
                 && object_types_include_sequences(object_types)
             {
-                agent_pg_sequence_objects(agent_client.clone(), database, schema, timeout_duration).await
+                agent_pg_sequence_objects(
+                    pool_handle.as_ref().ok_or("Pool not found")?,
+                    database,
+                    schema,
+                    timeout_duration,
+                )
+                .await
             } else {
                 Vec::new()
             };
@@ -12715,7 +12735,7 @@ pub async fn list_sequences_core(
         let db_config = connection_config(state, connection_id).await;
         if db_config.as_ref().is_some_and(is_agent_pg_sequence_config) {
             let pool_handle = state.pool_handle(&pool_key).await;
-            if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
+            if let Some(client @ (PoolKind::Agent(_) | PoolKind::ExternalDriver { .. })) = pool_handle.as_ref() {
                 return agent_pg_sequences::list_sequences(
                     client,
                     database,
@@ -13602,13 +13622,13 @@ fn is_opengauss_constraint_config(config: &ConnectionConfig) -> bool {
 /// sequence catalogs, so their sequence metadata is queried over the agent
 /// connection (t8y2/dbx#9016). HighGo/UXDB stay on their existing paths.
 fn is_agent_pg_sequence_config(config: &ConnectionConfig) -> bool {
-    matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Vastbase)
+    matches!(crate::connection::sql_database_type(config), DatabaseType::Kingbase | DatabaseType::Vastbase)
 }
 
 /// Sequences for agent-backed PostgreSQL-family engines, shaped like the
 /// relation listing the native PostgreSQL driver returns for `relkind = 'S'`.
 async fn agent_pg_sequence_objects(
-    client: Arc<db::agent_driver::PooledAgentClient>,
+    client: &PoolKind,
     database: &str,
     schema: &str,
     timeout_duration: Option<Duration>,
@@ -15729,6 +15749,30 @@ async fn get_object_source_once(
     let db_config = connection_config(state, connection_id).await;
     let source = {
         let pool_handle = state.pool_handle(&pool_key).await;
+        if matches!(object_type, db::ObjectSourceKind::Sequence)
+            && db_config.as_ref().is_some_and(is_agent_pg_sequence_config)
+        {
+            if let Some(pool @ (PoolKind::Agent(_) | PoolKind::ExternalDriver { .. })) = pool_handle.as_ref() {
+                let source = agent_pg_sequences::sequence_source(
+                    pool,
+                    database,
+                    schema,
+                    name,
+                    agent_metadata_timeout(db_config.as_ref()),
+                )
+                .await?
+                .ok_or_else(|| format!("Sequence not found: {name}"))?;
+                return Ok(db::ObjectSource {
+                    name: name.to_string(),
+                    object_type,
+                    schema: if schema.is_empty() { None } else { Some(schema.to_string()) },
+                    source,
+                    editable: None,
+                    routine_parameters: None,
+                    trigger: None,
+                });
+            }
+        }
         if let Some(PoolKind::ExternalDriver { config, session, .. }) = pool_handle.as_ref() {
             let config = config.clone();
             let session = session.clone();
@@ -15805,31 +15849,6 @@ async fn get_object_source_once(
                     agent_metadata_timeout(db_config.as_ref()),
                 )
                 .await?
-            } else if matches!(object_type, db::ObjectSourceKind::Sequence)
-                && db_config.as_ref().is_some_and(is_agent_pg_sequence_config)
-            {
-                match agent_pg_sequences::sequence_source(
-                    client.clone(),
-                    database,
-                    schema,
-                    name,
-                    agent_metadata_timeout(db_config.as_ref()),
-                )
-                .await?
-                {
-                    Some(source) => {
-                        return Ok(db::ObjectSource {
-                            name: name.to_string(),
-                            object_type,
-                            schema: if schema.is_empty() { None } else { Some(schema.to_string()) },
-                            source,
-                            editable: None,
-                            routine_parameters: None,
-                            trigger: None,
-                        });
-                    }
-                    None => String::new(),
-                }
             } else {
                 let result: db::ObjectSource = managed_object_source(
                     pool_handle.as_ref().ok_or("Pool not found")?,

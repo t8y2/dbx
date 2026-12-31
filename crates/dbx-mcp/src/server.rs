@@ -1668,8 +1668,9 @@ impl DbxMcpServer {
         allow_database_switch: bool,
         defer_token_consumption: bool,
     ) -> Result<(McpGlobalPolicy, Option<String>), CallToolResult> {
-        let high_risk = classify_sql_risk_for_database(sql, connection.db_type).is_ok_and(|risk| risk == SqlRisk::Ddl)
-            || is_dangerous_sql_for_database(sql, connection.db_type);
+        let high_risk = classify_sql_risk_for_database(sql, dbx_core::connection::sql_database_type(connection))
+            .is_ok_and(|risk| risk == SqlRisk::Ddl)
+            || is_dangerous_sql_for_database(sql, dbx_core::connection::sql_database_type(connection));
         if !high_risk {
             return Ok((policy.clone(), None));
         }
@@ -1748,8 +1749,9 @@ impl DbxMcpServer {
         sql: &str,
         token: Option<&str>,
     ) -> Result<dbx_core::agent_tools::AgentSqlPermissions, CallToolResult> {
-        let high_risk = classify_sql_risk_for_database(sql, connection.db_type).is_ok_and(|risk| risk == SqlRisk::Ddl)
-            || is_dangerous_sql_for_database(sql, connection.db_type);
+        let high_risk = classify_sql_risk_for_database(sql, dbx_core::connection::sql_database_type(connection))
+            .is_ok_and(|risk| risk == SqlRisk::Ddl)
+            || is_dangerous_sql_for_database(sql, dbx_core::connection::sql_database_type(connection));
         if high_risk {
             if current.confirmation_policy() != admitted_policy.confirmation_policy() {
                 return Err(tool_error("SQL_BLOCKED", "SQL confirmation policy changed while queued. Retry the call."));
@@ -3552,16 +3554,17 @@ impl DbxMcpServer {
                     ),
                 );
             }
-            if let Err(error) =
-                dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, connection.db_type)
-            {
+            if let Err(error) = dbx_core::query::read_only_gate::require_single_read_only_statement(
+                &sql,
+                dbx_core::connection::sql_database_type(connection),
+            ) {
                 return tool_error("READ_ONLY_QUERY_REJECTED", error.to_string());
             }
             // The classifier catches locking reads and writable CTEs; the
             // keyword scan catches dialect-specific writes such as MySQL
             // executable comments and SELECT ... INTO OUTFILE. Fail closed on
             // either signal, matching validate_sql_policy.
-            if is_write_sql_for_database(&sql, connection.db_type) {
+            if is_write_sql_for_database(&sql, dbx_core::connection::sql_database_type(connection)) {
                 return tool_error(
                     "READ_ONLY_QUERY_REJECTED",
                     "The statement is not read-only; the request was rejected",
@@ -3817,7 +3820,7 @@ impl DbxMcpServer {
         };
         let (page_size, max_rows_clamped_to) =
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
-        let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
+        let was_read_only_sql = !is_write_sql_for_database(&sql, dbx_core::connection::sql_database_type(connection));
         let cursor_owner = CursorOwnerContext {
             connection_id: connection.id.clone(),
             database: database.clone(),
@@ -4189,7 +4192,7 @@ impl DbxMcpServer {
             } else {
                 script
             };
-            let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
+            let mode = if matches!(driver, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
                 self.backend.sql_file_compatibility_mode(connection, &database).await
             } else {
                 None
@@ -9101,14 +9104,16 @@ fn validate_sql_policy(
         dbx_core::query::mysql_data_charset_policy::check_sql(sql, &connection.name)
             .map_err(|error| tool_error("MYSQL_DATA_CHARSET_SQL_BLOCKED", error))?;
     }
-    if !allow_database_switch && mcp_sql_has_forbidden_database_switch(sql, connection.db_type) {
+    if !allow_database_switch
+        && mcp_sql_has_forbidden_database_switch(sql, dbx_core::connection::sql_database_type(connection))
+    {
         return Err(tool_error(
             "SQL_BLOCKED",
             "MCP does not allow USE or persistent database switching outside a session. Open one with dbx_open_session to run stateful queries.",
         ));
     }
-    let risk =
-        classify_sql_risk_for_database(sql, connection.db_type).map_err(|error| tool_error("SQL_BLOCKED", error))?;
+    let risk = classify_sql_risk_for_database(sql, dbx_core::connection::sql_database_type(connection))
+        .map_err(|error| tool_error("SQL_BLOCKED", error))?;
     if risk == SqlRisk::Transaction {
         return Err(tool_error("SQL_BLOCKED", "Transaction statements are not supported by MCP."));
     }
@@ -9116,7 +9121,8 @@ fn validate_sql_policy(
     // does recognize (locking reads, side-effect functions, writable CTEs), and
     // those statements would otherwise reach the database whenever high-risk SQL
     // is permitted. Fail closed on either signal so read-only stays read-only.
-    let is_write = risk != SqlRisk::ReadOnly || is_write_sql_for_database(sql, connection.db_type);
+    let is_write = risk != SqlRisk::ReadOnly
+        || is_write_sql_for_database(sql, dbx_core::connection::sql_database_type(connection));
     if policy.read_only && is_write {
         return Err(tool_error(
             "MCP_READ_ONLY",
@@ -9129,7 +9135,8 @@ fn validate_sql_policy(
             format!("Connection \"{}\" has read-only protection enabled. SQL write blocked.", connection.name),
         ));
     }
-    let high_risk = risk == SqlRisk::Ddl || is_dangerous_sql_for_database(sql, connection.db_type);
+    let high_risk =
+        risk == SqlRisk::Ddl || is_dangerous_sql_for_database(sql, dbx_core::connection::sql_database_type(connection));
     if high_risk && !policy.allow_dangerous_sql {
         return Err(tool_error("SQL_BLOCKED", "High-risk SQL is disabled in DBX MCP settings."));
     }

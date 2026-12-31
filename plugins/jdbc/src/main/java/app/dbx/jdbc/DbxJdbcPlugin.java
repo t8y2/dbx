@@ -1168,17 +1168,12 @@ public final class DbxJdbcPlugin {
                 && !isKingbaseUrl(metadata.getURL())) return;
             // A failed optional probe must never abort a user's transaction.
             if (!connection.getAutoCommit()) return;
-            try (Statement statement = connection.createStatement()) {
-                statement.setQueryTimeout(5);
-                try (ResultSet rows = statement.executeQuery("SHOW database_mode")) {
-                    if (!rows.next()) return;
-                    String value = rows.getString(1);
-                    if (value == null || rows.next()) return;
-                    String mode = value.trim().toLowerCase(Locale.ROOT);
-                    switch (mode) {
-                        case "pg", "postgres", "postgresql", "oracle", "mysql", "sqlserver" -> info.put("compatibilityMode", mode);
-                    }
-                }
+            String value = kingbaseModeSetting(connection, "SHOW database_mode");
+            if (value == null) value = kingbaseCatalogModeSetting(connection);
+            if (value == null) return;
+            String mode = value.trim().toLowerCase(Locale.ROOT);
+            switch (mode) {
+                case "pg", "postgres", "postgresql", "oracle", "mysql", "sqlserver" -> info.put("compatibilityMode", mode);
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
             // Older drivers may not expose database_mode. Retain the ordinary metadata.
@@ -4478,25 +4473,29 @@ public final class DbxJdbcPlugin {
             : KingbaseTableCatalogMode.SYS_CATALOG;
     }
 
-    private static boolean kingbaseMysqlCompatibilityMode(Connection conn) {
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery(
-                 "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'"
-             )) {
-            if (rs.next()) {
-                return "mysql".equalsIgnoreCase(rs.getString(1));
+    private static String kingbaseModeSetting(Connection conn, String sql) {
+        try (Statement statement = conn.createStatement()) {
+            statement.setQueryTimeout(5);
+            try (ResultSet rows = statement.executeQuery(sql)) {
+                if (!rows.next()) return null;
+                String value = rows.getString(1);
+                // An ambiguous result must not select an unrelated dialect.
+                return rows.next() ? "" : value;
             }
-        } catch (Exception ignored) {
-            // Older Kingbase versions do not expose database_mode.
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            return null;
         }
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery(
-                 "SELECT 1 FROM sys_catalog.sys_settings WHERE LOWER(name) = 'sql_mode'"
-             )) {
-            return rs.next();
-        } catch (Exception ignored) {
-            return false;
-        }
+    }
+
+    private static String kingbaseCatalogModeSetting(Connection conn) {
+        String mode = kingbaseModeSetting(conn, "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'");
+        if (mode != null) return mode;
+        // Before database_mode, only MySQL compatibility exposes sql_mode.
+        return kingbaseModeSetting(conn, "SELECT 'mysql' FROM sys_catalog.sys_settings WHERE LOWER(name) = 'sql_mode'");
+    }
+
+    private static boolean kingbaseMysqlCompatibilityMode(Connection conn) {
+        return "mysql".equalsIgnoreCase(kingbaseCatalogModeSetting(conn));
     }
 
     private static boolean kingbaseCatalogExists(Connection conn, String catalog) {
@@ -4595,6 +4594,41 @@ public final class DbxJdbcPlugin {
             ) metadata_tables
             ORDER BY table_name
             """;
+    }
+
+    static String kingbaseViewSource(Connection conn, String schema, String name, boolean materialized)
+        throws SQLException {
+        List<String> queries = new ArrayList<>();
+        if (!materialized) {
+            queries.add("SELECT view_definition FROM information_schema.views WHERE table_schema = ? AND table_name = ?");
+        }
+        String kind = materialized ? "m" : "v";
+        // Some releases expose sys_catalog but only the pg_get_viewdef function.
+        for (String prefix : List.of("sys", "pg")) {
+            String catalog = prefix + "_catalog." + prefix;
+            String lookup = "(c.oid) FROM " + catalog + "_class c JOIN " + catalog
+                + "_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relname = ? AND c.relkind = '" + kind + "'";
+            if (prefix.equals("sys")) queries.add("SELECT sys_get_viewdef" + lookup);
+            queries.add("SELECT pg_get_viewdef" + lookup);
+        }
+        SQLException unavailable = new SQLException("View definition unavailable");
+        for (String sql : queries) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, schema);
+                ps.setString(2, name);
+                try (ResultSet rows = ps.executeQuery()) {
+                    String definition = rows.next() ? rows.getString(1) : null;
+                    if (definition != null && !definition.isBlank()) return definition;
+                }
+            } catch (SQLException e) {
+                // Never retry a cancelled query or probe inside an aborted transaction.
+                String code = e.getSQLState();
+                if (!conn.getAutoCommit() || !("42883".equals(code) || "42P01".equals(code)
+                    || "3F000".equals(code) || "42703".equals(code))) throw e;
+                unavailable.addSuppressed(e);
+            }
+        }
+        throw unavailable;
     }
 
     private static String kingbaseEffectiveSchema(Connection conn, String schema) {
@@ -6034,18 +6068,13 @@ public final class DbxJdbcPlugin {
             throw new SQLException("Object source not found");
         }
 
-        if (isKingbaseUrl(optionalText(connection, "connection_string")) && "VIEW".equals(normalizeObjectType(objectType))) {
-            String owner = kingbaseEffectiveSchema(conn, schema);
-            try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT view_definition FROM information_schema.views WHERE table_schema = ? AND table_name = ?")) {
-                ps.setString(1, owner);
-                ps.setString(2, name);
-                try (ResultSet rows = ps.executeQuery()) {
-                    String definition = rows.next() ? rows.getString(1) : null;
-                    if (definition == null || definition.isBlank()) throw new SQLException("View definition unavailable");
-                    return MAPPER.createObjectNode().put("name", name).put("schema", owner)
-                        .put("object_type", objectType).put("source", definition);
-                }
+        if (isKingbaseUrl(optionalText(connection, "connection_string"))) {
+            String type = normalizeObjectType(objectType);
+            if ("VIEW".equals(type) || "MATERIALIZED_VIEW".equals(type)) {
+                String owner = kingbaseEffectiveSchema(conn, schema);
+                String source = kingbaseViewSource(conn, owner, name, "MATERIALIZED_VIEW".equals(type));
+                return MAPPER.createObjectNode().put("name", name).put("schema", owner)
+                    .put("object_type", objectType).put("source", source);
             }
         }
 

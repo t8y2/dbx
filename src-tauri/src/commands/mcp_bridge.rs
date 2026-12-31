@@ -1787,11 +1787,14 @@ async fn ensure_mcp_sql_allowed_with_approval(
             );
         }
     }
-    ensure_mcp_sql_database_switch_allowed(config.db_type, sql)?;
-    let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, config.db_type)
+    ensure_mcp_sql_database_switch_allowed(dbx_core::connection::sql_database_type(config), sql)?;
+    let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, dbx_core::connection::sql_database_type(config))
         .map_err(|error| format!("SQL_BLOCKED: {error}"))?;
     let is_write = risk != dbx_core::sql_risk::SqlRisk::ReadOnly
-        || dbx_core::query_execution_sql::is_write_sql_for_database(sql, config.db_type);
+        || dbx_core::query_execution_sql::is_write_sql_for_database(
+            sql,
+            dbx_core::connection::sql_database_type(config),
+        );
     dbx_core::mcp_policy::ensure_sql_database_execution_scope(&policy, config, database, sql)?;
     let group_ids = group_path.map(|path| path.ids.as_slice()).unwrap_or_default();
     let (read_only, allow_dangerous_sql) =
@@ -1802,7 +1805,7 @@ async fn ensure_mcp_sql_allowed_with_approval(
         ));
     }
     let high_risk = risk == dbx_core::sql_risk::SqlRisk::Ddl
-        || dbx_core::sql_risk::is_dangerous_sql_for_database(sql, config.db_type);
+        || dbx_core::sql_risk::is_dangerous_sql_for_database(sql, dbx_core::connection::sql_database_type(config));
     if high_risk {
         match policy.confirmation_policy().decide(
             McpAccessLevel::from_flags(read_only, allow_dangerous_sql),
@@ -1852,9 +1855,13 @@ async fn handle_sql_approval(app: &AppHandle, state: &Arc<AppState>, body: &str,
     let group_ids = group_paths.get(&config.id).map(|path| path.ids.as_slice()).unwrap_or_default();
     let (read_only, allow_dangerous) =
         effective_database_execution_policy_with_groups(&policy, group_ids, &config.id, &req.database);
-    let high_risk = dbx_core::sql_risk::classify_sql_risk_for_database(&req.sql, config.db_type)
-        .is_ok_and(|risk| risk == dbx_core::sql_risk::SqlRisk::Ddl)
-        || dbx_core::sql_risk::is_dangerous_sql_for_database(&req.sql, config.db_type);
+    let high_risk =
+        dbx_core::sql_risk::classify_sql_risk_for_database(&req.sql, dbx_core::connection::sql_database_type(&config))
+            .is_ok_and(|risk| risk == dbx_core::sql_risk::SqlRisk::Ddl)
+            || dbx_core::sql_risk::is_dangerous_sql_for_database(
+                &req.sql,
+                dbx_core::connection::sql_database_type(&config),
+            );
     let confirmation = policy.confirmation_policy();
     let allow_timed = confirmation == McpConfirmPolicy::Full;
     if !high_risk
@@ -2488,11 +2495,15 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
         respond(stream, "403 Forbidden", &e).await;
         return;
     }
-    let statements = if config.db_type == crate::models::connection::DatabaseType::SqlServer {
-        dbx_core::sql::split_sql_batches(&req.sql)
-    } else {
-        dbx_core::sql::split_sql_statements_for_database(&req.sql, config.db_type)
-    };
+    let statements = dbx_core::data::sql_file_import::script_execution_plan(
+        state,
+        &config.id,
+        &database,
+        &req.sql,
+        config.db_type == crate::models::connection::DatabaseType::SqlServer,
+    )
+    .await
+    .statements;
     let statements = if statements.is_empty() { vec![req.sql.clone()] } else { statements };
     let mut results = Vec::with_capacity(statements.len());
     for statement in statements {
@@ -3047,11 +3058,15 @@ async fn handle_execute_query_data(
         respond_error(stream, "403 Forbidden", &e).await;
         return;
     }
-    let statements = if config.db_type == crate::models::connection::DatabaseType::SqlServer {
-        dbx_core::sql::split_sql_batches(&req.sql)
-    } else {
-        dbx_core::sql::split_sql_statements_for_database(&req.sql, config.db_type)
-    };
+    let statements = dbx_core::data::sql_file_import::script_execution_plan(
+        state,
+        &config.id,
+        &database,
+        &req.sql,
+        config.db_type == crate::models::connection::DatabaseType::SqlServer,
+    )
+    .await
+    .statements;
     let statements = if statements.is_empty() { vec![req.sql.clone()] } else { statements };
     let mut last_result = None;
     for statement in statements {

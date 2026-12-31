@@ -768,10 +768,28 @@ pub(crate) async fn opengauss_pool_identifier_quote(
     pool_key: &str,
     db_type: &DatabaseType,
 ) -> Result<Option<String>, String> {
-    opengauss_pool_identifier_quote_for_transfer(state, connection_id, pool_key, db_type, None).await
+    resolve_opengauss_pool_quote(state, connection_id, pool_key, db_type, None).await
 }
 
-pub(crate) async fn opengauss_pool_identifier_quote_for_transfer(
+pub(crate) async fn transfer_pool_identifier_quote(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+    transfer_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if *db_type == DatabaseType::Kingbase {
+        // The native Agent reports the selected database's quote at connect time.
+        // Only MySQL mode needs conversion to and from PostgreSQL DDL.
+        return Ok(match state.pool_handle(pool_key).await {
+            Some(PoolKind::Agent(client)) if client.identifier_quote() == Some("`") => Some("`".to_string()),
+            _ => None,
+        });
+    }
+    resolve_opengauss_pool_quote(state, connection_id, pool_key, db_type, transfer_id).await
+}
+
+async fn resolve_opengauss_pool_quote(
     state: &AppState,
     connection_id: &str,
     pool_key: &str,
@@ -14481,7 +14499,7 @@ fn rebuild_rename_table_sql(
         schema: if target_schema.is_empty() { None } else { Some(target_schema.to_string()) },
         old_name: old_name.to_string(),
         new_name: new_name.to_string(),
-        identifier_quote: None,
+        identifier_quote: target_quote.map(str::to_owned),
     })
 }
 
@@ -14507,7 +14525,7 @@ fn rebuild_drop_table_sql(
         // been broken explicitly, so CASCADE is a narrow safety net for objects that
         // metadata could not see, not the mechanism the cleanup relies on.
         cascade: Some(true),
-        identifier_quote: None,
+        identifier_quote: target_quote.map(str::to_owned),
     })
 }
 
@@ -14605,7 +14623,7 @@ async fn build_rebuild_preview(
     )
     .await?;
 
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -16136,7 +16154,7 @@ where
 
     // Execute the renames. Any failure after the first successful rename leaves retained
     // backups behind; the annotate pass below appends every one of them to the error.
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -16577,7 +16595,7 @@ where
     if *target_db_type == DatabaseType::Db2 {
         db2::validate_request(request)?;
     }
-    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+    let source_quote = transfer_pool_identifier_quote(
         state,
         &request.source_connection_id,
         source_pool_key,
@@ -16585,7 +16603,7 @@ where
         Some(&request.transfer_id),
     )
     .await?;
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -18326,7 +18344,7 @@ pub async fn drop_backup_tables(
     leftovers.sort();
     ordered.extend(leftovers);
 
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -18550,7 +18568,7 @@ where
         return Ok(());
     }
 
-    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+    let source_quote = transfer_pool_identifier_quote(
         state,
         &request.source_connection_id,
         source_pool_key,
@@ -18558,7 +18576,7 @@ where
         Some(&request.transfer_id),
     )
     .await?;
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -18802,7 +18820,7 @@ where
         return Ok(TransferObjectOutcome::default());
     }
 
-    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+    let source_quote = transfer_pool_identifier_quote(
         state,
         &request.source_connection_id,
         source_pool_key,
@@ -18810,7 +18828,7 @@ where
         Some(&request.transfer_id),
     )
     .await?;
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -27075,6 +27093,17 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn kingbase_rebuild_sql_uses_target_identifier_quote() {
+        let db = DatabaseType::Kingbase;
+        assert_eq!(
+            rebuild_rename_table_sql(db, "dst", "Order.Items", "bak`1", Some("`")).unwrap(),
+            "ALTER TABLE `dst`.`Order.Items` RENAME TO `bak``1`;"
+        );
+        assert_eq!(rebuild_drop_table_sql(db, "dst", "bak`1", Some("`")), "DROP TABLE `dst`.`bak``1` CASCADE;");
+        assert_eq!(rebuild_drop_table_sql(db, "dst", "backup", None), r#"DROP TABLE "dst"."backup" CASCADE;"#);
+    }
+
+    #[test]
     fn opengauss_b_expression_and_partial_index_normalizes_for_postgres_and_b_targets() {
         let index = db::IndexInfo {
             name: "idx_expr".into(),
@@ -28345,7 +28374,7 @@ $body$"#;
         assert_eq!(cleared.len(), 2);
 
         // Subsequent quote lookup for the same pool reuses the cached result instead of re-probing.
-        let reused = opengauss_pool_identifier_quote_for_transfer(
+        let reused = transfer_pool_identifier_quote(
             &state,
             "og-cached-src",
             source_pool_key,

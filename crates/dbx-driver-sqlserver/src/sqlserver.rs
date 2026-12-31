@@ -5304,7 +5304,11 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
     crate::sql::split_sql_statements(sql).iter().any(|statement| {
         let tokens = top_level_sqlserver_tokens(statement);
         let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
-        if starts_with_dml {
+        // 省略分号时 DECLARE 和 INSERT 属于同一段，作为插入来源的 SELECT 不会返回结果集。
+        let declared_insert = tokens.first().is_some_and(|token| token.text == "DECLARE")
+            && tokens.iter().any(|token| token.text == "INSERT")
+            && !tokens.iter().any(|token| matches!(token.text.as_str(), "OUTPUT" | "WITH"));
+        if starts_with_dml || declared_insert {
             return tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE"))
                 && sqlserver_dml_precedes_result_set(statement);
         }

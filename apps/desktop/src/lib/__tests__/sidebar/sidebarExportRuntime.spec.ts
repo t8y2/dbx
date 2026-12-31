@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TreeNode } from "@/types/database";
-import { allDatabasesExportSourceForNode, databaseExportSourceForNode, sidebarSameSchemaStructureTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { allDatabasesExportSourceForNode, databaseExportSourceForNode, sidebarDumpSource, sidebarSameSchemaStructureTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
 
 describe("sidebar export runtime", () => {
   it("prepares database and table export sources", () => {
@@ -58,5 +58,20 @@ describe("sidebar export runtime", () => {
 
     expect(sidebarTableDataExportTargets(localUsers, [group], [localUsers.id, localOrders.id, otherConnectionOrders.id, otherDatabaseUsers.id])).toEqual([localUsers, localOrders]);
     expect(sidebarTableDataExportTargets(localOrders, [group], [localUsers.id, localOrders.id, otherConnectionOrders.id, otherDatabaseUsers.id])).toEqual([localUsers, localOrders]);
+  });
+});
+
+describe("native dump table selection", () => {
+  const table: TreeNode = { id: "t", connectionId: "a", database: "service", schema: "SALES", label: "ORDERS", type: "table" };
+  const second: TreeNode = { ...table, id: "t2", label: "ITEMS" };
+  it("qualifies the selected tables and isolates a right click outside the selection", () => {
+    expect(sidebarDumpSource(table, [table, second], ["t2", "t"])).toEqual({ connectionId: "a", database: "SALES", tables: ["SALES.ORDERS", "SALES.ITEMS"] });
+    expect(sidebarDumpSource(table, [table, second], ["t2"])).toEqual({ connectionId: "a", database: "SALES", tables: ["SALES.ORDERS"] });
+  });
+  it.each([{ schema: "ARCHIVE" }, { connectionId: "b" }, { database: "other" }, { catalog: "other" }, { type: "view" as const }, { label: "MixedCase" }, { label: "A,B" }, { label: "A.B" }, { label: "A\nB" }])("rejects ambiguous selections %o", (change) => {
+    expect(sidebarDumpSource(table, [table, { ...second, ...change }], ["t", "t2"])).toBeUndefined();
+  });
+  it("does not turn an incomplete multi-selection into a single-table job", () => {
+    expect(sidebarDumpSource(table, [table], ["t", "missing"])).toBeUndefined();
   });
 });

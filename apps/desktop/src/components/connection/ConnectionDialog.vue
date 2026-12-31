@@ -137,7 +137,7 @@ import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUser
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { applyDamengSslUrlParams, damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { DAMENG_BUILTIN_DRIVER_PROFILE, DAMENG_CUSTOM_DRIVER_PROFILE, DAMENG_DEFAULT_JDBC_DRIVER_CLASS, damengCustomJdbcUrl, damengDriverModeForConfig, defaultDamengJdbcUrl, type DamengDriverMode } from "@/lib/database/damengDriverOptions";
-import { GOLDENDB_BUILTIN_DRIVER_PROFILE, GOLDENDB_CUSTOM_DRIVER_PROFILE, GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS, defaultGoldendbJdbcUrl, goldendbCustomJdbcUrl, goldendbDriverModeForConfig, type GoldendbDriverMode } from "@/lib/database/goldendbDriverOptions";
+import { GOLDENDB_BUILTIN_DRIVER_PROFILE, GOLDENDB_CUSTOM_DRIVER_PROFILE, GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS, defaultGoldendbJdbcUrl, goldendbDriverModeForConfig, type GoldendbDriverMode } from "@/lib/database/goldendbDriverOptions";
 import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisible } from "@/lib/database/doltProfile";
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
@@ -6001,7 +6001,9 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.db_type === "goldendb") {
     if (goldendbDriverModeForConfig(config) === "custom") {
       config.driver_profile = GOLDENDB_CUSTOM_DRIVER_PROFILE;
-      config.connection_string = goldendbCustomJdbcUrl(config);
+      // Only persist an explicitly entered JDBC URL; when left empty, GoldendbAgent
+      // builds jdbc:goldendb:// from live host/port/database/url_params so later edits stay in sync.
+      config.connection_string = config.connection_string?.trim() || undefined;
       config.jdbc_driver_class = config.jdbc_driver_class?.trim() || GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS;
       config.jdbc_driver_paths = parsedJdbcDriverPaths();
       if (config.jdbc_driver_paths.length === 0) {

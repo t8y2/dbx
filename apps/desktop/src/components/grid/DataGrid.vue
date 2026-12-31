@@ -773,6 +773,8 @@ interface DataGridProps {
   inexactTotalRowCountMode?: DataGridInexactTotalRowCountMode;
   paginationTotalRowCount?: number;
   paginationEnabled?: boolean;
+  /** Independent local navigation for a read-only comparison grid. */
+  loadedPageStride?: number;
   loadAllRowsEnabled?: boolean;
   totalRowCountLoading?: boolean;
   pageJumpProgress?: QueryPageJumpProgress;
@@ -4547,7 +4549,7 @@ watch(loadAllRowsActive, (active) => {
   }
 });
 const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
-const browsingLoadedView = computed(() => loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0);
+const browsingLoadedView = computed(() => !!props.loadedPageStride || (loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0));
 function revealLoadedViewRow(index: number) {
   if (!browsingLoadedView.value || props.loading || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
   loadedViewRow.value = index;
@@ -20497,10 +20499,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </div>
       <LoadedViewPager
-        v-if="browsingLoadedView && paginationEnabled && !paginationBlocked && !showTranspose && !infiniteScrollLoading && !loading"
+        v-if="browsingLoadedView && (paginationEnabled || loadedPageStride) && !paginationBlocked && !showTranspose && !infiniteScrollLoading && !loading"
         ref="loadedViewPager"
         :rows="displayRowCount"
-        :stride="loadedViewStride"
+        :stride="loadedPageStride || loadedViewStride"
         :active-row="loadedViewRow"
         :disabled="gridPaginationBusy || !!editingCell"
         @reveal="revealLoadedViewRow"

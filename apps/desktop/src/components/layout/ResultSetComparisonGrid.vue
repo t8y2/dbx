@@ -13,6 +13,7 @@ const props = defineProps<{
   database?: string;
   schema?: string;
   databaseType?: DatabaseType;
+  loadedPageStride?: number;
 }>();
 const queryStore = useQueryStore();
 const { t } = useI18n();
@@ -34,9 +35,11 @@ onMounted(async () => {
 <template>
   <div class="flex h-full min-w-0 flex-col overflow-hidden rounded-md border">
     <div class="flex shrink-0 items-center gap-2 border-b bg-muted/35 px-3 py-2">
-      <h3 class="min-w-0 flex-1 truncate text-sm font-medium" :title="item.label || item.title">
-        {{ t("tabs.resultN", { n: item.n }) }}<template v-if="item.label"> · {{ item.label }}</template>
-      </h3>
+      <slot name="header">
+        <h3 class="min-w-0 flex-1 truncate text-sm font-medium" :title="item.label || item.title">
+          {{ t("tabs.resultN", { n: item.n }) }}<template v-if="item.label"> · {{ item.label }}</template>
+        </h3>
+      </slot>
       <span class="shrink-0 text-xs text-muted-foreground">{{ t("tabs.batchLoadedRowCount") }} {{ result.rows.length.toLocaleString() }}</span>
     </div>
     <DataGrid
@@ -52,6 +55,7 @@ onMounted(async () => {
       :result-column-comments="metadata?.resultColumnComments"
       :result-column-type-labels="metadata?.resultColumnTypeLabels"
       :database-sort-enabled="false"
+      :loaded-page-stride="loadedPageStride"
       :pagination-enabled="false"
       :load-all-rows-enabled="false"
     />

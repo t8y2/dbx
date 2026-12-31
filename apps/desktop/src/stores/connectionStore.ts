@@ -7754,6 +7754,11 @@ export const useConnectionStore = defineStore("connection", () => {
       await loadTables(node.connectionId, node.database, node.schema, options);
     } else if ((node.type === "table" || node.type === "view" || node.type === "materialized_view") && node.connectionId && hasTreeNodeDatabaseContext(node)) {
       await loadTableGroups(node.connectionId, node.database, node.label, node.schema, node.id, node.catalog);
+    } else if (node.type === "package") {
+      await loadPackageMembers(node, options);
+    } else if (packageMemberGroupOwnerId(node)) {
+      // Xugu builds these local procedure/function groups from the parent request.
+      node.isExpanded = true;
     } else if (node.type === "type" && isXuguTypeMemberContainer(node, getConfig(node.connectionId || "")?.db_type)) {
       // Xugu object types expose attributes and methods through the scoped
       // completion endpoint. Do not route them through the generic custom-type
@@ -7823,7 +7828,7 @@ export const useConnectionStore = defineStore("connection", () => {
         }
         if (!isCurrent()) return;
         // These containers have prebuilt children and only toggle locally.
-        if (["package", "saved-sql-root", "saved-sql-folder", "type-attributes", "type-methods", "tablespace", "group-datafiles", "table-vgroup"].includes(child.type)) child.isExpanded = true;
+        if (["saved-sql-root", "saved-sql-folder", "type-attributes", "type-methods", "tablespace", "group-datafiles", "table-vgroup"].includes(child.type)) child.isExpanded = true;
       } else await loadTreeNodeChildren(child, options);
       if (!isCurrent()) return;
       await restoreExpandedChildren(child, expandedIds, options, isCurrent, workspace);

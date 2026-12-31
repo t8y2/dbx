@@ -4,13 +4,15 @@ import { expect, it, vi } from "vitest";
 import { useConnectionStore } from "../connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 
-const { listDatabases, loadSchemaCache, listSchemaInfos } = vi.hoisted(() => ({
+const { completionAssistantSearch, listDatabases, loadSchemaCache, listSchemaInfos } = vi.hoisted(() => ({
+  completionAssistantSearch: vi.fn(),
   listDatabases: vi.fn(),
   loadSchemaCache: vi.fn(),
   listSchemaInfos: vi.fn(),
 }));
 vi.mock("@/lib/backend/api", async (load) => ({
   ...(await load<typeof import("@/lib/backend/api")>()),
+  completionAssistantSearch,
   listDatabases,
   loadSchemaCache,
   listSchemaInfos,
@@ -110,4 +112,28 @@ it("expands local descendants without issuing another metadata query", async () 
   expect(node.children[0]!.isExpanded).toBe(true);
   expect(node.children[0]!.children![0]!.isExpanded).toBe(true);
   expect(listSchemaInfos).not.toHaveBeenCalled();
+});
+
+it.each(["oracle", "xugu"] as const)("loads %s package members on restore and expands local member groups without a second query", async (type) => {
+  setActivePinia(createPinia());
+  const store = useConnectionStore();
+  store.connections = [{ id: "c", name: "c", db_type: type, host: "localhost", port: 1234, username: "demo", password: "", read_only: false }];
+  store.connectedIds.add("c");
+  store.treeNodes = [{ id: "c", type: "connection", connectionId: "c", label: "c", isExpanded: true, children: [{ id: "pkg", type: "package", label: "PKG", connectionId: "c", database: "db", schema: "APP", children: [] }] }];
+  completionAssistantSearch.mockReset().mockResolvedValue({
+    candidates: [
+      { kind: "function", name: "READ" },
+      { kind: "procedure", name: "WRITE" },
+    ],
+  });
+  store.stageWorkspaceSidebar([["c", ["pkg", "pkg:members:procedures", "pkg:members:functions"]]]);
+  const node = store.treeNodes[0]!;
+  await store.restoreWorkspaceSidebar(node);
+  expect(completionAssistantSearch).toHaveBeenCalledOnce();
+  const pkg = node.children![0]!;
+  expect(pkg.isExpanded).toBe(true);
+  if (type === "xugu") {
+    expect(pkg.children).toHaveLength(2);
+    expect(pkg.children!.every((child) => child.isExpanded && child.children?.length === 1)).toBe(true);
+  } else expect(pkg.children?.map((child) => child.label)).toEqual(["READ", "WRITE"]);
 });

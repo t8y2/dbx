@@ -10,15 +10,33 @@ import { TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues"
 import { queryResultFailure } from "@/lib/query/queryResultError";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { ConnectionConfig, QueryResult } from "@/types/database";
 
 const props = defineProps<{ connection: ConnectionConfig; database: string; schema?: string; tableName: string }>();
 const { t } = useI18n();
 const store = useConnectionStore();
+const settings = useSettingsStore();
 const limit = 50;
 const result = shallowRef<QueryResult>();
 const loading = ref(false);
 const error = ref("");
+// 未指定模式时数据库按当前用户的搜索路径找表。无法确定命中的模式，就不向网格传递同库同表受保护字段的原值。
+const visibleResult = computed<QueryResult | undefined>(() => {
+  const page = result.value;
+  if (!page || props.schema || (props.connection.db_type !== "postgres" && props.connection.db_type !== "sqlserver")) return page;
+  const prefix = props.connection.id + "::" + props.database + "::";
+  const masks = Object.entries(settings.editorSettings.columnFormatters).filter(([key, formatter]) => formatter.kind === "mask" && key.startsWith(prefix));
+  if (!masks.length) return page;
+  const hidden = page.columns.map((column) => masks.some(([key]) => key.endsWith("::" + props.tableName + "::" + column)));
+  if (!hidden.some(Boolean)) return page;
+  return {
+    columns: page.columns,
+    rows: page.rows.map((row) => row.map((value, i) => (hidden[i] && value !== null ? "****" : value))),
+    affected_rows: page.affected_rows,
+    execution_time_ms: page.execution_time_ms,
+  };
+});
 const displayColumns = computed(() => result.value?.columns.map((sourceColumn) => ({ sourceColumn, sourceKey: props.tableName, tableName: props.tableName, database: props.database, schema: props.schema })));
 let disposed = false;
 let executionId: string | undefined;
@@ -81,10 +99,10 @@ onBeforeUnmount(() => {
   <div v-if="loading" class="p-3 text-sm text-muted-foreground" role="status">{{ t("common.loading") }}</div>
   <div v-else-if="error" class="overflow-auto whitespace-pre-wrap break-words p-3 text-sm text-destructive" role="alert">{{ error }}</div>
   <DataGrid
-    v-else-if="result"
+    v-else-if="visibleResult"
     class="min-h-0 flex-1"
     context="results"
-    :result="result"
+    :result="visibleResult"
     :database-type="connection.db_type"
     :connection-id="connection.id"
     :database="database"

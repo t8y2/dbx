@@ -62,6 +62,7 @@ import {
   isRefreshDataShortcut,
   isViewTableDdlShortcut,
 } from "@/lib/editor/keyboardShortcuts";
+import { nextActiveConnectionFilter } from "@/lib/sidebar/activeConnectionFilter";
 import { sidebarNodeSupportsDdlView } from "@/lib/sidebar/sidebarTreeDdlShortcut";
 import { DEFAULT_DATABASE_TREE_LABEL, hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
@@ -358,7 +359,7 @@ watch(
 );
 
 function toggleActiveConnectionFilter() {
-  showConnectedConnectionsOnly.value = !showConnectedConnectionsOnly.value && store.connectedIds.size > 0;
+  showConnectedConnectionsOnly.value = nextActiveConnectionFilter(showConnectedConnectionsOnly.value, store.connectedIds.size);
 }
 
 async function disconnectAllActiveConnections() {

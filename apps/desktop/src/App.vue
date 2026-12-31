@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dispatchActiveConnectionFilterShortcut } from "@/lib/sidebar/activeConnectionFilter";
 import { blockingDesktopAiRunsForUpdate } from "@/lib/ai/desktopAiRunRegistry";
 import { setupUpdatePreparation, prepareUpdateWithDraftRecovery, isUpdatePreparationActive, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { describeConfigUpdateBlock, type UpdateBlockingConfigState, type UpdateConfigTranslator } from "@/lib/app/updatePreparationSurfaces";
@@ -198,7 +199,6 @@ import {
   isFocusSqlEditorShortcut,
   isToggleAiPanelShortcut,
   isToggleSidebarShortcut,
-  isToggleActiveConnectionFilterShortcut,
   isToggleZenModeShortcut,
   isZoomInShortcut,
   isZoomOutShortcut,
@@ -5642,12 +5642,7 @@ async function handleKeydown(e: KeyboardEvent) {
   if (!showSettingsPage.value && !showPluginCenter.value && !showDriverStore.value) {
     const target = e.target instanceof Element ? e.target : null;
     const canUseShortcut = !target?.closest('[role="dialog"], [role="alertdialog"], input, textarea, [contenteditable="true"]:not(.cm-content)');
-    if (canUseShortcut && appSidebarRef.value && connectionStore.connectedIds.size && isToggleActiveConnectionFilterShortcut(e, shortcuts)) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!e.repeat) appSidebarRef.value.toggleActiveConnectionFilter();
-      return;
-    }
+    if (dispatchActiveConnectionFilterShortcut(e, shortcuts, connectionStore.connectedIds.size, appSidebarRef.value)) return;
     if (!e.repeat && canUseShortcut && isCommitTransactionShortcut(e, shortcuts) && contentAreaRef.value?.commitTransaction()) {
       e.preventDefault();
       e.stopPropagation();

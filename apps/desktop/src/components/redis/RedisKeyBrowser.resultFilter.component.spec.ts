@@ -2,7 +2,7 @@
 import { createPinia } from "pinia";
 import { TooltipProvider } from "reka-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createApp, h, nextTick, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import zhMessages from "@/i18n/locales/zh-CN";
 import { clearRedisKeyBrowserState, restoreRedisKeyBrowserState, saveRedisKeyBrowserState } from "@/lib/tabs/redisKeyBrowserStateCache";
@@ -73,13 +73,13 @@ function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function openBrowser() {
+async function openBrowser(active = ref(connectionId)) {
   const pinia = createPinia();
   const connections = useConnectionStore(pinia);
   connections.connections = [{ id: connectionId, name: "Temporary Redis", db_type: "redis", host: "localhost", port: 0 } as ConnectionConfig];
   connections.ensureConnected = vi.fn(async () => undefined);
   app = createApp({
-    render: () => h(TooltipProvider, {}, { default: () => h(RedisKeyBrowser, { connectionId, db: 0, stateKey, blockDangerousRedisCommands: true }) }),
+    render: () => h(TooltipProvider, {}, { default: () => h(RedisKeyBrowser, { connectionId: active.value, db: 0, stateKey, blockDangerousRedisCommands: true }) }),
   });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zh }, missingWarn: false, fallbackWarn: false }));
@@ -297,4 +297,16 @@ it.each([undefined, false, true])("defaults a new search to fuzzy and respects a
   button.click();
   await nextTick();
   expect(button.getAttribute("aria-pressed")).toBe(String(!(saved ?? true)));
+});
+
+it("restores the fuzzy default on an embedded connection switch, including when the previous key search was exact", async () => {
+  const active = ref(connectionId);
+  await openBrowser(active);
+  const button = () => document.querySelector(".redis-fuzzy-label")!.closest("button")!;
+  button().click();
+  await nextTick();
+  expect(button().getAttribute("aria-pressed")).toBe("false");
+  active.value = "another-redis";
+  await nextTick();
+  expect(button().getAttribute("aria-pressed")).toBe("true");
 });

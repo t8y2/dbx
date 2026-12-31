@@ -10404,7 +10404,7 @@ export default withEnglishFallback({
     sideBySideDiff: "Comparaison côte à côte",
     noRowOnSide: "Aucun enregistrement",
     rowScope: "Filtrer les différences et les lignes à synchroniser (facultatif)",
-    rowScopeHint: "Correspondance exacte dans les résultats de comparaison. Les lignes modifiées doivent correspondre des deux côtés. Le volume de données lues reste identique.",
+    rowScopeHint: "La limite de lignes s’applique aux correspondances exactes. Les lignes modifiées doivent correspondre des deux côtés.",
   },
   settings: {
     historyRetentionLimit: "Conservation de l'historique des requêtes",

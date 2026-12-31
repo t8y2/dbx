@@ -10144,7 +10144,7 @@ export default withEnglishFallback({
     keyColumnsPerTableHint: "Cada tabela mantém suas próprias colunas de comparação; as chaves primárias são usadas por padrão.",
     keyColumnsSelectTableHint: "Selecione primeiro as tabelas de origem",
     rowScope: "Filtrar diferenças e linhas a sincronizar",
-    rowScopeHint: "Correspondência exata nos resultados. Linhas alteradas devem corresponder nos dois lados. O volume de leitura não muda.",
+    rowScopeHint: "O limite de linhas se aplica às correspondências exatas. As linhas alteradas devem corresponder nos dois lados.",
     keyColumnsTargetMissingHint: "Não há tabela de destino com o mesmo nome, então não são necessárias colunas de comparação",
     ignoredColumns: "Colunas ignoradas",
     ignoredColumnsHint: "Diferenças de valores nessas colunas nunca marcam as linhas como modificadas",

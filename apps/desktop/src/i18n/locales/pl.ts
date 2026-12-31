@@ -9288,7 +9288,7 @@ export default withEnglishFallback({
     sideBySideDiff: "Porównanie obok siebie",
     noRowOnSide: "Brak rekordów",
     rowScope: "Filtruj różnice i wiersze do synchronizacji (opcjonalnie)",
-    rowScopeHint: "Dokładne dopasowanie w wynikach porównania. Zmienione wiersze muszą pasować po obu stronach. Ilość odczytywanych danych pozostaje bez zmian.",
+    rowScopeHint: "Limit wierszy dotyczy dokładnych dopasowań. Zmienione wiersze muszą pasować po obu stronach.",
   },
   settings: {
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",

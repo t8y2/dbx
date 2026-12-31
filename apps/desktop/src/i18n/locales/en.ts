@@ -11233,7 +11233,7 @@ export default {
     keyColumnsPerTableHint: "Each table keeps its own match columns; primary keys are used by default.",
     keyColumnsSelectTableHint: "Select source tables first",
     rowScope: "Filter differences and sync rows (optional)",
-    rowScopeHint: "Exact match on comparison results. Modified rows must match on both sides. The read volume is unchanged.",
+    rowScopeHint: "The row limit applies to exact matches. Modified rows must match on both sides.",
     keyColumnsTargetMissingHint: "No same-name target table, so no match columns are needed",
     ignoredColumns: "Ignored Columns",
     ignoredColumnsHint: "Value differences in these columns never mark rows as modified",

@@ -9241,7 +9241,7 @@ export default withEnglishFallback({
     sideBySideDiff: "Perbandingan Berdampingan",
     noRowOnSide: "Tidak ada catatan",
     rowScope: "Filter perbedaan dan baris yang akan disinkronkan (opsional)",
-    rowScopeHint: "Hanya hasil perbandingan yang cocok persis yang ditampilkan. Baris yang diubah harus cocok di kedua sisi. Volume data yang dibaca tetap sama.",
+    rowScopeHint: "Batas baris berlaku untuk kecocokan persis. Baris yang diubah harus cocok di kedua sisi.",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",

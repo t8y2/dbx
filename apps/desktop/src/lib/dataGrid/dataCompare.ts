@@ -81,6 +81,7 @@ export interface DataComparePreparation {
 }
 
 export interface DataCompareFromTablesOptions {
+  rowFilter?: DataCompareRowFilter;
   sourceConnectionId: string;
   sourceDatabase: string;
   sourceSchema: string;
@@ -118,6 +119,7 @@ export interface DataCompareMissingTargetOptions {
 }
 
 export interface DataCompareFromTablesPreparation extends DataComparePreparation {
+  verificationMethod?: string;
   preSyncStatements: string[];
   sourceRowCount: number;
   targetRowCount: number;

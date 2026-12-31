@@ -8490,7 +8490,7 @@ export default withEnglishFallback({
     sideBySideDiff: "Yan-yana müqayisə",
     noRowOnSide: "Qeyd yoxdur",
     rowScope: "Fərqləri və sinxronlaşdırılacaq sətirləri filtrlə (istəyə bağlı)",
-    rowScopeHint: "Müqayisə nəticələrində dəqiq uyğunluq axtarılır. Dəyişdirilmiş sətirlər hər iki tərəfdə uyğun gəlməlidir. Oxunan məlumatların həcmi dəyişmir.",
+    rowScopeHint: "Sətir limiti dəqiq uyğunluqlara tətbiq olunur. Dəyişən sətirlər hər iki tərəfdə uyğun olmalıdır.",
   },
   settings: {
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",

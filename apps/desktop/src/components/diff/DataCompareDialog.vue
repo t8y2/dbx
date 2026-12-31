@@ -20,6 +20,7 @@ import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import {
   auditColumnCandidates,
+  intersectCompareColumns,
   ignoredColumnsWithoutMatch,
   inferCompareKeyColumns,
   normalizeKeyColumns,
@@ -248,6 +249,27 @@ const keyColumnRows = computed<KeyColumnRow[]>(() =>
 const rowFilterColumn = ref("");
 const rowFilterValue = ref("");
 const singleKeyColumnRow = computed(() => (selectedSourceTableNames.value.length === 1 ? keyColumnRows.value[0] : undefined));
+const filterTargetColumns = shallowRef<CompareKeyColumnOption[]>([]);
+watch(
+  () => [targetConnectionId.value, targetDatabase.value, targetSchema.value, singleKeyColumnRow.value?.matched ? compareTasksPreview.value[0]?.targetTable : ""] as const,
+  async ([id, database, schema, table], _, onCleanup) => {
+    filterTargetColumns.value = [];
+    if (!id || !database || !schema || !table) return;
+    let stale = false;
+    onCleanup(() => {
+      stale = true;
+    });
+    try {
+      const columns = (await tableReads.getColumns(id, database, schema, table)) as CompareKeyColumnOption[];
+      if (!stale) filterTargetColumns.value = columns;
+    } catch {
+      // A metadata failure must not silently widen a restored comparison.
+      // Leave the stale scope visible and allow explicitly clearing it.
+    }
+  },
+  { immediate: true },
+);
+const filterColumns = computed(() => (singleKeyColumnRow.value?.matched ? intersectCompareColumns(columnsForTable(singleKeyColumnRow.value.table), filterTargetColumns.value).sourceColumns : []));
 /**
  * A single-table compare whose target table exists but whose match columns are
  * unknown: primary key inference found nothing and the user has not picked
@@ -271,7 +293,7 @@ const canCompare = computed(
     targetConnectionId.value &&
     targetDatabase.value &&
     targetSchema.value &&
-    (!rowFilterColumn.value || (singleKeyColumnRow.value?.matched && rowFilterValue.value.length > 0)) &&
+    (!rowFilterColumn.value || (filterColumns.value.includes(rowFilterColumn.value) && rowFilterValue.value.length > 0)) &&
     !singleTableNeedsKeyColumns.value,
 );
 const detailPreviewLimitNumber = computed(() => Number(detailPreviewLimit.value) || PREVIEW_LIMIT_OPTIONS[1]);
@@ -1695,10 +1717,11 @@ onBeforeUnmount(() => {
               <div class="text-[11px]" data-key-column-hint :class="singleKeyColumnRow.error || singleKeyColumnRow.status === 'missing' ? 'text-destructive' : 'text-muted-foreground'">
                 {{ singleKeyColumnRow.hint }}
               </div>
-              <div v-if="singleKeyColumnRow.matched" class="flex flex-wrap items-center gap-2 text-xs">
+              <div v-if="singleKeyColumnRow.matched || rowFilterColumn" class="flex flex-wrap items-center gap-2 text-xs">
                 <select v-model="rowFilterColumn" class="h-7 rounded border bg-background" :disabled="comparing || executionLocked" :aria-label="t('dataCompare.rowScope')">
                   <option value="">{{ t("dataCompare.rowScope") }}</option>
-                  <option v-for="column in columnsForTable(singleKeyColumnRow.table)" :key="column.name" :value="column.name">{{ column.name }}</option>
+                  <option v-if="rowFilterColumn && !filterColumns.includes(rowFilterColumn)" disabled :value="rowFilterColumn">{{ rowFilterColumn }} · {{ t("dataCompare.noCommonColumns") }}</option>
+                  <option v-for="column in filterColumns" :key="column" :value="column">{{ column }}</option>
                 </select>
                 <template v-if="rowFilterColumn">
                   <span>=</span>

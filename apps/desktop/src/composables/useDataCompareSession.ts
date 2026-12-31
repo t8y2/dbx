@@ -404,7 +404,10 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
           if (missingKeys.length > 0) throw new Error(compareErrorMessage(dependencies, "missingKeyColumns", missingKeys.join(", ")));
           if (columns.length === 0) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
 
+          const filterColumn = input.rowFilter && matchColumnNameIgnoreCase(input.rowFilter.column, columns);
+          if (input.rowFilter && !filterColumn) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
           const preparation = await api.prepareDataCompareFromTables({
+            ...(input.rowFilter && filterColumn ? { rowFilter: { ...input.rowFilter, column: filterColumn } } : {}),
             sourceConnectionId: input.sourceConnectionId,
             sourceDatabase: input.sourceDatabase,
             sourceSchema: input.sourceSchema,
@@ -426,11 +429,14 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             sourceColumns: matched.sourceColumns,
           });
           keyColumns = canonicalKeyColumns;
-          if (input.rowFilter) {
-            const column = matchColumnNameIgnoreCase(input.rowFilter.column, columns);
-            if (!column) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
-            const filtered = filterDataCompareResult(preparation, { ...input.rowFilter, column });
+          if (input.rowFilter && filterColumn) {
+            const filtered = filterDataCompareResult(preparation, { ...input.rowFilter, column: filterColumn });
             if (!filtered) throw new Error(compareErrorMessage(dependencies, "incomplete"));
+            // An old backend can return a complete unscoped diff, but its
+            // ignored-only total includes rows outside the requested scope.
+            if (preparation.verificationMethod === "filtered_full_compare") {
+              filtered.ignoredOnlyCount = preparation.result.ignoredOnlyCount;
+            }
             preparation.result = filtered;
           }
           results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));

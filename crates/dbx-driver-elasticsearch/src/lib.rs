@@ -1300,14 +1300,15 @@ async fn es_send_page(
     }
 
     let response: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
-    let hits = response.pointer("/hits/hits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    // 分页只需要条数和末条排序值，借用命中列表，避免再复制整页文档。
+    let hits = response.pointer("/hits/hits").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     // `!hits.is_empty()` 不能省：`LIMIT 0` 时 `0 == 0` 会让空页被当成满页，
     // offset 模式下就会不断吐出停在同一个 from 上的游标，翻页永远结束不了。
     let is_full_page = !hits.is_empty() && hits.len() == page.size;
-    let last_sort = hits.last().and_then(|hit| hit.get("sort").and_then(serde_json::Value::as_array).cloned());
 
     let (current_mode, next_mode) = match &page.mode {
         EsPageMode::Pit { pit_id, keep_alive, search_after } => {
+            let last_sort = hits.last().and_then(|hit| hit.get("sort")).and_then(Value::as_array).cloned();
             // 每次响应都可能给出新的 pit_id，必须跟着换，否则续页会用到过期的。
             let pit_id = response
                 .get("pit_id")
@@ -1370,7 +1371,8 @@ async fn es_send_page(
             _ => {}
         }
     }
-    let active_cursor = if next_cursor.is_some() || is_continuation { Some(encode(current_mode)?) } else { None };
+    // 有下一页时调用方直接用下一页游标清理快照，末页才需单独保留最新的会话标识。
+    let active_cursor = if is_continuation && next_cursor.is_none() { Some(encode(current_mode)?) } else { None };
 
     Ok(EsPageOutcome { status: status.as_u16(), response, next_cursor, active_cursor })
 }
@@ -4415,6 +4417,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn browser_keeps_nested_sources_and_pages_from_the_last_hit_sort() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = json!({
+            "pit_id": "pit-2",
+            "hits": {"total": 3, "hits": [
+                {"_id": "a", "_source": {"tags": [{"v": 1}]}, "sort": ["a", 1]},
+                {"_id": "b", "_source": {"tags": [{"v": 9007199254740993_u64}]}, "sort": ["b", 2]}
+            ]}
+        });
+        let last = json!({"hits": {"total": 3, "hits": [{"_id": "c", "_source": {}, "sort": ["c", 3]}]}});
+        let server = serve_responses(
+            listener,
+            vec![(200, r#"{"id":"pit-1"}"#.into()), (200, first.to_string()), (200, last.to_string())],
+        )
+        .await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let first = super::find_documents_with_cursor(&client, "products", 2, None, None, None).await.unwrap();
+        assert_eq!(first.documents[0]["tags"][0]["v"], 1);
+        assert_eq!(first.documents[1]["tags"][0]["v"], 9007199254740993_u64);
+        assert!(first.raw_documents.unwrap()[1].contains("9007199254740993"));
+
+        let cursor = first.next_cursor.unwrap();
+        let last = super::find_documents_with_cursor(&client, "products", 2, None, None, Some(&cursor)).await.unwrap();
+        assert_eq!(last.documents[0]["_id"], "c");
+        assert!(last.next_cursor.is_none());
+        let requests = server.await.unwrap();
+        let body: serde_json::Value = serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["pit"]["id"], "pit-2");
+        assert_eq!(body["search_after"], json!(["b", 2]));
+    }
+
+    #[tokio::test]
     async fn pit_search_uses_global_endpoint_and_latest_pit_id() {
         use tokio::io::AsyncWriteExt;
 
@@ -4865,6 +4900,31 @@ mod tests {
         // 传输层失败换个分页方式也送不到，只会让用户多等一倍。
         assert!(error.starts_with("Elasticsearch request failed:"), "{error}");
         assert!(client.supports_pit_search(), "transport failures must not downgrade the connection");
+    }
+
+    #[tokio::test]
+    async fn paged_search_only_retains_a_cleanup_cursor_for_the_last_page() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = json!({"pit_id": "pit-2", "hits": {"hits": [{"sort": [7]}]}});
+        let last = json!({"pit_id": "pit-3", "hits": {"hits": []}});
+        let server = serve_responses(listener, vec![(200, first.to_string()), (200, last.to_string())]).await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let page = super::EsPageCursor {
+            index: "products".into(),
+            body: json!({}),
+            size: 1,
+            mode: super::EsPageMode::Pit { pit_id: "pit-1".into(), keep_alive: "1m".into(), search_after: vec![] },
+        };
+
+        let full = super::es_send_page(&client, &page, false).await.map_err(String::from).unwrap();
+        assert!(full.active_cursor.is_none());
+        let next = super::decode_es_search_cursor(&full.next_cursor.unwrap()).unwrap();
+        let super::EsSearchCursor::Page(page) = next else { panic!("expected page cursor") };
+        let last = super::es_send_page(&client, &page, true).await.map_err(String::from).unwrap();
+        assert!(last.next_cursor.is_none());
+        assert!(last.active_cursor.unwrap().contains("pit-3"));
+        server.await.unwrap();
     }
 
     #[tokio::test]

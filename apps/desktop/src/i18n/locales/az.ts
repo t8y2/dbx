@@ -5130,6 +5130,10 @@ export default withEnglishFallback({
     noInstalled: "Heç bir genişləndirmə quraşdırılmayıb.",
   },
   processList: {
+    activeSql: "Yalnız aktiv SQL",
+    stateTime: "Cari vəziyyətin müddəti",
+    queryTime: "Sorğunun müddəti",
+    lockWaitOnly: "Yalnız kilid gözləyənlər",
     batchCancel: "Seçilmiş sorğuları ləğv et ({count})",
     batchNeedsSession: "Cari sessiya məlum deyil. Yeniləyin və yenidən cəhd edin.",
     selectAll: "Cari filtrdə yüklənmiş uyğun sessiyaları seç",

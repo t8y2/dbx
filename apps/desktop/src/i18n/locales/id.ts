@@ -5479,6 +5479,10 @@ export default withEnglishFallback({
     noInstalled: "Belum ada ekstensi yang terinstal.",
   },
   processList: {
+    activeSql: "Hanya SQL aktif",
+    stateTime: "Durasi status saat ini",
+    queryTime: "Durasi kueri",
+    lockWaitOnly: "Hanya yang menunggu kunci",
     transactionTitle: "Transaksi Aktif",
     transactionScope: "Hanya SYSDBA. Membaca transaksi aktif dari SYSTEM; sesi yang idle tidak ditampilkan.",
     transactionRequiresSysdba: "Manajemen transaksi Xugu memerlukan koneksi SYSDBA untuk melakukan kueri ke SYSTEM. Hak DBA pada database bisnis tidak setara dengan SYSDBA.",

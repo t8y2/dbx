@@ -130,7 +130,14 @@ pub struct DroppedFilePreviewSqlOptions {
 /// The SQL editor also accepts MySQL and PostgreSQL DML for estimated plans.
 /// Plugins and agents keep the narrower policy of `build_explain_sql`.
 pub fn build_editor_explain_sql(options: ExplainSqlOptions) -> ExplainSqlBuildResult {
-    let strategy = if options.database_type == Some(DatabaseType::Goldendb) {
+    let strategy = if options.database_type == Some(DatabaseType::Spark) {
+        // The SQL editor accepts Spark's native multi-line text plans.
+        Some(EstimatedPlanStrategy {
+            sql_generation: EstimatedPlanSqlGeneration::Plain,
+            acquisition: EstimatedPlanAcquisition::GeneratedSql,
+            format: EstimatedPlanFormat::Text,
+        })
+    } else if options.database_type == Some(DatabaseType::Goldendb) {
         // GoldenDB's editor displays the original EXPLAIN rows, including shard routing.
         Some(EstimatedPlanStrategy {
             sql_generation: EstimatedPlanSqlGeneration::Plain,
@@ -179,7 +186,7 @@ fn build_explain_sql_with_strategy(
         Some(db @ (DatabaseType::Mysql | DatabaseType::Postgres)) if editor => {
             is_safe_editor_explain_sql(&source, db, options.analyze == Some(true))
         }
-        Some(db @ DatabaseType::Goldendb) => {
+        Some(db @ (DatabaseType::Goldendb | DatabaseType::Spark)) => {
             let leading = strip_sql_comments(&source).trim_start().to_ascii_lowercase();
             options.analyze != Some(true)
                 && ["select", "with"].iter().any(|keyword| starts_with_explain_keyword_boundary(&leading, keyword))
@@ -1929,6 +1936,26 @@ mod tests {
         ] {
             assert!(is_oracle_proven_read_only_statement(sql), "expected proven: {sql}");
         }
+    }
+
+    #[test]
+    fn spark_editor_explain_only_builds_a_single_plain_query_plan() {
+        let build = |sql: &str, analyze| {
+            build_editor_explain_sql(ExplainSqlOptions {
+                database_type: Some(DatabaseType::Spark),
+                sql: sql.to_string(),
+                format: Some(ExplainFormat::Json),
+                analyze,
+            })
+        };
+        for sql in ["SELECT * FROM t", "WITH t AS (SELECT 1) SELECT * FROM t"] {
+            let plan = build(&format!("{sql};"), None);
+            assert_eq!(plan.sql, Some(format!("EXPLAIN {sql}")));
+        }
+        for sql in ["DELETE FROM t", "SELECT 1; SELECT 2", "EXPLAIN SELECT 1"] {
+            assert_eq!(build(sql, None).reason.as_deref(), Some("unsafe"));
+        }
+        assert_eq!(build("SELECT 1", Some(true)).reason.as_deref(), Some("unsafe"));
     }
 
     #[test]

@@ -56,7 +56,7 @@ function editor(prefix: string, selected = "", multiline = true, suffix = "", st
     toggleLineComment: vi.fn(),
     toggleBlockComment: vi.fn(),
   });
-  return { paste: actions.pasteClipboardAsSqlInCondition, view, settingsStore, state: () => state };
+  return { paste: actions.pasteClipboardAsSqlInCondition, restore: actions.pasteClipboardSqlRestoringSource, view, settingsStore, state: () => state };
 }
 it("keeps one line by default and transfers the preference through editor drafts", () => {
   const base = editorSettingsDraftFromSettings(DEFAULT_EDITOR_SETTINGS);
@@ -67,6 +67,13 @@ it("keeps one line by default and transfers the preference through editor drafts
   const transfer = parseSettingsTransferFile(serializeSettingsTransfer(updated));
   expect(transfer.ok && transfer.value.editorSettings.multilineInListPaste).toBe(true);
   expect(normalizeEditorSettings({}).multilineInListPaste).toBe(false);
+});
+
+it("keeps source restoration independent from the multiline IN paste action", async () => {
+  const e = editor("SELECT * FROM t WHERE ");
+  vi.mocked(readTextFromClipboard).mockResolvedValueOnce("age <![CDATA[>=]]> 18 AND id IN (1, 2)");
+  await e.restore();
+  expect(e.state().doc.toString()).toBe("SELECT * FROM t WHERE age >= 18 AND id IN (1, 2)");
 });
 
 it("inserts a foldable list, preserving quoted commas, quotes, whitespace and NULL", async () => {

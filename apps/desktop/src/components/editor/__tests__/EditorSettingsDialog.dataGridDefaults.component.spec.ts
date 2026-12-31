@@ -5,6 +5,10 @@ import { createI18n } from "vue-i18n";
 import { expect, it, vi } from "vitest";
 import EditorSettingsDialog from "../EditorSettingsDialog.vue";
 
+// 重置设置草稿无需加载连接和查询会话。
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [] }) }));
+vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tabs: [] }) }));
+
 vi.mock("@/lib/backend/api", async (load) => ({
   ...(await load<typeof import("@/lib/backend/api")>()),
   listPlugins: async () => [],

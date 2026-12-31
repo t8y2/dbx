@@ -2971,9 +2971,15 @@ pub fn parse_command_argv_strings(command_text: &str) -> Result<Vec<String>, Str
 }
 
 pub fn classify_command(command: &str) -> RedisCommandSafety {
+    classify_command_with_args(command, &[])
+}
+
+fn classify_command_with_args(command: &str, args: &[Vec<u8>]) -> RedisCommandSafety {
     // Read access is an explicit allowlist. Commands added by a newer Redis
     // version, module, or proxy remain high-risk until DBX reviews them.
     match command.to_ascii_uppercase().as_str() {
+        // 只允许默认采样的单键查询，不能放开整个 MEMORY 命令族或接受 SAMPLES 0 全量遍历。
+        "MEMORY" if matches!(args, [usage, _] if usage.eq_ignore_ascii_case(b"USAGE")) => RedisCommandSafety::Allowed,
         "BITCOUNT"
         | "BITFIELD_RO"
         | "BITPOS"
@@ -3357,7 +3363,7 @@ where
             "MONITOR requires a dedicated streaming connection; run MONITOR alone in the query editor".to_string()
         );
     }
-    let safety = classify_command(&command);
+    let safety = classify_command_with_args(&command, &argv[1..]);
     if !skip_safety_check && safety == RedisCommandSafety::Blocked {
         return Err(format!("Redis command is blocked for safety: {command}"));
     }
@@ -13237,6 +13243,36 @@ mod tests {
         assert!(last_cmd.ends_with(b"$5\r\n\xe4\xb8\xad\\n\r\n"), "must send exact bytes for 中\\n");
         assert!(!con.keys.contains(&key_zhong_n), "中\\n key must be deleted");
         assert!(con.keys.contains(&key_zhong_nl), "中<newline> key must NOT be deleted");
+    }
+
+    #[tokio::test]
+    async fn redis_memory_usage_only_accepts_a_single_binary_key() {
+        let mut con = FakeRedisConnection::new(vec![RedisRawValue::Int(4096), RedisRawValue::Nil]);
+        let result = super::execute_command(&mut con, r#"memory USAGE "a\x00 b""#, false).await.unwrap();
+        assert_eq!(result.safety, RedisCommandSafety::Allowed);
+        assert_eq!(result.value, 4096);
+        assert_eq!(con.commands, ["*3\r\n$6\r\nMEMORY\r\n$5\r\nUSAGE\r\n$4\r\na\0 b\r\n"]);
+        let expired = super::execute_command(&mut con, "MEMORY uSaGe expired", false).await.unwrap();
+        assert!(expired.value.is_null());
+    }
+
+    #[tokio::test]
+    async fn redis_memory_usage_keeps_other_subcommands_and_sample_overrides_blocked() {
+        let mut con = FakeRedisConnection::new(Vec::new());
+        assert_eq!(classify_command("MEMORY"), RedisCommandSafety::Blocked);
+        for command in [
+            "MEMORY",
+            "MEMORY STATS",
+            "MEMORY PURGE",
+            "MEMORY USAGE",
+            "MEMORY USAGE key SAMPLES 0",
+            "MEMORY USAGE key extra",
+            "MEMORY USAGE key\nFLUSHDB",
+            "CLIENT LIST",
+        ] {
+            assert!(super::execute_command(&mut con, command, false).await.is_err(), "{command}");
+        }
+        assert!(con.commands.is_empty());
     }
 
     #[tokio::test]

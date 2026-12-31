@@ -8346,6 +8346,17 @@ enum DelimitedStreamMessage {
     Done,
 }
 
+fn delimited_batch_target_bytes(db_type: &DatabaseType, default_batch_size: usize) -> usize {
+    // Oracle 的行数上限无法约束宽行的内存占用，解析队列也需要按字节提前交付整行。
+    if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        || default_batch_size > DEFAULT_BATCH_SIZE
+    {
+        ROW_BATCH_TARGET_BYTES
+    } else {
+        usize::MAX
+    }
+}
+
 fn stream_delimited_rows_to_channel(
     path: &str,
     source_format: TableImportSourceFormat,
@@ -9371,8 +9382,7 @@ where
         let path = request.file_path.clone();
         let producer_options = streaming_options.clone();
         // Limit buffered data for the larger defaults without changing other targets' batch boundaries.
-        let target_batch_bytes =
-            if default_batch_size > DEFAULT_BATCH_SIZE { ROW_BATCH_TARGET_BYTES } else { usize::MAX };
+        let target_batch_bytes = delimited_batch_target_bytes(db_type, default_batch_size);
         let producer = tokio::task::spawn_blocking(move || {
             stream_delimited_rows_to_channel(
                 &path,
@@ -12816,6 +12826,47 @@ second</t></si>
         assert!(bytes_read.windows(2).all(|window| window[0] <= window[1]));
         assert!(bytes_read.last().copied().unwrap_or_default() <= bytes.len() as u64);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn oceanbase_oracle_delimited_batches_share_oracle_byte_target() {
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let default = default_import_batch_size(&db_type, None);
+            assert_eq!(delimited_batch_target_bytes(&db_type, default), ROW_BATCH_TARGET_BYTES);
+            assert_eq!(effective_import_batch_size(&db_type, 50), 50);
+        }
+        assert_eq!(delimited_batch_target_bytes(&DatabaseType::Sqlite, DEFAULT_BATCH_SIZE), usize::MAX);
+    }
+
+    #[test]
+    fn oracle_delimited_batches_bound_wide_rows_without_losing_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.csv");
+        let payload = "x".repeat(ROW_BATCH_TARGET_BYTES / 2);
+        std::fs::write(&path, format!("id,payload\n1,{payload}\n2,{payload}\n3,end\n")).unwrap();
+        let batch_size = default_import_batch_size(&DatabaseType::Oracle, None);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(5);
+        stream_delimited_rows_to_channel(
+            path.to_str().unwrap(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions::default(),
+            batch_size,
+            delimited_batch_target_bytes(&DatabaseType::Oracle, batch_size),
+            sender,
+        )
+        .unwrap();
+        let batches = std::iter::from_fn(|| receiver.blocking_recv())
+            .filter_map(|message| match message.unwrap() {
+                DelimitedStreamMessage::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].len(), 2);
+        assert_eq!(batches[0][0][0], "1");
+        assert_eq!(batches[0][1][0], "2");
+        assert_eq!(batches[0][1][1], payload);
+        assert_eq!(batches[1], vec![vec![serde_json::json!("3"), serde_json::json!("end")]]);
     }
 
     #[test]

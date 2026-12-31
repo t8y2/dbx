@@ -148,7 +148,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, parseSapHanaUrlParameters, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
 import { JDBCX_DEFAULT_URL, JDBCX_DRIVER_PROFILE, JDBCX_JDBC_DRIVER_CLASS, ensureJdbcxRuntimeDrivers, isJdbcxRuntimeBundle, isJdbcxRuntimePath, jdbcxHighPrivilegeExtensionsEnabled, setJdbcxHighPrivilegeExtensionsEnabled } from "@/lib/database/jdbcxBuiltinDriver";
@@ -245,7 +245,7 @@ import CloudflareD1ConnectionFields from "@/components/connection/CloudflareD1Co
 import SpannerConnectionFields from "@/components/connection/SpannerConnectionFields.vue";
 import { oceanbaseModeConnectionPatch, oceanbaseSubModeFromConfig } from "@/lib/database/oceanbaseConnectionMode";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
+import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, impalaSessionAuth, setImpalaLdap, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
 import { hasCloudflareD1Credentials, isCloudflareD1Connection, normalizeCloudflareD1Connection } from "@/lib/connection/cloudflareD1";
 import { hasSpannerResourcePath, isSpannerConnection, normalizeSpannerConnection } from "@/lib/connection/spannerResourcePath";
 import {
@@ -1034,6 +1034,14 @@ const activeJdbcProductMode = computed(() => {
   return profile ? jdbcProductMode(profile, jdbcProductConnectionMode.value) : undefined;
 });
 const hiveAuthMode = ref<HiveKerberosAuthMode>("none");
+const impalaAuth = computed(() => (form.value.db_type === "impala" ? impalaSessionAuth(form.value.url_params) : undefined));
+const impalaLdapSelected = computed(() => hiveAuthMode.value === "none" && !!impalaAuth.value?.ldap);
+function selectHivePasswordMode(ldap: boolean) {
+  if (impalaAuth.value && (ldap || impalaAuth.value.ldap || hiveAuthMode.value === "kerberos")) {
+    applyConnectionParameters(setImpalaLdap(form.value.url_params, ldap));
+  }
+  hiveAuthMode.value = "none";
+}
 const hivePrincipal = ref("");
 const hiveKrb5ConfPath = ref("");
 const hiveJaasConfigPath = ref("");
@@ -3710,7 +3718,9 @@ watch(
   { immediate: true },
 );
 
+const hanaTenantFromParams = computed(() => form.value.db_type === "saphana" && parseSapHanaUrlParameters(form.value.url_params).hasDatabaseName);
 const databaseLabel = computed(() => {
+  if (form.value.db_type === "saphana") return t("connection.sapHanaTenant");
   if (form.value.db_type === "oracle" && form.value.oracle_connection_type === "tns") return t("connection.oracleTnsAlias");
   if (form.value.db_type === "oracle") return t("connection.serviceName");
   if (form.value.db_type === "influxdb" && influxDbVersion.value === "2") return "Bucket";
@@ -4778,7 +4788,7 @@ const configuredDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => {
     db_type: form.value.db_type,
     driver_label: form.value.driver_label,
   });
-  return normalizeDatabaseConnectionInfo(undefined, productName, form.value.database) ?? null;
+  return normalizeDatabaseConnectionInfo(undefined, productName, configuredCurrentDatabase(form.value)) ?? null;
 });
 const visibleDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value ?? configuredDatabaseInfo.value);
 const databaseInfoVerified = computed(() => !!visibleTestDatabaseInfo.value || !!visibleSavedDatabaseInfo.value);
@@ -10432,7 +10442,10 @@ function openExternalUrl(url: string) {
 
                     <div v-if="form.db_type !== 'hbase' && form.db_type !== 'meilisearch' && form.db_type !== 'solr' && form.db_type !== 'spanner'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ databaseLabel }}</Label>
-                      <Input v-model="form.database" class="col-span-3" :placeholder="databasePlaceholder" />
+                      <Input v-model="form.database" class="col-span-3" :placeholder="databasePlaceholder" :disabled="hanaTenantFromParams" :aria-describedby="form.db_type === 'saphana' ? 'hana-tenant-hint' : undefined" />
+                      <p v-if="form.db_type === 'saphana'" id="hana-tenant-hint" class="col-start-2 col-span-3 text-xs text-muted-foreground">
+                        {{ hanaTenantFromParams ? t("connection.sapHanaTenantOverride") : t("connection.sapHanaTenantHint") }}
+                      </p>
                     </div>
 
                     <div v-if="form.db_type === 'cnosdb'" class="grid grid-cols-4 items-center gap-4">
@@ -10563,9 +10576,25 @@ function openExternalUrl(url: string) {
                     <template v-if="usesHiveKerberosParams(form.db_type)">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.hiveAuthMode") }}</Label>
-                        <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
-                          <button type="button" class="h-7 rounded-sm px-3 text-sm transition-colors" :class="hiveAuthMode === 'none' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="hiveAuthMode === 'none'" @click="hiveAuthMode = 'none'">
+                        <div class="col-span-3 grid h-8 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5" :class="impalaAuth ? 'grid-cols-3' : 'grid-cols-2'">
+                          <button
+                            type="button"
+                            class="h-7 rounded-sm px-3 text-sm transition-colors"
+                            :class="hiveAuthMode === 'none' && !impalaLdapSelected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                            :aria-pressed="hiveAuthMode === 'none' && !impalaLdapSelected"
+                            @click="selectHivePasswordMode(false)"
+                          >
                             {{ t("connection.hiveAuthNone") }}
+                          </button>
+                          <button
+                            v-if="impalaAuth"
+                            type="button"
+                            class="h-7 rounded-sm px-3 text-sm transition-colors"
+                            :class="impalaLdapSelected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                            :aria-pressed="impalaLdapSelected"
+                            @click="selectHivePasswordMode(true)"
+                          >
+                            LDAP
                           </button>
                           <button
                             type="button"
@@ -10578,6 +10607,7 @@ function openExternalUrl(url: string) {
                           </button>
                         </div>
                       </div>
+                      <p v-if="hiveAuthMode === 'none' && impalaAuth?.jdbcAuthMechOnly" class="text-xs text-muted-foreground">{{ t("connection.impalaLdapHint") }}</p>
 
                       <template v-if="hiveAuthMode === 'kerberos'">
                         <div class="grid grid-cols-4 items-center gap-4">

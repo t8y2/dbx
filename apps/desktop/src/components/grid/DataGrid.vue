@@ -171,6 +171,7 @@ import {
   isClickHouseExistingRowReadonlyColumn,
   isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
+  isKnownBaseTableType,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
   isTdengineExistingRowReadonlyColumn,
@@ -180,6 +181,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { resultFilterDraftSource, resultFilterDraftSql } from "@/lib/dataGrid/resultFilterDraft";
 import { clickHouseResultFilterSource } from "@/lib/dataGrid/clickHouseResultFilterSql";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
@@ -218,6 +220,7 @@ import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
   BinaryCellImportTooLargeError,
+  MAX_BINARY_CELL_IMPORT_BYTES,
   binaryCellBytesToHexValue,
   binaryCellDisplayText,
   binaryCellDownloadFileName,
@@ -233,6 +236,7 @@ import {
   isBinaryCellColumnType,
   isBinaryColumnFormat,
   isOpaqueAggregateStateColumnType,
+  isOracleBlobCell,
   mergeOpaqueReadonlyColumnIndexes,
   openBinaryCellFile,
   parseBinaryCellBytes,
@@ -255,7 +259,18 @@ import {
 } from "@/lib/dataGrid/dataGridDetail";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
-import { applyColumnFormatter, DataGridDateTimePatterns, displayTimeZoneOption, formatIoTDBTimestampEditorValue, iotdbTimestampFractionDigits, iotdbTimestampPrecision, parseIoTDBTimestampEditorValue, resolveColumnFormatter, type ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
+import {
+  applyColumnFormatter,
+  DataGridDateTimePatterns,
+  displayTimeZoneOption,
+  formatIoTDBTimestampEditorValue,
+  iotdbTimestampFractionDigits,
+  iotdbTimestampPrecision,
+  parseIoTDBTimestampEditorValue,
+  resolveColumnFormatter,
+  withNumberGrouping,
+  type ColumnFormatterConfig,
+} from "@/lib/dataGrid/columnFormatter";
 import { temporalCellEditorConfig, type TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
 import {
   BOOLEAN_CELL_EDITOR_VALUES,
@@ -788,6 +803,7 @@ interface DataGridProps {
   exportSql?: string;
   pageSql?: string;
   onExecuteSql?: (sql: string) => Promise<void>;
+  onEditResultFilter?: (sql: string) => void;
   onExecuteResultFilter?: (sql: string) => void;
   fullExportResult?: (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void) => Promise<QueryResult | undefined>;
   captureFullExportResult?: UseDataGridExportOptions["captureFullExportResult"];
@@ -3574,12 +3590,9 @@ function measureColumnHeaderMetadata(column: string, actualColIdx: number | unde
 }
 
 let columnFormatterForWidth: ((columnIndex: number) => ColumnFormatterConfig | undefined) | undefined;
-const groupedNumberDisplay: ColumnFormatterConfig = { kind: "number", useGrouping: true };
 
 function displayColumnFormatter(columnIndex: number, configured: ColumnFormatterConfig | undefined): ColumnFormatterConfig | undefined {
-  if (configured || !settingsStore.editorSettings.globalNumberGrouping) return configured;
-  const kind = allColumnTypeVisualKinds.value[columnIndex];
-  return kind === "integer" || kind === "numeric" ? groupedNumberDisplay : undefined;
+  return withNumberGrouping(configured, allColumnTypeVisualKinds.value[columnIndex], settingsStore.editorSettings.globalNumberGrouping);
 }
 const gridViewportWidth = ref(0);
 
@@ -6342,13 +6355,16 @@ function prepareFullReload() {
   beginDataGridNativeSelectionBlock(dataGridNativeSelectionBlockOwner);
 }
 
-async function onToolbarRefresh() {
-  if (props.databaseActionsDisabled) return;
+const showCachedRefresh = computed(() => props.context === "table-data" && isKnownBaseTableType(props.tableMeta?.tableType) && !props.customSaveHandler);
+const canRefreshWithCachedMetadata = computed(() => showCachedRefresh.value && canReloadWithoutDiscardingEdits.value && !transactionActive.value);
+
+async function onToolbarRefresh(intent: "refresh" | "cached-refresh" = "refresh") {
+  if (props.databaseActionsDisabled || (intent === "cached-refresh" && !canRefreshWithCachedMetadata.value)) return;
   if (typedWhereDraft.value) {
     beginStructuredFilterApply();
     commitTypedWhereDraft();
   }
-  await reloadTableData("refresh");
+  await reloadTableData(intent);
 }
 
 async function reloadTableData(intent: DataGridReloadIntent) {
@@ -9458,6 +9474,40 @@ async function applyContextFilter(mode: FilterMode) {
   }
 }
 
+const preparingResultFilterDraft = ref(false);
+const resultWhereSource = computed(() => {
+  if (!isResultsContext.value || !props.onEditResultFilter || !props.connectionId || !hasLocalColumnFilters.value) return undefined;
+  return resultFilterDraftSource(props.result, resolvedDatabaseType.value);
+});
+
+async function editResultWhere() {
+  const source = resultWhereSource.value;
+  const edit = props.onEditResultFilter;
+  if (!source || !edit || preparingResultFilterDraft.value || props.loading) return;
+  const operation = dataGridResultLifecycle.beginOperation();
+  const lifecycle = gridClipboardLifecycle;
+  const local = localColumnFilters.value;
+  const cells = resultClientFilters.value;
+  const version = pendingChangesVersion.value;
+  const isCurrent = () => {
+    if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return false;
+    if (props.loading || edit !== props.onEditResultFilter || source !== resultWhereSource.value) return false;
+    return local === localColumnFilters.value && cells === resultClientFilters.value && version === pendingChangesVersion.value;
+  };
+  preparingResultFilterDraft.value = true;
+  try {
+    const conditions = await localColumnFilterRuntime.resultFilterDraftConditions(cells);
+    if (!isCurrent()) return;
+    const sql = resultFilterDraftSql(source, conditions);
+    if (sql) edit(sql);
+    else toast(t("grid.resultWhereUnavailable"), 5000);
+  } catch (error) {
+    if (isCurrent()) toast(translateBackendError(t, error), 5000);
+  } finally {
+    preparingResultFilterDraft.value = false;
+  }
+}
+
 async function filterClickHouseResultOnServer() {
   const target = contextFilterTarget.value;
   const source = clickHouseFilterSource.value;
@@ -9493,14 +9543,42 @@ async function openContextCustomFilter() {
     mode: "equals",
     rawValue: target.requiresHydration ? "" : formatFilterRawValue(target.sourceValue),
   });
+  await showFilterRule(rule.id);
+  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+}
+
+async function showFilterRule(ruleId: string) {
   // The quick and text views only expose a raw WHERE string, so a hand-tuned
   // condition needs the rule builder; select it and open its panel.
   settingsStore.updateEditorSettings({ dataGridFilterEditorView: "conditions" });
   await nextTick();
   filterBuilderOpen.value = true;
   await nextTick();
-  filterWorkbenchRef.value?.focusRuleValue(rule.id);
-  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+  filterWorkbenchRef.value?.focusRuleValue(ruleId);
+}
+
+function headerFilterRuleItem(columnName: string): CellMenuItem | undefined {
+  if (props.context !== "table-data" || !canUseServerColumnFilter.value || !filterBuilderColumnOptions.value.includes(columnName)) return;
+  const source = props.result;
+  const scope = structuredFilterScopeKey.value;
+  const disabled = () => !canReloadWithoutDiscardingEdits.value || isApplyingWhere.value || applyingOnlyStructuredFilter.value || !!(typedWhereDraft.value && !rulesRepresentCurrentWhere());
+  return {
+    label: t("grid.filterBuilderAddRule"),
+    icon: Filter,
+    disabled,
+    action: () => {
+      if (disabled() || source !== props.result || scope !== structuredFilterScopeKey.value) return;
+      // 与打开条件面板时一致，先尝试导入手写 WHERE，避免空白占位行覆盖已有条件。
+      if (!appliedStructuredWhereInput.value) filterBuilder.importTypedWhere();
+      const empty = filterRulesPristine.value && structuredFilterRules.value[0];
+      startStructuredWhereDraft();
+      if (empty) {
+        filterBuilder.updateRule(empty.id, { columnName });
+        return showFilterRule(empty.id);
+      }
+      return showFilterRule(filterBuilder.addRule({ columnName }).id);
+    },
+  };
 }
 
 async function clearContextFilter() {
@@ -14129,6 +14207,39 @@ function canImportDetailBinaryValue(detail: DataGridCellDetail | null): boolean 
   return !!detail?.isEditable && canImportBinaryCellFile(resolvedDatabaseType.value, detail.type);
 }
 
+const encodedBlobDraft = ref<string>();
+watch(
+  [detailCell, detailEditValue],
+  () => {
+    encodedBlobDraft.value = undefined;
+  },
+  { flush: "sync" },
+);
+
+const canEncodeBlobText = computed(() => {
+  const detail = activeCellDetail.value;
+  if (!detail?.isEditable || detail.isSourceTruncated || !isOracleBlobCell(resolvedDatabaseType.value, detail.type)) return false;
+  // 可读文本在提交时已按 UTF-8 转换，只有原值为空或二进制时才需显式转换。
+  return binaryCellUtf8Text(detail.value, detail.type, resolvedDatabaseType.value) === null;
+});
+
+const hasUnconvertedBlobDraft = computed(() => hasPendingDetailEditorDraft.value && detailEditValue.value !== encodedBlobDraft.value);
+
+function encodeBlobText() {
+  if (!canEncodeBlobText.value || !hasUnconvertedBlobDraft.value) return;
+  const text = detailEditValue.value;
+  const bytes = text.length <= MAX_BINARY_CELL_IMPORT_BYTES ? new TextEncoder().encode(text) : null;
+  if (!bytes || bytes.length > MAX_BINARY_CELL_IMPORT_BYTES) {
+    toast(t("grid.blobTextTooLarge", { limit: formatBinaryCellByteSize(MAX_BINARY_CELL_IMPORT_BYTES) }), 5000);
+    return;
+  }
+  // 只改草稿，保留值编辑器的取消、还原和提交语义。
+  const hex = binaryCellBytesToHexValue(bytes);
+  detailEditValue.value = hex;
+  syncEditorFromDetailEdit();
+  encodedBlobDraft.value = hex;
+}
+
 async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
   if (!detail || !canImportDetailBinaryValue(detail)) return;
   try {
@@ -16524,8 +16635,9 @@ watch(
   },
 );
 
-const cellLookup = shallowRef<{ connectionId: string; database: string; columnName: string; value: CellValue }>();
-watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId], () => {
+const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue } }>();
+const cellLookupMasked = computed(() => !!cellLookup.value && resolvedColumnFormatters.value[cellLookup.value.columnIndex]?.kind === "mask");
+watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId, cellLookupMasked], () => {
   cellLookup.value = undefined;
 });
 
@@ -16538,22 +16650,25 @@ function contextCellLookupItem(): ContextMenuItem | null {
   if (props.context !== "table-data" || resolvedConnectionConfig.value?.db_type !== "mysql" || resolvedDatabaseType.value !== "mysql") return null;
   if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
   const type = allColumnTypes.value[cell.col];
-  const value = row.data[cell.col];
-  if (value === undefined || isBinaryCellColumnType(type) || isGeometryColumnType(type)) return null;
+  const masked = () => resolvedColumnFormatters.value[cell.col]?.kind === "mask";
+  if (masked() || row.data[cell.col] === undefined || isBinaryCellColumnType(type) || allColumnTypeVisualKinds.value[cell.col] === "spatial" || props.result.spatial_columns?.some((column) => column.column_index === cell.col)) return null;
+  const sourceTable = currentForeignKeyTableIdentity.value;
+  const sourceTab = queryStore.activeTabId;
   const columnName = props.result.columns[cell.col]!;
   const source = props.result;
   return {
     label: t("grid.cellLookup"),
     icon: ArrowUpRight,
     action: () => {
-      if (source === props.result && props.connectionId === connectionId && tableStructureDatabase.value === database) cellLookup.value = { connectionId, database, columnName, value };
+      if (source !== props.result || sourceTable !== currentForeignKeyTableIdentity.value || sourceTab !== queryStore.activeTabId || tableStructureDatabase.value !== database || masked()) return;
+      cellLookup.value = { columnIndex: cell.col, dialog: { connectionId, database, columnName, value: row.data[cell.col] } };
     },
   };
 }
 
 async function openCellLookup(tableName: string, columnName: string, whereInput: string) {
-  const source = cellLookup.value;
-  if (!source || !whereInput) return;
+  const source = cellLookup.value?.dialog;
+  if (!source || !whereInput || cellLookupMasked.value) return;
   cellLookup.value = undefined;
   try {
     await openTableTarget(
@@ -17576,6 +17691,8 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
 
   const headerColumn = contextHeaderColumn.value;
   const headerTools: CellMenuItem[] = [];
+  const filterRule = headerColumn && headerFilterRuleItem(headerColumn);
+  if (filterRule) headerTools.push(filterRule);
   if (hideColumnHeaderActions.value && headerColumnIndex !== null && headerColumn) {
     if (headerColumnSortable(headerColumnIndex)) {
       const sortItems = sortMenuItems(headerColumn, headerColumnIndex).flatMap(({ label, value, icon, checked, disabled, separatorBefore }) => [
@@ -17875,6 +17992,17 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         shortcut: "Mod+R",
         disabled: () => isSaving.value || !!props.databaseActionsDisabled,
       },
+      ...(showCachedRefresh.value
+        ? [
+            {
+              cellMenuActionId: "cachedRefresh" as const,
+              label: t("grid.cachedRefresh"),
+              action: () => void onToolbarRefresh("cached-refresh"),
+              icon: RefreshCw,
+              disabled: () => !canRefreshWithCachedMetadata.value,
+            },
+          ]
+        : []),
     ],
   );
 });
@@ -18007,6 +18135,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     {{ localFilterCount }}
                     <X class="h-3 w-3" />
                   </button>
+                  <Button v-if="resultWhereSource" variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-xs" :title="t('grid.editResultWhereHint')" :disabled="loading || preparingResultFilterDraft" @click="editResultWhere">
+                    {{ t("grid.editResultWhere") }}
+                  </Button>
                 </div>
               </template>
               <template v-if="canShowWhereSearch">
@@ -20128,6 +20259,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <DropdownMenuItem @click="openGenerateIncrementDialog('detail')">{{ t("grid.generateIncrementId") }}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
+                  <Button v-if="canEncodeBlobText" data-blob-text-to-hex variant="outline" size="sm" class="h-6 text-xs" :disabled="!hasUnconvertedBlobDraft" @mousedown.prevent @click="encodeBlobText">
+                    {{ t("grid.blobTextToHex") }}
+                  </Button>
                   <Button v-if="activeValueEditorActions.includes('formatJson')" variant="outline" size="sm" class="h-6 text-xs" @mousedown.prevent @click="formatValueEditorJson">
                     {{ t("grid.formatJson") }}
                   </Button>
@@ -20293,7 +20427,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       />
     </div>
 
-    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
+    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup.dialog" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.dialog.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
 
     <MenuPreferencesDialog
       v-if="cellMenuPreferencesOpen"

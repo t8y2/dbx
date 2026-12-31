@@ -6648,13 +6648,22 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn mysql_table_partitions_policy_allows_native_mysql_and_tdsql_only() {
+    fn mysql_table_partitions_policy_allows_native_mysql_mariadb_and_tdsql() {
         assert!(super::supports_mysql_table_partitions(&test_connection_config(DatabaseType::Mysql)));
         for profile in ["", " ", "mysql", " MYSQL ", "tdsql", "TDSQL", " tdsql "] {
             let mut config = test_connection_config(DatabaseType::Mysql);
             config.driver_profile = Some(profile.to_string());
             assert!(super::supports_mysql_table_partitions(&config), "expected partition support for {profile:?}");
         }
+        for profile in ["mariadb", " MariaDB "] {
+            let mut maria = test_connection_config(DatabaseType::Mysql);
+            maria.driver_profile = Some(profile.to_string());
+            assert!(super::supports_mysql_table_partitions(&maria));
+            assert!(!super::is_native_mysql_browser_config(&maria));
+            maria.db_type = DatabaseType::Jdbc;
+            assert!(!super::supports_mysql_table_partitions(&maria));
+        }
+
         // TDSQL must remain outside the lightweight browser loading path.
         let mut tdsql = test_connection_config(DatabaseType::Mysql);
         tdsql.driver_profile = Some("tdsql".to_string());
@@ -6671,6 +6680,8 @@ for line in sys.stdin:
         for (profile, version) in [
             (None, "5.6.29-mycat-1.6"),
             (None, "8.0.36-MySQL Community Server - ShardingSphere-Proxy 5.5.2"),
+            (Some("mariadb"), "5.6.29-mycat-1.6"),
+            (Some("mariadb"), "5.7-ShardingSphere-Proxy"),
             (Some("tdsql"), "5.6.29-mycat-1.6"),
             (Some("tdsql"), "5.7-ShardingSphere-Proxy"),
         ] {
@@ -8940,8 +8951,11 @@ pub(crate) fn mysql_browser_can_share_database_list_pool(config: &ConnectionConf
 /// `is_native_mysql_browser_config`), but still exposes MySQL-compatible
 /// `information_schema.PARTITIONS` metadata.
 fn supports_mysql_table_partitions(config: &ConnectionConfig) -> bool {
+    // MariaDB 档案沿用 MySQL 分区目录，不改变其他元数据的加载策略。
+    let mariadb = config.db_type == DatabaseType::Mysql
+        && config.driver_profile.as_deref().is_some_and(|profile| profile.trim().eq_ignore_ascii_case("mariadb"));
     is_native_mysql_browser_config(config)
-        || (db::tdsql_mysql::is_config(config)
+        || ((db::tdsql_mysql::is_config(config) || mariadb)
             && !db::mysql_compatible::uses_show_metadata(config)
             && !is_mycat_config(config)
             && !is_shardingsphere_proxy_config(config))

@@ -159,6 +159,7 @@ class JdbcDedicatedConnectionTest {
     @Test
     void zeroBudgetUnreturnedCleanupSubmitsEveryCloseBeforeObservingTheSharedDeadline() throws Exception {
         CountDownLatch initialized = new CountDownLatch(2), secondCloses = new CountDownLatch(2), allowClose = new CountDownLatch(1);
+        CountDownLatch workersFinished = new CountDownLatch(2);
         List<AtomicInteger> closes = new java.util.concurrent.CopyOnWriteArrayList<>();
         try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(settings(false, 2));
              ExecutorService client = Executors.newFixedThreadPool(2)) {
@@ -177,12 +178,14 @@ class JdbcDedicatedConnectionTest {
                 });
             }, connection -> {
                 initialized.countDown(); await(initialized); throw new SQLException("initializer failed");
-            }, () -> {}, () -> {});
+            }, () -> {}, workersFinished::countDown);
             try {
                 Future<Exception> first = client.submit(() -> assertThrows(Exception.class, () -> owner.openUntil(System.nanoTime() + TimeUnit.SECONDS.toNanos(2))));
                 Future<Exception> second = client.submit(() -> assertThrows(Exception.class, () -> owner.openUntil(System.nanoTime() + TimeUnit.SECONDS.toNanos(2))));
                 first.get(4, TimeUnit.SECONDS);
                 second.get(4, TimeUnit.SECONDS);
+                // Failed opens notify their callers before the workers publish the connections for cleanup.
+                assertTrue(workersFinished.await(2, TimeUnit.SECONDS));
                 assertEquals(2, closes.size());
                 assertFalse(owner.closeUnreturnedConnectionsUntil(System.nanoTime()));
                 assertTrue(secondCloses.await(2, TimeUnit.SECONDS));

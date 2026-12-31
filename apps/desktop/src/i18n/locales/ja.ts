@@ -3352,6 +3352,7 @@ export default withEnglishFallback({
     calculateTotalRows: "総行数をカウント",
     calculateTotalRowsInline: "（総行数をカウント）",
     calculateTotalRowsFailed: "カウントに失敗しました: {message}",
+    notACondition: "WHERE と ORDER BY に指定できるのは条件と並び順だけで、他の文は指定できません。何も実行されていません。",
     rowsAffected: "{count}行に影響しました",
     querySuccess: "クエリが正常に実行されました",
     noRows: "データなし",

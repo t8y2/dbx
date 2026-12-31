@@ -3092,6 +3092,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Conta righe totali",
     calculateTotalRowsInline: "(conta righe totali)",
     calculateTotalRowsFailed: "Conteggio non riuscito: {message}",
+    notACondition: "WHERE e ORDER BY accettano una condizione e un ordinamento, non altre istruzioni. Non è stato eseguito nulla.",
     rowsAffected: "{count} righe interessate",
     querySuccess: "Query eseguita con successo",
     noRows: "Nessun dato",

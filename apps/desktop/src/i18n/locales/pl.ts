@@ -2734,6 +2734,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Policz wszystkie wiersze",
     calculateTotalRowsInline: "(policz wszystkie wiersze)",
     calculateTotalRowsFailed: "Nie udało się policzyć wierszy: {message}",
+    notACondition: "WHERE i ORDER BY przyjmują warunek i kolejność, a nie inne instrukcje. Nic nie zostało wykonane.",
     tableOperationFailed: "Operacja na tabeli nie powiodła się: {message}",
     rowsAffected: "Liczba zmienionych wierszy: {count}",
     agentExecuteTime: "Wykonanie: {duration}",

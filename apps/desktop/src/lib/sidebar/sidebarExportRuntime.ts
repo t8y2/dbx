@@ -82,3 +82,16 @@ export function sidebarTableDataExportTargets(activeNode: TreeNode, treeNodes: r
   if (canStructureExport(activeNode) && targets.some((node) => node.id === activeNode.id)) return [activeNode];
   return tables;
 }
+
+/** 数据泵使用逗号分隔的模式名和表名，不能把不完整的选择降级成整库任务。 */
+export function sidebarDumpSource(activeNode: TreeNode, treeNodes: readonly TreeNode[], selectedNodeIds: readonly string[]) {
+  if (activeNode.type !== "table" || !activeNode.connectionId || !activeNode.database) return;
+  const targets = sidebarStructureExportTargets(activeNode, treeNodes, selectedNodeIds);
+  if (selectedNodeIds.includes(activeNode.id) && targets.length !== new Set(selectedNodeIds).size) return;
+  const context = sidebarStructureTargetSchemaContext(activeNode);
+  const database = activeNode.schema || activeNode.database;
+  // 原生工具会将未加引号的名称转成大写，不能将大小写敏感的表指向同名大写对象。
+  const validName = (name: string) => name === name.toUpperCase() && /^[\p{L}_][\p{L}\p{N}_$#]*$/u.test(name);
+  if (!validName(database) || targets.some((node) => node.type !== "table" || sidebarStructureTargetSchemaContext(node) !== context || !validName(node.label))) return;
+  return { connectionId: activeNode.connectionId, database, tables: targets.map((node) => `${database}.${node.label}`) };
+}

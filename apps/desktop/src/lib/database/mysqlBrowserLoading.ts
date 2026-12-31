@@ -17,6 +17,6 @@ export function usesLightweightMysqlBrowser(connection: Pick<ConnectionConfig, "
 export function supportsMysqlTablePartitions(connection?: Pick<ConnectionConfig, "db_type" | "driver_profile" | "database_info">): boolean {
   if (connection?.db_type !== "mysql") return false;
   const profile = connection.driver_profile?.trim().toLowerCase();
-  if (profile && profile !== "mysql" && profile !== "tdsql") return false;
+  if (profile && profile !== "mysql" && profile !== "tdsql" && profile !== "mariadb") return false;
   return !isUnsupportedMysqlProxy(connection.database_info);
 }

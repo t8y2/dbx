@@ -1898,6 +1898,8 @@ export interface QueryResult {
   statement_index?: number;
   /** Internal row identifiers appended to editable query results. */
   hidden_column_indexes?: number[];
+  /** Verified Oracle locator and its unpaged projection SQL. Replay still uses sourceStatement. */
+  oracleRowIdProjection?: { sql: string; alias: string };
   /** Local value filters survive DataGrid component eviction when switching tabs. */
   local_column_filters?: Record<string, string[]>;
   /** Manually hidden columns survive DataGrid component eviction when switching tabs. */
@@ -2194,7 +2196,15 @@ export interface LegacyResultSort {
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
 }
 
+export interface ResultOutputState {
+  statementCount?: number;
+  selectedViewWhileRunning?: TabOutputView;
+  autoSwitchedToMessages?: boolean;
+}
+
 export interface ResultViewState extends LegacyResultSort {
+  /** Output routing for the execution that owns this result. */
+  resultOutput?: ResultOutputState;
   resultBaseSql?: string;
   /** Fingerprint of the complete editor document when the displayed result started. */
   resultEditorFingerprint?: string;
@@ -2845,8 +2855,6 @@ export interface TabUiState {
   redisResultViewMode?: RedisResultViewMode;
   resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
-  /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
-  autoSwitchedToMessagesDuringExecution?: boolean;
   /**
    * Execution id whose batch run already auto-switched the output view to the
    * summary. Keying the switch by run keeps it to once per execution, so a user

@@ -3075,6 +3075,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "預覽",
     copyAll: "複製全部 (TSV)",
     resultStatistics: "欄位統計",
+    resultQualityReport: "資料品質報告",
+    resultStatisticsRepeated: "重複值（不含首次）",
     resultStatisticsScope: "從已載入的 {total} 列取前 {count} 列，使用本機篩選和編輯前的值。略過隱藏、遮罩、截斷或過大的欄位。",
     resultStatisticsFill: "填入率",
     resultStatisticsDistinct: "非 NULL 相異值",

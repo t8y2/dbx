@@ -3546,6 +3546,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "预览",
     copyAll: "复制全部 (TSV)",
     resultStatistics: "字段统计",
+    resultQualityReport: "数据质量报告",
+    resultStatisticsRepeated: "重复值（不含首次）",
     resultStatisticsScope: "已加载 {total} 行，从首行起统计 {count} 行。使用本地筛选和编辑前的值。跳过隐藏、脱敏、截断或过大的列。",
     resultStatisticsFill: "填充率",
     resultStatisticsDistinct: "去重数（不含 NULL）",

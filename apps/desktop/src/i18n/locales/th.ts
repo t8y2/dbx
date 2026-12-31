@@ -3459,6 +3459,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "ตัวอย่าง",
     copyAll: "คัดลอกทั้งหมด (TSV)",
     resultStatistics: "สถิติฟิลด์",
+    resultQualityReport: "รายงานคุณภาพข้อมูล",
+    resultStatisticsRepeated: "ค่าซ้ำ (ไม่นับครั้งแรก)",
     resultStatisticsScope: "ใช้ {count} แถวแรกจาก {total} แถวที่โหลดก่อนการกรองหรือแก้ไขในเครื่อง ไม่รวมคอลัมน์ที่ซ่อน ปิดบัง ตัดทอน หรือใหญ่เกินไป",
     resultStatisticsFill: "อัตราการกรอก",
     resultStatisticsDistinct: "ค่าไม่ซ้ำยกเว้น NULL",

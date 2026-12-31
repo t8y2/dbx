@@ -3301,6 +3301,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Предпросмотр",
     copyAll: "Копировать всё (TSV)",
     resultStatistics: "Статистика полей",
+    resultQualityReport: "Отчёт о качестве данных",
+    resultStatisticsRepeated: "Повторы (без первого вхождения)",
     resultStatisticsScope: "Первые {count} из {total} загруженных строк до локальной фильтрации и правок. Скрытые, маскированные, усечённые и слишком большие столбцы исключены.",
     resultStatisticsFill: "Заполнено",
     resultStatisticsDistinct: "Различных без NULL",

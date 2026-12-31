@@ -2842,6 +2842,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Podgląd",
     copyAll: "Kopiuj wszystko (TSV)",
     resultStatistics: "Statystyki pól",
+    resultQualityReport: "Raport jakości danych",
+    resultStatisticsRepeated: "Powtórzenia (bez pierwszego wystąpienia)",
     resultStatisticsScope: "Pierwsze {count} z {total} wczytanych wierszy przed lokalnym filtrowaniem i edycją. Pominięto kolumny ukryte, zamaskowane, obcięte lub zbyt duże.",
     resultStatisticsFill: "Wypełnienie",
     resultStatisticsDistinct: "Unikalne bez NULL",

@@ -3353,6 +3353,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "プレビュー",
     copyAll: "すべてコピー (TSV)",
     resultStatistics: "フィールド統計",
+    resultQualityReport: "データ品質レポート",
+    resultStatisticsRepeated: "重複数（初回を除く）",
     resultStatisticsScope: "読み込んだ {total} 行のうち先頭 {count} 行を、ローカルの絞り込みや編集前の値で集計します。非表示、マスク済み、切り詰め済み、サイズ超過の列は除きます。",
     resultStatisticsFill: "充足率",
     resultStatisticsDistinct: "NULL 以外の種類数",

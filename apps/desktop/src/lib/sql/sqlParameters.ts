@@ -279,6 +279,7 @@ export function hasQuotedBracedSqlParameters(sql: string, options?: SqlParameter
 export function substituteSqlParameters(sql: string, values: Record<string, SqlParameterInput>, options?: SqlParameterOptions): string {
   const mapping = readMyBatisChoiceSelect(sql, options);
   if (mapping) {
+    if (unsupportedChoiceInputs(mapping.choices, values)) return sql;
     const match = mapping.choices.find(({ name, expected, notEqual }) => {
       const input = values[name];
       const value = !input || input.kind === "null" ? null : input.value;
@@ -824,9 +825,19 @@ function readMyBatisForeachAt(sql: string, start: number, databaseType?: Databas
   };
 }
 
-export function hasUnsupportedMyBatisChoice(sql: string, options: SqlParameterOptions): boolean {
+export function hasUnsupportedMyBatisChoice(sql: string, options: SqlParameterOptions, values?: Record<string, SqlParameterInput>): boolean {
   if (!/^\s*<select(?:\s|>)/i.test(sql) || !/<choose(?:\s|>)/i.test(sql)) return false;
-  return !readMyBatisChoiceSelect(sql, options);
+  const mapping = readMyBatisChoiceSelect(sql, options);
+  return !mapping || (!!values && unsupportedChoiceInputs(mapping.choices, values));
+}
+
+function unsupportedChoiceInputs(choices: MyBatisChoice[], values: Record<string, SqlParameterInput>): boolean {
+  // 只判断实际空值或比较两个字符串，不模拟 OGNL 的隐式转换，也不求值原始 SQL。
+  return choices.some(({ name, expected }) => {
+    const input = values[name];
+    if (!input || input.kind === "null") return false;
+    return input.kind === "raw" || (expected !== null && input.kind !== "string");
+  });
 }
 
 interface MyBatisChoice {
@@ -869,6 +880,8 @@ function readMyBatisChoiceSelect(sql: string, options?: SqlParameterOptions) {
     // 仅比较简单参数与字符串或 null，不执行表达式语言中的方法或脚本。
     const test = /^(\S+?)\s*(==|!=)\s*(?:null|'([^']*)'|"([^"]*)")$/.exec(attributes.get("test")?.trim() ?? "");
     if (!test || !PARAMETER_NAME_RE.test(test[1])) return;
+    // 单引号中的单个字符是 Character，不能按字符串相等处理。
+    if (test[3]?.length === 1 || test[0].includes("\\")) return;
     const end = findMatchingXmlTagClose(rest, when.end, "when", options?.databaseType);
     if (!end) return;
     const body = rest.slice(when.end, end.start).trim();

@@ -52,7 +52,7 @@ export function requiresSqlConfirmation(sql: string, databaseType?: DatabaseType
         continue;
       }
       const isCommand = word === "select" || word === "insert" || SQL_CONFIRMATION_OPERATIONS.some((op) => op === word.toUpperCase());
-      const batch = depth === 0 && databaseType === "sqlserver";
+      const batch = depth === 0 && databaseType === "sqlserver" && !(word === "replace" && tokens[index + 1]?.normalized === "(");
       if (isCommand && (scope.head || scope.cte || batch)) {
         if (scope.update) return true;
         scope.cte = false;

@@ -53,3 +53,8 @@ it.each([
 it.each(["UPDATE t SET n=0\nSELECT id FROM u WHERE id=1", "UPDATE t SET v=0 UPDATE u SET v=1 WHERE id=2", "UPDATE t SET v=0 WHERE id=1\nUPDATE u SET v=1"])("does not borrow another batch statement's WHERE: %s", (sql) => {
   expect(requiresSqlConfirmation(sql, "sqlserver", { confirmUnfilteredUpdatesOnly: true })).toBe(true);
 });
+it("distinguishes SQL Server scalar REPLACE calls from statement boundaries", () => {
+  expect(requiresSqlConfirmation("SELECT REPLACE(name,'x','y') FROM users", "sqlserver")).toBe(false);
+  expect(requiresSqlConfirmation("UPDATE users SET name=REPLACE(name,'x','y') WHERE id=3", "sqlserver", { confirmUnfilteredUpdatesOnly: true })).toBe(false);
+  expect(requiresSqlConfirmation("REPLACE INTO users VALUES(1)", "mysql")).toBe(true);
+});

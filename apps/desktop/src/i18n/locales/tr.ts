@@ -5107,6 +5107,10 @@ export default withEnglishFallback({
     noInstalled: "Kurulu uzantı yok.",
   },
   processList: {
+    activeSql: "Yalnızca etkin SQL",
+    stateTime: "Mevcut durumda geçen süre",
+    queryTime: "Sorgu süresi",
+    lockWaitOnly: "Yalnızca kilit bekleyenler",
     batchCancel: "Seçili sorguları iptal et ({count})",
     batchNeedsSession: "Geçerli oturum bilinmiyor. Yenileyip tekrar deneyin.",
     selectAll: "Geçerli filtrede yüklenen uygun oturumları seç",

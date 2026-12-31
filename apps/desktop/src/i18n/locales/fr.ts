@@ -6207,6 +6207,10 @@ export default withEnglishFallback({
     noInstalled: "Aucune extension installée.",
   },
   processList: {
+    activeSql: "SQL actif uniquement",
+    stateTime: "Durée dans cet état",
+    queryTime: "Durée de la requête",
+    lockWaitOnly: "Attentes de verrou uniquement",
     transactionTitle: "Transactions actives",
     transactionScope: "SYSDBA uniquement. Lit les transactions actives depuis SYSTEM ; les sessions inactives ne sont pas listées.",
     transactionRequiresSysdba: "La gestion des transactions Xugu nécessite une connexion SYSDBA pour interroger SYSTEM. Un droit DBA sur une base métier n'équivaut pas à SYSDBA.",

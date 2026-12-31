@@ -14005,6 +14005,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "Solo SQL attivo",
+    stateTime: "Tempo nello stato attuale",
+    queryTime: "Durata query",
+    lockWaitOnly: "Solo attese di blocco",
     oracleSerial: "Numero di serie",
     oracleAuditSession: "ID sessione di audit",
     oracleLogonTime: "Ora di accesso",

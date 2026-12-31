@@ -6574,6 +6574,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "เฉพาะ SQL ที่กำลังทำงาน",
+    stateTime: "เวลาในสถานะปัจจุบัน",
+    queryTime: "ระยะเวลาคิวรี",
+    lockWaitOnly: "เฉพาะที่รอล็อก",
     oracleSerial: "หมายเลขซีเรียล",
     oracleAuditSession: "ID เซสชันตรวจสอบ",
     oracleLogonTime: "เวลาเข้าสู่ระบบ",

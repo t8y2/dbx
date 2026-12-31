@@ -6217,6 +6217,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "실행 중인 SQL만",
+    stateTime: "현재 상태 지속 시간",
+    queryTime: "쿼리 실행 시간",
+    lockWaitOnly: "잠금 대기만",
     oracleSerial: "일련번호",
     oracleAuditSession: "감사 세션 ID",
     oracleLogonTime: "로그인 시간",

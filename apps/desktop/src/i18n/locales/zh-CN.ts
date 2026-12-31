@@ -6688,6 +6688,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "仅运行中的SQL",
+    stateTime: "当前状态持续时间",
+    queryTime: "查询已运行",
+    lockWaitOnly: "仅锁等待",
     oracleSerial: "序列号",
     oracleAuditSession: "审计会话 ID",
     oracleLogonTime: "登录时间",

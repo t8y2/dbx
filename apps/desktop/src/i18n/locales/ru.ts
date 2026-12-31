@@ -6400,6 +6400,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "Только активные SQL-запросы",
+    stateTime: "Время в текущем состоянии",
+    queryTime: "Время запроса",
+    lockWaitOnly: "Только ожидание блокировки",
     oracleSerial: "Серийный номер",
     oracleAuditSession: "ID сеанса аудита",
     oracleLogonTime: "Время входа",

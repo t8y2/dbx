@@ -13998,6 +13998,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "僅執行中的SQL",
+    stateTime: "目前狀態持續時間",
+    queryTime: "查詢執行時間",
+    lockWaitOnly: "僅鎖定等待",
     oracleSerial: "序號",
     oracleAuditSession: "稽核工作階段 ID",
     oracleLogonTime: "登入時間",

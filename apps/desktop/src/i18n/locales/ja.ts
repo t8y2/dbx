@@ -14457,6 +14457,10 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    activeSql: "実行中のSQLのみ",
+    stateTime: "現在の状態の継続時間",
+    queryTime: "クエリ実行時間",
+    lockWaitOnly: "ロック待ちのみ",
     oracleSerial: "シリアル番号",
     oracleAuditSession: "監査セッション ID",
     oracleLogonTime: "ログイン時刻",

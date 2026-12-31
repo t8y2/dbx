@@ -6770,6 +6770,10 @@ export default {
     },
   },
   processList: {
+    activeSql: "Active SQL only",
+    stateTime: "Time in current state",
+    queryTime: "Query duration",
+    lockWaitOnly: "Lock waits only",
     oracleSerial: "Serial number",
     oracleAuditSession: "Audit session ID",
     oracleLogonTime: "Logon time",

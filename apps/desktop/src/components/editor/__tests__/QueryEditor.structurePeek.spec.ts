@@ -163,3 +163,15 @@ it("shows the visible MySQL DECLARE expression locally without looking up a tabl
   expect(lookup).not.toHaveBeenCalled();
   expect(loadObjectMetadataFacet).not.toHaveBeenCalled();
 });
+
+it("recognizes an unquoted MySQL count variable without treating COUNT() as its reference", async () => {
+  const sql = "CREATE PROCEDURE p() BEGIN DECLARE count INT DEFAULT 5; SELECT count, COUNT(*) FROM orders; END";
+  const { setupHover, view, lookup } = await mountEditor(sql, "mysql");
+  const result = setupHover.mock.results[0]!;
+  if (result.type !== "return") throw new Error("Hover setup failed");
+  lookup.mockClear();
+  const tooltip = await result.value.resolveSqlHoverTooltip(view, sql.lastIndexOf("count") + 1);
+  expect(tooltip?.create().dom.textContent).toContain("DECLARE count INT DEFAULT 5");
+  expect(await result.value.resolveSqlHoverTooltip(view, sql.indexOf("COUNT(") + 1)).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
+});

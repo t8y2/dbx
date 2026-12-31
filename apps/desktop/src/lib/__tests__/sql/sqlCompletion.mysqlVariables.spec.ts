@@ -99,3 +99,14 @@ describe("MySQL routine variable hover", () => {
     expect(declaration(fn + "RETURN v_ids; END$$\nCREATE PROCEDURE p() BEGIN SELECT v_ids|; END$$")).toBeUndefined();
   });
 });
+
+it("distinguishes SELECT and FETCH destinations from MySQL table and assignment targets", () => {
+  const source = procedure("DECLARE v_ids INT DEFAULT 7; ");
+  const hover = (statement: string) => mysqlRoutineVariableDeclaration(source + statement.replace("|", ""), source.length + statement.indexOf("|"), "v_ids");
+  for (const statement of ["SELECT id INTO v_ids| FROM t", "FETCH cur INTO v_ids|", "SET v_ids| = 3", "UPDATE t SET id = v_ids|", "INSERT INTO t(id) VALUES (v_ids|)"]) {
+    expect(hover(statement), statement).toBe("DECLARE v_ids INT DEFAULT 7");
+  }
+  for (const statement of ["INSERT INTO v_ids| VALUES (1)", "INSERT INTO t (v_ids|) VALUES (1)", "UPDATE t SET v_ids| = 2", "UPDATE t SET id = 1, v_ids| = 2", "INSERT INTO t(id) VALUES(1) ON DUPLICATE KEY UPDATE v_ids| = 2"]) {
+    expect(hover(statement), statement).toBeUndefined();
+  }
+});

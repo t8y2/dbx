@@ -1,11 +1,17 @@
 //! #18456: set DBX_LIVE_CITUS_{PORT,USER,PASSWORD,SOURCE,TARGET} for two
 //! disposable local databases with Citus installed and CREATE privileges.
+//! For the whole-database test use a fresh, empty DBX_LIVE_CITUS_FK_{SOURCE,TARGET}
+//! pair with Citus preinstalled and RUST_MIN_STACK=67108864.
 
 use dbx_core::connection::AppState;
+use dbx_core::database_export::{export_database_sql_core, DatabaseExportRequest};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::schema::{get_table_ddl_core, get_table_display_ddl_core, get_table_export_ddl_core};
+use dbx_core::sql::SqlFileRequest;
+use dbx_core::sql_file_import::execute_sql_file_path;
 use std::env::var;
-use tokio_postgres::{Client, NoTls};
+use std::sync::Arc;
+use tokio_postgres::{error::SqlState, Client, NoTls};
 
 async fn connect(database: &str) -> Client {
     let (client, connection) = tokio_postgres::Config::new()
@@ -79,6 +85,7 @@ async fn postgres_citus_ddl_recreates_hash_distribution() {
     for name in [table, "regions", "events", "part"] {
         let ddl = get_table_export_ddl_core(&state, "src", &source, &other, name, None).await.unwrap();
         assert!(!ddl.contains("create_distributed_table("), "{ddl}");
+        assert!(!ddl.contains("create_reference_table("), "{ddl}");
     }
 }
 
@@ -89,6 +96,7 @@ async fn postgres_citus_ddl_preserves_table_without_metadata_access() {
     let (_dir, state) = app_state(&source).await;
     let ddl = get_table_export_ddl_core(&state, "src", &source, "public", "orders", None).await.unwrap();
     assert!(ddl.contains(r#"CREATE TABLE "public"."orders""#), "{ddl}");
+    assert!(!ddl.contains("create_reference_table("), "{ddl}");
     assert!(!ddl.contains("create_distributed_table("), "{ddl}");
     let mut dst = connect(&var("DBX_LIVE_CITUS_TARGET").unwrap()).await;
     let replay = dst.transaction().await.unwrap();
@@ -100,18 +108,100 @@ async fn postgres_citus_ddl_preserves_table_without_metadata_access() {
     assert_eq!(row.get::<_, String>(0), "r");
 }
 
+#[tokio::test]
+#[ignore = "requires two empty disposable Citus databases"]
+async fn postgres_citus_database_export_restores_reference_before_foreign_key() {
+    let source = var("DBX_LIVE_CITUS_FK_SOURCE").unwrap();
+    let target = var("DBX_LIVE_CITUS_FK_TARGET").unwrap();
+    assert_ne!(source, target);
+    let src = connect(&source).await;
+    let dst = connect(&target).await;
+    for client in [&src, &dst] {
+        let tables = client
+            .query("SELECT 1 FROM pg_tables WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema'", &[])
+            .await
+            .unwrap();
+        assert!(tables.is_empty(), "use empty disposable databases");
+    }
+    src.batch_execute(
+        "CREATE TYPE public.distribution_type AS ENUM ('user_value');
+         CREATE TABLE public.regions (id int PRIMARY KEY);
+         SELECT pg_catalog.create_reference_table('public.regions');
+         CREATE TABLE public.orders (tenant_id int NOT NULL, region_id int NOT NULL);
+         SELECT pg_catalog.create_distributed_table('public.orders', 'tenant_id');",
+    )
+    .await
+    .unwrap();
+    // Citus requires a fresh transaction after parallel shard creation.
+    src.batch_execute(
+        "ALTER TABLE public.orders ADD CONSTRAINT orders_region_fk FOREIGN KEY (region_id) REFERENCES public.regions(id);",
+    )
+    .await
+    .unwrap();
+
+    let (dir, state) = app_state(&source).await;
+    let path = dir.path().join("database.sql");
+    let request: DatabaseExportRequest = serde_json::from_value(serde_json::json!({
+        "exportId": uuid::Uuid::new_v4().to_string(), "connectionId": "src", "database": source,
+        "schema": "", "filePath": path, "includeStructure": true, "includeData": false,
+        "includeObjects": false, "failOnError": true, "batchSize": 1000
+    }))
+    .unwrap();
+    let state = Arc::new(state);
+    export_database_sql_core(&state, &request, |_| {}).await.unwrap();
+    let sql = std::fs::read_to_string(&path).unwrap();
+    state.configs.write().await.insert("dst".into(), config("dst", &target));
+    let restore: SqlFileRequest = serde_json::from_value(serde_json::json!({
+        "executionId": uuid::Uuid::new_v4().to_string(), "connectionId": "dst", "database": target,
+        "filePath": path, "continueOnError": false, "failureLogEnabled": false
+    }))
+    .unwrap();
+    execute_sql_file_path(&state, &restore, &path, Default::default(), std::time::Instant::now(), |_| {})
+        .await
+        .unwrap_or_else(|error| panic!("{error}\n{sql}"));
+
+    // Extension-owned types already exist on the target, but a user enum with
+    // the same name must still be restored.
+    dst.query_one("SELECT 'user_value'::public.distribution_type", &[]).await.unwrap();
+    let fk = sql.find("FOREIGN KEY").unwrap();
+    for function in ["create_distributed_table(", "create_reference_table("] {
+        assert_eq!(sql.matches(function).count(), 1, "{sql}");
+        assert!(sql.find(function).unwrap() < fk, "{sql}");
+    }
+    for client in [&src, &dst] {
+        assert_eq!(distribution(client, "public.orders").await, Some(("distributed".into(), "tenant_id".into())));
+        assert_eq!(distribution(client, "public.regions").await, Some(("reference".into(), "<none>".into())));
+        client
+            .query_one(
+                "SELECT 1 FROM pg_catalog.pg_constraint WHERE conname = 'orders_region_fk' AND contype = 'f'
+                 AND conrelid = 'public.orders'::regclass AND confrelid = 'public.regions'::regclass AND convalidated",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    dst.batch_execute("INSERT INTO public.regions VALUES (1); INSERT INTO public.orders VALUES (10, 1);")
+        .await
+        .unwrap();
+    let error = dst.batch_execute("INSERT INTO public.orders VALUES (10, 2)").await.unwrap_err();
+    assert_eq!(error.code(), Some(&SqlState::FOREIGN_KEY_VIOLATION));
+}
+
 async fn app_state(source: &str) -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().unwrap();
     let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
     let state = AppState::new(storage);
-    let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
-        "id": "src", "name": "src", "db_type": DatabaseType::Postgres, "host": "127.0.0.1",
+    state.configs.write().await.insert("src".into(), config("src", source));
+    (dir, state)
+}
+
+fn config(id: &str, database: &str) -> ConnectionConfig {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "name": id, "db_type": DatabaseType::Postgres, "host": "127.0.0.1",
         "port": var("DBX_LIVE_CITUS_PORT").unwrap().parse::<u16>().unwrap(),
         "username": var("DBX_LIVE_CITUS_USER").unwrap(), "password": var("DBX_LIVE_CITUS_PASSWORD").unwrap(),
-        "database": source, "ssl": false, "connect_timeout_secs": 10, "query_timeout_secs": 30,
+        "database": database, "ssl": false, "connect_timeout_secs": 10, "query_timeout_secs": 30,
         "idle_timeout_secs": 60, "keepalive_interval_secs": 0
     }))
-    .unwrap();
-    state.configs.write().await.insert("src".into(), config);
-    (dir, state)
+    .unwrap()
 }

@@ -5398,9 +5398,18 @@ fn postgres_completion_like_pattern(value: &str, mode: Option<&CompletionAssista
     }
 }
 
-/// Only hash distribution can be replayed with the two-argument create_distributed_table.
-/// Ask Citus for the actual column name rather than parsing its serialized partition key.
-pub async fn get_citus_distribution_column(pool: &Pool, schema: &str, table: &str) -> Result<Option<String>, String> {
+pub enum CitusDistribution {
+    Hash(String),
+    Reference,
+}
+
+/// Read the raw hash key from Citus. A null key alone does not identify a
+/// reference table: Citus also tracks local and single-shard tables.
+pub async fn get_citus_distribution(
+    pool: &Pool,
+    schema: &str,
+    table: &str,
+) -> Result<Option<CitusDistribution>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     // PostgreSQL resolves relations at parse time, even in an unreachable CASE arm.
     // Never prepare the Citus query on a plain PostgreSQL database.
@@ -5420,17 +5429,24 @@ pub async fn get_citus_distribution_column(pool: &Pool, schema: &str, table: &st
 
     let rows = postgres_query_cached(
         &client,
-        "SELECT pg_catalog.column_to_column_name(p.logicalrelid, p.partkey) \
+        "SELECT p.partmethod = 'n', \
+                CASE WHEN p.partmethod = 'h' THEN pg_catalog.column_to_column_name(p.logicalrelid, p.partkey) END \
          FROM pg_catalog.pg_dist_partition p \
          JOIN pg_catalog.pg_class c ON c.oid = p.logicalrelid \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = $1 AND c.relname = $2 AND NOT c.relispartition \
-           AND p.partmethod = 'h' AND p.partkey IS NOT NULL",
+           AND ((p.partmethod = 'h' AND p.partkey IS NOT NULL) \
+             OR (p.partmethod = 'n' AND p.partkey IS NULL AND p.repmodel = 't'))",
         &[&schema, &table],
     )
     .await
     .map_err(pg_error_to_string)?;
-    Ok(rows.first().and_then(|row| row.try_get::<_, String>(0).ok()).filter(|name| !name.is_empty()))
+    let Some(row) = rows.first() else { return Ok(None) };
+    if row.try_get::<_, bool>(0).map_err(pg_error_to_string)? {
+        return Ok(Some(CitusDistribution::Reference));
+    }
+    let column = row.try_get::<_, Option<String>>(1).map_err(pg_error_to_string)?;
+    Ok(column.filter(|name| !name.is_empty()).map(CitusDistribution::Hash))
 }
 
 pub async fn get_table_comment(pool: &Pool, schema: &str, table: &str) -> Result<Option<String>, String> {

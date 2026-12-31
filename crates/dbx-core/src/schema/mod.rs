@@ -12967,6 +12967,15 @@ pub async fn get_table_owner_core(
     .await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CitusDdl {
+    Skip,
+    HashOnly,
+    // Database exports add foreign keys after all tables have been created.
+    // A distributed table can reference a reference table, but not a local one.
+    HashAndReference,
+}
+
 /// Whether to widen or normalize a single-table DDL fetch for its caller.
 ///
 /// Database export and table transfer render one relation at a time because
@@ -12978,8 +12987,7 @@ pub async fn get_table_owner_core(
 /// user may have no quota on (#11939).
 #[derive(Clone, Copy)]
 struct TableDdlOptions {
-    // A transfer target is not necessarily a Citus database.
-    include_citus_distribution: bool,
+    citus: CitusDdl,
     include_postgres_access: bool,
     include_partitions: bool,
     portable_oracle: bool,
@@ -12988,35 +12996,35 @@ struct TableDdlOptions {
 
 impl TableDdlOptions {
     const SINGLE_RELATION: Self = Self {
-        include_citus_distribution: true,
+        citus: CitusDdl::HashOnly,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
     };
     const RELATION_EXPORT: Self = Self {
-        include_citus_distribution: true,
+        citus: CitusDdl::HashAndReference,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const TRANSFER: Self = Self {
-        include_citus_distribution: false,
+        citus: CitusDdl::Skip,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const EXPORT: Self = Self {
-        include_citus_distribution: true,
+        citus: CitusDdl::HashOnly,
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const DISPLAY: Self = Self {
-        include_citus_distribution: true,
+        citus: CitusDdl::HashOnly,
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
@@ -18003,9 +18011,9 @@ mod ddl_tests {
         include_partitions: bool,
         portable_oracle: bool,
         include_postgres_access: bool,
-        include_citus_distribution: bool,
+        citus: CitusDdl,
     ) {
-        assert_eq!(options.include_citus_distribution, include_citus_distribution);
+        assert_eq!(options.citus, citus);
         assert_eq!(options.include_partitions, include_partitions);
         assert_eq!(options.portable_oracle, portable_oracle);
         assert_eq!(options.include_postgres_access, include_postgres_access);
@@ -18030,27 +18038,43 @@ mod ddl_tests {
 
     #[test]
     fn table_structure_export_includes_partition_tree() {
-        assert_table_ddl_options(TableDdlOptions::SINGLE_RELATION, false, false, false, true);
-        assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false, true);
-        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false, true);
-        assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true, true);
+        assert_table_ddl_options(TableDdlOptions::SINGLE_RELATION, false, false, false, CitusDdl::HashOnly);
+        assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false, CitusDdl::HashOnly);
+        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false, CitusDdl::HashAndReference);
+        assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true, CitusDdl::HashOnly);
     }
 
     #[test]
     fn table_transfer_requests_portable_oracle_ddl_for_one_relation() {
         // Reused Oracle DDL must not carry source tablespaces into the target (#11939).
-        assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false, false);
+        assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false, CitusDdl::Skip);
     }
 
     #[test]
     fn postgres_citus_ddl_quotes_the_regclass_and_raw_column_separately() {
-        let ddl = append_citus_distribution_ddl("CREATE TABLE t ();\n".into(), "A'B", "Order\"Items", " Key'\\x ");
+        let ddl = append_citus_distribution_ddl(
+            "CREATE TABLE t ();\n".into(),
+            "A'B",
+            "Order\"Items",
+            db::postgres::CitusDistribution::Hash(" Key'\\x ".into()),
+        );
         assert_eq!(
             ddl,
             r#"CREATE TABLE t ();
 
 SELECT pg_catalog.create_distributed_table('"A''B"."Order""Items"', E' Key''\\x ');"#
         );
+    }
+
+    #[test]
+    fn postgres_citus_reference_ddl_uses_only_the_quoted_relation() {
+        let ddl = append_citus_distribution_ddl(
+            "CREATE TABLE t ();".into(),
+            "A'B",
+            "Region\"Names",
+            db::postgres::CitusDistribution::Reference,
+        );
+        assert!(ddl.ends_with(r#"SELECT pg_catalog.create_reference_table('"A''B"."Region""Names"');"#));
     }
 
     #[test]
@@ -20648,7 +20672,7 @@ pub(crate) async fn get_postgres_selected_partition_ddl(
         return Ok(None);
     }
     let ddl = render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await?;
-    Ok(Some(if options.include_citus_distribution { enrich_citus_ddl(&pool, schema, table, ddl).await } else { ddl }))
+    Ok(Some(enrich_citus_ddl(&pool, schema, table, ddl, options.citus).await))
 }
 
 async fn render_fetched_postgres_partition_tree_ddl(
@@ -20810,23 +20834,43 @@ fn render_postgres_partition_tree_node(
     }
 }
 
-fn append_citus_distribution_ddl(mut ddl: String, schema: &str, table: &str, column: &str) -> String {
+fn append_citus_distribution_ddl(
+    mut ddl: String,
+    schema: &str,
+    table: &str,
+    distribution: db::postgres::CitusDistribution,
+) -> String {
+    use db::postgres::CitusDistribution;
     use dbx_sql::value_literals::quote_postgres_string_literal;
 
-    let relation = format!("{}.{}", pg_ident(schema), pg_ident(table));
+    let relation = quote_postgres_string_literal(&format!("{}.{}", pg_ident(schema), pg_ident(table)));
     ddl.truncate(ddl.trim_end().len());
-    ddl.push_str(&format!(
-        "\n\nSELECT pg_catalog.create_distributed_table({}, {});",
-        quote_postgres_string_literal(&relation),
-        quote_postgres_string_literal(column),
-    ));
+    match distribution {
+        CitusDistribution::Hash(column) => ddl.push_str(&format!(
+            "\n\nSELECT pg_catalog.create_distributed_table({relation}, {});",
+            quote_postgres_string_literal(&column),
+        )),
+        CitusDistribution::Reference => {
+            ddl.push_str(&format!("\n\nSELECT pg_catalog.create_reference_table({relation});"))
+        }
+    }
     ddl
 }
 
-async fn enrich_citus_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str, ddl: String) -> String {
+async fn enrich_citus_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    ddl: String,
+    mode: CitusDdl,
+) -> String {
+    if mode == CitusDdl::Skip {
+        return ddl;
+    }
     let schema = if schema.is_empty() { "public" } else { schema };
-    match db::postgres::get_citus_distribution_column(pool, schema, table).await {
-        Ok(Some(column)) => append_citus_distribution_ddl(ddl, schema, table, &column),
+    match db::postgres::get_citus_distribution(pool, schema, table).await {
+        Ok(Some(db::postgres::CitusDistribution::Reference)) if mode == CitusDdl::HashOnly => ddl,
+        Ok(Some(distribution)) => append_citus_distribution_ddl(ddl, schema, table, distribution),
         Ok(None) => ddl,
         Err(error) => {
             log::debug!("[schema][postgres:citus-ddl-fallback] schema={schema} table={table} error={error}");
@@ -20844,7 +20888,7 @@ async fn pg_native_ddl(
     let ddl = async {
         let ddl = pg_ddl_for_options(pool, schema, table, options.include_partitions).await?;
         // Distribute the root once, after creating its partitions but before transferring ownership.
-        Ok(if options.include_citus_distribution { enrich_citus_ddl(pool, schema, table, ddl).await } else { ddl })
+        Ok(enrich_citus_ddl(pool, schema, table, ddl, options.citus).await)
     };
     if !options.include_postgres_access {
         return ddl.await;

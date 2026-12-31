@@ -3212,12 +3212,21 @@ async fn list_postgres_extension_members(
     Ok(members)
 }
 
+// A Citus restore target already has the extension and its enum types.
+// Check ownership rather than skipping a schema or matching names of user types.
 const POSTGRES_EXPORT_ENUMS_SQL: &str = "SELECT t.typname, \
       COALESCE(array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text, '[]') \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
      LEFT JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid \
      WHERE n.nspname = $1 AND t.typtype = 'e' \
+       AND NOT EXISTS ( \
+         SELECT 1 FROM pg_catalog.pg_depend d \
+         JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid \
+         WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
+           AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'e' \
+           AND x.extname = 'citus' \
+       ) \
      GROUP BY t.typname \
      ORDER BY t.typname";
 

@@ -33,3 +33,8 @@ it("restores and clones explicitly mixed targets without exposing them as ordina
   expect(restored?.mixedDatabaseTypes).toBe(true);
   expect(restored?.targets.map((t) => t.connectionId)).toEqual(["mysql", "oracle", "gaussdb", "dameng"]);
 });
+
+it("uses shared execution and SQL script capabilities for mixed targets", () => {
+  for (const type of ["clickhouse", "duckdb", "redshift", "doris", "starrocks", "highgo", "vastbase", "db2", "informix", "saphana", "teradata", "snowflake", "trino", "hive", "jdbc"] as const) expect(acceptsSqlTarget("mysql", type, true), type).toBe(true);
+  for (const type of ["redis", "mongodb", "neo4j", "nebula", "etcd"] as const) expect(acceptsSqlTarget(type, "mysql", true), type).toBe(false);
+});

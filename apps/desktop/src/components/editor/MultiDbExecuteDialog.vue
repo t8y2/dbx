@@ -1084,6 +1084,11 @@ watch(
       </div>
 
       <div v-else-if="manageGroups" class="flex min-h-0 flex-1 flex-col">
+        <label v-if="!script && supportsMixedBatch(databaseType)" class="flex items-center gap-2 text-xs">
+          <input type="checkbox" data-test="multi-db-manage-mixed" :checked="mixedTypes" :disabled="!!selectedGroupId || isExecuting || execution.hasTransactions.value || manualTransaction" @change="toggleMixedTypes" />
+          {{ t("multiDbExecute.mixedTypes") }}
+        </label>
+        <p v-if="mixedTypes" class="text-xs text-muted-foreground">{{ t("multiDbExecute.mixedNote") }}</p>
         <div class="flex items-center justify-between border-b px-5 py-3">
           <div>
             <div class="text-sm font-medium">{{ t("multiDbExecute.manageGroups") }}</div>

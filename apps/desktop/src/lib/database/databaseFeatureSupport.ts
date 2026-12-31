@@ -221,11 +221,14 @@ export function supportsSqlFileExecution(dbType?: DatabaseType): boolean {
   return supportsDatabaseFeature(dbType, "sqlFileExecution");
 }
 
-const NON_SQL_IN_LIST_PASTE_TYPES = new Set<DatabaseType>(["neo4j", "nebula"]);
+const NON_SQL_SCRIPT_TYPES = new Set<DatabaseType>(["neo4j", "nebula"]);
+
+export function supportsSqlStatementBatch(dbType?: DatabaseType): boolean {
+  return !!dbType && supportsSqlFileExecution(dbType) && !NON_SQL_SCRIPT_TYPES.has(dbType);
+}
 
 export function supportsSqlInListPaste(dbType?: DatabaseType): boolean {
-  if (!dbType) return true;
-  return supportsSqlFileExecution(dbType) && !NON_SQL_IN_LIST_PASTE_TYPES.has(dbType);
+  return !dbType || supportsSqlStatementBatch(dbType);
 }
 
 export function supportsQueryEditorBlockComments(dbType?: DatabaseType): boolean {

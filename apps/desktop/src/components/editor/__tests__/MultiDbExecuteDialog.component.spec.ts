@@ -33,6 +33,7 @@ it("keeps a manual Redshift JDBC batch from silently switching to auto-commit wh
     const execute = Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === "multiDbExecute.execute")!;
     expect(execute.disabled).toBe(false);
     expect(document.body.textContent).toContain("multiDbExecute.manualWarning");
+    expect(document.querySelector<HTMLInputElement>('[data-test="multi-db-mixed"]')?.disabled).toBe(true);
     secondType.value = "redshift";
     await nextTick();
     expect(document.body.textContent).toContain("multiDbExecute.manualUnsupported");
@@ -48,6 +49,32 @@ it("keeps a manual Redshift JDBC batch from silently switching to auto-commit wh
     const manual = Array.from(document.querySelectorAll("label")).find((label) => label.textContent?.trim() === "multiDbExecute.manualTransaction");
     expect(manual?.querySelector("input")?.checked).toBe(true);
     expect(execute.disabled).toBe(true);
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
+
+it("allows explicit mixed mode from the group manager and keeps the selection in sync", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const app = createApp({ render: () => h(MultiDbExecuteDialog, { open: true, sql: "select 1", launchId: 1, sourceTabId: "tab", databaseType: "clickhouse", initialTargets: [], executeTarget: vi.fn() }) });
+  app.use(createPinia());
+  app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: {} } }));
+  try {
+    app.mount(host);
+    const button = (key: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === key);
+    await vi.waitFor(() => expect(button("multiDbExecute.manageGroups")).toBeDefined());
+    button("multiDbExecute.manageGroups")!.click();
+    await nextTick();
+    const toggle = document.querySelector<HTMLInputElement>('[data-test="multi-db-manage-mixed"]')!;
+    expect(toggle.checked).toBe(false);
+    toggle.click();
+    await nextTick();
+    expect(toggle.checked).toBe(true);
+    button("common.close")!.click();
+    await nextTick();
+    expect(document.querySelector<HTMLInputElement>('[data-test="multi-db-mixed"]')?.checked).toBe(true);
   } finally {
     app.unmount();
     host.remove();

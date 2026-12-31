@@ -70,6 +70,61 @@ it("keeps the last disk selection and live metadata when reads complete out of o
   expect(tab.result?.rows).toEqual([[4]]);
 });
 
+it("closes only tabs matching the clicked pin state and keeps the other active result", async () => {
+  const { store, id, tab, read } = setup();
+  store.toggleResultRunPinned(id, "b");
+  store.toggleResultRunPinned(id, "c");
+
+  expect(await store.closeAllResultRuns(id, "b")).toBe(true);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["a"]);
+  expect(tab.activeResultRunId).toBe("a");
+  expect(tab.result?.rows).toEqual([[1]]);
+  expect(read).not.toHaveBeenCalled();
+  expect(cache.deleteTabResultSnapshot).not.toHaveBeenCalledWith("a");
+});
+
+it("clears a uniform result group without restoring its evicted pages", async () => {
+  const { store, id, tab, read } = setup();
+  expect(await store.closeAllResultRuns(id, "b")).toBe(true);
+  expect(tab.resultRuns ?? []).toEqual([]);
+  expect(tab.result).toBeUndefined();
+  expect(tab.activeResultRunId).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  for (const key of ["a", "b", "c"]) expect(cache.deleteTabResultSnapshot).toHaveBeenCalledWith(key);
+});
+
+it("restores a pinned survivor before closing the ordinary results", async () => {
+  const { store, id, tab, slow } = setup();
+  store.toggleResultRunPinned(id, "b");
+  const pending = store.closeAllResultRuns(id, "a");
+  tab.resultRuns!.push(run("d", 4));
+  slow.resolve(snapshot());
+  expect(await pending).toBe(true);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["b", "d"]);
+  expect(tab.result?.rows).toEqual([[2]]);
+});
+
+it.each(["switched", "missing", "executing", "repinned"])("abandons close all when the survivor changes during restoration: %s", async (reason) => {
+  const { store, id, tab, slow, pick } = setup();
+  store.toggleResultRunPinned(id, "b");
+  const pending = store.closeAllResultRuns(id, "c");
+  if (reason === "switched") await pick("c");
+  if (reason === "executing") tab.isExecuting = true;
+  if (reason === "repinned") store.toggleResultRunPinned(id, "c");
+  slow.resolve(reason === "missing" ? undefined : snapshot());
+  expect(await pending).toBe(false);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["a", "b", "c"]);
+  expect(cache.deleteTabResultSnapshot).not.toHaveBeenCalled();
+});
+
+it("does not clear a running query or act on a stale menu target", async () => {
+  const { store, id, tab } = setup();
+  expect(await store.closeAllResultRuns(id, "gone")).toBe(false);
+  tab.isExecuting = true;
+  expect(await store.closeAllResultRuns(id, "b")).toBe(false);
+  expect(tab.resultRuns).toHaveLength(3);
+});
+
 it.each(["closeOtherResultRuns", "closeResultRunsToLeft", "closeResultRunsToRight"] as const)("cancels %s when the user switches while restoring", async (method) => {
   const { store, id, tab, pick, slow } = setup();
   const pending = store[method](id, "b");

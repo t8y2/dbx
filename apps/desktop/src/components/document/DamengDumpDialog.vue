@@ -16,7 +16,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 
-const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import" }>();
+const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import"; selectedTables?: string[] }>();
 const open = defineModel<boolean>("open", { default: false });
 const { t } = useI18n();
 const connectionStore = useConnectionStore();
@@ -30,6 +30,7 @@ const binDir = computed(() => settingsStore.editorSettings.damengClientBinDir.tr
 const toolMissing = computed(() => !binDir.value);
 
 const filePath = ref("");
+const selected = computed(() => (props.selectedTables?.length ? props.selectedTables : undefined));
 const schemas = ref(props.database);
 const tables = ref("");
 const remapFrom = ref("");
@@ -114,7 +115,7 @@ async function start() {
         connection: connection.value,
         database: remapTo.value.trim() || schemas.value.trim() || props.database,
         source: t("damengDump.importTitle"),
-        reviewText: `IMPORT ${filePath.value.trim()}${remapFrom.value.trim() ? ` REMAP_SCHEMA=${remapFrom.value.trim()}:${remapTo.value.trim() || remapFrom.value.trim()}` : ""} TABLE_EXISTS_ACTION=${tableExistsAction.value}`,
+        reviewText: `IMPORT ${filePath.value.trim()}${selected.value ? ` TABLES=${selected.value.join(",")}` : ""}${remapFrom.value.trim() ? ` REMAP_SCHEMA=${remapFrom.value.trim()}:${remapTo.value.trim() || remapFrom.value.trim()}` : ""} TABLE_EXISTS_ACTION=${tableExistsAction.value}`,
         execute: async () => true,
       });
       if (!allowed || current !== generation || !open.value) return;
@@ -136,8 +137,8 @@ async function start() {
         kind: props.mode,
         toolPath,
         filePath: filePath.value.trim(),
-        schemas: parseList(schemas.value),
-        tables: exporting.value ? parseList(tables.value) : [],
+        schemas: selected.value ? [] : parseList(schemas.value),
+        tables: selected.value ?? (exporting.value ? parseList(tables.value) : []),
         remapSchema,
         tableExistsAction: exporting.value ? null : tableExistsAction.value,
       },
@@ -203,12 +204,16 @@ function close() {
               </Button>
             </div>
           </div>
-          <div class="space-y-1">
+          <div v-if="selected" class="space-y-1">
+            <Label>{{ t("tabs.table") }}</Label>
+            <Input :model-value="selected.join(',')" class="h-8" readonly />
+          </div>
+          <div v-else class="space-y-1">
             <Label>{{ t("damengDump.schemas") }}</Label>
             <Input v-model="schemas" class="h-8" :placeholder="props.database" :disabled="running" />
             <p class="text-xs text-muted-foreground">{{ t("damengDump.schemasHint") }}</p>
           </div>
-          <div v-if="exporting" class="space-y-1">
+          <div v-if="exporting && !selected" class="space-y-1">
             <Label>{{ t("damengDump.tables") }}</Label>
             <Input v-model="tables" class="h-8" :placeholder="t('damengDump.tablesPlaceholder')" :disabled="running" />
             <p class="text-xs text-muted-foreground">{{ t("damengDump.tablesHint") }}</p>

@@ -88,6 +88,13 @@ final class GoldendbDriverLoader {
         }
     }
 
+    static synchronized void closeCachedForTest(String identity) throws IOException {
+        LoadedDriver removed = EXTERNAL.remove(identity);
+        if (removed != null) {
+            removed.classLoader().close();
+        }
+    }
+
     record LoadedDriver(String identity, Driver driver, URLClassLoader classLoader) {
     }
 }

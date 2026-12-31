@@ -29,4 +29,25 @@ describe("goldendbDriverOptions", () => {
     ).toBe(clusterUrl);
     expect(GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS).toBe("com.goldendb.jdbc.Driver");
   });
+
+  it("merges url_params into generated and explicit custom JDBC URLs without overwriting existing keys", () => {
+    expect(
+      goldendbCustomJdbcUrl({
+        host: "10.0.0.1",
+        port: 5519,
+        database: "spn_db",
+        url_params: "?characterEncoding=utf8&useBlackList=true",
+      }),
+    ).toBe("jdbc:goldendb://10.0.0.1:5519/spn_db?characterEncoding=utf8&useBlackList=true");
+
+    expect(
+      goldendbCustomJdbcUrl({
+        host: "10.0.0.1",
+        port: 5519,
+        database: "spn_db",
+        connection_string: "jdbc:goldendb:masterslave://10.0.0.1:5519,10.0.0.2:5519/spn_db?characterEncoding=utf8",
+        url_params: "characterEncoding=gbk&socketTimeout=60000",
+      }),
+    ).toBe("jdbc:goldendb:masterslave://10.0.0.1:5519,10.0.0.2:5519/spn_db?characterEncoding=utf8&socketTimeout=60000");
+  });
 });

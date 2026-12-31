@@ -533,12 +533,74 @@ public final class GoldendbAgent extends AbstractJdbcAgent {
         String connectionString = params.getConnection_string() == null ? "" : params.getConnection_string().trim();
         if (!connectionString.isEmpty()
             && !connectionString.regionMatches(true, 0, "goldendb://", 0, "goldendb://".length())) {
-            return connectionString;
+            return appendMissingUrlParams(connectionString, params.getUrl_params());
         }
         String authority = formatAuthority(params.getHost(), params.getPort());
         String database = params.getDatabase() == null ? "" : params.getDatabase().trim();
+        if (isCustomDriverParams(params)) {
+            String scheme = authority.contains(",") ? "jdbc:goldendb:masterslave://" : "jdbc:goldendb://";
+            String baseUrl = scheme + authority + (database.isEmpty() ? "" : "/" + database);
+            return appendMissingUrlParams(baseUrl, params.getUrl_params());
+        }
         String baseUrl = "jdbc:mysql://" + authority + "/" + database;
         return appendDefaultAndCustomParams(baseUrl, params.getUrl_params());
+    }
+
+    private static boolean isCustomDriverParams(ConnectParams params) {
+        List<String> driverPaths = params.getJdbc_driver_paths();
+        if (driverPaths != null) {
+            for (String path : driverPaths) {
+                if (path != null && !path.isBlank()) {
+                    return true;
+                }
+            }
+        }
+        String profile = params.getDriver_profile();
+        return profile != null && "goldendb-custom".equalsIgnoreCase(profile.trim());
+    }
+
+    private static String appendMissingUrlParams(String url, String rawUrlParams) {
+        String cleaned = rawUrlParams == null ? "" : rawUrlParams.trim();
+        while (cleaned.startsWith("?") || cleaned.startsWith("&")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        if (cleaned.isEmpty()) {
+            return url;
+        }
+        Set<String> existingKeys = new HashSet<>();
+        int queryIdx = url.indexOf('?');
+        if (queryIdx >= 0 && queryIdx + 1 < url.length()) {
+            for (String part : url.substring(queryIdx + 1).split("&")) {
+                String trimmed = part.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                int eq = trimmed.indexOf('=');
+                String key = (eq >= 0 ? trimmed.substring(0, eq) : trimmed).trim();
+                if (!key.isEmpty()) {
+                    existingKeys.add(key.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        List<String> additions = new ArrayList<>();
+        for (String part : cleaned.split("&")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int eq = trimmed.indexOf('=');
+            String key = (eq >= 0 ? trimmed.substring(0, eq) : trimmed).trim();
+            String normalizedKey = key.toLowerCase(Locale.ROOT);
+            if (!normalizedKey.isEmpty() && !existingKeys.add(normalizedKey)) {
+                continue;
+            }
+            additions.add(trimmed);
+        }
+        if (additions.isEmpty()) {
+            return url;
+        }
+        String separator = queryIdx < 0 ? "?" : (url.endsWith("?") || url.endsWith("&") ? "" : "&");
+        return url + separator + String.join("&", additions);
     }
 
     private static String formatAuthority(String rawHost, int defaultPort) {

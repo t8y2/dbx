@@ -1656,6 +1656,38 @@ mod tests {
     }
 
     #[test]
+    fn goldendb_cluster_jdbc_url_and_custom_driver_are_preserved_without_tunnel() {
+        let mut cfg = config(DatabaseType::Goldendb, Some("spn_db"));
+        cfg.host = "10.0.0.1:5519,10.0.0.2:5519,10.0.0.3:5519".to_string();
+        cfg.port = 5519;
+        cfg.driver_profile = Some("goldendb-custom".to_string());
+        let cluster_url =
+            "jdbc:goldendb:masterslave://10.0.0.1:5519, 10.0.0.2:5519,10.0.0.3:5519/spn_db?useBlackList=true";
+        cfg.connection_string = Some(cluster_url.to_string());
+        cfg.jdbc_driver_class = Some("com.goldendb.jdbc.Driver".to_string());
+        cfg.jdbc_driver_paths = vec!["/drivers/goldendb-jdbc.jar".to_string()];
+
+        let params = agent_connect_params(&cfg, &cfg.host, cfg.port, "spn_db").unwrap();
+
+        assert_eq!(params["connection_string"], cluster_url);
+        assert_eq!(params["jdbc_driver_class"], "com.goldendb.jdbc.Driver");
+        assert_eq!(params["jdbc_driver_paths"], serde_json::json!(["/drivers/goldendb-jdbc.jar"]));
+        assert_eq!(params["driver_profile"], "goldendb-custom");
+    }
+
+    #[test]
+    fn goldendb_single_host_jdbc_url_follows_resolved_tunnel_endpoint() {
+        let mut cfg = config(DatabaseType::Goldendb, Some("spn_db"));
+        cfg.host = "goldendb.internal".to_string();
+        cfg.port = 5519;
+        cfg.connection_string = Some("jdbc:goldendb://goldendb.internal:5519/spn_db?characterEncoding=utf8".to_string());
+
+        let params = agent_connect_params(&cfg, "127.0.0.1", 19519, "spn_db").unwrap();
+
+        assert_eq!(params["connection_string"], "jdbc:goldendb://127.0.0.1:19519/spn_db?characterEncoding=utf8");
+    }
+
+    #[test]
     fn db2_agent_connect_params_ignore_driver_registry_ids() {
         for registry_id in ["db2", "DB2", " db2 ", "db2_zos", "db2i"] {
             let mut cfg = config(DatabaseType::Db2, Some("geofuy"));

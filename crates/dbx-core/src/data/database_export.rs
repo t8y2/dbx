@@ -1079,6 +1079,10 @@ fn format_standard_sql_literal(
     if value.is_null() {
         return "NULL".to_string();
     }
+    // bytea 的十六进制前缀在旧会话中会被当作字符串转义，沿用源方言的字节解码。
+    if is_postgres_bytea_export_column(database_type, column_type) {
+        return format_postgres_bytea_export_literal(value);
+    }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -12885,6 +12889,33 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_database_export_preserves_bytea_in_standard_insert_batches() {
+        let mut output = Vec::new();
+        write_database_export_rows(
+            &mut output,
+            &[
+                vec![json!("0x00ff"), json!("0x00ff")],
+                vec![json!(r"\x00ff"), json!(r"\x00ff")],
+                vec![json!("0x"), Value::Null],
+                vec![Value::Null, json!("0x")],
+            ],
+            &["payload".into(), "note".into()],
+            &[Some("bytea".into()), Some("text".into())],
+            &[],
+            "binary_probe",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Standard,
+        )
+        .unwrap();
+        let sql = String::from_utf8(output).unwrap();
+        assert!(sql.contains(r"(decode('00ff','hex'), '0x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('00ff','hex'), '\x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('','hex'), NULL)"), "{sql}");
+        assert!(sql.contains("(NULL, '0x')"), "{sql}");
+    }
+
+    #[test]
     fn standard_sql_insert_writes_postgres_arrays_as_array_literals() {
         let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
             "databaseType": "postgres",
@@ -13108,10 +13139,21 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_standard_bytea_only_converts_complete_hex_with_known_type() {
+        let pg = Some(DatabaseType::Postgres);
+        let bytea = Some("pg_catalog.bytea");
+        assert_eq!(format_standard_sql_literal(&json!("0X00Ff"), pg, bytea), "decode('00Ff','hex')");
+        assert_eq!(format_standard_sql_literal(&json!("0xabc"), pg, bytea), "'0xabc'");
+        assert_eq!(format_standard_sql_literal(&json!("0xg1"), pg, bytea), "'0xg1'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, None), "'0x00ff'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, Some("text")), "'0x00ff'");
+    }
+
+    #[test]
     fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
         assert_eq!(
             format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
-            "'0x00ff'"
+            "decode('00ff','hex')"
         );
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
         assert_eq!(

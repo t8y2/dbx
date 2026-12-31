@@ -14,6 +14,7 @@ import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
 import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
+import { canCompareQueryTab } from "@/lib/query/queryTabComparison";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
@@ -85,7 +86,7 @@ import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
 const RoutineExecutionPanel = defineAsyncComponent(() => import("@/components/objects/RoutineExecutionPanel.vue"));
 import MysqlCollationActions from "@/components/common/MysqlCollationActions.vue";
-import { isMysqlCollationError } from "@/lib/sql/queryError";
+import { isMysqlCollationError, oracleQueryErrorHint } from "@/lib/sql/queryError";
 import { connectionParameterCatalog } from "@/lib/connection/connectionParameterCatalog";
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
@@ -337,7 +338,8 @@ const props = defineProps<
 
 const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [button: HTMLElement] }>();
 
-const { t } = useI18n();
+const i18n = useI18n();
+const { t } = i18n;
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const resultDockedRight = computed(() => props.resultFullscreen === false && settingsStore.editorSettings.queryResultsOnRight);
 const queryStore = useQueryStore();
@@ -817,7 +819,18 @@ const collationTarget = computed(() => {
   };
 });
 
-const collationHint = computed(() => (collationTarget.value ? { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") } : undefined));
+const queryErrorHint = computed(() => {
+  if (collationTarget.value) return { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") };
+  if (!activeQueryError.value) return undefined;
+  const tab = props.activeTab;
+  const connection = connectionStore.getConfig(resultRunConnectionId(tab.activeResultRunId));
+  if (effectiveDatabaseTypeForConnection(connection) !== "oracle") return undefined;
+  // 保留的错误行可能使用执行时的语言。只移除已加载的后端摘要，避免把嵌套异常当成主错误。
+  const error = tab.result?.error;
+  const summaries = error?.detail ? [] : i18n.availableLocales.map((locale) => t(error?.messageKey ?? "backendErrors.jdbc.legacyFailure", error?.messageParams ?? {}, { locale }));
+  const hint = oracleQueryErrorHint(error?.detail || activeQueryError.value, summaries);
+  return hint ? { title: hint.title, message: t(hint.messageKey) } : undefined;
+});
 
 const collationCanEditParameters = computed(() => {
   const target = collationTarget.value;
@@ -860,6 +873,13 @@ type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
 const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const QueryTabComparisonDialog = defineAsyncComponent(() => import("@/components/layout/QueryTabComparisonDialog.vue"));
+const queryComparisonOpen = ref(false);
+
+function openQueryComparison() {
+  dataGridViewOptionsOpen.value = false;
+  queryComparisonOpen.value = true;
+}
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
   set: (open) => {
@@ -873,6 +893,7 @@ function compareSelectedResults(items: ResultSetItem[]) {
 
 watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
   comparisonOpen.value = false;
+  queryComparisonOpen.value = false;
 });
 watch(
   () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
@@ -3128,6 +3149,7 @@ defineExpose({
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
                     </div>
+                    <Button v-if="canCompareQueryTab(activeTab) && queryStore.tabs.some((tab) => tab.id !== activeTab.id && canCompareQueryTab(tab))" variant="ghost" size="sm" class="w-full justify-start text-xs" @click="openQueryComparison">{{ t("tabs.compareQueryTabs") }}</Button>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
                         <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -3696,7 +3718,7 @@ defineExpose({
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
                 @update:result-transpose-enabled="(resultTransposeEnabled) => queryStore.updateTabUiState(activeTab.id, { resultTransposeEnabled })"
                 :database-type="activeEffectiveDatabaseType"
-                :error-hint="collationHint"
+                :error-hint="queryErrorHint"
                 :connection-id="activeResultConnectionId"
                 :database="activeResultDatabase"
                 :schema="activeResultSchema"
@@ -4273,7 +4295,7 @@ defineExpose({
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"
-          :error-hint="collationHint"
+          :error-hint="queryErrorHint"
           :connection-id="activeTab.connectionId"
           :database="activeTab.database"
           :execution-database="activeDataTabExecutionDatabase"
@@ -4737,6 +4759,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <QueryTabComparisonDialog v-if="queryComparisonOpen" v-model:open="queryComparisonOpen" :tab="activeTab" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

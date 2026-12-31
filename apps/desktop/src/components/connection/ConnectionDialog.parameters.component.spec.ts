@@ -91,6 +91,39 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("identifies the bad NameServer entry without repeating its content and re-enables testing after correction", async () => {
+  const editConfig: ConnectionConfig = {
+    ...config,
+    db_type: "mq",
+    driver_profile: "rocketmq",
+    driver_label: "Apache RocketMQ",
+    external_config: { systemKind: "rocketmq", adminUrl: "", auth: { kind: "none" }, extra: { namesrvAddr: "first.example:9876" } },
+  };
+  mocks.connection.getConfig.mockReturnValue(editConfig);
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.createElement("div"));
+  const field = () => document.querySelector<HTMLInputElement>(`input[placeholder="${en.connection.rocketmqNamesrvAddrPlaceholder}"]`)!;
+  await vi.waitFor(() => expect(field()?.value).toBe("first.example:9876"));
+  const test = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.connection.test)!;
+  const save = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.connection.save)!;
+  const enter = (value: string) => {
+    field().value = value;
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  enter("first.example:9876；second.example:0");
+  await vi.waitFor(() => expect(test.disabled).toBe(true));
+  expect(save.disabled).toBe(true);
+  const message = document.getElementById(field().getAttribute("aria-describedby")!)!;
+  expect(message.textContent).toContain("Address 2");
+  expect(message.textContent).not.toContain("second.example");
+  enter("first.example:9876；[::1]:9876");
+  await vi.waitFor(() => expect(test.disabled).toBe(false));
+  expect(field().getAttribute("aria-invalid")).not.toBe("true");
+  expect(save.disabled).toBe(false);
+  expect(message.isConnected).toBe(false);
+});
+
 it("opens the parameter editor on the charset row when requested for an existing connection and returns to the dialog on cancel", async () => {
   mocks.connection.getConfig.mockReturnValue(config);
   const open = ref(true);

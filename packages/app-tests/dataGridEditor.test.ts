@@ -263,6 +263,40 @@ function createPeopleGridEditor(
   return editor;
 }
 
+test("SQLite dialects refuse updates and deletes when the storage type of the key is unknown", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const rows = [["0x00abff", "blob"], ["0x00abff", "text"]];
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === "/api/query/prepare-data-grid-save") requests.push(JSON.parse(String(init?.body)).options);
+    return Response.json({ statements: [], rollbackStatements: [] });
+  };
+  const legacy = computed(() => ({ columns: ["id", "name"], rows }));
+  for (const dialect of ["sqlite", "turso", "rqlite", "cloudflare-d1"] as const) {
+    for (const operation of ["update", "delete"]) {
+      const editor = createPeopleGridEditor(legacy, "sqlite-1", { databaseType: computed(() => dialect) });
+      if (operation === "update") editor.applyCellValue(0, 1, "changed");
+      else editor.deletedRows.value.add(0);
+      await editor.saveChanges();
+      assert.match(editor.saveError.value ?? "", /SQLite row identity/, dialect);
+      assert.equal(requests.length, 0);
+    }
+  }
+  const hooks = { databaseType: computed(() => "sqlite" as const) };
+  for (const raw_blob_cells of [[], [{ row_index: 0, column_index: 0, hex: "00abff" }]]) {
+    const editor = createPeopleGridEditor(computed(() => ({ ...legacy.value, raw_blob_cells })), "sqlite-1", hooks);
+    editor.applyCellValue(0, 1, "changed");
+    editor.deletedRows.value.add(1);
+    await editor.previewChanges();
+    const request = requests.pop()!;
+    assert.deepEqual(request.rows[0][0], raw_blob_cells.length ? { $dbxSqliteBlob: "00abff" } : { $dbxSqliteText: "0x00abff" });
+    assert.deepEqual(request.rows[1][0], { $dbxSqliteText: "0x00abff" });
+    assert.deepEqual(request.dirtyRows, [[0, [[1, "changed"]]]]);
+    assert.equal(rows[0][0], "0x00abff");
+  }
+});
+
 test("save preview uses the Kingbase mode of the grid's current connection", async () => {
   setActivePinia(createPinia());
   installBrowserTestGlobals();
@@ -542,12 +576,12 @@ test("cloning a row clears auto-generated key columns", async () => {
   assert.deepEqual(editor.newRows.value, [[null, "Ada"]]);
 });
 
-test("cloning an Oracle keyless row clears the hidden ROWID source column", async () => {
+test.each(["__DBX_PK_0", "ROWID"])("keeps the Oracle locator %s read-only and clears it when cloning a keyless row", async (locator) => {
   setActivePinia(createPinia());
   installBrowserTestGlobals();
 
   const result = computed(() => ({
-    columns: ["ID", "PLATFORM", "__DBX_PK_0"],
+    columns: ["ID", "PLATFORM", locator],
     rows: [[72, "轻卡", "AAAPr9AAEAAAACXAAA"] as CellValue[]],
   }));
   const rowStatusFilter = ref<"all" | "changed" | "edited" | "new" | "deleted">("all");
@@ -589,6 +623,11 @@ test("cloning an Oracle keyless row clears the hidden ROWID source column", asyn
     },
     emit: () => {},
   });
+
+  assert.equal(editor.canEditColumn(1), true);
+  assert.equal(editor.canEditColumn(2), false);
+  editor.applyCellValue(0, 2, "other");
+  assert.equal(editor.dirtyRows.value.size, 0);
 
   editor.cloneRow(0);
   await nextTick();

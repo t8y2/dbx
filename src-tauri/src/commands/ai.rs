@@ -53,6 +53,28 @@ pub async fn load_ai_config(state: State<'_, Arc<AppState>>) -> Result<Option<Ai
 }
 
 #[tauri::command]
+pub async fn load_web_search_config(
+    state: State<'_, Arc<AppState>>,
+) -> Result<dbx_core::web_search::WebSearchConfig, String> {
+    state.storage.load_web_search_config().await
+}
+
+#[tauri::command]
+pub async fn load_web_search_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<dbx_core::web_search::WebSearchStatus, String> {
+    state.storage.load_web_search_status().await
+}
+
+#[tauri::command]
+pub async fn save_web_search_config(
+    state: State<'_, Arc<AppState>>,
+    config: dbx_core::web_search::WebSearchConfig,
+) -> Result<(), String> {
+    state.storage.save_web_search_config(&config).await
+}
+
+#[tauri::command]
 pub async fn save_ai_provider_config(
     state: State<'_, Arc<AppState>>,
     provider: String,
@@ -385,6 +407,9 @@ pub async fn ai_agent_stream(
     // "nothing attached": opening a plugin connection is not consent, so the
     // agent gets no plugin tools.
     plugin_connection_ids: Option<Vec<String>>,
+    // Per-run web search opt-in from the composer toggle. The backend still
+    // requires stored web search config to be enabled and valid.
+    web_search_enabled: Option<bool>,
 ) -> Result<String, String> {
     let mut request = resolve_cli_provider_request(request);
     merge_global_max_retries(
@@ -435,6 +460,23 @@ pub async fn ai_agent_stream(
         allow_write_sql.unwrap_or(false),
         confirmed_write_sql,
     );
+    let web_search = if web_search_enabled == Some(true) {
+        match state.storage.load_web_search_config().await {
+            Ok(web_config) => match dbx_core::web_search::WebSearchService::new(&web_config) {
+                Ok(service) => Some(Arc::new(service)),
+                Err(error) => {
+                    log::warn!("Web search requested but unavailable: {error}");
+                    None
+                }
+            },
+            Err(error) => {
+                log::warn!("Failed to load web search settings: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let agent_ctx = AgentLoopContext {
         state: state.inner().clone(),
         connection_id,
@@ -450,6 +492,7 @@ pub async fn ai_agent_stream(
         session_id: Some(session_id.clone()),
         host_runtime: Some(tokio::runtime::Handle::current()),
         allow_skills: allow_skills.unwrap_or(false),
+        web_search,
     };
     let is_agent_mode = mode.as_deref() == Some("agent");
 

@@ -1,7 +1,9 @@
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
 import { shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom } from "@/lib/sql/ddlTextPreferences";
+import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { structurePreviewDdlPreferences } from "@/components/sidebar/sidebarTreeDialogState";
 import { watch, createApp, getCurrentScope, onScopeDispose, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -186,7 +188,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     return sidebarTableDataExportTargets(options.activeNode.value, connectionStore.treeNodes, options.acceptedSelectionIds() ?? connectionStore.selectedTreeNodeIds);
   }
 
-  let structureSource: Array<{ ddl: string; databaseType: ReturnType<typeof effectiveDatabaseTypeForConnection> }> = [];
+  let structureSource: Array<{ ddl: string; databaseType: ReturnType<typeof effectiveDatabaseTypeForConnection>; schema?: string; identifierQuote?: string }> = [];
   let structureTargets: ReturnType<typeof structureExportTargets> = [];
   let structureRequestId = 0;
   let requestedPreferences = structurePreviewDdlPreferences.value;
@@ -197,7 +199,16 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     isLoadingStructurePreview.value = false;
   }
   function renderStructurePreview() {
-    structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyTableDdlPreviewPreferences(ddl, databaseType, structurePreviewDdlPreferences.value)));
+    structurePreviewSql.value = joinExportedDdls(
+      structureSource.map(({ ddl, databaseType, schema, identifierQuote }) =>
+        applyTableDdlPreviewPreferences(ddl, databaseType, structurePreviewDdlPreferences.value, {
+          dialect: sqlFormatDialectForDbType(databaseType),
+          schema,
+          quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+          identifierQuote,
+        }),
+      ),
+    );
   }
   if ("activeNode" in options) {
     watch(
@@ -208,7 +219,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       { flush: "sync" },
     );
     if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
-    watch([() => structurePreviewDdlPreferences.value.includeDdlStorage, () => structurePreviewDdlPreferences.value.separateDdlIndexes, () => structurePreviewDdlPreferences.value.compactDdlSql], ([includeStorage, separateIndexes]) => {
+    watch([() => structurePreviewDdlPreferences.value.includeDdlStorage, () => structurePreviewDdlPreferences.value.separateDdlIndexes, () => structurePreviewDdlPreferences.value.compactDdlSql, () => structurePreviewDdlPreferences.value.includeDdlSchema], ([includeStorage, separateIndexes]) => {
       if (!showStructurePreviewDialog.value || !structureTargets.length) return;
       // Opening the dialog also seeds the switches. Compare with the request already in flight.
       const storageChanged = includeStorage !== requestedPreferences.includeDdlStorage;
@@ -224,6 +235,10 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
 
   async function exportStructure() {
     await loadStructurePreview(structureExportTargets());
+  }
+
+  function structurePreviewOptionType(types: Array<ReturnType<typeof effectiveDatabaseTypeForConnection>>) {
+    return types.find(supportsDdlStoragePreference) ?? types.find(supportsDdlSchemaPreference);
   }
 
   async function loadStructurePreview(targets: ReturnType<typeof structureExportTargets>, reloadOracleTable = false) {
@@ -247,7 +262,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       structurePreviewSql.value = "";
       structureSource = [];
     }
-    structurePreviewDdlStorageType.value = targets.map((target) => effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId))).find(supportsDdlStoragePreference);
+    structurePreviewDdlStorageType.value = structurePreviewOptionType(targets.map((target) => effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId))));
     structurePreviewTitle.value = targets.length === 1 ? t("contextMenu.exportStructurePreviewTitle", { name: targets[0]!.label }) : t("contextMenu.exportStructurePreviewTitleMultiple", { count: targets.length });
     structurePreviewDefaultFileName.value = targets.length === 1 ? `${targets[0]!.label}.sql` : "structures.sql";
     showStructurePreviewDialog.value = true;
@@ -260,10 +275,10 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         const portable = shouldExportPortableDdl(databaseType, target.type === "table", includeDdlStorage);
         const ddl = await api.getTableDdl(target.connectionId, target.database, target.schema || target.database, target.label, tableDdlObjectTypeForNode(target.type), target.catalog, portable, ...indexOptions);
         if (requestId !== structureRequestId) return;
-        requestSource.push({ ddl, databaseType });
+        requestSource.push({ ddl, databaseType, schema: target.schema || undefined, identifierQuote: connectionStore.connectionIdentifierQuote?.(target.connectionId) });
       }
       structureSource = requestSource;
-      structurePreviewDdlStorageType.value = requestSource.map(({ databaseType }) => databaseType).find(supportsDdlStoragePreference);
+      structurePreviewDdlStorageType.value = structurePreviewOptionType(requestSource.map(({ databaseType }) => databaseType));
       renderStructurePreview();
     } catch (error: any) {
       if (requestId !== structureRequestId) return;

@@ -13,6 +13,8 @@ import {
   type DataGridLocalFilterOption,
 } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import type { DataGridCachedServerColumnFilter } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
+import { buildDataGridContextFilterCondition } from "@/lib/dataGrid/dataGridSql";
+import type { ResultClientFilter } from "@/lib/dataGrid/gridClientFilter";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT, useDataGridDistinctValueLoader } from "@/composables/useDataGridDistinctValueLoader";
 import type { ColumnInfo, ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
@@ -130,30 +132,79 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return dataGridLocalFilterLabel(value, columnIndex, options.formatValue);
   }
 
+  // 摘要和被其他列排除的已选项只需要少量标签，无需构建并排序整列。
+  function selectedOptions(columnIndex: number, keys: Set<string>) {
+    const found = new Map<string, DataGridLocalFilterOption>();
+    const collect = (row: readonly CellValue[]) => {
+      const value = row[columnIndex] ?? null;
+      const key = dataGridLocalFilterKey(value);
+      if (keys.has(key) && !found.has(key)) found.set(key, { key, value, label: localFilterLabel(value, columnIndex), count: 0 });
+    };
+    for (const [index, row] of options.getResult().rows.entries()) {
+      collect(options.getRowData(row, index));
+      if (found.size === keys.size) return found;
+    }
+    for (const row of options.getNewRows()) {
+      collect(row);
+      if (found.size === keys.size) break;
+    }
+    return found;
+  }
+
+  async function resultFilterDraftConditions(cellFilters: Record<number, ResultClientFilter>) {
+    const result = options.getResult();
+    const local = state.localColumnFilters.value;
+    const columns = new Set([...Object.keys(local), ...Object.keys(cellFilters)].map(Number));
+    // 结果中的辅助列、预览片段及二进制显示文本不代表原查询可用的筛选值。
+    if (result.large_value_cells?.some((cell) => columns.has(cell.column_index)) || result.raw_blob_cells?.some((cell) => columns.has(cell.column_index))) return [];
+    const conditions: (() => Promise<string | undefined>)[] = [];
+    for (const index of columns) {
+      const columnName = result.columns[index];
+      if (!columnName || result.hidden_column_indexes?.includes(index)) return [];
+      const type = result.column_types?.[index];
+      const target = {
+        databaseType: options.resolvedDatabaseType.value,
+        identifierQuote: options.getIdentifierQuote(),
+        compatibilityMode: options.getCompatibilityMode(),
+        columnName,
+        columnInfo: type ? { name: columnName, data_type: type, is_nullable: true } : undefined,
+      };
+      const keys = local[index];
+      if (keys?.size) {
+        // 使用原值而非显示标签，换页后缺失的选项不能静默丢弃。
+        const selected = selectedOptions(index, keys);
+        if (selected.size !== keys.size) return [];
+        const values = [...selected.values()].map((option) => option.value);
+        conditions.push(() => buildColumnValuesFilterCondition({ ...target, values }));
+      }
+      const cell = cellFilters[index];
+      if (cell) conditions.push(() => buildDataGridContextFilterCondition({ ...target, mode: cell.mode, value: cell.value }));
+    }
+    return Promise.all(conditions.map((build) => build()));
+  }
+
   function buildLocalFilterOptions(columnIndex: number): DataGridLocalFilterOption[] {
     const result = options.getResult();
     const otherFilters = Object.fromEntries(Object.entries(state.localColumnFilters.value).filter(([index]) => Number(index) !== columnIndex));
-    const matchesOtherFilters = createLocalColumnMatcher(otherFilters);
+    const matchesOtherFilters = Object.keys(otherFilters).length ? createLocalColumnMatcher(otherFilters) : undefined;
     const filteredOptions = buildDataGridLocalFilterOptions({
       rows: result.rows,
       newRows: options.getNewRows(),
       columnIndex,
       getRowData: options.getRowData,
       formatValue: options.formatValue,
-      includeRow: (row, sourceIndex) => matchesOtherFilters(options.getRowData(row, sourceIndex)),
+      includeRow: matchesOtherFilters ? (row, sourceIndex) => matchesOtherFilters(options.getRowData(row, sourceIndex)) : undefined,
       includeNewRow: matchesOtherFilters,
     });
-    const knownKeys = new Set(filteredOptions.map((option) => option.key));
     const selectedKeys = state.localColumnFilters.value[columnIndex];
-    if (!selectedKeys?.size) return filteredOptions;
-    const selectedOptions = buildDataGridLocalFilterOptions({
-      rows: result.rows,
-      newRows: options.getNewRows(),
-      columnIndex,
-      getRowData: options.getRowData,
-      formatValue: options.formatValue,
-    }).filter((option) => selectedKeys.has(option.key) && !knownKeys.has(option.key));
-    return [...filteredOptions, ...selectedOptions.map((option) => ({ ...option, count: 0 }))].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" }));
+    if (!matchesOtherFilters || !selectedKeys?.size) return filteredOptions;
+    const missing = new Set(selectedKeys);
+    for (const option of filteredOptions) missing.delete(option.key);
+    if (!missing.size) return filteredOptions;
+    const excluded = selectedOptions(columnIndex, missing);
+    if (!excluded.size) return filteredOptions;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    return [...filteredOptions, ...excluded.values()].sort((a, b) => collator.compare(a.label, b.label));
   }
 
   const localFilterActive = (columnIndex: number) => !!state.localColumnFilters.value[columnIndex]?.size || !!state.serverColumnFilters.value[columnIndex] || !!options.getClientColumnFilterActive?.(columnIndex);
@@ -163,23 +214,30 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   const hasServerColumnFilters = computed(() => serverColumnFilterCount.value > 0);
   const filterButtonCount = computed(() => options.structuredFilterCount.value + localFilterCount.value + serverColumnFilterCount.value);
   const filterButtonActive = computed(() => options.hasStructuredFilters.value || hasLocalColumnFilters.value || hasServerColumnFilters.value);
-  const localFilterSummaries = computed(() =>
-    [
-      ...Object.entries(state.localColumnFilters.value)
-        .filter(([, selected]) => selected.size > 0)
-        .map(([columnIndexText, selected]) => {
-          const columnIndex = Number(columnIndexText);
-          const labelByKey = new Map(buildLocalFilterOptions(columnIndex).map((option) => [option.key, option.label]));
-          return { columnIndex, values: [...selected].map((key) => labelByKey.get(key) ?? key) };
-        }),
-      ...Object.entries(state.serverColumnFilters.value).map(([columnIndexText, filter]) => ({ columnIndex: Number(columnIndexText), values: filter.labels })),
-    ].map(({ columnIndex, values }) => ({
+  const localFilterSummaries = computed(() => {
+    const columns = options.getResult().columns;
+    const summaries = Object.entries(state.localColumnFilters.value)
+      .filter(([, selected]) => selected.size > 0)
+      .map(([index, selected]) => {
+        const columnIndex = Number(index);
+        const keys = new Set<string>();
+        for (const key of selected) {
+          keys.add(key);
+          if (keys.size === 3) break;
+        }
+        const labels = selectedOptions(columnIndex, keys);
+        return { columnIndex, values: [...keys].map((key) => labels.get(key)?.label ?? key), count: selected.size };
+      });
+    for (const [index, filter] of Object.entries(state.serverColumnFilters.value)) {
+      summaries.push({ columnIndex: Number(index), values: filter.labels.slice(0, 3), count: filter.labels.length });
+    }
+    return summaries.map(({ columnIndex, values, count }) => ({
       columnIndex,
-      columnName: options.getResult().columns[columnIndex] ?? `#${columnIndex + 1}`,
-      values: values.slice(0, 3),
-      hiddenValueCount: Math.max(0, values.length - 3),
-    })),
-  );
+      columnName: columns[columnIndex] ?? `#${columnIndex + 1}`,
+      values,
+      hiddenValueCount: count - values.length,
+    }));
+  });
 
   const localMatcher = computed(() => createLocalColumnMatcher(state.localColumnFilters.value));
   const localFilteredRows = computed(() => {
@@ -190,10 +248,12 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   });
   const rowMatchesLocalColumnFilters = (data: CellValue[]) => localMatcher.value(data);
 
+  // 勾选值只改变草稿，不影响候选列及其统计。
+  const optionSource = computed(() => (state.localFilterDraft.value?.mode === "server" ? "server" : state.localFilterDraft.value?.columnIndex));
   const localFilterAllOptions = computed(() => {
-    if (state.localFilterDraft.value?.mode === "server") return serverFilterOptions.value;
-    const columnIndex = state.localFilterDraft.value?.columnIndex;
-    return columnIndex === undefined ? [] : buildLocalFilterOptions(columnIndex);
+    const source = optionSource.value;
+    if (source === "server") return serverFilterOptions.value;
+    return source === undefined ? [] : buildLocalFilterOptions(source);
   });
   const localFilterOptions = computed(() => {
     // Server values arrive as COUNT(*) DESC, value; keep that as the default
@@ -233,13 +293,9 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     // the local list opens value-asc; keep both defaults unchanged.
     localFilterSort.value = mode === "server" ? { field: "count", direction: "desc" } : { field: "value", direction: "asc" };
     serverFilterSortTouched.value = false;
-    const allKeys = mode === "server" ? [] : buildLocalFilterOptions(columnIndex).map((option) => option.key);
-    state.localFilterDraft.value = {
-      columnIndex,
-      values: new Set(mode === "server" ? allKeys : (state.localColumnFilters.value[columnIndex] ?? allKeys)),
-      mode,
-      touched: false,
-    };
+    const selected = mode === "local" ? state.localColumnFilters.value[columnIndex] : undefined;
+    state.localFilterDraft.value = { columnIndex, values: new Set(selected), mode, touched: false };
+    if (mode === "local" && !selected) state.localFilterDraft.value.values = new Set(localFilterAllOptions.value.map((option) => option.key));
     state.localFilterOpenColumn.value = columnIndex;
     distinctValueLoader.reset();
   }
@@ -458,6 +514,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   }
 
   return {
+    resultFilterDraftConditions,
     localFilterActive,
     localFilterCount,
     serverColumnFilterCount,

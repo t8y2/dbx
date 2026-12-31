@@ -113,6 +113,7 @@ import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { canUseSharedMysqlPool } from "@/lib/table/mysqlTableOpen";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
+import { matchOpenTableViewKind, type BatchStructureRefreshTableTarget, type OpenTableViewDescriptor, type OpenTableViewSyncSummary } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { csvNullLiteralForMode, queryResultCsvNullLiteral } from "@/lib/export/csvNullMode";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
@@ -121,7 +122,7 @@ import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType
 import { getCachedTableMetadata, loadTableColumns, loadTableIndexes, loadTableMetadata, loadTableMetadataForExport, tableMetadataToDataTabMeta, updateCachedTableMetadataType, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { resolveCapturedLegacyLargeValueCells, type CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
-import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -130,6 +131,7 @@ import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { resolveInitialDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import {
@@ -150,6 +152,7 @@ import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceN
 import { createResultCounts } from "./query/resultCounts";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
 import { prepareBatchQueryPagination, type BatchQueryPaginationPlan } from "@/lib/query/batchQueryPagination";
+import { bindOracleBatchRowIds, bindOracleRowId, prepareOracleBatchRowIds, type OracleBatchRowIds } from "@/lib/query/oracleBatchRowId";
 import { appendLocalSortOrder, captureLocalResultSort, clearLegacySortBaseline, sortResultRows } from "@/lib/query/results/resultOrder";
 import { mysqlTablePageBaseSql } from "@/lib/table/tableDataPageProbe";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
@@ -268,6 +271,8 @@ export interface EditorWorkspacePersistState {
 
 export type QueryMetadataPatch = Pick<QueryTab, "queryAnalysis" | "querySourceColumns" | "queryWriteTargets" | "queryEditabilityReason" | "tableMeta" | "resultColumnComments" | "resultColumnTypeLabels" | "queryDisplaySourceColumns">;
 type QueryDisplayMetadataReady = Pick<QueryMetadataPatch, "resultColumnComments" | "resultColumnTypeLabels" | "queryDisplaySourceColumns">;
+
+type QueryDisplayCallback = (display: QueryDisplayMetadataReady, partial?: boolean) => void;
 
 interface BatchSqlResumeOptions {
   batch: BatchSqlExecution;
@@ -512,6 +517,7 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     spatial_columns: spatial_columns.length > 0 ? spatial_columns : undefined,
     spatial_values: appendParallelValues(previous.spatial_values, segment.spatial_values),
     large_value_cells: appendLargeValueCells(previous.large_value_cells, segment.large_value_cells, previous.rows.length, appendedRowCount),
+    raw_blob_cells: previous.raw_blob_cells && segment.raw_blob_cells ? (appendIndexedResultCells(previous.raw_blob_cells, segment.raw_blob_cells, previous.rows.length, appendedRowCount) ?? []) : undefined,
     raw_key_cells: appendIndexedResultCells(previous.raw_key_cells, segment.raw_key_cells, previous.rows.length, appendedRowCount),
     large_value_context: segment.large_value_context ?? previous.large_value_context,
     large_value_refs: [
@@ -1125,7 +1131,7 @@ function bindColumnsForSource(
         return { ...column, sourceName: canonicalName };
       }
       if (column.sourceQualifier) return column;
-      if (dbType === "oceanbase-oracle" && !column.sourceNameQuoted && column.sourceName.toUpperCase() === "ROWID" && editableQuerySources(analysis).length === 1) {
+      if ((dbType === "oracle" || dbType === "oceanbase-oracle") && !column.sourceNameQuoted && column.sourceName.toUpperCase() === "ROWID" && editableQuerySources(analysis).length === 1) {
         return { ...column, sourceKey: source.key };
       }
       const matchingSources = allSourceColumns.flatMap((entry) => {
@@ -1975,6 +1981,95 @@ export const useQueryStore = defineStore("query", () => {
 
   function tableStructureRefreshVersion(connectionId: string, database: string, schema: string | undefined, tableName: string, exactIdentity = false, catalog?: string): number {
     return tableStructureRefreshVersions.value[tableStructureKey(connectionId, database, schema, tableName, exactIdentity, catalog)] ?? 0;
+  }
+
+  function findMatchingOpenTableViews(targets: readonly BatchStructureRefreshTableTarget[]): OpenTableViewDescriptor[] {
+    if (!targets.length) return [];
+    const connectionStore = useConnectionStore();
+    const matches: OpenTableViewDescriptor[] = [];
+    for (const tab of tabs.value) {
+      const connection = connectionStore.getConfig(tab.connectionId);
+      const kind = matchOpenTableViewKind(tab, targets, connection);
+      if (!kind) continue;
+      matches.push({
+        tabId: tab.id,
+        title: tab.title,
+        kind,
+        tableName: kind === "structure" ? tab.structureTableName || "" : tab.ddlViewer?.tableName || "",
+        schema: kind === "structure" ? tab.schema : (tab.ddlViewer?.schema ?? tab.schema),
+        dirty: kind === "structure" ? isTabDirty(tab) : false,
+      });
+    }
+    return matches;
+  }
+
+  /**
+   * Sync already-open Table Structure and DDL viewer tabs belonging to refreshed
+   * tables. Dirty Table Structure tabs are never overwritten; they are skipped
+   * and returned in `skippedDirtyTabs` so unsaved drafts stay intact.
+   */
+  async function syncRefreshedTableViews(targets: readonly BatchStructureRefreshTableTarget[]): Promise<OpenTableViewSyncSummary> {
+    const summary: OpenTableViewSyncSummary = {
+      syncedStructureCount: 0,
+      syncedDdlCount: 0,
+      skippedDirtyTabs: [],
+      failedCount: 0,
+    };
+    if (!targets.length) return summary;
+
+    const connectionStore = useConnectionStore();
+    const activeIds = new Set(groups.value.map((group) => group.activeTabId).filter((id): id is string => !!id));
+    if (activeTabId.value) activeIds.add(activeTabId.value);
+
+    const completionScopes = new Set<string>();
+    for (const target of targets) {
+      completionScopes.add(`${target.connectionId}\u0000${target.database}`);
+    }
+    for (const tab of tabs.value) {
+      if (tab.mode === "query" && completionScopes.has(`${tab.connectionId}\u0000${tab.database}`)) {
+        tab.completionContextVersion = (tab.completionContextVersion ?? 0) + 1;
+      }
+    }
+
+    const ddlTabsToRefresh: QueryTab[] = [];
+    for (const tab of tabs.value) {
+      const connection = connectionStore.getConfig(tab.connectionId);
+      const kind = matchOpenTableViewKind(tab, targets, connection);
+      if (!kind) continue;
+      if (kind === "structure") {
+        if (isTabDirty(tab)) {
+          summary.skippedDirtyTabs.push({
+            tabId: tab.id,
+            title: tab.title,
+            tableName: tab.structureTableName || tab.title,
+          });
+          continue;
+        }
+        if (activeIds.has(tab.id)) {
+          tab.structureForceSyncVersion = (tab.structureForceSyncVersion ?? 0) + 1;
+        } else {
+          if (tab.structureDraft?.activeTab) tab.structureInitialTab = tab.structureDraft.activeTab;
+          tab.structureDraft = undefined;
+        }
+        summary.syncedStructureCount++;
+      } else {
+        ddlTabsToRefresh.push(tab);
+      }
+    }
+
+    for (const tab of ddlTabsToRefresh) {
+      const hadLoadedSql = !tab.ddlLoad && !!tab.sql;
+      tab.ddlLoad = { startedAt: Date.now() };
+      await loadDdlViewerTab(tab.id, false);
+      if (tab.ddlLoad?.error) {
+        summary.failedCount++;
+        if (hadLoadedSql) tab.ddlLoad = undefined;
+      } else {
+        summary.syncedDdlCount++;
+      }
+    }
+
+    return summary;
   }
 
   // Two frame callbacks bracket a rendering opportunity. Keep only scalar
@@ -3420,7 +3515,7 @@ export const useQueryStore = defineStore("query", () => {
     return ddlFormattingTabs.value[tabId] === true;
   }
 
-  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>) {
+  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>, identifierQuote?: string) {
     // Kingbase compatibility modes fold identifiers like their mode dialect;
     // removing optional quotes must follow that folding (#17260).
     const quoteFoldingDatabaseType = quoteFoldingDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)) ?? databaseType;
@@ -3429,7 +3524,9 @@ export const useQueryStore = defineStore("query", () => {
       databaseType,
       database: tab.database,
       catalog: tab.catalog,
-      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      schema: ddlViewer.explicitOwner,
+      identifierQuote,
+      includeDatabaseName: supportsDdlSchemaPreference(databaseType) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       quoteFoldingDialect: sqlFormatDialectForDbType(quoteFoldingDatabaseType),
     };
@@ -3452,6 +3549,7 @@ export const useQueryStore = defineStore("query", () => {
     const schema = ddlViewer.schema;
     const explicitOwner = ddlViewer.explicitOwner;
     const tableName = ddlViewer.tableName;
+    const column = ddlViewer.column;
     const objectType = ddlViewer.objectType;
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
@@ -3466,6 +3564,7 @@ export const useQueryStore = defineStore("query", () => {
         ddlViewer.schema === schema &&
         ddlViewer.explicitOwner === explicitOwner &&
         ddlViewer.tableName === tableName &&
+        ddlViewer.column === column &&
         ddlViewer.objectType === objectType
       );
     };
@@ -3480,8 +3579,9 @@ export const useQueryStore = defineStore("query", () => {
       const separateIndexes = currentSeparateIndexes();
       try {
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
-        const { ddl } = await loadObjectDdl(
+        const identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
+        const ddl = await loadDdlViewerSource(
           {
             connectionId,
             queryTimeoutSecs: connectionStore.getConfig(connectionId)?.query_timeout_secs,
@@ -3494,7 +3594,7 @@ export const useQueryStore = defineStore("query", () => {
             separateIndexes,
           },
           // 与弹框打开一致：默认优先使用缓存，开启「每次打开时刷新」才强制重查
-          { force: refresh },
+          { force: refresh, column },
         );
         if (!isCurrent()) return;
         if (separateIndexes !== currentSeparateIndexes()) {
@@ -3516,7 +3616,12 @@ export const useQueryStore = defineStore("query", () => {
         const current = tabs.value.find((candidate) => candidate.id === id);
         if (!isCurrent() || !current) return;
         const displaySource = finalMode === "formatted" ? (formattedSource ?? ddl) : ddl;
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+          dialect: formatOptions.dialect,
+          schema: explicitOwner,
+          quoteIdentifiers: formatOptions.quoteIdentifiers,
+          identifierQuote,
+        });
         ddlViewer.displayMode = finalMode;
         ddlViewer.originalSource = ddl;
         ddlViewer.formattedSource = formattedSource;
@@ -3551,12 +3656,19 @@ export const useQueryStore = defineStore("query", () => {
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+    const identifierQuote = connectionStore.connectionIdentifierQuote?.(tab.connectionId);
+    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
     const token = bumpDdlFormatToken(id);
 
     const publish = (target: QueryTab, source: string, nextMode: DdlDisplayMode) => {
       ddlViewer.displayMode = nextMode;
       ddlViewer.displaySource = source;
-      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+        dialect: formatOptions.dialect,
+        schema: ddlViewer.explicitOwner,
+        quoteIdentifiers: formatOptions.quoteIdentifiers,
+        identifierQuote,
+      });
       updateSql(id, displayed);
       markTabClean(target);
     };
@@ -3589,7 +3701,6 @@ export const useQueryStore = defineStore("query", () => {
 
     const rawDdl = ddlViewer.originalSource;
     const separateIndexes = ddlViewer.separateIndexes;
-    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
     ddlFormattingTabs.value = { ...ddlFormattingTabs.value, [id]: true };
     try {
       const formatted = await formatDdlForDisplay(rawDdl, formatOptions, settingsStore.editorSettings.sqlFormatter);
@@ -7209,7 +7320,7 @@ export const useQueryStore = defineStore("query", () => {
     loadedSources: LoadedEditableSource[],
     tableSources?: Array<{ source: EditableQuerySource; columns: readonly { name: string }[] }>,
   ): { comments: Array<string | undefined>; typeLabels: Array<string | undefined>; mapping: Array<QueryResultSourceColumnRef | undefined> } {
-    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns.length);
+    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns);
     const comments: Array<string | undefined> = [];
     const typeLabels: Array<string | undefined> = [];
     const mapping: Array<QueryResultSourceColumnRef | undefined> = [];
@@ -7358,8 +7469,8 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function oracleCompletionTableType(tab: QueryTab, metadataDbType: string, database: string, schema: string, tableName: string, catalog?: string): string | undefined {
-    if (metadataDbType !== "oracle" && metadataDbType !== "oceanbase-oracle" && metadataDbType !== "postgres") return undefined;
-    const resolvedSchema = schema.trim() || tab.schema?.trim() || (metadataDbType === "postgres" ? "public" : "");
+    if (metadataDbType !== "oracle" && metadataDbType !== "oceanbase-oracle") return undefined;
+    const resolvedSchema = schema.trim() || tab.schema?.trim();
     if (!resolvedSchema) return undefined;
     const normalizeIdentifier = (value: string | undefined) => value?.trim().toLowerCase() ?? "";
     const targetName = normalizeIdentifier(tableName);
@@ -7374,12 +7485,8 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function canUseQueryKeylessRowPredicate(databaseType: DatabaseType, loaded: LoadedEditableSource): boolean {
-    // The hidden locator path is view-safe by construction: `resolveOracleRowIdSafety`
-    // only stamps BASE TABLE, and PostgreSQL's own check below requires the known
-    // type. Unknown/empty types keep main's keyless whole-row fallback (with its
-    // warning banner) for auto-updatable views it cannot distinguish (#14596 review).
-    if (isViewTableType(loaded.tableMeta.tableType) && (databaseType !== "postgres" || loaded.tableMeta.tableType?.trim().toUpperCase() === "VIEW")) return false;
-    if (databaseType === "postgres" && loaded.tableMeta.tableType?.trim() && loaded.tableMeta.tableType?.trim().toUpperCase() !== "BASE TABLE") return false;
+    if (isViewTableType(loaded.tableMeta.tableType)) return false;
+    if (databaseType === "postgres" && loaded.tableMeta.tableType?.trim().toUpperCase() !== "BASE TABLE") return false;
     if (loaded.tableMeta.columns.some((column) => column.resolved_table) && loaded.tableMeta.tableType?.trim().toUpperCase() !== "TABLE") return false;
     if (!canUseKeylessRowPredicate(databaseType, loaded.tableMeta.primaryKeys)) return false;
     if (databaseType === "oceanbase-oracle" && loaded.tableMeta.tableType?.trim().toUpperCase() !== "TABLE") return false;
@@ -7487,8 +7594,16 @@ export const useQueryStore = defineStore("query", () => {
     // Keep SQL Server writes unqualified unless the SELECT source explicitly
     // named a schema, so SELECT and UPDATE resolve the same object.
     const writeSchema = dbType === "sqlserver" && !source.schema ? undefined : metadataSchema || undefined;
-    const localTableType = oracleCompletionTableType(tab, metadataDbType, metadataDatabase, metadataSchema || (resolveInCurrentOceanbaseSchema ? tab.schema : undefined) || conn?.default_schema || "", metadataTableName, metadataCatalog);
-    const knownTableType = localTableType ?? (tab.tableMeta?.tableName.toLowerCase() === metadataTableName.toLowerCase() && normalizeOptionalSchema(tab.tableMeta.schema) === normalizeOptionalSchema(metadataSchema) ? tab.tableMeta.tableType : undefined);
+    // PostgreSQL relation types come from the shared metadata cache. A type
+    // copied from a completion entry or the previous result can survive the
+    // cache invalidation that follows DDL and skip the fresh catalog lookup.
+    let knownTableType: string | undefined;
+    if (metadataDbType !== "postgres") {
+      const localTableType = oracleCompletionTableType(tab, metadataDbType, metadataDatabase, metadataSchema || (resolveInCurrentOceanbaseSchema ? tab.schema : undefined) || conn?.default_schema || "", metadataTableName, metadataCatalog);
+      const sameTable = tab.tableMeta?.tableName.toLowerCase() === metadataTableName.toLowerCase();
+      const tabTableType = sameTable && normalizeOptionalSchema(tab.tableMeta?.schema) === normalizeOptionalSchema(metadataSchema) ? tab.tableMeta?.tableType : undefined;
+      knownTableType = localTableType ?? tabTableType;
+    }
     return {
       source: metadataSource,
       analysis: normalizeUppercaseFoldedQueryAnalysis(metadataDbType, cloneAnalysisForSource(analysis, metadataSource), metadataSchema || undefined, metadataTableName),
@@ -7575,6 +7690,44 @@ export const useQueryStore = defineStore("query", () => {
     return loadedEditableSourceFromMetadata(target, loadedMetadata.metadata);
   }
 
+  async function loadQueryColumnSources(targets: EditableSourceMetadataTarget[], limiterScope: string, traceId: string | undefined, analysis: EditableQueryInfo, dbType: string, resultColumns: string[], onDisplayReady?: QueryDisplayCallback): Promise<LoadedEditableSource[]> {
+    // Only a qualified, fixed-position projection can be bound before every
+    // table is known. A star changes ordinals and a bare name may be ambiguous.
+    const progressive = onDisplayReady && targets.length > 1 && !analysis.selectStar && analysis.columns.length === resultColumns.length && !analysis.columns.some((column) => column.star);
+    const comments: Array<string | undefined> = Array.from({ length: progressive ? resultColumns.length : 0 });
+    const typeLabels = comments.slice();
+    let pending = targets.length;
+    try {
+      return await Promise.all(
+        targets.map((target) =>
+          groupedDisplayMetadataLimiter.run(limiterScope, "query-column-comments", async () => {
+            const loadedColumns = await loadTableColumns({
+              ...target.request,
+              traceLogger: (event) => queryExecutionLog("debug", "metadata:table-columns-trace", { sourceTraceId: traceId, ...event }),
+            });
+            const loaded = loadedEditableSourceFromColumns(target, loadedColumns);
+            if (progressive && --pending > 0 && analysis.columns.some((column) => column.sourceKey === loaded.source.key)) {
+              const info = resolveResultColumnInfo(dbType, analysis, resultColumns, [loaded]);
+              let changed = false;
+              info.mapping.forEach((ref, index) => {
+                if (!ref || ref.sourceKey !== analysis.columns[index]?.sourceKey) return;
+                comments[index] = info.comments[index];
+                typeLabels[index] = info.typeLabels[index];
+                changed = true;
+              });
+              // Keep identity, write access and display waiters gated on the complete result.
+              if (changed) onDisplayReady?.({ resultColumnComments: comments.slice(), resultColumnTypeLabels: typeLabels.slice() }, true);
+            }
+            return loaded;
+          }),
+        ),
+      );
+    } finally {
+      // Sibling loads may still finish after one request failed.
+      pending = 0;
+    }
+  }
+
   /**
    * Load JOIN/source table metadata in two phases so result headers can show
    * comments and declared type lengths as soon as columns return, without
@@ -7589,22 +7742,12 @@ export const useQueryStore = defineStore("query", () => {
     executionDatabase: string,
     traceId: string | undefined,
     elapsed: (() => string) | undefined,
-    onDisplayReady?: (display: QueryDisplayMetadataReady) => void,
+    onDisplayReady?: QueryDisplayCallback,
   ): Promise<LoadedEditableSource[]> {
     const targets = sources.map((source) => resolveEditableSourceMetadataTarget(tab, analysis, source, conn, dbType, executionDatabase));
     const limiterScope = `${GROUPED_DISPLAY_LIMITER_SCOPE_PREFIX}${tab.connectionId}`;
 
-    const columnSources = await Promise.all(
-      targets.map((target) =>
-        groupedDisplayMetadataLimiter.run(limiterScope, "query-column-comments", async () => {
-          const loadedColumns = await loadTableColumns({
-            ...target.request,
-            traceLogger: (event) => queryExecutionLog("debug", "metadata:table-columns-trace", { sourceTraceId: traceId, ...event }),
-          });
-          return loadedEditableSourceFromColumns(target, loadedColumns);
-        }),
-      ),
-    );
+    const columnSources = await loadQueryColumnSources(targets, limiterScope, traceId, analysis, dbType, tab.result?.columns ?? [], onDisplayReady);
 
     if (onDisplayReady && tab.result?.columns.length) {
       const displayInfo = resolveResultColumnInfo(dbType, analysis, tab.result.columns, columnSources);
@@ -7634,16 +7777,12 @@ export const useQueryStore = defineStore("query", () => {
 
   function oracleRowIdIsSafeForQuery(tab: QueryTab, loaded: LoadedEditableSource, databaseType?: DatabaseType): boolean {
     const knownType = loaded.tableMeta.tableType?.trim().toUpperCase();
-    if (knownType) return knownType === "TABLE" || (databaseType === "postgres" && knownType === "BASE TABLE");
+    if (databaseType === "postgres") return knownType === "BASE TABLE";
+    if (knownType) return knownType === "TABLE";
     const connectionStore = useConnectionStore();
     const normalizeIdentifier = (value: string | undefined) => value?.trim().toLowerCase() ?? "";
     const targetName = normalizeIdentifier(loaded.tableMeta.tableName);
-    const resolvedSchema = loaded.tableMeta.schema?.trim() || tab.schema?.trim() || connectionStore.getConfig(tab.connectionId!)?.default_schema?.trim() || (databaseType === "postgres" ? "public" : "");
-    // PostgreSQL resolves unqualified names through the session search_path, not
-    // always `public`: the tab's schema and the connection's default schema come
-    // first, and `public` only remains the last-resort assumption when neither is
-    // known. `tableoid` still pins the physical relation, so a wrong guess here
-    // can only cost the fast path, never write correctness.
+    const resolvedSchema = loaded.tableMeta.schema?.trim() || tab.schema?.trim() || connectionStore.getConfig(tab.connectionId!)?.default_schema?.trim();
     if (!resolvedSchema) return false;
     const targetSchema = normalizeIdentifier(resolvedSchema);
     const targetCatalog = loaded.tableMeta.catalog?.trim() ? normalizeIdentifier(loaded.tableMeta.catalog) : undefined;
@@ -7662,7 +7801,12 @@ export const useQueryStore = defineStore("query", () => {
 
     const connection = useConnectionStore().getConfig(tab.connectionId!);
     const schema = loaded.tableMeta.schema?.trim() || tab.schema?.trim() || connection?.default_schema?.trim() || "";
-    const tables = await api.listTables(tab.connectionId!, loaded.tableMeta.database ?? tab.database, schema, loaded.tableMeta.tableName);
+    // An unqualified PostgreSQL source follows search_path. listTables would
+    // default to public, which may contain a different relation of the same name.
+    if (databaseType === "postgres" && !loaded.tableMeta.schema) return false;
+    const lookup = api.listTables(tab.connectionId!, loaded.tableMeta.database ?? tab.database, schema, loaded.tableMeta.tableName);
+    const tables = databaseType === "postgres" ? await waitForQueryMetadataPreflight(lookup) : await lookup;
+    if (tables === QUERY_METADATA_PREFLIGHT_TIMEOUT) return false;
     const exactMatches = tables.filter((table) => table.name === loaded.tableMeta.tableName);
     if (exactMatches.length !== 1) return false;
 
@@ -7877,6 +8021,7 @@ export const useQueryStore = defineStore("query", () => {
     connection: ConnectionConfig | undefined,
     allowMysqlEditing = true,
     readOnlyReason: "aggregation" | "complex-source" = "aggregation",
+    onDisplayReady?: QueryDisplayCallback,
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query" || !tab.connectionId || !tab.result || !tab.result.columns.length) return undefined;
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
@@ -7904,17 +8049,7 @@ export const useQueryStore = defineStore("query", () => {
       const metadataSources = displayStructure ? sources.filter((source) => !displayStructure!.derivedOutputColumns.has(source.tableName)) : sources;
       const targets = metadataSources.map((source) => resolveEditableSourceMetadataTarget(tab, analysis!, source, conn, dbType, executionDatabase));
       const limiterScope = `${GROUPED_DISPLAY_LIMITER_SCOPE_PREFIX}${tab.connectionId}`;
-      const loadedSources = await Promise.all(
-        targets.map((target) =>
-          groupedDisplayMetadataLimiter.run(limiterScope, "query-column-comments", async () => {
-            const loadedColumns = await loadTableColumns({
-              ...target.request,
-              traceLogger: (event) => queryExecutionLog("debug", "metadata:table-columns-trace", { sourceTraceId: traceId, ...event }),
-            });
-            return loadedEditableSourceFromColumns(target, loadedColumns);
-          }),
-        ),
-      );
+      const loadedSources = await loadQueryColumnSources(targets, limiterScope, traceId, analysis, dbType, tab.result.columns, onDisplayReady);
       // Derived placeholders contribute their static output labels so result
       // ordinals stay aligned; they carry no physical columns, so nothing
       // resolves to them and their columns simply show no comment.
@@ -8009,7 +8144,7 @@ export const useQueryStore = defineStore("query", () => {
     elapsed?: () => string,
     hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [],
     connection?: ConnectionConfig,
-    onDisplayReady?: (display: QueryDisplayMetadataReady) => void,
+    onDisplayReady?: QueryDisplayCallback,
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query") return;
     if (!tab.result || !tab.result.columns.length) {
@@ -8021,6 +8156,13 @@ export const useQueryStore = defineStore("query", () => {
       };
     }
 
+    // A batch result owns its projection even after a switch, refresh or page
+    // replacement. The executed statement may already include a page wrapper.
+    const projection = tab.result.oracleRowIdProjection;
+    if (projection) {
+      sql = projection.sql;
+      hiddenPrimaryKeys = [{ sourceName: DBX_ROWID_COLUMN, alias: projection.alias }];
+    }
     queryExecutionLog("info", "metadata:editability:start", { traceId, elapsed: elapsed?.() });
     // Sources the display parse cannot account for (neither plain tables nor
     // structurally parseable derived tables) skip comment loading entirely.
@@ -8043,9 +8185,9 @@ export const useQueryStore = defineStore("query", () => {
     if (!editability.editable) {
       let displayPatch: QueryMetadataPatch | undefined;
       if (editability.reason === "aggregation") {
-        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection);
+        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, true, "aggregation", onDisplayReady);
       } else if (editability.reason === "complex-source") {
-        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, false, "complex-source");
+        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, false, "complex-source", onDisplayReady);
       }
       if (displayPatch) return displayPatch;
       return {
@@ -8072,6 +8214,9 @@ export const useQueryStore = defineStore("query", () => {
     try {
       const loadedSources = await loadEditableSourcesWithEarlyDisplay(tab, analysis, sources, conn, dbType, executionDatabase, traceId, elapsed, onDisplayReady);
 
+      if (projection && (dbType !== "oracle" || loadedSources.length !== 1 || !shouldIncludeSyntheticRowId(dbType, loadedSources[0]!.tableMeta.primaryKeys, loadedSources[0]!.tableMeta.tableType))) {
+        return { queryEditabilityReason: "primary-key-not-returned" };
+      }
       const allSourceColumns = loadedSources.map((source) => ({ source: source.source, columns: source.tableMeta.columns }));
       // Match DBeaver's safety model: a joined result is writable only when one
       // source table has a complete row identifier and at least one writable column.
@@ -8256,6 +8401,7 @@ export const useQueryStore = defineStore("query", () => {
     // retained owner again: projecting a run may replace its state object.
     const publish = (apply: (owner: ResultPayload) => void) => {
       if (findExecutionTab(tabId) !== tab || (runId && manualTransactionTargetEpoch(tab) !== epoch)) return false;
+      if (pendingQueryDisplayMetadata.get(result) !== pendingDisplay) return false;
       const run = findRun();
       if (runId && run?.result !== result) return false;
       if (tab.result === result && (!runId || tab.activeResultRunId === runId)) {
@@ -8273,11 +8419,11 @@ export const useQueryStore = defineStore("query", () => {
       finishDisplay = resolve;
     });
     pendingQueryDisplayMetadata.set(result, pendingDisplay);
-    const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
+    const applyDisplayReady: QueryDisplayCallback = (display, partial) => {
       if (publish((owner) => applyQueryDisplayMetadata(owner, display))) {
         queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
       }
-      finishDisplay();
+      if (!partial) finishDisplay();
     };
     // Metadata requests outlive the displayed result when another query starts
     // or a retained run is selected. Analyze this result, not the live tab.
@@ -8355,6 +8501,7 @@ export const useQueryStore = defineStore("query", () => {
       syntaxDialect?: SqlParameterOptions["syntaxDialect"];
       sourceTraceId?: string;
       skipEnsureConnected?: boolean;
+      passiveReconnect?: boolean;
       /** Generated MySQL table open only. Never infer this from arbitrary SQL. */
       sharedMysqlRead?: boolean;
       tablePreviewMetadata?: Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
@@ -8385,6 +8532,7 @@ export const useQueryStore = defineStore("query", () => {
     // A grid reload or sort must not take over the editor's execution slot
     // while another result is still being published on this tab.
     if (hasParallelReads(tab)) return false;
+    const groupedResultIndex = (options?.replaceActiveResultInGroup || options?.appendResult) && tab.results?.length ? tab.activeResultIndex : undefined;
     const paginationResult = (options?.preservePageOnFailure || options?.appendResult) && tab.result && !isQueryExecutionErrorResult(tab.result) ? tab.result : undefined;
     if (paginationResult && resultPaginationFailures.get(paginationResult)?.kind === "session-lost") return false;
     const previousPaginationCursor = options?.pagination?.sessionId ?? tab.resultSessionId ?? paginationResult?.session_id;
@@ -8641,6 +8789,7 @@ export const useQueryStore = defineStore("query", () => {
     let appliedQueryResultMaxRowsOverride: number | undefined;
     let pageProbeLimit: number | undefined;
     let batchPagination: BatchQueryPaginationPlan | undefined;
+    let oracleBatch: OracleBatchRowIds | undefined;
     let pageOffset: number | undefined;
     let countSql: string | undefined;
     let exactQueryRowBound: number | undefined;
@@ -8700,8 +8849,11 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("info", "ensure-connected:skip", { traceId, elapsed: elapsed(), reason: "mongo-use-only" });
       } else {
         queryExecutionLog("info", "ensure-connected:start", { traceId, elapsed: elapsed() });
+        const reconnectOpts = options?.passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined;
         if (conn?.db_type === "oracle" || conn?.db_type === "postgres") {
-          await connStore.ensureConnected(executionConnectionId, { verifyHealth: false });
+          await connStore.ensureConnected(executionConnectionId, { verifyHealth: false, ...reconnectOpts });
+        } else if (reconnectOpts) {
+          await connStore.ensureConnected(executionConnectionId, reconnectOpts);
         } else {
           await connStore.ensureConnected(executionConnectionId);
         }
@@ -8785,7 +8937,7 @@ export const useQueryStore = defineStore("query", () => {
 
       // Redis command execution — split multi-line input into individual commands
       if (conn?.db_type === "redis") {
-        await connStore.ensureConnected(executionConnectionId);
+        await connStore.ensureConnected(executionConnectionId, options?.passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined);
         if (execution.cancelled()) return false;
         let currentDb = Number(executionDatabase) || Number(tab.database) || 0;
         // One command per line, skipping blank and comment lines — the same split that
@@ -9473,7 +9625,14 @@ export const useQueryStore = defineStore("query", () => {
       // script can paginate its separately identified final SELECT.
       if (tab.mode === "query" && !implicitSqlServerBatch) {
         sqlBeforeEditableRewrite = sqlToExecute;
-        const prepared = await prepareEditableQueryExecution(tab, sqlServerPreambleSplit?.query ?? sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
+        const prepareStatement = (statement: string) => prepareEditableQueryExecution(tab, statement, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
+        const sameOracleTarget = effectiveDbType === "oracle" && executionConnectionId === tab.connectionId && targetDatabase === tab.database && targetSchema === tab.schema && executionCatalog === tab.catalog;
+        if (sameOracleTarget && sqlToExecute === queryBaseSql && !options?.querySort && !options?.pagination?.sessionId && sqlToExecute.includes(";")) {
+          const deadline = performance.now() + QUERY_METADATA_PREFLIGHT_BUDGET_MS;
+          const batch = await waitForQueryMetadataPreflight(prepareOracleBatchRowIds(sqlToExecute, sqlStatementParameterOptions, prepareStatement, () => execution.cancelled() || performance.now() >= deadline));
+          if (batch !== QUERY_METADATA_PREFLIGHT_TIMEOUT) oracleBatch = batch;
+        }
+        const prepared = oracleBatch ? { sql: oracleBatch.sql, metadataSql: queryBaseSql, hiddenPrimaryKeys: [], largeValuePreview: false } : await prepareStatement(sqlServerPreambleSplit?.query ?? sqlToExecute);
         if (execution.cancelled()) return false;
         sqlToExecute = sqlServerPreambleSplit ? prependSqlServerBatchPreamble(sqlServerPreambleSplit.preamble, prepared.sql) : prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
@@ -9673,7 +9832,7 @@ export const useQueryStore = defineStore("query", () => {
           if (report && isCurrentEditor() && tab.result === result) setObjectSourceCompileErrors(id, { ...report, editorRevision });
         };
       }
-      const releaseDiscardedResponse = (results: QueryResult[]) => {
+      const releaseDiscardedResponse = (results: QueryResult[], staleGroupedResult = false) => {
         // A cancelled offset fetch or a local timeout can discard the rows
         // even though MySQL rolled back the transaction. A later transaction
         // on the same tab must keep its own session and pending work.
@@ -9692,7 +9851,12 @@ export const useQueryStore = defineStore("query", () => {
           }
         }
         void releaseResultLargeValues(...results);
-        if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
+        if (staleGroupedResult) {
+          // A discarded page may already have advanced its source cursor.
+          const cursorPage = options?.pagination?.sessionId && paginationResult;
+          if (cursorPage) recordResultPaginationFailure(cursorPage, new Error("Query session not found"), "session-lost");
+          closeDiscardedCursors(cursorPage ? [...results, cursorPage] : results);
+        } else if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
         else if (editorRead?.parallel) closeDiscardedCursors(results);
       };
       const closeDiscardedCursors = (results: QueryResult[], retainedCursor?: string | null) => {
@@ -10164,11 +10328,12 @@ export const useQueryStore = defineStore("query", () => {
           });
         });
       }
+      if (oracleBatch) bindOracleBatchRowIds(annotatedResults.results, oracleBatch, markResultReplayUnavailable);
       const results = offsetBatchQueryResultIndexes(annotatedResults.results, batchResume?.startStatementIndex ?? 0);
-      const nextPage = results.length === 1 ? results[0] : undefined;
-      if (paginationResult && nextPage) {
-        if (isQueryExecutionErrorResult(nextPage)) throw queryResultFailure(nextPage);
-        if (options?.pagination?.sessionId && paginationResult.columns.length > 0 && isLegacyOracleMissingCursorPage(nextPage, effectiveDbType)) {
+      const rawPage = results.length === 1 ? results[0] : undefined;
+      if (paginationResult && rawPage) {
+        if (isQueryExecutionErrorResult(rawPage)) throw queryResultFailure(rawPage);
+        if (options?.pagination?.sessionId && paginationResult.columns.length > 0 && isLegacyOracleMissingCursorPage(rawPage, effectiveDbType)) {
           throw new Error("Query session not found");
         }
       }
@@ -10215,7 +10380,17 @@ export const useQueryStore = defineStore("query", () => {
       // 要跟着走，否则工具栏、标签标题和侧栏仍指向旧库（#9941）。SQL Server 走上面的
       // 分支，它有额外的事务与 reset 语义。
       const mysqlUseDatabase = switchesDatabaseWithUseStatement(effectiveDbType) ? annotatedResults.useDatabase : undefined;
-      if (hiddenPrimaryKeys.length > 0 && results.length === 1) {
+      // Bind the published page after removing any trailing pagination column.
+      const nextPage = results.length === 1 ? results[0] : undefined;
+      // Cursor pages carry the projection of the original request, not one
+      // computed from potentially newer dictionary metadata during the fetch.
+      const cursorProjection = options?.pagination?.sessionId && paginationResult?.session_id === options.pagination.sessionId && paginationResult.sourceStatement === nextPage?.sourceStatement ? paginationResult.oracleRowIdProjection : undefined;
+      const oracleProjection = cursorProjection ?? (hiddenPrimaryKeys[0]?.sourceName === DBX_ROWID_COLUMN ? { sql: queryMetadataSql, alias: hiddenPrimaryKeys[0].alias } : undefined);
+      if (effectiveDbType === "oracle" && options?.replaceActiveResultInGroup && nextPage && oracleProjection) {
+        bindOracleRowId(nextPage, oracleProjection);
+        hiddenPrimaryKeys = [];
+        queryMetadataSql = queryBaseSql;
+      } else if (hiddenPrimaryKeys.length > 0 && results.length === 1) {
         const hiddenIndexes = hiddenResultColumnIndexes(results[0]!.columns, hiddenPrimaryKeys);
         if (hiddenIndexes.length > 0) results[0]!.hidden_column_indexes = hiddenIndexes;
         if (hiddenIndexes.length !== hiddenPrimaryKeys.length) queryMetadataSql = queryBaseSql;
@@ -10258,6 +10433,11 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = publicationTarget();
       if (current) {
+        if (groupedResultIndex !== undefined && current.activeResultIndex !== groupedResultIndex) {
+          // The response belongs to the result whose page or refresh was requested.
+          releaseDiscardedResponse(results, true);
+          return false;
+        }
         if (paginationResult && execution.cancelled()) {
           releaseDiscardedResponse(results);
           return false;
@@ -10338,6 +10518,9 @@ export const useQueryStore = defineStore("query", () => {
           producedResult = true;
           return producedResult;
         }
+        // Keep the old grid usable while executing, but never let its write
+        // target survive publication of another Oracle result.
+        if (effectiveDbType === "oracle" && current.mode === "query" && !shouldAppendResult) applyQueryMetadataPatch(current, {});
         for (const result of results) result.sourceExecutionId = executionId;
         if (options?.pagination?.sessionId && current.result && results[0]) {
           const damengSchema = damengResultSchemas.get(toRaw(current.result));
@@ -10607,6 +10790,7 @@ export const useQueryStore = defineStore("query", () => {
       if (editorRead?.parallel && execution.cancelled()) return false;
       const current = publicationTarget();
       if (current) {
+        if (groupedResultIndex !== undefined && current.activeResultIndex !== groupedResultIndex) return false;
         const localCancellation = current.isCancelling === true && !execution.waitForMysqlResponse;
         failBatchSqlExecution(current, executionId, e, localCancellation);
         const restoredRetainedResult = captureResultRun && (localCancellation || !executionDispatched) && restorePendingResultRun(current, executionId);
@@ -10964,6 +11148,8 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultTotalRowCountLoading = false;
     // results 数组未变，估算值与当前激活的 result 无关，可直接复用
     touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
+    const connection = tab.mode === "query" ? useConnectionStore().getConfig(tab.connectionId) : undefined;
+    if (effectiveDatabaseTypeForConnection(connection) === "oracle") tab.tableMeta = undefined;
     tab.queryAnalysis = undefined;
     tab.querySourceColumns = undefined;
     tab.queryWriteTargets = undefined;
@@ -10976,7 +11162,6 @@ export const useQueryStore = defineStore("query", () => {
     const sourceStatement = tab.result?.sourceStatement;
     if (tab.mode === "query" && sourceStatement && splitMongoCommandRanges(sourceStatement).length === 0) {
       const metadataStartedAt = performance.now();
-      const connection = useConnectionStore().getConfig(tab.connectionId);
       const executionDatabase = tab.database;
       void analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
     }
@@ -12071,6 +12256,8 @@ export const useQueryStore = defineStore("query", () => {
     clearInvalidDataTabSort,
     invalidateTableStructure,
     tableStructureRefreshVersion,
+    findMatchingOpenTableViews,
+    syncRefreshedTableViews,
     setObjectSource,
     getObjectSourceIdentitySnapshot,
     oracleTriggerSourceState,

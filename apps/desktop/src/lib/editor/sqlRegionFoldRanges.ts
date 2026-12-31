@@ -55,18 +55,22 @@ function dollarQuoteAt(line: string, index: number, dialect: SqlRegionDialectSpe
 
 /** Editor-only region directives, including the unspaced `--region` spelling. */
 export function sqlRegionFoldRanges(state: EditorState): Map<number, FoldRange> {
-  const dialect = state.facet(sqlRegionDialect);
-  const cachedByDialect = rangeCache.get(state.doc);
+  return sqlRegionFoldRangesForDoc(state.doc, state.facet(sqlRegionDialect));
+}
+
+/** The same upstream region ranges, without constructing another editor state. */
+export function sqlRegionFoldRangesForDoc(doc: Text, dialect: SqlRegionDialectSpec = DEFAULT_DIALECT): Map<number, FoldRange> {
+  const cachedByDialect = rangeCache.get(doc);
   const cached = cachedByDialect?.get(dialect);
   if (cached) return cached;
   const ranges = new Map<number, FoldRange>();
   const cache = cachedByDialect ?? new Map<SqlRegionDialectSpec, Map<number, FoldRange>>();
   cache.set(dialect, ranges);
-  rangeCache.set(state.doc, cache);
+  rangeCache.set(doc, cache);
 
   // Avoid flattening/tokenizing ordinary SQL, and cache across background tree updates.
-  if (documentsWithoutMarkers.has(state.doc) || !containsRegionMarker(state.doc.iterLines())) {
-    documentsWithoutMarkers.add(state.doc);
+  if (documentsWithoutMarkers.has(doc) || !containsRegionMarker(doc.iterLines())) {
+    documentsWithoutMarkers.add(doc);
     return ranges;
   }
 
@@ -81,7 +85,7 @@ export function sqlRegionFoldRanges(state: EditorState): Map<number, FoldRange> 
   let offset = 0;
   let lineNumber = 0;
 
-  for (const line of state.doc.iterLines()) {
+  for (const line of doc.iterLines()) {
     lineNumber++;
     const lineEnd = offset + line.length;
     if (continuedLineComment) {

@@ -2569,6 +2569,7 @@ export default withEnglishFallback({
     exportCurrentResultSql: "Geçerli Sonuç Kümesinin Tüm Verisini SQL INSERT Olarak Dışa Aktar",
     exportCurrentResultTxt: "Geçerli Sonuç Kümesinin Tüm Verisini TXT Olarak Dışa Aktar",
     exportSqlInvalidResult: "{name} için SQL INSERT oluşturulamıyor. Sorgunun başarılı olduğunu ve her sütunun benzersiz bir adı olduğunu doğrulayın.",
+    exportSqlDatabaseTargetUnavailable: "{name} için hedef tablo ve veritabanı tek bir SQL dosyasında belirlenemiyor. Sonuçları ayrı ayrı dışa aktarın.",
     exportSqlResultsChanged: "Sonuçlar veya bağlantı değişti. Dışa aktarmayı yeniden başlatın.",
     exportAllResultsSql: "Bu çalıştırmanın tüm sonuçlarını tek bir SQL INSERT dosyasına aktar",
     exportAllResultsXlsx: "Bu Çalıştırmanın Tüm Sonuç Kümelerini XLSX Olarak Dışa Aktar",

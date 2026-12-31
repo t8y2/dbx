@@ -2853,6 +2853,8 @@ export default withEnglishFallback({
     selectAllResults: "全選",
     clearResultSelection: "清除",
     copyResultQueries: "複製查詢",
+    copyResultSql: "複製",
+    compareSelectAtLeastTwo: "請至少選擇 2 個可對比的結果集進行對比",
     copyResultAsSql: "複製為 SQL",
     batchCopyNoCompatibleResults: "沒有選取的結果可複製為 SQL。",
     batchCopyTooLarge: "產生的 SQL 太大，無法放入剪貼簿。請改為匯出至檔案。",

@@ -3100,6 +3100,8 @@ export default withEnglishFallback({
     selectAllResults: "全选",
     clearResultSelection: "清空",
     copyResultQueries: "复制查询 SQL",
+    copyResultSql: "复制",
+    compareSelectAtLeastTwo: "请至少选择 2 个可对比的结果集进行对比",
     copyResultAsSql: "复制为 SQL",
     batchCopyNoCompatibleResults: "所选结果没有可转换为 SQL 的结果集。",
     batchCopyTooLarge: "生成的 SQL 超过剪贴板容量，请改用文件导出。",

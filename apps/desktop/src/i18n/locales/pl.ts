@@ -2512,6 +2512,8 @@ export default withEnglishFallback({
     selectAllResults: "Zaznacz wszystko",
     clearResultSelection: "Wyczyść",
     copyResultQueries: "Kopiuj zapytania",
+    copyResultSql: "Kopiuj",
+    compareSelectAtLeastTwo: "Wybierz co najmniej 2 porównywalne zestawy wyników do porównania",
     copyResultAsSql: "Kopiuj jako SQL",
     batchCopyNoCompatibleResults: "Żadnego z zaznaczonych wyników nie można skopiować jako SQL.",
     batchCopyTooLarge: "Wygenerowany kod SQL jest za duży dla schowka. Wyeksportuj go do pliku.",

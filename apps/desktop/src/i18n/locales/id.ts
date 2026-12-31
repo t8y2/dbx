@@ -2535,6 +2535,8 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Ubah akhiran",
     suffixDuplicateUseAnyway: "Tetap gunakan",
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
+    copyResultSql: "Salin",
+    compareSelectAtLeastTwo: "Pilih setidaknya 2 kumpulan hasil yang dapat dibandingkan",
     recentTabsTitle: "Tab Terbaru",
     compareSelectedResults: "Bandingkan hasil yang dipilih",
     compareQueryTabs: "Bandingkan tab kueri",

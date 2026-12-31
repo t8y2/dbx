@@ -2948,6 +2948,8 @@ export default withEnglishFallback({
     selectAllResults: "Selecionar tudo",
     clearResultSelection: "Limpar",
     copyResultQueries: "Copiar consultas",
+    copyResultSql: "Copiar",
+    compareSelectAtLeastTwo: "Selecione pelo menos 2 conjuntos de resultados comparáveis para comparar",
     copyResultAsSql: "Copiar como SQL",
     batchCopyNoCompatibleResults: "Nenhum resultado selecionado pode ser copiado como SQL.",
     batchCopyTooLarge: "O SQL gerado é grande demais para a área de transferência. Exporte-o para um arquivo.",

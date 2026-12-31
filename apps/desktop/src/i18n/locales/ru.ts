@@ -2865,6 +2865,8 @@ export default withEnglishFallback({
     selectAllResults: "Выбрать все",
     clearResultSelection: "Очистить",
     copyResultQueries: "Копировать запросы",
+    copyResultSql: "Копировать",
+    compareSelectAtLeastTwo: "Выберите как минимум 2 сопоставимых набора результатов для сравнения",
     copyResultAsSql: "Копировать как SQL",
     batchCopyNoCompatibleResults: "Ни один выбранный результат нельзя скопировать как SQL.",
     batchCopyTooLarge: "Сформированный SQL слишком велик для буфера обмена. Экспортируйте его в файл.",

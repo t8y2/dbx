@@ -2785,6 +2785,8 @@ export default withEnglishFallback({
     selectAllResults: "모두 선택",
     clearResultSelection: "지우기",
     copyResultQueries: "쿼리 복사",
+    copyResultSql: "복사",
+    compareSelectAtLeastTwo: "비교하려면 비교 가능한 결과 세트를 2개 이상 선택하세요",
     copyResultAsSql: "SQL로 복사",
     batchCopyNoCompatibleResults: "선택한 결과를 SQL로 복사할 수 없습니다.",
     batchCopyTooLarge: "생성된 SQL이 클립보드 용량을 초과했습니다. 대신 파일로 내보내세요.",

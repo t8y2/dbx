@@ -3015,6 +3015,8 @@ export default withEnglishFallback({
     selectAllResults: "เลือกทั้งหมด",
     clearResultSelection: "ล้าง",
     copyResultQueries: "คัดลอก Query",
+    copyResultSql: "คัดลอก",
+    compareSelectAtLeastTwo: "เลือกชุดผลลัพธ์ที่เปรียบเทียบได้อย่างน้อย 2 ชุดเพื่อเปรียบเทียบ",
     copyResultAsSql: "คัดลอกเป็น SQL",
     batchCopyNoCompatibleResults: "ไม่มีผลลัพธ์ที่เลือกซึ่งคัดลอกเป็น SQL ได้",
     batchCopyTooLarge: "SQL ที่สร้างมีขนาดใหญ่เกินไปสำหรับ Clipboard ให้ส่งออกเป็นไฟล์แทน",

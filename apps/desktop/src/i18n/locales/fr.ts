@@ -2810,6 +2810,8 @@ export default withEnglishFallback({
     selectAllResults: "Tout sélectionner",
     clearResultSelection: "Effacer",
     copyResultQueries: "Copier les requêtes",
+    copyResultSql: "Copier",
+    compareSelectAtLeastTwo: "Sélectionnez au moins 2 jeux de résultats comparables à comparer",
     copyResultAsSql: "Copier en SQL",
     batchCopyNoCompatibleResults: "Aucun résultat sélectionné ne peut être copié en SQL.",
     batchCopyTooLarge: "Le SQL généré est trop volumineux pour le presse-papiers. Exportez-le plutôt dans un fichier.",

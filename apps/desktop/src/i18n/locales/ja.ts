@@ -3121,6 +3121,8 @@ export default withEnglishFallback({
     selectAllResults: "すべて選択",
     clearResultSelection: "クリア",
     copyResultQueries: "クエリをコピー",
+    copyResultSql: "コピー",
+    compareSelectAtLeastTwo: "比較するには、比較可能な結果セットを 2 つ以上選択してください",
     copyResultAsSql: "SQL としてコピー",
     batchCopyNoCompatibleResults: "選択した結果を SQL としてコピーできません。",
     batchCopyTooLarge: "生成された SQL がクリップボードの容量を超えています。ファイルにエクスポートしてください。",

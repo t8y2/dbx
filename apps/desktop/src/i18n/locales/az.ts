@@ -2275,6 +2275,8 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Şəkilçini dəyiş",
     suffixDuplicateUseAnyway: "Yenə də istifadə et",
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
+    copyResultSql: "Kopyala",
+    compareSelectAtLeastTwo: "Müqayisə üçün ən azı 2 müqayisə edilə bilən nəticə dəsti seçin",
     recentTabsTitle: "Son tablar",
     compareSelectedResults: "Seçilmiş nəticələri müqayisə et",
     compareQueryTabs: "Sorğu vərəqlərini müqayisə et",

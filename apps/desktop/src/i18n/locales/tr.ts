@@ -2272,6 +2272,8 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Son eki değiştir",
     suffixDuplicateUseAnyway: "Yine de kullan",
     settingsSaveFailed: "Sekme ayarları kaydedilemedi: {message}",
+    copyResultSql: "Kopyala",
+    compareSelectAtLeastTwo: "Karşılaştırmak için en az 2 karşılaştırılabilir sonuç kümesi seçin",
     recentTabsTitle: "Son Sekmeler",
     compareSelectedResults: "Seçili sonuçları karşılaştır",
     compareQueryTabs: "Sorgu sekmelerini karşılaştır",

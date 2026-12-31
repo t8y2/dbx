@@ -3175,6 +3175,8 @@ export default {
     selectAllResults: "Select all",
     clearResultSelection: "Clear",
     copyResultQueries: "Copy queries",
+    copyResultSql: "Copy",
+    compareSelectAtLeastTwo: "Select at least 2 comparable result sets to compare",
     copyResultAsSql: "Copy as SQL",
     batchCopyNoCompatibleResults: "No selected result can be copied as SQL.",
     batchCopyTooLarge: "The generated SQL is too large for the clipboard. Export it to a file instead.",

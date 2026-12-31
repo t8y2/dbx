@@ -3165,6 +3165,7 @@ export default withEnglishFallback({
     exportCurrentResultSql: "匯出目前結果集全部資料 SQL INSERT",
     exportCurrentResultTxt: "匯出目前結果集全部資料 TXT",
     exportSqlInvalidResult: "無法為「{name}」產生SQL INSERT，請檢查查詢是否成功、欄位名稱是否完整且唯一。",
+    exportSqlDatabaseTargetUnavailable: "無法在同一個 SQL 檔案中明確指定「{name}」的目標資料庫和資料表，請分別匯出各結果。",
     exportSqlResultsChanged: "結果或連線已變更，請重新匯出。",
     exportAllResultsSql: "將本次執行的所有結果集匯出為一個SQL INSERT檔案",
     exportAllResultsXlsx: "匯出本次執行全部結果集為 XLSX",

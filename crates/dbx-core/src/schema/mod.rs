@@ -275,10 +275,21 @@ async fn list_database_storage_once(
             .take(MAX_DATABASE_STORAGE_NAMES)
             .cloned()
             .collect::<Vec<_>>();
-        let pool = state.pool_handle(connection_id).await;
-        if let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) = pool {
-            let budget = mysql_browser_explicit_budget(config.as_ref().expect("native mysql config verified above"));
-            return db::mysql::list_database_storage_with_budget(&pool, &requested, budget).await;
+        let Some(database) = requested.first() else { return Ok(Vec::new()) };
+        let config = config.as_ref().expect("native mysql config verified above");
+        let key = if mysql_browser_can_share_database_list_pool(config) && !state.mysql_admin_pool(connection_id).await
+        {
+            connection_id.to_string()
+        } else {
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?
+        };
+        if let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) = state.pool_handle(&key).await {
+            let budget = mysql_browser_explicit_budget(config);
+            let names = requested.as_slice();
+            return read_mysql_browser(state, connection_id, database, &key, &pool, |pool| async move {
+                db::mysql::list_database_storage_with_budget(&pool, names, budget).await
+            })
+            .await;
         }
         return Ok(Vec::new());
     }
@@ -869,7 +880,13 @@ async fn list_database_metadata_once(state: &AppState, connection_id: &str) -> R
         return if mode == MysqlMode::OceanBaseOracle {
             db::ob_oracle::list_databases(&pool).await
         } else if config.as_ref().is_some_and(is_native_mysql_browser_config) {
-            db::mysql::list_database_attributes(&pool).await
+            if pool.admin_only() || !config.as_ref().is_some_and(mysql_browser_can_share_database_list_pool) {
+                return db::mysql::list_databases_show(&pool).await;
+            }
+            match db::mysql::list_database_attributes(&pool).await {
+                Err(error) if pool.record_admin_rejection(&error) => db::mysql::list_databases_show(&pool).await,
+                result => result,
+            }
         } else {
             db::mysql::list_database_metadata(&pool).await
         };
@@ -3330,15 +3347,19 @@ async fn list_tables_once(
                     .await
                     .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter))
             } else {
-                db::mysql::list_tables_filtered(
-                    p,
-                    mysql_table_metadata_catalog(database, schema),
-                    filter,
-                    limit,
-                    offset,
-                    object_types,
-                    table_name_filter,
-                )
+                let catalog = mysql_table_metadata_catalog(database, schema);
+                read_mysql_browser(state, connection_id, catalog, &pool_key, p, |pool| async move {
+                    db::mysql::list_tables_filtered(
+                        &pool,
+                        catalog,
+                        filter,
+                        limit,
+                        offset,
+                        object_types,
+                        table_name_filter,
+                    )
+                    .await
+                })
                 .await
                 .map(|tables| filter_table_infos(tables, None, None, None, object_types, None))
             }
@@ -6588,6 +6609,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn mysql_browser_only_retries_the_admin_connection_restriction() {
+        assert!(db::mysql::is_admin_database_rejection(
+            "Server error: ERROR 1314 (HY000): Only <CREATE DATABASE> or <SHOW DATABASES> are allowed through ADMIN database connection."
+        ));
+        for error in [
+            "ERROR 1314 (HY000): statement is not allowed in stored procedures",
+            "ERROR 1044 (42000): Access denied",
+            "timed out",
+        ] {
+            assert!(!db::mysql::is_admin_database_rejection(error));
+        }
+    }
+
+    #[test]
     fn mysql_browser_loading_policy_excludes_other_dialects_and_proxies() {
         assert!(super::is_native_mysql_browser_config(&test_connection_config(DatabaseType::Mysql)));
         for profile in ["", " ", "mysql", " MYSQL "] {
@@ -8849,6 +8884,33 @@ fn mysql_browser_interactive_budget(config: Option<&ConnectionConfig>) -> Durati
     mysql_browser_explicit_budget(config).max(Duration::from_secs(5))
 }
 
+async fn read_mysql_browser<T, F: Future<Output = Result<T, String>> + Send>(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    pool_key: &str,
+    pool: &db::mysql::MySqlPool,
+    read: impl Fn(db::mysql::MySqlPool) -> F,
+) -> Result<T, String> {
+    let error = match read(pool.clone()).await {
+        Err(error) if pool_key == connection_id && !database.is_empty() && pool.record_admin_rejection(&error) => error,
+        result => return result,
+    };
+    // 首次展开可能早于版本信息写回，只对明确拒绝 ADMIN 会话的元数据读取换库重试一次。
+    if !connection_config(state, connection_id)
+        .await
+        .is_some_and(|config| is_native_mysql_browser_config(&config) && config.mysql_connection_limit == 0)
+    {
+        return Err(error);
+    }
+    let key = Box::pin(state.get_or_create_pool(connection_id, Some(database))).await?;
+    let Some(PoolKind::Mysql(scoped, MysqlMode::Normal | MysqlMode::Bare)) = clone_metadata_pool(state, &key).await
+    else {
+        return Err(error);
+    };
+    read(scoped).await
+}
+
 fn mysql_object_statistics_budget(config: Option<&ConnectionConfig>) -> Option<Duration> {
     config.filter(|config| is_native_mysql_browser_config(config)).map(mysql_browser_explicit_budget)
 }
@@ -8862,6 +8924,14 @@ pub(crate) fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool 
         && !db::mysql_compatible::uses_show_metadata(config)
         && !is_mycat_config(config)
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
+}
+
+pub(crate) fn mysql_browser_can_share_database_list_pool(config: &ConnectionConfig) -> bool {
+    // mysql-ads 的无库连接是 ADMIN 会话，只能列库或建库，读取表时需要在握手阶段选库。
+    let version = config.database_info.as_ref().and_then(|info| info.product_version.as_deref());
+    is_native_mysql_browser_config(config)
+        && (config.mysql_connection_limit > 0
+            || !version.is_some_and(|value| value.trim().to_ascii_lowercase().ends_with("-mysql-ads")))
 }
 
 /// Keep in sync with frontend `supportsMysqlTablePartitions`.
@@ -8912,16 +8982,19 @@ pub async fn list_objects_core_with_loading_options(
                 };
                 let can_page = filter.is_none_or(|value| value.trim().is_empty())
                     && table_name_filter.is_none_or(|filter| filter.is_empty());
-                let result = db::mysql::list_objects_for_browser(
-                    &pool,
-                    database,
-                    object_types,
-                    if can_page { limit } else { None },
-                    if can_page { offset } else { None },
-                    lightweight,
-                    lightweight_comment,
-                    budget,
-                )
+                let result = read_mysql_browser(state, connection_id, database, &pool_key, &pool, |pool| async move {
+                    db::mysql::list_objects_for_browser(
+                        &pool,
+                        database,
+                        object_types,
+                        if can_page { limit } else { None },
+                        if can_page { offset } else { None },
+                        lightweight,
+                        lightweight_comment,
+                        budget,
+                    )
+                    .await
+                })
                 .await?;
                 Ok(filter_object_infos(
                     result.objects,
@@ -9932,9 +10005,11 @@ async fn list_objects_once(
                     .await
                     .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
             } else {
-                db::mysql::list_objects(p, database, object_types, mysql_limit, mysql_offset)
-                    .await
-                    .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
+                read_mysql_browser(state, connection_id, database, &pool_key, p, |pool| async move {
+                    db::mysql::list_objects(&pool, database, object_types, mysql_limit, mysql_offset).await
+                })
+                .await
+                .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
             }
         }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_questdb_config) => {

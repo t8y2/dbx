@@ -13266,6 +13266,18 @@ mod tests {
     }
 
     #[test]
+    fn postgres_numeric_text_fallback_matches_binary_special_values_only_for_exact_spellings() {
+        for (sign, text) in [(0xC000, "NaN"), (0xD000, "Infinity"), (0xF000, "-Infinity")] {
+            let binary = postgres_numeric_binary(0, sign, 0, &[]);
+            assert_eq!(decode_pg_numeric_bytes(text.as_bytes()), decode_pg_numeric_bytes(&binary));
+            assert_eq!(pg_text_fallback_value(text, Some(PgColType::Numeric)).0, serde_json::json!(text));
+        }
+        for invalid in ["nan", "NaNx", "NaN\0", "+Infinity", "Infinity ", "-Inf", "1Infinity"] {
+            assert!(decode_pg_numeric_bytes(invalid.as_bytes()).is_none(), "{invalid:?}");
+        }
+    }
+
+    #[test]
     fn postgres_numeric_binary_values_preserve_special_values_and_reject_malformed_payloads() {
         assert_eq!(decode_pg_numeric_bytes(&postgres_numeric_binary(0, 0xC000, 0, &[])).as_deref(), Some("NaN"));
         assert_eq!(decode_pg_numeric_bytes(&postgres_numeric_binary(0, 0xD000, 0, &[])).as_deref(), Some("Infinity"));

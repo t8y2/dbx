@@ -108,6 +108,9 @@ function buildExportHarness(
     selectedRowIds?: Set<number>;
     resolveSourceValues?: Parameters<typeof useDataGridExport>[0]["resolveSourceValues"];
     spatialValues?: QueryResult["spatial_values"];
+    spatialColumns?: QueryResult["spatial_columns"];
+    sourceIndexes?: number[];
+    visibleColumnIndexes?: number[];
     allExportResults?: Array<{ sheetName: string; result: QueryResult; sql?: string }>;
     completeLocalResult?: QueryResult;
     tableMeta?: DataGridTableMeta;
@@ -130,7 +133,7 @@ function buildExportHarness(
     [1, "Ada"],
     [2, "Lin"],
   ];
-  const rowItems = exportRows.map((data, index) => ({ id: index + 1, sourceIndex: index, data, isNew: false, isDeleted: false, isDirtyCol: data.map(() => false), status: "" }));
+  const rowItems = exportRows.map((data, index) => ({ id: index + 1, sourceIndex: options.sourceIndexes?.[index] ?? index, data, isNew: false, isDeleted: false, isDirtyCol: data.map(() => false), status: "" }));
   const contextCell = options.contextCell ?? ref(null);
   const exportProgressDialog = ref(false);
   const exportProgressState = ref({
@@ -201,6 +204,8 @@ function buildExportHarness(
     selectedRowIds: ref(options.selectedRowIds ?? new Set<number>()),
     hasRowSelection: computed(() => !!options.selectedRowIds?.size),
     spatialValues: computed(() => options.spatialValues),
+    spatialColumns: computed(() => options.spatialColumns),
+    visibleColumnIndexes: options.visibleColumnIndexes && computed(() => options.visibleColumnIndexes!),
     resolveSourceValues: options.resolveSourceValues,
     fullExportResult,
     queryResultExportRequest,
@@ -412,6 +417,59 @@ test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () =>
     id: 1,
     payload: jsonString,
   });
+});
+
+test("SQL Server spatial JSON preserves row order, repeated geometries, cell SRIDs and plain text after projection", async () => {
+  const capture = installTextDownloadCapture();
+  const rows = [
+    ["POINT (1 2)", "POINT (3 4)", "POINT (1 2)"],
+    ["POINT (1 2)", null, "POINT (1 2)"],
+    ["POINT (1 2)", "LINESTRING (0 1, 2 3)", null],
+  ];
+  const { composable, fullExportResult, queryResultExportRequest } = buildExportHarness({
+    databaseType: "sqlserver",
+    columns: ["geom", "area", "note"],
+    columnTypes: ["geometry", "geography", "nvarchar"],
+    rows,
+    visibleColumnIndexes: [2, 1, 3],
+    sourceIndexes: [3, 0, 2],
+    spatialColumns: [
+      { column_index: 2, srid: 3857 },
+      { column_index: 1, srid: 4326 },
+    ],
+    spatialValues: [
+      [null, null, 0, null],
+      [null, 4326, 4326, null],
+      [null, 4326, null, null],
+      [null, 4269, 3857, null],
+    ],
+  });
+  try {
+    await composable.exportCurrentPageSpatialJson();
+    assert.deepEqual(JSON.parse((await capture.content())!), [
+      { geom: { type: "Point", coordinates: [1, 2], srid: 3857 }, area: { type: "Point", coordinates: [3, 4], srid: 4269 }, note: "POINT (1 2)" },
+      { geom: { type: "Point", coordinates: [1, 2], srid: 0 }, area: null, note: "POINT (1 2)" },
+      {
+        geom: { type: "Point", coordinates: [1, 2], srid: null },
+        area: {
+          type: "LineString",
+          coordinates: [
+            [0, 1],
+            [2, 3],
+          ],
+          srid: 4326,
+        },
+        note: null,
+      },
+    ]);
+    await composable.exportCurrentPageJson();
+    assert.deepEqual(apiMock.exportQueryResultJson.mock.calls[0][2], rows);
+    assert.equal(rows[0][0], "POINT (1 2)");
+    assert.equal(fullExportResult.mock.calls.length, 0);
+    assert.equal(queryResultExportRequest.mock.calls.length, 0);
+  } finally {
+    capture.restore();
+  }
 });
 
 test("file export marks the request as file output without changing copy requests", async () => {

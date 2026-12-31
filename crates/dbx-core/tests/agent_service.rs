@@ -333,7 +333,7 @@ fn agent_list_marks_update_when_installed_managed_jre_version_differs() {
     std::fs::create_dir_all(jar_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
     write_test_agent_jar(&jar_path);
-    std::fs::write(&java_path, b"java").unwrap();
+    write_test_java(&java_path);
     manager
         .save_state(&dbx_core::agent_manager::AgentState {
             jre_versions: [(DEFAULT_JRE_KEY.to_string(), "21.0.10".to_string())].into_iter().collect(),
@@ -485,7 +485,7 @@ fn agent_list_uses_legacy_default_jre_version_when_checking_updates() {
     std::fs::create_dir_all(jar_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
     write_test_agent_jar(&jar_path);
-    std::fs::write(&java_path, b"java").unwrap();
+    write_test_java(&java_path);
     manager
         .save_state(&dbx_core::agent_manager::AgentState {
             jre_version: Some("21.0.11".to_string()),
@@ -515,7 +515,7 @@ fn jre_needs_install_when_managed_runtime_version_differs() {
     let manager = test_manager("jre-needs-install");
     let java_path = manager.jre_java_path(DEFAULT_JRE_KEY);
     std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
-    std::fs::write(&java_path, b"java").unwrap();
+    write_test_java(&java_path);
     manager
         .save_state(&dbx_core::agent_manager::AgentState {
             jre_versions: [(DEFAULT_JRE_KEY.to_string(), "21.0.10".to_string())].into_iter().collect(),
@@ -1432,7 +1432,7 @@ fn test_jre_archive_bytes() -> Vec<u8> {
     let runtime_root = root.join("dbx-jre");
     let bin_dir = runtime_root.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
-    std::fs::write(bin_dir.join("java"), b"java").unwrap();
+    write_test_java(&bin_dir.join("java"));
     std::fs::write(bin_dir.join("java.exe"), b"java").unwrap();
 
     let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1448,7 +1448,7 @@ fn test_jre_archive_zstd_bytes() -> Vec<u8> {
     let runtime_root = root.join("dbx-jre");
     let bin_dir = runtime_root.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
-    std::fs::write(bin_dir.join("java"), b"java").unwrap();
+    write_test_java(&bin_dir.join("java"));
     std::fs::write(bin_dir.join("java.exe"), b"java").unwrap();
 
     let encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
@@ -1496,6 +1496,15 @@ fn write_offline_java_driver_zip(path: &std::path::Path, drivers: &[(&str, &str,
         std::io::Write::write_all(&mut zip, jar).unwrap();
     }
     zip.finish().unwrap();
+}
+
+fn write_test_java(path: &std::path::Path) {
+    std::fs::write(path, b"java").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 fn write_test_agent_jar(path: &std::path::Path) {

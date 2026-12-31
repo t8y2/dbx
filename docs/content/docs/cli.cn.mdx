@@ -95,7 +95,7 @@ dbx capabilities
 dbx capabilities --json
 ```
 
-当前原生直连清单由 CLI 二进制维护，包括 PostgreSQL、Redshift、MySQL、Doris、StarRocks、Manticore Search、SQLite、rqlite、KWDB 和 QuestDB。`dbx capabilities` 是当前版本的权威输出；其他类型需要运行中的 DBX Desktop bridge 或对应 Agent/外部驱动基础设施。
+当前原生直连清单由 CLI 二进制维护，包括 PostgreSQL、Redshift、MySQL、Doris、StarRocks、Manticore Search、SQLite、rqlite、KWDB、QuestDB 和 Redis（使用 `dbx redis`）。`dbx capabilities` 是当前版本的权威输出；其他类型需要运行中的 DBX Desktop bridge 或对应 Agent/外部驱动基础设施。
 
 ## 执行模式
 
@@ -139,9 +139,21 @@ dbx query local "select id, name from users" --format csv
 
 错误会写入 stderr，并返回非零退出码。
 
+## Redis 命令
+
+使用 `dbx redis`，将所有 CLI 选项放在命令名前。`--db` 指定逻辑库，不能越过会话范围；未指定时依次使用会话限定库、连接默认库或 0。用 `SCAN` 配合模式和 `COUNT` 探索键，先查 `TYPE` 和 `TTL`，再按类型小范围读取。
+
+```bash
+dbx redis cache --db 1 --json SCAN 0 MATCH 'cart:*' COUNT 20
+dbx redis cache --db 1 --format text TYPE cart:42
+dbx redis cache --db 1 --json TTL cart:42
+```
+
+`--format json` 或 `--json` 返回 `command`、`db`、`value` 和 `truncated`。预览共限 100 项、2048 字节字符串数据，不限制服务端取数。默认只读；对 `dbx redis --help` 列出的少量写命令，需显式传 `--allow-writes`，仍受 DBX 权限、只读和生产保护限制。
+
 ## 查询控制
 
-`dbx query` 对 SQL 连接执行一条 SQL，对 MongoDB 连接接受受支持的 Mongo shell 命令。Redis 不通过这个命令执行，需使用 MCP Redis 工具或 DBX 专用工作区。默认只读。
+`dbx query` 对 SQL 连接执行一条 SQL，对 MongoDB 连接接受受支持的 Mongo shell 命令。默认只读。
 
 ```bash
 dbx query local "select * from users" --limit 50 --timeout 10s --json

@@ -40,6 +40,7 @@ import {
   createGroup as createGroupOp,
   renameGroup as renameGroupOp,
   deleteGroups as deleteGroupsOp,
+  discardEmptyGroupCopy,
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
@@ -119,6 +120,7 @@ import {
   isKyuubiTrinoConnection,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
+import { phoenixConnectionModeForConfig } from "@/lib/database/phoenixConnection";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
@@ -192,7 +194,7 @@ import { buildXuguTypeMemberNodes, isXuguTypeMemberContainer } from "@/lib/sideb
 import { isXuguPublicSynonymScope, isXuguSchedulerJobScope, isXuguSyntheticScope, sortXuguSchemaInfos, xuguSchemaDisplayName, XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE } from "@/lib/sidebar/xuguPublicSynonyms";
 import { filterNacosNamespacesForSidebar, normalizeNacosNamespacesForDisplay } from "@/lib/nacos/nacosNamespaceVisibility";
 import { buildPackageMemberNodes, markPackageNodesExpandable, packageMemberGroupOwnerId } from "@/lib/sidebar/packageMembers";
-import { configuredDatabaseProductName, connectionConfigFingerprint, normalizeDatabaseConnectionInfo } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, normalizeDatabaseConnectionInfo } from "@/lib/connection/connectionDatabaseInfo";
 import { withoutSshLocalPorts } from "@/lib/connection/sshLocalPort";
 import { mysqlDataCharsetChanged, mysqlDataCharsetChangeBlocked } from "@/lib/connection/mysqlDataCharset";
 import { driverProfileObjectTreeProfileForConnection } from "@/lib/database/driverProfileExtensions";
@@ -562,8 +564,8 @@ export const useConnectionStore = defineStore("connection", () => {
     tableName?: string;
   } | null>(null);
   const mongoDatabaseDumpSource = ref<{ connectionId: string; database: string; mode: "dump" | "restore" } | null>(null);
-  const damengDumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
-  const oracleDatapumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
+  const damengDumpSource = ref<{ connectionId: string; database: string; tables?: string[]; mode: "export" | "import" } | null>(null);
+  const oracleDatapumpSource = ref<{ connectionId: string; database: string; tables?: string[]; mode: "export" | "import" } | null>(null);
   const mongoImportSource = ref<{
     connectionId: string;
     database: string;
@@ -4275,20 +4277,61 @@ export const useConnectionStore = defineStore("connection", () => {
     return entries.length;
   }
 
+  function connectionCopy(config: ConnectionConfig): ConnectionConfig {
+    return { ...withoutSshLocalPorts(config), id: uuid(), name: `${config.name} (Copy)` };
+  }
+
+  // Cloning publishes a group before its connections finish saving. Deletions
+  // must read the final layout and connection list when deciding what to remove.
+  let connectionGroupMutationChain: Promise<unknown> = Promise.resolve();
+
+  function enqueueConnectionGroupMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    const pending = connectionGroupMutationChain.then(mutation);
+    connectionGroupMutationChain = pending.catch(() => undefined);
+    return pending;
+  }
+
+  async function cloneConnectionGroup(groupId: string) {
+    const source = sidebarLayout.value;
+    const group = source.groups.find((item) => item.id === groupId);
+    const parentId = findEntryParentGroupId(source.order, groupId);
+    if (!group || parentId === undefined) return;
+
+    // 按原树顺序取出所有子组的连接，直接写入同一个副本，不借用用户的剪贴板。
+    const ids = connectionIdsInGroupsOp(source, [groupId]);
+    const names = new Set(source.groups.map((item) => item.name));
+    let name = `${group.name} (Copy)`;
+    for (let i = 2; names.has(name); i++) name = `${group.name} (Copy ${i})`;
+    const copy = createGroupOp(source, name, parentId);
+    updateLayoutAndRebuild(copy.layout);
+    let saved = false;
+    for (const id of ids) {
+      const config = getConfig(id);
+      if (!config) continue;
+      if (!sidebarLayout.value.groups.some((item) => item.id === copy.groupId)) return;
+      const duplicate = connectionCopy(config);
+      try {
+        await addConnection(duplicate, copy.groupId);
+        saved = true;
+      } catch (error) {
+        // 保存连接之前布局已记录新 ID。只清除未保存项，不覆盖已落盘的副本。
+        if (!getConfig(duplicate.id)) {
+          const next = removeConnectionFromSidebarLayout(sidebarLayout.value, duplicate.id);
+          updateLayoutAndRebuild(saved ? next : discardEmptyGroupCopy(next, copy.groupId, name, parentId));
+        }
+        throw error;
+      }
+    }
+    return copy.groupId;
+  }
+
   async function pasteConnectionClipboard(targetGroupId?: string | null): Promise<number> {
     const clipboard = treeClipboard.value;
     if (clipboard?.kind !== "connection-copy" || clipboard.connections.length === 0) return 0;
 
     let pastedCount = 0;
     for (const entry of clipboard.connections) {
-      await addConnection(
-        {
-          ...withoutSshLocalPorts(entry.config),
-          id: uuid(),
-          name: `${entry.config.name} (Copy)`,
-        },
-        targetGroupId === undefined ? entry.sourceGroupId : targetGroupId,
-      );
+      await addConnection(connectionCopy(entry.config), targetGroupId === undefined ? entry.sourceGroupId : targetGroupId);
       pastedCount += 1;
     }
     return pastedCount;
@@ -4599,7 +4642,7 @@ export const useConnectionStore = defineStore("connection", () => {
     try {
       const detected = await api.connectionDatabaseInfo(connectionId);
       if (!isCurrent()) return;
-      const normalized = normalizeDatabaseConnectionInfo(detected, configuredDatabaseProductName(config), config.database);
+      const normalized = normalizeDatabaseConnectionInfo(detected, configuredDatabaseProductName(config), configuredCurrentDatabase(config));
       if (normalized) await updateConnectionDatabaseInfo(connectionId, normalized, expectedConfigFingerprint, isCurrent);
     } catch {
       // Database metadata is optional and must not turn a successful connection into a failure.
@@ -5385,6 +5428,10 @@ export const useConnectionStore = defineStore("connection", () => {
                 // name; show only the database id so the sidebar stays readable.
                 displayLabel: effectiveDbType === "spanner" ? spannerDisplayDatabase : undefined,
               });
+              // Phoenix Thin允许无模式表与命名模式共存，默认库沿用空标识。
+              if (config?.db_type === "jdbc" && phoenixConnectionModeForConfig(config) === "query-server" && visibleDatabases.some((db) => db.name === "") && !allDatabaseNodes.some((node) => node.database === "")) {
+                allDatabaseNodes.unshift(...buildDatabaseTreeNodes(connectionId, [], { includeDefaultWhenEmpty: true }));
+              }
               // Mount one page of a huge list (ProxySQL can front tens of thousands
               // of schemas); the rest waits in pagedTreeLists for "load more" and
               // sidebar search.
@@ -6107,7 +6154,8 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           // Keep multi-owner databases and explicit schema visibility filters intact.
           const soleGbaseOwner = config?.db_type === "gbase8s" && !showSystemSchemas && schemas.length === 1 && schemaNodes.length === 1 && schemaNodes[0]?.schema?.toLowerCase() === "gbasedbt";
-          if (soleGbaseOwner || (schemas.length === 0 && connectionShouldDiscoverJdbcSchemas(config))) {
+          const phoenixDefault = config?.db_type === "jdbc" && database === "" && phoenixConnectionModeForConfig(config) === "query-server";
+          if (soleGbaseOwner || (schemas.length === 0 && (connectionShouldDiscoverJdbcSchemas(config) || phoenixDefault))) {
             // Generic JDBC drivers vary widely: prefer schema navigation when the
             // driver reports schemas, but keep the legacy flat object tree when it
             // reports none so non-schema engines do not expand into an empty node.
@@ -9571,6 +9619,7 @@ export const useConnectionStore = defineStore("connection", () => {
     addConnection,
     copyConnectionsToTreeClipboard,
     pasteConnectionClipboard,
+    cloneConnectionGroup: (groupId: string) => enqueueConnectionGroupMutation(() => cloneConnectionGroup(groupId)),
     addEphemeralConnection,
     updateConnection,
     syncMqttSavedTopics,
@@ -9790,10 +9839,11 @@ export const useConnectionStore = defineStore("connection", () => {
       updateLayoutAndRebuild({ ...layout, groups: layout.groups.map((group) => (group.id === groupId ? { ...group, color: color || undefined } : group)) });
     },
     async deleteConnectionGroup(groupId: string) {
-      await removeConnectionGroups([groupId]);
+      await enqueueConnectionGroupMutation(() => removeConnectionGroups([groupId]));
     },
-    async deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
-      return await removeConnectionGroups(groupIds, deleteConnections);
+    deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
+      const targets = [...groupIds];
+      return enqueueConnectionGroupMutation(() => removeConnectionGroups(targets, deleteConnections));
     },
     connectionIdsInGroups(groupIds: Iterable<string>) {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);

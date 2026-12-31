@@ -7,7 +7,7 @@ import DataGridExtractorDialog from "../DataGridExtractorDialog.vue";
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (name: string) => name }) }));
 vi.mock("@/components/ui/dialog", () => ({ Dialog: "div", DialogContent: "div", DialogHeader: "div", DialogTitle: "h2", DialogFooter: "footer" }));
 
-it("offers quoting decimal literals for Vastbase INSERTs and forwards the checked option to Copy", async () => {
+it.each(["sql-inserts", "sql-deletes-inserts"] as const)("offers quoting decimal literals for Vastbase %s and forwards the checked option to Copy", async (extractor) => {
   const databaseType = ref<"postgres" | "vastbase">("postgres");
   const copy = vi.fn().mockResolvedValue(true);
   const host = document.createElement("div");
@@ -15,14 +15,14 @@ it("offers quoting decimal literals for Vastbase INSERTs and forwards the checke
     h(DataGridExtractorDialog, {
       open: true,
       mode: "copy",
-      preference: "sql-inserts",
+      preference: extractor,
       databaseType: databaseType.value,
-      visibleCopyExtractors: ["sql-inserts"],
-      items: [{ value: "sql-inserts", label: "INSERT" }],
-      visibleItems: [{ value: "sql-inserts", label: "INSERT" }],
+      visibleCopyExtractors: [extractor],
+      items: [{ value: extractor, label: "INSERT" }],
+      visibleItems: [{ value: extractor, label: "INSERT" }],
       options: normalizeDataGridExtractorOptions({}),
       preview: vi.fn(),
-      canCopy: (format: string) => format === "sql-inserts",
+      canCopy: (format: string) => format === extractor,
       copy,
     }),
   );
@@ -39,7 +39,7 @@ it("offers quoting decimal literals for Vastbase INSERTs and forwards the checke
     expect(checkbox?.checked).toBe(true);
     await nextTick();
     host.querySelector<HTMLButtonElement>("footer button:last-child")!.click();
-    expect(copy).toHaveBeenCalledWith("sql-inserts", expect.objectContaining({ sql: expect.objectContaining({ quoteVastbaseNumeric: true }) }));
+    expect(copy).toHaveBeenCalledWith(extractor, expect.objectContaining({ sql: expect.objectContaining({ quoteVastbaseNumeric: true }) }));
   } finally {
     app.unmount();
     host.remove();

@@ -497,7 +497,7 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
               </div>
               <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="draftOptions.sql.includeDatabaseName" @change="updateSql('includeDatabaseName', ($event.target as HTMLInputElement).checked)" />{{ t("grid.copyExtractorIncludeDatabaseName") }}</label>
               <div v-if="draftExtractor === 'sql-inserts' || draftExtractor === 'sql-deletes-inserts'" class="space-y-1.5">
-                <label v-if="databaseType === 'vastbase' && draftExtractor === 'sql-inserts'" class="flex items-center gap-2 text-sm">
+                <label v-if="databaseType === 'vastbase'" class="flex items-center gap-2 text-sm">
                   <input type="checkbox" :checked="draftOptions.sql.quoteVastbaseNumeric" @change="updateSql('quoteVastbaseNumeric', ($event.target as HTMLInputElement).checked)" />
                   {{ t("grid.copyQuoteVastbaseNumeric") }}
                 </label>

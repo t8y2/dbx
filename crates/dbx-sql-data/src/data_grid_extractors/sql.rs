@@ -27,6 +27,36 @@ use std::io::Write;
 mod identifiers;
 
 impl ExtractContext<'_> {
+    fn insert_literal(
+        &self,
+        value: &Value,
+        database_type: Option<DatabaseType>,
+        info: Option<&DataGridColumnInfo>,
+        literals: GridLiteralContext<'_>,
+        spatial_srid: Option<u32>,
+    ) -> String {
+        if self.request.options.sql.temporal_format == DataGridTemporalFormat::String {
+            if let Some(literal) = portable_temporal_literal(value, database_type, info) {
+                return literal;
+            }
+        }
+        let literal =
+            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid);
+        if self.request.options.sql.quote_vastbase_numeric
+            && database_type == Some(DatabaseType::Vastbase)
+            && info.is_some_and(|column| {
+                let name = column.data_type.split('(').next().unwrap_or_default().trim();
+                name.eq_ignore_ascii_case("numeric") || name.eq_ignore_ascii_case("decimal")
+            })
+            && !literal.is_empty()
+            && literal.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'+' | b'E' | b'e'))
+            && literal.bytes().any(|c| c.is_ascii_digit())
+        {
+            return format!("'{literal}'");
+        }
+        literal
+    }
+
     fn literal_info<'a>(
         &self,
         info: Option<&'a DataGridColumnInfo>,
@@ -191,26 +221,7 @@ pub(super) fn write_sql_inserts(
             }
         },
         |value, database_type, info, literals, spatial_srid| {
-            if context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
-                if let Some(literal) = portable_temporal_literal(value, database_type, info) {
-                    return literal;
-                }
-            }
-            let literal =
-                format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid);
-            if context.request.options.sql.quote_vastbase_numeric
-                && database_type == Some(DatabaseType::Vastbase)
-                && info.is_some_and(|column| {
-                    let name = column.data_type.split('(').next().unwrap_or_default().trim();
-                    name.eq_ignore_ascii_case("numeric") || name.eq_ignore_ascii_case("decimal")
-                })
-                && !literal.is_empty()
-                && literal.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'+' | b'E' | b'e'))
-                && literal.bytes().any(|c| c.is_ascii_digit())
-            {
-                return format!("'{literal}'");
-            }
-            literal
+            context.insert_literal(value, database_type, info, literals, spatial_srid)
         },
     )
     .ok_or_else(|| {
@@ -507,12 +518,7 @@ pub(super) fn write_sql_deletes_inserts(
             }
         },
         |value, database_type, info, literals, spatial_srid| {
-            if context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
-                if let Some(literal) = portable_temporal_literal(value, database_type, info) {
-                    return literal;
-                }
-            }
-            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid)
+            context.insert_literal(value, database_type, info, literals, spatial_srid)
         },
     )
     .ok_or_else(|| {

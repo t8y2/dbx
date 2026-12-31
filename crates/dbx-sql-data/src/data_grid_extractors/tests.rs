@@ -404,6 +404,30 @@ fn vastbase_numeric_quotes_preserve_precision_and_leave_nulls_and_identifiers_in
 }
 
 #[test]
+fn vastbase_delete_insert_respects_the_same_exact_numeric_option() {
+    let mut input = temporal_insert_request();
+    input.database_type = Some(DatabaseType::Vastbase);
+    input.extractor = DataGridExtractorId::SqlDeletesInserts;
+    let meta = input.table_meta.as_mut().unwrap();
+    meta.primary_keys = vec!["CREATED_AT".into()];
+    let columns = meta.columns.as_mut().unwrap();
+    columns[0].is_primary_key = true;
+    columns[0].data_type = "INTEGER".into();
+    columns[2].data_type = "DECIMAL(32,4)".into();
+    input.rows = vec![
+        vec![json!(123), json!("O'Brien"), json!("9007199254740993.010")],
+        vec![json!(234), json!("x"), json!(null)],
+    ];
+    let plain = extract_data_grid_selection(input.clone()).unwrap().text;
+    assert!(!plain.contains("'9007199254740993.010'"), "{plain}");
+    input.options.sql.quote_vastbase_numeric = true;
+    let sql = extract_data_grid_selection(input).unwrap().text;
+    assert!(sql.contains("DELETE FROM"), "{sql}");
+    assert!(sql.contains("(123, 'O''Brien', '9007199254740993.010')"), "{sql}");
+    assert!(sql.contains("(234, 'x', NULL)"), "{sql}");
+}
+
+#[test]
 fn vastbase_decimal_uses_result_metadata_without_trimming_or_rounding_literals() {
     let mut input = temporal_insert_request();
     input.database_type = Some(DatabaseType::Vastbase);

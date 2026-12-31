@@ -45,6 +45,7 @@ export function agentDriverInstallKey(dbType: DatabaseType | undefined, driverPr
   if (dbType === "transwarp") return "transwarp";
   if (dbType === "mongodb") return "mongodb";
   if (dbType === "dameng") return "dameng";
+  if (dbType === "goldendb") return "goldendb";
   if (dbType === "gbase") return "gbase8a";
   if (dbType === "mq") {
     if (driverProfile === "kafka") return "kafka";

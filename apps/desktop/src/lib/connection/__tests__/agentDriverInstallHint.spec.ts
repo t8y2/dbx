@@ -77,6 +77,15 @@ describe("Oracle driver installation", () => {
   });
 });
 
+describe("GoldenDB driver installation", () => {
+  it("routes both bundled and custom JAR profiles to the goldendb agent", () => {
+    for (const profile of [undefined, "goldendb", "goldendb-custom"]) {
+      expect(agentDriverInstallKey("goldendb", profile)).toBe("goldendb");
+      expect(showAgentDriverInstallHint("goldendb", [{ db_type: "goldendb", installed: true }], profile)).toBe(false);
+    }
+  });
+});
+
 describe("shouldApplyDriverStoreFocus", () => {
   it("applies when the driver first appears after a list load", () => {
     expect(shouldApplyDriverStoreFocus(null, "driver:mysql", false)).toBe(true);

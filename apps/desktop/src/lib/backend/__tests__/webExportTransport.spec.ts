@@ -6,14 +6,18 @@ const anchor = { href: "", click: vi.fn() };
 const close = vi.fn();
 let streamUrl: string;
 let done: (exportId: string, generation: string) => void;
+let currentStream: () => MockEvents;
 
 class MockEvents {
+  static readonly CONNECTING = 0;
+  readyState = MockEvents.CONNECTING;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   close = close;
 
   constructor(url: string) {
     streamUrl = url;
+    currentStream = () => this;
     done = (exportId, generation) => this.onmessage?.({ data: JSON.stringify({ exportId, generation, status: "Done", rowsExported: 1, totalRows: 1 }) });
   }
 }
@@ -29,7 +33,10 @@ beforeEach(() => {
   vi.stubGlobal("document", { createElement: () => anchor });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it("binds database progress, cancellation and the single download to the accepted generation", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ exportId: "db", generation: "current" })).mockResolvedValueOnce(Response.json({ cancelled: false }));
@@ -47,6 +54,57 @@ it("binds database progress, cancellation and the single download to the accepte
   expect(anchor.click).toHaveBeenCalledOnce();
   await cancelDatabaseExport("db");
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("recovers database progress on the same subscription after transient SSE disconnects", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ generation: "current" }));
+  const progress = vi.fn();
+  const completion = exportDatabaseSql({ exportId: "db" } as never, progress);
+  await vi.waitFor(() => expect(streamUrl).toContain("generation=current"));
+  vi.useFakeTimers();
+  currentStream().onerror?.();
+  vi.advanceTimersByTime(90_000);
+  currentStream().onmessage?.({ data: JSON.stringify({ exportId: "db", generation: "current", status: "Running" }) });
+  vi.advanceTimersByTime(180_000);
+  expect(close).not.toHaveBeenCalled();
+
+  currentStream().onerror?.();
+  done("db", "previous");
+  done("db", "current");
+  await completion;
+  expect(vi.getTimerCount()).toBe(0);
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(anchor.click).toHaveBeenCalledOnce();
+  expect(progress).toHaveBeenCalledTimes(2);
+});
+
+it("bounds a continuous outage even if retries deliver stale events", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ generation: "current" }));
+  const completion = exportDatabaseSql({ exportId: "db" } as never, vi.fn());
+  await vi.waitFor(() => expect(streamUrl).toContain("generation=current"));
+  vi.useFakeTimers();
+  currentStream().onerror?.();
+  vi.advanceTimersByTime(90_000);
+  currentStream().onerror?.();
+  done("db", "previous");
+  vi.advanceTimersByTime(30_000);
+  await expect(completion).rejects.toThrow("may still be running");
+  done("db", "current");
+  expect(close).toHaveBeenCalledOnce();
+  expect(anchor.click).not.toHaveBeenCalled();
+});
+
+it("releases the database export immediately when EventSource stops retrying", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ generation: "current" }));
+  const completion = exportDatabaseSql({ exportId: "db" } as never, vi.fn());
+  await vi.waitFor(() => expect(streamUrl).toContain("generation=current"));
+  currentStream().onerror?.();
+  currentStream().readyState = 2;
+  currentStream().onerror?.();
+  await expect(completion).rejects.toThrow("Export SSE connection failed");
+  await cancelDatabaseExport("db");
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(anchor.click).not.toHaveBeenCalled();
 });
 
 it("only downloads table exports from the acknowledged task generation", async () => {

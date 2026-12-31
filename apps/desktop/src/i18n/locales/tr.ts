@@ -3243,6 +3243,7 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Tam metin dizini: metin içeriğinde tam metin aramalarını hızlandırır",
     columnSpatialIndexHint: "Uzamsal dizin: geometrik ve coğrafi uzamsal verilerde sorguları hızlandırır",
     tableInfoForeignKeys: "Yabancı Anahtarlar",
+    cellLookup: "Bu değeri başka bir tabloda ara",
     foreignKeyNavigate: "{table} tablosuna git",
     openUrl: "URL'yi tarayıcıda aç",
     tableInfoConstraints: "Kısıtlar",

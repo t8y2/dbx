@@ -3843,6 +3843,7 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "全文索引：用於加速文字內容的全文檢索",
     columnSpatialIndexHint: "空間索引：用於加速幾何與地理空間資料的查詢",
     tableInfoForeignKeys: "外鍵",
+    cellLookup: "依此值查詢其他資料表",
     foreignKeyNavigate: "跳轉到 {table}",
     openUrl: "在瀏覽器中開啟 URL",
     tableInfoConstraints: "約束",

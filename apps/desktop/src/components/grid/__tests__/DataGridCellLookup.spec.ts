@@ -17,6 +17,7 @@ vi.mock("@/composables/useNavigationTargets", () => ({ useNavigationTargets: () 
 
 async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-data" | "results" = "table-data") {
   openTableTarget.mockReset();
+  vi.spyOn(api, "listIndexes").mockResolvedValue([]);
   vi.spyOn(api, "listPlugins").mockResolvedValue([]);
   vi.spyOn(api, "listForeignKeys").mockResolvedValue([]);
   const tables = vi.spyOn(api, "listTables").mockResolvedValue([{ name: "order details", table_type: "TABLE" }]);

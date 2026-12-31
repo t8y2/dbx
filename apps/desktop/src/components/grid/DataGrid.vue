@@ -119,6 +119,7 @@ import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterP
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
 import DataGridCellDetailHexViewer from "@/components/grid/DataGridCellDetailHexViewer.vue";
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
+import DataGridCellLookupDialog from "@/components/grid/DataGridCellLookupDialog.vue";
 import DataGridCellDetailForeignKey, { type ForeignKeyRowPreviewState } from "@/components/grid/DataGridCellDetailForeignKey.vue";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import EnumCellEditor from "@/components/grid/EnumCellEditor.vue";
@@ -16400,6 +16401,52 @@ watch(
   },
 );
 
+const cellLookup = shallowRef<{ connectionId: string; database: string; columnName: string; value: CellValue }>();
+watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId], () => {
+  cellLookup.value = undefined;
+});
+
+function contextCellLookupItem(): ContextMenuItem | null {
+  const cell = contextCell.value;
+  const row = contextRowItem.value;
+  const connectionId = props.connectionId;
+  const database = tableStructureDatabase.value;
+  if (!cell || cell.col < 0 || !row || row.isDraft || row.isDeleted || !connectionId || !database || !props.tableMeta?.tableName) return null;
+  if (props.context !== "table-data" || resolvedConnectionConfig.value?.db_type !== "mysql" || resolvedDatabaseType.value !== "mysql") return null;
+  if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
+  const type = allColumnTypes.value[cell.col];
+  const value = row.data[cell.col];
+  if (value === undefined || isBinaryCellColumnType(type) || isGeometryColumnType(type)) return null;
+  const columnName = props.result.columns[cell.col]!;
+  const source = props.result;
+  return {
+    label: t("grid.cellLookup"),
+    icon: ArrowUpRight,
+    action: () => {
+      if (source === props.result && props.connectionId === connectionId && tableStructureDatabase.value === database) cellLookup.value = { connectionId, database, columnName, value };
+    },
+  };
+}
+
+async function openCellLookup(tableName: string, columnName: string, whereInput: string) {
+  const source = cellLookup.value;
+  if (!source || !whereInput) return;
+  cellLookup.value = undefined;
+  try {
+    await openTableTarget(
+      { connectionId: source.connectionId, database: source.database, tableName, columnName, whereInput },
+      {
+        onOpened: (tabId) => {
+          const tab = queryStore.tabs.find((entry) => entry.id === tabId);
+          if (tab) tab.whereInput = whereInput;
+        },
+      },
+    );
+  } catch (error) {
+    toast(String(error), 5000);
+  }
+}
+
 function contextForeignKeyMenuItem(): ContextMenuItem | null {
   const cell = contextCell.value;
   if (!cell || cell.col < 0) return null;
@@ -17573,6 +17620,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       importItem: binaryImportItem(contextCellDetail.value),
       downloadItem: binaryDownloadSubmenu(contextCellDetail.value),
       foreignKeyItem: contextForeignKeyMenuItem(),
+      cellLookupItem: contextCellLookupItem(),
       copySubmenu: copySubmenu(),
       pasteCellItem:
         !contextHeaderColumn.value && row && cellColumn >= 0 && canEditCellItem(row, cellColumn)
@@ -20117,6 +20165,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @copy-selection-summary="copyText"
       />
     </div>
+
+    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
 
     <MenuPreferencesDialog
       v-if="cellMenuPreferencesOpen"

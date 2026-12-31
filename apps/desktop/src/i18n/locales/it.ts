@@ -3834,6 +3834,7 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Indice full-text: accelera le ricerche full-text sui contenuti testuali",
     columnSpatialIndexHint: "Indice spaziale: accelera le query su dati geometrici e geospaziali",
     tableInfoForeignKeys: "Chiavi Esterne",
+    cellLookup: "Cerca questo valore in un’altra tabella",
     foreignKeyNavigate: "Vai a {table}",
     openUrl: "Apri URL nel browser",
     tableInfoConstraints: "Vincoli",

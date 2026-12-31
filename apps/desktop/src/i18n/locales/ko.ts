@@ -3955,6 +3955,7 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "전문 인덱스: 텍스트 콘텐츠의 전문 검색 속도를 높입니다",
     columnSpatialIndexHint: "공간 인덱스: 기하 및 지리 공간 데이터에 대한 쿼리 속도를 높입니다",
     tableInfoForeignKeys: "외래 키",
+    cellLookup: "다른 테이블에서 이 값 검색",
     foreignKeyNavigate: "{table}(으)로 이동",
     openUrl: "브라우저에서 URL 열기",
     tableInfoConstraints: "제약 조건",

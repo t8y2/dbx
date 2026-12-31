@@ -24,7 +24,7 @@ interface XlsxWorksheetSegment {
 
 type ZipEntry = {
   path: string;
-  data: Uint8Array;
+  size: number;
   crc: number;
   localHeaderOffset: number;
 };
@@ -46,8 +46,8 @@ function buildCrcTable(): number[] {
   return table;
 }
 
-function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
+function crc32(data: Uint8Array, previous = 0): number {
+  let crc = previous ^ 0xffffffff;
   for (const byte of data) {
     crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
   }
@@ -338,27 +338,33 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function createZip(files: Array<{ path: string; content: string }>): Uint8Array {
+function createZip(files: Array<{ path: string; content: string | Iterable<string> }>): Uint8Array {
   const entries: ZipEntry[] = [];
   const localParts: Uint8Array[] = [];
   let offset = 0;
 
   for (const file of files) {
     const path = encoder.encode(file.path);
-    const data = encoder.encode(file.content);
-    const crc = crc32(data);
-    const localHeader = concatBytes([uint32(0x04034b50), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(crc), uint32(data.length), uint32(data.length), uint16(path.length), uint16(0), path]);
-    entries.push({ path: file.path, data, crc, localHeaderOffset: offset });
-    localParts.push(localHeader, data);
-    offset += localHeader.length + data.length;
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    let crc = 0;
+    for (const text of typeof file.content === "string" ? [file.content] : file.content) {
+      const bytes = encoder.encode(text);
+      crc = crc32(bytes, crc);
+      size += bytes.length;
+      parts.push(bytes);
+    }
+    const localHeader = concatBytes([uint32(0x04034b50), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(crc), uint32(size), uint32(size), uint16(path.length), uint16(0), path]);
+    entries.push({ path: file.path, size, crc, localHeaderOffset: offset });
+    localParts.push(localHeader);
+    for (const part of parts) localParts.push(part);
+    offset += localHeader.length + size;
   }
 
   const centralParts: Uint8Array[] = [];
   for (const entry of entries) {
     const path = encoder.encode(entry.path);
-    centralParts.push(
-      concatBytes([uint32(0x02014b50), uint16(20), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(entry.crc), uint32(entry.data.length), uint32(entry.data.length), uint16(path.length), uint16(0), uint16(0), uint16(0), uint16(0), uint32(0), uint32(entry.localHeaderOffset), path]),
-    );
+    centralParts.push(concatBytes([uint32(0x02014b50), uint16(20), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(entry.crc), uint32(entry.size), uint32(entry.size), uint16(path.length), uint16(0), uint16(0), uint16(0), uint16(0), uint32(0), uint32(entry.localHeaderOffset), path]));
   }
 
   const central = concatBytes(centralParts);

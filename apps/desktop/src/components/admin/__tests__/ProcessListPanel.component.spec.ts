@@ -1,0 +1,67 @@
+// @vitest-environment happy-dom
+import { createPinia, setActivePinia } from "pinia";
+import { createApp, h, nextTick, ref } from "vue";
+import { expect, it, onTestFinished, vi } from "vitest";
+import i18n from "@/i18n";
+import { useConnectionStore } from "@/stores/connectionStore";
+import type { ConnectionConfig, QueryResult } from "@/types/database";
+import * as api from "@/lib/backend/api";
+import ProcessListPanel from "../ProcessListPanel.vue";
+
+async function mountPanel() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const store = useConnectionStore();
+  const connection = ref({ id: "test", db_type: "mysql", name: "Orders" } as ConnectionConfig);
+  store.connections = [connection.value];
+  vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+  const query = vi.spyOn(api, "executeQuery").mockImplementation(async (_id, _db, sql) => {
+    if (sql === "SHOW FULL PROCESSLIST") {
+      return {
+        columns: ["Id", "Command", "State", "Time", "Info"],
+        rows: [
+          [1, "Query", "init", 0, sql],
+          [2, "Sleep", null, 40, null],
+          [3, "Query", "Waiting for table metadata lock", 4, "SELECT * FROM orders"],
+          [4, "Query", "User sleep", 9, "SELECT SLEEP(9)"],
+        ],
+      } as QueryResult;
+    }
+    return { columns: ["id"], rows: [[1]] } as QueryResult;
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const app = createApp(() => h(ProcessListPanel, { connection: connection.value }));
+  app.use(pinia);
+  app.use(i18n);
+  onTestFinished(() => {
+    app.unmount();
+    host.remove();
+    vi.restoreAllMocks();
+  });
+  app.mount(host);
+  const visible = () => [...host.querySelectorAll("tbody tr")].map((row) => row.textContent);
+  await vi.waitFor(() => expect(visible()).toHaveLength(4));
+  return { host, query, visible, connection };
+}
+
+it("filters the current snapshot locally and removes hidden sessions from bulk selection", async () => {
+  const { host, query, visible } = await mountPanel();
+  host.querySelector<HTMLInputElement>("thead input")!.click();
+  const active = host.querySelector<HTMLInputElement>("[data-active-sql]");
+  expect(active).not.toBeNull();
+  active!.click();
+  await nextTick();
+  expect(visible()).toMatchObject([expect.stringContaining("SLEEP"), expect.stringContaining("orders")]);
+  const threshold = host.querySelector<HTMLInputElement>('input[min="0"]')!;
+  threshold.value = "5";
+  threshold.dispatchEvent(new Event("input"));
+  await nextTick();
+  expect(visible()).toEqual([expect.stringContaining("SLEEP")]);
+  threshold.value = "4";
+  threshold.dispatchEvent(new Event("input"));
+  host.querySelector<HTMLInputElement>("[data-lock-wait]")!.click();
+  await nextTick();
+  expect(visible()).toEqual([expect.stringContaining("orders")]);
+  expect(host.querySelector<HTMLInputElement>("tbody input")!.checked).toBe(false);
+  expect(query).toHaveBeenCalledTimes(2);
+});

@@ -1,5 +1,5 @@
 import type { DatabaseType, ObjectInfo, OracleTriggerMetadata, TableInfo, TreeNode, TreeNodeType, TriggerInfo } from "@/types/database";
-import { isTableLikeObjectKind, normalizeSidebarObjectKind, supportsSchemaIndexManagement, type SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
+import { isTableLikeObjectKind, normalizeSidebarObjectKind, preservesExactSequenceIdentifier, supportsSchemaIndexManagement, type SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
 import { exactOracleTriggerMetadata, exactOracleTriggerObjectMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
 
 const databaseObjectNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -782,10 +782,10 @@ export function buildSimpleObjectTreeNodes({ nodeId, connectionId, database, sch
     // The simple (non-grouped) display must preserve table identifiers for the
     // same reason the grouped one does: ` orders` and `orders` are two tables,
     // and folding them here drops one node and points the survivor at the wrong
-    // table. Any other object kind keeps the normalized identity it always had.
-    const exactTableIdentifier = isTableLikeObjectKind(objectType) || (objectType === "SEQUENCE" && (databaseType === "sundb" || databaseType === "oracle"));
+    // table. Quoted Oracle and SunDB sequence names are exact targets too.
+    const exactTableIdentifier = isTableLikeObjectKind(objectType) || preservesExactSequenceIdentifier(databaseType, objectType);
     const name = schemaIndex || postgresSequence || exactTableIdentifier ? obj.name : normalizeDatabaseObjectName(obj.name);
-    if (!name.trim()) continue;
+    if (!name.trim() && !(name && preservesExactSequenceIdentifier(databaseType, objectType))) continue;
 
     const childSchema = schemaIndex || postgresSequence || exactTableIdentifier ? (obj.schema ?? schema) : obj.schema ? normalizeDatabaseObjectName(obj.schema) : schema;
     const signature = obj.signature?.trim() || "";
@@ -1118,10 +1118,10 @@ export function buildGroupedObjectTreeNodes({
     // Table-like rows keep the driver-reported identifier through the group
     // bucket so the child builders below cannot fold `\` orders \`` into
     // `\`orders\``.
-    const exactIdentifier = isTableLikeObjectKind(t) || (t === "SEQUENCE" && (databaseType === "sundb" || databaseType === "oracle"));
+    const exactIdentifier = isTableLikeObjectKind(t) || preservesExactSequenceIdentifier(databaseType, t);
     const exactIdentity = schemaIndex || postgresSequence || exactIdentifier;
     const name = exactIdentity ? obj.name : normalizeDatabaseObjectName(obj.name);
-    if (!name.trim()) continue;
+    if (!name.trim() && !(name && preservesExactSequenceIdentifier(databaseType, t))) continue;
     const objectSchema = exactIdentity ? (obj.schema ?? schema ?? "") : obj.schema ? normalizeDatabaseObjectName(obj.schema) : schema || "";
     const signature = (obj.signature ?? "").trim();
     const triggerParentName = t === "TRIGGER" && obj.parent_name ? normalizeDatabaseObjectName(obj.parent_name) : "";
@@ -1154,7 +1154,7 @@ export function buildGroupedObjectTreeNodes({
           const objectType = normalizeObjectType(obj.object_type);
           const schemaIndex = objectType === "INDEX" && supportsSchemaIndexManagement(databaseType);
           const postgresSequence = objectType === "SEQUENCE" && databaseType === "postgres";
-          const exactChildIdentifier = isTableLikeObjectKind(objectType) || (objectType === "SEQUENCE" && (databaseType === "sundb" || databaseType === "oracle"));
+          const exactChildIdentifier = isTableLikeObjectKind(objectType) || preservesExactSequenceIdentifier(databaseType, objectType);
           const childSchema = schemaIndex || postgresSequence || exactChildIdentifier ? (obj.schema ?? schema) : obj.schema ? normalizeDatabaseObjectName(obj.schema) : schema;
           const childType = typeof def.childType === "function" ? def.childType(objectType) : def.childType;
           const objectTypeSuffix = objectType === "PACKAGE" || objectType === "PACKAGE_BODY" || objectType === "TYPE" || objectType === "TYPE_BODY" ? `:${objectType}` : "";

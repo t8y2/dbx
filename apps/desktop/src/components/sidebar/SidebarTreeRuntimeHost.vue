@@ -9769,12 +9769,12 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     } else {
       items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     }
-    if (node.type === "sequence" && hasNodeDatabaseContext(node) && node.schema && node.objectName && connectionStore.getConfig(node.connectionId)?.db_type === "oracle") {
+    if (node.type === "sequence" && hasNodeDatabaseContext(node) && node.schema && node.objectName && databaseTypeForNode(node) === "oracle") {
       const target = { connectionId: node.connectionId, database: node.database, schema: node.schema, name: node.objectName, catalog: node.catalog };
       items.push({
         label: t("postgresSequence.title"),
         action: () => {
-          if (connectionStore.getConfig(target.connectionId)?.db_type === "oracle") oracleSequenceTarget.value = target;
+          if (node.connectionId === target.connectionId && databaseTypeForNode(node) === "oracle") oracleSequenceTarget.value = target;
         },
         icon: Code2,
       });

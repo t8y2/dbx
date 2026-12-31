@@ -299,6 +299,17 @@ describe("PostgreSQL overloaded routines", () => {
   });
 });
 
+describe("Oracle sequence identifiers", () => {
+  it.each(["simple", "grouped"] as const)("keeps quoted names and owners distinct in the %s tree", (layout) => {
+    const objects = ["Seq", " Seq ", " "].map((name) => ({ name, schema: " Owner ", object_type: "SEQUENCE" }));
+    const options = { ...context, objects, databaseType: "oracle" as const };
+    const nodes = layout === "simple" ? buildSimpleObjectTreeNodes(options) : buildGroupedObjectTreeNodes(options).flatMap((group) => group.children ?? []);
+    expect(new Set(nodes.map((node) => node.id)).size).toBe(3);
+    expect(new Set(nodes.map((node) => node.objectName))).toEqual(new Set(objects.map((object) => object.name)));
+    expect(nodes.every((node) => node.schema === " Owner " && node.type === "sequence")).toBe(true);
+  });
+});
+
 describe("Kingbase overloaded procedures", () => {
   it.each(["simple", "grouped"] as const)("keeps missing routine signatures and empty non-routine signatures absent in the %s tree", (layout) => {
     const objects: ObjectInfo[] = [

@@ -29,8 +29,10 @@ export interface TableMetadata {
 
 export type TablePreviewMetadata = Pick<TableMetadata, "columns" | "primaryKeys">;
 
-export function canPreviewOracleTable(config: { db_type: string; driver_profile?: string | null } | undefined, effectiveType: string | undefined, tableType: string, sortMode: string, where?: string, orderBy?: string): boolean {
-  return config?.db_type === "oracle" && effectiveType === "oracle" && (!config.driver_profile || config.driver_profile === "oracle") && tableType === "TABLE" && sortMode === "none" && !where && !orderBy;
+export function canPreviewNativeTable(config: { db_type: string; driver_profile?: string | null } | undefined, effectiveType: string | undefined, tableType: string, sortMode: string, where?: string, orderBy?: string): boolean {
+  if (!config || (config.db_type !== "oracle" && config.db_type !== "postgres") || config.db_type !== effectiveType) return false;
+  if (config.driver_profile && config.driver_profile !== config.db_type) return false;
+  return tableType === "TABLE" && sortMode === "none" && !where && !orderBy;
 }
 
 /** Only a physical key reported by the columns is sufficient to build the

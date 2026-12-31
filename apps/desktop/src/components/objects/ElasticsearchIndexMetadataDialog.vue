@@ -11,6 +11,7 @@ import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAcc
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import RedisJsonEditor from "@/components/redis/RedisJsonEditor.vue";
 import { useToast } from "@/composables/useToast";
+import { isElasticsearchIndexRequestName } from "@/lib/sidebar/elasticsearchIndexActions";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import * as api from "@/lib/backend/api";
 import { translateBackendError } from "@/i18n/backend-errors";
@@ -48,13 +49,24 @@ const fieldTypes = ["keyword", "text", "integer", "long", "float", "double", "bo
 const fieldName = ref("");
 const fieldType = ref("keyword");
 const mappingFields = shallowRef<Set<string> | null>(null);
+// Elasticsearch parses index.number_of_replicas as a non-negative Java int.
+const MAX_REPLICA_COUNT = 2_147_483_647;
+const currentReplicas = ref<number>();
+const replicas = ref<number | string>("");
 const name = computed(() => fieldName.value.trim());
 const duplicate = computed(() => mappingFields.value?.has(name.value));
-const canPrepareField = computed(() => {
-  if (!mappingFields.value || loading.value || !connectionStore.connectedIds.has(props.connectionId)) return false;
+const canPrepareRequest = computed(() => {
+  if (!props.open || loading.value || !connectionStore.connectedIds.has(props.connectionId)) return false;
   const config = connectionStore.getConfig(props.connectionId);
   return config?.db_type === "elasticsearch" && !connectionIsEffectivelyReadOnly(config);
 });
+const canPrepareField = computed(() => !!mappingFields.value && canPrepareRequest.value);
+const canPrepareReplicas = computed(() => currentReplicas.value !== undefined && canPrepareRequest.value);
+const validReplicas = computed(() => isReplicaCount(replicas.value) && replicas.value !== currentReplicas.value);
+
+function isReplicaCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_REPLICA_COUNT;
+}
 const validField = computed(() => /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*$/u.test(name.value) && !duplicate.value);
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -98,18 +110,39 @@ function mappedFields(metadata: Record<string, unknown>, index: string): Set<str
   return new Set([...Object.keys(properties ?? {}), ...Object.keys(runtime ?? {})]);
 }
 
-function prepareField() {
-  if (!canPrepareField.value || !validField.value) return;
-  const path = `PUT /${props.index}/_mapping`;
-  const body = { properties: { [name.value]: { type: fieldType.value } } };
+function fixedReplicaCount(metadata: Record<string, unknown>, index: string): number | undefined {
+  // 别名或聚合模式可能指向多个索引，只为返回名称完全一致的单个索引生成请求。
+  if (!isElasticsearchIndexRequestName(index) || Object.keys(metadata).length !== 1) return;
+  const entry = metadata[index];
+  if (!isObject(entry) || !isObject(entry.settings) || !isObject(entry.settings.index)) return;
+  const { auto_expand_replicas: auto, number_of_replicas: count } = entry.settings.index;
+  if (auto !== undefined && auto !== false && auto !== "false") return;
+  if (typeof count !== "number" && !(typeof count === "string" && /^\d+$/.test(count))) return;
+  const value = Number(count);
+  return isReplicaCount(value) ? value : undefined;
+}
+
+function openRequest(path: string, body: Record<string, unknown>) {
   queryStore.createTab(props.connectionId, "default", path, "query", undefined, `${path}\n${JSON.stringify(body, null, 2)}`, undefined, { forceNew: true });
   onClose();
+}
+
+function prepareField() {
+  if (!canPrepareField.value || !validField.value) return;
+  openRequest(`PUT /${props.index}/_mapping`, { properties: { [name.value]: { type: fieldType.value } } });
+}
+
+function prepareReplicas() {
+  if (!canPrepareReplicas.value || !validReplicas.value) return;
+  openRequest(`PUT /${props.index}/_settings`, { index: { number_of_replicas: replicas.value } });
 }
 
 let loadVersion = 0;
 async function load() {
   const version = ++loadVersion;
   mappingFields.value = null;
+  currentReplicas.value = undefined;
+  replicas.value = "";
   error.value = "";
   loading.value = true;
   try {
@@ -117,6 +150,10 @@ async function load() {
     if (version !== loadVersion) return;
     content.value = JSON.stringify(metadata, null, 2);
     if (props.kind === "mapping") mappingFields.value = mappedFields(metadata, props.index);
+    if (props.kind === "settings") {
+      currentReplicas.value = fixedReplicaCount(metadata, props.index);
+      replicas.value = currentReplicas.value ?? "";
+    }
   } catch (e: any) {
     if (version !== loadVersion) return;
     content.value = "";
@@ -199,6 +236,14 @@ function onClose() {
           <p class="text-xs" :class="name && !validField ? 'text-destructive' : 'text-muted-foreground'" aria-live="polite">
             {{ t(duplicate ? "contextMenu.elasticsearchFieldExists" : "contextMenu.elasticsearchNewFieldHint") }}
           </p>
+        </form>
+        <form v-else-if="canPrepareReplicas" class="shrink-0 space-y-1.5 border-t p-3" @submit.prevent="prepareReplicas">
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="text-sm font-medium" for="es-replicas">{{ t("contextMenu.elasticsearchReplicas") }}</label>
+            <Input id="es-replicas" v-model.number="replicas" class="h-8 min-w-20 flex-1" type="number" required min="0" :max="MAX_REPLICA_COUNT" step="1" />
+            <Button size="sm" type="submit" :disabled="!validReplicas">{{ t("contextMenu.openInSqlEditor") }}</Button>
+          </div>
+          <p class="text-xs text-muted-foreground">{{ t("contextMenu.elasticsearchReplicaDraftHint") }}</p>
         </form>
       </div>
       <DialogFooter>

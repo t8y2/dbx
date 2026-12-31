@@ -1,8 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use axum::http::HeaderMap;
-use dbx_core::mcp_policy::McpConnectionGroupPath;
+use dbx_core::mcp_access::McpAccessLevel;
+use dbx_core::mcp_policy::{connection_group_layout, McpConnectionGroupPath};
 use dbx_core::models::connection::ConnectionConfig;
+use dbx_core::production_safety::is_production_redis_database;
 use dbx_core::storage::{McpDatabaseScope, McpGlobalPolicy};
 
 use crate::error::AppError;
@@ -358,6 +360,61 @@ pub async fn ensure_scope(state: &Arc<WebState>, headers: &HeaderMap, connection
     ensure_allowed(&policy, group_paths.get(connection_id), connection_id)
 }
 
+pub async fn ensure_redis_command_access(
+    state: &Arc<WebState>,
+    connection_id: &str,
+    database: u32,
+    required: McpAccessLevel,
+) -> Result<(), AppError> {
+    let storage = &state.app.storage;
+    let access = storage.load_mcp_access_policy().await.map_err(AppError::from)?;
+    if access
+        .allowed_tool_names
+        .as_ref()
+        .is_some_and(|names| !names.iter().any(|name| name == "dbx_execute_redis_command"))
+    {
+        return Err(AppError::from("TOOL_OUT_OF_SCOPE: Redis command execution is disabled in DBX MCP settings."));
+    }
+    let layout = storage
+        .load_sidebar_layout()
+        .await
+        .map_err(AppError::from)?
+        .as_ref()
+        .map(connection_group_layout)
+        .transpose()
+        .map_err(AppError::from)?
+        .unwrap_or_default();
+    let groups = layout.connections.get(connection_id).map(|path| path.ids.as_slice()).unwrap_or_default();
+    let connection_access = access.resolve(groups, connection_id, None);
+    if !connection_access.visible || connection_access.level < McpAccessLevel::Read {
+        return Err(AppError::from(format!(
+            "CONNECTION_OUT_OF_SCOPE: connection '{connection_id}' is not allowed by DBX MCP settings"
+        )));
+    }
+    let effective = access.resolve_redis_database(groups, connection_id, database);
+    if !effective.visible {
+        return Err(AppError::from(format!(
+            "DATABASE_OUT_OF_SCOPE: database '{database}' is not allowed by DBX MCP settings for connection '{connection_id}'"
+        )));
+    }
+    if effective.level < required {
+        return Err(AppError::from("MCP_READ_ONLY: Redis command exceeds the effective DBX MCP access level."));
+    }
+    if required >= McpAccessLevel::Write {
+        let config = load_connection(state, connection_id).await?;
+        if config.read_only {
+            return Err(connection_read_only_error(format!(
+                "Connection '{}' has read-only protection enabled.",
+                config.name
+            )));
+        }
+        if is_production_redis_database(&config, database) {
+            return Err(AppError::from("PRODUCTION_DATABASE_READ_ONLY: Cannot write to a production Redis database."));
+        }
+    }
+    Ok(())
+}
+
 pub async fn ensure_write(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -526,6 +583,63 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn redis_web_mcp_uses_native_database_access_without_widening_legacy_rules() {
+        use dbx_core::connection::AppState;
+        use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpSubScopeMode};
+        use dbx_core::models::connection::ConnectionConfig;
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let connection: ConnectionConfig = serde_json::from_value(json!({
+            "id": "redis", "name": "redis", "db_type": "redis", "host": "localhost",
+            "port": 6379, "username": "", "password": "", "production_databases": ["03"],
+        }))
+        .unwrap();
+        storage.save_connections(&[connection]).await.unwrap();
+        let state = Arc::new(crate::state::WebState::for_tests(
+            Arc::new(AppState::new_with_plugin_dir(storage.clone(), dir.path().join("plugins"))),
+            dir.path().to_path_buf(),
+        ));
+        let mut access = McpAccessPolicy::default();
+        access.rules.insert(
+            McpRuleTarget::Connection { id: "redis".into() },
+            McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() },
+        );
+        let target = |scope: &str, value: &str| McpRuleTarget::Scope {
+            connection_id: "redis".into(),
+            scope: scope.into(),
+            value: value.into(),
+        };
+        for database in ["2", "3"] {
+            access.rules.insert(
+                target("dbIndex", database),
+                McpAccessRule { visible: Some(true), access: Some(McpAccessLevel::Write), ..Default::default() },
+            );
+        }
+        storage.save_mcp_access_policy(&access).await.unwrap();
+        let authorize = |db, required| super::ensure_redis_command_access(&state, "redis", db, required);
+        assert!(authorize(2, McpAccessLevel::Write).await.is_ok());
+        for (db, level, expected) in [
+            (1, McpAccessLevel::Read, "DATABASE_OUT_OF_SCOPE"),
+            (3, McpAccessLevel::Write, "PRODUCTION_DATABASE_READ_ONLY"),
+        ] {
+            let error = authorize(db, level).await.unwrap_err();
+            assert!(error.message.starts_with(expected), "{error}");
+        }
+
+        access.rules.insert(
+            target("database", "2"),
+            McpAccessRule { visible: Some(true), ceiling: Some(McpAccessLevel::Read), ..Default::default() },
+        );
+        storage.save_mcp_access_policy(&access).await.unwrap();
+        assert!(authorize(2, McpAccessLevel::Read).await.is_ok());
+        let error = authorize(2, McpAccessLevel::Write).await.unwrap_err();
+        assert!(error.message.starts_with("MCP_READ_ONLY"), "{error}");
     }
 
     #[test]

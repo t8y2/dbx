@@ -26,6 +26,7 @@ import { useToast } from "@/composables/useToast";
 import { useExportTracker } from "@/composables/useExportTracker";
 import { clipboardCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
+import { geometryColumnIndices, spatialJsonValue } from "@/lib/dataGrid/geometryPreview";
 import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
 import { materializeSnapshotResultRows, waitForLargeValueSnapshot } from "@/lib/dataGrid/largeValueSnapshot";
 import { snapshotExportSelection, assertSnapshotXlsxCellLengths } from "@/lib/dataGrid/snapshotExport";
@@ -1849,6 +1850,38 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     });
   }
 
+  async function exportCurrentPageSpatialJson() {
+    if (databaseType.value !== "sqlserver") return;
+    await runExclusiveExport(async () => {
+      try {
+        const isCurrent = captureExportConfirmationSource();
+        const result = await resultToExport({}, undefined, false, true, "name", true);
+        if (!isCurrent()) throw new Error(t("exportProgress.connectionChanged"));
+        const seen = new Set<string>();
+        for (const name of result.columns) {
+          if (seen.has(name)) throw new Error(t("grid.duplicateColumnHint", { name }));
+          seen.add(name);
+        }
+        const spatial = new Set(geometryColumnIndices(result.columnTypes, result.spatialColumns));
+        const srids = new Map(result.spatialColumns?.map((entry) => [entry.column_index, entry.srid]));
+        const rows = result.rows.map((row, index) =>
+          Object.fromEntries(
+            result.columns.map((name, column) => {
+              if (!spatial.has(column)) return [name, row[column]];
+              // 存在逐单元格元数据时，未知 SRID 不可借用同列其他行的坐标系。
+              const srid = result.spatialValues ? result.spatialValues[index]?.[column] : srids.get(column);
+              return [name, spatialJsonValue(row[column], srid ?? null)];
+            }),
+          ),
+        );
+        const saved = await saveTextFile(JSON.stringify(rows, null, 2), exportFileName("export-page", "json", { page: true }), "JSON", "json");
+        if (saved) notifyExportSuccess(typeof saved === "string" ? saved : undefined);
+      } catch (e: any) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
+      }
+    });
+  }
+
   async function exportCurrentPageJson(columnIndexes?: number[]) {
     await runExclusiveExport(async () => {
       try {
@@ -3350,6 +3383,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportCurrentPageCsv,
     exportJson,
     exportCurrentPageJson,
+    exportCurrentPageSpatialJson,
     exportMarkdown,
     exportCurrentPageMarkdown,
     exportHtml,

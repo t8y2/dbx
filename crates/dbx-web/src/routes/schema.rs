@@ -30,6 +30,7 @@ pub struct SchemaQuery {
     pub client_session_id: Option<String>,
     pub current_schema: Option<String>,
     pub include_postgres_access: Option<bool>,
+    pub interval_partition_snapshot_only: Option<bool>,
     pub portable: Option<bool>,
     pub execution_id: Option<String>,
     pub identity_mode: Option<dbx_core::schema::MetadataIdentityMode>,
@@ -1065,6 +1066,18 @@ pub async fn get_ddl(
     let database = q.database.as_deref().unwrap_or("");
     let schema = q.schema.as_deref().unwrap_or("");
     let table = q.table.as_deref().unwrap_or("");
+    if q.interval_partition_snapshot_only.unwrap_or(false) {
+        return dbx_core::schema::get_opengauss_interval_partition_snapshot_core(
+            &state.app,
+            &q.connection_id,
+            database,
+            schema,
+            table,
+        )
+        .await
+        .map(Json)
+        .map_err(AppError::from);
+    }
     let result = if q.exact_identity.unwrap_or(false) {
         dbx_core::schema::exact_metadata::ddl(
             &state.app,

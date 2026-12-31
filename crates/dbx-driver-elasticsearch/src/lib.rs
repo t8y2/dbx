@@ -4305,6 +4305,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn browser_keeps_nested_sources_and_pages_from_the_last_hit_sort() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = json!({
+            "pit_id": "pit-2",
+            "hits": {"total": 3, "hits": [
+                {"_id": "a", "_source": {"tags": [{"v": 1}]}, "sort": ["a", 1]},
+                {"_id": "b", "_source": {"tags": [{"v": 9007199254740993_u64}]}, "sort": ["b", 2]}
+            ]}
+        });
+        let last = json!({"hits": {"total": 3, "hits": [{"_id": "c", "_source": {}, "sort": ["c", 3]}]}});
+        let server = serve_responses(
+            listener,
+            vec![(200, r#"{"id":"pit-1"}"#.into()), (200, first.to_string()), (200, last.to_string())],
+        )
+        .await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let first = super::find_documents_with_cursor(&client, "products", 2, None, None, None).await.unwrap();
+        assert_eq!(first.documents[0]["tags"][0]["v"], 1);
+        assert_eq!(first.documents[1]["tags"][0]["v"], 9007199254740993_u64);
+        assert!(first.raw_documents.unwrap()[1].contains("9007199254740993"));
+
+        let cursor = first.next_cursor.unwrap();
+        let last = super::find_documents_with_cursor(&client, "products", 2, None, None, Some(&cursor)).await.unwrap();
+        assert_eq!(last.documents[0]["_id"], "c");
+        assert!(last.next_cursor.is_none());
+        let requests = server.await.unwrap();
+        let body: serde_json::Value = serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["pit"]["id"], "pit-2");
+        assert_eq!(body["search_after"], json!(["b", 2]));
+    }
+
+    #[tokio::test]
     async fn pit_search_uses_global_endpoint_and_latest_pit_id() {
         use tokio::io::AsyncWriteExt;
 

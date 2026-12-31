@@ -3177,6 +3177,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Tente uma palavra-chave diferente.",
     noFilteredRows: "Nenhuma linha corresponde ao filtro",
     noFilteredRowsDescription: "Ajuste o texto de pesquisa ou o filtro de status das linhas.",
+    tableServerWarnings: "O banco de dados retornou {count} avisos; expanda para visualizar",
     copy: "Copiar",
     mongoJsonPreview: "Visualização JSON",
     mongoJsonPreviewEmpty: "Selecione um documento MongoDB para visualizar.",
@@ -4329,7 +4330,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Concessões diretas visíveis",
     postgresTablePrivilegesReview: "Confirme as alterações de privilégios que serão aplicadas à tabela atual.",
     copyExtractorMultiColumnFormat: "Formato de múltiplas colunas da cópia inteligente",
-    tableServerWarnings: "O banco de dados retornou {count} avisos; expanda para visualizar",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

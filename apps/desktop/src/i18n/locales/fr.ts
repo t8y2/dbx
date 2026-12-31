@@ -3082,6 +3082,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Essayez un autre mot-clé.",
     noFilteredRows: "Aucune ligne ne correspond au filtre",
     noFilteredRowsDescription: "Ajustez le texte de recherche ou le filtre d'état des lignes.",
+    tableServerWarnings: "La base de données a renvoyé {count} avertissement(s). Développez pour afficher",
     copy: "Copier",
     copyExtractorSmart: "Copie intelligente",
     copyExtractorRaw: "Texte d'origine (colonne unique)",
@@ -4212,7 +4213,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
-    tableServerWarnings: "La base de données a renvoyé {count} avertissement(s). Développez pour afficher",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

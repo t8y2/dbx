@@ -3167,6 +3167,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Попробуйте другое ключевое слово.",
     noFilteredRows: "Нет строк, подходящих под фильтр",
     noFilteredRowsDescription: "Измените текст поиска или фильтр по состоянию строк.",
+    tableServerWarnings: "База данных вернула {count} предупреждений. Разверните, чтобы просмотреть.",
     copy: "Копировать",
     copyExtractorSmart: "Умное копирование",
     copyExtractorRaw: "Исходный текст (один столбец)",
@@ -4282,7 +4283,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
     postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
-    tableServerWarnings: "База данных вернула {count} предупреждений. Разверните, чтобы просмотреть.",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

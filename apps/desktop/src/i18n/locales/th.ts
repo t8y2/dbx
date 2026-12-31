@@ -3321,6 +3321,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "ลองใช้คีย์เวิร์ดอื่น",
     noFilteredRows: "ไม่มีแถวตรงกับตัวกรอง",
     noFilteredRowsDescription: "ปรับข้อความค้นหาหรือตัวกรองสถานะแถว",
+    tableServerWarnings: "ฐานข้อมูลส่งคืนคำเตือน {count} รายการ ขยายเพื่อดู",
     copy: "คัดลอก",
     copyExtractorSmart: "คัดลอกอัจฉริยะ",
     copyExtractorRaw: "ข้อความต้นฉบับ (คอลัมน์เดียว)",
@@ -4459,7 +4460,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
-    tableServerWarnings: "ฐานข้อมูลส่งคืนคำเตือน {count} รายการ ขยายเพื่อดู",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

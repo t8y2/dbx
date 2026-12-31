@@ -3307,7 +3307,6 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
-    tableServerWarnings: "数据库返回 {count} 条警告，展开查看",
     insertFileTargetHint: "只影响本次导出的 INSERT。请分别填写不带引号的名称，模式留空时只写表名。",
     formatterEnumMapping: "枚举映射",
     formatterEnumMappingInvalid: "请输入 JSON 对象，标签须为非空文本。",
@@ -3401,6 +3400,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "换个关键词试试。",
     noFilteredRows: "没有符合条件的行",
     noFilteredRowsDescription: "调整搜索词或状态筛选试试。",
+    tableServerWarnings: "数据库返回 {count} 条警告，展开查看",
     copy: "复制",
     copyExtractorSmart: "智能复制",
     copyExtractorSingleColumnFormat: "智能复制的单列格式",

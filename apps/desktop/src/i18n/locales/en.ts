@@ -3382,7 +3382,6 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
-    tableServerWarnings: "Database warnings ({count}) — expand to view",
     insertFileTargetHint: "Applies only to this INSERT export. Enter names without quotes. Leave the schema blank for just the table name.",
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",
@@ -3478,6 +3477,7 @@ export default {
     noSearchResultsDescription: "Try a different keyword.",
     noFilteredRows: "No rows match the filter",
     noFilteredRowsDescription: "Adjust the search text or row status filter.",
+    tableServerWarnings: "Database warnings ({count}) — expand to view",
     copy: "Copy",
     copyExtractorSmart: "Smart Copy",
     copyExtractorSingleColumnFormat: "Single-column format",

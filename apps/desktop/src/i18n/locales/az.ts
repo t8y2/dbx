@@ -2393,6 +2393,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Başqa açar söz sınayın.",
     noFilteredRows: "Süzgəcə uyğun sətir yoxdur",
     noFilteredRowsDescription: "Axtarış mətnini və ya sətir vəziyyəti süzgəcini dəyişin.",
+    tableServerWarnings: "Verilənlər bazası {count} xəbərdarlıq qaytardı, genişləndirib baxın",
     copy: "Kopyala",
     copyExtractorSmart: "Ağıllı kopyalama",
     copyExtractorRaw: "Orijinal mətn (bir sütun)",
@@ -3343,7 +3344,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
-    tableServerWarnings: "Verilənlər bazası {count} xəbərdarlıq qaytardı, genişləndirib baxın",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

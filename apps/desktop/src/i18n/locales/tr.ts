@@ -2392,6 +2392,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Farklı bir anahtar sözcük deneyin.",
     noFilteredRows: "Filtreyle eşleşen satır yok",
     noFilteredRowsDescription: "Arama metnini veya satır durumu filtresini değiştirin.",
+    tableServerWarnings: "Veritabanı {count} uyarı döndürdü, genişleterek görüntüleyin",
     copy: "Kopyala",
     copyExtractorSmart: "Akıllı Kopyala",
     copyExtractorRaw: "Özgün Metin (Tek Sütun)",
@@ -3336,7 +3337,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
-    tableServerWarnings: "Veritabanı {count} uyarı döndürdü, genişleterek görüntüleyin",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

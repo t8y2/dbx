@@ -3082,6 +3082,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "다른 키워드를 시도해 보세요.",
     noFilteredRows: "필터와 일치하는 행이 없습니다",
     noFilteredRowsDescription: "검색 텍스트나 행 상태 필터를 조정하세요.",
+    tableServerWarnings: "데이터베이스에서 경고 {count}개를 반환했습니다. 펼쳐서 확인",
     copy: "복사",
     copyExtractorSmart: "스마트 복사",
     copyExtractorRaw: "원문 (단일 열)",
@@ -4152,7 +4153,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
     postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
-    tableServerWarnings: "데이터베이스에서 경고 {count}개를 반환했습니다. 펼쳐서 확인",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

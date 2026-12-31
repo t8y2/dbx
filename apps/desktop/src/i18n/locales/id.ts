@@ -2685,6 +2685,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Coba kata kunci lain.",
     noFilteredRows: "Tidak ada baris yang cocok dengan filter",
     noFilteredRowsDescription: "Sesuaikan teks pencarian atau filter status baris.",
+    tableServerWarnings: "Database mengembalikan {count} peringatan, perluas untuk melihat",
     copy: "Salin",
     copyExtractorSmart: "Salin Cerdas",
     copyExtractorRaw: "Teks Asli (Satu Kolom)",
@@ -3660,7 +3661,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
-    tableServerWarnings: "Database mengembalikan {count} peringatan, perluas untuk melihat",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

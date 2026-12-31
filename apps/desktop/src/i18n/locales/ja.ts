@@ -3338,6 +3338,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "別のキーワードを試してください。",
     noFilteredRows: "フィルターに一致する行がありません",
     noFilteredRowsDescription: "検索テキストまたは行ステータスフィルターを調整してください。",
+    tableServerWarnings: "データベースから {count} 件の警告が返されました。展開して確認",
     copy: "コピー",
     mongoJsonPreview: "JSON プレビュー",
     mongoJsonPreviewEmpty: "プレビューする MongoDB ドキュメントを選択してください。",
@@ -4503,7 +4504,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "表示される直接付与",
     postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
-    tableServerWarnings: "データベースから {count} 件の警告が返されました。展開して確認",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

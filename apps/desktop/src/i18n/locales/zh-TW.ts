@@ -3060,6 +3060,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "換個關鍵字試試。",
     noFilteredRows: "沒有符合條件的資料",
     noFilteredRowsDescription: "調整搜尋詞或狀態篩選試試。",
+    tableServerWarnings: "資料庫回傳 {count} 筆警告，展開查看",
     copy: "複製",
     mongoJsonPreview: "JSON 預覽",
     mongoJsonPreviewEmpty: "選擇一筆 MongoDB 文件以預覽。",
@@ -4178,7 +4179,6 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
-    tableServerWarnings: "資料庫回傳 {count} 筆警告，展開查看",
   },
   exportProgress: {
     downloadResult: "下載結果",

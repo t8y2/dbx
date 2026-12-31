@@ -2753,6 +2753,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Spróbuj innego słowa kluczowego.",
     noFilteredRows: "Żaden wiersz nie spełnia warunków filtra",
     noFilteredRowsDescription: "Zmień wyszukiwany tekst lub filtr stanu wierszy.",
+    tableServerWarnings: "Baza danych zwróciła {count} ostrzeżeń, rozwiń, aby wyświetlić",
     copy: "Kopiuj",
     copyExtractorSmart: "Inteligentne kopiowanie",
     copyExtractorRaw: "Oryginalny tekst (jedna kolumna)",
@@ -3714,7 +3715,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
-    tableServerWarnings: "Baza danych zwróciła {count} ostrzeżeń, rozwiń, aby wyświetlić",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

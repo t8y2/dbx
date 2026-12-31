@@ -20,7 +20,7 @@ vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductio
 vi.mock("@/lib/database/readOnlyWriteAccess", () => ({ connectionIsEffectivelyReadOnly: () => false }));
 vi.mock("@/lib/database/objectDependencyDetails", () => ({ objectDependencyTarget: () => undefined }));
 vi.mock("@/lib/sql/sqlFormatter", () => ({ formatSqlForDisplay: async (text: string) => text }));
-vi.mock("@/components/objects/ObjectDependenciesPanel.vue", () => ({ default: { template: "<div><slot /></div>" } }));
+vi.mock("@/components/objects/ObjectDependenciesPanel.vue", () => ({ default: { emits: ["open-object"], template: `<div><button data-dependency @click="$emit('open-object', { connectionId:'demo' }, { name:'other' })"></button><slot /></div>` } }));
 vi.mock("@/components/objects/ObjectSourceSaveMenu.vue", () => ({ default: { template: "<span />" } }));
 vi.mock("@/components/objects/ObjectSourceSqlPreview.vue", () => ({ default: { template: "<span />" } }));
 vi.mock("@/components/objects/OracleTriggerStatus.vue", () => ({ default: { template: "<span />" } }));
@@ -85,6 +85,51 @@ it.each(["oracle", "dameng"] as const)("preserves both %s drafts across switches
       document.querySelector<HTMLButtonElement>('[data-test="object-source-save-db"]')!.click();
       await vi.waitFor(() => expect(commits).toEqual(["new spec", "new body", "new body"]));
     }
+  } finally {
+    app.unmount();
+    root.remove();
+  }
+});
+
+it.each(["oracle", "dameng"] as const)("protects the hidden %s package draft and blocks dependency navigation during compilation", async (databaseType) => {
+  calls.read.mockImplementation(async (_connection, _database, _schema, _name, kind) => ({ source: kind }));
+  calls.prepare.mockImplementation(async () => async () => {
+    throw new Error("compile error");
+  });
+  const close = vi.fn(),
+    navigate = vi.fn(),
+    confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  vi.stubGlobal("confirm", confirm);
+  const app = createApp({ render: () => h(ObjectSourceDialog, { open: true, databaseType, dialect: "mysql", connectionId: "demo", database: "test", schema: "HR", name: "P", objectType: "PACKAGE_BODY", initialEditing: true, "onUpdate:open": close, onOpenObject: navigate }) });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const dependency = () => document.querySelector<HTMLButtonElement>("[data-dependency]")!.click();
+  const editor = () => document.querySelector("textarea")!;
+  const click = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim().startsWith(label))!.click();
+  try {
+    app.mount(root);
+    await vi.waitFor(() => expect(editor()?.value).toBe("PACKAGE_BODY"));
+    editor().value = "unsaved";
+    editor().dispatchEvent(new Event("input"));
+    await nextTick();
+    click("objects.packageSpecSource");
+    await vi.waitFor(() => expect(editor()?.value).toBe("PACKAGE"));
+    dependency();
+    expect(confirm).toHaveBeenCalledWith("objects.discardPackageDrafts");
+    expect(close).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    click("objects.compilePackagePair");
+    dependency();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("error"));
+    click("objects.packageBodySource");
+    await nextTick();
+    expect(editor().value).toBe("unsaved");
+    dependency();
+    expect(close).toHaveBeenCalledExactlyOnceWith(false);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ connectionId: "demo" }, { name: "other" });
   } finally {
     app.unmount();
     root.remove();

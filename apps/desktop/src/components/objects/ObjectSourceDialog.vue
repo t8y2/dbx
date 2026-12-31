@@ -95,9 +95,8 @@ function viewDependencySql(context: ObjectDependencyTarget, sql: string) {
   queryStore.createTab(context.connectionId, context.database, t("objectDependencies.viewSql"), "query", context.schema, sql, context.catalog, { forceNew: true });
 }
 function openDependencyObject(context: ObjectDependencyTarget, target: SqlObjectNavigationTarget) {
-  const dirty = editing.value && draft.value !== resolveObjectSourceEditDraft(props.databaseType, resolvedObjectType.value, content.value, editableText.value);
-  if (dirty && !window.confirm(t("objectDependencies.navigateDiscardConfirm"))) return;
-  emit("update:open", false);
+  if (!packageMode.value && editing.value && draft.value !== resolveObjectSourceEditDraft(props.databaseType, resolvedObjectType.value, content.value, editableText.value) && !window.confirm(t("objectDependencies.navigateDiscardConfirm"))) return;
+  if (!closeDialog()) return;
   emit("open-object", context, target);
 }
 
@@ -637,8 +636,9 @@ function openTriggerParent() {
 }
 
 function closeDialog() {
-  if (packageMode.value && (saving.value || compilingPair.value || (hasUnsavedDraft.value && !window.confirm(t("objects.discardPackageDrafts"))))) return;
+  if (!props.open || (packageMode.value && (saving.value || compilingPair.value || (hasUnsavedDraft.value && !window.confirm(t("objects.discardPackageDrafts")))))) return false;
   emit("update:open", false);
+  return true;
 }
 
 const hasUnsavedDraft = computed(() => (editing.value && draft.value !== editableText.value) || (packageMode.value && dirtyPackagePage(otherPage.value)));

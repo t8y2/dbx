@@ -1346,6 +1346,11 @@ pub async fn redis_flush_db_core(state: &AppState, connection_id: &str, db: u32)
     }
 }
 
+/// Writes available to the CLI have effects within the selected logical database.
+pub fn is_redis_cli_write(command: &str) -> bool {
+    matches!(command, "SET" | "HSET" | "INCR" | "DECR" | "LPUSH" | "RPUSH" | "SADD" | "ZADD")
+}
+
 pub async fn redis_execute_command_core(
     state: &AppState,
     connection_id: &str,

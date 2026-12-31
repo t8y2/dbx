@@ -3,26 +3,27 @@ import type { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { computed, shallowRef } from "vue";
 import { describe, expect, it, vi } from "vitest";
+import { createSchemaIntrospection } from "@/lib/metadata/schemaIntrospection";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "oracle" | "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0, introspected = databaseType === "oracle") {
-  const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
-  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" || databaseType === "oracle" ? ("mysql" as const) : databaseType };
+function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks" | "oracle" | "oceanbase-oracle", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0, defaultSchema?: string, snapshot?: SqlCompletionTable[]) {
+  const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : defaultSchema;
+  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" || databaseType === "oracle" || databaseType === "oceanbase-oracle" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
-    schemaIntrospection: !introspected
+    getConfig: () => ({ db_type: databaseType, default_schema: defaultSchema }),
+    schemaIntrospection: !snapshot
       ? undefined
       : {
           lookup: (_id: string, _db: string, owner?: string) =>
-            !owner || owner === "APP" || owner === "public" || owner === "db"
-              ? { tables: local, columns: new Map([[databaseType === "oracle" ? "ORDERS" : "orders", [{ name: "ORDER_ID", table: databaseType === "oracle" ? "ORDERS" : "orders", schema: databaseType === "oracle" ? "APP" : schema }]]]) }
+            !owner || owner === (defaultSchema ?? "APP") || owner === "public" || owner === "db"
+              ? { tables: snapshot, columns: new Map([[databaseType === "oracle" ? "ORDERS" : "orders", [{ name: "ORDER_ID", table: databaseType === "oracle" ? "ORDERS" : "orders", schema: databaseType === "oracle" ? (defaultSchema ?? "APP") : schema }]]]) }
               : undefined,
         },
     rankCompletionTables: (tables: SqlCompletionTable[]) => tables,
-    getConfig: () => ({ db_type: databaseType }),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     completionCacheRevision: () => 0,
     lookupLocalCompletionTables: () => local,
@@ -83,12 +84,12 @@ function editor(databaseType: "oracle" | "mysql" | "postgres" | "sqlserver" | "s
     item.apply({ state, dispatch } as unknown as EditorView, item, result.from, sql.length);
     return state.update(dispatch.mock.calls[0]![0]).state.doc.toString();
   }
-  return { list, suggest, settings, accept, props, completion, view, runtime };
+  return { list, suggest, settings, accept, props, completion, view, runtime, connectionStore };
 }
 
 describe("Schema introspection (#16694)", () => {
   it.each(["mysql", "postgres"] as const)("uses %s local table and field metadata in the active scope", async (databaseType) => {
-    const { list, suggest, completion } = editor(databaseType, [{ name: "orders", type: "table", schema: databaseType === "postgres" ? "public" : undefined }], [], 0, true);
+    const { list, suggest, completion } = editor(databaseType, [], [], 0, undefined, [{ name: "orders", type: "table", schema: databaseType === "postgres" ? "public" : undefined }]);
     expect(await suggest("select * from ord")).toContain("orders");
     expect(list).not.toHaveBeenCalled();
     const state = EditorState.create({ doc: "SELECT o. FROM orders o", selection: { anchor: 9 } });
@@ -96,7 +97,7 @@ describe("Schema introspection (#16694)", () => {
     expect(result?.options.map((item) => item.label)).toContain("ORDER_ID");
   });
   it("serves main and selected tables locally, fetching other owners on demand", async () => {
-    const { suggest, list } = editor("oracle", [{ name: "ORDERS", schema: "APP", type: "table" }]);
+    const { suggest, list } = editor("oracle", [], [], 0, undefined, [{ name: "ORDERS", schema: "APP", type: "table" }]);
     expect(await suggest("SELECT * FROM ORD")).toContain("ORDERS");
     expect(await suggest("SELECT * FROM APP.ORD")).toContain("ORDERS");
     expect(list).not.toHaveBeenCalled();
@@ -105,7 +106,7 @@ describe("Schema introspection (#16694)", () => {
     expect(list.mock.calls.some((call) => call[4] === "FIN")).toBe(true);
   });
   it("completes alias columns using the schema snapshot", async () => {
-    const { completion } = editor("oracle");
+    const { completion } = editor("oracle", [], [], 0, undefined, []);
     const sql = "SELECT o. FROM orders o";
     const state = EditorState.create({ doc: sql, selection: { anchor: 9 } });
     const result = await completion.provideSqlCompletions(new CompletionContext(state, 9, false));
@@ -325,5 +326,98 @@ describe("unscoped and interactive table completion (#17168)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("default-owner table completion (#7611)", () => {
+  const current = { name: "CUSTOMER_INFO", schema: "AA", type: "table" as const, applyName: "CUSTOMER_INFO" };
+  const other = { name: "CUSTOMER_INFO", schema: "BB", type: "table" as const, applyName: "BB.CUSTOMER_INFO" };
+  const unique = { name: "CUSTOMER_EXTRA", schema: "BB", type: "table" as const, applyName: "BB.CUSTOMER_EXTRA" };
+
+  it("prefers the introspected Oracle default owner over cached duplicates and respects explicit owners", async () => {
+    const { list, suggest, accept, connectionStore } = editor("oracle", [other], [], 0, "AA");
+    const tables = vi.fn(async (_id: string, _database: string, owner: string) => [{ name: "CUSTOMER_INFO", schema: owner, type: "table" as const }]);
+    const service = createSchemaIntrospection({
+      engine: () => "oracle",
+      defaultSchema: () => "AA",
+      connected: () => true,
+      fingerprint: () => "test",
+      load: async () => null,
+      save: vi.fn(),
+      tables,
+      query: async () => ({ rows: [] }),
+    });
+    connectionStore.schemaIntrospection = service;
+    await service.warm("c", "db");
+    expect(tables).toHaveBeenCalledWith("c", "db", "AA", "oracle");
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO"]);
+    expect(await accept("SELECT * FROM customer_i")).toBe("SELECT * FROM CUSTOMER_INFO");
+    expect(list).not.toHaveBeenCalled();
+    expect(await accept("SELECT * FROM aa.customer")).toBe("SELECT * FROM aa.CUSTOMER_INFO");
+    expect(list).not.toHaveBeenCalled();
+    list.mockResolvedValue([other]);
+    expect(await accept("SELECT * FROM BB.customer")).toBe("SELECT * FROM BB.CUSTOMER_INFO");
+    expect(tables).toHaveBeenCalledOnce();
+    service.dispose();
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("retains the default %s owner on an unqualified name across cached and remote hits", async (type) => {
+    const { list, suggest, accept } = editor(type, [other, unique], [], 0, "AA");
+    list.mockResolvedValue([current]);
+    expect((await suggest("SELECT * FROM customer")).sort()).toEqual(["CUSTOMER_EXTRA", "CUSTOMER_INFO"]);
+    expect(await accept("SELECT * FROM customer_i")).toBe("SELECT * FROM CUSTOMER_INFO");
+    expect(await accept("SELECT * FROM customer_e")).toBe("SELECT * FROM BB.CUSTOMER_EXTRA");
+  });
+
+  it("still offers explicitly qualified tables and preserves global suggestions outside the connection default", async () => {
+    const { list, suggest, accept, props } = editor("oracle", [current, other], [], 0, "AA");
+    list.mockResolvedValue([current, other]);
+    expect(await accept("SELECT * FROM BB.customer")).toBe("SELECT * FROM BB.CUSTOMER_INFO");
+    props.schema = "BB";
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO", "CUSTOMER_INFO"]);
+    expect(await editor("oracle", [other, current]).suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO", "CUSTOMER_INFO"]);
+  });
+
+  it("keeps other owners available when the default has no exact match", async () => {
+    const { list, suggest } = editor("oracle", [other], [], 0, "AA");
+    list.mockResolvedValue([{ ...other, schema: "CC", applyName: "CC.CUSTOMER_INFO" }]);
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO", "CUSTOMER_INFO"]);
+  });
+
+  it("retains a cached default match even when other owners have filled the global page", async () => {
+    const hits = Array.from({ length: 200 }, (_, i) => ({ ...other, schema: "B" + i, applyName: "B" + i + ".CUSTOMER_INFO" }));
+    const { list, connectionStore, accept } = editor("oracle", hits, [], 0, "AA");
+    vi.spyOn(connectionStore, "lookupLocalCompletionTables").mockImplementation((_id, _db, _prefix, _limit, owner) => (owner === "AA" ? [current] : hits));
+    list.mockResolvedValue(hits);
+    expect(await accept("SELECT * FROM customer_i")).toBe("SELECT * FROM CUSTOMER_INFO");
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["aa", "AA", "AA"],
+    ["AA", "AA", "aa"],
+    ["AA", "aa", "AA"],
+  ])("matches an unquoted default %s to active %s and metadata %s", async (configured, active, owner) => {
+    const { suggest, props } = editor("oracle", [{ ...current, schema: owner }, other], [], 0, configured);
+    props.schema = active;
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO"]);
+  });
+
+  it("preserves case when a schema is explicitly quoted", async () => {
+    const { suggest } = editor("oracle", [current, { ...other, name: "CUSTOMER_LOWER", schema: "aa", applyName: '"aa".CUSTOMER_LOWER' }], [], 0, "AA");
+    expect(await suggest('SELECT * FROM "aa".customer')).toEqual(["CUSTOMER_LOWER"]);
+    expect(await suggest('SELECT * FROM "AA".customer')).toEqual(["CUSTOMER_INFO"]);
+    const named = editor("oracle", [current, other], [], 0, '"aa"');
+    named.props.schema = "AA";
+    expect(await named.suggest("SELECT * FROM customer")).toHaveLength(2);
+  });
+
+  it.each(["cached", "remote", "mixed"])("prefers an exact owner when AA and quoted aa share %s metadata without quote flags", async (origin) => {
+    const lower = { ...current, schema: "aa", applyName: '"aa".CUSTOMER_INFO' };
+    const local = origin === "cached" ? [lower, current, other] : origin === "mixed" ? [current] : [];
+    const { list, suggest, accept } = editor("oracle", local, [], 0, "AA");
+    if (origin !== "cached") list.mockResolvedValue(origin === "mixed" ? [lower, other] : [current, lower, other]);
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO"]);
+    expect(await accept("SELECT * FROM customer")).toBe("SELECT * FROM CUSTOMER_INFO");
   });
 });

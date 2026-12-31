@@ -70,6 +70,110 @@ it("keeps the last disk selection and live metadata when reads complete out of o
   expect(tab.result?.rows).toEqual([[4]]);
 });
 
+it("closes only tabs matching the clicked pin state and keeps the other active result", async () => {
+  const { store, id, tab, read } = setup();
+  store.toggleResultRunPinned(id, "b");
+  store.toggleResultRunPinned(id, "c");
+
+  expect(await store.closeAllResultRuns(id, "b")).toBe(true);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["a"]);
+  expect(tab.activeResultRunId).toBe("a");
+  expect(tab.result?.rows).toEqual([[1]]);
+  expect(read).not.toHaveBeenCalled();
+  expect(cache.deleteTabResultSnapshot).not.toHaveBeenCalledWith("a");
+});
+
+it("clears a uniform result group without restoring its evicted pages", async () => {
+  const { store, id, tab, read } = setup();
+  expect(await store.closeAllResultRuns(id, "b")).toBe(true);
+  expect(tab.resultRuns ?? []).toEqual([]);
+  expect(tab.result).toBeUndefined();
+  expect(tab.activeResultRunId).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  for (const key of ["a", "b", "c"]) expect(cache.deleteTabResultSnapshot).toHaveBeenCalledWith(key);
+});
+
+it("releases only the closed group's cursors and leaves the sibling editor alone", async () => {
+  const { store, id, tab } = setup();
+  const close = vi.spyOn(api, "closeQuerySession").mockResolvedValue(true);
+  const sibling = store.getExecutionTab(store.createTab("c", "db"))!;
+  sibling.resultRuns = [run("other", 4)];
+  tab.resultSessionId = "shared";
+  tab.resultRuns![0]!.resultSessionId = "shared";
+  tab.resultRuns![1]!.resultSessionId = "private";
+  tab.resultRuns![2]!.resultSessionId = "shared";
+  store.toggleResultRunPinned(id, "a");
+
+  expect(await store.closeAllResultRuns(id, "c")).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledWith("c", "db", "private", id);
+  expect(tab.resultSessionId).toBe("shared");
+  expect(await store.closeAllResultRuns(id, "a")).toBe(true);
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenLastCalledWith("c", "db", "shared", id);
+  expect(sibling.resultRuns?.[0]?.result?.rows).toEqual([[4]]);
+});
+
+it("restores a pinned survivor before closing the ordinary results", async () => {
+  const { store, id, tab, slow } = setup();
+  store.toggleResultRunPinned(id, "b");
+  const pending = store.closeAllResultRuns(id, "a");
+  tab.resultRuns!.push(run("d", 4));
+  slow.resolve(snapshot());
+  expect(await pending).toBe(true);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["b", "d"]);
+  expect(tab.result?.rows).toEqual([[2]]);
+});
+
+it("tries the next retained snapshot when the first pinned result is missing", async () => {
+  const { store, id, tab, read } = setup();
+  tab.resultRuns!.push(run("d"));
+  store.toggleResultRunPinned(id, "b");
+  store.toggleResultRunPinned(id, "d");
+  read.mockResolvedValueOnce(undefined).mockResolvedValueOnce(snapshot("d", 4));
+
+  expect(await store.closeAllResultRuns(id, "a")).toBe(true);
+  expect(read.mock.calls.map(([key]) => key)).toEqual(["b", "d"]);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["b", "d"]);
+  expect(tab.activeResultRunId).toBe("d");
+  expect(tab.result?.rows).toEqual([[4]]);
+});
+
+it("does not retry a retained snapshot after a newer user choice", async () => {
+  const { store, id, tab, read, slow, pick } = setup();
+  tab.resultRuns!.push(run("d"));
+  store.toggleResultRunPinned(id, "b");
+  store.toggleResultRunPinned(id, "d");
+  const pending = store.closeAllResultRuns(id, "a");
+  await pick("c");
+  slow.resolve(undefined);
+  expect(await pending).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+  expect(tab.resultRuns).toHaveLength(4);
+  expect(tab.activeResultRunId).toBe("c");
+});
+
+it.each(["switched", "missing", "executing", "repinned"])("abandons close all when the survivor changes during restoration: %s", async (reason) => {
+  const { store, id, tab, slow, pick } = setup();
+  store.toggleResultRunPinned(id, "b");
+  const pending = store.closeAllResultRuns(id, "c");
+  if (reason === "switched") await pick("c");
+  if (reason === "executing") tab.isExecuting = true;
+  if (reason === "repinned") store.toggleResultRunPinned(id, "c");
+  slow.resolve(reason === "missing" ? undefined : snapshot());
+  expect(await pending).toBe(false);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["a", "b", "c"]);
+  expect(cache.deleteTabResultSnapshot).not.toHaveBeenCalled();
+});
+
+it("does not clear a running query or act on a stale menu target", async () => {
+  const { store, id, tab } = setup();
+  expect(await store.closeAllResultRuns(id, "gone")).toBe(false);
+  tab.isExecuting = true;
+  expect(await store.closeAllResultRuns(id, "b")).toBe(false);
+  expect(tab.resultRuns).toHaveLength(3);
+});
+
 it.each(["closeOtherResultRuns", "closeResultRunsToLeft", "closeResultRunsToRight"] as const)("cancels %s when the user switches while restoring", async (method) => {
   const { store, id, tab, pick, slow } = setup();
   const pending = store[method](id, "b");

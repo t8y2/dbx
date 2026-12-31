@@ -40,6 +40,7 @@ import {
   createGroup as createGroupOp,
   renameGroup as renameGroupOp,
   deleteGroups as deleteGroupsOp,
+  discardEmptyGroupCopy,
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
@@ -563,8 +564,8 @@ export const useConnectionStore = defineStore("connection", () => {
     tableName?: string;
   } | null>(null);
   const mongoDatabaseDumpSource = ref<{ connectionId: string; database: string; mode: "dump" | "restore" } | null>(null);
-  const damengDumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
-  const oracleDatapumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
+  const damengDumpSource = ref<{ connectionId: string; database: string; tables?: string[]; mode: "export" | "import" } | null>(null);
+  const oracleDatapumpSource = ref<{ connectionId: string; database: string; tables?: string[]; mode: "export" | "import" } | null>(null);
   const mongoImportSource = ref<{
     connectionId: string;
     database: string;
@@ -4276,20 +4277,61 @@ export const useConnectionStore = defineStore("connection", () => {
     return entries.length;
   }
 
+  function connectionCopy(config: ConnectionConfig): ConnectionConfig {
+    return { ...withoutSshLocalPorts(config), id: uuid(), name: `${config.name} (Copy)` };
+  }
+
+  // Cloning publishes a group before its connections finish saving. Deletions
+  // must read the final layout and connection list when deciding what to remove.
+  let connectionGroupMutationChain: Promise<unknown> = Promise.resolve();
+
+  function enqueueConnectionGroupMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    const pending = connectionGroupMutationChain.then(mutation);
+    connectionGroupMutationChain = pending.catch(() => undefined);
+    return pending;
+  }
+
+  async function cloneConnectionGroup(groupId: string) {
+    const source = sidebarLayout.value;
+    const group = source.groups.find((item) => item.id === groupId);
+    const parentId = findEntryParentGroupId(source.order, groupId);
+    if (!group || parentId === undefined) return;
+
+    // 按原树顺序取出所有子组的连接，直接写入同一个副本，不借用用户的剪贴板。
+    const ids = connectionIdsInGroupsOp(source, [groupId]);
+    const names = new Set(source.groups.map((item) => item.name));
+    let name = `${group.name} (Copy)`;
+    for (let i = 2; names.has(name); i++) name = `${group.name} (Copy ${i})`;
+    const copy = createGroupOp(source, name, parentId);
+    updateLayoutAndRebuild(copy.layout);
+    let saved = false;
+    for (const id of ids) {
+      const config = getConfig(id);
+      if (!config) continue;
+      if (!sidebarLayout.value.groups.some((item) => item.id === copy.groupId)) return;
+      const duplicate = connectionCopy(config);
+      try {
+        await addConnection(duplicate, copy.groupId);
+        saved = true;
+      } catch (error) {
+        // 保存连接之前布局已记录新 ID。只清除未保存项，不覆盖已落盘的副本。
+        if (!getConfig(duplicate.id)) {
+          const next = removeConnectionFromSidebarLayout(sidebarLayout.value, duplicate.id);
+          updateLayoutAndRebuild(saved ? next : discardEmptyGroupCopy(next, copy.groupId, name, parentId));
+        }
+        throw error;
+      }
+    }
+    return copy.groupId;
+  }
+
   async function pasteConnectionClipboard(targetGroupId?: string | null): Promise<number> {
     const clipboard = treeClipboard.value;
     if (clipboard?.kind !== "connection-copy" || clipboard.connections.length === 0) return 0;
 
     let pastedCount = 0;
     for (const entry of clipboard.connections) {
-      await addConnection(
-        {
-          ...withoutSshLocalPorts(entry.config),
-          id: uuid(),
-          name: `${entry.config.name} (Copy)`,
-        },
-        targetGroupId === undefined ? entry.sourceGroupId : targetGroupId,
-      );
+      await addConnection(connectionCopy(entry.config), targetGroupId === undefined ? entry.sourceGroupId : targetGroupId);
       pastedCount += 1;
     }
     return pastedCount;
@@ -9577,6 +9619,7 @@ export const useConnectionStore = defineStore("connection", () => {
     addConnection,
     copyConnectionsToTreeClipboard,
     pasteConnectionClipboard,
+    cloneConnectionGroup: (groupId: string) => enqueueConnectionGroupMutation(() => cloneConnectionGroup(groupId)),
     addEphemeralConnection,
     updateConnection,
     syncMqttSavedTopics,
@@ -9796,10 +9839,11 @@ export const useConnectionStore = defineStore("connection", () => {
       updateLayoutAndRebuild({ ...layout, groups: layout.groups.map((group) => (group.id === groupId ? { ...group, color: color || undefined } : group)) });
     },
     async deleteConnectionGroup(groupId: string) {
-      await removeConnectionGroups([groupId]);
+      await enqueueConnectionGroupMutation(() => removeConnectionGroups([groupId]));
     },
-    async deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
-      return await removeConnectionGroups(groupIds, deleteConnections);
+    deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
+      const targets = [...groupIds];
+      return enqueueConnectionGroupMutation(() => removeConnectionGroups(targets, deleteConnections));
     },
     connectionIdsInGroups(groupIds: Iterable<string>) {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);

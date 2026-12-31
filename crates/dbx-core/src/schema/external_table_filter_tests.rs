@@ -150,7 +150,7 @@ async fn jdbc_table_filters_keep_plugin_paging_for_empty_filters() {
     state.shutdown(Duration::from_secs(1)).await;
 }
 
-async fn kingbase_jdbc_state() -> (tempfile::TempDir, AppState) {
+pub(crate) async fn kingbase_jdbc_state() -> (tempfile::TempDir, AppState) {
     use crate::models::connection::DatabaseConnectionInfo;
     let (dir, state) = jdbc_state().await;
     let id = "jdbc-tables";
@@ -164,6 +164,8 @@ async fn kingbase_jdbc_state() -> (tempfile::TempDir, AppState) {
             let mut pool = pools.get(id).unwrap().clone();
             let PoolKind::ExternalDriver { config: live, .. } = &mut pool else { panic!() };
             *live = Arc::new(config);
+            pools.insert(format!("{id}:database:demo"), pool.clone());
+            pools.insert(format!("{id}:database:demo:role:metadata"), pool.clone());
             pools.insert(id.into(), pool);
         })
         .await;
@@ -283,7 +285,10 @@ async fn kingbase_jdbc_uses_the_live_pool_for_metadata_quotes_and_script_mode() 
     let dialect = crate::transfer::get_db_type(&state, id).await.unwrap();
     assert_eq!(dialect, DatabaseType::Kingbase);
     assert_eq!(
-        crate::transfer::opengauss_pool_identifier_quote(&state, id, id, &dialect).await.unwrap().as_deref(),
+        crate::transfer::transfer_pool_identifier_quote(&state, id, "jdbc-tables:database:demo", &dialect, None)
+            .await
+            .unwrap()
+            .as_deref(),
         Some("`")
     );
     let sql = "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\nDELIMITER ;\nSELECT 3;";

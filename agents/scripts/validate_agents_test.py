@@ -377,7 +377,7 @@ class ValidateAgentsTest(unittest.TestCase):
                         include:
                           - jre-key: "21"
                             java-version: "21"
-                            modules: "java.base,jdk.security.auth,jdk.security.jgss,jdk.crypto.ec"
+                            modules: "java.base,jdk.security.auth,jdk.security.jgss,jdk.crypto.ec,jdk.management,java.rmi,java.net.http,jdk.net,jdk.naming.dns"
                     declare -A PLATFORMS=(
                       ["windows-aarch64"]="windows/aarch64"
                     )
@@ -438,6 +438,11 @@ class ValidateAgentsTest(unittest.TestCase):
                     "release workflow JRE must include jdk.security.auth for Kafka Kerberos LoginModule support",
                     "release workflow JRE must include jdk.security.jgss for Kafka GSSAPI SASL support",
                     "release workflow JRE must include jdk.crypto.ec for Kafka EC TLS support",
+                    "release workflow JRE must include jdk.management for the GaussDB JDBC driver",
+                    "release workflow JRE must include java.rmi for the Snowflake JDBC driver",
+                    "release workflow JRE must include java.net.http for JDBCX MCP over HTTP",
+                    "release workflow JRE must include jdk.net for JDBC drivers on Apache HttpClient 5",
+                    "release workflow JRE must include jdk.naming.dns for MongoDB SRV lookups",
                     "release workflow must build the managed JRE for windows-aarch64",
                     "native-only registry entries must publish a legacy jar placeholder for older DBX clients",
                     "release workflow must not build Java 21 under JRE key 17",

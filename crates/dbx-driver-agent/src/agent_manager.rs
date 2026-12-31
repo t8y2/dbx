@@ -155,6 +155,10 @@ pub(crate) fn archive_declares_main_class(archive: &mut zip::ZipArchive<File>, m
         return false;
     };
     let entry = format!("{}.class", main_class.trim().replace('.', "/"));
+    // 达梦原厂 JDBC 包的入口只打印命令行用法，不提供 DBX 的 RPC 握手。打包后的 Agent 也包含该类，只检查启动入口。
+    if matches!(entry.as_str(), "dm/jdbc/driver/DmDriver.class" | "dm6/jdbc/driver/DmDriver.class") {
+        return false;
+    }
     if archive.by_name(&entry).is_ok() {
         return true;
     }

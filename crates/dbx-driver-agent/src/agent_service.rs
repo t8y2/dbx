@@ -4349,9 +4349,17 @@ pub async fn import_agent_driver(am: &AgentManager, db_type: &str, source_path: 
         return Err(format!("File not found: {}", source_path.display()));
     }
 
+    let is_jar = source_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar"));
+    // 在停止现有驱动前提示误选的达梦 JDBC 包。复制后仍校验暂存文件，避免源文件在导入过程中被替换。
+    if is_jar && db_type == "dameng" && !is_valid_agent_jar(source_path) {
+        return Err(
+            "Select a DBX Dameng Agent JAR for the built-in driver. Import vendor JDBC JARs in JDBC Drivers instead."
+                .to_string(),
+        );
+    }
     stop_driver_processes_before_replacement(am, db_type).await?;
 
-    if source_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar")) {
+    if is_jar {
         install_local_agent(am, db_type, source_path.to_path_buf())?;
         std::fs::remove_file(am.driver_native_path(db_type)).ok();
         return Ok(());

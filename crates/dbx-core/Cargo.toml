@@ -59,6 +59,12 @@ redis = { version = "1.7.1", features = ["tokio-comp", "tls-rustls", "tls-rustls
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
 rustls-pemfile = "2.2"
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "json", "stream", "rustls-tls", "socks"] }
+# Official MCP SDK; only the client + Streamable HTTP transport trait are
+# enabled. The transport runs on our reqwest 0.12 client because rmcp's
+# built-in reqwest transport reads JSON success/error bodies without a bound.
+rmcp = { version = "3.5.1", default-features = false, features = ["client", "transport-streamable-http-client"] }
+# SSE parser used by the bounded Exa MCP HTTP transport (same version as rmcp).
+sse-stream = "0.2"
 url = "2"
 prometheus-parse = "=0.2.5"
 futures = "0.3"

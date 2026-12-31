@@ -13846,6 +13846,61 @@ mod tests {
         assert_eq!(restored, 2);
     }
 
+    fn sqlite_sequence_edit(value: Value) -> DataGridSaveStatementOptions {
+        let mut options = daily_stats_keyless_options();
+        options.table_meta.table_name = "sqlite_sequence".into();
+        options.table_meta.columns = Some(vec![column("name", "", true, None), column("seq", "", true, None)]);
+        options.columns = vec!["name".into(), "seq".into()];
+        options.rows = vec![vec![json!({"$dbxSqliteText": "orders"}), json!(120)]];
+        options.dirty_rows = vec![(0, vec![(1, value)])];
+        options
+    }
+
+    #[test]
+    fn sqlite_sequence_grid_save_stores_an_integer_and_preserves_the_keyless_guard() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO orders VALUES (100), (120);
+             DELETE FROM orders WHERE id = 120;",
+        )
+        .unwrap();
+        let prepared = prepare_data_grid_save(sqlite_sequence_edit(json!("100")));
+        assert_eq!(prepared.validation_error, None);
+        assert_eq!(prepared.keyless_guards.len(), 1);
+        let guard = &prepared.keyless_guards[0];
+        assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.execute(&prepared.statements[0], []).unwrap(), 1);
+        let kind: String = conn.query_row("SELECT typeof(seq) FROM sqlite_sequence", [], |r| r.get(0)).unwrap();
+        assert_eq!(kind, "integer");
+        assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        conn.execute("INSERT INTO orders DEFAULT VALUES", []).unwrap();
+        assert_eq!(conn.last_insert_rowid(), 101);
+    }
+
+    #[test]
+    fn sqlite_sequence_grid_save_rejects_invalid_values_and_unsafe_changes() {
+        for value in [json!(null), json!(1.25), json!("9223372036854775808"), json!("1e3"), json!(true), json!("")] {
+            let prepared = prepare_data_grid_save(sqlite_sequence_edit(value));
+            assert!(prepared.validation_error.is_some());
+            assert!(prepared.statements.is_empty());
+        }
+        for change in ["delete", "insert", "name", "missing", "statistics"] {
+            let mut options = sqlite_sequence_edit(json!(123));
+            match change {
+                "delete" => options.deleted_rows.push(0),
+                "insert" => options.new_rows.push(vec![json!("users"), json!(5)]),
+                "name" => options.dirty_rows[0].1 = vec![(0, json!("users"))],
+                "missing" => options.source_columns = Some(vec![None, Some("seq".into())]),
+                "statistics" => options.table_meta.table_name = "sqlite_stat1".into(),
+                _ => unreachable!(),
+            }
+            let prepared = prepare_data_grid_save(options);
+            assert!(prepared.validation_error.is_some(), "{change}");
+            assert!(prepared.statements.is_empty());
+        }
+    }
+
     #[test]
     fn guards_sqlite_keyless_update_with_a_server_side_row_count() {
         // Regression test for https://github.com/t8y2/dbx/issues/8321: a SQLite

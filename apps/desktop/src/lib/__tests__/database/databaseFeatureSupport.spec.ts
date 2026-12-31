@@ -37,6 +37,9 @@ import {
 describe("schema awareness", () => {
   it("keeps SQLite database aliases separate from schema-capable databases", () => {
     expect(isSchemaAware("sqlite")).toBe(false);
+    expect(supportsShowSystemObjectsSetting("sqlite")).toBe(true);
+    expect(supportsShowSystemDatabases("sqlite")).toBe(false);
+    expect(supportsShowSystemObjectsSetting("rqlite")).toBe(false);
   });
 
   it("offers the show-system-objects setting on both levels", () => {

@@ -738,6 +738,33 @@ pub fn is_memory_database_path(path: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn sqlite_internal_tables_are_opt_in_and_follow_the_selected_database() {
+        let pool = connect_path(":memory:").await.unwrap();
+        attach_database(&pool, "analytics.db", ":memory:").unwrap();
+        execute_query(
+            &pool,
+            r#"CREATE TABLE main.logs (id INTEGER PRIMARY KEY);
+               CREATE TABLE "analytics.db".orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+               CREATE VIEW "analytics.db".summary AS SELECT id FROM orders;
+               ANALYZE "analytics.db";"#,
+        )
+        .await
+        .unwrap();
+
+        let visible = list_tables_with_system(&pool, "analytics.db", true).await.unwrap();
+        assert!(visible.iter().any(|table| table.name == "sqlite_sequence" && table.table_type == "BASE TABLE"));
+        assert!(visible.iter().any(|table| table.name == "sqlite_stat1"));
+        assert!(visible.iter().any(|table| table.name == "summary" && table.table_type == "VIEW"));
+        assert!(!visible.iter().any(|table| table.name == "logs"));
+
+        let hidden = list_tables(&pool, "analytics.db").await.unwrap();
+        assert_eq!(hidden.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["orders", "summary"]);
+        let main = list_tables_with_system(&pool, "main", true).await.unwrap();
+        assert_eq!(main.len(), 1);
+        assert_eq!(main[0].name, "logs");
+    }
+
     #[test]
     fn sqlite_schema_name_repairs_file_paths_and_preserves_attached_aliases() {
         for value in [

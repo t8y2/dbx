@@ -10,7 +10,7 @@ const { save, settings, resolveTool } = vi.hoisted(() => ({ save: vi.fn(), resol
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save, open: vi.fn() }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
-vi.mock("@/lib/backend/api", () => ({ resolveDamengDumpTool: resolveTool, listOracleDatapumpDirectories: async () => [] }));
+vi.mock("@/lib/backend/api", () => ({ resolveDamengDumpTool: resolveTool, startDamengDump: async () => ({ status: "done", elapsedSeconds: 12 }), listOracleDatapumpDirectories: async () => [] }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig: () => undefined, ensureConnected: async () => {} }) }));
 vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => settings }));
 
@@ -64,4 +64,29 @@ it.each(["export", "import"] as const)("checks candidates without saving and lin
   const jump = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.settings.damengClientBinDir);
   jump!.click();
   expect(settings.requestSettingsNavigation).toHaveBeenCalledWith("data", "data-dameng-client-bin-dir");
+});
+
+it("does not persist a discovered tool that fails validation at selection time", async () => {
+  settings.editorSettings.damengClientBinDir = "";
+  resolveTool.mockResolvedValue("tool");
+  mountDialog(DamengDumpDialog, "export");
+  const candidate = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("Use and save"));
+  await vi.waitFor(() => expect(candidate()).toBeTruthy());
+  resolveTool.mockRejectedValue(new Error("Client unavailable"));
+  candidate()!.click();
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Client unavailable"));
+  expect(settings.updateEditorSettingsAndPersist).not.toHaveBeenCalled();
+});
+it("records connection, validation and execution in order and shows completed elapsed time", async () => {
+  resolveTool.mockResolvedValue("tool");
+  save.mockResolvedValue("/tmp/test.dmp");
+  mountDialog(DamengDumpDialog, "export");
+  const chooser = () => document.querySelector<HTMLButtonElement>(`button[aria-label="${en.damengDump.chooseFile}"]`);
+  await vi.waitFor(() => expect(chooser()).toBeTruthy());
+  chooser()!.click();
+  const start = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === en.damengDump.startExport);
+  await vi.waitFor(() => expect(start()?.disabled).toBe(false));
+  start()!.click();
+  await vi.waitFor(() => expect(Array.from(document.querySelectorAll("li")).map((li) => li.textContent?.split(" · ").at(-1))).toEqual([en.settings.damengConnecting, en.settings.damengResolving, en.damengDump.running, en.damengDump.done]));
+  expect(Array.from(document.querySelectorAll("dd")).some((dd) => dd.textContent === "12")).toBe(true);
 });

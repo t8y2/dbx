@@ -7302,7 +7302,10 @@ const changingPassword = ref(false);
 
 async function scrollToInitialSettingsSection() {
   await nextTick();
-  if (props.initialSection === "welcome-page-settings") {
+  if (props.initialSection === "data-dameng-client-bin-dir") {
+    const entry = settingsSearchEntries.value.find((item) => item.id === props.initialSection);
+    if (entry) await revealSettingsSearchTarget(entry);
+  } else if (props.initialSection === "welcome-page-settings") {
     await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "appearance", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.appearanceTab"), targetId: "welcome-page-settings" });
   } else if (props.initialSection === "editor-block-ddl-execution") {
     await revealSettingsSearchTarget({ id: "editor-block-ddl-execution", category: "editor", title: t("settings.blockDdlExecution"), description: t("settings.blockDdlExecutionDescription"), categoryLabel: t("settings.editorTab"), targetId: "editor-block-ddl-execution" });

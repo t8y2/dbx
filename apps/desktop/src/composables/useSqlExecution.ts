@@ -890,7 +890,7 @@ export function useSqlExecution(deps: {
       toast(message, { persistent: true });
       void requestQueryAttention(message);
     }
-    const transaction = recordTransactionSql(displayed, currentTab, connName, statements, executionDatabaseType);
+    const transaction = recordTransactionSql(displayed, currentTab, connName, statements, kingbaseSqlDatabaseType(executionConnection) ?? effectiveDatabaseTypeForConnection(executionConnection) ?? executionDatabaseType);
     let offset = 0;
     // Each committed prefix belongs to its own group, even when a later
     // statement fails. Keep the original SQL slices and charge timing once.

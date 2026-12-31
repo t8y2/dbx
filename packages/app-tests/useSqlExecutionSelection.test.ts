@@ -124,6 +124,42 @@ test("a cursor/target snapshot without manualSelection keeps document comment na
   assert.equal(executeCurrentSql.mock.calls[0]![1]!.manualSelection, undefined);
 });
 
+test("writes separate original SQL slices with one execution time across an explicit manual commit", async () => {
+  const sql = "SELECT 1; COMMIT; SELECT 2;";
+  const config = connection();
+  const store = useQueryStore();
+  const tab = {
+    id: "tab-1",
+    connectionId: "conn-1",
+    database: "app",
+    title: "SQL",
+    sql,
+    mode: "query",
+    autoCommit: false,
+    txnSessionId: "private",
+    isDirty: false,
+    isExecuting: false,
+    result: { columns: ["value"], rows: [[2]], affected_rows: 0, execution_time_ms: 1234, manual_transaction_session_id: "private" },
+  };
+  store.tabs.push(tab as any);
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  const history = vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView: ref("result") });
+  await execution.tryExecute(sql);
+  const entries = history.mock.calls.map(([entry]) => entry);
+  const receipt = entries.find((entry) => entry.sql.startsWith("-- COMMIT"));
+  const rows = entries.filter((entry) => entry !== receipt);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]!.sql.trim(), "SELECT 1; COMMIT;");
+  assert.equal(rows[1]!.sql.trim(), "SELECT 2;");
+  assert.equal(rows[0]!.sql + rows[1]!.sql, sql);
+  assert.equal(rows[0]!.target, receipt?.target);
+  assert.notEqual(rows[0]!.target, rows[1]!.target);
+  assert.equal(rows[0]!.execution_time_ms, 0);
+  assert.equal(rows[1]!.execution_time_ms, 1234);
+});
+
 test("connection directives cannot leak a current statement to the active connection (#17996)", async () => {
   const selectedSql = "SELECT * FROM sensitive";
   const fullSql = "-- @dbx connection=other\n" + selectedSql + ";\n-- @dbx connection=Local\nSELECT 2;";

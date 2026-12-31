@@ -3,7 +3,8 @@ import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { uuid } from "@/lib/common/utils";
 import { useHistoryStore } from "@/stores/historyStore";
 import type { HistoryEntry } from "@/lib/backend/api";
-import type { QueryTab } from "@/types/database";
+import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
+import type { DatabaseType, QueryTab } from "@/types/database";
 
 interface TransactionHistory {
   session: string;
@@ -41,7 +42,7 @@ function explicitFinish(sql: string, dialect: string) {
   return match[1] === "commit" || match[1] === "end" ? "COMMIT" : "ROLLBACK";
 }
 
-export function recordTransactionSql(tab: QueryTab, resultTab: QueryTab, connectionName: string, statements: { sql: string; from?: number }[], dialect = "mysql") {
+export function recordTransactionSql(tab: QueryTab, resultTab: QueryTab, connectionName: string, statements: { sql: string; from?: number }[], databaseType: DatabaseType = "mysql") {
   if (tab.mode !== "query" || tab.autoCommit !== false || !statements.length) return;
   const results = resultTab.results?.length ? resultTab.results : resultTab.result ? [resultTab.result] : [];
   const failure = results.find((r) => r.execution_error);
@@ -62,6 +63,7 @@ export function recordTransactionSql(tab: QueryTab, resultTab: QueryTab, connect
     if (!tab.txnSessionId) return;
     group = undefined;
   }
+  const dialect = resolveSqlDialectId({ databaseType });
   const boundaries: { target: string; end: number }[] = [];
   let target: string | undefined;
   for (const [index, statement] of statements.entries()) {

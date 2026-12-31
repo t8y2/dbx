@@ -120,6 +120,26 @@ describe("SQL editor manual transaction history", () => {
     expect(record("failed")).toBeUndefined();
     expect(api.add).not.toHaveBeenCalled();
   });
+  it.each([
+    ["opengauss", "END WORK;", "COMMIT"],
+    ["gaussdb", "ABORT;", "ROLLBACK"],
+    ["oceanbase-oracle", "COMMIT WRITE BATCH NOWAIT;", "COMMIT"],
+    ["oracle", "COMMIT COMMENT 'ok';", "COMMIT"],
+  ] as const)("recognizes explicit transaction boundaries for %s", (dialect, sql, operation) => {
+    const { tab, record } = setup();
+    const first = record("select 1");
+    expect(recordTransactionSql(tab, tab, "example", [{ sql }], dialect)?.target).toBe(first?.target);
+    expect(api.add).toHaveBeenCalledWith(expect.objectContaining({ target: first?.target, operation }));
+    expect(transactionHistory(tab)).toBeUndefined();
+    expect(record("select 2")?.target).not.toBe(first?.target);
+  });
+  it("does not treat a procedural END or Oracle force command as a transaction finish", () => {
+    const { tab, record } = setup();
+    const first = record("select 1");
+    recordTransactionSql(tab, tab, "example", [{ sql: "END;" }, { sql: "COMMIT FORCE 'other';" }], "oracle");
+    expect(transactionHistory(tab)?.target).toBe(first?.target);
+    expect(api.add).not.toHaveBeenCalled();
+  });
   it("bounds previews independently of the count and keeps SQL Server actions linked", async () => {
     const { tab, record, transactions } = setup("sqlserver-txn-private");
     const first = record(...Array.from({ length: 110 }, (_, i) => String(i)), "a".repeat(4096));

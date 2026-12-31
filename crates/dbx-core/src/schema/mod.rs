@@ -277,7 +277,8 @@ async fn list_database_storage_once(
             .collect::<Vec<_>>();
         let Some(database) = requested.first() else { return Ok(Vec::new()) };
         let config = config.as_ref().expect("native mysql config verified above");
-        let key = if mysql_browser_can_share_database_list_pool(config) {
+        let key = if mysql_browser_can_share_database_list_pool(config) && !state.mysql_admin_pool(connection_id).await
+        {
             connection_id.to_string()
         } else {
             state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?
@@ -879,11 +880,11 @@ async fn list_database_metadata_once(state: &AppState, connection_id: &str) -> R
         return if mode == MysqlMode::OceanBaseOracle {
             db::ob_oracle::list_databases(&pool).await
         } else if config.as_ref().is_some_and(is_native_mysql_browser_config) {
-            if !config.as_ref().is_some_and(mysql_browser_can_share_database_list_pool) {
+            if pool.admin_only() || !config.as_ref().is_some_and(mysql_browser_can_share_database_list_pool) {
                 return db::mysql::list_databases_show(&pool).await;
             }
             match db::mysql::list_database_attributes(&pool).await {
-                Err(error) if mysql_admin_connection_rejected(&error) => db::mysql::list_databases_show(&pool).await,
+                Err(error) if pool.record_admin_rejection(&error) => db::mysql::list_databases_show(&pool).await,
                 result => result,
             }
         } else {
@@ -6609,7 +6610,7 @@ for line in sys.stdin:
 
     #[test]
     fn mysql_browser_only_retries_the_admin_connection_restriction() {
-        assert!(super::mysql_admin_connection_rejected(
+        assert!(db::mysql::is_admin_database_rejection(
             "Server error: ERROR 1314 (HY000): Only <CREATE DATABASE> or <SHOW DATABASES> are allowed through ADMIN database connection."
         ));
         for error in [
@@ -6617,7 +6618,7 @@ for line in sys.stdin:
             "ERROR 1044 (42000): Access denied",
             "timed out",
         ] {
-            assert!(!super::mysql_admin_connection_rejected(error));
+            assert!(!db::mysql::is_admin_database_rejection(error));
         }
     }
 
@@ -8883,10 +8884,6 @@ fn mysql_browser_interactive_budget(config: Option<&ConnectionConfig>) -> Durati
     mysql_browser_explicit_budget(config).max(Duration::from_secs(5))
 }
 
-fn mysql_admin_connection_rejected(error: &str) -> bool {
-    error.contains("ERROR 1314 (HY000)") && error.contains("allowed through ADMIN database connection")
-}
-
 async fn read_mysql_browser<T, F: Future<Output = Result<T, String>> + Send>(
     state: &AppState,
     connection_id: &str,
@@ -8896,9 +8893,7 @@ async fn read_mysql_browser<T, F: Future<Output = Result<T, String>> + Send>(
     read: impl Fn(db::mysql::MySqlPool) -> F,
 ) -> Result<T, String> {
     let error = match read(pool.clone()).await {
-        Err(error) if pool_key == connection_id && !database.is_empty() && mysql_admin_connection_rejected(&error) => {
-            error
-        }
+        Err(error) if pool_key == connection_id && !database.is_empty() && pool.record_admin_rejection(&error) => error,
         result => return result,
     };
     // 首次展开可能早于版本信息写回，只对明确拒绝 ADMIN 会话的元数据读取换库重试一次。

@@ -2480,6 +2480,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Önizleme",
     copyAll: "Tümünü Kopyala (TSV)",
     resultStatistics: "Alan istatistikleri",
+    resultQualityReport: "Veri kalitesi raporu",
+    resultStatisticsRepeated: "Tekrarlar (ilki hariç)",
     resultStatisticsScope: "Yüklenen {total} satırın ilk {count} satırı, yerel filtre ve düzenlemelerden önceki haliyle. Gizli, maskelenmiş, kesilmiş ve aşırı büyük sütunlar hariçtir.",
     resultStatisticsFill: "Doluluk",
     resultStatisticsDistinct: "NULL hariç farklı",

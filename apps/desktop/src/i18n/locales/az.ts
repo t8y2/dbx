@@ -2481,6 +2481,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Önbaxış",
     copyAll: "Hamısını kopyala (TSV)",
     resultStatistics: "Sahə statistikası",
+    resultQualityReport: "Məlumatların keyfiyyəti haqqında hesabat",
+    resultStatisticsRepeated: "Təkrarlar (ilk dəyər istisna olmaqla)",
     resultStatisticsScope: "Yerli filtr və düzəlişlərdən əvvəl yüklənən {total} sətrin ilk {count} sətri. Gizli, maskalanmış, kəsilmiş və çox böyük sütunlar istisnadır.",
     resultStatisticsFill: "Doluluq",
     resultStatisticsDistinct: "Fərqli, NULL xaric",

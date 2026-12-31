@@ -4152,6 +4152,8 @@ export default withEnglishFallback({
     selectionMax: "MAX : {value}",
     selectionMin: "MIN : {value}",
     resultStatistics: "Statistiques par champ",
+    resultQualityReport: "Rapport sur la qualité des données",
+    resultStatisticsRepeated: "Doublons (hors première occurrence)",
     resultStatisticsScope: "{count} premières lignes sur {total} chargées, avant filtrage et modification locale. Les colonnes cachées, masquées, tronquées ou trop volumineuses sont exclues.",
     resultStatisticsFill: "Remplissage",
     resultStatisticsDistinct: "Distincts hors NULL",

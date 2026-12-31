@@ -3624,6 +3624,8 @@ export default {
     copyColumnNamesPreview: "Preview",
     copyAll: "Copy All (TSV)",
     resultStatistics: "Field statistics",
+    resultQualityReport: "Data quality report",
+    resultStatisticsRepeated: "Repeated values (after the first)",
     resultStatisticsScope: "First {count} of {total} loaded rows before local filters or edits. Hidden, masked, truncated and oversized columns are excluded.",
     resultStatisticsFill: "Fill rate",
     resultStatisticsDistinct: "Distinct non-NULL",

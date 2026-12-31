@@ -5942,7 +5942,9 @@ const hasSearchBarSlot = computed(() => !!slots["search-bar"]);
 const hasResultToolbarLeadingSlot = computed(() => !!slots["result-toolbar-leading"]);
 const hasResultToolbarActionsSlot = computed(() => !!slots["result-toolbar-actions"]);
 const resultStatisticsOpen = ref(false);
-const canShowResultStatistics = computed(() => isResultsContext.value && hasResultToolbarActionsSlot.value && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message);
+const canShowResultStatistics = computed(
+  () => ((isResultsContext.value && hasResultToolbarActionsSlot.value) || (props.context === "table-data" && !!props.tableMeta?.tableName)) && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message,
+);
 const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
   if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
   const scope = {
@@ -17820,6 +17822,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       },
     ],
     [
+      ...(props.context === "table-data" && canShowResultStatistics.value ? [{ label: t("grid.resultQualityReport"), icon: ChartColumn, action: () => (resultStatisticsOpen.value = true) }] : []),
       { ...exportSubmenu(), cellMenuActionId: "export" },
       ...(isTauriRuntime()
         ? [
@@ -18125,7 +18128,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <p class="whitespace-nowrap">{{ t("grid.tableDataPreviewLoadPageShortTitle") }}</p>
                 </TooltipContent>
               </Tooltip>
-              <LightTooltip v-if="canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
+              <LightTooltip v-if="isResultsContext && canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
                 <Button variant="ghost" size="sm" class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs" :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }" :aria-label="t('grid.resultStatistics')" @click="resultStatisticsOpen = true">
                   <ChartColumn class="data-grid-topbar-action-icon h-3 w-3" />
                   <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.resultStatistics") }}</span>
@@ -20371,7 +20374,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
-    <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
+    <DataGridResultStatisticsDialog
+      v-if="resultStatisticsOpen && canShowResultStatistics"
+      v-model:open="resultStatisticsOpen"
+      :result="props.result"
+      :source-name="props.context === 'table-data' ? [props.tableMeta?.schema, props.tableMeta?.tableName].filter(Boolean).join('.') : undefined"
+      :column-indexes="statisticsColumnIndexes"
+      :column-types="allColumnTypes"
+      :column-kinds="allColumnTypeVisualKinds"
+    />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
     <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">

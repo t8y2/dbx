@@ -3196,6 +3196,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Vista previa",
     copyAll: "Copiar todo (TSV)",
     resultStatistics: "Estadísticas por campo",
+    resultQualityReport: "Informe de calidad de datos",
+    resultStatisticsRepeated: "Repeticiones (sin la primera aparición)",
     resultStatisticsScope: "Primeras {count} de {total} filas cargadas antes de filtros o cambios locales. Se omiten las columnas ocultas, enmascaradas, truncadas o demasiado grandes.",
     resultStatisticsFill: "Ocupación",
     resultStatisticsDistinct: "Distintos sin NULL",

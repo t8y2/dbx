@@ -3216,6 +3216,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "미리보기",
     copyAll: "모두 복사 (TSV)",
     resultStatistics: "필드 통계",
+    resultQualityReport: "데이터 품질 보고서",
+    resultStatisticsRepeated: "중복 수(첫 번째 값 제외)",
     resultStatisticsScope: "불러온 {total}개 행 중 처음 {count}개의 로컬 필터 및 편집 적용 전 값입니다. 숨김, 마스킹, 잘림 또는 크기 초과 열은 제외됩니다.",
     resultStatisticsFill: "채움 비율",
     resultStatisticsDistinct: "NULL 제외 고유값",

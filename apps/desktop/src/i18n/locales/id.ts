@@ -2773,6 +2773,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Pratinjau",
     copyAll: "Salin Semua (TSV)",
     resultStatistics: "Statistik kolom",
+    resultQualityReport: "Laporan kualitas data",
+    resultStatisticsRepeated: "Pengulangan (tanpa kemunculan pertama)",
     resultStatisticsScope: "{count} baris pertama dari {total} baris yang dimuat sebelum filter atau edit lokal. Kolom tersembunyi, tersamarkan, terpotong, atau terlalu besar diabaikan.",
     resultStatisticsFill: "Keterisian",
     resultStatisticsDistinct: "Unik selain NULL",

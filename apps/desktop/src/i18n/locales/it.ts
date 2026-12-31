@@ -3094,6 +3094,8 @@ export default withEnglishFallback({
     copyColumnNamesPreview: "Anteprima",
     copyAll: "Copia Tutto (TSV)",
     resultStatistics: "Statistiche campi",
+    resultQualityReport: "Rapporto sulla qualità dei dati",
+    resultStatisticsRepeated: "Ripetizioni (esclusa la prima occorrenza)",
     resultStatisticsScope: "Prime {count} righe su {total} caricate, prima di filtri e modifiche locali. Sono escluse le colonne nascoste, mascherate, troncate o troppo grandi.",
     resultStatisticsFill: "Riempimento",
     resultStatisticsDistinct: "Distinti non NULL",

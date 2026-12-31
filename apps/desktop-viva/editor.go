@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -29,7 +30,8 @@ type sqlEditor struct {
 	matches     selectionMatches
 	markers     []components.CodeEditorGutterMarker
 	frames      [1]components.CodeEditorFrame
-	layers      [1]components.CodeEditorMarkLayer
+	layers      [2]components.CodeEditorMarkLayer
+	pairs       insertPairs
 	completion  completionList
 	find        findBar
 	goTo        goToLine
@@ -112,6 +114,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		e.declareCompletion()
 		e.declareHover(box)
 		e.declareGoToLine()
+		e.declareSelectionCount()
 		e.parameters.declare()
 		e.safety.declare()
 		if e.focus {
@@ -160,6 +163,7 @@ func (e *sqlEditor) present() {
 	e.layers[0] = components.CodeEditorMarkLayer{
 		Spans: e.matches.find(sql, e.selection()), Color: matchFill, Outline: matchLine,
 	}
+	e.layers[1] = components.CodeEditorMarkLayer{Spans: e.pairs.find(e), Color: pairFill}
 	snapshot.MarkLayers = e.layers[:]
 	snapshot.Marks, snapshot.CurrentMark = nil, textedit.Span{}
 	if e.find.open {
@@ -253,4 +257,16 @@ func (m *selectionMatches) find(sql string, selection textedit.Span) []textedit.
 		at += len(selected)
 	}
 	return m.spans
+}
+
+// declareSelectionCount tells how many characters are selected, in the corner of the text.
+func (e *sqlEditor) declareSelectionCount() {
+	selection := e.selection()
+	if selection.Start == selection.End {
+		return
+	}
+	count := utf8.RuneCountInString(e.text()[selection.Start:selection.End])
+	ui.Row().Absolute().Right(20).Bottom(16).PadX(9).PadY(3).Radius(6).Border(1, hairline).Background(paper.WithAlpha(0.9)).Shadow(gfx.ShadowSM).Children(func() {
+		ui.Textf("Selected characters (%d)", count).FontSize(12).LineHeight(16).Color(mutedInk)
+	})
 }

@@ -293,7 +293,7 @@ var _ = themed(func(pick shades) {
 })
 
 func (d *tableDrawer) declareTabs(t *tablePage) {
-	groups := t.tab.workspace.sidebar.contents.profiles[t.object.ConnectionID].TableGroups
+	groups := t.tab.workspace.sidebar.contents.tableGroups(t.object.ConnectionID)
 	ui.Row().FillWidth().Height(36).Shrink(0).Children(func() {
 		for i, tab := range infoTabs {
 			if tab.group != "" && !slices.Contains(groups, tab.group) {

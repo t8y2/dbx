@@ -12,6 +12,7 @@ type sidebarTree struct {
 	roots []*treeNode
 	// profiles are those of the connections opened so far, by their ID.
 	profiles map[string]treeProfile
+	asked    map[string]bool   // the connections whose profile was asked for without opening them
 	types    map[string]string // the database type of each connection
 	nextID   int
 	// loads counts the loads under way, to tell when a search has seen everything.
@@ -113,6 +114,29 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 			t.settled()
 		}
 	})
+}
+
+// tableGroups are the groups below a table of a connection. A tab from the last run can ask
+// for them before the connection is opened in the tree.
+func (t *sidebarTree) tableGroups(connection string) []objectKind {
+	profile, known := t.profiles[connection]
+	if known || t.asked[connection] {
+		return profile.TableGroups
+	}
+	if t.asked == nil {
+		t.asked = map[string]bool{}
+	}
+	t.asked[connection] = true
+	t.run(func() func() {
+		var profile treeProfile
+		err := t.call("tree.profile", target{ConnectionID: connection}, &profile)
+		return func() {
+			if err == nil {
+				t.profiles[connection] = profile
+			}
+		}
+	})
+	return nil
 }
 
 // fetch reads what is in a node. It runs off the UI thread, on a copy of the node.

@@ -55,6 +55,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 			}
 		})
 		item(menu, "Paste", EditorClipboardPaste, primary, "v", true, e.paste)
+		item(menu, "Paste and restore source SQL", lucide.WandSparkles, 0, "", true, e.pasteRestored)
 		item(menu, "Find/Replace", lucide.Search, primary, "f", true, e.openFind)
 		item(menu, "Convert to uppercase", EditorCaseUpper, shift|alt, "u", selected, func() { e.changeCase(strings.ToUpper) })
 		item(menu, "Convert to lowercase", EditorCaseLower, shift|alt, "l", selected, func() { e.changeCase(strings.ToLower) })
@@ -98,15 +99,49 @@ func (e *sqlEditor) copySpan(span textedit.Span) bool {
 	return err == nil
 }
 
-func (e *sqlEditor) paste() {
+func (e *sqlEditor) paste() { e.insert(e.clipboard()) }
+
+func (e *sqlEditor) clipboard() string {
 	value, err := app.ClipboardText()
 	if err != nil && !errors.Is(err, app.ErrUnsupported) {
 		e.tab.workspace.report(err)
 	}
+	return value
+}
+
+func (e *sqlEditor) insert(value string) {
 	if value != "" {
 		e.doc().Paste(value)
 		e.view.Code.Reveal(e.caret())
 	}
+}
+
+// pasteRestored pastes the SQL that program code on the clipboard puts together.
+func (e *sqlEditor) pasteRestored() {
+	source, w := e.clipboard(), e.tab.workspace
+	if source == "" {
+		return
+	}
+	request := parameterRequest{target: e.tab.at, SQL: source, Task: e.formatting.start(), Settings: prefs.script()}
+	e.formatted, e.formattedAt = e.text(), e.selection()
+	w.background.run(func() func() {
+		var sql string
+		err := w.core.call("editor.restore", request, &sql)
+		return func() {
+			switch {
+			case !e.formatting.finish(request.Task) || e.wentOn():
+				return
+			case err != nil:
+				w.report(err)
+				return
+			case sql == source:
+				w.toaster.Show("No concatenated SQL detected; pasted the original text", "", ui.ToastDefault)
+			default:
+				w.toaster.Show("Restored SQL from source code (undo to get the original text)", "", ui.ToastDefault)
+			}
+			e.insert(sql)
+		}
+	})
 }
 
 // tableAtCaret is the table or view that is named where the caret is, if any.

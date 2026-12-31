@@ -234,7 +234,7 @@ var connectionColors = []struct {
 
 func (d *connectionDialog) declareColors(groups []groupPath) {
 	ui.Row().FillWidth().Items(ui.Center).Children(func() {
-		declareColors(&d.config.Color, &d.custom)
+		declareColors(&d.config.Color, d.custom)
 		if d.editing || len(groups) == 0 {
 			return
 		}

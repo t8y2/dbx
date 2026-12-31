@@ -3,6 +3,11 @@ package main
 import (
 	"regexp"
 	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 )
 
 func TestParametersKeepWhatIsNotChanged(t *testing.T) {
@@ -166,5 +171,29 @@ func TestTheDataCharacterSetNeedsAPlainSession(t *testing.T) {
 		if problem := config.dataCharsetProblem(); (problem == "") != test.fine {
 			t.Errorf("%s %s: %q", test.profile, test.params, problem)
 		}
+	}
+}
+
+func TestTheConnectionDialogClosesWhileItIsPainted(t *testing.T) {
+	w := testWorkspace()
+	page := ui.NewPage(ui.PageConfig{Theme: &controls, View: w.declareConnectionDialog})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 900, Height: 700}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	w.dialog = connectionDialog{open: true, editing: true}
+	w.dialog.begin(&connectionKinds[0], newConfig(&connectionKinds[0]))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if w.dialog.open {
+		t.Error("Escape leaves the dialog open")
 	}
 }

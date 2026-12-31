@@ -25,10 +25,10 @@ type connectionDialog struct {
 	limits  timeLimits
 	fieldStates
 
-	url      string // pasted, to fill in the connection from
-	applied  string // the last one that was
-	custom   ui.ColorPickerState
-	layer    string // the ID of the one being edited
+	url      string               // pasted, to fill in the connection from
+	applied  string               // the last one that was
+	custom   *ui.ColorPickerState // outlives the dialog, which closes while it is painted
+	layer    string               // the ID of the one being edited
 	agent    agentKeys
 	profiles []transportLayer
 	drag     ui.DragState
@@ -121,7 +121,7 @@ func (w *workspace) fillDialog(id string) {
 
 func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
 	d.kind, d.config, d.tab = kind, config, basicTab
-	d.fieldStates = newFieldStates()
+	d.fieldStates, d.custom = newFieldStates(), new(ui.ColorPickerState)
 	d.tested, d.showNotes = config.tested(), prefs.ConnectionNotes
 	d.protects = config.Production || len(config.ProductionDatabases) > 0
 	if len(config.Layers) > 0 {

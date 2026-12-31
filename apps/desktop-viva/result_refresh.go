@@ -92,7 +92,9 @@ func (p *resultPane) declareTimer() {
 	}
 	button.Children(func() {
 		ui.Icon(clockIcon(turn)).Size(12, 12).Color(tint)
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+		if t.on || !p.tight {
+			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+		}
 	})
 	if button.Clicked() {
 		t.open = !t.open

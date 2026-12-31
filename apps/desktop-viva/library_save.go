@@ -295,6 +295,7 @@ func (d *saveDialog) declare(w *workspace) {
 		save = (enabled(textButton("Save", primaryButton, nil), ready).Clicked() || save) && ready
 	})
 	switch {
+	case d.busy: // the reply that is on its way ends the dialog
 	case save:
 		d.save(w)
 	case asFile:

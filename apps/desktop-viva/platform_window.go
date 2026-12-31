@@ -31,7 +31,7 @@ func (w *workspace) window() (app.Config, ui.PageConfig) {
 			}
 		}
 	}
-	return config, ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate}
+	return config, ui.PageConfig{View: w.view, Theme: &controls, EllipsisTooltips: true, Invalidator: &w.background.invalidate}
 }
 
 // titlebarSpace is what the content of the bar keeps free at its ends, where the buttons

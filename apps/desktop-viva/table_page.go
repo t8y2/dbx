@@ -92,6 +92,7 @@ func (t *tablePage) read(query tableQuery, page resultPage, again bool, then fun
 				t.fail(query, err)
 				return
 			}
+			t.tab.workspace.noteQueried(t.object.ConnectionID)
 			t.show(info, query, page, reply)
 		}
 	})
@@ -249,7 +250,7 @@ func (t *tablePage) declare() {
 // declareHeading is the first bar: where the table is, and what can be shown of it.
 func (t *tablePage) declareHeading() {
 	tight := t.room < narrowBar
-	t.tab.results.tight = tight
+	t.tab.results.tight, t.tab.results.width = tight, t.room
 	button := headingButton
 	if tight {
 		button = func(label string, icon gfx.Icon) ui.Box { return bareButton(label, icon, ink) }
@@ -326,6 +327,7 @@ func (t *tablePage) declareConditions() {
 			}
 		})
 	}
+	below := t.room < 500 // beside the conditions the commands would leave them no room
 	bar := func() ui.Box {
 		return ui.Row().FillWidth().Height(31).Shrink(0).Items(ui.Center).Clip().Background(barFill)
 	}
@@ -339,17 +341,23 @@ func (t *tablePage) declareConditions() {
 			ui.SplitterBase(&t.split).Mins(90, 90).Label("Resize WHERE and ORDER BY").SplitterThickness(8).Draw(drawConditionSplitter)
 			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(t.order.declare)
 		})
-		ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
-		commands()
+		if !below {
+			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
+			commands()
+		}
 	})
+	if below {
+		rule()
+		bar().Children(commands)
+	}
 	rule()
 	t.fill.declare(t)
 }
 
-// measure keeps how wide the bar is for the next paint, and asks for that when it matters.
+// measure keeps how wide the bar is for the next paint.
 func (t *tablePage) measure(d *ui.DrawContext) {
 	before := t.room
-	if t.room = d.Rect.Width; before < narrowBar != (t.room < narrowBar) {
+	if t.room = d.Rect.Width; before != t.room {
 		ui.Canvas().RequestFrame()
 	}
 }

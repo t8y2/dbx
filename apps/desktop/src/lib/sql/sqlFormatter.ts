@@ -6,6 +6,7 @@ import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter"
 import { alignRoutineStatements, indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
+import { sqlServerGoSeparatorRanges } from "@/lib/sql/sqlServerGoSeparators";
 import { postgresParameterDialect } from "@/lib/sql/postgresParameterDialect";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
@@ -806,7 +807,6 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   }
 
   if (dialect === "sqlserver" && /\bgo\b/i.test(sql)) {
-    const { sqlServerGoSeparatorRanges } = await import("@/lib/sql/semantic/diagnostics");
     const separators = sqlServerGoSeparatorRanges(sql);
     if (separators.length) {
       // GO 是客户端批次边界。保留独立行、执行次数与尾注，过程块只影响自身批次的自定义布局。

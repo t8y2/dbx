@@ -27,6 +27,7 @@ type usersPage struct {
 	stale     bool
 	list      ui.ListState
 	selected  string
+	narrow    bool // there is no room for the names of the commands and the full columns
 
 	grants        sqlPreview
 	granting      bool // the grants are being read
@@ -147,8 +148,17 @@ func (p *usersPage) declare() {
 			p.load()
 		}
 		p.declareBar()
-		ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
-			side := ui.Column().Width(280).Shrink(0).FillHeight().Background(muted.WithAlpha(muted.Alpha * 0.1))
+		list := float32(280)
+		if p.narrow {
+			list = 160
+		}
+		ui.Row().FillWidth().Basis(0).Grow(1).Draw(func(d *ui.DrawContext) {
+			if narrow := d.Rect.Width < 1060; narrow != p.narrow {
+				p.narrow = narrow
+				d.Canvas.RequestFrame()
+			}
+		}).Children(func() {
+			side := ui.Column().Width(list).Shrink(0).FillHeight().Background(muted.WithAlpha(muted.Alpha * 0.1))
 			side.DrawOver(drawRightEdge)
 			side.Children(p.declareList)
 			ui.Column().Basis(0).Grow(1).FillHeight().Children(func() {
@@ -182,6 +192,11 @@ func (w *workspace) connectionBadge(at target) {
 
 // pageButton is a button of such a band.
 func pageButton(label string, icon *gfx.Icon, kind buttonKind) ui.Box {
+	return foldingButton(label, icon, kind, false)
+}
+
+// foldingButton is a pageButton that can go without its name.
+func foldingButton(label string, icon *gfx.Icon, kind buttonKind, bare bool) ui.Box {
 	tint, look := ink, ui.Look{}.Background(muted)
 	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(9).Gap(6).Radius(6).Items(ui.Center).Focus(focusLook())
 	switch kind {
@@ -194,9 +209,15 @@ func pageButton(label string, icon *gfx.Icon, kind buttonKind) ui.Box {
 	default:
 		button.Background(raised).Border(1, hairline)
 	}
+	if bare {
+		button.PadX(7).Tooltip(label)
+	}
 	return button.Hover(look).Children(func() {
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(tint)
+		}
+		if bare {
+			return
 		}
 		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 	})
@@ -247,7 +268,7 @@ func (p *usersPage) declareList() {
 		row.Children(func() {
 			ui.Row().Width(24).Shrink(0).Children(func() { ui.Icon(lucide.UserRound).Size(16, 16).Color(ink) })
 			ui.Column().Basis(0).Grow(1).Gap(4).Items(ui.Start).Children(func() {
-				ui.Text(role.Name).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+				ui.Text(role.Name).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis().FillWidth()
 				roleBadge(role.Detail, 16)
 			})
 		})
@@ -279,25 +300,29 @@ func (p *usersPage) declareRole(role *role) {
 		})
 		ui.Spacer()
 		ui.Row().Gap(6).Shrink(0).Children(func() {
-			if pageButton("Change Password", &lucide.KeyRound, outlineButton).Clicked() {
+			if foldingButton("Change Password", &lucide.KeyRound, outlineButton, p.narrow).Clicked() {
 				w.admin.password = passwordForm{open: true, page: p, role: role.Name}
 			}
-			if pageButton("Disable Login", &lucide.Lock, outlineButton).Clicked() {
+			if foldingButton("Disable Login", &lucide.Lock, outlineButton, p.narrow).Clicked() {
 				p.change(roleChange{Change: "login"}, true)
 			}
-			if pageButton("Enable Login", &lucide.LockOpen, outlineButton).Clicked() {
+			if foldingButton("Enable Login", &lucide.LockOpen, outlineButton, p.narrow).Clicked() {
 				p.change(roleChange{Change: "login", Allowed: true}, true)
 			}
-			if pageButton("Drop User", &lucide.Trash2, dangerButton).Clicked() {
+			if foldingButton("Drop User", &lucide.Trash2, dangerButton, p.narrow).Clicked() {
 				p.change(roleChange{Change: "drop"}, true)
 			}
 		})
 	})
+	editor := float32(320)
+	if p.narrow {
+		editor = 290
+	}
 	ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
 		grants := ui.Column().Basis(0).Grow(1).FillHeight()
 		grants.DrawOver(drawRightEdge)
 		grants.Children(p.declareGrants)
-		ui.Column().Width(320).Shrink(0).FillHeight().Background(muted.WithAlpha(muted.Alpha * 0.1)).Children(p.declareEditor)
+		ui.Column().Width(editor).Shrink(0).FillHeight().Background(muted.WithAlpha(muted.Alpha * 0.1)).Children(p.declareEditor)
 	})
 }
 
@@ -387,7 +412,7 @@ func (p *usersPage) declareEditor() {
 	ui.Column().FillWidth().Shrink(0).PadX(12).PadTop(9).PadBottom(8).Gap(2).DrawOver(drawUpperEdge).Children(func() {
 		ui.Checkbox(&p.grantable, option).FontSize(12).Weight(gfx.WeightRegular).Gap(8)
 		if hint != "" {
-			ui.Text(hint).FontSize(10).LineHeight(16).Color(mutedInk).PadLeft(22)
+			ui.Wrap(hint).FontSize(10).LineHeight(16).Color(mutedInk).FillWidth().PadLeft(22)
 		}
 	})
 	ui.Row().FillWidth().Height(53).Shrink(0).PadX(12).PadTop(1).Gap(8).Items(ui.Center).DrawOver(drawUpperEdge).Children(func() {

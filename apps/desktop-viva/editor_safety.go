@@ -185,7 +185,7 @@ func (g *safetyGate) declare() {
 		details = fmt.Sprintf("Connection: %s\nDatabase: %s\nSource: %s", name, database, g.source)
 	}
 	cancelID, agreeID := dialogPart(title, "cancel"), dialogPart(title, "agree")
-	question := dialog{title: title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID}
+	question := dialog{title: title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID, stays: g.shown == dangerQuestion}
 	if action == "" || g.confirmed {
 		question.focus = cancelID
 	}

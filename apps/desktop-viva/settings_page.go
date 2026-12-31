@@ -183,6 +183,10 @@ var _ = themed(func(shades) {
 	settingSlider = ui.SliderStyle{TrackHeight: 8, ThumbSize: 16, TrackColor: fieldLine, ActiveColor: primaryInk, ThumbColor: primaryInk, ThumbBorder: primaryInk}
 })
 
+// settingsNarrow says that the page has no room for the sections beside the settings. It
+// belongs to the UI thread, as prefs does.
+var settingsNarrow bool
+
 func (w *workspace) declareSettings() {
 	p := &w.settings
 	ui.Key("settings page")
@@ -194,16 +198,44 @@ func (w *workspace) declareSettings() {
 			ui.Icon(lucide.Settings).Size(16, 16).Color(ink)
 			ui.Text("Settings").FontSize(16).Weight(gfx.WeightMedium).Color(ink)
 		})
-		ui.Row().Basis(0).Grow(1).FillWidth().MarginTop(16).Children(func() {
-			ui.Column().Width(159).Shrink(0).Gap(4).Children(func() {
-				for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, tunnelSettings} {
-					p.declareSection(section)
+		body, sections := ui.Row(), func() ui.Box { return ui.Column().Width(159).Shrink(0).Gap(4) }
+		if settingsNarrow {
+			body = ui.Column()
+			sections = func() ui.Box { return ui.Scroll().FillWidth().Height(44).Shrink(0).WheelSideways() }
+		}
+		body.Basis(0).Grow(1).FillWidth().MarginTop(16).DrawOver(func(d *ui.DrawContext) {
+			if narrow := d.Rect.Width < 760; narrow != settingsNarrow {
+				settingsNarrow = narrow
+				d.Canvas.RequestFrame()
+			}
+		}).Children(func() {
+			sections().Children(func() {
+				row := ui.Column().Gap(4)
+				if settingsNarrow {
+					row = ui.Row().Gap(4)
 				}
+				row.Children(func() {
+					for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, tunnelSettings} {
+						p.declareSection(section)
+					}
+				})
 			})
-			ui.Slot().Width(1).FillHeight().Shrink(0).Background(hairline)
+			line, top, side := ui.Slot().Shrink(0).Background(hairline), float32(4), float32(20)
+			if settingsNarrow {
+				line.FillWidth().Height(1)
+				top, side = 16, 2
+			} else {
+				line.Width(1).FillHeight()
+			}
 			ui.Key(string(p.section))
-			ui.Scroll().Basis(0).Grow(1).FillHeight().Children(func() {
-				ui.Column().FillWidth().PadSides(4, 23, 20, 20).Gap(16).Children(func() {
+			area := ui.Scroll().Basis(0).Grow(1)
+			if settingsNarrow {
+				area.FillWidth()
+			} else {
+				area.FillHeight()
+			}
+			area.Children(func() {
+				ui.Column().FillWidth().PadSides(top, 23, 20, side).Gap(16).Children(func() {
 					switch p.section {
 					case appearanceSettings:
 						w.declareAppearanceSettings()
@@ -247,7 +279,10 @@ func (w *workspace) declareSettings() {
 
 func (p *settingsPage) declareSection(section settingsSection) {
 	tint, active := mutedInk, p.section == section
-	button := ui.ButtonBase(string(section)).Width(132).Height(36).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(string(section)).Height(36).Shrink(0).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
+	if !settingsNarrow {
+		button.Width(132)
+	}
 	if active {
 		tint = onPrimary
 		button.Background(primaryInk)
@@ -264,7 +299,7 @@ func (p *settingsPage) declareSection(section settingsSection) {
 }
 
 func settingLabel(label string) {
-	ui.Text(label).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink)
+	ui.Text(label).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().MinWidth(0)
 }
 
 // settingCard is a setting: what it is called and does, and its control.
@@ -296,6 +331,15 @@ func settingSwitch(label string, on *bool, width, height float32) ui.Box {
 
 func settingRow(content func()) ui.Box {
 	return ui.Row().FillWidth().Shrink(0).Gap(16).Items(ui.Stretch).Children(content)
+}
+
+// settingGrid is a settingRow of small settings, which are in two columns where the page is
+// narrow.
+func settingGrid(content func()) ui.Box {
+	if settingsNarrow {
+		return ui.Grid(200).FillWidth().Shrink(0).Gap(16).Children(content)
+	}
+	return settingRow(content)
 }
 
 // declareAppearanceSettings has the theme, which changes at once as in the web client.
@@ -339,11 +383,11 @@ func (w *workspace) declareEditorSettings() {
 	if declareSetting("Line Height", fmt.Sprintf("%.1f×", d.LineHeight), &p.lineHeight, minLineHeight, maxLineHeight, 0.1) {
 		d.LineHeight = float32(math.Round(float64(p.lineHeight.Value)*10) / 10)
 	}
-	ui.Row().FillWidth().Shrink(0).Gap(8).Children(func() {
+	settingGrid(func() {
 		smallSwitch("Show left-side run buttons", "Show per-statement run buttons in the SQL editor gutter. Keyboard shortcuts and context menu execution still work when disabled.", &d.RunButtons)
 		smallSwitch("Show line numbers", "Show line numbers in the SQL editor gutter", &d.LineNumbers)
 		smallSwitch("Show current statement frame", "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden.", &d.StatementFrame)
-	})
+	}).Gap(8)
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	settingRow(func() {
 		settingCard("Execute mode", "Run SQL shortcut: "+keyHint("Mod+Enter")+". Controls whether it executes all SQL or the statement at the cursor by default.", func() {

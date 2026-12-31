@@ -66,7 +66,7 @@ type tabRename struct {
 func (w *workspace) declareTabBar(group *editorGroup) {
 	strip, rows := &group.strip, w.tabRows(group)
 	strip.headings = map[gfx.ID]*tabGroup{}
-	ui.Row().FillWidth().Height(tabBarHeight * float32(len(rows))).Shrink(0).Background(bar).Children(func() {
+	ui.Row().FillWidth().Height(tabBarHeight * float32(len(rows))).Shrink(0).Background(bar).EllipsisTooltip(false).Children(func() {
 		organize := barButton(lucide.ListFilter, "Position, grouping, sorting").MarginSides(4, 4, 0, 4)
 		if organize.Clicked() {
 			strip.organizing = !strip.organizing

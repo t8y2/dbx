@@ -162,10 +162,13 @@ func (p *resultPane) declarePager(r *statementResult) {
 		return
 	}
 	last, known := r.lastPage()
-	if known {
+	roomy := p.width == 0 || p.width > 440
+	if known && roomy {
 		ui.Text(fmt.Sprintf("%d pages", last)).FontSize(12).Color(mutedInk).Shrink(0)
 	}
-	p.declarePageSize(r)
+	if roomy {
+		p.declarePageSize(r)
+	}
 	number := r.pageNumber()
 	step := func(label string, icon gfx.Icon, enabled bool) bool {
 		return stepButton(label, icon, enabled && idle).Clicked()

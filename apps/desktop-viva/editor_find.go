@@ -23,6 +23,7 @@ type findBar struct {
 	key, text          string
 	matches            []textedit.Span
 	focus              bool // the next paint gives the query the keyboard
+	recent             findRecent
 	keys               func(gfx.KeyEvent) gfx.EventResult
 	replaceKeys        func(gfx.KeyEvent) gfx.EventResult
 }
@@ -77,6 +78,14 @@ func (e *sqlEditor) step(forward bool) {
 		at = find.Next(bar.matches, e.selection().End)
 	}
 	e.selectMatch(at)
+}
+
+// lookFor is a step that the user asks for, whose query is worth remembering.
+func (e *sqlEditor) lookFor(forward bool) {
+	if e.find.open {
+		rememberFind(e.find.query.Text())
+	}
+	e.step(forward)
 }
 
 func (e *sqlEditor) selectMatch(at int) {
@@ -148,9 +157,10 @@ func (e *sqlEditor) declareFind() {
 			if expand.sized(28, 16) {
 				bar.replacing, bar.focus = !bar.replacing, true
 			}
-			ui.Row().Width(512).Height(32).Items(ui.Center).PadRight(4).Radius(6).Border(1, ring).Children(func() {
+			ui.Row().Width(512).Height(32).Items(ui.Center).PadRight(4).Radius(6).Border(1, ring).Draw(func(d *ui.DrawContext) { bar.recent.under = d.Rect }).Children(func() {
 				field := ui.TextFieldBase(&bar.query, "Find", "Find").Basis(0).Grow(1).Height(30).PadX(8).FontSize(14)
 				field.OnKey(bar.keys)
+				bar.recent.field = field.N().ID
 				if bar.focus {
 					bar.focus = false
 					ui.Canvas().RequestFocus(field.N().ID)
@@ -168,11 +178,11 @@ func (e *sqlEditor) declareFind() {
 			})
 			none := len(bar.matches) == 0
 			if (toolButton{icon: &EditorChevronUp, label: "Previous match", tip: "Previous (Shift+Enter)", color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
-				e.step(false)
+				e.lookFor(false)
 				bar.focus = true
 			}
 			if (toolButton{icon: &lucide.ChevronDown, label: "Next match", tip: "Next (Enter)", color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
-				e.step(true)
+				e.lookFor(true)
 				bar.focus = true
 			}
 			if (toolButton{icon: &lucide.X, label: "Close find", tip: "Close (Esc)", color: mutedInk, hover: muted}).sized(28, 16) {
@@ -194,12 +204,14 @@ func (e *sqlEditor) declareFind() {
 		}
 	})
 	ui.Row().FillWidth().Height(1).Shrink(0).Background(hairline)
+	bar.recent.declare(bar)
 }
 
 func (e *sqlEditor) findKey(event gfx.KeyEvent, replacing bool) gfx.EventResult {
 	switch {
 	case event.Release:
 		return gfx.EventResult{}
+	case !replacing && e.find.recent.key(&e.find, event):
 	case event.Key == gfx.KeyEscape:
 		e.closeFind()
 	case event.Key == gfx.KeyEnter && replacing && event.Modifiers == primary|alt:
@@ -207,7 +219,7 @@ func (e *sqlEditor) findKey(event gfx.KeyEvent, replacing bool) gfx.EventResult 
 	case event.Key == gfx.KeyEnter && replacing && event.Modifiers == 0:
 		e.replaceMatch()
 	case event.Key == gfx.KeyEnter && event.Modifiers&^shift == 0, event.Key == gfx.KeyF3:
-		e.step(event.Modifiers&shift == 0)
+		e.lookFor(event.Modifiers&shift == 0)
 	default:
 		return gfx.EventResult{}
 	}

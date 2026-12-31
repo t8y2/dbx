@@ -90,11 +90,18 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 				}
 				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(titleInk).Ellipsis()
 			})
-			content := ui.Column().FillWidth().PadX(17).MarginTop(inset)
 			if d.height > 0 {
-				content.Basis(0).Grow(1).MinHeight(0)
+				ui.Column().FillWidth().PadX(17).MarginTop(inset).Basis(0).Grow(1).MinHeight(0).Children(body)
+			} else {
+				// What is taller than the window scrolls, so that the buttons stay in it.
+				room := ui.PageBounds().Height - 32 - top - head - inset
+				if footer != nil {
+					room -= 16 + cmp.Or(d.foot, 66)
+				}
+				ui.Scroll().FillWidth().MarginTop(inset).MaxHeight(max(room, 80)).Children(func() {
+					ui.Column().FillWidth().PadX(17).Children(body)
+				})
 			}
-			content.Children(body)
 			if footer != nil {
 				ui.Row().FillWidth().MarginTop(16).PadX(17).Height(cmp.Or(d.foot, 66)).Shrink(0).Gap(8).Items(ui.Center).
 					Draw(drawDialogFooter).Children(footer)

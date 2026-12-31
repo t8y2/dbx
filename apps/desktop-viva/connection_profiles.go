@@ -128,7 +128,7 @@ func (w *workspace) declareTunnelSettings() {
 	ui.Column().FillWidth().Gap(8).Children(func() {
 		if len(m.draft) == 0 {
 			ui.Row().FillWidth().Height(50).Items(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Text("No tunnel profiles yet. Create one here, then select it in a connection's tunnel settings.").FontSize(12).Color(mutedInk)
+				ui.Wrap("No tunnel profiles yet. Create one here, then select it in a connection's tunnel settings.").FontSize(12).LineHeight(16).Color(mutedInk).TextCenter().PadX(12)
 			}).Draw(func(d *ui.DrawContext) { d.DashedBorder(d.Rect, 6, 1, hairline) })
 		}
 		for i := range m.draft {

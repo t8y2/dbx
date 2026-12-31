@@ -5,7 +5,8 @@ import { parseSqlFormatError } from "@/lib/sql/sqlFormatError";
 import { mapQueryEditorFormatSelection } from "@/lib/editor/queryEditorFormatSelection";
 import { formatSqlText, sqlFormatDialectForDbType, sqlFormatterLinesBetweenQueries } from "@/lib/sql/sqlFormatter";
 import { normalizeSqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
-import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters } from "@/lib/sql/sqlParameters";
+import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, restoreMyBatisFragment, substituteSqlParameters } from "@/lib/sql/sqlParameters";
+import { restoreSqlFromSourcePaste, SQL_SOURCE_PASTE_MAX_LENGTH } from "@/lib/sql/sqlSourcePaste";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 
@@ -94,4 +95,11 @@ export function parameters(json: string): string {
     quoted: hasQuotedBracedSqlParameters(request.sql, { ...options, preserveQuotedBracedParameters: false }),
     sql: substituteSqlParameters(request.sql, request.values ?? {}, options),
   });
+}
+
+/** pasteClipboardSqlRestoringSource of useQueryEditorTextActions.ts: SQL out of program code. */
+export function restore(json: string): string {
+  const { sql, databaseType } = JSON.parse(json);
+  const restored = restoreSqlFromSourcePaste(sql).sql;
+  return JSON.stringify(sql.length > SQL_SOURCE_PASTE_MAX_LENGTH ? restored : restoreMyBatisFragment(restored, databaseType));
 }

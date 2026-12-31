@@ -15,30 +15,36 @@ import (
 func (p *resultPane) declareTabs() {
 	ui.Row().FillWidth().Height(43).Shrink(0).PadTop(3).PadX(12).Gap(4).Items(ui.Center).Background(barFill).Children(func() {
 		p.declareRuns()
-		for i, result := range p.results {
-			if len(p.keeper.runs) > 0 && len(p.results) == 1 {
-				break // the tab of the run says it
-			}
-			if len(result.result.Columns) == 0 && result.Error == "" {
-				continue // the summary has it
-			}
-			ui.KeyInt(i)
-			label := result.title(i)
-			tab := ui.ButtonBase(label).Height(22).PadX(8).Radius(6).Items(ui.Center)
-			text := ink
-			if i == p.shown && p.view != explainPlan && p.view != resultChart {
-				tab, text = tab.Background(primaryInk), onPrimary
-			} else {
-				tab = tab.Hover(ui.Look{}.Background(accent))
-			}
-			tab.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(text) })
-			if tab.Clicked() {
-				p.open(i)
-				p.view = tableData
+		declare := func() {
+			for i, result := range p.results {
+				if len(p.keeper.runs) > 0 && len(p.results) == 1 {
+					break // the tab of the run says it
+				}
+				if len(result.result.Columns) == 0 && result.Error == "" {
+					continue // the summary has it
+				}
+				ui.KeyInt(i)
+				label := result.title(i)
+				tab := ui.ButtonBase(label).Height(22).PadX(8).Shrink(0).Radius(6).Items(ui.Center)
+				text := ink
+				if i == p.shown && p.view != explainPlan && p.view != resultChart {
+					tab, text = tab.Background(primaryInk), onPrimary
+				} else {
+					tab = tab.Hover(ui.Look{}.Background(accent))
+				}
+				tab.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(text) })
+				if tab.Clicked() {
+					p.open(i)
+					p.view = tableData
+				}
 			}
 		}
-		if len(p.keeper.runs) == 0 {
-			ui.Spacer() // the tabs of the runs take the room otherwise
+		if len(p.keeper.runs) > 0 {
+			declare() // the tabs of the runs take the room
+		} else {
+			ui.Scroll().Basis(0).Grow(1).FillHeight().WheelSideways().Children(func() {
+				ui.Row().FillHeight().Gap(4).Items(ui.Center).Children(declare)
+			})
 		}
 		p.declareBatch()
 		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
@@ -80,34 +86,59 @@ func (p *resultPane) declareToolbar() {
 		}
 	})
 	bar.Children(func() {
-		ui.Row().FillHeight().PadX(8).Gap(2).Items(ui.Center).Children(func() {
-			p.viewButton(tableData, "Table Data", nil, 0, p.err != "" || current != nil && (current.hasRows() || current.Error != ""))
-			p.viewButton(runSummary, "Summary", &lucide.ListChecks, 0, len(p.results) > 0)
-			p.viewButton(resultChart, "Chart", &lucide.ChartColumn, 0, p.chart.follow(current))
-			messages := 0
-			for _, result := range p.results {
-				messages += len(result.result.Messages)
+		rollBar(p.width, p.roomForIcons(), func() {
+			ui.Row().FillHeight().PadX(8).Gap(2).Items(ui.Center).Children(func() {
+				p.viewButton(tableData, "Table Data", nil, 0, p.err != "" || current != nil && (current.hasRows() || current.Error != ""))
+				p.viewButton(runSummary, "Summary", &lucide.ListChecks, 0, len(p.results) > 0)
+				p.viewButton(resultChart, "Chart", &lucide.ChartColumn, 0, p.chart.follow(current))
+				messages := 0
+				for _, result := range p.results {
+					messages += len(result.result.Messages)
+				}
+				p.viewButton(runMessages, "Messages", &lucide.MessageSquareText, messages, messages > 0)
+			})
+			if p.view != tableData || current == nil || !current.hasRows() {
+				ui.Spacer()
+				ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
+				return
 			}
-			p.viewButton(runMessages, "Messages", &lucide.MessageSquareText, messages, messages > 0)
-		})
-		if p.view != tableData || current == nil || !current.hasRows() {
+			set := &current.grid.set
+			if set.editable {
+				ui.Row().Width(1).FillHeight().Background(hairline)
+				ui.Row().FillHeight().PadX(8).Items(ui.Center).Children(func() { declareRowFilter(set) })
+				ui.Row().Width(1).FillHeight().Background(hairline)
+			}
+			current.grid.declareConditions()
 			ui.Spacer()
 			ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
-			return
-		}
-		set := &current.grid.set
-		if set.editable {
 			ui.Row().Width(1).FillHeight().Background(hairline)
-			ui.Row().FillHeight().PadX(8).Items(ui.Center).Children(func() { declareRowFilter(set) })
-			ui.Row().Width(1).FillHeight().Background(hairline)
-		}
-		current.grid.declareConditions()
-		ui.Spacer()
-		ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
-		ui.Row().Width(1).FillHeight().Background(hairline)
-		ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(func() { p.declareActions(current) })
+			ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(func() { p.declareActions(current) })
+		})
 	})
 	rule()
+}
+
+// roomForIcons is how wide the bar is with nothing but icons.
+func (p *resultPane) roomForIcons() float32 {
+	switch current := p.current(); {
+	case p.view != tableData || current == nil || !current.hasRows():
+		return 260
+	case !current.grid.set.editable:
+		return 420
+	}
+	return 500
+}
+
+// rollBar declares what is in a bar, which is moved with the wheel where the bar is too
+// narrow for it.
+func rollBar(width, room float32, content func()) {
+	if width == 0 || width >= room {
+		content()
+		return
+	}
+	ui.Scroll().FillWidth().FillHeight().WheelSideways().Children(func() {
+		ui.Row().Width(room).FillHeight().Items(ui.Center).Children(content)
+	})
 }
 
 // declareOutputs is what else there is of the statement, at the right side of the bar.

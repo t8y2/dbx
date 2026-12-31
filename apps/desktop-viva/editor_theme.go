@@ -43,6 +43,7 @@ var (
 	popupDetail, popupMatch    ui.Color
 	frameLine                  = ui.RGBA(34, 197, 94, 0.75)
 	matchFill, matchLine       = ui.RGBA(59, 130, 246, 0.07), ui.RGBA(59, 130, 246, 0.24)
+	pairFill                   = ui.RGBA(140, 140, 140, 0.3)
 	databaseTint, schemaTint   = ui.RGB(234, 179, 8), ui.RGB(245, 158, 11)
 	amberTint, skyTint         = ui.RGB(245, 158, 11), ui.RGB(14, 165, 233)
 	succeededFill, failedFill  = ui.RGB(5, 150, 105), ui.RGB(220, 38, 38)

@@ -5,14 +5,16 @@
 //   node crates/dbx-viva-ffi/js/build.mjs
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { withLookahead } from "./lookahead.js";
 
 const here = import.meta.dirname;
 const source = path.join(here, "../../../apps/desktop/src");
 const modules = process.env.DIALECT_MODULES ?? path.join(here, "../../..");
-const { build } = createRequire(path.join(modules, "x.js"))("esbuild");
+const { build } = createRequire(path.join(modules, "node_modules/.pnpm/x.js"))("esbuild"); // which the web client has through others
+const formatter = await realpath(path.join(modules, "node_modules/sql-formatter"));
+const parser = createRequire(path.join(formatter, "x.js")).resolve("nearley");
 
 const bundle = await build({
   entryPoints: [path.join(here, "web-sql.ts")],
@@ -28,7 +30,6 @@ const bundle = await build({
   target: "es2020",
   define: { "import.meta.url": JSON.stringify("") }, // of a worker that is not started here
   mainFields: ["module", "main"],
-  nodePaths: [path.join(modules, "node_modules")],
   plugins: [
     {
       name: "web client",
@@ -45,10 +46,12 @@ const bundle = await build({
         build.onLoad({ filter: /nearley\/lib\/nearley\.js$/ }, async ({ path: file }) => ({
           contents: `const { canFollow } = require(${JSON.stringify(path.join(here, "lookahead.js"))});\n${withLookahead(await readFile(file, "utf8"))}`,
         }));
-        // Its package does not export these.
-        build.onResolve({ filter: /^sql-formatter\/dist\// }, ({ path: name }) => ({ path: path.join(modules, "node_modules", name) }));
+        // One copy of the formatter and its parser, also where the web client has its own
+        // packages beside its sources. The package does not export the files in dist.
+        build.onResolve({ filter: /^sql-formatter(\/dist\/|$)/ }, ({ path: name }) => ({ path: path.join(formatter, name === "sql-formatter" ? "dist/esm/index.js" : name.slice("sql-formatter/".length)) }));
+        build.onResolve({ filter: /^nearley$/ }, () => ({ path: parser }));
         // What the sources around it use is left out with them.
-        build.onResolve({ filter: /^[^./]/ }, ({ path: name, kind }) => (kind === "entry-point" || name.startsWith("@/") || /^(sql-formatter|nearley)(\/|$)/.test(name) ? undefined : { path: name, external: true, sideEffects: false }));
+        build.onResolve({ filter: /^[^./]/ }, ({ path: name, kind }) => (kind === "entry-point" || name.startsWith("@/") ? undefined : { path: name, external: true, sideEffects: false }));
       },
     },
   ],
@@ -61,7 +64,7 @@ const inputs = Object.keys(bundle.metafile.inputs).map((file) => path.relative(r
 const sources = [...inputs.filter((file) => !file.includes("node_modules")), path.relative(root, import.meta.filename)].sort();
 const hash = createHash("sha256");
 for (const file of sources) hash.update(await readFile(path.join(root, file)));
-const { version } = JSON.parse(await readFile(path.join(modules, "node_modules/sql-formatter/package.json"), "utf8"));
+const { version } = JSON.parse(await readFile(path.join(formatter, "package.json"), "utf8"));
 const header = [
   "Made by build.mjs. Includes sql-formatter and nearley, both under the MIT license.",
   `sql-formatter ${version}`,

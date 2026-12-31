@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { formatSqlForDisplay, formatSqlText } from "@/lib/sql/sqlFormatter";
 import { normalizeSqlFormatterSettings, parseSqlFormatterConfig, serializeSqlFormatterConfig, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { splitSqlServerGoBatches } from "@/lib/sql/sqlServerBatchPreamble";
-import { sqlServerGoSeparatorRanges } from "@/lib/sql/semantic/diagnostics";
+import { sqlServerGoSeparatorRanges } from "@/lib/sql/sqlServerGoSeparators";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 const rules = (overrides: Partial<SqlFormatterSettings> = {}): Partial<SqlFormatterSettings> => ({ customRulesEnabled: true, ...overrides });

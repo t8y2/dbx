@@ -32,6 +32,7 @@ type chartPane struct {
 	spec    plot.Spec
 	problem chartProblem
 	plot    plot.Plot
+	tight   bool // the bar has no room for all names
 
 	menus    struct{ x, y, group bool }
 	settings bool
@@ -92,6 +93,7 @@ func (p *resultPane) declareChart(current *statementResult) {
 	if !slices.Contains(groupable, c.group) {
 		c.group = -1
 	}
+	c.tight = p.tight
 	c.declareBar(result, looks, oneRow, groupable)
 	rule()
 	if !same(c.made, c.chartChoice) {
@@ -99,7 +101,7 @@ func (p *resultPane) declareChart(current *statementResult) {
 		c.made = c.chartChoice
 		c.made.ys = slices.Clone(c.ys)
 	}
-	ui.Column().FillWidth().Basis(0).Grow(1).Pad(8).Children(func() {
+	ui.Column().FillWidth().Basis(0).Grow(1).Pad(8).Clip().Children(func() { // long names on the axis reach over its ends
 		switch c.problem {
 		case noTimes:
 			ui.Column().Fill().Gap(12).Items(ui.Center).Justify(ui.Center).Children(func() {
@@ -192,7 +194,9 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 		if len(groupable) > 0 {
 			divide(height)
 			ui.Row().Gap(6).Items(ui.Center).Shrink(0).Children(func() {
-				quiet("Group by column")
+				if !c.tight {
+					quiet("Group by column")
+				}
 				if column, ok := chartSelect(&c.menus.group, "Group by column", c.group, append([]int{-1}, groupable...), func(column int) string {
 					if column < 0 {
 						return "No grouping"
@@ -208,7 +212,11 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 			c.named = !c.named
 		}
 		ui.Spacer()
-		if planTool("Settings", lucide.Settings2, ink).Clicked() {
+		settings := planTool
+		if c.tight {
+			settings = bareButton
+		}
+		if settings("Settings", lucide.Settings2, ink).Clicked() {
 			c.settings = true
 			c.looks, c.round = looks, c.smoothed()
 		}

@@ -147,9 +147,14 @@ var structureTabs = [...]struct {
 
 var structureTabOrder = []structureTab{structureDDL, structureColumns, structureIndexes, structureForeignKeys, structureConstraints, structureTriggers}
 
-// declareBar chooses what of the table is shown, searches it and adds to it.
+// declareBar chooses what of the table is shown, searches it and adds to it, below the
+// choice where there is little room.
 func (s *tableStructure) declareBar() {
-	ui.Row().FillWidth().Height(42).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
+	bar := func() ui.Box {
+		return ui.Row().FillWidth().Height(42).Shrink(0).PadX(8).Gap(6).Items(ui.Center)
+	}
+	narrow := s.planWidth > 0 && s.planWidth < 740
+	bar().Children(func() {
 		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
 			for _, tab := range structureTabOrder {
 				if tab == structureConstraints && s.mysql() {
@@ -169,26 +174,36 @@ func (s *tableStructure) declareBar() {
 				}
 			}
 		})
-		ui.Row().Basis(0).Grow(1)
-		about := structureTabs[s.tab]
-		if about.hint != "" {
-			ui.Row().Size(160, structureControl).PadX(8).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
-				ui.Icon(lucide.Search).Size(12, 12).Color(mutedInk)
-				ui.TextFieldBase(&s.search, about.hint, about.hint).Basis(0).Grow(1).FontSize(11)
-			})
-		}
-		if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving).Clicked() {
-			s.search.SetText("")
-			switch s.tab {
-			case structureColumns:
-				s.addColumn()
-			case structureIndexes:
-				s.addIndex()
-			case structureForeignKeys:
-				s.addForeignKey()
-			}
+		if !narrow {
+			ui.Spacer()
+			s.declareBarTools()
 		}
 	})
+	if about := structureTabs[s.tab]; narrow && about.hint+about.add != "" {
+		bar().Height(34).PadBottom(8).Justify(ui.End).Children(s.declareBarTools)
+	}
+}
+
+// declareBarTools searches the open part and adds to it.
+func (s *tableStructure) declareBarTools() {
+	about := structureTabs[s.tab]
+	if about.hint != "" {
+		ui.Row().Size(160, structureControl).PadX(8).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.Search).Size(12, 12).Color(mutedInk)
+			ui.TextFieldBase(&s.search, about.hint, about.hint).Basis(0).Grow(1).FontSize(11)
+		})
+	}
+	if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving).Clicked() {
+		s.search.SetText("")
+		switch s.tab {
+		case structureColumns:
+			s.addColumn()
+		case structureIndexes:
+			s.addIndex()
+		case structureForeignKeys:
+			s.addForeignKey()
+		}
+	}
 }
 
 func (s *tableStructure) declareTab() {

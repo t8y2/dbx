@@ -1,22 +1,22 @@
 // Writes dialects.json: the words the SQL editor of the web client highlights and
-// completes, by database type. Run it with the web client's sources beside this
-// directory after they change:
+// completes, by database type. Run it after its sources change, with the web client's
+// packages installed or with DIALECT_MODULES naming a directory that has them:
 //
-//   npx --yes -p esbuild -p @codemirror/lang-sql@6.10.0 -p @codemirror/language node dialects.mjs
+//   node apps/desktop-viva/dialects.mjs
 import { createRequire } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const here = import.meta.dirname;
 const source = path.join(here, "../desktop/src");
-const require = createRequire(process.env.DIALECT_MODULES ? path.join(process.env.DIALECT_MODULES, "x.js") : import.meta.url);
-const { build } = require("esbuild");
+const modules = process.env.DIALECT_MODULES ?? path.join(here, "../..");
+const { build } = createRequire(path.join(modules, "node_modules/.pnpm/x.js"))("esbuild"); // which the web client has through others
 
 // The completion vocabulary is private to its module.
 const internals = "activeSqlKeywords, activeFunctionSignatures, getFunctionDescriptions, DATA_TYPE_KEYWORDS, HIGH_FREQUENCY_KEYWORDS, DDL_ONLY_KEYWORDS, WINDOW_FUNCTIONS, DUAL_ROLE_SQL_KEYWORDS";
 const bundle = await build({
   stdin: {
-    contents: `export * as completion from "@/lib/sql/sqlCompletion"; export { createDbxCodeMirrorSqlDialect as dialect } from "@/lib/editor/codemirrorSqlDialect"; export * as langSql from "@codemirror/lang-sql";`,
+    contents: `import { ${internals} } from "@/lib/sql/sqlCompletion"; export const completion = { ${internals} }; export { createDbxCodeMirrorSqlDialect as dialect } from "@/lib/editor/codemirrorSqlDialect"; export * as langSql from "@codemirror/lang-sql";`,
     resolveDir: here,
   },
   bundle: true,
@@ -24,7 +24,7 @@ const bundle = await build({
   format: "esm",
   platform: "neutral",
   mainFields: ["module", "main"],
-  nodePaths: process.env.DIALECT_MODULES ? [path.join(process.env.DIALECT_MODULES, "node_modules")] : [],
+  nodePaths: [path.join(modules, "node_modules")],
   plugins: [
     {
       name: "web client",
@@ -32,10 +32,12 @@ const bundle = await build({
         build.onResolve({ filter: /^@\// }, async ({ path: name }) => {
           for (const suffix of ["", ".ts", "/index.ts"]) {
             const file = path.join(source, name.slice(2) + suffix);
-            if (await readFile(file).catch(() => null)) return { path: file };
+            if (await readFile(file).catch(() => null)) return { path: file, sideEffects: false };
           }
           return { path: name, external: true };
         });
+        // Other packages belong to parts of the web client that are left out with them.
+        build.onResolve({ filter: /^[^./]/ }, ({ path: name }) => (/^(@codemirror|@lezer|@marijn|style-mod|w3c-keyname|crelt)(\/|$)/.test(name) ? undefined : { path: name, external: true, sideEffects: false }));
         build.onLoad({ filter: /sqlCompletion\.ts$/ }, async ({ path: file }) => ({ contents: `${await readFile(file, "utf8")}\nexport { ${internals} };`, loader: "ts" }));
       },
     },

@@ -133,13 +133,13 @@ func (w *workspace) declareFormatterSettings() {
 			p.reset()
 		}
 	})
-	settingRow(func() {
+	settingGrid(func() {
 		set.choice("keywordCase", "Keyword case", caseChoices)
 		set.choice("functionCase", "Function case", caseChoices)
 		set.choice("dataTypeCase", "Data type case", caseChoices)
 		set.choice("identifierCase", "Identifier case", caseChoices)
 	})
-	settingRow(func() {
+	settingGrid(func() {
 		settingField("Indent", func() {
 			ui.Row().FillWidth().Gap(8).Children(func() {
 				for _, choice := range []struct {
@@ -164,7 +164,7 @@ func (w *workspace) declareFormatterSettings() {
 		}
 		set.choice("layoutStyle", "Layout style", layouts)
 	})
-	settingRow(func() {
+	settingGrid(func() {
 		set.choice("logicalOperatorNewline", "Logical operator newline", logicalChoices)
 		set.choice("fromClauseLayout", "FROM clause layout", fromChoices)
 		set.choice("commaPosition", "Comma position", commaChoices)
@@ -209,18 +209,18 @@ func (p *settingsPage) declareFormatterRules() {
 	if set.option("customRulesEnabled") == false {
 		return
 	}
-	settingRow(func() {
+	settingGrid(func() {
 		set.choice("listLayout", "General list layout", listChoices)
 		set.choice("selectListLayout", "SELECT list", ownListChoices)
 		set.choice("insertListLayout", "INSERT list", ownListChoices)
 	}).Gap(12)
-	settingRow(func() {
+	settingGrid(func() {
 		set.choice("updateListLayout", "UPDATE list", ownListChoices)
 		set.choice("listItemAlignment", "List continuation alignment", alignmentChoices)
 		set.choice("emptyLineMode", "Blank lines", blankChoices)
 	}).Gap(12)
 	if unfold("DML rules", &form.writing) {
-		settingRow(func() {
+		settingGrid(func() {
 			set.choice("selectCommaPosition", "SELECT comma", ownCommaChoices)
 			set.choice("insertCommaPosition", "INSERT comma", ownCommaChoices)
 			set.choice("updateCommaPosition", "UPDATE comma", ownCommaChoices)
@@ -232,11 +232,11 @@ func (p *settingsPage) declareFormatterRules() {
 		}).Gap(12)
 	}
 	if unfold("Condition rules", &form.conditional) {
-		settingRow(func() {
+		settingGrid(func() {
 			set.choice("whereLogicalOperatorNewline", "WHERE logical operators", ownLogicChoices)
 			set.choice("onLogicalOperatorNewline", "JOIN ON logical operators", ownLogicChoices)
 		}).Gap(12)
-		settingRow(func() {
+		settingGrid(func() {
 			set.choice("expressionLogicalOperatorNewline", "Other expression logical operators", ownLogicChoices)
 			set.toggle("newlineBeforeJoinOn", "Newline before JOIN ON")
 		}).Gap(12)

@@ -182,6 +182,7 @@ func (s *tableStructure) load() {
 				s.was, s.failure = nil, err.Error()
 				return
 			}
+			s.page.tab.workspace.noteQueried(object.ConnectionID)
 			s.take(info)
 		}
 	})

@@ -116,6 +116,11 @@ impl Session {
         self.with_limits(request, |request, limits| call("parameters", request.to_json()?, limits))
     }
 
+    /// The SQL that is assembled from strings in program code, or in a mapper of MyBatis.
+    pub(crate) fn restore_sql(&self, request: ScriptRequest) -> Result<Box<RawValue>, String> {
+        self.with_limits(request, |request, limits| call("restore", request.to_json()?, limits))
+    }
+
     /// Stop a call, or keep it from starting. The call then fails with [`CANCELLED`].
     pub(crate) fn cancel_script(&self, request: ScriptTask) -> Result<(), String> {
         self.scripts.flag(request.task).store(true, Ordering::Relaxed);
@@ -299,10 +304,23 @@ mod tests {
         let reply = called("format", json!({"sql": sql, "databaseType": "postgres", "anchor": 9, "head": 9})).unwrap();
         assert_eq!(reply["text"], "SELECT a,\n       '中文'\nFROM t\nWHERE a = 1 AND b IN (SELECT 1)");
         assert_eq!(reply["fallback"], false);
+        let batches = json!({"sql": "select 1\nGO 2\nselect 2", "databaseType": "sqlserver", "anchor": 0, "head": 0});
+        assert_eq!(called("format", batches).unwrap()["text"], "SELECT 1\nGO 2\nSELECT 2");
         let failure = called("format", json!({"sql": "select ((", "databaseType": "postgres", "anchor": 0, "head": 0}));
         assert_eq!(failure.unwrap()["failure"]["kind"], "unexpected-eof");
         let request = json!({"sql": "SELECT  1", "databaseType": "mysql", "anchor": 0, "head": 0, "settings": {"sqlFormatter": {"keywordCase": "lower"}}});
         assert_eq!(called("format", request).unwrap()["text"], "select 1");
+    }
+
+    #[test]
+    fn sql_is_taken_out_of_program_code_and_mappers() {
+        for (source, sql) in [
+            ("\"select a \" +\n\"from t\";", "select a from t"),
+            ("select a from t <if test=\"b != null\">where b <![CDATA[<=]]> 1</if>", "select a from t  where b <= 1 "),
+            ("select 1", "select 1"),
+        ] {
+            assert_eq!(called("restore", json!({"sql": source, "databaseType": "mysql"})).unwrap(), sql);
+        }
     }
 
     #[test]

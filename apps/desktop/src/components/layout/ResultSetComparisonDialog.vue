@@ -50,7 +50,7 @@ const merged = computed(() => {
           <span v-if="merged?.truncated" class="text-xs text-amber-700 dark:text-amber-300">{{ t("multiDbExecute.mergedTruncated", { count: MULTI_SOURCE_MERGE_MAX_ROWS }) }}</span>
         </div>
       </DialogHeader>
-      <DataGrid v-if="merged" class="min-h-0 flex-1" context="results" :result="merged" :editable="false" :database-sort-enabled="false" :pagination-enabled="false" :load-all-rows-enabled="false" />
+      <DataGrid v-if="merged" class="min-h-0 flex-1" context="results" :result="merged" :connection-id="connectionId" :database-type="databaseType" :database="database" :schema="schema" :editable="false" :database-sort-enabled="false" :pagination-enabled="false" :load-all-rows-enabled="false" />
       <RecycleScroller v-else :items="items" :item-size="previewHeight" :buffer="previewHeight" key-field="index" class="min-h-0 flex-1 overscroll-contain" v-slot="{ item, active }">
         <section v-if="active" class="pb-3" :style="{ height: `${previewHeight}px` }">
           <ResultSetComparisonGrid :key="item.index" :item="item" :tab-id="tabId" :connection-id="connectionId" :database="database" :schema="schema" :database-type="databaseType" />

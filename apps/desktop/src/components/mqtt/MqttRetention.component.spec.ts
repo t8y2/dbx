@@ -129,6 +129,51 @@ describe("MQTT message retention and copying", () => {
     expect(container.querySelector('button[title="device/status"]')).not.toBeNull();
   });
 
+  it("reveals matching deep paths for selection and restores the tree after clearing the search", async () => {
+    const topic = "factory/line1/machine2/temp";
+    mqttGetMessagesMock.mockResolvedValue([
+      { ...messageAt("temperature", 1), topic },
+      { ...messageAt("published", 2), topic, direction: "sent" },
+      { ...messageAt("other", 3), topic: "factory/line1/machine2/power" },
+    ]);
+    const container = await mountConsole("factory/#");
+    const tree = container.querySelector('[data-testid="mqtt-received-topics"]')!;
+    await click(tree);
+    const search = async (keyword: string) => {
+      const input = tree.parentElement!.querySelector("input")!;
+      input.value = keyword;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+    };
+    const leaf = () => container.querySelector(`button[title="${topic}"]`);
+    const parent = () => container.querySelector('button[title="factory/line1/machine2"]')!;
+    expect(leaf()).toBeNull();
+    await search("TEMP");
+    expect(leaf()).not.toBeNull();
+    expect(container.querySelector('button[title="factory/line1/machine2/power"]')).toBeNull();
+    await click(leaf()!);
+    expect(payloads(container).map((element) => element.textContent)).toEqual(["temperature", "published"]);
+    for (const [direction, payload] of [
+      ["received", "temperature"],
+      ["sent", "published"],
+    ]) {
+      await click(container.querySelector(`[data-testid="mqtt-direction-filter-${direction}"]`)!);
+      expect(payloads(container).map((element) => element.textContent)).toEqual([payload]);
+      expect(leaf()?.parentElement?.querySelector("[data-mqtt-message-count]")?.textContent).toBe("1");
+    }
+    await search("");
+    expect(leaf()).toBeNull();
+    await click(parent());
+    expect(leaf()).not.toBeNull();
+    await search("machine2/temp");
+    await click(parent());
+    expect(leaf()).toBeNull();
+    await search("temp");
+    expect(leaf()).not.toBeNull();
+    await search("");
+    expect(leaf()).not.toBeNull();
+  });
+
   it("keeps a quiet topic selected after its last row leaves the history window", async () => {
     const quiet = { ...messageAt("quiet", 1), topic: "device/low" };
     const busy = { ...messageAt("busy", 2), topic: "device/high" };

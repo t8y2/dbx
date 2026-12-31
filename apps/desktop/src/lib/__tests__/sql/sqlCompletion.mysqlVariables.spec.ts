@@ -110,3 +110,14 @@ it("distinguishes SELECT and FETCH destinations from MySQL table and assignment 
     expect(hover(statement), statement).toBeUndefined();
   }
 });
+
+it("distinguishes a local value from a table or alias with the same name", () => {
+  const source = procedure("DECLARE v_ids INT DEFAULT 7; ");
+  const hover = (statement: string) => mysqlRoutineVariableDeclaration(source + statement.replace("|", ""), source.length + statement.indexOf("|"), "v_ids");
+  for (const statement of ["SELECT * FROM orders, v_ids|", "SELECT * FROM orders v_ids|", "SELECT (SELECT * FROM orders, v_ids|)"]) {
+    expect(hover(statement), statement).toBeUndefined();
+  }
+  for (const statement of ["SELECT id, v_ids| FROM orders", "SELECT * FROM orders WHERE id = v_ids|", "SELECT (SELECT v_ids| FROM orders)", "SELECT id, id FROM orders INTO other, v_ids|"]) {
+    expect(hover(statement), statement).toBe("DECLARE v_ids INT DEFAULT 7");
+  }
+});

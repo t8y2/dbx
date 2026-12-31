@@ -1,4 +1,5 @@
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { sqlSemanticQueryBlockSources } from "@/lib/sql/semantic/model";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 
@@ -72,6 +73,11 @@ function visibleRoutineVariables(sql: string, cursor: number, hoveredName?: stri
       .filter((item) => item.depth === 0 && item.kind === "word")
       .map((item) => item.normalized);
     if (previous?.normalized === "into" && !words.includes("select") && !words.includes("fetch")) return undefined;
+    let queryStart = tokens.length - 2;
+    while (queryStart > start && tokens[queryStart]!.depth >= token.depth) queryStart -= 1;
+    // Query sources and their aliases are declarations, including comma-separated tables.
+    const sources = sqlSemanticQueryBlockSources(tokens.slice(queryStart + 1), { databaseType: "mysql" });
+    if (previous?.normalized !== "into" && sources.some((source) => source.qualifiedName?.span.start === token.span.start || source.aliasSpan?.start === token.span.start)) return undefined;
     const inserting = words.includes("insert") || words.includes("replace");
     if (inserting && token.depth > 0 && !words.some((word) => ["values", "value", "select", "set"].includes(word))) return undefined;
     // 更新列表中的赋值左侧是列名，单独的 SET 语句仍可给局部变量赋值。

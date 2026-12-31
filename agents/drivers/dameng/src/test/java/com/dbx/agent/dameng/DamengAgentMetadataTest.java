@@ -548,6 +548,42 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void avoidsExtraMetadataReadsForOwnSchemaSearchAndOtherObjectGroups() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), null, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+        List<String> tables = List.of("TABLE");
+
+        Assertions.assertTrue(agent.listTables("READER", tables).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints("missing", 10, null, tables)).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints(null, 10, 10, tables)).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints(null, null, null, tables, true)).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP", List.of("VIEW")).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP").isEmpty());
+        Assertions.assertTrue(calls.isEmpty(), calls.toString());
+    }
+
+    @Test
+    void propagatesEmptyTableGroupJdbcFailureWithoutRetryingWithALooserOwnerScope() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        SQLException failure = new SQLException("no ALL_OBJECTS privilege");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), failure, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listTables("APP", List.of("TABLE")));
+
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertEquals(1, calls.size());
+    }
+
+    @Test
     void fallsBackToJdbcMetadataForRestrictedSchemaTables() {
         DamengAgent agent = new DamengAgent();
         List<String> sqls = new ArrayList<>();

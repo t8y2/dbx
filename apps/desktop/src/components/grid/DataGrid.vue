@@ -4522,10 +4522,12 @@ const loadAllRowsActive = ref(false);
 // with the entire result size. No second copy of the view's rows is retained.
 const loadedViewStride = ref(0);
 const loadedViewRow = ref(0);
+let loadedViewNavigationScrollTop: number | undefined;
 watch(loadAllRowsActive, (active) => {
   if (!active) {
     loadedViewStride.value = 0;
     loadedViewRow.value = 0;
+    loadedViewNavigationScrollTop = undefined;
   }
 });
 const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
@@ -4534,7 +4536,15 @@ function revealLoadedViewRow(index: number) {
   if (!browsingLoadedView.value || props.loading || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
   loadedViewRow.value = index;
   selectRow(index);
-  scrollGridRowIntoView(index);
+  nextTick(() => {
+    if (!browsingLoadedView.value || loadedViewRow.value !== index) return;
+    const scroller = gridScrollerElement();
+    if (!scroller) return;
+    const canvas = useCanvasGridRows.value;
+    if (canvas) scrollCanvasRowIntoView(index, "start");
+    else scrollDomRowIntoView(index, "start");
+    loadedViewNavigationScrollTop = canvas ? canvasVirtualScrollTop(scroller.scrollTop, scroller.clientHeight) : scroller.scrollTop;
+  });
 }
 // Tracks whether the current loading cycle was triggered by a refresh/rollback
 // (as opposed to a normal paginate). Used to decide whether to auto-redirect
@@ -13280,7 +13290,11 @@ watch(
 watch(
   () => (browsingLoadedView.value ? (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value) : null),
   (top, previous) => {
-    if (top == null || previous == null || showTranspose.value || !displayRowCount.value) return;
+    // The scroller may clamp a page jump to the bottom even when the target
+    // is on an earlier page. Preserve that choice until the viewport moves.
+    const navigationTop = loadedViewNavigationScrollTop;
+    loadedViewNavigationScrollTop = undefined;
+    if (top == null || top === navigationTop || previous == null || showTranspose.value || !displayRowCount.value) return;
     const height = gridRowHeight.value;
     const bottom = top + (gridScrollerElement()?.clientHeight ?? 0);
     loadedViewRow.value = top > 0 && bottom >= displayRowCount.value * height - 1 ? displayRowCount.value - 1 : Math.max(0, Math.floor(top / height));

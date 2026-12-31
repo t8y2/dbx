@@ -48,6 +48,7 @@ async function mountGrid(context: "results" | "table-data" = "table-data", table
       browsingLoadedView: boolean;
       loadedViewStride: number;
       loadedViewRow: number;
+      selectedRowIds: Set<number>;
       gridRowHeight: number;
       canvasScrollTop: number;
       domGridScrollTop: number;
@@ -216,6 +217,66 @@ it.each(["column", "status", "search"])("resets stale DOM scroll offsets when cl
     shortcut("F8", true);
     await nextTick();
     expect(state.loadedViewRow).toBe(100);
+  } finally {
+    dispose();
+  }
+});
+
+it.each(["canvas", "dom"] as const)("retains the selected page when its %s viewport reaches the bottom", async (mode) => {
+  const { state, shortcut, paginate, dispose } = await mountGrid("table-data", "VIEW", 0, mode);
+  try {
+    state.loadAllRowsAndGoToLast();
+    await nextTick();
+    await nextTick();
+    const scroller = state.dataGridSelectionScroller()!;
+    const rowHeight = state.gridRowHeight;
+    const viewportRows = 105;
+    const maxScrollTop = (state.displayRowCount - viewportRows) * rowHeight;
+    let scrollTop = 0;
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: viewportRows * rowHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = Math.max(0, Math.min(value, maxScrollTop));
+        },
+      },
+    });
+    function reportScroll() {
+      if (mode === "canvas") state.canvasScrollTop = scroller.scrollTop;
+      else state.domGridScrollTop = scroller.scrollTop;
+    }
+    scroller.scrollTop = 200 * rowHeight;
+    reportScroll();
+    await nextTick();
+    expect(state.loadedViewRow).toBe(200);
+
+    shortcut("F8", true);
+    await nextTick();
+    await nextTick();
+    reportScroll();
+    await nextTick();
+
+    expect(scroller.scrollTop).toBe(maxScrollTop);
+    expect([...state.selectedRowIds]).toEqual([300]);
+    expect(state.loadedViewRow).toBe(300);
+
+    shortcut("F8", true);
+    await nextTick();
+    await nextTick();
+    expect([...state.selectedRowIds]).toEqual([400]);
+    expect(state.loadedViewRow).toBe(400);
+    expect(paginate).not.toHaveBeenCalled();
+
+    scroller.scrollTop = 275 * rowHeight;
+    reportScroll();
+    await nextTick();
+    expect(state.loadedViewRow).toBe(275);
+    scroller.scrollTop = maxScrollTop;
+    reportScroll();
+    await nextTick();
+    expect(state.loadedViewRow).toBe(400);
   } finally {
     dispose();
   }

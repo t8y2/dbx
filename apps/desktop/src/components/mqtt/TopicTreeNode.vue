@@ -56,8 +56,9 @@ function toggle() {
       </button>
       <span v-else class="w-5 shrink-0" />
 
-      <button type="button" class="min-w-0 flex-1 truncate text-left font-mono font-medium" :title="node.fullPath" @click="node.isLeaf ? emit('select', node.fullPath) : toggle()">{{ node.name }}<span v-if="!node.isLeaf" class="text-muted-foreground/70">/</span></button>
+      <button type="button" class="min-w-0 flex-1 truncate text-left font-mono font-medium" :title="node.fullPath" @click="node.isLeaf ? emit('select', node.fullPath) : toggle()">{{ node.name || "/" }}<span v-if="!node.isLeaf" class="text-muted-foreground/70">/</span></button>
 
+      <span v-if="node.messageCount != null" data-mqtt-message-count class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{{ node.messageCount }}</span>
       <span v-if="savedConfig?.alias" data-mqtt-topic-alias class="max-w-32 truncate text-xs text-muted-foreground" :title="savedConfig.alias">{{ savedConfig.alias }}</span>
       <template v-if="savedConfig">
         <span class="shrink-0 rounded border px-1 py-0.5 text-[10px] text-muted-foreground">QoS {{ savedConfig.qos === "atmostonce" ? 0 : savedConfig.qos === "atleastonce" ? 1 : 2 }}</span>

@@ -134,7 +134,7 @@ test("data reload executes before slow metadata refresh completes", async () => 
   }
 });
 
-test("table refresh reuses only current cached metadata when explicitly requested", async () => {
+test.each(["invalidated", "expired", "reconnected", "different key", "changed while preparing", "switched table", "pending edit"] as const)("explicit quick refresh reuses only current table metadata: %s", async (scenario) => {
   const restoreStorage = installMemoryStorage();
   const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
   const { loadTableMetadata, tableMetadataToDataTabMeta, invalidateTableMetadataCache } = await import("../../apps/desktop/src/lib/metadata/tableMetadataCache.ts");
@@ -162,6 +162,10 @@ test("table refresh reuses only current cached metadata when explicitly requeste
     columns.mockClear();
     indexes.mockClear();
     const reload = (intent: "refresh" | "cached-refresh") => actions.onReloadData(tabId, undefined, undefined, "id > 10", "id DESC", 50, 100, intent);
+    tab.hasPendingDataEditorDraft = true;
+    await reload("cached-refresh");
+    assert.equal(build.mock.calls.length, 0);
+    tab.hasPendingDataEditorDraft = false;
     await reload("cached-refresh");
     assert.equal(columns.mock.calls.length, 0);
     assert.equal(indexes.mock.calls.length, 0);
@@ -174,7 +178,23 @@ test("table refresh reuses only current cached metadata when explicitly requeste
     assert.equal(options.limit, 50);
     assert.equal(options.offset, 100);
 
-    invalidateTableMetadataCache(scope);
+    if (scenario === "changed while preparing" || scenario === "switched table" || scenario === "pending edit") {
+      build.mockImplementationOnce(async () => {
+        if (scenario === "changed while preparing") invalidateTableMetadataCache(scope);
+        if (scenario === "switched table") queryStore.setTableMeta(tabId, { ...tab.tableMeta!, tableName: "invoices" });
+        if (scenario === "pending edit") tab.pendingDataChangeCount = 1;
+        return "SELECT id FROM orders";
+      });
+      await reload("cached-refresh");
+      assert.equal(build.mock.calls.length, 2);
+      assert.equal(execute.mock.calls.length, 1);
+      assert.equal(tab.isExecuting, false);
+      return;
+    }
+    if (scenario === "invalidated") invalidateTableMetadataCache(scope);
+    if (scenario === "expired") tab.tableMetaUpdatedAt = Date.now() - 60_000;
+    if (scenario === "reconnected") tab.tableMetaGeneration = -1;
+    if (scenario === "different key") tab.tableMeta!.primaryKeys = [];
     columns.mockResolvedValue([id, { ...id, name: "amount", is_primary_key: false }]);
     await reload("cached-refresh");
     assert.equal(columns.mock.calls.length, 1);

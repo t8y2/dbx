@@ -1021,6 +1021,46 @@ END pkg_utils_without_replace;`;
     }
   });
 
+  it("ignores quoted and commented punctuation in PostgreSQL rule actions and preserves multiline DO", () => {
+    const rule = String.raw`create /* ) ; */ or -- (
+replace rule "x);""y" AS ON UPDATE TO app.orders
+WHERE (new.id > 0)
+DO INSTEAD (
+  INSERT INTO app.audit VALUES (new.id, concat('it''s );', $tag$);$tag$)); -- );
+  /* outer /* ); */ ; ) */
+
+  INSERT INTO app.audit VALUES (new.id, E'it\'s (;')
+)`;
+    const single = "CREATE RULE skip AS ON DELETE TO app.orders\nDO INSTEAD NOTHING";
+    const script = `${rule};\n${single};\nSELECT 1;`;
+    expect(rangeSqlTexts(executableStatementRanges(script, "postgres"))).toEqual([rule, single, "SELECT 1"]);
+    expect(statementRangeAtCursor(script, script.indexOf("concat"), "postgres")?.sql).toBe(rule);
+    expect(statementRangeAtCursor(script, script.indexOf("E'"), "postgres")?.sql).toBe(rule);
+  });
+
+  it("resumes PostgreSQL soft starts after the rule action list", () => {
+    const rule = `CREATE OR REPLACE RULE log AS ON
+INSERT TO items
+WHERE (new.id > 0)
+DO ALSO /* ) */ (
+  NOTIFY a;
+  NOTIFY b;
+)`;
+    const script = `${rule}\n-- 下一条语句\nUPDATE items SET id = 2\nSELECT 3;`;
+    expect(rangeSqlTexts(executableStatementRanges(script, "postgres"))).toEqual([rule, "UPDATE items SET id = 2", "SELECT 3"]);
+    expect(statementRangeAtCursor(script, script.indexOf("NOTIFY b"), "postgres")?.sql).toBe(rule);
+    expect(statementRangeAtCursor(script, script.indexOf("UPDATE"), "postgres")?.sql).toBe("UPDATE items SET id = 2");
+  });
+
+  it("limits PostgreSQL action grouping to CREATE RULE statements", () => {
+    const rule = "CREATE RULE r AS ON INSERT TO t DO ALSO (NOTIFY a; NOTIFY b;);";
+    expect(rangeSqlTexts(splitSqlStatementRanges(rule, "postgres"))).toEqual([rule.slice(0, -1)]);
+    for (const dialect of ["mysql", "sqlserver", "sqlite", "opengauss", undefined] as const) {
+      expect(splitSqlStatementRanges(rule, dialect)).toHaveLength(3);
+    }
+    expect(rangeSqlTexts(splitSqlStatementRanges("SELECT (1; SELECT 2; CREATE RULES x (a; b);", "postgres"))).toEqual(["SELECT (1", "SELECT 2", "CREATE RULES x (a", "b)"]);
+  });
+
   it("does not treat PostgreSQL dollar-quoted routines as Oracle-style bodies", () => {
     const functionSql = `CREATE OR REPLACE FUNCTION dbx_issue_8979_pg() RETURNS int AS $$
 BEGIN

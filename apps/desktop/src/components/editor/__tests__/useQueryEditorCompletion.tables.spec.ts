@@ -347,4 +347,13 @@ describe("default-owner table completion (#7611)", () => {
     named.props.schema = "AA";
     expect(await named.suggest("SELECT * FROM customer")).toHaveLength(2);
   });
+
+  it.each(["cached", "remote", "mixed"])("prefers an exact owner when AA and quoted aa share %s metadata without quote flags", async (origin) => {
+    const lower = { ...current, schema: "aa", applyName: '"aa".CUSTOMER_INFO' };
+    const local = origin === "cached" ? [lower, current, other] : origin === "mixed" ? [current] : [];
+    const { list, suggest, accept } = editor("oracle", local, [], 0, "AA");
+    if (origin !== "cached") list.mockResolvedValue(origin === "mixed" ? [lower, other] : [current, lower, other]);
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO"]);
+    expect(await accept("SELECT * FROM customer")).toBe("SELECT * FROM CUSTOMER_INFO");
+  });
 });

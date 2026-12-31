@@ -52,3 +52,9 @@ describe("local table completion ranking", () => {
     expect(lookup("c", "db", "", 2, "app", "external").map((t) => t.name)).toEqual(["abc"]);
   });
 });
+
+it("keeps Oracle owners differing only in case in unqualified table candidates", () => {
+  const { lookupLocalCompletionTables: lookup } = completion([table("CUSTOMER_INFO", { schema: "aa" }), table("CUSTOMER_INFO", { schema: "AA" }), table("CUSTOMER_INFO", { schema: "AA" })]);
+  expect(lookup("c", "db", "customer").map((item) => item.schema)).toEqual(["aa", "AA"]);
+  expect(lookup("c", "db", "customer", 200, "Aa")).toHaveLength(1);
+});

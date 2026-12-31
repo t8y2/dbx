@@ -113,7 +113,7 @@ func (e *sqlEditor) runCurrent() {
 	}
 	sql, start, ok := e.current()
 	if !ok {
-		e.tab.workspace.toaster.Show("There is no executable statement at the cursor.", "", ui.ToastDefault)
+		e.tab.workspace.toaster.Show(tr("There is no executable statement at the cursor."), "", ui.ToastDefault)
 		return
 	}
 	e.run(sql, start)

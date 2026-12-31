@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -169,12 +168,12 @@ func (g *safetyGate) declare() {
 	switch g.shown {
 	case blockedQuestion:
 		title, action = "Interactive DDL execution blocked", ""
-		message = fmt.Sprintf("“Block interactive DDL execution (mistake guard)” is enabled and blocked the %s statement. To proceed, disable this guardrail in Settings → Editor.", strings.Join(g.questions.Blocked, ", "))
+		message = trf("“Block interactive DDL execution (mistake guard)” is enabled and blocked the %s statement. To proceed, disable this guardrail in Settings → Editor.", strings.Join(g.questions.Blocked, ", "))
 		details = blockDDLScope
 	case unlockQuestion:
 		title, action = "Unlock writes", "Unlock writes"
 		message = "This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off."
-		details = fmt.Sprintf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, g.source)
+		details = trf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, tr(g.source))
 	case productionQuestion:
 		title, action = "Confirm production write", "Execute in production"
 		message = "This operation changes a production database and requires explicit confirmation."
@@ -182,19 +181,19 @@ func (g *safetyGate) declare() {
 		if database == "" {
 			database = "-"
 		}
-		details = fmt.Sprintf("Connection: %s\nDatabase: %s\nSource: %s", name, database, g.source)
+		details = trf("Connection: %s\nDatabase: %s\nSource: %s", name, database, tr(g.source))
 	}
 	cancelID, agreeID := dialogPart(title, "cancel"), dialogPart(title, "agree")
-	question := dialog{title: title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID, stays: g.shown == dangerQuestion}
+	question := dialog{title: tr(title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID, stays: g.shown == dangerQuestion}
 	if action == "" || g.confirmed {
 		question.focus = cancelID
 	}
 	agreed, cancelled, settings := false, false, false
 	dismissed, closed := question.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
-			ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if details != "" {
-				ui.Wrap(details).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Wrap(tr(details)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			}
 			if g.shown == unlockQuestion {
 				declareUnlockDuration(&g.unlock)
@@ -203,20 +202,20 @@ func (g *safetyGate) declare() {
 			if g.shown == dangerQuestion {
 				ui.Row().FillWidth().MinHeight(38).PadX(12).PadY(8).Gap(16).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 					const label = "Do not ask again for dangerous SQL (all connections)"
-					ui.Wrap(label).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Basis(0).Grow(1)
-					ui.Switch(&g.quiet, "").Label(label).Size(32, 18)
+					ui.Wrap(tr(label)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Basis(0).Grow(1)
+					ui.Switch(&g.quiet, "").Label(tr(label)).Size(32, 18)
 				})
 			}
 		})
 	}, func() {
 		ui.Spacer()
 		if action == "" {
-			settings = textButton("Open Editor Settings", outlineButton, nil).Clicked()
-			cancelled = settings || textButton("Close", primaryButton, nil).Hit(cancelID, "Close").Clicked()
+			settings = textButton(tr("Open Editor Settings"), outlineButton, nil).Clicked()
+			cancelled = settings || textButton(tr("Close"), primaryButton, nil).Hit(cancelID, tr("Close")).Clicked()
 			return
 		}
-		cancelled = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		agreed = enabled(textButton(action, dangerButton, nil).Hit(agreeID, action), !g.unlocking).Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		agreed = enabled(textButton(tr(action), dangerButton, nil).Hit(agreeID, tr(action)), !g.unlocking).Clicked()
 	})
 	if g.focus {
 		g.focus = false
@@ -240,9 +239,9 @@ func (g *safetyGate) declare() {
 // declareUnlockDuration asks for how many seconds writes are to be allowed.
 func declareUnlockDuration(seconds *int) {
 	ui.Column().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Start).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-		ui.Text("Allow writes for").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
-		ui.Radio(seconds, 60, "1 minute").FontSize(14).Height(20)
-		ui.Radio(seconds, 300, "5 minutes").FontSize(14).Height(20)
+		ui.Text(tr("Allow writes for")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Radio(seconds, 60, tr("1 minute")).FontSize(14).Height(20)
+		ui.Radio(seconds, 300, tr("5 minutes")).FontSize(14).Height(20)
 	})
 }
 
@@ -275,14 +274,14 @@ func (p *sqlPreview) declare() {
 	ui.Column().FillWidth().Gap(4).Children(func() {
 		ui.Row().FillWidth().Gap(2).Children(func() {
 			ui.Spacer()
-			copying := toolButton{icon: &lucide.Copy, label: "Copy full text", tip: "Copy full text", color: mutedInk, hover: muted}
+			copying := toolButton{icon: &lucide.Copy, label: "Copy full text", tip: tr("Copy full text"), color: mutedInk, hover: muted}
 			if p.copied {
 				copying.icon, copying.color = &lucide.Check, succeededFill
 			}
 			if copying.clicked() {
 				p.copied = app.SetClipboardText(p.view.Document.String()) == nil
 			}
-			wrapping := toolButton{icon: &EditorWrapText, label: "Toggle word wrap", tip: "Toggle word wrap", color: mutedInk, hover: muted}
+			wrapping := toolButton{icon: &EditorWrapText, label: "Toggle word wrap", tip: tr("Toggle word wrap"), color: mutedInk, hover: muted}
 			if p.view.Snapshot.Wrap {
 				wrapping.color, wrapping.background = ink, accent
 			}

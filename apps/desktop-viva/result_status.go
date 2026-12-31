@@ -43,22 +43,22 @@ func (p *resultPane) declareStatus(r *statementResult) {
 		facts.Height(24)
 	}
 	facts.Children(func() {
-		quiet := func(text string) { ui.Text(text).FontSize(12).Color(mutedInk) }
+		quiet := func(text string) { ui.Text(tr(text)).FontSize(12).Color(mutedInk) }
 		ui.Row().Shrink(0).Gap(3).Items(ui.Center).Children(func() {
 			word := "Total"
 			if r.result.Truncated {
 				word = "Loaded"
 			}
-			quiet(fmt.Sprintf("%s %d rows", word, len(r.result.Rows)))
+			quiet(trf(word+" %d rows", len(r.result.Rows)))
 			p.declareTotal(r)
 		})
-		quiet(fmt.Sprintf("%d columns", len(r.result.Columns)))
+		quiet(trf("%d columns", len(r.result.Columns)))
 		if r.result.Truncated {
-			ui.Text("(truncated)").FontSize(12).Color(warning)
+			ui.Text(tr("(truncated)")).FontSize(12).Color(warning)
 		}
 		quiet(duration(r.result.ExecutionMS))
 		if pending := r.grid.set.pending(); pending > 0 {
-			ui.Text(fmt.Sprintf("%d pending", pending)).FontSize(12).Color(ink)
+			ui.Text(trf("%d pending", pending)).FontSize(12).Color(ink)
 		}
 		sql := strings.Join(strings.Fields(r.ExecutedSQL), " ")
 		prefix := ""
@@ -66,12 +66,12 @@ func (p *resultPane) declareStatus(r *statementResult) {
 			prefix = "Current page SQL: "
 		}
 		page := ui.CurrentPage()
-		shown := ui.ButtonBase("Copy SQL").Basis(0).Grow(1).Tooltip(r.ExecutedSQL).Children(func() {
-			ui.Text(prefix + sql).FontSize(12).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
+		shown := ui.ButtonBase(tr("Copy SQL")).Basis(0).Grow(1).Tooltip(r.ExecutedSQL).Children(func() {
+			ui.Text(tr(prefix) + sql).FontSize(12).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
 		})
 		if shown.Clicked() {
 			_ = page.WriteClipboardText(r.ExecutedSQL)
-			p.say("Copied")
+			p.say(tr("Copied"))
 		}
 		if !p.tight {
 			controls()
@@ -86,7 +86,7 @@ func duration(ms float64) string {
 	if ms <= 0 {
 		return "—"
 	}
-	return strconv.FormatFloat(ms, 'f', -1, 64) + " ms"
+	return trf("%s ms", strconv.FormatFloat(ms, 'f', -1, 64))
 }
 
 // declareTotal is the size of the whole result, which a press counts.
@@ -102,12 +102,12 @@ func (p *resultPane) declareTotal(r *statementResult) {
 	case r.counts:
 		text = "(counting...)"
 	case r.counted:
-		text = fmt.Sprintf("(%d total)", r.total)
+		text = trf("(%d total)", r.total)
 	}
 	faded := mutedInk
 	faded.Alpha = 0.7
-	total := ui.ButtonBase("Count total rows").Disabled(r.counts).Tooltip("Count total rows").Children(func() {
-		ui.Text(text).FontSize(12).Color(faded).DrawOver(func(d *ui.DrawContext) {
+	total := ui.ButtonBase(tr("Count total rows")).Disabled(r.counts).Tooltip(tr("Count total rows")).Children(func() {
+		ui.Text(tr(text)).FontSize(12).Color(faded).DrawOver(func(d *ui.DrawContext) {
 			line := d.Rect
 			line.Y += line.Height - 1
 			line.Height = 1
@@ -127,8 +127,8 @@ func (p *resultPane) declareStatistics(r *statementResult) {
 		return
 	}
 	values := statistics.values()
-	chosen := metricNames[p.metric] + ": " + values[p.metric]
-	trigger := ui.ButtonBase("Selection statistics").Height(20).MaxWidth(144).Shrink(0).PadX(6).Gap(4).Radius(4).Items(ui.Center).
+	chosen := tr(metricNames[p.metric]) + ": " + values[p.metric]
+	trigger := ui.ButtonBase(tr("Selection statistics")).Height(20).MaxWidth(144).Shrink(0).PadX(6).Gap(4).Radius(4).Items(ui.Center).
 		Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Icon(lucide.Sigma).Size(12, 12).Color(mutedInk)
 		ui.Text(chosen).FontSize(12).FontFace(gridFace).Color(mutedInk).Ellipsis()
@@ -140,21 +140,21 @@ func (p *resultPane) declareStatistics(r *statementResult) {
 	page := ui.CurrentPage()
 	ui.Popover(trigger, &p.pages.metrics, ui.PopoverSpec{Width: 256, Side: ui.PopoverTop, Align: ui.End, Padding: 8}, func() {
 		ui.Row().FillWidth().PadX(8).PadBottom(8).PadTop(4).Gap(12).Items(ui.Center).Children(func() {
-			ui.Text("Status bar metric").FontSize(12).Color(mutedInk)
-			ui.Select(&p.metric, metricIndexes, func(i int) string { return metricNames[i] }).Small().Basis(0).Grow(1)
+			ui.Text(tr("Status bar metric")).FontSize(12).Color(mutedInk)
+			ui.Select(&p.metric, metricIndexes, func(i int) string { return tr(metricNames[i]) }).Small().Basis(0).Grow(1)
 		})
 		rule()
 		for i, name := range metricNames {
 			ui.KeyInt(i)
-			row := ui.ButtonBase("Copy Value: " + name).FillWidth().PadX(8).PadY(6).Radius(4).Items(ui.Center).
+			row := ui.ButtonBase(trf("Copy Value: %s", tr(name))).FillWidth().PadX(8).PadY(6).Radius(4).Items(ui.Center).
 				Hover(ui.Look{}.Background(accent)).Children(func() {
-				ui.Text(name).FontSize(12).Color(mutedInk)
+				ui.Text(tr(name)).FontSize(12).Color(mutedInk)
 				ui.Spacer()
 				ui.Text(values[i]).FontSize(12).FontFace(gridFace).Weight(gfx.WeightMedium)
 			})
 			if row.Clicked() {
 				_ = page.WriteClipboardText(values[i])
-				p.say("Copied")
+				p.say(tr("Copied"))
 			}
 		}
 	})
@@ -165,14 +165,14 @@ func (p *resultPane) declarePager(r *statementResult) {
 	idle := !p.loading && !p.saving
 	if r.loaded {
 		p.declareLocalPages(r)
-		ui.Text("all loaded").FontSize(12).Color(mutedInk).Shrink(0)
+		ui.Text(tr("all loaded")).FontSize(12).Color(mutedInk).Shrink(0)
 		p.declareLoadAll(r)
 		return
 	}
 	last, known := r.lastPage()
 	roomy := p.width == 0 || p.width > 440
 	if known && roomy {
-		ui.Text(fmt.Sprintf("%d pages", last)).FontSize(12).Color(mutedInk).Shrink(0)
+		ui.Text(trf("%d pages", last)).FontSize(12).Color(mutedInk).Shrink(0)
 	}
 	if roomy {
 		p.declarePageSize(r)
@@ -194,7 +194,7 @@ func (p *resultPane) declarePager(r *statementResult) {
 			pages.number.SetText(strconv.Itoa(number))
 		}
 		pages.number.Alignment = gfx.AlignCenter
-		field := ui.TextField(&pages.number, "Go to page", "").Width(56).Height(20).Radius(6).PadX(4).FontSize(12).FontFace(gridFace)
+		field := ui.TextField(&pages.number, tr("Go to page"), "").Width(56).Height(20).Radius(6).PadX(4).FontSize(12).FontFace(gridFace)
 		if field.Submitted() {
 			if wanted, err := strconv.Atoi(strings.TrimSpace(pages.number.Text())); err == nil && wanted > 0 {
 				p.goTo(wanted)
@@ -252,7 +252,7 @@ func (p *resultPane) declareLocalPages(r *statementResult) {
 		if stepButton("Previous page", lucide.ChevronLeft, idle && page > 0).Clicked() {
 			show(page - 1)
 		}
-		ui.Text(fmt.Sprintf("Local %d/%d", page+1, pages)).FontSize(12).FontFace(gridFace).Color(mutedInk)
+		ui.Text(trf("Local %d/%d", page+1, pages)).FontSize(12).FontFace(gridFace).Color(mutedInk)
 		if stepButton("Next page", lucide.ChevronRight, idle && page < pages-1).Clicked() {
 			show(page + 1)
 		}
@@ -263,13 +263,13 @@ func (p *resultPane) declareLocalPages(r *statementResult) {
 }
 
 func (p *resultPane) declareLoadAll(r *statementResult) {
-	if stepButton("Load all", lucide.ChevronsDown, r.canLoadAll() && !p.loading && !p.saving).Tooltip("Load all").Clicked() {
+	if stepButton("Load all", lucide.ChevronsDown, r.canLoadAll() && !p.loading && !p.saving).Tooltip(tr("Load all")).Clicked() {
 		p.loadAll()
 	}
 }
 
 func stepButton(label string, icon gfx.Icon, enabled bool) ui.Box {
-	return ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
+	return ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
 		Hover(ui.Look{}.Background(accent)).Disabled(!enabled).Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(faint(mutedInk, enabled))
 	})
@@ -278,15 +278,15 @@ func stepButton(label string, icon gfx.Icon, enabled bool) ui.Box {
 var pageSizes = []int{50, 100, 500, 1000}
 
 func sizeButton(label string, tint ui.Color) ui.Box {
-	return ui.ButtonBase(label).Basis(0).Grow(1).Height(28).Radius(6).Center().Focus(focusLook()).
-		Children(func() { ui.Text(label).FontSize(12).Color(tint) })
+	return ui.ButtonBase(tr(label)).Basis(0).Grow(1).Height(28).Radius(6).Center().Focus(focusLook()).
+		Children(func() { ui.Text(tr(label)).FontSize(12).Color(tint) })
 }
 
 func (p *resultPane) declarePageSize(r *statementResult) {
 	pages := &p.pages
-	trigger := ui.ButtonBase("Rows per page").Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
+	trigger := ui.ButtonBase(tr("Rows per page")).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
 		Hover(ui.Look{}.Background(accent)).Children(func() {
-		ui.Text(strconv.Itoa(r.page.Size) + " rows").FontSize(12).Color(mutedInk)
+		ui.Text(trf("%s rows", strconv.Itoa(r.page.Size))).FontSize(12).Color(mutedInk)
 		ui.Icon(ChevronDown).Size(12, 12).Color(faint(mutedInk, false))
 	})
 	if trigger.Clicked() {
@@ -300,22 +300,22 @@ func (p *resultPane) declarePageSize(r *statementResult) {
 	ui.Popover(trigger, &pages.sizes, ui.PopoverSpec{Width: 208, Side: ui.PopoverTop, Align: ui.End, Padding: 4}, func() {
 		for _, size := range pageSizes {
 			ui.KeyInt(size)
-			label := fmt.Sprintf("%d rows", size)
-			if ui.ButtonBase(label).FillWidth().Height(28).PadX(8).Radius(4).Items(ui.Center).Justify(ui.Start).
-				Hover(ui.Look{}.Background(accent)).Children(func() { ui.Text(label).FontSize(14) }).Clicked() {
+			label := trf("%d rows", size)
+			if ui.ButtonBase(tr(label)).FillWidth().Height(28).PadX(8).Radius(4).Items(ui.Center).Justify(ui.Start).
+				Hover(ui.Look{}.Background(accent)).Children(func() { ui.Text(tr(label)).FontSize(14) }).Clicked() {
 				apply(size)
 			}
 		}
 		rule()
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
-			ui.Text("Custom rows").FontSize(12).Weight(gfx.WeightMedium)
-			ui.Text(fmt.Sprintf("Current: %d · Default: %d", r.page.Size, p.tab.pageSize())).FontSize(11).Color(mutedInk)
+			ui.Text(tr("Custom rows")).FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(trf("Current: %d · Default: %d", r.page.Size, p.tab.pageSize())).FontSize(11).Color(mutedInk)
 			custom := func() {
 				if size, err := strconv.Atoi(strings.TrimSpace(pages.size.Text())); err == nil {
 					apply(size)
 				}
 			}
-			if ui.TextField(&pages.size, "Custom rows", "").FillWidth().Height(28).FontSize(14).Submitted() {
+			if ui.TextField(&pages.size, tr("Custom rows"), "").FillWidth().Height(28).FontSize(14).Submitted() {
 				custom()
 			}
 			ui.Row().FillWidth().Gap(6).MarginTop(4).Children(func() {

@@ -62,13 +62,13 @@ func (s *sidebar) declareSticky() {
 		n := row.node
 		ui.KeyInt(n.id)
 		box := ui.Row().Absolute().Left(0).Top(sticky.top).WidthPercent(100).Height(treeRowHeight).Items(ui.Center).
-			PadLeft(7+float32(row.depth)*treeIndent).PadRight(8).Hit(ui.ID(), n.label)
+			PadLeft(7+float32(row.depth)*treeIndent).PadRight(8).Hit(ui.ID(), n.shown())
 		box.Draw(func(d *ui.DrawContext) {
 			d.Canvas.Fill(d.Rect, chrome)
 			s.paintRow(d.Canvas, d.Rect, sticky.row, ui.TreeHighlight{Selected: n == s.selected, Hovered: d.State.Hovered})
 		})
 		box.Children(func() {
-			chevron := ui.ButtonBase("Collapse "+n.label).Size(14, 16).Shrink(0).TabStop(false)
+			chevron := ui.ButtonBase(trf("Collapse %s", n.shown())).Size(14, 16).Shrink(0).TabStop(false)
 			chevron.Children(func() { ui.Icon(ChevronDown).Size(14, 14).Shrink(0).Color(mutedInk) })
 			ui.Row().Width(7).Shrink(0)
 			s.declareContent(row)

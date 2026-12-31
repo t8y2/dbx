@@ -129,7 +129,7 @@ func (w *workspace) declareFormatterSettings() {
 	p := &w.settings
 	set, form := &p.draft.Formatter, &p.formatter
 	ui.Row().Children(func() {
-		if textButton("Restore defaults", outlineButton, &lucide.RotateCcw).Clicked() {
+		if textButton(tr("Restore defaults"), outlineButton, &lucide.RotateCcw).Clicked() {
 			p.reset()
 		}
 	})
@@ -146,7 +146,7 @@ func (w *workspace) declareFormatterSettings() {
 					label string
 					tabs  bool
 				}{{"Spaces", false}, {"Tabs", true}} {
-					button := textButton(choice.label, outlineButton, nil).Basis(0).Grow(1).Justify(ui.Center)
+					button := textButton(tr(choice.label), outlineButton, nil).Basis(0).Grow(1).Justify(ui.Center)
 					if set.option("useTabs") == choice.tabs {
 						button.Background(primaryInk.WithAlpha(0.1)).Border(1, primaryInk.WithAlpha(0.4))
 					}
@@ -172,7 +172,7 @@ func (w *workspace) declareFormatterSettings() {
 	})
 	settingRow(func() {
 		settingField("Expression width", func() {
-			ui.TextField(&form.width, "Expression width", "").FillWidth().Height(32).FontSize(14)
+			ui.TextField(&form.width, tr("Expression width"), "").FillWidth().Height(32).FontSize(14)
 			if width, err := strconv.Atoi(strings.TrimSpace(form.width)); err == nil && width >= 20 && width <= 500 {
 				*set = set.with("expressionWidth", float64(width))
 			}
@@ -204,7 +204,7 @@ func (p *settingsPage) declareFormatterRules() {
 		ui.Spacer()
 		set.change("customRulesEnabled", label)
 	})
-	ui.Wrap("Uses custom rule layout while enabled; disabling restores the selected base layout. Procedure blocks keep base formatting; select standalone SQL inside them to apply these rules.").
+	ui.Wrap(tr("Uses custom rule layout while enabled; disabling restores the selected base layout. Procedure blocks keep base formatting; select standalone SQL inside them to apply these rules.")).
 		FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	if set.option("customRulesEnabled") == false {
 		return
@@ -251,7 +251,7 @@ func unfold(label string, open *bool) bool {
 	}
 	ui.DisclosureBase(open, label).Height(20).Gap(4).Items(ui.Center).Justify(ui.Start).Radius(4).Focus(focusLook()).Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(ink)
-		ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 	})
 	return *open
 }
@@ -282,14 +282,14 @@ func selectChoice(label string, value *string, choices []settingChoice) ui.Box {
 	for i, choice := range choices {
 		values[i], names[choice.value] = choice.value, choice.label
 	}
-	return ui.Select(value, values, func(value string) string { return names[value] }).Label(label).Height(32).Shrink(0)
+	return ui.Select(value, values, func(value string) string { return tr(names[value]) }).Label(tr(label)).Height(32).Shrink(0)
 }
 
 func (r *rawSetting) number(name, label string, choices []int) {
 	value := int(r.option(name).(float64))
 	ui.Key(name)
 	settingField(label, func() {
-		if ui.Select(&value, choices, strconv.Itoa).Label(label).Height(32).FillWidth().Changed() {
+		if ui.Select(&value, choices, strconv.Itoa).Label(tr(label)).Height(32).FillWidth().Changed() {
 			*r = r.with(name, float64(value))
 		}
 	})
@@ -336,24 +336,26 @@ func (p *formatterPreview) declare(w *workspace, formatter rawSetting) {
 	}
 	p.sample.formatter = formatter
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		ui.Text("Formatting preview").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("Formatting preview")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 		ui.Spacer()
 		settingLabel("Dialect")
 		selectChoice("Dialect", &p.sample.dialect, dialectChoices).Width(144)
 	})
-	ui.TextArea(&p.sample.sql, "Preview SQL", "").FillWidth().Height(148).FontSize(14).Mono()
-	note := func(text string, color ui.Color) { ui.Wrap(text).FontSize(14).LineHeight(20).Color(color).FillWidth() }
+	ui.TextArea(&p.sample.sql, tr("Preview SQL"), "").FillWidth().Height(148).FontSize(14).Mono()
+	note := func(text string, color ui.Color) {
+		ui.Wrap(tr(text)).FontSize(14).LineHeight(20).Color(color).FillWidth()
+	}
 	if p.problem != "" {
-		note("Could not format preview: "+p.problem, danger)
+		note(trf("Could not format preview: %s", p.problem), danger)
 		if p.result.view != nil {
-			note("Showing the last successful result. Fix the SQL to refresh the preview.", warning)
+			note(tr("Showing the last successful result. Fix the SQL to refresh the preview."), warning)
 		}
 	}
 	if p.fallback {
-		note(rulesNotApplied, warning)
+		note(tr(rulesNotApplied), warning)
 	}
 	if p.call.slow() {
-		note("Updating preview…", mutedInk)
+		note(tr("Updating preview…"), mutedInk)
 	}
 	if p.result.view != nil {
 		p.result.declareText(false, 256)

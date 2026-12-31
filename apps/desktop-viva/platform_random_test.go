@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/language"
 )
 
 // Presses what a new user can press, at random, in a window without connections: each part
@@ -58,7 +60,7 @@ func pressAtRandom(t *testing.T, library string, seed uint64, connections []json
 	var path []string
 	defer func() {
 		if failure := recover(); failure != nil {
-			t.Errorf("seed %d: %v after %q\n%s", seed, failure, path[max(0, len(path)-8):], debug.Stack())
+			t.Errorf("seed %d in %s: %v after %q\n%s", seed, language.Code(), failure, path[max(0, len(path)-8):], debug.Stack())
 		}
 	}()
 	state := t.TempDir()
@@ -72,6 +74,15 @@ func pressAtRandom(t *testing.T, library string, seed uint64, connections []json
 	if err := w.restore(state, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Two texts can be the same word in another language, and most are longer than in English.
+	code := "en"
+	if seed%2 == 1 {
+		code = language.Languages[seed/2%uint64(len(language.Languages))].Code
+	}
+	if err := speak(code); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = speak("en") }()
 	prepare(w)
 	canvas := &gfx.Canvas{}
 	driver := openWindow(t, w, canvas)
@@ -88,7 +99,7 @@ func pressAtRandom(t *testing.T, library string, seed uint64, connections []json
 		name := fmt.Sprintf("%.0f,%.0f", x, y)
 		if hits := canvas.Hits(); len(hits) > 0 && random.IntN(4) > 0 {
 			hit := hits[random.IntN(len(hits))]
-			if slices.Contains(leavesTheWindow, hit.Label) {
+			if slices.ContainsFunc(leavesTheWindow, func(label string) bool { return hit.Label == label || hit.Label == tr(label) }) {
 				continue
 			}
 			name, x, y = hit.Label, hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2

@@ -37,9 +37,9 @@ const (
 var parameterKinds = []parameterKind{stringParameter, numberParameter, booleanParameter, nullParameter, rawParameter}
 
 func (kind parameterKind) label() string {
-	return map[parameterKind]string{
+	return tr(map[parameterKind]string{
 		stringParameter: "String", numberParameter: "Number", booleanParameter: "Boolean", nullParameter: "NULL", rawParameter: "Raw SQL",
-	}[kind]
+	}[kind])
 }
 
 type parameterValue struct {
@@ -126,7 +126,7 @@ func (d *parameterDialog) ask(tab *queryTab, at target, sql, script string, proc
 			switch {
 			case strings.TrimSpace(d.request.SQL) == "":
 				d.asking = false
-				w.toaster.Show("There is no executable statement at the cursor.", "", ui.ToastDefault)
+				w.toaster.Show(tr("There is no executable statement at the cursor."), "", ui.ToastDefault)
 			case len(reply.Parameters) == 0:
 				d.asking = false
 				proceed(d.request.SQL)
@@ -227,17 +227,17 @@ func (d *parameterDialog) declare() {
 	ui.Part("first value")
 	first := ui.ID()
 	var ignored, cancelled, executed bool
-	dismissed, closed := dialog{title: "SQL Parameters", icon: &EditorBraces, calm: true, width: 720, focus: first}.declare(func() {
+	dismissed, closed := dialog{title: tr("SQL Parameters"), icon: &EditorBraces, calm: true, width: 720, focus: first}.declare(func() {
 		ui.Column().FillWidth().Gap(16).PadBottom(16).Children(func() {
 			d.declareActions()
 			if d.quoted {
-				ui.Checkbox(&d.request.PreserveQuoted, "Keep template placeholders inside SQL strings").FontSize(12)
+				ui.Checkbox(&d.request.PreserveQuoted, tr("Keep template placeholders inside SQL strings")).FontSize(12)
 			}
 			if len(d.parameters) > 0 {
 				executed = d.declareTable(first)
 			}
 			ui.Column().FillWidth().Gap(8).Children(func() {
-				ui.Text("SQL Preview").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+				ui.Text(tr("SQL Preview")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 				if d.preview.view != nil {
 					d.preview.declareText(false, 192)
 				}
@@ -245,16 +245,16 @@ func (d *parameterDialog) declare() {
 		})
 	}, func() {
 		ui.Spacer()
-		ignored = textButton("Ignore", outlineButton, nil).Clicked()
-		cancelled = textButton("Cancel", outlineButton, nil).Clicked()
-		if textButton("Copy", outlineButton, &lucide.Copy).Clicked() {
+		ignored = textButton(tr("Ignore"), outlineButton, nil).Clicked()
+		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		if textButton(tr("Copy"), outlineButton, &lucide.Copy).Clicked() {
 			if err := ui.SetClipboardText(d.filled); err != nil {
-				d.tab.workspace.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
+				d.tab.workspace.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 			} else {
-				d.tab.workspace.toaster.Show("Copied", "", ui.ToastDefault)
+				d.tab.workspace.toaster.Show(tr("Copied"), "", ui.ToastDefault)
 			}
 		}
-		executed = textButton("Execute", primaryButton, nil).Clicked() || executed
+		executed = textButton(tr("Execute"), primaryButton, nil).Clicked() || executed
 	})
 	switch {
 	case ignored:
@@ -271,12 +271,12 @@ func (d *parameterDialog) declare() {
 
 func (d *parameterDialog) declareActions() {
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		ui.Wrap("Fill values for SQL template placeholders. DBX replaces them before executing the SQL.").
+		ui.Wrap(tr("Fill values for SQL template placeholders. DBX replaces them before executing the SQL.")).
 			FontSize(14).LineHeight(20).Color(mutedInk).Basis(0).Grow(1)
 		small := func(label string) bool {
-			button := ui.ButtonBase(label).Height(28).PadX(10).Shrink(0).Radius(6).Border(1, hairline).Background(raised).Center().
+			button := ui.ButtonBase(tr(label)).Height(28).PadX(10).Shrink(0).Radius(6).Border(1, hairline).Background(raised).Center().
 				Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-			button.Children(func() { ui.Text(label).FontSize(13).Weight(gfx.WeightMedium).Color(ink) })
+			button.Children(func() { ui.Text(tr(label)).FontSize(13).Weight(gfx.WeightMedium).Color(ink) })
 			return button.Clicked()
 		}
 		if small("Clear Values") {
@@ -308,7 +308,7 @@ func (d *parameterDialog) declareTable(first gfx.ID) (executed bool) {
 				width, grow float32
 			}{{"Parameter", 140, 1}, {"Syntax", 112, 0}, {"Type", 140, 0}, {"Value", 180, 1.5}} {
 				column(head.width, head.grow).Children(func() {
-					ui.Text(head.name).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+					ui.Text(tr(head.name)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 				})
 			}
 		})
@@ -322,7 +322,7 @@ func (d *parameterDialog) declareTable(first gfx.ID) (executed bool) {
 				if parameter.Collection {
 					syntax = "<foreach>"
 				}
-				column(112, 0).Children(func() { ui.Text(syntax).FontSize(11).Mono().Color(mutedInk) })
+				column(112, 0).Children(func() { ui.Text(tr(syntax)).FontSize(11).Mono().Color(mutedInk) })
 				column(140, 0).PadRight(8).Children(func() {
 					before := value.Kind
 					ui.Select(&value.Kind, parameterKinds, parameterKind.label).Small().Width(100)
@@ -344,7 +344,7 @@ func (d *parameterDialog) declareTable(first gfx.ID) (executed bool) {
 					if i == 0 {
 						options = append(options, ui.WithID(first))
 					}
-					field := ui.TextField(&value.Value, "Value of "+parameter.Name, placeholder, options...).
+					field := ui.TextField(&value.Value, trf("Value of %s", parameter.Name), tr(placeholder), options...).
 						FontSize(12).Mono().Height(32).Basis(0).Grow(1).Disabled(value.Kind == nullParameter)
 					executed = field.Submitted() || executed
 					d.declareHistory(parameter.Key, value)

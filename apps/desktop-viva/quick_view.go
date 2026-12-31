@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,7 +87,7 @@ func (q *quickOpen) declare(w *workspace) {
 			}
 		})
 		q.declareFooter(len(items))
-		shut := ui.ButtonBase("Close").Hit(closing, "Close").Absolute().Top(8).Right(8).Size(28, 28).Center().Radius(6).
+		shut := ui.ButtonBase(tr("Close")).Hit(closing, tr("Close")).Absolute().Top(8).Right(8).Size(28, 28).Center().Radius(6).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		shut.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
 	})
@@ -114,7 +113,7 @@ func (q *quickOpen) declareField(count int) (submitted bool) {
 	ui.Row().FillWidth().Height(56).Shrink(0).PadX(16).Gap(12).Items(ui.Center).PadBottom(1).Draw(drawLineBelow).Children(func() {
 		ui.Icon(lucide.Command).Size(20, 20).Color(mutedInk)
 		hint := "Search objects, fields, comments, SQL files, or commands…"
-		field := ui.TextFieldBase(&q.field, hint, hint).AutoFocus().Basis(0).Grow(1).Height(32).MarginRight(36).FontSize(14).PlaceholderColor(mutedInk)
+		field := ui.TextFieldBase(&q.field, tr(hint), tr(hint)).AutoFocus().Basis(0).Grow(1).Height(32).MarginRight(36).FontSize(14).PlaceholderColor(mutedInk)
 		field.OnKey(listKeys(func(step int) { q.at, q.reveal = min(max(q.at+step, 0), max(count-1, 0)), true }))
 		for i := range quickCategories {
 			if field.Shortcut(ui.Primary, strconv.Itoa(int(i)+1)) {
@@ -135,10 +134,10 @@ func (q *quickOpen) declareHints() {
 	}
 	ui.Row().FillWidth().Height(33).Shrink(0).PadX(16).Gap(6).Items(ui.Center).PadBottom(1).Draw(drawLineBelow).Children(func() {
 		if len(filters) == 0 {
-			ui.Text("Supports kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files").FontSize(12).Color(mutedInk).Ellipsis()
+			ui.Text(tr("Supports kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files")).FontSize(12).Color(mutedInk).Ellipsis()
 			return
 		}
-		ui.Text("Filters").FontSize(12).Color(mutedInk).MarginRight(4)
+		ui.Text(tr("Filters")).FontSize(12).Color(mutedInk).MarginRight(4)
 		for i, filter := range filters {
 			ui.KeyInt(i)
 			ui.Row().Height(20).PadX(8).Items(ui.Center).Radius(10).Background(muted).Children(func() {
@@ -154,7 +153,7 @@ func (q *quickOpen) declareCategories() {
 			ui.KeyInt(i)
 			active := q.category == quickCategory(i)
 			tint, count := mutedInk, muted
-			button := ui.ButtonBase(category.label).Height(29).Shrink(0).PadX(10).Gap(6).Items(ui.Center).Radius(6)
+			button := ui.ButtonBase(tr(category.label)).Height(29).Shrink(0).PadX(10).Gap(6).Items(ui.Center).Radius(6)
 			if active {
 				tint, count = paper, paper.WithAlpha(0.15)
 				button.Background(ink)
@@ -163,7 +162,7 @@ func (q *quickOpen) declareCategories() {
 			}
 			button.Children(func() {
 				ui.Icon(category.icon).Size(14, 14).Color(tint)
-				ui.Text(category.label).FontSize(12).Color(tint)
+				ui.Text(tr(category.label)).FontSize(12).Color(tint)
 				ui.Row().Height(17).PadX(6).Items(ui.Center).Radius(8.5).Background(count).Children(func() {
 					ui.Text(strconv.Itoa(q.counts[i])).FontSize(10).Color(tint)
 				})
@@ -189,9 +188,9 @@ func quickHint(key, does string, size float32) {
 			height, pad = 22, 8
 		}
 		ui.Row().Height(height).PadX(pad).Items(ui.Center).Radius(4).Background(muted).Children(func() {
-			ui.Text(key).FontSize(size).Mono().Color(mutedInk)
+			ui.Text(tr(key)).FontSize(size).Mono().Color(mutedInk)
 		})
-		ui.Text(does).FontSize(size).Color(mutedInk)
+		ui.Text(tr(does)).FontSize(size).Color(mutedInk)
 	})
 }
 
@@ -216,11 +215,11 @@ func (q *quickOpen) declareScope(w *workspace) {
 		}
 		ui.Select(&q.scope, choices, func(id string) string {
 			if id == "" {
-				return "All connections"
+				return tr("All connections")
 			}
-			return w.connectionName(id)
-		}).Label("Search scope").FillWidth().Height(32).FontSize(12).MarginTop(8)
-		quickHeading("Current connections").MarginLeft(4).MarginTop(12).MarginBottom(8)
+			return w.connectionName(tr(id))
+		}).Label(tr("Search scope")).FillWidth().Height(32).FontSize(12).MarginTop(8)
+		quickHeading(tr("Current connections")).MarginLeft(4).MarginTop(12).MarginBottom(8)
 		for i, c := range w.connections[:min(len(w.connections), 8)] {
 			ui.KeyInt(i)
 			row := ui.ButtonBase(c.Name).FillWidth().Height(32).MarginBottom(4).PadX(8).Gap(8).Items(ui.Center).Justify(ui.Start).Radius(6).Hover(ui.Look{}.Background(muted))
@@ -239,14 +238,14 @@ func (q *quickOpen) declareScope(w *workspace) {
 			}
 		}
 		if len(w.connections) == 0 {
-			ui.Text("No connections").FontSize(12).Color(mutedInk).MarginLeft(4).MarginY(16)
+			ui.Text(tr("No connections")).FontSize(12).Color(mutedInk).MarginLeft(4).MarginY(16)
 		}
 		ui.Slot().FillWidth().Height(1).Shrink(0).MarginTop(16).MarginBottom(12).Background(hairline)
-		quickHeading("Quick filters").MarginLeft(4).MarginBottom(8)
+		quickHeading(tr("Quick filters")).MarginLeft(4).MarginBottom(8)
 		for _, token := range []string{"kind:column", "kind:table", "kind:file", "source:remote"} {
 			ui.Key(token)
-			row := ui.ButtonBase(token).FillWidth().Height(28).MarginBottom(4).PadX(8).Items(ui.Center).Justify(ui.Start).Radius(6).Hover(ui.Look{}.Background(muted))
-			row.Children(func() { ui.Text(token).FontSize(12).Color(mutedInk) })
+			row := ui.ButtonBase(tr(token)).FillWidth().Height(28).MarginBottom(4).PadX(8).Items(ui.Center).Justify(ui.Start).Radius(6).Hover(ui.Look{}.Background(muted))
+			row.Children(func() { ui.Text(tr(token)).FontSize(12).Color(mutedInk) })
 			if row.Clicked() {
 				ui.After(func() { q.addToken(token) })
 			}
@@ -271,9 +270,9 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 		ui.Column().FillWidth().Pad(20).Children(func() {
 			ui.Row().Height(28).Gap(8).Items(ui.Center).Children(func() {
 				ui.Icon(lucide.Search).Size(20, 20).Color(mutedInk)
-				ui.Text("Continue working").FontSize(18).Bold().Color(ink)
+				ui.Text(tr("Continue working")).FontSize(18).Bold().Color(ink)
 			})
-			ui.Text("Start with the current connection, recent files, or frequently used database objects.").FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(4)
+			ui.Text(tr("Start with the current connection, recent files, or frequently used database objects.")).FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(4)
 			ui.Slot().Height(20)
 			for row := 0; row < len(quickCards); row += 2 {
 				ui.Key("cards " + strconv.Itoa(row))
@@ -289,7 +288,7 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 				})
 			}
 			if len(items) == 0 {
-				ui.Text("No recent work yet. Start with one of the shortcuts above.").FontSize(12).Color(mutedInk).FillWidth().TextCenter().MarginTop(20).PadY(16)
+				ui.Text(tr("No recent work yet. Start with one of the shortcuts above.")).FontSize(12).Color(mutedInk).FillWidth().TextCenter().MarginTop(20).PadY(16)
 				return
 			}
 			quickHeading("RECENT AND CURRENT CONTEXT").Bold().MarginTop(12)
@@ -313,7 +312,7 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 				ui.KeyInt(i)
 				ui.Column().FillWidth().MarginTop(16).Children(func() {
 					ui.Row().FillWidth().PadX(4).MarginBottom(6).Children(func() {
-						quickHeading(part.label)
+						quickHeading(tr(part.label))
 						ui.Spacer()
 						quickHeading(strconv.Itoa(len(places)))
 					})
@@ -352,14 +351,14 @@ var quickCards = []struct {
 
 func declareQuickCard(i int, height float32) bool {
 	card := quickCards[i]
-	button := ui.ButtonBase(card.title).Column().Basis(0).Grow(1).Height(height).Pad(13).Items(ui.Start).Justify(ui.Center).Radius(8).Border(1, hairline).Background(paper).
+	button := ui.ButtonBase(tr(card.title)).Column().Basis(0).Grow(1).Height(height).Pad(13).Items(ui.Start).Justify(ui.Center).Radius(8).Border(1, hairline).Background(paper).
 		Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4)).Border(ink.WithAlpha(0.3)))
 	button.Children(func() {
 		ui.Row().Height(20).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(card.icon).Size(16, 16).Color(mutedInk)
-			ui.Text(card.title).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr(card.title)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 		})
-		ui.Wrap(card.hint).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(4)
+		ui.Wrap(tr(card.hint)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(4)
 	})
 	return button.Clicked()
 }
@@ -405,7 +404,7 @@ func (q *quickOpen) declareResults(w *workspace, items []quickResult, picked *qu
 		} else if strings.TrimSpace(q.field.Text()) == "" {
 			text = "Start typing to search"
 		}
-		ui.Text(text).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth().TextCenter().MarginTop(32)
+		ui.Text(tr(text)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth().TextCenter().MarginTop(32)
 		return picked
 	}
 	list := ui.Scroll().Fill()
@@ -422,7 +421,7 @@ func (q *quickOpen) declareResults(w *workspace, items []quickResult, picked *qu
 		}
 		if total := q.counts[q.category]; total > len(items) {
 			ui.Row().FillWidth().Height(40).PadX(16).Items(ui.Center).Children(func() {
-				ui.Text(fmt.Sprintf("Showing %d of %d results. Type to narrow further.", len(items), total)).FontSize(12).Color(mutedInk)
+				ui.Text(trf("Showing %d of %d results. Type to narrow further.", len(items), total)).FontSize(12).Color(mutedInk)
 			})
 		}
 	})
@@ -430,15 +429,15 @@ func (q *quickOpen) declareResults(w *workspace, items []quickResult, picked *qu
 }
 
 func (q *quickOpen) declareResultHeading(files bool) {
-	label, count := "OBJECTS", q.counts[q.category]
+	label, count := "Objects", q.counts[q.category]
 	if q.category == allQuick {
 		count = q.counts[allQuick] - q.counts[quickFiles]
 	}
 	if files {
-		label, count = "SQL FILES", q.counts[quickFiles]
+		label, count = "SQL Files", q.counts[quickFiles]
 	}
 	ui.Row().FillWidth().Height(29).Shrink(0).PadX(16).PadBottom(1).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.4)).Draw(drawLineBelow).Children(func() {
-		quickHeading(label).Bold()
+		quickHeading(strings.ToUpper(tr(label))).Bold()
 		ui.Spacer()
 		quickHeading(strconv.Itoa(count)).Bold()
 	})
@@ -464,10 +463,10 @@ func (q *quickOpen) declareResult(w *workspace, item *quickResult, at int, list 
 		})
 		ui.Row().Gap(4).Shrink(0).Items(ui.Center).Children(func() {
 			ui.Row().Height(20).PadX(7).Items(ui.Center).Radius(4).Border(1, hairline).Children(func() {
-				ui.Text(quickSourceLabels[item.source()]).FontSize(10).Color(mutedInk)
+				ui.Text(tr(quickSourceLabels[item.source()])).FontSize(10).Color(mutedInk)
 			})
 			ui.Row().Height(24).PadX(8).Items(ui.Center).Radius(4).Background(muted).Children(func() {
-				ui.Text(quickKindLabels[item.Kind]).FontSize(12).Color(mutedInk)
+				ui.Text(tr(quickKindLabels[item.Kind])).FontSize(12).Color(mutedInk)
 			})
 		})
 	})
@@ -502,8 +501,8 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 	if len(items) == 0 {
 		side.Items(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Icon(lucide.Server).Size(32, 32).Color(mutedInk.WithAlpha(0.3))
-			ui.Text("Select a result to inspect its database context").FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(12)
-			ui.Text("The preview shows what Enter will open").FontSize(12).LineHeight(16).Color(mutedInk.WithAlpha(0.7)).MarginTop(4)
+			ui.Text(tr("Select a result to inspect its database context")).FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(12)
+			ui.Text(tr("The preview shows what Enter will open")).FontSize(12).LineHeight(16).Color(mutedInk.WithAlpha(0.7)).MarginTop(4)
 		})
 		return false
 	}
@@ -532,27 +531,27 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 					}
 					ui.KeyInt(i)
 					ui.Row().FillWidth().Gap(8).MarginBottom(4).Children(func() {
-						ui.Text(fact[0]).FontSize(12).LineHeight(16).Color(mutedInk)
+						ui.Text(tr(fact[0])).FontSize(12).LineHeight(16).Color(mutedInk)
 						ui.Spacer()
-						ui.Text(fact[1]).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+						ui.Text(tr(fact[1])).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 					})
 				}
 				ui.Slot().Height(4)
 			}
 			ui.Slot().FillWidth().Height(1).Background(hairline).MarginBottom(8)
 			ui.Row().Gap(8).Children(func() {
-				ui.Text("Source").FontSize(12).LineHeight(16).Color(mutedInk)
-				ui.Text(quickSourceLabels[item.source()]).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr("Source")).FontSize(12).LineHeight(16).Color(mutedInk)
+				ui.Text(tr(quickSourceLabels[item.source()])).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
 			})
 		})
-		button := ui.ButtonBase(item.action()).FillWidth().Height(32).MarginTop(16).PadX(12).Items(ui.Center).Radius(6).Background(ink).Hover(ui.Look{}.Background(ink.WithAlpha(0.9)))
+		button := ui.ButtonBase(tr(item.action())).FillWidth().Height(32).MarginTop(16).PadX(12).Items(ui.Center).Radius(6).Background(ink).Hover(ui.Look{}.Background(ink.WithAlpha(0.9)))
 		button.Children(func() {
-			ui.Text(item.action()).FontSize(12).Weight(gfx.WeightMedium).Color(paper)
+			ui.Text(tr(item.action())).FontSize(12).Weight(gfx.WeightMedium).Color(paper)
 			ui.Spacer()
 			ui.Icon(lucide.ChevronRight).Size(14, 14).Color(paper)
 		})
 		picked = button.Clicked()
-		ui.Text("Enter to run the default action").FontSize(10).LineHeight(14).Color(mutedInk).FillWidth().TextCenter().MarginTop(8)
+		ui.Text(tr("Enter to run the default action")).FontSize(10).LineHeight(14).Color(mutedInk).FillWidth().TextCenter().MarginTop(8)
 	})
 	return picked
 }
@@ -564,7 +563,7 @@ func (q *quickOpen) declareFooter(count int) {
 	ui.Row().FillWidth().Height(39).Shrink(0).PadX(16).PadTop(1).Gap(8).Items(ui.Center).Draw(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, hairline)
 	}).Children(func() {
-		ui.Text(strconv.Itoa(count) + " results").FontSize(12).Color(mutedInk)
+		ui.Text(trf("%s results", strconv.Itoa(count))).FontSize(12).Color(mutedInk)
 		ui.Spacer()
 		quickHint("↑↓", "Navigate", 12)
 		quickHint("⏎", "Select", 12)

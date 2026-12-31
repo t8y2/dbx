@@ -48,7 +48,7 @@ type picker struct {
 
 func (b *targetBar) declare(tab *queryTab, narrow int) {
 	w, at := tab.workspace, tab.at
-	name, brand := "Select connection", ""
+	name, brand := tr("Select connection"), ""
 	names := make([]string, len(w.connections))
 	for i, connection := range w.connections {
 		names[i] = connection.Name
@@ -65,12 +65,12 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 	b.database.load(tab, target{ConnectionID: at.ConnectionID}, w.core.databases)
 	look := pickerLook{icon: &lucide.Database, tint: databaseTint, label: at.Database, width: 239, search: "Search databases...", empty: "No matches"}
 	if look.label == "" {
-		look.label = "Select database"
+		look.label = tr("Select database")
 	}
 	if i, ok := b.database.declare(look, at.Database); ok {
 		tab.retarget(target{ConnectionID: at.ConnectionID, Database: b.database.names[i]})
 	}
-	if narrow < 2 && at.Database != "" && (toolButton{icon: &lucide.X, label: "Clear database", tip: "Clear database", color: mutedInk, hover: muted}).clicked() {
+	if narrow < 2 && at.Database != "" && (toolButton{icon: &lucide.X, label: "Clear database", tip: tr("Clear database"), color: mutedInk, hover: muted}).clicked() {
 		tab.retarget(target{ConnectionID: at.ConnectionID})
 	}
 
@@ -80,7 +80,7 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 	b.schema.load(tab, target{ConnectionID: at.ConnectionID, Database: at.Database}, w.core.schemas)
 	look = pickerLook{icon: &EditorFolderClosed, tint: schemaTint, label: at.Schema, width: 239, search: "Search schemas...", empty: "No matches"}
 	if look.label == "" {
-		look.label = "Select schema"
+		look.label = tr("Select schema")
 	}
 	if i, ok := b.schema.declare(look, at.Schema); ok {
 		at.Schema = b.schema.names[i]
@@ -165,7 +165,7 @@ func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 	chosen := -1
 	spec := ui.PopoverSpec{Width: look.width, Align: ui.End, Offset: 4, Padding: 6, Instant: true, Radius: 6}
 	ui.Popover(button, &p.open, spec, func() {
-		field := ui.TextField(&p.query, look.search, look.search).Icon(lucide.Search).FillWidth().Height(26).AutoFocus()
+		field := ui.TextField(&p.query, tr(look.search), tr(look.search)).Icon(lucide.Search).FillWidth().Height(26).AutoFocus()
 		query := strings.ToLower(p.query.Text())
 		shown := 0
 		ui.Scroll().FillWidth().MaxHeight(320).Children(func() {

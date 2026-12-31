@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -65,7 +64,7 @@ func (l *taskList) say(w *workspace, message, path string) {
 	if l.reveals == nil {
 		l.reveals = map[ui.ToastID]string{}
 	}
-	l.reveals[w.toaster.ShowAction(message, "", ui.ToastDefault, "Open containing folder")] = path
+	l.reveals[w.toaster.ShowAction(tr(message), "", ui.ToastDefault, "Open containing folder")] = path
 }
 
 // answerToasts shows the file of a message whose button was pressed.
@@ -78,7 +77,7 @@ func (l *taskList) answerToasts(w *workspace) {
 // reveal shows a file in the system's file manager.
 func (w *workspace) reveal(path string) {
 	if err := app.RevealPath(path); err != nil {
-		w.toaster.Show("Failed to open folder: "+err.Error(), "", ui.ToastError)
+		w.toaster.Show(trf("Failed to open folder: %s", err.Error()), "", ui.ToastError)
 	}
 }
 
@@ -95,17 +94,17 @@ func (w *workspace) declareTasks(labeled bool) {
 	case failed > 0:
 		tint = danger
 		button.Background(danger.WithAlpha(0.1)).Hover(ui.Look{}.Background(danger.WithAlpha(0.15)))
-		button.Tooltip(fmt.Sprintf("%d background %s failed", failed, plural(failed, "task")))
+		button.Tooltip(trf("%d background "+plural(failed, "task")+" failed", failed))
 	case running > 0:
 		tint = primaryInk
-		button.Background(accent).Tooltip("Background Tasks")
+		button.Background(accent).Tooltip(tr("Background Tasks"))
 	default:
-		button.Tooltip("Background Tasks")
+		button.Tooltip(tr("Background Tasks"))
 	}
 	button.Children(func() {
 		ui.Icon(lucide.FileDown).Size(16, 16).Color(tint)
 		if labeled {
-			ui.Text("Background Tasks").FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+			ui.Text(tr("Background Tasks")).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 		}
 		if failed > 0 {
 			ui.Slot().Absolute().Right(2).Top(2).Size(10, 10).Draw(func(d *ui.DrawContext) {
@@ -143,7 +142,7 @@ func (l *taskList) declare(w *workspace) {
 	ui.Column().FillWidth().Children(func() {
 		band := muted.WithAlpha(muted.Alpha * 0.4)
 		ui.Row().FillWidth().Height(44).PadX(16).Items(ui.Center).Background(band).Children(func() {
-			ui.Text("Background Tasks").FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
+			ui.Text(tr("Background Tasks")).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
 		})
 		rule()
 		ui.Scroll().FillWidth().MaxHeight(384).Children(func() {
@@ -161,7 +160,7 @@ func (l *taskList) declare(w *workspace) {
 			}
 		})
 		if more := len(l.tasks) - tasksShown; more > 0 {
-			label := fmt.Sprintf("Show %d more", more)
+			label := trf("Show %d more", more)
 			if l.all {
 				label = "Show less"
 			}
@@ -177,9 +176,9 @@ func (l *taskList) declare(w *workspace) {
 
 func listFooter(label string) bool {
 	rule()
-	button := ui.ButtonBase(label).FillWidth().Height(28).Center().Background(muted.WithAlpha(muted.Alpha * 0.3)).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).FillWidth().Height(28).Center().Background(muted.WithAlpha(muted.Alpha * 0.3)).Focus(focusLook())
 	button.Children(func() {
-		text := ui.Text(label).FontSize(12).Color(mutedInk)
+		text := ui.Text(tr(label)).FontSize(12).Color(mutedInk)
 		if button.State().Hovered {
 			text.Color(ink)
 		}
@@ -225,9 +224,9 @@ func (l *taskList) declareTask(w *workspace, task *backgroundTask) {
 				if task.counts != "" {
 					smallText(task.counts)
 				}
-				smallText("Elapsed: " + taskTime(task.took()))
+				smallText(trf("Elapsed: %s", taskTime(task.took())))
 				if task.running() && task.cancelling {
-					ui.Text("Cancelling...").FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(primaryInk)
+					ui.Text(tr("Cancelling...")).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(primaryInk)
 				}
 			})
 			if task.state == taskFailed && task.failure != "" {
@@ -261,7 +260,7 @@ func (l *taskList) declareTask(w *workspace, task *backgroundTask) {
 }
 
 func taskButton(label string, icon gfx.Icon) ui.Box {
-	button := ui.ButtonBase(label).Size(24, 24).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(24, 24).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 	return button.Children(func() { ui.Icon(icon).Size(14, 14).Color(mutedInk) })
 }
 
@@ -308,13 +307,13 @@ func taskTime(took time.Duration) string {
 	seconds := int(took / time.Second)
 	switch {
 	case took < time.Second:
-		return fmt.Sprintf("%d ms", took.Milliseconds())
+		return trf("%d ms", took.Milliseconds())
 	case took < time.Minute:
-		return fmt.Sprintf("%.1f s", float64(took/(100*time.Millisecond))/10)
+		return trf("%.1f s", float64(took/(100*time.Millisecond))/10)
 	case took < time.Hour:
-		return fmt.Sprintf("%dm %ds", seconds/60, seconds%60)
+		return trf("%dm %ds", seconds/60, seconds%60)
 	}
-	return fmt.Sprintf("%dh %dm %ds", seconds/3600, seconds/60%60, seconds%60)
+	return trf("%dh %dm %ds", seconds/3600, seconds/60%60, seconds%60)
 }
 
 // turning is the web client's sign of something that goes on: an arc that turns once in a

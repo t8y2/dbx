@@ -150,6 +150,16 @@ func (n *treeNode) close() {
 	}
 }
 
+// shown is the label as it is written: the tree keeps the English one, as the language can
+// change while it is open.
+func (n *treeNode) shown() string {
+	switch n.kind {
+	case groupNode, detailGroupNode, partitionsNode, usersNode, extensionsNode, eventTriggersNode, queriesNode, moreNode:
+		return tr(n.label)
+	}
+	return n.label
+}
+
 func (n *treeNode) request() objectRequest {
 	return objectRequest{target: n.at, Name: n.object.Name, Kind: n.object.Kind, TableType: n.object.TableType, Signature: n.object.Signature}
 }

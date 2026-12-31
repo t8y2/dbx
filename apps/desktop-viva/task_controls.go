@@ -27,7 +27,7 @@ func titled(label string, field func()) ui.Box {
 
 // noteText is an explanation in small print.
 func noteText(text string) ui.Box {
-	return ui.Wrap(text).FontSize(11).LineHeight(17.875).Color(mutedInk).FillWidth()
+	return ui.Wrap(tr(text)).FontSize(11).LineHeight(17.875).Color(mutedInk).FillWidth()
 }
 
 // tickLine is an option with a box to tick before it, over the whole line.
@@ -42,7 +42,7 @@ func tickLine(label string, on *bool, usable bool) ui.Box {
 	line := ui.ToggleBase(on, label).Height(16).Shrink(0).Row().Gap(8).Items(ui.Center).Justify(ui.Start).Focus(focusLook()).Disabled(!usable)
 	return line.Children(func() {
 		ui.Icon(icon).Size(14, 14).Shrink(0).Color(tint)
-		ui.Text(label).FontSize(12).LineHeight(16).Color(tone)
+		ui.Text(tr(label)).FontSize(12).LineHeight(16).Color(tone)
 	})
 }
 
@@ -98,7 +98,7 @@ func disclosureMark(open bool) {
 
 // helpMark explains something when the pointer is on it.
 func helpMark(about string) {
-	ui.ButtonBase(about).Size(14, 14).Shrink(0).Radius(7).Tooltip(about).Focus(focusLook()).Children(func() {
+	ui.ButtonBase(tr(about)).Size(14, 14).Shrink(0).Radius(7).Tooltip(tr(about)).Focus(focusLook()).Children(func() {
 		ui.Icon(lucide.CircleQuestionMark).Size(14, 14).Color(mutedInk)
 	})
 }
@@ -116,7 +116,7 @@ func checkLine(value *bool, label string) ui.Box {
 				ui.Icon(lucide.Check).Size(13, 13).Color(nativeMark)
 			}
 		})
-		ui.Text(label).FontSize(14).LineHeight(20).Color(ink)
+		ui.Text(tr(label)).FontSize(14).LineHeight(20).Color(ink)
 	})
 }
 
@@ -168,7 +168,7 @@ const workFoot = 62
 // workButton is textButton at the web client's size "sm".
 func workButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 	look, tint := ui.Look{}.Background(muted), ink
-	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -185,7 +185,7 @@ func workButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(tint)
 		}
-		ui.Text(label).FontSize(12.8).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(tr(label)).FontSize(12.8).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 
@@ -218,7 +218,7 @@ func (p *pickList) declare(hint string, height float32, icon *gfx.Icon, tint gfx
 	ui.Column().FillWidth().Pad(8).Gap(8).Radius(4).Border(1, hairline.WithAlpha(hairline.Alpha*0.6)).Children(func() {
 		var shown func(name string) bool
 		ui.Row().FillWidth().Gap(8).Children(func() {
-			ui.TextField(&p.filter, hint, hint).Icon(lucide.Search).Basis(0).Grow(1).Height(28)
+			ui.TextField(&p.filter, tr(hint), tr(hint)).Icon(lucide.Search).Basis(0).Grow(1).Height(28)
 			shown = nameFilter(p.filter)
 			tick := func(label string, on bool) {
 				if !workButton(label, outlineButton, nil).Clicked() {

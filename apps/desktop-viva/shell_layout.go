@@ -172,7 +172,7 @@ func (w *workspace) showSidebar(show bool) {
 // declareSidebarSplitter is the web client's panel-resize-handle: the last three pixels
 // of the sidebar, with a line and three dots.
 func (p *panes) declareSidebarSplitter() {
-	ui.SplitterBase(&p.sidebar).Mins(sidebarMin, 0).Maxs(sidebarMax, 0).Label("Resize sidebar").
+	ui.SplitterBase(&p.sidebar).Mins(sidebarMin, 0).Maxs(sidebarMax, 0).Label(tr("Resize sidebar")).
 		SplitterThickness(splitterThickness).MarginLeft(-splitterThickness).Draw(drawSidebarSplitter)
 }
 
@@ -194,7 +194,7 @@ func drawSidebarSplitter(d *ui.DrawContext) {
 // declareResultSplitter is the splitpanes__splitter between the editor and its results.
 func (p *panes) declareResultSplitter() {
 	room := p.result.Span - splitterThickness
-	ui.SplitterBase(&p.result).Mins(room*(1-resultMax), room*resultMin).Label("Resize results").
+	ui.SplitterBase(&p.result).Mins(room*(1-resultMax), room*resultMin).Label(tr("Resize results")).
 		SplitterThickness(splitterThickness).Draw(func(d *ui.DrawContext) { drawPaneSplitter(d, true) })
 }
 

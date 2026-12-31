@@ -218,18 +218,18 @@ func (e *menuEditor) declare(w *workspace) {
 	}
 	cancel, save := false, false
 	ui.Key("tab menu editor")
-	dismissed, closed := dialog{title: "Customize Tab Menu", width: 560}.declare(func() {
-		ui.Wrap("Choose where actions appear. Drag or use the arrows to reorder first-level actions.").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth().MarginTop(-6)
+	dismissed, closed := dialog{title: tr("Customize Tab Menu"), width: 560}.declare(func() {
+		ui.Wrap(tr("Choose where actions appear. Drag or use the arrows to reorder first-level actions.")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth().MarginTop(-6)
 		ui.Scroll().FillWidth().MaxHeight(min(ui.PageBounds().Height*0.52, 440)).MarginTop(16).Children(func() {
 			e.declareRows()
 		})
 	}, func() {
-		if textButton("Reset actions and order", quietButton, nil).Clicked() {
+		if textButton(tr("Reset actions and order"), quietButton, nil).Clicked() {
 			e.draft = menuArrangement{}
 		}
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		save = textButton("Save", primaryButton, nil).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		save = textButton(tr("Save"), primaryButton, nil).Clicked()
 	})
 	if save {
 		w.keepLayout(func(l *layout) { l.TabMenu = e.draft })
@@ -255,7 +255,7 @@ func (e *menuEditor) declareRows() {
 }
 
 func menuHeading(text string) {
-	ui.Text(text).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk).MarginLeft(8).PadY(6)
+	ui.Text(tr(text)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk).MarginLeft(8).PadY(6)
 }
 
 // declareRow is an action, which can be moved when it is one of count in the menu.
@@ -282,29 +282,29 @@ func (e *menuEditor) declareRow(id tabAction, index, count int) {
 		if index >= 0 {
 			grip.Children(func() { ui.Icon(lucide.GripVertical).Size(16, 16).Color(ink) })
 		}
-		ui.Text(name).FontSize(14).Color(ink).Ellipsis().Basis(0).Grow(1)
+		ui.Text(tr(name)).FontSize(14).Color(ink).Ellipsis().Basis(0).Grow(1)
 		if index >= 0 {
-			if menuArrow("Move "+name+" up", lucide.ArrowUp, index > 0) {
+			if menuArrow(trf("Move %s up", tr(name)), lucide.ArrowUp, index > 0) {
 				ui.After(func() { e.draft.move(index, index-1) })
 			}
-			if menuArrow("Move "+name+" down", lucide.ArrowDown, index < count-1) {
+			if menuArrow(trf("Move %s down", tr(name)), lucide.ArrowDown, index < count-1) {
 				ui.After(func() { e.draft.move(index, index+1) })
 			}
 		}
 		if id == closeAction { // no way to close a tab would be left without it
-			ui.Text(menuPlacements[inMenu]).FontSize(12).Color(mutedInk).Width(112).PadX(8).Shrink(0)
+			ui.Text(tr(menuPlacements[inMenu])).FontSize(12).Color(mutedInk).Width(112).PadX(8).Shrink(0)
 			return
 		}
 		placement := e.draft.placement(id)
-		if ui.Select(&placement, []menuPlacement{inMenu, inSubmenu, notInMenu}, func(p menuPlacement) string { return menuPlacements[p] }).
-			Label(name).Width(112).Height(28).FontSize(12).Shrink(0).Changed() {
+		if ui.Select(&placement, []menuPlacement{inMenu, inSubmenu, notInMenu}, func(p menuPlacement) string { return tr(menuPlacements[p]) }).
+			Label(tr(name)).Width(112).Height(28).FontSize(12).Shrink(0).Changed() {
 			ui.After(func() { e.draft.place(id, placement) })
 		}
 	})
 }
 
 func menuArrow(label string, icon gfx.Icon, on bool) bool {
-	return enabled(ui.ButtonBase(label).Size(24, 24).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()), on).
+	return enabled(ui.ButtonBase(tr(label)).Size(24, 24).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()), on).
 		Children(func() { ui.Icon(icon).Size(14, 14).Color(ink) }).Clicked()
 }
 

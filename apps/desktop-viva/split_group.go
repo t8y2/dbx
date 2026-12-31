@@ -195,7 +195,7 @@ func (w *workspace) declareGroups(groups []*editorGroup) {
 			pane.Width(split.Pos).FillHeight()
 		}
 		least := split.Span * minGroupShare / room
-		ui.SplitterBase(split).Mins(least, least*float32(len(groups)-1)).Label("Resize panes").
+		ui.SplitterBase(split).Mins(least, least*float32(len(groups)-1)).Label(tr("Resize panes")).
 			SplitterThickness(splitterThickness).Draw(func(d *ui.DrawContext) { drawPaneSplitter(d, w.stacked) })
 		rest := ui.Column().Basis(0).Grow(1).MinWidth(0).MinHeight(0)
 		if w.stacked {

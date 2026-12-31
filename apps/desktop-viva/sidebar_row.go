@@ -297,15 +297,15 @@ func (s *sidebar) declareName(n *treeNode) {
 	}
 	// The padding puts the letters where the browser has them, which centers the line
 	// box of the interface font.
-	label := ui.Text(n.label).FontSize(treeFontSize).Color(color).Weight(weight).Ellipsis().Shrink(1).MinWidth(0).PadBottom(2)
+	label := ui.Text(n.shown()).FontSize(treeFontSize).Color(color).Weight(weight).Ellipsis().Shrink(1).MinWidth(0).PadBottom(2)
 	if n.kind == connectionNode {
 		label.Basis(0).Grow(1)
 	}
 	if n.kind != groupNode && n.kind != detailGroupNode {
-		label.Highlight(s.search.mark(n.label), found)
+		label.Highlight(s.search.mark(n.shown()), found)
 	}
 	if n.object.Invalid && n.kind == objectNode {
-		ui.Text("INVALID").FontSize(10).Color(danger).Shrink(0)
+		ui.Text(tr("INVALID")).FontSize(10).Color(danger).Shrink(0)
 	}
 	if n.kind == detailNode && n.of == columnDetail {
 		if n.nullable {
@@ -330,7 +330,7 @@ func (s *sidebar) declareName(n *treeNode) {
 
 func badge(text string, pad float32, fill, color gfx.Color, weight float32) {
 	ui.Row().Height(16).PadX(pad).Radius(6).Shrink(0).Items(ui.Center).Background(fill).Children(func() {
-		ui.Text(text).FontSize(10).Color(color).Weight(weight)
+		ui.Text(tr(text)).FontSize(10).Color(color).Weight(weight)
 	})
 }
 
@@ -357,7 +357,7 @@ func (s *sidebar) declareState(n *treeNode) {
 		s.declareConnectionFailure(n)
 	} else if n.failure != "" {
 		ui.KeyInt(n.id)
-		retry := ui.ButtonBase("Retry: "+n.failure).Size(16, 16).Shrink(0).Radius(4).Tooltip(n.failure).TooltipOn(ui.TooltipRight)
+		retry := ui.ButtonBase(trf("Retry: %s", n.failure)).Size(16, 16).Shrink(0).Radius(4).Tooltip(n.failure).TooltipOn(ui.TooltipRight)
 		retry.Children(func() { ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(amber500) })
 		if retry.Clicked() {
 			ui.After(func() { s.retry(n) })

@@ -252,7 +252,7 @@ func (s *sidebarSearch) nodeScore(node *treeNode) int {
 	if node.kind == usersNode { // it is always there
 		return 0
 	}
-	score := s.score(node.label)
+	score := s.score(node.shown())
 	if s.mode != exactMatch && node.comment != "" {
 		score = max(score, s.score(node.comment))
 	}

@@ -34,7 +34,7 @@ func quickKeys() string {
 	if onMac {
 		return fmt.Sprintf("⌘1–%d", quickCategories)
 	}
-	return fmt.Sprintf("Ctrl+1–%d", quickCategories)
+	return trf("Ctrl+1–%d", quickCategories)
 }
 
 // keyParts are the keys of a chord as shortcutRegistry.ts writes it, "Shift+Mod+F", in the
@@ -59,7 +59,7 @@ func keyCaps(chord string) []string {
 	}
 	parts := keyParts(chord)
 	for i, part := range parts {
-		parts[i] = cmp.Or(names[part], part)
+		parts[i] = cmp.Or(tr(names[part]), part)
 	}
 	return parts
 }

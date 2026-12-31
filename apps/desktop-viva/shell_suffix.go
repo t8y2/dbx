@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -36,21 +35,23 @@ func (e *suffixEditor) declare(w *workspace) {
 	suffix := strings.TrimSpace(e.text.Text())
 	save, clearing, cancel := false, false, false
 	ui.Key("tab suffix")
-	dismissed, closed := dialog{title: "Set tab suffix", width: 400}.declare(func() {
-		ui.Text("Suffix").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
-		save = ui.TextField(&e.text, "Suffix", "e.g. pending", ui.MaxLength(maxTabSuffix), ui.SelectAllOnFocus()).
+	dismissed, closed := dialog{title: tr("Set tab suffix"), width: 400}.declare(func() {
+		ui.Text(tr("Suffix")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+		save = ui.TextField(&e.text, tr("Suffix"), tr("e.g. pending"), ui.MaxLength(maxTabSuffix), ui.SelectAllOnFocus()).
 			MarginTop(6).FillWidth().Height(36).Focus(focusLook()).AutoFocus().Submitted()
-		hint := func(text string) { ui.Wrap(text).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(12) }
+		hint := func(text string) {
+			ui.Wrap(tr(text)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(12)
+		}
 		hint("Shown after the tab title instead of the automatic number. Leave empty to restore the number.")
-		hint(fmt.Sprintf("Maximum %d characters.", maxTabSuffix))
+		hint(trf("Maximum %d characters.", maxTabSuffix))
 		ui.Row().FillWidth().MarginTop(12).PadX(8).PadY(6).Radius(6).Background(muted).Children(func() {
 			ui.Wrap(strings.TrimSpace(e.tab.baseTitle() + " " + suffix)).FontSize(12).LineHeight(16).Color(ink).Basis(0).Grow(1)
 		})
 	}, func() {
 		ui.Spacer()
-		clearing = e.tab.head().suffix != "" && textButton("Clear", outlineButton, nil).Clicked()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		save = textButton("Save", primaryButton, nil).Clicked() || save
+		clearing = e.tab.head().suffix != "" && textButton(tr("Clear"), outlineButton, nil).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		save = textButton(tr("Save"), primaryButton, nil).Clicked() || save
 	})
 	switch {
 	case clearing:
@@ -77,13 +78,13 @@ func (e *suffixEditor) apply(suffix string) {
 func (e *suffixEditor) declareSame() {
 	back, use := false, false
 	ui.Key("same tab suffix")
-	dismissed, closed := dialog{title: "Duplicate suffix", width: 400}.declare(func() {
-		ui.Wrap(fmt.Sprintf("Another tab is already shown as %q. Using the same suffix makes the two tabs hard to tell apart.", fullTitle(e.same))).
+	dismissed, closed := dialog{title: tr("Duplicate suffix"), width: 400}.declare(func() {
+		ui.Wrap(trf("Another tab is already shown as %q. Using the same suffix makes the two tabs hard to tell apart.", fullTitle(e.same))).
 			FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}, func() {
 		ui.Spacer()
-		back = textButton("Change suffix", outlineButton, nil).Clicked()
-		use = textButton("Use anyway", primaryButton, nil).Clicked()
+		back = textButton(tr("Change suffix"), outlineButton, nil).Clicked()
+		use = textButton(tr("Use anyway"), primaryButton, nil).Clicked()
 	})
 	if use {
 		e.apply(strings.TrimSpace(e.text.Text()))

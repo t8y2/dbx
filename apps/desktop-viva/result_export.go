@@ -312,7 +312,7 @@ type exports struct {
 func (w *workspace) askForFile(options app.SaveFileOptions) (path string, ok bool) {
 	path, err := app.SaveFile(options)
 	if err != nil && !errors.Is(err, app.ErrCanceled) {
-		w.toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
+		w.toaster.Show(trf("Export failed: %s", err.Error()), "", ui.ToastError)
 	}
 	return path, err == nil
 }
@@ -349,14 +349,14 @@ func (p *resultPane) saveExport(job exportJob, options exportRequest) {
 			run.finished, run.took = true, took
 			switch news.State {
 			case taskCancelled:
-				p.say("Export cancelled.")
+				p.say(tr("Export cancelled."))
 			case taskFailed:
 				if run.err = errors.New(news.Error); !run.open {
-					toaster.Show("Export failed: "+news.Error, "", ui.ToastError)
+					toaster.Show(trf("Export failed: %s", news.Error), "", ui.ToastError)
 				}
 			default:
 				if !run.open {
-					toaster.Show("Exported", filepath.Base(path), ui.ToastSuccess)
+					toaster.Show(tr("Exported"), filepath.Base(path), ui.ToastSuccess)
 				}
 			}
 		}
@@ -366,10 +366,10 @@ func (p *resultPane) saveExport(job exportJob, options exportRequest) {
 // declareExports is the button with the list of formats, at the end of the status bar.
 func (p *resultPane) declareExports(r *statementResult) {
 	exports := &p.exports
-	trigger := ui.ButtonBase("Export").Height(24).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).
+	trigger := ui.ButtonBase(tr("Export")).Height(24).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).
 		Hover(ui.Look{}.Background(accent)).Children(func() {
 		ui.Icon(lucide.Download).Size(14, 14).Color(ink.WithAlpha(0.8))
-		ui.Text("Export").FontSize(12).Color(ink.WithAlpha(0.8))
+		ui.Text(tr("Export")).FontSize(12).Color(ink.WithAlpha(0.8))
 		ui.Icon(ChevronDown).Size(12, 12).Color(faint(ink, false))
 	})
 	if trigger.Clicked() {
@@ -389,15 +389,15 @@ func (p *resultPane) declareExports(r *statementResult) {
 	ui.Popover(trigger, &exports.open, ui.PopoverSpec{Width: max(width, 300), Side: ui.PopoverTop, Align: ui.End, Padding: 4}, func() {
 		ui.Column().FillWidth().PadX(8).PadY(6).Children(func() {
 			ui.Row().FillWidth().MinHeight(32).Gap(4).Items(ui.Center).Children(func() {
-				ui.Text("Format").FontSize(12).Color(mutedInk).Basis(0).Grow(1)
+				ui.Text(tr("Format")).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
 				for _, scope := range scopes {
-					ui.Wrap(scope.String()).FontSize(12).Color(mutedInk).Width(columnWidth(scope)).TextCenter()
+					ui.Wrap(tr(scope.String())).FontSize(12).Color(mutedInk).Width(columnWidth(scope)).TextCenter()
 				}
 			})
 			for i, format := range exportFormats {
 				ui.KeyInt(i)
 				ui.Row().FillWidth().MinHeight(36).Gap(4).Items(ui.Center).Children(func() {
-					ui.Wrap(format.label).FontSize(14).Basis(0).Grow(1)
+					ui.Wrap(tr(format.label)).FontSize(14).Basis(0).Grow(1)
 					for _, scope := range scopes {
 						ui.Key(scope.String())
 						label := exportLabel(format, scope)
@@ -412,7 +412,7 @@ func (p *resultPane) declareExports(r *statementResult) {
 			}
 		})
 		if !r.whole() && !r.Writes {
-			ui.Wrap("All results re-executes the SQL query because only the current page is loaded. Load all rows or increase the page size to export directly from memory.").
+			ui.Wrap(tr("All results re-executes the SQL query because only the current page is loaded. Load all rows or increase the page size to export directly from memory.")).
 				FontSize(12).LineHeight(19).Color(mutedInk).MarginSides(0, 8, 8, 8)
 		}
 	})
@@ -425,7 +425,7 @@ func exportLabel(format exportFormat, scope exportScope) string {
 		selectedColumns: "Selected Columns", selectedCells: "Selected Cells", selectedRows: "Selected Rows",
 		currentPage: "Current Page", allResults: "Current Result Set All Data",
 	}[scope]
-	return "Export " + what + " as " + name
+	return trf("Export %s as %s", tr(what), name)
 }
 
 // declareExportRun shows how an export that runs the statement again is going.
@@ -438,7 +438,7 @@ func (p *resultPane) declareExportRun() {
 	ui.Part("done")
 	doneID := ui.ID()
 	pressed, reveal := false, false
-	dismissed, closed := dialog{title: "Exporting Query Result", width: 448, focus: doneID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Exporting Query Result"), width: 448, focus: doneID}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Text(filepath.Base(run.path)).FontSize(14).Color(mutedInk).Ellipsis()
 			fraction, bar := float32(1), success
@@ -456,31 +456,31 @@ func (p *resultPane) declareExportRun() {
 				switch {
 				case run.err != nil:
 					ui.Icon(lucide.TriangleAlert).Size(16, 16).Color(danger)
-					ui.Wrap("Export failed: " + run.err.Error()).FontSize(14).Color(danger).Basis(0).Grow(1)
+					ui.Wrap(trf("Export failed: %s", run.err.Error())).FontSize(14).Color(danger).Basis(0).Grow(1)
 				case run.finished:
 					ui.Icon(lucide.CircleCheck).Size(16, 16).Color(success)
-					ui.Text("Export completed!").FontSize(14).Color(success)
+					ui.Text(tr("Export completed!")).FontSize(14).Color(success)
 				default:
 					ui.Spinner().Size(16, 16).Color(mutedInk)
-					ui.Text("Fetching data from database...").FontSize(14)
+					ui.Text(tr("Fetching data from database...")).FontSize(14)
 				}
 			})
 			took := run.took
 			if !run.finished {
 				took = time.Since(run.started)
 			}
-			ui.Text(fmt.Sprintf("%s rows exported   Elapsed: %s", grouped(run.rows), elapsed(took))).FontSize(12).Color(mutedInk)
+			ui.Text(trf("%s rows exported   Elapsed: %s", grouped(run.rows), elapsed(took))).FontSize(12).Color(mutedInk)
 		})
 	}, func() {
 		ui.Spacer()
 		if !run.finished {
-			pressed = textButton("Cancel", outlineButton, nil).Hit(doneID, "Cancel").Clicked()
+			pressed = textButton(tr("Cancel"), outlineButton, nil).Hit(doneID, tr("Cancel")).Clicked()
 			return
 		}
 		if run.err == nil {
-			reveal = textButton("Open containing folder", outlineButton, &lucide.FolderOpen).Clicked()
+			reveal = textButton(tr("Open containing folder"), outlineButton, &lucide.FolderOpen).Clicked()
 		}
-		pressed = textButton("Close", outlineButton, nil).Hit(doneID, "Close").Clicked()
+		pressed = textButton(tr("Close"), outlineButton, nil).Hit(doneID, tr("Close")).Clicked()
 	})
 	if reveal {
 		if err := app.RevealPath(run.path); err != nil {
@@ -507,7 +507,7 @@ func grouped(count int) string {
 
 func elapsed(took time.Duration) string {
 	if took < time.Second {
-		return fmt.Sprintf("%d ms", took.Milliseconds())
+		return trf("%d ms", took.Milliseconds())
 	}
-	return fmt.Sprintf("%.1f s", took.Seconds())
+	return trf("%.1f s", took.Seconds())
 }

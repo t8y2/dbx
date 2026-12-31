@@ -85,12 +85,12 @@ func (s *tabSwitcher) declare(w *workspace) {
 	outside := ui.ID()
 	picked := -1
 	ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: gfx.Rect{Width: page.Width, Height: page.Height}}).Children(func() {
-		ui.Column().Fill().Items(ui.Center).PadTop(page.Height*0.18).Hit(outside, "Close").TabStop(false).Children(func() {
+		ui.Column().Fill().Items(ui.Center).PadTop(page.Height*0.18).Hit(outside, tr("Close")).TabStop(false).Children(func() {
 			box := ui.Column().Width(420).Radius(10).Border(1, hairline).Background(raised).Shadow(ui.ShadowLG)
 			box.HitWith(ui.ID(), "Switch Tab", gfx.HitOptions{Role: gfx.RoleListBox})
 			box.Children(func() {
 				ui.Row().FillWidth().Height(33).PadX(12).PadBottom(1).Items(ui.Center).Draw(drawLineBelow).Children(func() {
-					ui.Text("Switch Tab").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+					ui.Text(tr("Switch Tab")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 				})
 				list := ui.Scroll().MaxHeight(page.Height * 0.6).FillWidth()
 				list.Children(func() {
@@ -160,7 +160,7 @@ func (s *tabSwitcher) declareTab(w *workspace, i int, list ui.Box) bool {
 			ui.Text(where).FontSize(12).LineHeight(16).Color(mutedInk).Ellipsis()
 		})
 		ui.Row().Height(19).PadX(6).Shrink(0).Items(ui.Center).Radius(4).Background(muted).Children(func() {
-			ui.Text(kindLabel(tab.kind())).FontSize(10).Color(mutedInk)
+			ui.Text(tr(kindLabel(tab.kind()))).FontSize(10).Color(mutedInk)
 		})
 	})
 	return row.Clicked()
@@ -172,7 +172,7 @@ func (s *tabSwitcher) declareHints() {
 			ui.Text(label).FontSize(12).Mono().Color(mutedInk)
 		})
 	}
-	hint := func(text string) { ui.Text(text).FontSize(12).LineHeight(16).Color(mutedInk) }
+	hint := func(text string) { ui.Text(tr(text)).FontSize(12).LineHeight(16).Color(mutedInk) }
 	ui.Row().FillWidth().Height(53).PadX(12).PadTop(1).Items(ui.Center).Draw(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, hairline)
 	}).Children(func() {
@@ -185,7 +185,7 @@ func (s *tabSwitcher) declareHints() {
 			hint("keep pressing to move, release to switch")
 		})
 		ui.Row().Gap(4).Items(ui.Center).Self(ui.End).MarginBottom(5).Children(func() {
-			key("Esc")
+			key(tr("Esc"))
 			hint("Close")
 		})
 	})

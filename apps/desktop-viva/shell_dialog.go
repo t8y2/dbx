@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"fmt"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -110,7 +109,7 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 		if d.asks {
 			return
 		}
-		closing := ui.ButtonBase("Close").Hit(closeID, "Close").Absolute().Top(9).Right(9).Size(28, 28).Radius(6).
+		closing := ui.ButtonBase(tr("Close")).Hit(closeID, tr("Close")).Absolute().Top(9).Right(9).Size(28, 28).Radius(6).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		closing.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
 	})
@@ -186,28 +185,28 @@ func (w *workspace) declareCloseQuestion() {
 		return
 	}
 	tab := unsaved[0]
-	message := fmt.Sprintf("%q has unsaved changes that will be lost if closed.", fullTitle(tab))
+	message := trf("%q has unsaved changes that will be lost if closed.", fullTitle(tab))
 	if len(unsaved) > 1 {
-		message = fmt.Sprintf("%d SQL tabs you are closing have unsaved changes. DBX is currently showing %q.", len(unsaved), fullTitle(tab))
+		message = trf("%d SQL tabs you are closing have unsaved changes. DBX is currently showing %q.", len(unsaved), fullTitle(tab))
 	}
 	ui.Key("close question")
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel := false
-	dismissed, closed := dialog{title: "Unsaved changes", icon: &lucide.TriangleAlert, width: 448, focus: cancelID}.declare(func() {
-		ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	dismissed, closed := dialog{title: tr("Unsaved changes"), icon: &lucide.TriangleAlert, width: 448, focus: cancelID}.declare(func() {
+		ui.Wrap(tr(message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}, func() {
-		cancel = textButton("Cancel", quietButton, nil).Hit(cancelID, "Cancel").Clicked()
+		cancel = textButton(tr("Cancel"), quietButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
 		ui.Spacer()
-		if textButton("Discard", dangerButton, nil).Clicked() {
+		if textButton(tr("Discard"), dangerButton, nil).Clicked() {
 			w.discardClosing(tab)
 		}
-		if len(unsaved) > 1 && textButton("Discard all", dangerButton, nil).Clicked() {
+		if len(unsaved) > 1 && textButton(tr("Discard all"), dangerButton, nil).Clicked() {
 			for _, tab := range unsaved {
 				w.discardClosing(tab)
 			}
 		}
-		if textButton("Save", primaryButton, nil).Clicked() {
+		if textButton(tr("Save"), primaryButton, nil).Clicked() {
 			w.saveClosing(tab)
 		}
 	})

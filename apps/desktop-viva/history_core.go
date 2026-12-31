@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -118,7 +117,7 @@ func (e *historyEntry) client() string {
 
 func (e *historyEntry) title() string {
 	if e.fromMCP() {
-		return cmp.Or(e.Tool, e.Operation, "MCP call")
+		return cmp.Or(e.Tool, e.Operation, tr("MCP call"))
 	}
 	return cmp.Or(e.Target, e.Operation, oneLine(e.SQL))
 }
@@ -131,7 +130,7 @@ func (e *historyEntry) subtitle() string {
 }
 
 func (e *historyEntry) place() string {
-	place := cmp.Or(e.ConnectionName, e.Target, "Unknown connection")
+	place := cmp.Or(e.ConnectionName, e.Target, tr("Unknown connection"))
 	if e.Database != "" {
 		place += " / " + e.Database
 	}
@@ -182,13 +181,13 @@ func formatDuration(milliseconds int64) string {
 	seconds := milliseconds / 1000
 	switch {
 	case milliseconds < 1000:
-		return fmt.Sprintf("%d ms", max(milliseconds, 0))
+		return trf("%d ms", max(milliseconds, 0))
 	case seconds < 60:
-		return fmt.Sprintf("%d.%d s", seconds, milliseconds%1000/100)
+		return trf("%d.%d s", seconds, milliseconds%1000/100)
 	case seconds < 3600:
-		return fmt.Sprintf("%dm %ds", seconds/60, seconds%60)
+		return trf("%dm %ds", seconds/60, seconds%60)
 	}
-	return fmt.Sprintf("%dh %dm %ds", seconds/3600, seconds/60%60, seconds%60)
+	return trf("%dh %dm %ds", seconds/3600, seconds/60%60, seconds%60)
 }
 
 // restoreTarget is where the SQL of an entry is opened again, as historyRestoreTarget.ts

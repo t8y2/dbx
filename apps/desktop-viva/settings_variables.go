@@ -24,10 +24,10 @@ func (d *settingsDraft) declareDangerSettings() {
 						settingHint(scope)
 					}
 				})
-				ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 				if scope != "" && *on {
 					ui.Row().FillWidth().PadX(10).PadY(6).MarginTop(2).Radius(4).Border(1, warning.WithAlpha(0.25)).Background(warning.WithAlpha(0.06)).Children(func() {
-						ui.Wrap(scope).FontSize(12).LineHeight(19.5).Color(mutedInk).Basis(0).Grow(1)
+						ui.Wrap(tr(scope)).FontSize(12).LineHeight(19.5).Color(mutedInk).Basis(0).Grow(1)
 					})
 				}
 			})
@@ -48,7 +48,7 @@ func (d *settingsDraft) declareDangerSettings() {
 
 // settingHint is a mark whose hint says more about a setting.
 func settingHint(about string) {
-	ui.ButtonBase(about).Size(14, 14).Shrink(0).Radius(7).Tooltip(about).Children(func() {
+	ui.ButtonBase(tr(about)).Size(14, 14).Shrink(0).Radius(7).Tooltip(tr(about)).Children(func() {
 		ui.Icon(lucide.CircleQuestionMark).Size(12, 12).Color(mutedInk)
 	})
 }
@@ -139,17 +139,17 @@ func (w *workspace) declareVariableSettings() {
 	}
 	ui.Row().FillWidth().Shrink(0).Gap(12).Items(ui.Start).Children(func() {
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text("SQL variable & placeholder substitution").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(tr("SQL variable & placeholder substitution")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk)
 			if p.variablesOf != "neo4j" {
-				ui.Wrap("Choose which variable and placeholder syntaxes DBX substitutes before running SQL, per database type. All are enabled by default.").
+				ui.Wrap(tr("Choose which variable and placeholder syntaxes DBX substitutes before running SQL, per database type. All are enabled by default.")).
 					FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			}
 		})
 		ui.Row().Height(32).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			ui.Text("Enabled").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Enabled")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 			settingSwitch("Enabled", &d.Substitution, 32, 18)
 		})
-		ui.Select(&p.variablesOf, types, nil).Label("Database type").Width(176).Height(32).FontSize(12).Shrink(0).Disabled(!d.Substitution)
+		ui.Select(&p.variablesOf, types, nil).Label(tr("Database type")).Width(176).Height(32).FontSize(12).Shrink(0).Disabled(!d.Substitution)
 	})
 	ui.Column().FillWidth().Shrink(0).Gap(12).Children(func() {
 		for pair := range slices.Chunk(variableSyntaxes, 2) {
@@ -174,10 +174,10 @@ func declareVariable(choices *rawSetting, databaseType, name, token, label, abou
 	card.Children(func() {
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			ui.Row().Gap(6).Items(ui.Center).Children(func() {
-				ui.Text(token).FontSize(12).Mono().Color(primaryInk)
+				ui.Text(tr(token)).FontSize(12).Mono().Color(primaryInk)
 				settingLabel(label)
 			})
-			ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
 		on := choices.variable(databaseType, name)
 		if settingSwitch(label, &on, 32, 18).Disabled(!enabled || variableFixed(databaseType, name)).Changed() {

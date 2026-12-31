@@ -66,7 +66,7 @@ func (r *statementResult) title(index int) string {
 	if table := tableReadBy(r.SQL); table != "" {
 		return table
 	}
-	return "Result " + strconv.Itoa(index+1)
+	return trf("Result %s", strconv.Itoa(index+1))
 }
 
 // tableReadBy is the first table that sql reads, or "".
@@ -193,15 +193,15 @@ func (p *resultPane) actionButton(label string, icon gfx.Icon, tint gfx.Color) u
 }
 
 func bareButton(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
-	return ui.ButtonBase(label).Size(24, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).
+	return ui.ButtonBase(tr(label)).Size(24, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).
 		Children(func() { ui.Icon(icon).Size(14, 14).Color(tint) })
 }
 
 func (p *resultPane) viewButton(view paneView, label string, icon *gfx.Icon, count int, enabled bool) {
-	button := ui.ButtonBase(label).Height(20).PadX(8).Gap(6).Shrink(0).Radius(6).Items(ui.Center).Disabled(!enabled)
+	button := ui.ButtonBase(tr(label)).Height(20).PadX(8).Gap(6).Shrink(0).Radius(6).Items(ui.Center).Disabled(!enabled)
 	named := icon == nil || !p.compact
 	if !named {
-		button.PadX(5).Tooltip(label)
+		button.PadX(5).Tooltip(tr(label))
 	}
 	text := ink
 	if p.view == view {
@@ -217,7 +217,7 @@ func (p *resultPane) viewButton(view paneView, label string, icon *gfx.Icon, cou
 			ui.Icon(*icon).Size(14, 14).Color(text)
 		}
 		if named {
-			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(text)
+			ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(text)
 		}
 		if named && count > 0 {
 			ui.Text(strconv.Itoa(count)).FontSize(10).Color(mutedInk)
@@ -233,8 +233,8 @@ var rowStatuses = []rowStatus{allRows, changedRows, editedRows, newRows, deleted
 func declareRowFilter(set *resultSet) {
 	state := &set.view.choosing
 	label := set.view.status.String()
-	trigger := ui.ButtonBase("Filter rows").Height(20).Shrink(0).Gap(6).Items(ui.Center).Children(func() {
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink.WithAlpha(0.7))
+	trigger := ui.ButtonBase(tr("Filter rows")).Height(20).Shrink(0).Gap(6).Items(ui.Center).Children(func() {
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink.WithAlpha(0.7))
 		ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk)
 	})
 	if trigger.Clicked() {
@@ -243,7 +243,7 @@ func declareRowFilter(set *resultSet) {
 	ui.Menu(trigger, state, func(menu *ui.MenuItems) {
 		smallMenu(menu)
 		for _, status := range rowStatuses {
-			if menu.Item(status.String()).Chosen(status == set.view.status).Clicked() {
+			if menu.Item(tr(status.String())).Chosen(status == set.view.status).Clicked() {
 				set.view.status = status
 				set.arrange()
 			}
@@ -258,17 +258,17 @@ func (p *resultPane) declareActions(current *statementResult) {
 	idle := !p.loading && !p.saving
 	if !set.editable && current.source != nil && p.tab.table == nil {
 		ui.Row().Height(20).PadX(6).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).Children(func() {
-			ui.Text("Read-only result").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(tr("Read-only result")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})
 	}
-	if p.actionButton("Refresh", lucide.RefreshCcw, faint(ink, idle)).Disabled(!idle).Tooltip("Refresh (" + keyWords("Mod+R") + ")").Clicked() {
+	if p.actionButton("Refresh", lucide.RefreshCcw, faint(ink, idle)).Disabled(!idle).Tooltip(trf("Refresh (%s)", keyWords("Mod+R"))).Clicked() {
 		p.refresh()
 	}
 	p.declareTimer()
 	if !set.editable {
 		return
 	}
-	add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip("Add Row (" + keyWords("Mod+N") + ")")
+	add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip(trf("Add Row (%s)", keyWords("Mod+N")))
 	if add.Clicked() {
 		view.finish()
 		view.addRow()
@@ -281,7 +281,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 		view.transpose()
 	}
 	rows := set.deletable(view.targetRows())
-	if p.actionButton(deleteLabel(len(rows)), lucide.Trash2, faint(danger, len(rows) > 0)).Disabled(len(rows) == 0).Tooltip("Delete Row (" + keyWords("Mod+Delete") + ")").Clicked() {
+	if p.actionButton(deleteLabel(len(rows)), lucide.Trash2, faint(danger, len(rows) > 0)).Disabled(len(rows) == 0).Tooltip(trf("Delete Row (%s)", keyWords("Mod+Delete"))).Clicked() {
 		view.finish()
 		view.askToDelete(rows)
 	}
@@ -303,8 +303,8 @@ func (p *resultPane) declareCommit(pending int, idle bool) {
 	if !enabled {
 		fill.Alpha = 0.5
 	}
-	commit := ui.ButtonBase("Commit").Height(20).Shrink(0).MarginLeft(8).PadX(6).Gap(4).Radius(6).Items(ui.Center).
-		Background(fill).Disabled(!enabled).Tooltip("Commit (" + keyWords("Mod+S") + ")").Children(func() {
+	commit := ui.ButtonBase(tr("Commit")).Height(20).Shrink(0).MarginLeft(8).PadX(6).Gap(4).Radius(6).Items(ui.Center).
+		Background(fill).Disabled(!enabled).Tooltip(trf("Commit (%s)", keyWords("Mod+S"))).Children(func() {
 		if pending > 0 {
 			ui.Row().Height(14).MinWidth(14).PadX(4).Radius(7).Items(ui.Center).Justify(ui.Center).Background(pendingFill).Children(func() {
 				ui.Text(strconv.Itoa(pending)).FontSize(9).Weight(gfx.WeightSemibold).Color(pendingInk)
@@ -313,7 +313,7 @@ func (p *resultPane) declareCommit(pending int, idle bool) {
 			ui.Icon(lucide.Save).Size(12, 12).Color(onPrimary)
 		}
 		if !p.tight {
-			ui.Text("Commit").FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+			ui.Text(tr("Commit")).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
 		}
 	})
 	if commit.Clicked() {

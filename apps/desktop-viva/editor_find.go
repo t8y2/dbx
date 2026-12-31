@@ -150,15 +150,15 @@ func (e *sqlEditor) declareFind() {
 	}
 	ui.Column().FillWidth().Shrink(0).Pad(6).Gap(4).Background(raised).Children(func() {
 		ui.Row().FillWidth().Height(32).Gap(4).Items(ui.Center).Children(func() {
-			expand := toolButton{icon: &lucide.ChevronRight, label: "Expand replace", tip: "Expand replace", color: mutedInk, hover: muted}
+			expand := toolButton{icon: &lucide.ChevronRight, label: "Expand replace", tip: tr("Expand replace"), color: mutedInk, hover: muted}
 			if bar.replacing {
-				expand = toolButton{icon: &lucide.ChevronDown, label: "Collapse replace", tip: "Collapse replace", color: mutedInk, hover: muted}
+				expand = toolButton{icon: &lucide.ChevronDown, label: "Collapse replace", tip: tr("Collapse replace"), color: mutedInk, hover: muted}
 			}
 			if expand.sized(28, 16) {
 				bar.replacing, bar.focus = !bar.replacing, true
 			}
 			ui.Row().Width(512).Height(32).Items(ui.Center).PadRight(4).Radius(6).Border(1, ring).Draw(func(d *ui.DrawContext) { bar.recent.under = d.Rect }).Children(func() {
-				field := ui.TextFieldBase(&bar.query, "Find", "Find").Basis(0).Grow(1).Height(30).PadX(8).FontSize(14)
+				field := ui.TextFieldBase(&bar.query, tr("Find"), tr("Find")).Basis(0).Grow(1).Height(30).PadX(8).FontSize(14)
 				field.OnKey(bar.keys)
 				bar.recent.field = field.N().ID
 				if bar.focus {
@@ -174,25 +174,25 @@ func (e *sqlEditor) declareFind() {
 				color = danger
 			}
 			ui.Row().MinWidth(54).Justify(ui.Center).Children(func() {
-				ui.Text(bar.status(e.currentMatch())).FontSize(12).Color(color)
+				ui.Text(tr(bar.status(e.currentMatch()))).FontSize(12).Color(color)
 			})
 			none := len(bar.matches) == 0
-			if (toolButton{icon: &EditorChevronUp, label: "Previous match", tip: "Previous (Shift+Enter)", color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
+			if (toolButton{icon: &EditorChevronUp, label: "Previous match", tip: tr("Previous (Shift+Enter)"), color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
 				e.lookFor(false)
 				bar.focus = true
 			}
-			if (toolButton{icon: &lucide.ChevronDown, label: "Next match", tip: "Next (Enter)", color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
+			if (toolButton{icon: &lucide.ChevronDown, label: "Next match", tip: tr("Next (Enter)"), color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
 				e.lookFor(true)
 				bar.focus = true
 			}
-			if (toolButton{icon: &lucide.X, label: "Close find", tip: "Close (Esc)", color: mutedInk, hover: muted}).sized(28, 16) {
+			if (toolButton{icon: &lucide.X, label: "Close find", tip: tr("Close (Esc)"), color: mutedInk, hover: muted}).sized(28, 16) {
 				e.closeFind()
 			}
 		})
 		if bar.replacing {
 			ui.Row().FillWidth().Height(32).Gap(4).Items(ui.Center).PadLeft(32).Children(func() {
 				ui.Row().Width(512).Height(32).Items(ui.Center).Radius(6).Border(1, hairline).Children(func() {
-					ui.TextFieldBase(&bar.replacement, "Replace", "Replace").Basis(0).Grow(1).Height(30).PadX(8).FontSize(14).OnKey(bar.replaceKeys)
+					ui.TextFieldBase(&bar.replacement, tr("Replace"), tr("Replace")).Basis(0).Grow(1).Height(30).PadX(8).FontSize(14).OnKey(bar.replaceKeys)
 				})
 				if findButton("Replace", len(bar.matches) == 0) {
 					e.replaceMatch()
@@ -231,11 +231,11 @@ func (bar *findBar) option(label, name string, on *bool) {
 	if *on {
 		color, background = ink, accent
 	}
-	button := ui.ButtonBase(name).Size(28, 24).Shrink(0).Radius(6).Center().Tooltip(name).Hover(ui.Look{}.Background(muted))
+	button := ui.ButtonBase(tr(name)).Size(28, 24).Shrink(0).Radius(6).Center().Tooltip(tr(name)).Hover(ui.Look{}.Background(muted))
 	if *on {
 		button = button.Background(background)
 	}
-	button.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(color) })
+	button.Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(color) })
 	if button.Clicked() {
 		*on, bar.focus = !*on, true
 	}
@@ -246,8 +246,8 @@ func findButton(label string, disabled bool) bool {
 	if disabled {
 		color = faded(color, 0.5)
 	}
-	button := ui.ButtonBase(label).Height(28).PadX(9).Radius(6).Border(1, hairline).Center().Disabled(disabled).Hover(ui.Look{}.Background(muted))
-	button.Children(func() { ui.Text(label).FontSize(12).Color(color) })
+	button := ui.ButtonBase(tr(label)).Height(28).PadX(9).Radius(6).Border(1, hairline).Center().Disabled(disabled).Hover(ui.Look{}.Background(muted))
+	button.Children(func() { ui.Text(tr(label)).FontSize(12).Color(color) })
 	return button.Clicked()
 }
 
@@ -315,7 +315,7 @@ func (e *sqlEditor) declareGoToLine() {
 			border = danger
 		}
 		ui.Row().Size(160, 32).Items(ui.Center).Radius(8).Border(1, border).PadRight(8).Children(func() {
-			field := ui.TextFieldBase(&panel.number, "Line number", "Line number").Basis(0).Grow(1).Height(30).PadX(8).FontSize(14).OnKey(panel.keys)
+			field := ui.TextFieldBase(&panel.number, tr("Line number"), tr("Line number")).Basis(0).Grow(1).Height(30).PadX(8).FontSize(14).OnKey(panel.keys)
 			if panel.focus {
 				panel.focus = false
 				ui.Canvas().RequestFocus(field.N().ID)

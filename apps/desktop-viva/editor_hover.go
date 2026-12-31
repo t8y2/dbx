@@ -233,15 +233,15 @@ func (e *sqlEditor) declareHover(text ui.Box) {
 				ui.Row().FillWidth().Height(18).Items(ui.Center).Children(func() {
 					ui.Text(card.object.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 					ui.Spacer()
-					copyButton := ui.ButtonBase("Copy DDL").PadX(6).Height(18).Radius(4).Border(1, hairline).Center().Hover(ui.Look{}.Background(muted))
-					copyButton.Children(func() { ui.Text("Copy DDL").FontSize(11).Color(mutedInk) })
+					copyButton := ui.ButtonBase(tr("Copy DDL")).PadX(6).Height(18).Radius(4).Border(1, hairline).Center().Hover(ui.Look{}.Background(muted))
+					copyButton.Children(func() { ui.Text(tr("Copy DDL")).FontSize(11).Color(mutedInk) })
 					if copyButton.Clicked() {
 						_ = app.SetClipboardText(card.ddl.Document.String())
 					}
 				})
 				where := card.object.Kind
 				if card.object.Schema != "" {
-					where += " in " + card.object.Schema
+					where += trf(" in %s", card.object.Schema)
 				}
 				ui.Text(where).FontSize(12).Color(mutedInk)
 				if card.object.Comment != "" {

@@ -304,7 +304,7 @@ func (p *resultPane) declareView() {
 	case p.loading && current == nil:
 		ui.Row().Fill().Gap(8).Items(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Spinner().Size(16, 16).Color(mutedInk)
-			ui.Text("Executing...").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Executing...")).FontSize(12).Color(mutedInk)
 		})
 	case p.view == runSummary:
 		p.declareSummary()
@@ -323,7 +323,7 @@ func (p *resultPane) declareView() {
 		})
 	default:
 		ui.Column().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Text("Query executed successfully").FontSize(14).Color(mutedInk)
+			ui.Text(tr("Query executed successfully")).FontSize(14).Color(mutedInk)
 		})
 	}
 }

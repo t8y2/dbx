@@ -34,8 +34,8 @@ func (s *sidebar) declareGroupLabel(n *treeNode) {
 			}
 		}
 		ui.Part("count")
-		about := fmt.Sprintf("Connected %d of %d", open, len(ids))
-		ui.Row().Shrink(0).Gap(8).Items(ui.Center).Hit(ui.ID(), about).Tooltip(about).Children(func() {
+		about := trf("Connected %d of %d", open, len(ids))
+		ui.Row().Shrink(0).Gap(8).Items(ui.Center).Hit(ui.ID(), tr(about)).Tooltip(tr(about)).Children(func() {
 			ui.Slot().Width(1).Height(12).Background(hairline)
 			ui.Text(fmt.Sprintf("%d/%d", open, len(ids))).FontSize(12.6).Color(mutedInk)
 		})
@@ -54,7 +54,7 @@ func (s *sidebar) declareRename() {
 	g := &s.groups
 	n := g.renaming
 	ui.Key("rename group")
-	field := ui.TextFieldBase(&g.name, "Group name", "", ui.SelectAllOnFocus()).AutoFocus().Basis(0).Grow(1).MinWidth(0).Height(23).
+	field := ui.TextFieldBase(&g.name, tr("Group name"), "", ui.SelectAllOnFocus()).AutoFocus().Basis(0).Grow(1).MinWidth(0).Height(23).
 		PadX(5).MarginRight(23).FontSize(treeFontSize).Radius(4).Border(1, primaryInk.WithAlpha(0.5)).
 		OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 			if event.Key != gfx.KeyEscape || event.Release {
@@ -114,9 +114,9 @@ func (s *sidebar) marksProduction(n *treeNode) bool {
 func productionBadge() {
 	ui.Part("production")
 	ui.Row().Height(20).PadX(7).Gap(4).Items(ui.Center).Shrink(0).Radius(4).Background(badgeFill).Border(1, badgeEdge).
-		Hit(ui.ID(), "Production safeguards").Tooltip("Production safeguards").Children(func() {
+		Hit(ui.ID(), tr("Production safeguards")).Tooltip(tr("Production safeguards")).Children(func() {
 		ui.Icon(lucide.ShieldAlert).Size(12, 12).Color(productionInk)
-		ui.Text("PROD").FontSize(10).Mono().Weight(gfx.WeightSemibold).Color(productionInk)
+		ui.Text(tr("PROD")).FontSize(10).Mono().Weight(gfx.WeightSemibold).Color(productionInk)
 	})
 }
 
@@ -129,7 +129,7 @@ func (s *sidebar) declareMarks(n *treeNode) {
 		productionBadge()
 	case n.kind != databaseNode && n.kind != schemaNode:
 		ui.Part("production")
-		ui.Row().Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Hit(ui.ID(), "Production safeguards").Tooltip("Production safeguards").Children(func() {
+		ui.Row().Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Hit(ui.ID(), tr("Production safeguards")).Tooltip(tr("Production safeguards")).Children(func() {
 			ui.Icon(lucide.ShieldAlert).Size(12, 12).Color(productionInk)
 		})
 	}

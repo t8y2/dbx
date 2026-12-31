@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -81,9 +80,9 @@ func (p *resultPane) declareTimer() {
 	}
 	label, hint, tint := "Auto", "Auto-refresh results", mutedInk
 	if t.on {
-		label, hint, tint = fmt.Sprintf("%ds", t.every), fmt.Sprintf("Refresh every %ds", t.every), primaryInk
+		label, hint, tint = trf("%ds", t.every), trf("Refresh every %ds", t.every), primaryInk
 	}
-	button := ui.ButtonBase(hint).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).Tooltip(hint)
+	button := ui.ButtonBase(tr(hint)).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).Tooltip(tr(hint))
 	if t.on {
 		button.Background(primaryInk.WithAlpha(0.1)).Hover(ui.Look{}.Background(primaryInk.WithAlpha(0.15)))
 	} else {
@@ -96,7 +95,7 @@ func (p *resultPane) declareTimer() {
 	button.Children(func() {
 		ui.Icon(clockIcon(turn)).Size(12, 12).Color(tint)
 		if t.on || !p.tight {
-			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
+			ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(tint)
 		}
 	})
 	if button.Clicked() {
@@ -109,7 +108,7 @@ func (p *resultPane) declareTimer() {
 		if t.on {
 			word = "Stop auto-refresh"
 		}
-		if menu.Item(word).Clicked() {
+		if menu.Item(tr(word)).Clicked() {
 			if t.on {
 				t.on = false
 			} else {
@@ -117,7 +116,7 @@ func (p *resultPane) declareTimer() {
 			}
 		}
 		for _, every := range refreshTimes {
-			if menu.Item(fmt.Sprintf("Refresh every %ds", every)).Chosen(t.on && t.every == every).Clicked() {
+			if menu.Item(trf("Refresh every %ds", every)).Chosen(t.on && t.every == every).Clicked() {
 				t.start(every, now)
 			}
 		}

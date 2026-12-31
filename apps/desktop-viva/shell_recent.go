@@ -109,8 +109,8 @@ func (r *recents) declare(w *workspace) {
 	var picked *recentTab
 	var split tabPage
 	ui.Key("recent tabs")
-	dismissed, closed := dialog{title: title, width: 512}.declare(func() {
-		field := ui.TextField(&r.search, hint, hint).FillWidth().Height(32).Focus(focusLook()).AutoFocus()
+	dismissed, closed := dialog{title: tr(title), width: 512}.declare(func() {
+		field := ui.TextField(&r.search, tr(hint), tr(hint)).FillWidth().Height(32).Focus(focusLook()).AutoFocus()
 		tabs := w.recentTabs(r.kind, r.search.Text())
 		if r.query != r.search.Text() {
 			r.query, r.chosen = r.search.Text(), 0
@@ -125,7 +125,7 @@ func (r *recents) declare(w *workspace) {
 			picked = &tabs[r.chosen]
 		}
 		if len(tabs) == 0 {
-			ui.Text("No matching tabs").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth().TextCenter().MarginTop(16).PadY(16)
+			ui.Text(tr("No matching tabs")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth().TextCenter().MarginTop(16).PadY(16)
 			return
 		}
 		list := ui.Scroll().MaxHeight(390).FillWidth().MarginTop(16).MarginBottom(17)
@@ -140,7 +140,7 @@ func (r *recents) declare(w *workspace) {
 		if r.kind == recentTabs {
 			open := tabs[r.chosen].open
 			ui.Row().FillWidth().Justify(ui.End).MarginBottom(17).Children(func() {
-				if enabled(textButton("Split Right", outlineButton, nil).Height(28), open != nil && w.canSplit()).Clicked() {
+				if enabled(textButton(tr("Split Right"), outlineButton, nil).Height(28), open != nil && w.canSplit()).Clicked() {
 					split = open
 				}
 			})
@@ -206,7 +206,7 @@ func (r *recents) declareTab(w *workspace, tab *recentTab, i int, list ui.Box) b
 		if tab.open == nil {
 			state = "Recently closed"
 		}
-		ui.Text(state).FontSize(12).LineHeight(16).Color(mutedInk).Shrink(0)
+		ui.Text(tr(state)).FontSize(12).LineHeight(16).Color(mutedInk).Shrink(0)
 	})
 	return row.Clicked()
 }

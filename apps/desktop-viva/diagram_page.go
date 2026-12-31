@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,7 +35,7 @@ func (w *workspace) declareDiagram() {
 		width, height = page.Width, page.Height
 	}
 	icon := lucide.Workflow
-	dismissed, closed := dialog{title: "Relationship Diagram", icon: &icon, calm: true, width: width, height: height}.declare(func() {
+	dismissed, closed := dialog{title: tr("Relationship Diagram"), icon: &icon, calm: true, width: width, height: height}.declare(func() {
 		ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).MarginSides(0, -16, 0, -16).Children(func() {
 			d.declareToolbar(w)
 			rule()
@@ -76,16 +75,16 @@ const wholeDatabase = "Entire database (All schemas)"
 // declareSchemas chooses the schemas whose tables are shown together.
 func (d *schemaDiagram) declareSchemas(w *workspace) {
 	all, p := d.place.schemas, &d.panels
-	text := "Select schema"
+	text := tr("Select schema")
 	switch {
 	case len(d.schemas) == 1:
 		text = d.schemas[0]
 	case len(d.schemas) == len(all):
-		text = wholeDatabase
+		text = tr(wholeDatabase)
 	case len(d.schemas) > 1:
-		text = fmt.Sprintf("%d schemas selected", len(d.schemas))
+		text = trf("%d schemas selected", len(d.schemas))
 	}
-	button := ui.ButtonBase("Select schema").Width(170).Height(32).Shrink(0).PadX(10).Gap(6).Radius(6).Border(1, fieldLine).Items(ui.Center).Focus(focusLook()).Children(func() {
+	button := ui.ButtonBase(tr("Select schema")).Width(170).Height(32).Shrink(0).PadX(10).Gap(6).Radius(6).Border(1, fieldLine).Items(ui.Center).Focus(focusLook()).Children(func() {
 		ui.Text(text).FontSize(12).Basis(0).Grow(1).Ellipsis()
 		ui.Icon(ChevronDown).Size(14, 14).Color(mutedInk)
 	})
@@ -102,13 +101,13 @@ func (d *schemaDiagram) declareSchemas(w *workspace) {
 			row.Children(func() {
 				pressed = ui.Checkbox(&on, name).FontSize(12).Basis(0).Grow(1).Clicked()
 				if only {
-					alone = ui.Button("Only").Ghost().Small().Height(20).PadX(6).FontSize(11).Clicked()
+					alone = ui.Button(tr("Only")).Ghost().Small().Height(20).PadX(6).FontSize(11).Clicked()
 				}
 			})
 			return pressed, alone
 		}
-		ui.TextField(&p.schemaFilter, "Search schemas...", "Search schemas...").FillWidth().Height(28).FontSize(12).AutoFocus()
-		if pressed, _ := row(wholeDatabase, len(p.pickedSchemas) == len(all), false); pressed {
+		ui.TextField(&p.schemaFilter, tr("Search schemas..."), tr("Search schemas...")).FillWidth().Height(28).FontSize(12).AutoFocus()
+		if pressed, _ := row(tr(wholeDatabase), len(p.pickedSchemas) == len(all), false); pressed {
 			if len(p.pickedSchemas) == len(all) {
 				p.pickedSchemas = nil
 			} else {
@@ -161,30 +160,30 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 		return button.Clicked()
 	}
 	quiet := func(label string, icon gfx.Icon, enabled bool) ui.Box {
-		return ui.ButtonBase(label).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).Disabled(!enabled).
+		return ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).Disabled(!enabled).
 			Children(func() { ui.Icon(icon).Size(16, 16).Color(faint(ink, enabled)) })
 	}
 	count := func(text string) {
 		ui.Row().Height(22).Shrink(0).PadX(8).Radius(11).Items(ui.Center).Background(muted).Children(func() {
-			ui.Text(text).FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium)
 		})
 	}
 	ui.Flow().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Center).Children(func() {
 		ui.Row().Width(190).Children(func() {
-			w.connectionChoice("Select connection", &at.ConnectionID, (*connection).hasTables)
+			w.connectionChoice(tr("Select connection"), &at.ConnectionID, (*connection).hasTables)
 		})
 		ui.Row().Width(150).Children(func() {
-			choice("Select database", "Select database", &at.Database, d.place.databases, itself).Disabled(len(d.place.databases) == 0)
+			choice(tr("Select database"), "Select database", &at.Database, d.place.databases, itself).Disabled(len(d.place.databases) == 0)
 		})
 		if len(d.place.schemas) > 0 {
 			d.declareSchemas(w)
 		}
-		ui.TextField(&d.search, "Search tables, columns, keys...", "Search tables, columns, keys...").Icon(lucide.Search).Width(220).Height(32).FontSize(12)
+		ui.TextField(&d.search, tr("Search tables, columns, keys..."), tr("Search tables, columns, keys...")).Icon(lucide.Search).Width(220).Height(32).FontSize(12)
 		ui.Row().Height(32).Shrink(0).Radius(6).Border(1, hairline).Clip().Children(func() {
 			mode := func(label string, icon gfx.Icon, engineering bool) {
-				button := ui.ButtonBase(label).FillHeight().PadX(8).Gap(4).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+				button := ui.ButtonBase(tr(label)).FillHeight().PadX(8).Gap(4).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
 					ui.Icon(icon).Size(14, 14)
-					ui.Text(label).FontSize(12).Weight(gfx.WeightMedium)
+					ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium)
 				})
 				if d.engineering == engineering {
 					button.Background(accent)
@@ -229,13 +228,13 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 				d.view.Fit()
 			}
 		}
-		count(fmt.Sprintf("%d tables", len(d.nodes)))
-		count(fmt.Sprintf("%d relationships", len(d.relations)))
+		count(trf("%d tables", len(d.nodes)))
+		count(trf("%d relationships", len(d.relations)))
 		if d.matches > 0 {
-			count(fmt.Sprintf("%d matches", d.matches))
+			count(trf("%d matches", d.matches))
 		}
 		if len(d.Modeled) > 0 {
-			count(fmt.Sprintf("%d modeled", len(d.Modeled)))
+			count(trf("%d modeled", len(d.Modeled)))
 		}
 		save := quiet("Export", lucide.Download, idle && len(d.nodes) > 0)
 		if save.Clicked() {
@@ -245,7 +244,7 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 		ui.Menu(save, &d.panels.export, func(menu *ui.MenuItems) {
 			smallMenu(menu)
 			for i, format := range diagramFormats {
-				if menu.Item(format.name).Clicked() {
+				if menu.Item(tr(format.name)).Clicked() {
 					ui.After(func() { d.export(w, canvas, i) })
 				}
 			}
@@ -281,7 +280,7 @@ func (d *schemaDiagram) copyJoins(w *workspace) {
 				w.report(err)
 				return
 			}
-			w.toaster.Show("Copied", "", ui.ToastSuccess)
+			w.toaster.Show(tr("Copied"), "", ui.ToastSuccess)
 		}
 	})
 }
@@ -301,13 +300,13 @@ func (d *schemaDiagram) declareBody(w *workspace) {
 		case d.failure != "" || d.place.failure != "":
 			message(d.failure + d.place.failure)
 		case d.loading && len(d.tables) == 0 && d.total > 0:
-			message(fmt.Sprintf("Reading relationships... %d/%d", d.loaded, d.total))
+			message(trf("Reading relationships... %d/%d", d.loaded, d.total))
 		case d.loading && len(d.tables) == 0 || d.place.loading:
-			message("Reading relationships...")
+			message(tr("Reading relationships..."))
 		case d.place.at.ConnectionID == "" || d.place.at.Database == "":
-			message("Select a connection and database")
+			message(tr("Select a connection and database"))
 		case len(d.nodes) == 0:
-			message("No matching tables")
+			message(tr("No matching tables"))
 		case d.engineering:
 			d.declareEngineering(w)
 		default:
@@ -368,8 +367,8 @@ func (d *schemaDiagram) declareCanvas(w *workspace) {
 		}
 		ui.Column().Absolute().Left(12).Bottom(12).Gap(4).Children(func() {
 			tool := func(label string, icon gfx.Icon, enabled bool) bool {
-				return ui.ButtonBase(label).Size(28, 28).Radius(6).Center().Border(1, hairline).Background(raised).Hover(ui.Look{}.Background(accent)).
-					Tooltip(label).Disabled(!enabled).Children(func() { ui.Icon(icon).Size(14, 14).Color(faint(ink, enabled)) }).Clicked()
+				return ui.ButtonBase(tr(label)).Size(28, 28).Radius(6).Center().Border(1, hairline).Background(raised).Hover(ui.Look{}.Background(accent)).
+					Tooltip(tr(label)).Disabled(!enabled).Children(func() { ui.Icon(icon).Size(14, 14).Color(faint(ink, enabled)) }).Clicked()
 			}
 			if tool("Undo", lucide.Undo2, len(d.undo) > 0) {
 				d.step(w, &d.undo, &d.redo)
@@ -487,9 +486,9 @@ func (d *schemaDiagram) declareCard(node int, zoom float32) {
 			if d.unfolded[table.id] {
 				label, icon = "Collapse fields", lucide.ChevronUp
 			}
-			fold := ui.ButtonBase(label).FillWidth().Height(cardRow * zoom).Shrink(0).Gap(4 * zoom).Center().Hover(ui.Look{}.Background(accent)).Children(func() {
+			fold := ui.ButtonBase(tr(label)).FillWidth().Height(cardRow * zoom).Shrink(0).Gap(4 * zoom).Center().Hover(ui.Look{}.Background(accent)).Children(func() {
 				ui.Icon(icon).Size(14*zoom, 14*zoom).Color(mutedInk)
-				ui.Text(label).FontSize(12 * zoom).Color(mutedInk)
+				ui.Text(tr(label)).FontSize(12 * zoom).Color(mutedInk)
 			})
 			if fold.Clicked() {
 				id := table.id

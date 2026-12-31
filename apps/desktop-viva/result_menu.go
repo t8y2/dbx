@@ -26,17 +26,17 @@ func (view *resultGrid) menu(menu *ui.MenuItems) {
 		view.cellItems(menu, at)
 	}
 	menu.Separator()
-	if view.pane.tab.table != nil && at.Row >= 0 && len(view.set.result.Rows) > 0 && menu.Item("Data quality report").Icon(lucide.ChartColumn).Clicked() {
+	if view.pane.tab.table != nil && at.Row >= 0 && len(view.set.result.Rows) > 0 && menu.Item(tr("Data quality report")).Icon(lucide.ChartColumn).Clicked() {
 		view.pane.fields.show(&view.set.result)
 	}
-	menu.Sub("Export", view.exportItems).Icon(lucide.Upload)
+	menu.Sub(tr("Export"), view.exportItems).Icon(lucide.Upload)
 	menu.Separator()
 	idle := !view.pane.loading && !view.pane.saving
-	if menu.Item("Refresh").Icon(lucide.RefreshCcw).Keys(ui.Primary, "r").Disabled(!idle).Clicked() {
+	if menu.Item(tr("Refresh")).Icon(lucide.RefreshCcw).Keys(ui.Primary, "r").Disabled(!idle).Clicked() {
 		view.pane.refresh()
 	}
 	if table := view.pane.tab.table; table != nil && table.info != nil && table.object.Kind == tableKind && view.set.pending() == 0 {
-		if menu.Item("Quick refresh (reuse cached schema)").Icon(lucide.RefreshCcw).Disabled(!idle).Clicked() {
+		if menu.Item(tr("Quick refresh (reuse cached schema)")).Icon(lucide.RefreshCcw).Disabled(!idle).Clicked() {
 			table.read(table.query, view.pane.current().page, false, nil)
 		}
 	}
@@ -48,43 +48,43 @@ func (view *resultGrid) cellItems(menu *ui.MenuItems, at datagrid.Cell) {
 	if inColumn {
 		place := set.column(at.Column)
 		view.sortItems(menu, place)
-		if set.view.sort != nil && menu.Item("Clear Sort").Icon(lucide.Eraser).Clicked() {
+		if set.view.sort != nil && menu.Item(tr("Clear Sort")).Icon(lucide.Eraser).Clicked() {
 			view.pane.sort(nil)
 		}
 		menu.Separator()
-		menu.Sub("Filter", func(menu *ui.MenuItems) { smallMenu(menu); view.filterItems(menu, place, set.at(at)) }).Icon(lucide.Funnel)
+		menu.Sub(tr("Filter"), func(menu *ui.MenuItems) { smallMenu(menu); view.filterItems(menu, place, set.at(at)) }).Icon(lucide.Funnel)
 		menu.Separator()
-		menu.Sub("Highlight", func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, view.menuColumns(at)) }).Icon(lucide.Highlighter)
+		menu.Sub(tr("Highlight"), func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, view.menuColumns(at)) }).Icon(lucide.Highlighter)
 		menu.Separator()
 		view.hideIdenticalItem(menu)
-		if menu.Item("Open Cell Details").Icon(lucide.Maximize2).Clicked() {
+		if menu.Item(tr("Open Cell Details")).Icon(lucide.Maximize2).Clicked() {
 			if !view.grid.Selection.Contains(at) || len(view.grid.Selection.Columns()) > 0 {
 				view.grid.Selection.Select(at)
 			}
 			view.pane.detail.open = true
 		}
-		if menu.Item("Open Column Details").Icon(lucide.TableProperties).Clicked() {
+		if menu.Item(tr("Open Column Details")).Icon(lucide.TableProperties).Clicked() {
 			view.inFull(numbersTo(set.rows()), func() { view.pane.record.openColumn(view, place) })
 		}
 	}
-	if menu.Item("Open Row Details").Icon(lucide.ListTree).Clicked() {
+	if menu.Item(tr("Open Row Details")).Icon(lucide.ListTree).Clicked() {
 		view.inFull([]int{at.Row}, func() { view.pane.record.openRow(view, at.Row) })
 	}
-	if inColumn && view.looksUp(at) && menu.Item("Look up this value in another table").Icon(lucide.ArrowUpRight).Clicked() {
+	if inColumn && view.looksUp(at) && menu.Item(tr("Look up this value in another table")).Icon(lucide.ArrowUpRight).Clicked() {
 		view.pane.lookup.begin(view, set.column(at.Column), set.at(at))
 	}
 	menu.Separator()
-	menu.Sub("Copy", func(menu *ui.MenuItems) { smallMenu(menu); view.copyItems(menu, at) }).Icon(lucide.Copy)
+	menu.Sub(tr("Copy"), func(menu *ui.MenuItems) { smallMenu(menu); view.copyItems(menu, at) }).Icon(lucide.Copy)
 	if set.editable && inColumn {
-		if menu.Item("Paste text into this cell").Icon(lucide.ClipboardPaste).Disabled(!set.canEdit(at)).Clicked() {
+		if menu.Item(tr("Paste text into this cell")).Icon(lucide.ClipboardPaste).Disabled(!set.canEdit(at)).Clicked() {
 			view.pasteInto(at)
 		}
 	}
 	view.changeItems(menu, inColumn)
-	if menu.Item("Transpose Row").Icon(lucide.Rows3).Clicked() {
+	if menu.Item(tr("Transpose Row")).Icon(lucide.Rows3).Clicked() {
 		view.transpose()
 	}
-	if inColumn && menu.Item("Clear Selection").Icon(lucide.SquareDashed).Clicked() {
+	if inColumn && menu.Item(tr("Clear Selection")).Icon(lucide.SquareDashed).Clicked() {
 		view.grid.Selection.Clear()
 	}
 	if set.editable {
@@ -104,19 +104,19 @@ func (view *resultGrid) changeItems(menu *ui.MenuItems, setNull bool) {
 	if len(view.grid.Selection.Rows()) > 0 {
 		return
 	}
-	if setNull && menu.Item("Set NULL").Icon(lucide.X).Disabled(!writable).Clicked() {
+	if setNull && menu.Item(tr("Set NULL")).Icon(lucide.X).Disabled(!writable).Clicked() {
 		set.clear(area)
 	}
-	if menu.Item("Bulk Edit Selection").Icon(lucide.Pencil).Disabled(!writable).Clicked() {
+	if menu.Item(tr("Bulk Edit Selection")).Icon(lucide.Pencil).Disabled(!writable).Clicked() {
 		view.pane.changes.ask(view, false)
 	}
-	menu.Sub("Generate Value", func(menu *ui.MenuItems) { smallMenu(menu); view.generateItems(menu) }).Icon(lucide.WandSparkles).Disabled(!writable)
+	menu.Sub(tr("Generate Value"), func(menu *ui.MenuItems) { smallMenu(menu); view.generateItems(menu) }).Icon(lucide.WandSparkles).Disabled(!writable)
 	if edited := set.edited(area); len(edited) > 0 {
 		label := "Revert Cell"
 		if len(edited) > 1 {
-			label = fmt.Sprintf("Revert Selected Cells (%d)", len(edited))
+			label = trf("Revert Selected Cells (%d)", len(edited))
 		}
-		if menu.Item(label).Icon(lucide.RotateCcw).Disabled(set.saving).Clicked() {
+		if menu.Item(tr(label)).Icon(lucide.RotateCcw).Disabled(set.saving).Clicked() {
 			set.revertAll(edited)
 		}
 	}
@@ -132,7 +132,7 @@ func (view *resultGrid) rowItems(menu *ui.MenuItems) {
 		}
 		return one
 	}
-	if menu.Item(several("Clone as New Row", "Clone %d as New Rows", len(rows))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
+	if menu.Item(tr(several("Clone as New Row", "Clone %d as New Rows", len(rows)))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
 		view.inFull(rows, func() {
 			set.clone(rows)
 			view.last = true
@@ -147,11 +147,11 @@ func (view *resultGrid) rowItems(menu *ui.MenuItems) {
 			cells = append(cells, cell)
 		}
 	}
-	if len(cells) > 0 && menu.Item(several("Revert Row Changes", "Revert Changes in %d Rows", len(edited))).Icon(lucide.RotateCcw).Disabled(set.saving).Clicked() {
+	if len(cells) > 0 && menu.Item(tr(several("Revert Row Changes", "Revert Changes in %d Rows", len(edited)))).Icon(lucide.RotateCcw).Disabled(set.saving).Clicked() {
 		set.revertAll(cells)
 	}
 	if deleted := len(rows) - len(deletable); deleted > 0 && !set.saving {
-		if menu.Item(several("Restore Row", "Restore %d Rows", deleted)).Icon(lucide.Undo2).Clicked() {
+		if menu.Item(tr(several("Restore Row", "Restore %d Rows", deleted))).Icon(lucide.Undo2).Clicked() {
 			set.restoreRows(rows)
 		}
 	}
@@ -159,9 +159,9 @@ func (view *resultGrid) rowItems(menu *ui.MenuItems) {
 		return
 	}
 	menu.Separator()
-	menu.Sub("Dangerous Operation", func(menu *ui.MenuItems) {
+	menu.Sub(tr("Dangerous Operation"), func(menu *ui.MenuItems) {
 		smallMenu(menu)
-		if menu.Item(deleteLabel(len(deletable))).Icon(lucide.Trash2).Destructive().Clicked() {
+		if menu.Item(tr(deleteLabel(len(deletable)))).Icon(lucide.Trash2).Destructive().Clicked() {
 			view.askToDelete(rows)
 		}
 	}).Icon(lucide.TriangleAlert).Destructive()
@@ -184,7 +184,7 @@ func (view *resultGrid) menuColumns(at datagrid.Cell) []int {
 func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 	set, page := &view.set, ui.CurrentPage()
 	if table := view.pane.tab.table; table != nil && table.info != nil {
-		if menu.Item("Add rule").Icon(lucide.Funnel).Disabled(set.pending() > 0 || view.pane.loading).Clicked() {
+		if menu.Item(tr("Add rule")).Icon(lucide.Funnel).Disabled(set.pending() > 0 || view.pane.loading).Clicked() {
 			table.filter.addFor(set.result.Columns[set.column(column)])
 		}
 	}
@@ -195,43 +195,43 @@ func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 	}
 	label := "Copy Column Name"
 	if len(names) > 1 {
-		label = fmt.Sprintf("Copy Selected Column Names (%d)", len(names))
+		label = trf("Copy Selected Column Names (%d)", len(names))
 	}
-	if menu.Item(label).Icon(lucide.Copy).Clicked() {
+	if menu.Item(tr(label)).Icon(lucide.Copy).Clicked() {
 		view.put(page, strings.Join(names, "\n"), nil)
 	}
-	if menu.Item("Copy Column Metadata").Icon(lucide.Copy).Clicked() {
+	if menu.Item(tr("Copy Column Metadata")).Icon(lucide.Copy).Clicked() {
 		view.put(page, view.columnMetadata(places), nil)
 	}
-	menu.Sub("Copy Column Names", func(menu *ui.MenuItems) { smallMenu(menu); view.columnNameItems(menu) }).Icon(lucide.Copy)
-	if menu.Item("Open Column Details").Icon(lucide.TableProperties).Clicked() {
+	menu.Sub(tr("Copy Column Names"), func(menu *ui.MenuItems) { smallMenu(menu); view.columnNameItems(menu) }).Icon(lucide.Copy)
+	if menu.Item(tr("Open Column Details")).Icon(lucide.TableProperties).Clicked() {
 		view.inFull(numbersTo(set.rows()), func() { view.pane.record.openColumn(view, place) })
 	}
 	menu.Separator()
-	if view.formatKeys(place) != nil && menu.Item("Column formatter").Icon(lucide.CodeXml).Clicked() {
+	if view.formatKeys(place) != nil && menu.Item(tr("Column formatter")).Icon(lucide.CodeXml).Clicked() {
 		view.header.at = view.grid.HeadingRect(column)
 		view.header.at.Height = 28 // below the title, as from its button
 		view.header.format.begin(view, place)
 	}
-	menu.Sub("Highlight", func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, places) }).Icon(lucide.Highlighter)
+	menu.Sub(tr("Highlight"), func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, places) }).Icon(lucide.Highlighter)
 	menu.Separator()
-	if menu.Item("Hide This Column").Disabled(set.width() < 2).Clicked() {
+	if menu.Item(tr("Hide This Column")).Disabled(set.width() < 2).Clicked() {
 		view.hide([]int{place})
 	}
-	if len(places) > 1 && menu.Item(fmt.Sprintf("Hide Selected Columns (%d)", len(places))).Disabled(len(places) >= set.width()).Clicked() {
+	if len(places) > 1 && menu.Item(trf("Hide Selected Columns (%d)", len(places))).Disabled(len(places) >= set.width()).Clicked() {
 		view.hide(places)
 	}
 	view.hideIdenticalItem(menu)
-	if set.width() < len(set.result.Columns) && menu.Item("Show All Columns").Clicked() {
+	if set.width() < len(set.result.Columns) && menu.Item(tr("Show All Columns")).Clicked() {
 		view.showAllColumns()
 	}
-	if len(view.widths) > 0 && menu.Item("Clear remembered column widths").Icon(lucide.RotateCcw).Clicked() {
+	if len(view.widths) > 0 && menu.Item(tr("Clear remembered column widths")).Icon(lucide.RotateCcw).Clicked() {
 		view.widths, view.measured = nil, false
 	}
 	view.freezeItems(menu, column, places)
 	menu.Separator()
 	view.changeItems(menu, false)
-	if menu.Item("Clear Selection").Icon(lucide.SquareDashed).Clicked() {
+	if menu.Item(tr("Clear Selection")).Icon(lucide.SquareDashed).Clicked() {
 		view.grid.Selection.Clear()
 	}
 }
@@ -257,7 +257,7 @@ func (view *resultGrid) columnMetadata(places []int) string {
 func (view *resultGrid) pasteInto(cell datagrid.Cell) {
 	text, err := app.ClipboardText()
 	if err != nil {
-		view.pane.say("Could not paste text into the cell: " + err.Error())
+		view.pane.say(trf("Could not paste text into the cell: %s", err.Error()))
 		return
 	}
 	view.set.fill(datagrid.Area{{From: cell, To: cell}}, func(cell datagrid.Cell) value { return view.set.read(cell, text, pastedInput) })

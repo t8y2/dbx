@@ -51,17 +51,17 @@ func (s *sidebar) declareQueryMenu(row ui.Box, n *treeNode) {
 		}
 		menu.RowHeight(24)
 		menu.FontSize(13)
-		if n.kind == queryNode && menu.Item("Open SQL").Icon(lucide.FileCode).Clicked() {
+		if n.kind == queryNode && menu.Item(tr("Open SQL")).Icon(lucide.FileCode).Clicked() {
 			ui.After(func() { s.openQuery(n) })
 		}
-		if menu.Item("New Query").Icon(lucide.FilePlus2).Clicked() {
+		if menu.Item(tr("New Query")).Icon(lucide.FilePlus2).Clicked() {
 			ui.After(func() { w.openQuery("", target{ConnectionID: n.at.ConnectionID, Database: n.at.Database}, "") })
 		}
 		if n.kind == queriesNode {
 			return
 		}
 		menu.Separator()
-		if menu.Item("Rename SQL").Icon(lucide.Pencil).Clicked() {
+		if menu.Item(tr("Rename SQL")).Icon(lucide.Pencil).Clicked() {
 			ui.After(func() {
 				if w.dock.open != libraryDock {
 					w.openDock(libraryDock)
@@ -70,7 +70,7 @@ func (s *sidebar) declareQueryMenu(row ui.Box, n *treeNode) {
 			})
 		}
 		menu.Separator()
-		if menu.Item("Delete SQL").Icon(lucide.Trash2).Keys(gfx.Modifiers(0), "delete").Destructive().Clicked() {
+		if menu.Item(tr("Delete SQL")).Icon(lucide.Trash2).Keys(gfx.Modifiers(0), "delete").Destructive().Clicked() {
 			ui.After(func() { w.library.panel.ask(w, n.savedID) })
 		}
 	})

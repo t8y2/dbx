@@ -29,7 +29,7 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 		return
 	}
 	importing := func(menu *ui.MenuItems, icon gfx.Icon) {
-		if menu.Item("Import Data").Icon(icon).Clicked() {
+		if menu.Item(tr("Import Data")).Icon(icon).Clicked() {
 			ui.After(func() { w.importInto(n.at, n.object.Name) })
 		}
 	}
@@ -37,7 +37,7 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 		importing(menu, lucide.Upload)
 		return
 	}
-	menu.Sub("Data tools", func(tools *ui.MenuItems) {
+	menu.Sub(tr("Data tools"), func(tools *ui.MenuItems) {
 		tools.RowHeight(24)
 		tools.FontSize(13)
 		if place || n.of == tableKind && table {
@@ -47,26 +47,26 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 			s.tableExportMenu(tools, n)
 		}
 		if n.kind == databaseNode || n.kind == schemaNode {
-			if tools.Item("Search Database").Icon(lucide.Search).Clicked() {
+			if tools.Item(tr("Search Database")).Icon(lucide.Search).Clicked() {
 				ui.After(func() { w.openSearch(n.at) })
 			}
 		}
 		if place || n.kind == connectionNode {
-			if tools.Item("Data Transfer").Icon(lucide.ArrowRightLeft).Clicked() {
+			if tools.Item(tr("Data Transfer")).Icon(lucide.ArrowRightLeft).Clicked() {
 				ui.After(func() { w.transferFrom(n.at) })
 			}
 		}
-		if n.kind == connectionNode && tools.Item("Export All Databases").Icon(lucide.Upload).Clicked() {
+		if n.kind == connectionNode && tools.Item(tr("Export All Databases")).Icon(lucide.Upload).Clicked() {
 			ui.After(func() { w.exportDatabases(n.at.ConnectionID) })
 		}
 	}).Icon(lucide.ArrowRightLeft)
 	if n.kind == objectNode {
 		return
 	}
-	menu.Sub("SQL and code", func(tools *ui.MenuItems) {
+	menu.Sub(tr("SQL and code"), func(tools *ui.MenuItems) {
 		tools.RowHeight(24)
 		tools.FontSize(13)
-		if tools.Item("Execute SQL File").Icon(lucide.FileCode).Clicked() {
+		if tools.Item(tr("Execute SQL File")).Icon(lucide.FileCode).Clicked() {
 			ui.After(func() { w.runSQLFile(n.at, "") })
 		}
 	}).Icon(lucide.CodeXml)

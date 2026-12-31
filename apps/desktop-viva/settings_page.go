@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"github.com/t8y2/dbx/apps/desktop-viva/language"
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
@@ -155,7 +156,7 @@ func (w *workspace) applySettings() {
 func (w *workspace) declareSettingsTab() {
 	p := &w.settings
 	ui.Key("settings")
-	chosen, closing := asideTab("Settings", lucide.Settings, settingsIconColor, p.front, w.panes.layout.TabsAtBottom)
+	chosen, closing := asideTab(tr("Settings"), lucide.Settings, settingsIconColor, p.front, w.panes.layout.TabsAtBottom)
 	if closing {
 		w.closeSettings()
 	} else if chosen {
@@ -185,7 +186,7 @@ func (w *workspace) declareSettings() {
 	ui.Column().Basis(0).Grow(1).FillWidth().PadSides(16, 17, 16, 16).Background(paper).Children(func() {
 		ui.Row().Height(16).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Settings).Size(16, 16).Color(ink)
-			ui.Text("Settings").FontSize(16).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Settings")).FontSize(16).Weight(gfx.WeightMedium).Color(ink)
 		})
 		body, sections := ui.Row(), func() ui.Box { return ui.Column().Width(159).Shrink(0).Gap(4) }
 		if settingsNarrow {
@@ -244,17 +245,17 @@ func (w *workspace) declareSettings() {
 		})
 		ui.Slot().FillWidth().Height(1).MarginTop(16).Shrink(0).Background(hairline.WithAlpha(hairline.Alpha * 0.6))
 		ui.Row().FillWidth().Height(32).MarginTop(12).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			if p.section != appearanceSettings && p.section != tunnelSettings && textButton("Reset Defaults", outlineButton, nil).Clicked() {
+			if p.section != appearanceSettings && p.section != tunnelSettings && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
 				p.reset()
 			}
 			ui.Spacer()
-			if textButton("Close", outlineButton, nil).Clicked() {
+			if textButton(tr("Close"), outlineButton, nil).Clicked() {
 				w.closeSettings()
 			}
-			if enabled(textButton("Apply", primaryButton, nil), p.changed()).Clicked() {
+			if enabled(textButton(tr("Apply"), primaryButton, nil), p.changed()).Clicked() {
 				ui.After(w.applySettings)
 			}
-			if textButton("Apply and Close", primaryButton, nil).Clicked() {
+			if textButton(tr("Apply and Close"), primaryButton, nil).Clicked() {
 				ui.After(func() {
 					if p.changed() {
 						w.applySettings()
@@ -268,7 +269,7 @@ func (w *workspace) declareSettings() {
 
 func (p *settingsPage) declareSection(section settingsSection) {
 	tint, active := mutedInk, p.section == section
-	button := ui.ButtonBase(string(section)).Height(36).Shrink(0).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(tr(string(section))).Height(36).Shrink(0).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
 	if !settingsNarrow {
 		button.Width(132)
 	}
@@ -281,14 +282,14 @@ func (p *settingsPage) declareSection(section settingsSection) {
 			tint = ink
 		}
 	}
-	button.Children(func() { ui.Text(string(section)).FontSize(14).Color(tint) })
+	button.Children(func() { ui.Text(tr(string(section))).FontSize(14).Color(tint) })
 	if button.Clicked() {
 		p.section = section
 	}
 }
 
 func settingLabel(label string) {
-	ui.Text(label).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().MinWidth(0)
+	ui.Text(tr(label)).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().MinWidth(0)
 }
 
 // settingCard is a setting: what it is called and does, and its control.
@@ -296,14 +297,14 @@ func settingCard(label, about string, control func()) ui.Box {
 	return ui.Row().FillWidth().Basis(0).Grow(1).PadX(12).PadY(8).Gap(16).Items(ui.Center).Justify(ui.Between).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			settingLabel(label)
-			ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
 		control()
 	})
 }
 
 func switchCard(label, about string, on *bool) {
-	settingCard(label, about, func() { settingSwitch(label, on, 32, 18) })
+	settingCard(label, tr(about), func() { settingSwitch(label, on, 32, 18) })
 }
 
 func settingSwitch(label string, on *bool, width, height float32) ui.Box {
@@ -334,6 +335,19 @@ func settingGrid(content func()) ui.Box {
 // declareAppearanceSettings has the theme, which changes at once as in the web client.
 func (w *workspace) declareAppearanceSettings() {
 	ui.Column().Gap(8).Children(func() {
+		settingLabel("Language / 语言")
+		code := language.Code()
+		var codes []string
+		names := map[string]string{}
+		for _, one := range language.Languages {
+			codes = append(codes, one.Code)
+			names[one.Code] = one.Name // each in its own words, for who cannot read the others
+		}
+		if ui.Select(&code, codes, func(code string) string { return names[code] }).Label(tr("Language / 语言")).Width(200).Height(32).Shrink(0).Changed() {
+			w.setLanguage(code)
+		}
+	})
+	ui.Column().Gap(8).Children(func() {
 		settingLabel("Theme")
 		ui.Row().Gap(8).Children(func() {
 			for _, choice := range []struct {
@@ -341,14 +355,14 @@ func (w *workspace) declareAppearanceSettings() {
 				label string
 				icon  gfx.Icon
 			}{{lightMode, "Light", lucide.Sun}, {darkMode, "Dark", lucide.Moon}, {systemMode, "Follow System", lucide.SunMoon}} {
-				button := ui.ButtonBase(choice.label).Height(32).PadX(12).Gap(6).Items(ui.Center).Radius(6).Border(1, hairline).
+				button := ui.ButtonBase(tr(choice.label)).Height(32).PadX(12).Gap(6).Items(ui.Center).Radius(6).Border(1, hairline).
 					Background(paper).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 				if w.look.mode == choice.mode {
 					button.Background(primaryInk.WithAlpha(0.1)).Border(1, primaryInk.WithAlpha(0.4)).Ring(1, primaryInk.WithAlpha(0.3))
 				}
 				button.Children(func() {
 					ui.Icon(choice.icon).Size(14, 14).Color(ink)
-					ui.Text(choice.label).FontSize(13).Weight(gfx.WeightMedium).Color(ink)
+					ui.Text(tr(choice.label)).FontSize(13).Weight(gfx.WeightMedium).Color(ink)
 				})
 				if button.Clicked() && w.look.mode != choice.mode {
 					w.setTheme(choice.mode)
@@ -361,13 +375,13 @@ func (w *workspace) declareAppearanceSettings() {
 func (w *workspace) declareEditorSettings() {
 	p := &w.settings
 	d := &p.draft
-	if declareSetting("Font Size", fmt.Sprintf("%gpx", d.FontSize), &p.fontSize, minFontSize, maxFontSize, 1) {
+	if declareSetting("Font Size", trf("%gpx", d.FontSize), &p.fontSize, minFontSize, maxFontSize, 1) {
 		d.FontSize = p.fontSize.Value
 	}
 	ui.Row().FillWidth().MarginTop(-8).Children(func() {
-		ui.Text(fmt.Sprintf("%dpx", minFontSize)).FontSize(12).Mono().Color(mutedInk)
+		ui.Text(trf("%dpx", minFontSize)).FontSize(12).Mono().Color(mutedInk)
 		ui.Spacer()
-		ui.Text(fmt.Sprintf("%dpx", maxFontSize)).FontSize(12).Mono().Color(mutedInk)
+		ui.Text(trf("%dpx", maxFontSize)).FontSize(12).Mono().Color(mutedInk)
 	})
 	if declareSetting("Line Height", fmt.Sprintf("%.1f×", d.LineHeight), &p.lineHeight, minLineHeight, maxLineHeight, 0.1) {
 		d.LineHeight = float32(math.Round(float64(p.lineHeight.Value)*10) / 10)
@@ -379,9 +393,9 @@ func (w *workspace) declareEditorSettings() {
 	}).Gap(8)
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	settingRow(func() {
-		settingCard("Execute mode", "Run SQL shortcut: "+keyHint("Mod+Enter")+". Controls whether it executes all SQL or the statement at the cursor by default.", func() {
+		settingCard("Execute mode", trf("Run SQL shortcut: %s. Controls whether it executes all SQL or the statement at the cursor by default.", keyHint("Mod+Enter")), func() {
 			settingSelect("Execute mode", 192, &d.ExecuteMode, []string{executeAll, executeCurrent},
-				map[string]string{executeAll: "Execute all SQL", executeCurrent: "Execute statement at cursor"})
+				map[string]string{executeAll: tr("Execute all SQL"), executeCurrent: tr("Execute statement at cursor")})
 		})
 	})
 	settingRow(func() {
@@ -397,9 +411,9 @@ func (w *workspace) declareEditorSettings() {
 		if d.SavedTarget == currentTarget {
 			about = "Use the active tab’s connection, database, schema, and catalog when available; otherwise use the saved target."
 		}
-		settingCard("Default target for saved SQL", about, func() {
+		settingCard("Default target for saved SQL", tr(about), func() {
 			settingSelect("Default target for saved SQL", 144, &d.SavedTarget, []string{savedTarget, currentTarget},
-				map[string]string{savedTarget: "Saved target", currentTarget: "Current tab"})
+				map[string]string{savedTarget: tr("Saved target"), currentTarget: tr("Current tab")})
 		})
 		switchCard("Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog.", &d.ConfirmClose)
 	})
@@ -411,9 +425,9 @@ func (w *workspace) declareEditorSettings() {
 
 func (p *settingsPage) declareNavigationSettings() {
 	settingRow(func() {
-		settingCard("Restore tabs on launch", "Choose how DBX restores tabs that were open last time. Pinned tabs stay on the left side of the tab bar and work well as frequent entry points.", func() {
+		settingCard("Restore tabs on launch", tr("Choose how DBX restores tabs that were open last time."), func() {
 			settingSelect("Restore tabs on launch", 192, &p.draft.RestoreTabs, []string{restoreAll, restorePinned, restoreNone},
-				map[string]string{restoreAll: "Keep all tabs", restorePinned: "Keep pinned tabs only", restoreNone: "Do not keep tabs"})
+				map[string]string{restoreAll: tr("Keep all tabs"), restorePinned: tr("Keep pinned tabs only"), restoreNone: tr("Do not keep tabs")})
 		})
 	})
 }
@@ -424,16 +438,16 @@ func declareSetting(label, value string, state *ui.SliderState, least, most, ste
 		ui.Row().FillWidth().Items(ui.Center).Children(func() {
 			settingLabel(label)
 			ui.Spacer()
-			ui.Text(value).FontSize(12).Mono().Color(mutedInk)
+			ui.Text(tr(value)).FontSize(12).Mono().Color(mutedInk)
 		})
-		changed = ui.Slider(state).SliderStyle(&settingSlider).FillWidth().Label(label).Range(least, most).Step(step).Changed()
+		changed = ui.Slider(state).SliderStyle(&settingSlider).FillWidth().Label(tr(label)).Range(least, most).Step(step).Changed()
 	})
 	return changed
 }
 
 func smallSwitch(label, about string, on *bool) {
 	ui.Row().Basis(0).Grow(1).MinWidth(0).Height(30).PadX(8).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 		settingHint(about)
 		ui.Spacer()
 		settingSwitch(label, on, 24, 14)
@@ -441,7 +455,7 @@ func smallSwitch(label, about string, on *bool) {
 }
 
 func settingSelect[T comparable](label string, width float32, value *T, choices []T, names map[T]string) {
-	ui.Select(value, choices, func(choice T) string { return names[choice] }).Label(label).Width(width).Height(32).Shrink(0)
+	ui.Select(value, choices, func(choice T) string { return names[choice] }).Label(tr(label)).Width(width).Height(32).Shrink(0)
 }
 
 const defaultRetention = 1000
@@ -450,7 +464,7 @@ const defaultRetention = 1000
 var retentions = []int{200, 1000, 5000, 10000, 0}
 
 func declareRetention(label string, value *int) {
-	names := map[int]string{0: "Unlimited"}
+	names := map[int]string{0: tr("Unlimited")}
 	choices := retentions
 	if !slices.Contains(choices, *value) {
 		choices = append(slices.Clone(choices), *value)
@@ -466,21 +480,21 @@ func declareRetention(label string, value *int) {
 func (p *settingsPage) declareDataSettings() {
 	d := &p.draft
 	settingRow(func() {
-		settingCard("Query history retention", "Lowering the limit removes older records the next time query history is recorded. Increasing the limit or choosing Unlimited does not restore deleted records. The limit applies to all connections and execution sources.",
+		settingCard("Query history retention", tr("Lowering the limit removes older records the next time query history is recorded. Increasing the limit or choosing Unlimited does not restore deleted records. The limit applies to all connections and execution sources."),
 			func() { declareRetention("Query history retention", &d.retention) })
 	})
 	settingRow(func() {
-		settingCard("MCP history retention", "Controls MCP call history independently from SQL history.",
+		settingCard("MCP history retention", tr("Controls MCP call history independently from SQL history."),
 			func() { declareRetention("MCP history retention", &d.mcpRetention) })
 	})
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
-	ui.Text("Data grid display").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk)
+	ui.Text(tr("Data grid display")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk)
 	settingRow(func() {
-		settingCard("Default rows per page when opening tables", "Rows loaded per page when opening a new table. Temporary changes do not update this default; only choosing “Set default” does.",
+		settingCard("Default rows per page when opening tables", tr("Rows loaded per page when opening a new table. Temporary changes do not update this default; only choosing “Set default” does."),
 			func() { declareRows("Default rows per page when opening tables", &p.tableRows, &d.TablePageSize) })
 	})
 	settingRow(func() {
-		settingCard("Default query rows per page", "Rows loaded per query result page. The maximum supported page size is 1,000,000.",
+		settingCard("Default query rows per page", tr(trf("Rows loaded per query result page. The maximum supported page size is %s.", "1,000,000")),
 			func() { declareRows("Default query rows per page", &p.queryRows, &d.PageSize) })
 	})
 	settingRow(func() {
@@ -490,15 +504,15 @@ func (p *settingsPage) declareDataSettings() {
 		switchCard("Pin a result tab when clicked", "Clicking a result tab keeps that result when the next query runs. Turn this off if every execution should replace the current result; you can still pin results manually from the result tab menu.", &d.PinOnClick)
 	})
 	settingRow(func() {
-		settingCard("Default view without result rows", "For a single SQL statement without a result set, Auto chooses based on the statement and its messages. With no messages, Summary is shown.", func() {
+		settingCard("Default view without result rows", tr("For a single SQL statement without a result set, Auto chooses based on the statement and its messages. With no messages, Summary is shown."), func() {
 			settingSelect("Default view without result rows", 128, &d.EmptyOutput, []string{autoOutput, summaryOutput, messagesOutput},
-				map[string]string{autoOutput: "Auto", summaryOutput: "Summary", messagesOutput: "Messages"})
+				map[string]string{autoOutput: tr("Auto"), summaryOutput: tr("Summary"), messagesOutput: tr("Messages")})
 		})
 	})
 	settingRow(func() {
-		settingCard("Default view for execution plan", "Choose the default view displayed after running an execution plan (canvas, tree, summary, table, or raw).", func() {
+		settingCard("Default view for execution plan", tr("Choose the default view displayed after running an execution plan (canvas, tree, summary, table, or raw)."), func() {
 			settingSelect("Default view for execution plan", 128, &d.PlanView, []string{string(planCanvas), string(planTree), string(planSummary), string(planTable), string(planRaw)},
-				map[string]string{string(planCanvas): "Canvas", string(planTree): "Tree", string(planSummary): "Summary", string(planTable): "Table", string(planRaw): "Raw"})
+				map[string]string{string(planCanvas): tr("Canvas"), string(planTree): tr("Tree"), string(planSummary): tr("Summary"), string(planTable): tr("Table"), string(planRaw): tr("Raw")})
 		})
 	})
 	settingRow(func() {
@@ -520,7 +534,7 @@ func (p *settingsPage) declareDataSettings() {
 
 // declareRows is the field of a page size. What is no number changes nothing.
 func declareRows(label string, typed *string, rows *int) {
-	ui.TextField(typed, label, "").Width(96).Height(28).FontSize(14).Shrink(0)
+	ui.TextField(typed, tr(label), "").Width(96).Height(28).FontSize(14).Shrink(0)
 	if size, err := strconv.Atoi(strings.TrimSpace(*typed)); err == nil {
 		*rows = min(max(size, minPageSize), maxPageSize)
 	}
@@ -536,12 +550,12 @@ func (w *workspace) declareSettingsQuestion() {
 	ui.Part("keep")
 	keepID := ui.ID()
 	keep := false
-	dismissed, closed := dialog{title: "Unsaved changes", width: 420, focus: keepID}.declare(func() {
-		ui.Wrap("You have unsaved settings changes that will be lost if you close now. Discard these changes?").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	dismissed, closed := dialog{title: tr("Unsaved changes"), width: 420, focus: keepID}.declare(func() {
+		ui.Wrap(tr("You have unsaved settings changes that will be lost if you close now. Discard these changes?")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}, func() {
 		ui.Spacer()
-		keep = textButton("Keep editing", outlineButton, nil).Hit(keepID, "Keep editing").Clicked()
-		if textButton("Discard changes", dangerButton, nil).Clicked() {
+		keep = textButton(tr("Keep editing"), outlineButton, nil).Hit(keepID, tr("Keep editing")).Clicked()
+		if textButton(tr("Discard changes"), dangerButton, nil).Clicked() {
 			p.edit(p.current())
 			w.closeSettings()
 		}

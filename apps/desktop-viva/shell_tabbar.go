@@ -111,7 +111,7 @@ func (w *workspace) declareTabActions(group *editorGroup) {
 
 // barButton is an icon button of the tab bar.
 func barButton(icon gfx.Icon, label string) ui.Box {
-	button := ui.ButtonBase(label).Size(28, 28).Shrink(0).Radius(6).Border(1, gfx.Color{}).Tooltip(label).
+	button := ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(6).Border(1, gfx.Color{}).Tooltip(tr(label)).
 		Hover(ui.Look{}.Background(muted).Border(hairline))
 	tint := mutedInk
 	if button.State().Hovered {
@@ -202,7 +202,7 @@ func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tab
 			declareTabTitle(tab, 12)
 		}
 		if tab.head().pinned {
-			unpin := tabButton("Unpin Tab").Tooltip("Unpin Tab")
+			unpin := tabButton("Unpin Tab").Tooltip(tr("Unpin Tab"))
 			unpin.Children(func() { declarePin(12, primaryInk) })
 			if unpin.Clicked() {
 				act = func() { w.pinTab(tab, false) }
@@ -337,7 +337,7 @@ func closeButton(label string, tint gfx.Color) ui.Box {
 
 // tabButton is a button on a tab.
 func tabButton(label string) ui.Box {
-	return ui.ButtonBase(label).Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Radius(6).
+	return ui.ButtonBase(tr(label)).Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Radius(6).
 		Hover(ui.Look{}.Background(mutedInk.WithAlpha(0.2)))
 }
 
@@ -350,8 +350,8 @@ func (w *workspace) describeTab(tab tabPage, pill ui.Box) {
 			ui.Column().Margin(-8).Gap(4).Children(func() {
 				for _, line := range lines {
 					ui.Row().Gap(8).Children(func() {
-						ui.Text(line[0]).FontSize(12).LineHeight(20).Color(mutedInk).Width(66).Shrink(0)
-						ui.Text(line[1]).FontSize(12).LineHeight(20).Color(ink).Mono().Ellipsis()
+						ui.Text(tr(line[0])).FontSize(12).LineHeight(20).Color(mutedInk).Width(66).Shrink(0)
+						ui.Text(tr(line[1])).FontSize(12).LineHeight(20).Color(ink).Mono().Ellipsis()
 					})
 				}
 			})
@@ -384,7 +384,7 @@ func (t *tabScroller) declareBar(scroll *ui.ScrollState) {
 		return
 	}
 	id := ui.ID()
-	bar := ui.Row().Absolute().Left(0).Top(0).Right(0).Height(6).Hit(id, "Scroll tabs")
+	bar := ui.Row().Absolute().Left(0).Top(0).Right(0).Height(6).Hit(id, tr("Scroll tabs"))
 	bar.Draw(func(d *ui.DrawContext) {
 		r := d.Rect
 		thumb := gfx.Rect{Y: r.Y, Width: max(r.Width*scroll.ViewportWidth/scroll.ContentWidth, 20), Height: 2}
@@ -482,7 +482,7 @@ func (w *workspace) startRename(tab tabPage) {
 func (w *workspace) declareTabName() {
 	r := &w.renaming
 	width := ui.Canvas().TextWidthStyle(r.name.Text(), gfx.TextStyle{Size: 12})
-	field := ui.TextFieldBase(&r.name, "Rename Tab", "").
+	field := ui.TextFieldBase(&r.name, tr("Rename Tab"), "").
 		Size(max(width+20, 80), 20).PadX(6).FontSize(12).Radius(6).Background(paper).Border(1, ring).AutoFocus()
 	focused := field.State().Focused
 	left := r.taken && !focused
@@ -503,7 +503,7 @@ func (w *workspace) declareTabName() {
 // declareTabList is the list of all tabs behind a strip that does not show them all.
 func (w *workspace) declareTabList(group *editorGroup) {
 	strip := &group.strip
-	ui.TextField(&strip.query, "Search open tabs...", "Search open tabs...").Icon(lucide.Search).MarginX(4).AutoFocus()
+	ui.TextField(&strip.query, tr("Search open tabs..."), tr("Search open tabs...")).Icon(lucide.Search).MarginX(4).AutoFocus()
 	ui.Slot().FillWidth().Height(1).MarginY(4).Background(hairline)
 	var found []tabPage
 	for _, tab := range w.tabsOf(group) {
@@ -512,7 +512,7 @@ func (w *workspace) declareTabList(group *editorGroup) {
 		}
 	}
 	if len(found) == 0 {
-		ui.Text("No matching tabs").FontSize(14).Color(mutedInk).FillWidth().TextCenter().PadY(16)
+		ui.Text(tr("No matching tabs")).FontSize(14).Color(mutedInk).FillWidth().TextCenter().PadY(16)
 		return
 	}
 	var act func()

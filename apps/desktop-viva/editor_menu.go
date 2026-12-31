@@ -30,7 +30,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		selection := e.selection()
 		selected, empty, busy := selection.Start != selection.End, strings.TrimSpace(e.text()) == "", e.tab.busy
 		item := func(menu *ui.MenuItems, name string, icon gfx.Icon, keys gfx.Modifiers, key string, on bool, act func()) {
-			row := menu.Item(name).Icon(icon).Disabled(!on)
+			row := menu.Item(tr(name)).Icon(icon).Disabled(!on)
 			if key != "" {
 				row = row.Keys(keys, key)
 			}
@@ -60,7 +60,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		item(menu, "Convert to uppercase", EditorCaseUpper, shift|alt, "u", selected, func() { e.changeCase(strings.ToUpper) })
 		item(menu, "Convert to lowercase", EditorCaseLower, shift|alt, "l", selected, func() { e.changeCase(strings.ToLower) })
 		menu.Separator()
-		menu.Sub("More", func(menu *ui.MenuItems) {
+		menu.Sub(tr("More"), func(menu *ui.MenuItems) {
 			size(menu)
 			item(menu, "Execute all SQL", EditorFastForward, alt, "x", !empty && !busy, e.runAll)
 			if table := e.tableAtCaret(); table != nil {
@@ -94,7 +94,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 func (e *sqlEditor) copySpan(span textedit.Span) bool {
 	err := ui.SetClipboardText(e.text()[span.Start:span.End])
 	if err != nil {
-		e.tab.workspace.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
+		e.tab.workspace.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 	}
 	return err == nil
 }
@@ -135,9 +135,9 @@ func (e *sqlEditor) pasteRestored() {
 				w.report(err)
 				return
 			case sql == source:
-				w.toaster.Show("No concatenated SQL detected; pasted the original text", "", ui.ToastDefault)
+				w.toaster.Show(tr("No concatenated SQL detected; pasted the original text"), "", ui.ToastDefault)
 			default:
-				w.toaster.Show("Restored SQL from source code (undo to get the original text)", "", ui.ToastDefault)
+				w.toaster.Show(tr("Restored SQL from source code (undo to get the original text)"), "", ui.ToastDefault)
 			}
 			e.insert(sql)
 		}

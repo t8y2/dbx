@@ -39,7 +39,7 @@ func (w *workspace) declareCounts() {
 			startCard().Basis(0).Grow(1).PadX(16).PadY(12).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 				ui.Row().Height(16).Gap(8).Items(ui.Center).Children(func() {
 					ui.Icon(count.icon).Size(14, 14).Color(mutedInk)
-					ui.Text(count.label).FontSize(12).Color(mutedInk)
+					ui.Text(tr(count.label)).FontSize(12).Color(mutedInk)
 				})
 				ui.Text(strconv.Itoa(count.n)).FontSize(24).LineHeight(32).Weight(gfx.WeightSemibold).Color(ink).MarginTop(8)
 			})
@@ -53,7 +53,7 @@ func startCard() ui.Box {
 
 func cardTitle(title string) {
 	ui.Row().FillWidth().Height(44).Shrink(0).PadX(16).Items(ui.Center).Children(func() {
-		ui.Text(title).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 	})
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 }
@@ -63,7 +63,7 @@ func (w *workspace) declareQuickStart() {
 	startCard().Basis(0).Grow(1.2).Shrink(1).Children(func() {
 		cardTitle("Quick Start")
 		if len(w.connections) == 0 {
-			ui.Text("No connections yet").FontSize(14).Color(mutedInk).MarginSides(32, 16, 32, 16)
+			ui.Text(tr("No connections yet")).FontSize(14).Color(mutedInk).MarginSides(32, 16, 32, 16)
 		}
 		for i := range w.connections[:min(len(w.connections), 5)] {
 			c := &w.connections[i]
@@ -111,7 +111,7 @@ func (w *workspace) declareStartActions() {
 			}
 			ui.Row().FillWidth().MarginTop(8).PadX(12).PadY(8).Gap(8).Radius(6).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 				ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk).MarginTop(3)
-				ui.Wrap("You can also expand connections on the left and right-click databases or tables for more actions.").
+				ui.Wrap(tr("You can also expand connections on the left and right-click databases or tables for more actions.")).
 					FontSize(12).LineHeight(20).Color(mutedInk).Basis(0).Grow(1)
 			})
 		})
@@ -119,11 +119,11 @@ func (w *workspace) declareStartActions() {
 }
 
 func startAction(label string, icon gfx.Icon) bool {
-	action := ui.ButtonBase(label).Justify(ui.Start).FillWidth().Height(36).PadX(12).Gap(8).Items(ui.Center).Radius(6).
+	action := ui.ButtonBase(tr(label)).Justify(ui.Start).FillWidth().Height(36).PadX(12).Gap(8).Items(ui.Center).Radius(6).
 		Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5))).Focus(focusLook())
 	action.Children(func() {
 		ui.Icon(icon).Size(16, 16).Color(ink)
-		ui.Text(label).FontSize(14).Color(ink)
+		ui.Text(tr(label)).FontSize(14).Color(ink)
 	})
 	return action.Clicked()
 }
@@ -132,15 +132,15 @@ func declareAgentHint() {
 	startCard().FillWidth().Row().PadX(20).PadY(16).Gap(12).Background(muted.WithAlpha(muted.Alpha * 0.1)).Children(func() {
 		ui.Icon(lucide.Sparkles).Size(16, 16).Color(mutedInk).MarginTop(2)
 		ui.Column().Basis(0).Grow(1).Children(func() {
-			ui.Text("AI Agent Integration").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
-			ui.Wrap("Beyond the built-in AI assistant, you can also use Claude Code, Cursor, and other coding agents to query your databases via MCP.").
+			ui.Text(tr("AI Agent Integration")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+			ui.Wrap(tr("Beyond the built-in AI assistant, you can also use Claude Code, Cursor, and other coding agents to query your databases via MCP.")).
 				FontSize(12).LineHeight(20).Color(mutedInk).FillWidth().MarginTop(4)
 			ui.Row().Gap(8).MarginTop(8).Items(ui.Center).Children(func() {
 				ui.Row().Height(20).PadX(8).Items(ui.Center).Radius(6).Background(muted).Children(func() {
-					ui.Text("npx @dbx-app/mcp-server").FontSize(11).Mono().Color(ink)
+					ui.Text(tr("npx @dbx-app/mcp-server")).FontSize(11).Mono().Color(ink)
 				})
-				learn := ui.ButtonBase("Learn more").Focus(focusLook()).Children(func() {
-					ui.Text("Learn more").FontSize(12).Color(primaryInk)
+				learn := ui.ButtonBase(tr("Learn more")).Focus(focusLook()).Children(func() {
+					ui.Text(tr("Learn more")).FontSize(12).Color(primaryInk)
 				})
 				if learn.Clicked() {
 					_ = app.OpenURL("https://dbxio.com/cn/docs/mcp")

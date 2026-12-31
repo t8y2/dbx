@@ -81,9 +81,9 @@ func (w *workspace) saveTab(tab *queryTab, done func(saved bool)) {
 	file := *saved
 	w.storeTab(tab, file, func(_ savedFile, err error) {
 		if err != nil {
-			w.toaster.Show("Failed to save SQL: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to save SQL: %s", err.Error()), "", ui.ToastError)
 		} else {
-			w.toaster.Show("SQL saved", "", ui.ToastDefault)
+			w.toaster.Show(tr("SQL saved"), "", ui.ToastDefault)
 		}
 		done(err == nil)
 	})
@@ -169,7 +169,7 @@ func (w *workspace) renameSaved(id, name string) {
 		return w.core.saveLibrary(savedLibrary{Files: []savedFile{*file}})
 	}, func(err error) {
 		if err != nil {
-			w.toaster.Show("Failed to rename SQL: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to rename SQL: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		for _, tab := range w.queryTabs() {
@@ -279,20 +279,20 @@ func (d *saveDialog) declare(w *workspace) {
 	}
 	ui.Key("save query")
 	cancel, save, asFile := false, false, false
-	dismissed, closed := dialog{title: "Save to SQL Library", width: 420}.declare(func() {
+	dismissed, closed := dialog{title: tr("Save to SQL Library"), width: 420}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Column().FillWidth().Gap(6).Children(func() {
-				ui.Text("File name").FontSize(12).LineHeight(12).Weight(gfx.WeightMedium).Color(mutedInk)
-				save = ui.TextField(&d.name, "File name", "").FillWidth().AutoFocus().Submitted()
+				ui.Text(tr("File name")).FontSize(12).LineHeight(12).Weight(gfx.WeightMedium).Color(mutedInk)
+				save = ui.TextField(&d.name, tr("File name"), "").FillWidth().AutoFocus().Submitted()
 			})
 			ui.Column().FillWidth().Gap(6).Children(func() { d.declareFolder(w) })
 		})
 	}, func() {
 		ui.Spacer()
-		asFile = textButton("Save Locally", outlineButton, nil).Clicked()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
+		asFile = textButton(tr("Save Locally"), outlineButton, nil).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
 		ready := !d.busy && strings.TrimSpace(d.name.Text()) != ""
-		save = (enabled(textButton("Save", primaryButton, nil), ready).Clicked() || save) && ready
+		save = (enabled(textButton(tr("Save"), primaryButton, nil), ready).Clicked() || save) && ready
 	})
 	switch {
 	case d.busy: // the reply that is on its way ends the dialog
@@ -310,15 +310,15 @@ func (d *saveDialog) declare(w *workspace) {
 
 func (d *saveDialog) declareFolder(w *workspace) {
 	ui.Row().FillWidth().Height(16).Items(ui.Center).Children(func() {
-		ui.Text("Folder").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(tr("Folder")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		ui.Spacer()
 		if d.naming {
 			return
 		}
-		add := ui.ButtonBase("New Folder").Gap(4).Items(ui.Center).Focus(focusLook())
+		add := ui.ButtonBase(tr("New Folder")).Gap(4).Items(ui.Center).Focus(focusLook())
 		add.Children(func() {
 			ui.Icon(lucide.FolderPlus).Size(12, 12).Color(primaryInk)
-			ui.Text("New Folder").FontSize(12).Color(primaryInk)
+			ui.Text(tr("New Folder")).FontSize(12).Color(primaryInk)
 		})
 		if add.Clicked() {
 			d.naming = true
@@ -327,12 +327,12 @@ func (d *saveDialog) declareFolder(w *workspace) {
 	})
 	if d.naming {
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-			field := ui.TextField(&d.newName, "New Folder", "New Folder").Basis(0).Grow(1).AutoFocus()
+			field := ui.TextField(&d.newName, tr("New Folder"), tr("New Folder")).Basis(0).Grow(1).AutoFocus()
 			named := strings.TrimSpace(d.newName.Text()) != ""
-			if enabled(textButton("Confirm", primaryButton, nil), named).Clicked() || field.Submitted() && named {
+			if enabled(textButton(tr("Confirm"), primaryButton, nil), named).Clicked() || field.Submitted() && named {
 				d.addFolder(w)
 			}
-			if textButton("Cancel", quietButton, nil).Clicked() {
+			if textButton(tr("Cancel"), quietButton, nil).Clicked() {
 				d.naming = false
 			}
 		})
@@ -352,12 +352,12 @@ func (d *saveDialog) declareFolder(w *workspace) {
 	ui.Select(&d.folder, choices, func(id string) string {
 		switch id {
 		case noFolder:
-			return "SQL Library"
+			return tr("SQL Library")
 		case databaseFolder:
 			return d.tab.at.Database
 		}
 		return w.library.path(id, " / ")
-	}).Label("Folder").FillWidth()
+	}).Label(tr("Folder")).FillWidth()
 }
 
 // addFolder makes the folder that was named and chooses it, or the one that has the name.
@@ -376,7 +376,7 @@ func (d *saveDialog) addFolder(w *workspace) {
 		return w.core.saveLibrary(savedLibrary{Folders: []savedFolder{folder}})
 	}, func(err error) {
 		if err != nil {
-			w.toaster.Show("Failed to create folder: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to create folder: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		d.folder, d.naming = made, false
@@ -404,7 +404,7 @@ func (d *saveDialog) save(w *workspace) {
 	}, func(err error) {
 		if err != nil {
 			d.busy = false
-			w.toaster.Show("Failed to create folder: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to create folder: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		d.folder = w.library.databaseFolder(at)
@@ -420,9 +420,9 @@ func (d *saveDialog) store(w *workspace, file savedFile, renamed bool) {
 		var taken nameTaken
 		switch {
 		case err == nil && renamed:
-			w.toaster.Show(`The name was already taken here, so it was saved as "`+stored.Name+`"`, "", ui.ToastDefault)
+			w.toaster.Show(trf("The name was already taken here, so it was saved as \"%s\"", stored.Name), "", ui.ToastDefault)
 		case err == nil:
-			w.toaster.Show("SQL saved", "", ui.ToastDefault)
+			w.toaster.Show(tr("SQL saved"), "", ui.ToastDefault)
 		case errors.As(err, &taken) && file.Name == d.proposed:
 			d.proposed = taken.free // so that a name taken meanwhile counts on too
 			file.Name = taken.free
@@ -430,7 +430,7 @@ func (d *saveDialog) store(w *workspace, file savedFile, renamed bool) {
 			return
 		default:
 			d.busy = false
-			w.toaster.Show("Failed to save SQL: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to save SQL: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		d.close(true)
@@ -442,12 +442,12 @@ func (w *workspace) declareUsedQueries() {
 	startCard().FillWidth().Children(func() {
 		ui.Row().FillWidth().Height(44).Shrink(0).PadX(16).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.History).Size(16, 16).Color(ink)
-			ui.Text("Query History").FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Query History")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 		})
 		files := w.library.mostUsed(6, time.Now())
 		if len(files) == 0 {
 			rule()
-			ui.Text("No SQL Library records yet").FontSize(14).Color(mutedInk).MarginSides(32, 16, 32, 16)
+			ui.Text(tr("No SQL Library records yet")).FontSize(14).Color(mutedInk).MarginSides(32, 16, 32, 16)
 		}
 		for _, file := range files {
 			rule()
@@ -465,7 +465,7 @@ func (w *workspace) declareUsedQueries() {
 			if row.Clicked() {
 				ui.After(func() {
 					w.openSaved(file, false)
-					w.toaster.Show("Opened "+file.Name, "", ui.ToastDefault)
+					w.toaster.Show(trf("Opened %s", file.Name), "", ui.ToastDefault)
 				})
 			}
 		}
@@ -473,7 +473,7 @@ func (w *workspace) declareUsedQueries() {
 }
 
 func (w *workspace) usedQueryPlace(file savedFile) string {
-	place := "Unknown connection"
+	place := tr("Unknown connection")
 	if c := w.connection(file.ConnectionID); c != nil {
 		place = c.Name
 	}
@@ -483,7 +483,7 @@ func (w *workspace) usedQueryPlace(file savedFile) string {
 		}
 	}
 	if file.Opened > 0 {
-		place += " · Opened " + strconv.Itoa(file.Opened) + " times"
+		place += trf(" · Opened %s times", strconv.Itoa(file.Opened))
 	}
 	return place
 }

@@ -14,6 +14,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Quick open | `quick_*.go` | `quick.*` in `quick.rs` |
 | Database search | `search_*.go` | `search.*` in `search.rs`, `quick.columns` |
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
+| Languages | `say.go`, `language/` | `appearance.*` in `settings.rs` |
 | Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs`, `tunnels.*` in `tunnels.rs`, `prompts.*` in `prompts.rs` and `passwords.rs`, `bundles.*` in `bundles.rs` and `foreign.rs` |
 | Driver manager | `driver_*.go` | `drivers.*` and `jdbc.*` in `drivers.rs` |
 | Groups of connections in the sidebar | `group_*.go` | `groups.*` and `connections.duplicate` in `groups.rs` |
@@ -95,6 +96,16 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - What works without DBX belongs in Viva, as `ui/datagrid` does.
 
 The web client's choice between DOM and canvas rendering (`DATA_GRID_RENDER_MODES`) is not carried over: Viva paints natively and has one renderer. Compare against the web grid in canvas mode, its default.
+
+## Languages
+
+The code is written in English, and `say.go` has what shows it in the language of the user: `tr("Cancel")`, `trf("%d tables", count)` for `fmt.Sprintf`, and `trIn("diagram.tableMode", "Table View")` for a word with several meanings, with its path in the locale files of the web client. A text without a translation is shown in English.
+
+- Put `tr` where a text is drawn. What is compared, stored or used as a key stays English, so a language changes no logic. A text that is kept longer than a paint, such as the label of a node in the sidebar, is kept in English too: the language can change while it is there.
+- Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
+- Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
+- The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. `go test ./language -run ListTexts -v` lists what has no translation.
 
 ## Build
 

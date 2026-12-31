@@ -111,7 +111,7 @@ func (m themeMode) next() themeMode {
 }
 
 func (m themeMode) label() string {
-	return map[themeMode]string{lightMode: "Light", darkMode: "Dark", systemMode: "System"}[m]
+	return tr(map[themeMode]string{lightMode: "Light", darkMode: "Dark", systemMode: "System"}[m])
 }
 
 // appearance is the theme in use. It belongs to the UI thread.

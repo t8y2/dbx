@@ -29,10 +29,10 @@ func resultButton(label string, icon gfx.Icon, ink gfx.Color) ui.Box {
 	case skyInk:
 		hover = skyInk.WithAlpha(0.1)
 	}
-	return ui.ButtonBase(label).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
+	return ui.ButtonBase(tr(label)).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
 		Hover(ui.Look{}.Background(hover)).Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(ink)
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
 }
 
@@ -43,8 +43,8 @@ func outlined(button ui.Box) ui.Box {
 
 // iconButton is a button of the bars with an icon alone.
 func iconButton(label string, icon gfx.Icon) ui.Box {
-	return ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
-		Hover(ui.Look{}.Background(accent)).Tooltip(label).Children(func() {
+	return ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
+		Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(ink)
 	})
 }

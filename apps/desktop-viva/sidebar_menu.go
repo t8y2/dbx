@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
@@ -39,7 +38,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		menu.RowHeight(24)
 		menu.FontSize(13)
 		item := func(name string, icon gfx.Icon, act func()) {
-			if menu.Item(name).Icon(icon).Clicked() {
+			if menu.Item(tr(name)).Icon(icon).Clicked() {
 				ui.After(act)
 			}
 		}
@@ -49,7 +48,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		switch {
 		case n.kind == connectionNode && s.connected(n):
 			open := slices.DeleteFunc(s.actsOn(n.at.ConnectionID), func(id string) bool { return !s.connected(s.connectionRoot(id)) })
-			if menu.Item(ofSeveral("Close Connection", "Close Selected %d Connections", len(open))).Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
+			if menu.Item(tr(ofSeveral("Close Connection", "Close Selected %d Connections", len(open)))).Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
 				ui.After(func() {
 					for _, id := range open {
 						s.contents.disconnect(s.connectionRoot(id))
@@ -70,15 +69,15 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
 		}
 		if n.kind == connectionNode {
-			if menu.Item("Edit Connection").Icon(lucide.Pencil).Keys(ui.Primary, "e").Clicked() {
+			if menu.Item(tr("Edit Connection")).Icon(lucide.Pencil).Keys(ui.Primary, "e").Clicked() {
 				ui.After(func() { s.workspace.editConnection(n.at.ConnectionID) })
 			}
 		}
 		if ids := s.actsOn(n.at.ConnectionID); n.kind == connectionNode && len(ids) > 1 {
-			item(fmt.Sprintf("Test connections (%d)", len(ids)), lucide.Activity, func() { s.workspace.testConnections(ids) })
+			item(trf("Test connections (%d)", len(ids)), lucide.Activity, func() { s.workspace.testConnections(ids) })
 		}
 		if n.kind != connectionNode || n.loaded {
-			if menu.Item("Refresh").Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
+			if menu.Item(tr("Refresh")).Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
 				ui.After(func() { s.refresh(n) })
 			}
 		}
@@ -86,42 +85,42 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.adminItems(n, menu)
 		menu.Separator()
 		if data || s.hasDiagram(n) {
-			menu.Sub("Structure tools", func(tools *ui.MenuItems) {
+			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)
-				if s.hasDiagram(n) && tools.Item("View Diagram").Icon(lucide.Workflow).Clicked() {
+				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
 					ui.After(func() { s.openDiagram(n) })
 				}
-				if data && tools.Item("View DDL").Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
+				if data && tools.Item(tr("View DDL")).Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
 			}).Icon(lucide.ListTree)
 		}
-		menu.Sub("Copy", func(copies *ui.MenuItems) {
+		menu.Sub(tr("Copy"), func(copies *ui.MenuItems) {
 			copies.RowHeight(24)
 			copies.FontSize(13)
-			if copies.Item("Copy Name · Name").Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
+			if copies.Item(tr("Copy Name · Name")).Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
 				_ = ui.SetClipboardText(n.copyName())
 			}
 			if n.kind == connectionNode {
-				if copies.Item("Copy Name · Connection ID").Icon(lucide.Copy).Clicked() {
+				if copies.Item(tr("Copy Name · Connection ID")).Icon(lucide.Copy).Clicked() {
 					_ = ui.SetClipboardText(n.at.ConnectionID)
 				}
 				s.workspace.declareCopies(copies, n.at.ConnectionID)
 			}
 			if n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode {
-				if copies.Item("Copy Name · Full Path").Icon(lucide.Copy).Clicked() {
+				if copies.Item(tr("Copy Name · Full Path")).Icon(lucide.Copy).Clicked() {
 					_ = ui.SetClipboardText(n.path())
 				}
 			}
 		}).Icon(lucide.Clipboard)
 		if n.kind == connectionNode {
-			menu.Sub("Connection management", func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
+			menu.Sub(tr("Connection management"), func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
 		}
 		s.declareDataTools(menu, n)
 		if s.droppable(n) || n.kind == connectionNode {
 			menu.Separator()
-			menu.Sub("Dangerous operations", func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
+			menu.Sub(tr("Dangerous operations"), func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
 				Icon(lucide.TriangleAlert).Destructive()
 		}
 	})
@@ -132,20 +131,20 @@ func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
 	menu.FontSize(13)
 	if n.kind == connectionNode {
 		ids := s.actsOn(n.at.ConnectionID)
-		if menu.Item(ofSeveral("Delete Connection", "Delete Selected %d Connections", len(ids))).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+		if menu.Item(tr(ofSeveral("Delete Connection", "Delete Selected %d Connections", len(ids)))).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
 			ui.After(func() { s.workspace.deleteConnections(ids) })
 		}
 		return
 	}
 	if n.of == tableKind {
-		if menu.Item("Truncate Table").Icon(lucide.Scissors).Destructive().Clicked() {
+		if menu.Item(tr("Truncate Table")).Icon(lucide.Scissors).Destructive().Clicked() {
 			ui.After(func() { s.alter(n, truncateAction) })
 		}
-		if menu.Item("Empty Table").Icon(lucide.Eraser).Destructive().Clicked() {
+		if menu.Item(tr("Empty Table")).Icon(lucide.Eraser).Destructive().Clicked() {
 			ui.After(func() { s.alter(n, emptyAction) })
 		}
 	}
-	if menu.Item(n.dropTitle()).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+	if menu.Item(tr(n.dropTitle())).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
 		ui.After(func() { s.drop(n) })
 	}
 }
@@ -172,11 +171,11 @@ var dropNames = map[objectKind]string{
 func (n *treeNode) dropTitle() string {
 	switch n.kind {
 	case databaseNode:
-		return "Drop Database"
+		return tr("Drop Database")
 	case schemaNode:
-		return "Drop Schema"
+		return tr("Drop Schema")
 	}
-	return "Drop " + dropNames[n.of]
+	return tr("Drop " + dropNames[n.of])
 }
 
 // dangerDialog asks before a statement that cannot be undone, and shows the statement.
@@ -197,16 +196,16 @@ func (s *sidebar) alter(n *treeNode, action alterAction) {
 	dialog := dangerDialog{open: true, node: n, action: action}
 	switch action {
 	case truncateAction:
-		dialog.title = "Truncate Table"
-		dialog.message = fmt.Sprintf(`Are you sure you want to truncate "%s"? This will remove all rows.`, n.label)
+		dialog.title = tr("Truncate Table")
+		dialog.message = trf(`Are you sure you want to truncate "%s"? This will remove all rows.`, n.label)
 	case emptyAction:
-		dialog.title = "Empty Table"
-		dialog.message = fmt.Sprintf(`Are you sure you want to delete all data from "%s"?`, n.label)
+		dialog.title = tr("Empty Table")
+		dialog.message = trf(`Are you sure you want to delete all data from "%s"?`, n.label)
 	default:
 		dialog.title = n.dropTitle()
-		dialog.message = fmt.Sprintf(`Are you sure you want to drop %s "%s"?`, lowerFirst(dropNames[n.of]), n.label)
+		dialog.message = trf("Are you sure you want to drop "+lowerFirst(dropNames[n.of])+` "%s"?`, n.label)
 		if n.of == tableKind {
-			dialog.message = fmt.Sprintf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, n.label)
+			dialog.message = trf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, n.label)
 		}
 	}
 	s.writeAlter(dialog)
@@ -232,14 +231,14 @@ func (d *dangerDialog) declare(s *sidebar) {
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: d.title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr(d.title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(d.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(d.message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if d.offersCascade(s) {
 				d.declareCascade(s)
 			}
 			ui.Column().FillWidth().Radius(6).Background(muted).Pad(12).Children(func() {
-				ui.Wrap(d.sql).FontSize(12).Mono().Color(ink).FillWidth()
+				ui.Wrap(tr(d.sql)).FontSize(12).Mono().Color(ink).FillWidth()
 			})
 			if d.failure != "" {
 				ui.Wrap(d.failure).FontSize(12).Color(danger).FillWidth()
@@ -247,8 +246,8 @@ func (d *dangerDialog) declare(s *sidebar) {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		confirmed = enabled(textButton(d.title, dangerButton, nil), !d.running).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		confirmed = enabled(textButton(tr(d.title), dangerButton, nil), !d.running).Clicked()
 	})
 	if confirmed {
 		ui.After(func() { d.execute(s) })
@@ -268,12 +267,12 @@ func (d *dangerDialog) declareCascade(s *sidebar) {
 	}
 	ui.Column().FillWidth().Radius(6).Border(1, hairline).PadX(12).PadY(8).Children(func() {
 		cascade := d.cascade
-		if ui.Checkbox(&cascade, "Use CASCADE").Disabled(d.running).Changed() {
+		if ui.Checkbox(&cascade, tr("Use CASCADE")).Disabled(d.running).Changed() {
 			dialog := *d
 			dialog.cascade = cascade
 			ui.After(func() { s.writeAlter(dialog) })
 		}
-		ui.Wrap(hint).FontSize(12).LineHeight(20).Color(mutedInk).PadLeft(22)
+		ui.Wrap(tr(hint)).FontSize(12).LineHeight(20).Color(mutedInk).PadLeft(22)
 	})
 }
 

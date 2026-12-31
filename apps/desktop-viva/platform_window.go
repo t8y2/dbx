@@ -31,7 +31,7 @@ func (w *workspace) window() (app.Config, ui.PageConfig) {
 			}
 		}
 	}
-	return config, ui.PageConfig{View: w.view, Theme: &controls, EllipsisTooltips: true, Invalidator: &w.background.invalidate}
+	return config, ui.PageConfig{View: w.view, Theme: &controls, EllipsisTooltips: true, EditMenu: &textMenu, Invalidator: &w.background.invalidate}
 }
 
 // titlebarSpace is what the content of the bar keeps free at its ends, where the buttons
@@ -86,18 +86,18 @@ func showFailure(failure error) {
 	title, details := "DBX cannot start", failure.Error()
 	if log := crashLog.Load(); log != nil {
 		title = "DBX stopped because of an error"
-		details += "\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in " + *log
+		details += trf("\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in %s", *log)
 	}
 	config := app.Config{Title: "DBX Viva", Width: 520, Height: 220}
 	_ = app.RunApplication(func(application *app.Application) error {
 		_, err := desktop.OpenWindow(application, config, ui.PageConfig{Theme: &controls, View: func() {
 			ui.Column().Fill().Pad(24).Gap(12).Background(paper).Children(func() {
-				ui.Text(title).FontSize(16).Weight(ui.WeightMedium).Color(ink)
+				ui.Text(tr(title)).FontSize(16).Weight(ui.WeightMedium).Color(ink)
 				ui.Scroll().Basis(0).Grow(1).FillWidth().Children(func() {
 					ui.Wrap(details).FontSize(13).LineHeight(20).Color(ink).FillWidth()
 				})
 				ui.Row().FillWidth().Justify(ui.End).Children(func() {
-					if textButton("Close", primaryButton, nil).Clicked() {
+					if textButton(tr("Close"), primaryButton, nil).Clicked() {
 						application.Quit()
 					}
 				})

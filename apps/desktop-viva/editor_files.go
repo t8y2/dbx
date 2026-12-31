@@ -31,16 +31,16 @@ func (e *sqlEditor) saveFile(name string) bool {
 			return false
 		}
 		if err != nil {
-			e.tab.workspace.toaster.Show("Failed to save file: "+err.Error(), "", ui.ToastError)
+			e.tab.workspace.toaster.Show(trf("Failed to save file: %s", err.Error()), "", ui.ToastError)
 			return false
 		}
 	}
 	if err := os.WriteFile(path, []byte(e.text()), 0o644); err != nil {
-		e.tab.workspace.toaster.Show("Failed to save file: "+err.Error(), "", ui.ToastError)
+		e.tab.workspace.toaster.Show(trf("Failed to save file: %s", err.Error()), "", ui.ToastError)
 		return false
 	}
 	e.path, e.tab.saved = path, e.text()
-	e.tab.workspace.toaster.Show("Saved", filepath.Base(path), ui.ToastSuccess)
+	e.tab.workspace.toaster.Show(tr("Saved"), filepath.Base(path), ui.ToastSuccess)
 	return true
 }
 
@@ -58,7 +58,7 @@ func (e *sqlEditor) open() {
 		err = errors.New("it is not UTF-8 text") // and saving it again would damage it
 	}
 	if err != nil {
-		e.tab.workspace.toaster.Show("Failed to open file: "+err.Error(), "", ui.ToastError)
+		e.tab.workspace.toaster.Show(trf("Failed to open file: %s", err.Error()), "", ui.ToastError)
 		return
 	}
 	name, sql, tab := filepath.Base(paths[0]), string(data), e.tab

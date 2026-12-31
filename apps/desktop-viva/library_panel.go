@@ -122,9 +122,9 @@ func (p *libraryPanel) declare(w *workspace) {
 func (p *libraryPanel) declareHeader() {
 	w := p.workspace
 	ui.Row().FillWidth().Height(35).Shrink(0).PadX(8).Gap(4).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-		ui.Text("SQL Library").FontSize(13).Weight(gfx.WeightMedium).Color(ink)
-		ui.Row().Size(16, 16).Center().Hit(ui.ID(), "About the SQL library").
-			Tooltip("SQL Library content is stored in DBX app data, not as standalone .sql files on disk.").Children(func() {
+		ui.Text(tr("SQL Library")).FontSize(13).Weight(gfx.WeightMedium).Color(ink)
+		ui.Row().Size(16, 16).Center().Hit(ui.ID(), tr("About the SQL library")).
+			Tooltip(tr("SQL Library content is stored in DBX app data, not as standalone .sql files on disk.")).Children(func() {
 			ui.Icon(lucide.CircleQuestionMark).Size(14, 14).Color(mutedInk)
 		})
 		if n := p.chosen.Len(); n > 1 {
@@ -135,8 +135,8 @@ func (p *libraryPanel) declareHeader() {
 			w.keepLayout(func(l *layout) { l.LibraryFolders = "" })
 		}
 		p.declareOrder()
-		locate := ui.ButtonBase("Locate current file").Size(24, 24).Shrink(0).Radius(6).Border(1, hairline).Center().
-			Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Tooltip("Locate current file")
+		locate := ui.ButtonBase(tr("Locate current file")).Size(24, 24).Shrink(0).Radius(6).Border(1, hairline).Center().
+			Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Tooltip(tr("Locate current file"))
 		locate.Children(func() { ui.Icon(lucide.LocateFixed).Size(14, 14).Color(mutedInk) })
 		tab := w.tab()
 		if enabled(locate, tab != nil && tab.savedQuery() != nil).Clicked() {
@@ -161,7 +161,7 @@ func (p *libraryPanel) declareHeader() {
 func (p *libraryPanel) menuItem(menu *ui.MenuItems, label string, icon gfx.Icon, act func()) {
 	menu.RowHeight(24)
 	menu.FontSize(13)
-	if menu.Item(label).Icon(icon).Clicked() {
+	if menu.Item(tr(label)).Icon(icon).Clicked() {
 		ui.After(act)
 	}
 }
@@ -187,7 +187,7 @@ func (p *libraryPanel) declareOrder() {
 		menu.Align(ui.End)
 		menu.RowHeight(28)
 		for order, choice := range libraryOrders {
-			if menu.Item(choice.label).Icon(*choice.icon).Chosen(p.order == libraryOrder(order)).Clicked() {
+			if menu.Item(tr(choice.label)).Icon(*choice.icon).Chosen(p.order == libraryOrder(order)).Clicked() {
 				p.order = libraryOrder(order)
 				ui.Canvas().RequestFrame()
 			}
@@ -201,10 +201,10 @@ func (p *libraryPanel) declareSearch() {
 		if p.content {
 			scope, placeholder = "Content", "Search file contents..."
 		}
-		button := ui.ButtonBase("Search scope").Height(24).Shrink(0).PadX(6).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).
+		button := ui.ButtonBase(tr("Search scope")).Height(24).Shrink(0).PadX(6).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		button.Children(func() {
-			ui.Text(scope).FontSize(12).Color(ink)
+			ui.Text(tr(scope)).FontSize(12).Color(ink)
 			ui.Icon(lucide.ChevronDown).Size(16, 16).Color(mutedInk)
 		})
 		if button.Clicked() {
@@ -217,7 +217,7 @@ func (p *libraryPanel) declareSearch() {
 				if content {
 					label = "Content"
 				}
-				if menu.Item(label).Chosen(p.content == content).Clicked() {
+				if menu.Item(tr(label)).Chosen(p.content == content).Clicked() {
 					p.content = content
 					ui.Canvas().RequestFrame()
 				}
@@ -226,7 +226,7 @@ func (p *libraryPanel) declareSearch() {
 		field := ui.Row().Basis(0).Grow(1).MinWidth(0).Height(24).Radius(6).Border(1, hairline).Background(paper).PadLeft(7).PadRight(5).Items(ui.Center)
 		field.Children(func() {
 			ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk)
-			ui.TextFieldBase(&p.field, placeholder, placeholder).Basis(0).Grow(1).FillHeight().FontSize(13).MarginLeft(8).PlaceholderColor(mutedInk)
+			ui.TextFieldBase(&p.field, tr(placeholder), tr(placeholder)).Basis(0).Grow(1).FillHeight().FontSize(13).MarginLeft(8).PlaceholderColor(mutedInk)
 			if p.field.Text() != "" && clearChip("Clear") {
 				p.field.SetText("")
 			}
@@ -252,7 +252,7 @@ func (p *libraryPanel) declareTree() {
 			} else {
 				ui.Spinner().Size(24, 24)
 			}
-			ui.Text(text).FontSize(13).Color(mutedInk)
+			ui.Text(tr(text)).FontSize(13).Color(mutedInk)
 		})
 		ui.ContextMenu(empty, p.panelMenu)
 		return
@@ -351,8 +351,8 @@ func (p *libraryPanel) declareFolder(row libraryRow) {
 	})
 	p.declareColor(row.folder.ConnectionID)
 	id := row.id()
-	add := ui.ButtonBase("New Subfolder").Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook()).
-		Tooltip("New Subfolder").TooltipOn(ui.TooltipLeft)
+	add := ui.ButtonBase(tr("New Subfolder")).Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook()).
+		Tooltip(tr("New Subfolder")).TooltipOn(ui.TooltipLeft)
 	add.Children(func() { ui.Icon(lucide.FolderPlus).Size(14, 14).Color(mutedInk.WithAlpha(0.7)) })
 	if add.Clicked() {
 		ui.After(func() { p.addFolder(id) })
@@ -372,11 +372,11 @@ func (p *libraryPanel) declareFile(file *savedFile) {
 	}
 	name.FontSize(13).Color(ink).Ellipsis().Basis(0).Grow(1).MinWidth(0)
 	p.declareColor(file.ConnectionID)
-	place, color := "Connection deleted", mutedInk
+	place, color := tr("Connection deleted"), mutedInk
 	if c := w.connection(file.ConnectionID); c != nil {
 		place = c.Name
 	} else if file.ConnectionID == "" {
-		place = "Unassociated"
+		place = tr("Unassociated")
 	}
 	if file.ID == p.active {
 		color = ink
@@ -403,7 +403,7 @@ func (p *libraryPanel) declareMatches(row libraryRow) {
 			ui.KeyInt(match.line)
 			line := ui.ButtonBase(match.text).FillWidth().Height(18.5).Shrink(0).Gap(6).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.6)))
 			line.Children(func() {
-				ui.Text(fmt.Sprintf("L%d", match.line)).FontSize(10).Mono().Color(mutedInk.WithAlpha(0.7)).Shrink(0)
+				ui.Text(trf("L%d", match.line)).FontSize(10).Mono().Color(mutedInk.WithAlpha(0.7)).Shrink(0)
 				ui.Text(match.text).FontSize(11).Mono().Color(mutedInk).Ellipsis().Basis(0).Grow(1).MinWidth(0).Highlight(p.made.search.query, matchedInk)
 			})
 			if line.Clicked() {
@@ -415,7 +415,7 @@ func (p *libraryPanel) declareMatches(row libraryRow) {
 			}
 		}
 		if more := row.total - len(row.matches); more > 0 {
-			ui.Text(fmt.Sprintf("+ %d more matches", more)).FontSize(11).Color(mutedInk)
+			ui.Text(trf("+ %d more matches", more)).FontSize(11).Color(mutedInk)
 		}
 	})
 }
@@ -457,7 +457,7 @@ func (p *libraryPanel) rename(id string) {
 }
 
 func (p *libraryPanel) declareRename() {
-	field := ui.TextFieldBase(&p.name, "Name", "").Basis(0).Grow(1).MinWidth(0).Height(21).FontSize(13).PadX(4).Radius(4).Border(1, primaryInk.WithAlpha(0.5)).
+	field := ui.TextFieldBase(&p.name, tr("Name"), "").Basis(0).Grow(1).MinWidth(0).Height(21).FontSize(13).PadX(4).Radius(4).Border(1, primaryInk.WithAlpha(0.5)).
 		AutoFocus().OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 		if event.Release || event.Key != gfx.KeyEscape {
 			return gfx.EventResult{}
@@ -510,7 +510,7 @@ func (p *libraryPanel) addFolder(parent string) {
 		return w.core.saveLibrary(savedLibrary{Folders: []savedFolder{made}})
 	}, func(err error) {
 		if err != nil {
-			w.toaster.Show("Failed to create folder: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to create folder: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		p.field.SetText("")
@@ -546,7 +546,7 @@ func (p *libraryPanel) addQuery(parent string) {
 		return w.core.saveLibrary(savedLibrary{Files: []savedFile{file}})
 	}, func(err error) {
 		if err != nil {
-			w.toaster.Show("Failed to save SQL: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to save SQL: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		w.openSaved(file, false).editor.focus = false // the name has the keyboard
@@ -615,7 +615,7 @@ func (p *libraryPanel) rowMenu(menu *ui.MenuItems, row libraryRow) {
 			}
 		}
 		if len(moving) > 0 {
-			menu.Sub(fmt.Sprintf("Move %d SQL to Folder...", len(moving)), func(targets *ui.MenuItems) { p.moveMenu(targets, moving) }).Icon(lucide.FolderClosed)
+			menu.Sub(trf("Move %d SQL to Folder...", len(moving)), func(targets *ui.MenuItems) { p.moveMenu(targets, moving) }).Icon(lucide.FolderClosed)
 			menu.Separator()
 		}
 		p.dangerItem(menu, "Batch Delete", func() { p.askDelete(id) })
@@ -634,10 +634,10 @@ func (p *libraryPanel) rowMenu(menu *ui.MenuItems, row libraryRow) {
 	}
 	file := *row.file
 	p.menuItem(menu, "Open SQL", lucide.FileText, func() { w.openSaved(file, false) })
-	if menu.Item("Open in Current Database").Icon(lucide.Play).Disabled(w.tab() == nil).Clicked() {
+	if menu.Item(tr("Open in Current Database")).Icon(lucide.Play).Disabled(w.tab() == nil).Clicked() {
 		ui.After(func() { w.openSaved(file, true) })
 	}
-	menu.Sub("Move to Folder...", func(targets *ui.MenuItems) { p.moveMenu(targets, []string{id}) }).Icon(lucide.FolderClosed)
+	menu.Sub(tr("Move to Folder..."), func(targets *ui.MenuItems) { p.moveMenu(targets, []string{id}) }).Icon(lucide.FolderClosed)
 	menu.Separator()
 	p.menuItem(menu, "Rename SQL", lucide.Pencil, func() { p.rename(id) })
 	menu.Separator()
@@ -645,7 +645,7 @@ func (p *libraryPanel) rowMenu(menu *ui.MenuItems, row libraryRow) {
 }
 
 func (p *libraryPanel) dangerItem(menu *ui.MenuItems, label string, act func()) {
-	if menu.Item(label).Icon(lucide.Trash2).Destructive().Clicked() {
+	if menu.Item(tr(label)).Icon(lucide.Trash2).Destructive().Clicked() {
 		ui.After(act)
 	}
 }
@@ -661,7 +661,7 @@ func (p *libraryPanel) moveMenu(menu *ui.MenuItems, files []string) {
 	}
 	menu.RowHeight(24)
 	menu.FontSize(13)
-	if menu.Item("Unfiled").Icon(lucide.FolderOpen).Disabled(all("")).Clicked() {
+	if menu.Item(tr("Unfiled")).Icon(lucide.FolderOpen).Disabled(all("")).Clicked() {
 		ui.After(func() { p.move(files, "") })
 	}
 	if len(library.Folders) > 0 {
@@ -680,11 +680,11 @@ func (p *libraryPanel) move(files []string, folder string) {
 		return w.core.saveLibrary(savedLibrary{Files: library.place(files, folder, "")})
 	}, func(err error) {
 		if err != nil {
-			w.toaster.Show("Failed to move SQL: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to move SQL: %s", err.Error()), "", ui.ToastError)
 			return
 		}
 		p.chosen.Clear()
-		w.toaster.Show(fmt.Sprintf("Moved %d SQL file(s)", len(files)), "", ui.ToastDefault)
+		w.toaster.Show(trf("Moved %d SQL file(s)", len(files)), "", ui.ToastDefault)
 	})
 }
 
@@ -718,7 +718,7 @@ func (p *libraryPanel) drop(source, goal libraryRow, where ui.TreeDrop) {
 		return w.core.saveLibrary(savedLibrary{Files: library.place([]string{id}, parent, before)})
 	}, func(err error) {
 		if err != nil {
-			w.toaster.Show("Failed to move SQL: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Failed to move SQL: %s", err.Error()), "", ui.ToastError)
 		}
 	})
 }
@@ -772,15 +772,15 @@ func (p *libraryPanel) askDelete(id string) {
 	case len(files)+len(folders) > 1:
 		n := len(files) + len(folders)
 		q.title = "Batch Delete"
-		q.message = fmt.Sprintf("Are you sure you want to delete %d selected items? This action cannot be undone.", n)
+		q.message = trf("Are you sure you want to delete %d selected items? This action cannot be undone.", n)
 		q.then = func() {
 			p.chosen.Clear()
-			p.workspace.toaster.Show(fmt.Sprintf("Successfully deleted %d items", n), "", ui.ToastDefault)
+			p.workspace.toaster.Show(trf("Successfully deleted %d items", n), "", ui.ToastDefault)
 		}
 	case folder != nil:
-		q.title, q.message = "Delete Folder", "Delete “"+folder.Name+"” and the SQL files inside it?"
+		q.title, q.message = "Delete Folder", trf("Delete “%s” and the SQL files inside it?", folder.Name)
 	case file != nil:
-		q.title, q.message = "Delete SQL", "Delete “"+file.Name+"”?"
+		q.title, q.message = "Delete SQL", trf("Delete “%s”?", file.Name)
 	default:
 		return
 	}
@@ -795,12 +795,12 @@ func (q *deleteQuestion) declare(w *workspace) {
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: q.title, width: 380, focus: cancelID}.declare(func() {
-		ui.Wrap(q.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	dismissed, closed := dialog{title: tr(q.title), width: 380, focus: cancelID}.declare(func() {
+		ui.Wrap(tr(q.message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		confirmed = textButton("Confirm Delete", dangerButton, nil).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		confirmed = textButton(tr("Confirm Delete"), dangerButton, nil).Clicked()
 	})
 	if cancel || confirmed || dismissed || closed {
 		q.open = false

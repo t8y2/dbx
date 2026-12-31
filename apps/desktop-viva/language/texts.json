@@ -1,0 +1,181 @@
+{
+  "choose": {},
+  "add": {
+    "\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in {log}": {
+      "zh-CN": "\n\n你的 SQL 已保留，下次启动 DBX 时会恢复。详细信息在 {log}",
+      "zh-TW": "\n\n你的 SQL 已保留，下次啟動 DBX 時會還原。詳細資訊在 {log}"
+    },
+    " in {place}": {
+      "zh-CN": "（{place}）",
+      "zh-TW": "（{place}）"
+    },
+    " · Opened {count} times": {
+      "zh-CN": " · 已打开 {count} 次",
+      "zh-TW": " · 已開啟 {count} 次"
+    },
+    "{count} SQL tabs you are closing have unsaved changes. DBX is currently showing {title}.": {
+      "zh-CN": "你正在关闭的 {count} 个 SQL 标签页有未保存的更改。DBX 当前显示的是 {title}。",
+      "zh-TW": "你正在關閉的 {count} 個 SQL 分頁有未儲存的變更。DBX 目前顯示的是 {title}。"
+    },
+    "{title} has unsaved changes that will be lost if closed.": {
+      "zh-CN": "{title} 有未保存的更改，关闭后会丢失。",
+      "zh-TW": "{title} 有未儲存的變更，關閉後會遺失。"
+    },
+    "{count} results": {
+      "zh-CN": "{count} 个结果",
+      "zh-TW": "{count} 個結果"
+    },
+    "(truncated)": {
+      "zh-CN": "（已截断）",
+      "zh-TW": "（已截斷）"
+    },
+    "About the SQL library": {
+      "zh-CN": "关于 SQL 库",
+      "zh-TW": "關於 SQL 庫"
+    },
+    "Also delete all connections": {
+      "zh-CN": "同时删除所有连接",
+      "zh-TW": "同時刪除所有連線"
+    },
+    "Another tab is already shown as {title}. Using the same suffix makes the two tabs hard to tell apart.": {
+      "zh-CN": "已有另一个标签页显示为 {title}。使用相同的后缀会让两个标签页难以区分。",
+      "zh-TW": "已有另一個分頁顯示為 {title}。使用相同的後綴會讓兩個分頁難以區分。"
+    },
+    "Close Cell Details": {
+      "zh-CN": "关闭单元格详情",
+      "zh-TW": "關閉儲存格詳情"
+    },
+    "Close SQL Preview": {
+      "zh-CN": "关闭 SQL 预览",
+      "zh-TW": "關閉 SQL 預覽"
+    },
+    "Close find": {
+      "zh-CN": "关闭查找",
+      "zh-TW": "關閉尋找"
+    },
+    "Collapse {name}": {
+      "zh-CN": "折叠 {name}",
+      "zh-TW": "摺疊 {name}"
+    },
+    "Custom rules were not applied to this input; the base layout was used.": {
+      "zh-CN": "自定义规则未应用于此输入，已使用基础布局。",
+      "zh-TW": "自訂規則未套用於此輸入，已使用基礎版面。"
+    },
+    "DBX cannot start": {
+      "zh-CN": "DBX 无法启动",
+      "zh-TW": "DBX 無法啟動"
+    },
+    "DBX stopped because of an error": {
+      "zh-CN": "DBX 因错误而停止",
+      "zh-TW": "DBX 因錯誤而停止"
+    },
+    "Document browser": {
+      "zh-CN": "文档浏览器",
+      "zh-TW": "文件瀏覽器"
+    },
+    "Execute selection/query": {
+      "zh-CN": "执行选中内容/查询",
+      "zh-TW": "執行選取內容/查詢"
+    },
+    "Execution time: {time}": {
+      "zh-CN": "执行时间：{time}",
+      "zh-TW": "執行時間：{time}"
+    },
+    "Go to page": {
+      "zh-CN": "跳转到页",
+      "zh-TW": "跳至頁面"
+    },
+    "Match sidebar names and comments with regular expressions.": {
+      "zh-CN": "使用正则表达式匹配侧边栏的名称和注释。",
+      "zh-TW": "使用正規表示式比對側邊欄的名稱和註解。"
+    },
+    "Next match": {
+      "zh-CN": "下一个匹配",
+      "zh-TW": "下一個相符項"
+    },
+    "Previous match": {
+      "zh-CN": "上一个匹配",
+      "zh-TW": "上一個相符項"
+    },
+    "Next row": {
+      "zh-CN": "下一行",
+      "zh-TW": "下一列"
+    },
+    "Previous row": {
+      "zh-CN": "上一行",
+      "zh-TW": "上一列"
+    },
+    "Production databases ({count}) · {names}": {
+      "zh-CN": "生产库（{count}）· {names}",
+      "zh-TW": "正式庫（{count}）· {names}"
+    },
+    "Production environment · Protection scope ({count})": {
+      "zh-CN": "生产环境 · 保护范围（{count}）",
+      "zh-TW": "正式環境 · 保護範圍（{count}）"
+    },
+    "Production safeguards": {
+      "zh-CN": "生产环境保护",
+      "zh-TW": "正式環境保護"
+    },
+    "Move to Group · {name}": {
+      "zh-CN": "移动到分组 · {name}",
+      "zh-TW": "移動到群組 · {name}"
+    },
+    "Recent values": {
+      "zh-CN": "最近使用的值",
+      "zh-TW": "最近使用的值"
+    },
+    "Resize panel": {
+      "zh-CN": "调整面板大小",
+      "zh-TW": "調整面板大小"
+    },
+    "Resize panes": {
+      "zh-CN": "调整窗格大小",
+      "zh-TW": "調整窗格大小"
+    },
+    "Resize results": {
+      "zh-CN": "调整结果区大小",
+      "zh-TW": "調整結果區大小"
+    },
+    "Resize sidebar": {
+      "zh-CN": "调整侧边栏大小",
+      "zh-TW": "調整側邊欄大小"
+    },
+    "SQL Library content is stored in DBX app data, not as standalone .sql files on disk.": {
+      "zh-CN": "SQL 库的内容保存在 DBX 应用数据中，不是磁盘上独立的 .sql 文件。",
+      "zh-TW": "SQL 庫的內容儲存在 DBX 應用程式資料中，不是磁碟上獨立的 .sql 檔案。"
+    },
+    "Scroll tabs": {
+      "zh-CN": "滚动标签页",
+      "zh-TW": "捲動分頁"
+    },
+    "Sort and filter · Search settings": {
+      "zh-CN": "排序和筛选 · 搜索设置",
+      "zh-TW": "排序和篩選 · 搜尋設定"
+    },
+    "Value of {name}": {
+      "zh-CN": "{name} 的值",
+      "zh-TW": "{name} 的值"
+    },
+    "Add Layer": {
+      "zh-CN": "添加 Layer",
+      "zh-TW": "新增 Layer"
+    },
+    "Search values": {
+      "zh-CN": "搜索值",
+      "zh-TW": "搜尋值"
+    },
+    "No matching values": {
+      "zh-CN": "没有匹配的值",
+      "zh-TW": "沒有相符的值"
+    },
+    "Export {name} as {format}": {
+      "zh-CN": "将 {name} 导出为 {format}",
+      "zh-TW": "將 {name} 匯出為 {format}"
+    },
+    "{count} rows exported   Elapsed: {time}": {
+      "zh-CN": "已导出 {count} 行   耗时：{time}",
+      "zh-TW": "已匯出 {count} 列   耗時：{time}"
+    }
+  }
+}

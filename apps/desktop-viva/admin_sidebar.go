@@ -209,7 +209,7 @@ func (s *sidebar) administered(n *treeNode) bool {
 // adminItems are the entries of a node's menu that create and change what it stands for.
 func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 	if n.kind == connectionNode && s.isMongo(n) && s.connected(n) {
-		if menu.Item("Create Database").Icon(lucide.Plus).Clicked() {
+		if menu.Item(tr("Create Database")).Icon(lucide.Plus).Clicked() {
 			ui.After(func() { s.workspace.createMongoDatabase(n.at.ConnectionID) })
 		}
 		return
@@ -219,12 +219,12 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 	}
 	w, at := s.workspace, n.at
 	item := func(menu *ui.MenuItems, name string, icon gfx.Icon, act func()) {
-		if menu.Item(name).Icon(icon).Clicked() {
+		if menu.Item(tr(name)).Icon(icon).Clicked() {
 			ui.After(act)
 		}
 	}
 	settings := func(title string, items func(menu *ui.MenuItems)) {
-		menu.Sub(title, func(menu *ui.MenuItems) {
+		menu.Sub(tr(title), func(menu *ui.MenuItems) {
 			menu.RowHeight(24)
 			menu.FontSize(13)
 			items(menu)
@@ -235,7 +235,7 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 		item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
 		item(menu, "Server Dashboard", lucide.Gauge, func() { w.openDashboard(at.ConnectionID) })
 		item(menu, "Process List", lucide.Activity, func() { w.openSessions(at.ConnectionID) })
-		menu.Sub("Database tools", func(menu *ui.MenuItems) {
+		menu.Sub(tr("Database tools"), func(menu *ui.MenuItems) {
 			menu.RowHeight(24)
 			menu.FontSize(13)
 			item(menu, "Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })

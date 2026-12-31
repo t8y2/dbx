@@ -80,7 +80,7 @@ func (w *workspace) declareDock(page func()) {
 			w.keepLayout(func(l *layout) { l.LibraryWidth = d.width })
 		}
 		ui.Column().Basis(0).Grow(1).MinWidth(0).FillHeight().Children(page)
-		handle := ui.SplitterBase(&d.split).Mins(dockMin, dockMin).Label("Resize panel").
+		handle := ui.SplitterBase(&d.split).Mins(dockMin, dockMin).Label(tr("Resize panel")).
 			SplitterThickness(splitterThickness).MarginRight(-splitterThickness)
 		state := handle.State()
 		panel := ui.Column().Width(width).Shrink(0).FillHeight().Background(paper).PadLeft(1)
@@ -93,7 +93,7 @@ func (w *workspace) declareDock(page func()) {
 // dockToggle is the button of a panel in the toolbar, with a dot under it while the panel
 // is open.
 func (w *workspace) dockToggle(label string, icon gfx.Icon, labeled bool, panel dockPanel) {
-	button := toolbarIcon(label, icon, labeled).Tooltip(label)
+	button := toolbarIcon(label, icon, labeled).Tooltip(tr(label))
 	if w.dock.open == panel {
 		markOpen(button)
 	}

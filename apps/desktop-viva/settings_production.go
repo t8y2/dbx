@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -55,23 +54,23 @@ func (w *workspace) declareProductionScopes() {
 	shown := slices.DeleteFunc(slices.Clone(scopes), func(s productionScope) bool { return !s.matches(term) })
 	ui.Column().FillWidth().Shrink(0).Pad(12).Gap(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 		ui.Flow().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(fmt.Sprintf("Production environment · Protection scope (%d)", len(scopes))).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(trf("Production environment · Protection scope (%d)", len(scopes))).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
 			ui.Spacer()
 			if len(scopes) > 0 {
 				const label = "Search connections or databases..."
-				ui.TextField(search, label, label).Icon(lucide.Search).Width(230).Height(28).FontSize(12)
+				ui.TextField(search, tr(label), tr(label)).Icon(lucide.Search).Width(230).Height(28).FontSize(12)
 			}
 		})
-		hint("Production protection: writes, DDL, imports, exports, and other changes on production databases require an extra confirmation before they run. Ordinary queries are unaffected. It does not make the connection read-only.")
+		hint(tr("Production protection: writes, DDL, imports, exports, and other changes on production databases require an extra confirmation before they run. Ordinary queries are unaffected. It does not make the connection read-only."))
 		if term != "" && slices.ContainsFunc(shown, func(s productionScope) bool { return s.whole }) {
-			hint("Fully protected connections stay visible. They cover all databases or namespaces on that connection. This list does not check which ones exist.")
+			hint(tr("Fully protected connections stay visible. They cover all databases or namespaces on that connection. This list does not check which ones exist."))
 		}
 		if len(shown) == 0 {
 			text := "No databases selected"
 			if term != "" {
 				text = "No matching options"
 			}
-			hint(text)
+			hint(tr(text))
 			return
 		}
 		ui.Scroll().FillWidth().MaxHeight(192).Radius(6).Border(1, hairline).Background(paper).Children(func() {
@@ -84,10 +83,10 @@ func (w *workspace) declareProductionScopes() {
 				ui.Row().FillWidth().PadX(12).PadY(8).Gap(12).Items(ui.Start).Children(func() {
 					about := "All databases"
 					if !scope.whole {
-						about = fmt.Sprintf("Production databases (%d) · %s", len(scope.databases), strings.Join(scope.databases, ", "))
+						about = trf("Production databases (%d) · %s", len(scope.databases), strings.Join(scope.databases, ", "))
 					}
 					ui.Wrap(scope.path).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Basis(0).Grow(1)
-					ui.Wrap(about).FontSize(12).LineHeight(16).Color(ink).Basis(0).Grow(1)
+					ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(ink).Basis(0).Grow(1)
 				})
 			}
 		})

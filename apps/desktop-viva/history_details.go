@@ -114,8 +114,8 @@ func (h *historyDetails) declare(w *workspace) {
 				ui.Column().FillWidth().Gap(8).Children(func() {
 					for _, fact := range h.facts {
 						ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
-							ui.Text(fact[0]).FontSize(14).LineHeight(20).Color(mutedInk).Width(120).Shrink(0)
-							ui.Wrap(fact[1]).FontSize(14).LineHeight(20).Color(ink).OverflowWrap(ui.OverflowWrapAnywhere).Basis(0).Grow(1).MinWidth(0)
+							ui.Text(tr(fact[0])).FontSize(14).LineHeight(20).Color(mutedInk).Width(120).Shrink(0)
+							ui.Wrap(tr(fact[1])).FontSize(14).LineHeight(20).Color(ink).OverflowWrap(ui.OverflowWrapAnywhere).Basis(0).Grow(1).MinWidth(0)
 						})
 					}
 				})
@@ -132,7 +132,7 @@ func (h *historyDetails) declare(w *workspace) {
 	}, func() {
 		ui.Spacer()
 		if !entry.fromMCP() {
-			restore = textButton("Restore to editor", outlineButton, nil).Clicked()
+			restore = textButton(tr("Restore to editor"), outlineButton, nil).Clicked()
 		}
 	})
 	if restore || dismissed || closed {
@@ -193,12 +193,12 @@ func (b *codeBlock) declare(w *workspace, title, copyLabel string, most float32)
 	ui.Key(title)
 	ui.Column().FillWidth().Gap(4).Children(func() {
 		ui.Row().FillWidth().Height(28).Items(ui.Center).Children(func() {
-			ui.Text(title).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 			ui.Spacer()
-			copies := ui.ButtonBase(copyLabel).Height(28).PadX(11).Gap(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+			copies := ui.ButtonBase(tr(copyLabel)).Height(28).PadX(11).Gap(6).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 			copies.Children(func() {
 				ui.Icon(lucide.Copy).Size(14, 14).Color(ink)
-				ui.Text(copyLabel).FontSize(12.8).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr(copyLabel)).FontSize(12.8).Weight(gfx.WeightMedium).Color(ink)
 			})
 			if copies.Clicked() {
 				w.copyText(b.text)

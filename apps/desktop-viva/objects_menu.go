@@ -51,7 +51,7 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		menu.RowHeight(24)
 		menu.FontSize(13)
 		item := func(menu *ui.MenuItems, name string, icon gfx.Icon, act func()) {
-			if menu.Item(name).Icon(icon).Clicked() {
+			if menu.Item(tr(name)).Icon(icon).Clicked() {
 				ui.After(act)
 			}
 		}
@@ -74,7 +74,7 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 			}
 			if droppableRows([]*objectRow{row}) {
 				menu.Separator()
-				if menu.Item("Drop " + dropNames[row.Kind]).Icon(lucide.Trash2).Destructive().Clicked() {
+				if menu.Item(tr("Drop " + dropNames[row.Kind])).Icon(lucide.Trash2).Destructive().Clicked() {
 					ui.After(func() { p.alterRows([]*objectRow{row}, dropAction) })
 				}
 			}
@@ -85,7 +85,7 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		item(menu, "View Data", lucide.TableProperties, func() { p.openData(row) })
 		item(menu, "New Query", lucide.FilePlus2, func() { p.newQuery(row) })
 		menu.Separator()
-		menu.Sub("Structure tools", func(tools *ui.MenuItems) {
+		menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
 			tools.RowHeight(24)
 			tools.FontSize(13)
 			label := "View DDL"
@@ -94,7 +94,7 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 			}
 			item(tools, label, lucide.FileCode, show)
 		}).Icon(lucide.ListTree)
-		menu.Sub("Copy", func(copies *ui.MenuItems) {
+		menu.Sub(tr("Copy"), func(copies *ui.MenuItems) {
 			copies.RowHeight(24)
 			copies.FontSize(13)
 			copyName(copies)
@@ -102,7 +102,7 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		menu.Separator()
 		item(menu, "Locate in sidebar", lucide.LocateFixed, func() { p.workspace.sidebar.locateObject(p.at, row.treeObject) })
 		menu.Separator()
-		menu.Sub("Dangerous operations", func(dangers *ui.MenuItems) { p.declareDangers(dangers, row) }).Icon(lucide.TriangleAlert).Destructive()
+		menu.Sub(tr("Dangerous operations"), func(dangers *ui.MenuItems) { p.declareDangers(dangers, row) }).Icon(lucide.TriangleAlert).Destructive()
 	})
 	if open != (p.menu == row.id) {
 		p.menu = ""
@@ -118,10 +118,10 @@ func (p *objectsPage) declareDangers(menu *ui.MenuItems, row *objectRow) {
 	menu.RowHeight(24)
 	menu.FontSize(13)
 	rows := []*objectRow{row}
-	label := func(action string) string { return action + " " + dropNames[row.Kind] }
+	label := func(action string) string { return tr(action + " " + dropNames[row.Kind]) }
 	if chosen, _ := p.chosen(); len(chosen) > 1 && p.batch[row.id] && droppableRows(chosen) {
 		rows = chosen
-		label = func(action string) string { return fmt.Sprintf("%s selected (%d)", action, len(chosen)) }
+		label = func(action string) string { return trf(action+" selected (%d)", len(chosen)) }
 	}
 	item := func(name string, icon gfx.Icon, action alterAction) {
 		if menu.Item(label(name)).Icon(icon).Destructive().Clicked() {
@@ -151,28 +151,28 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 	name := map[alterAction]string{dropAction: "Drop", truncateAction: "Truncate", emptyAction: "Empty"}[action]
 	if single {
 		row := rows[0]
-		question.title = name + " " + dropNames[row.Kind]
+		question.title = tr(name + " " + dropNames[row.Kind])
 		question.message = map[alterAction]string{
 			dropAction:     fmt.Sprintf(`Are you sure you want to drop "%s"?`, row.Name),
-			truncateAction: fmt.Sprintf(`Are you sure you want to truncate "%s"? This will remove all rows.`, row.Name),
-			emptyAction:    fmt.Sprintf(`Are you sure you want to delete all data from "%s"?`, row.Name),
+			truncateAction: trf(`Are you sure you want to truncate "%s"? This will remove all rows.`, row.Name),
+			emptyAction:    trf(`Are you sure you want to delete all data from "%s"?`, row.Name),
 		}[action]
 		switch {
 		case action != dropAction:
 		case row.Kind == tableKind:
 			question.message = fmt.Sprintf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, row.Name)
 		case row.Kind != sequenceKind:
-			question.message = fmt.Sprintf(`Are you sure you want to drop %s "%s"?`, lowerFirst(dropNames[row.Kind]), row.Name)
+			question.message = trf("Are you sure you want to drop "+lowerFirst(dropNames[row.Kind])+` "%s"?`, row.Name)
 		}
 		question.action = question.title
 	} else {
-		question.title = name + " Selected " + map[bool]string{true: "Tables", false: "Objects"}[tables]
+		question.title = tr(name + " Selected " + map[bool]string{true: "Tables", false: "Objects"}[tables])
 		question.message = map[alterAction]string{
-			dropAction:     fmt.Sprintf("Are you sure you want to drop %d selected %s? This cannot be undone.", len(rows), what),
+			dropAction:     trf("Are you sure you want to drop %d selected "+what+"? This cannot be undone.", len(rows)),
 			truncateAction: fmt.Sprintf("Are you sure you want to truncate %d selected tables? This will remove all rows.", len(rows)),
 			emptyAction:    fmt.Sprintf("Are you sure you want to delete all data from %d selected tables?", len(rows)),
 		}[action]
-		question.action = name + " selected"
+		question.action = tr(name + " selected")
 	}
 	cascade, keepGoing := false, false
 	question.options = func() bool {
@@ -215,7 +215,7 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 		failed := len(outcome) - succeeded
 		switch {
 		case failure != nil && keepGoing && succeeded > 0:
-			w.toaster.Show(fmt.Sprintf("Dropped %d table(s); %d failed: %s", succeeded, failed, failure), "", ui.ToastError)
+			w.toaster.Show(trf("Dropped %d table(s); %d failed: %s", succeeded, failed, failure), "", ui.ToastError)
 		case failure != nil:
 			w.reportOperation(failure)
 		case single:

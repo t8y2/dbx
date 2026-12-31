@@ -27,7 +27,7 @@ func (p *resultPane) declareError(message string) {
 		faded := danger
 		faded.Alpha = 0.5
 		ui.Icon(lucide.TriangleAlert).Size(32, 32).Color(faded)
-		ui.Text("Query Error").FontSize(14).Weight(gfx.WeightMedium).Color(danger)
+		ui.Text(tr("Query Error")).FontSize(14).Weight(gfx.WeightMedium).Color(danger)
 		ui.Scroll().MaxWidth(512).FillWidth().MaxHeight(240).Children(func() {
 			ui.TextSelectionArea(&p.details).FillWidth().Children(func() {
 				ui.Wrap(message).FontSize(12).Color(errorInk)
@@ -40,14 +40,14 @@ func (p *resultPane) declareError(message string) {
 		if code, hint := oracleHint(message); hint != "" && isOracle(p.tab.workspace.databaseType(at)) {
 			ui.Column().MaxWidth(512).FillWidth().Pad(12).Gap(4).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
 				ui.Text(code).FontSize(12).Weight(gfx.WeightMedium)
-				ui.Wrap(hint).FontSize(12).Color(mutedInk).FillWidth()
+				ui.Wrap(tr(hint)).FontSize(12).Color(mutedInk).FillWidth()
 			})
 		}
 		page := ui.CurrentPage()
 		ui.Row().Gap(8).Children(func() {
 			if outlined(resultButton("Copy", lucide.Copy, ink)).Clicked() {
 				_ = page.WriteClipboardText(message)
-				p.say("Copied")
+				p.say(tr("Copied"))
 			}
 			p.declareLocate(func(label string, icon gfx.Icon, ink gfx.Color) ui.Box {
 				return outlined(resultButton(label, icon, ink))
@@ -86,13 +86,13 @@ func (p *resultPane) declareProblem() {
 	ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(6).Background(errorFill).Children(func() {
 		ui.Row().FillWidth().Height(24).Gap(6).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(danger)
-			ui.Text(p.problem.title).FontSize(12).Weight(gfx.WeightMedium).Color(danger)
+			ui.Text(tr(p.problem.title)).FontSize(12).Weight(gfx.WeightMedium).Color(danger)
 			ui.Spacer()
 			if resultButton("Copy", lucide.Copy, danger).Clicked() {
 				_ = page.WriteClipboardText(p.problem.message)
-				p.say("Copied")
+				p.say(tr("Copied"))
 			}
-			if ui.ButtonBase("Dismiss").Size(24, 24).Radius(6).Items(ui.Center).Justify(ui.Center).
+			if ui.ButtonBase(tr("Dismiss")).Size(24, 24).Radius(6).Items(ui.Center).Justify(ui.Center).
 				Hover(ui.Look{}.Background(danger.WithAlpha(0.15))).Children(func() {
 				ui.Icon(lucide.X).Size(14, 14).Color(danger)
 			}).Clicked() {
@@ -117,8 +117,8 @@ func declareEmpty(filtered bool) {
 		faded := mutedInk
 		faded.Alpha = 0.5
 		ui.Icon(icon).Size(32, 32).Color(faded)
-		ui.Text(title).FontSize(14).Weight(gfx.WeightMedium)
-		ui.Text(hint).FontSize(12).Color(mutedInk)
+		ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightMedium)
+		ui.Text(tr(hint)).FontSize(12).Color(mutedInk)
 	})
 }
 
@@ -136,7 +136,7 @@ func (p *resultPane) declareSummary() {
 	ui.Column().Fill().Children(func() {
 		ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(8).Children(func() {
 			ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
-				ui.Text("Execution finished").FontSize(12).Weight(gfx.WeightMedium)
+				ui.Text(tr("Execution finished")).FontSize(12).Weight(gfx.WeightMedium)
 				ui.Text(fmt.Sprintf("%d / %d", finished, len(p.results))).FontSize(12).Color(mutedInk)
 				ui.Spacer()
 				ui.Text(fmt.Sprintf("%d%%", finished*100/max(len(p.results), 1))).FontSize(12).Color(mutedInk)
@@ -166,7 +166,7 @@ func (p *resultPane) declareSummary() {
 func summaryRow(height float32, cells func(cell func(width float32, end bool, text string))) {
 	ui.Row().FillWidth().Height(height).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
 		cells(func(width float32, end bool, text string) {
-			box := ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+			box := ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 			if width == 0 {
 				box = box.Basis(0).Grow(1)
 			} else {
@@ -207,7 +207,7 @@ func (p *resultPane) declareStatement(index int, r *statementResult) {
 				if r.Error == "" && r.ran {
 					ui.Icon(lucide.Check).Size(12, 12).Color(text)
 				}
-				ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(text)
+				ui.Text(tr(label)).FontSize(11).Weight(gfx.WeightMedium).Color(text)
 			})
 		})
 		rows := int(r.result.AffectedRows)
@@ -215,7 +215,7 @@ func (p *resultPane) declareStatement(index int, r *statementResult) {
 			rows = len(r.result.Rows)
 		}
 		ui.Text(strconv.Itoa(rows)).FontSize(12).FontFace(gridFace).Width(110).Shrink(0).TextEnd()
-		ui.Text(duration(r.result.ExecutionMS)).FontSize(12).FontFace(gridFace).Width(90).Shrink(0).TextEnd()
+		ui.Text(tr(duration(r.result.ExecutionMS))).FontSize(12).FontFace(gridFace).Width(90).Shrink(0).TextEnd()
 	})
 }
 
@@ -235,7 +235,7 @@ func (p *resultPane) declareMessages() {
 							for _, more := range [][2]string{{"Detail", message.Detail}, {"Hint", message.Hint}, {"Code", message.Code}} {
 								if more[1] != "" {
 									ui.Key(more[0])
-									ui.Wrap(more[0] + ": " + more[1]).FontSize(11).Mono().Color(mutedInk)
+									ui.Wrap(tr(more[0]) + ": " + tr(more[1])).FontSize(11).Mono().Color(mutedInk)
 								}
 							}
 						})

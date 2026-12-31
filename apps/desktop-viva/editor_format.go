@@ -56,15 +56,15 @@ func (core *coreSession) format(request formatRequest) (formatReply, error) {
 func (f *formatFailure) message(line, column int) string {
 	reason := f.reason()
 	if reason == "" {
-		return "Failed to format SQL"
+		return tr("Failed to format SQL")
 	}
 	if f.Line == 0 {
-		return "Failed to format SQL: " + reason
+		return trf("Failed to format SQL: %s", reason)
 	}
 	if f.Line > 1 {
 		column = 0
 	}
-	return fmt.Sprintf("Failed to format SQL (line %d, col %d): %s", f.Line+line, f.Column+column, reason)
+	return trf("Failed to format SQL (line %d, col %d): %s", f.Line+line, f.Column+column, reason)
 }
 
 func (f *formatFailure) reason() string {
@@ -126,15 +126,15 @@ func (e *sqlEditor) format() {
 			case err != nil:
 				w.report(err)
 			case reply.Unsupported:
-				w.toaster.Show("Cannot recognize or format the selected content", "", ui.ToastDefault)
+				w.toaster.Show(tr("Cannot recognize or format the selected content"), "", ui.ToastDefault)
 			case reply.Failure != nil:
 				before := script[:span.Start]
 				line := strings.Count(before, "\n")
 				column := utf16Len(before[strings.LastIndexByte(before, '\n')+1:])
-				w.toaster.Show(reply.Failure.message(line, column), "", ui.ToastDefault)
+				w.toaster.Show(tr(reply.Failure.message(line, column)), "", ui.ToastDefault)
 			case reply.Text != sql:
 				if reply.Fallback {
-					w.toaster.Show(rulesNotApplied, "", ui.ToastDefault)
+					w.toaster.Show(tr(rulesNotApplied), "", ui.ToastDefault)
 				}
 				e.replace(span, reply.Text)
 				at := func(units int) int {

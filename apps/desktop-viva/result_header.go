@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,7 +66,7 @@ func (h *headerMenus) declare(view *resultGrid) {
 		view.sortItems(menu, h.column)
 		menu.Separator()
 		sorted := view.set.view.sort != nil
-		if menu.Item("Clear Sort").Icon(lucide.Eraser).Disabled(!sorted).Clicked() {
+		if menu.Item(tr("Clear Sort")).Icon(lucide.Eraser).Disabled(!sorted).Clicked() {
 			view.pane.sort(nil)
 		}
 	})
@@ -75,15 +74,15 @@ func (h *headerMenus) declare(view *resultGrid) {
 		smallMenu(menu)
 		menu.Align(ui.End)
 		if view.formatKeys(h.column) != nil {
-			if menu.Item("Column formatter").Icon(lucide.CodeXml).Clicked() {
+			if menu.Item(tr("Column formatter")).Icon(lucide.CodeXml).Clicked() {
 				h.format.begin(view, h.column)
 			}
 		}
-		if menu.Item("Local value filter").Icon(lucide.Funnel).Clicked() {
+		if menu.Item(tr("Local value filter")).Icon(lucide.Funnel).Clicked() {
 			h.filter.begin(view, h.column)
 		}
 		menu.Separator()
-		if menu.Item("Clear").Icon(lucide.Eraser).Disabled(!view.formatted(h.column) && len(view.set.view.values[h.column]) == 0 && view.set.view.conditions[h.column] == nil).Clicked() {
+		if menu.Item(tr("Clear")).Icon(lucide.Eraser).Disabled(!view.formatted(h.column) && len(view.set.view.values[h.column]) == 0 && view.set.view.conditions[h.column] == nil).Clicked() {
 			if view.formatted(h.column) {
 				view.clearFormat(h.column)
 			}
@@ -100,7 +99,7 @@ func (view *resultGrid) sortItems(menu *ui.MenuItems, column int) {
 	by := view.set.view.sort
 	item := func(label string, icon gfx.Icon, wanted columnSort) {
 		wanted.column = column
-		if menu.Item(label).Icon(icon).Clicked() && (by == nil || *by != wanted) {
+		if menu.Item(tr(label)).Icon(icon).Clicked() && (by == nil || *by != wanted) {
 			view.pane.sort(&wanted)
 		}
 	}
@@ -241,15 +240,15 @@ func (f *valueFilter) declare(view *resultGrid, column int, at ui.Rect) {
 func (f *valueFilter) declareChoices(view *resultGrid, column int) {
 	matching := f.matching()
 	ui.Row().FillWidth().Height(29).Shrink(0).Items(ui.Center).Justify(ui.Center).Background(barFill).Children(func() {
-		ui.Text(fmt.Sprintf("Local Values For '%s'", view.set.result.Columns[column])).FontSize(12).Weight(gfx.WeightSemibold)
+		ui.Text(trf("Local Values For '%s'", view.set.result.Columns[column])).FontSize(12).Weight(gfx.WeightSemibold)
 	})
 	rule()
 	ui.Row().FillWidth().Height(41).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk)
-		ui.TextFieldBase(&f.search, "Search values", "Search values...").Basis(0).Grow(1).FontSize(12).AutoFocus()
+		ui.TextFieldBase(&f.search, tr("Search values"), tr("Search values...")).Basis(0).Grow(1).FontSize(12).AutoFocus()
 		for _, quick := range []string{">1", "=1"} {
 			ui.Key(quick)
-			if ui.Button(quick).Outline().XSmall().Clicked() {
+			if ui.Button(tr(quick)).Outline().XSmall().Clicked() {
 				if f.search.Text() == quick {
 					quick = ""
 				}
@@ -287,19 +286,19 @@ func (f *valueFilter) declareChoices(view *resultGrid, column int) {
 		}
 	}).FillWidth().Height(min(float32(len(matching))*24+4, 288))
 	if len(matching) == 0 {
-		ui.Text("No matching values").FontSize(12).Color(mutedInk).Pad(24)
+		ui.Text(tr("No matching values")).FontSize(12).Color(mutedInk).Pad(24)
 	}
 	rule()
 	ui.Row().FillWidth().Height(41).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Background(barFill).Children(func() {
-		if ui.Button("Clear").Ghost().Small().Clicked() {
+		if ui.Button(tr("Clear")).Ghost().Small().Clicked() {
 			f.open = false
 			view.filterValues(column, nil)
 		}
 		ui.Spacer()
-		if ui.Button("Cancel").Outline().Small().Clicked() {
+		if ui.Button(tr("Cancel")).Outline().Small().Clicked() {
 			f.open = false
 		}
-		if ui.Button("Apply").Small().Clicked() {
+		if ui.Button(tr("Apply")).Small().Clicked() {
 			f.apply(view, column)
 		}
 	})
@@ -312,8 +311,8 @@ func (f *valueFilter) heading(label string, byCount bool) {
 			icon = lucide.ArrowDown
 		}
 	}
-	heading := ui.ButtonBase(label).Gap(2).Items(ui.Center).Children(func() {
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+	heading := ui.ButtonBase(tr(label)).Gap(2).Items(ui.Center).Children(func() {
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		ui.Icon(icon).Size(12, 12).Color(mutedInk)
 	})
 	if heading.Clicked() {

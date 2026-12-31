@@ -139,8 +139,8 @@ func (s *sidebar) declareBar() {
 }
 
 func sidebarButton(name string, size float32, icon gfx.Icon) bool {
-	button := ui.ButtonBase(name).Size(size, size).Shrink(0).Radius(6).Color(mutedInk).
-		Hover(ui.Look{}.Background(accent).Color(ink)).Tooltip(name)
+	button := ui.ButtonBase(tr(name)).Size(size, size).Shrink(0).Radius(6).Color(mutedInk).
+		Hover(ui.Look{}.Background(accent).Color(ink)).Tooltip(tr(name))
 	button.Children(func() { ui.Icon(icon).Size(16, 16).StateFrom(button).Color(mutedInk).Hover(ui.Look{}.Color(ink)) })
 	return button.Clicked()
 }
@@ -188,8 +188,8 @@ func searchButton(name string, pressed bool, content func()) ui.Box {
 	if pressed {
 		fill, edge = pressedFill, pressedEdge
 	}
-	button := ui.ButtonBase(name).Size(24, 24).Shrink(0).Radius(6).Border(1, edge).Background(fill).
-		Hover(ui.Look{}.Background(accent)).Tooltip(name)
+	button := ui.ButtonBase(tr(name)).Size(24, 24).Shrink(0).Radius(6).Border(1, edge).Background(fill).
+		Hover(ui.Look{}.Background(accent)).Tooltip(tr(name))
 	button.Children(content)
 	return button
 }
@@ -215,7 +215,7 @@ func (s *sidebar) declareField() {
 		} else {
 			ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk)
 		}
-		field := ui.TextFieldBase(&s.field, "Search...", "Search...").Basis(0).Grow(1).FillHeight().FontSize(12).MarginLeft(7).PlaceholderColor(mutedInk).
+		field := ui.TextFieldBase(&s.field, tr("Search..."), tr("Search...")).Basis(0).Grow(1).FillHeight().FontSize(12).MarginLeft(7).PlaceholderColor(mutedInk).
 			OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 				if event.Release || event.Key != gfx.KeyEscape && event.Key != gfx.KeyEnter {
 					return gfx.EventResult{}
@@ -232,7 +232,7 @@ func (s *sidebar) declareField() {
 			ui.Canvas().RequestFocus(field.N().ID)
 		}
 		if s.field.Text() != "" {
-			clearButton := ui.ButtonBase("Clear").Size(20, 20).Shrink(0).Radius(4).Hover(ui.Look{}.Background(accent))
+			clearButton := ui.ButtonBase(tr("Clear")).Size(20, 20).Shrink(0).Radius(4).Hover(ui.Look{}.Background(accent))
 			clearButton.Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(mutedInk) })
 			if clearButton.Clicked() {
 				s.field.SetText("")
@@ -243,8 +243,8 @@ func (s *sidebar) declareField() {
 		if s.search.regex {
 			fill = pressedFill
 		}
-		regex := ui.ButtonBase("Regex search").Size(20, 20).Shrink(0).Radius(4).Background(fill).Hover(ui.Look{}.Background(accent)).
-			Tooltip("Match sidebar names and comments with regular expressions.")
+		regex := ui.ButtonBase(tr("Regex search")).Size(20, 20).Shrink(0).Radius(4).Background(fill).Hover(ui.Look{}.Background(accent)).
+			Tooltip(tr("Match sidebar names and comments with regular expressions."))
 		regex.Children(func() { ui.Text(".*").FontSize(10).Mono().Color(color) })
 		if regex.Clicked() {
 			s.search.regex = !s.search.regex
@@ -272,23 +272,23 @@ func (s *sidebar) searchChanged() {
 func (s *sidebar) declareOptions(menu *ui.MenuItems) {
 	menu.RowHeight(28)
 	menu.Align(ui.End)
-	menu.Label("Search settings")
-	if menu.Item("Search expanded branches only").Checked(s.search.expanded).Toggled() {
+	menu.Label(tr("Search settings"))
+	if menu.Item(tr("Search expanded branches only")).Checked(s.search.expanded).Toggled() {
 		s.search.expanded = !s.search.expanded
 		s.searchChanged()
 	}
 	menu.Separator()
-	menu.Label("Search matching")
+	menu.Label(tr("Search matching"))
 	for mode, name := range []string{"Smart matching", "Contains text", "Exact name"} {
-		if menu.Item(name).Chosen(s.search.mode == matchMode(mode)).Disabled(s.search.regex).Toggled() {
+		if menu.Item(tr(name)).Chosen(s.search.mode == matchMode(mode)).Disabled(s.search.regex).Toggled() {
 			s.search.mode = matchMode(mode)
 			s.searchChanged()
 		}
 	}
 	menu.Separator()
-	menu.Label("Sort connections")
+	menu.Label(tr("Sort connections"))
 	for order, name := range []string{"Manual order", "Name: A–Z", "Name: Z–A"} {
-		if menu.Item(name).Chosen(s.order == connectionOrder(order)).Toggled() {
+		if menu.Item(tr(name)).Chosen(s.order == connectionOrder(order)).Toggled() {
 			s.order = connectionOrder(order)
 			s.stale = true
 			ui.Canvas().RequestFrame()
@@ -350,7 +350,7 @@ func (s *sidebar) declareTree() {
 // emptyNote says why there are no rows.
 func emptyNote(text string, top float32) {
 	ui.Row().FillWidth().Shrink(0).Justify(ui.Center).PadTop(top).Children(func() {
-		ui.Text(text).FontSize(12).Color(mutedInk)
+		ui.Text(tr(text)).FontSize(12).Color(mutedInk)
 	})
 }
 

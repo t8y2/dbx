@@ -17,7 +17,7 @@ func (w *workspace) tabMenu(menu *ui.MenuItems, tab tabPage) {
 	arranged := w.panes.layout.TabMenu.arrange(w.tabMenuEntries(tab), menuEntry{label: "More", icon: &lucide.Ellipsis})
 	declareEntries(menu, arranged)
 	menu.Separator()
-	if menu.Item("Customize Tab Menu…").Icon(lucide.Blocks).Clicked() {
+	if menu.Item(tr("Customize Tab Menu…")).Icon(lucide.Blocks).Clicked() {
 		w.menuEditor.start(w.panes.layout.TabMenu)
 	}
 }
@@ -29,14 +29,14 @@ func declareEntries(menu *ui.MenuItems, entries []menuEntry) {
 			menu.Separator()
 			continue
 		case entry.entries != nil:
-			menu.Sub(entry.label, func(menu *ui.MenuItems) {
+			menu.Sub(tr(entry.label), func(menu *ui.MenuItems) {
 				menu.RowHeight(24)
 				menu.FontSize(13)
 				declareEntries(menu, entry.entries)
 			}).Icon(*entry.icon)
 			continue
 		}
-		item := menu.Item(entry.label).Disabled(entry.disabled)
+		item := menu.Item(tr(entry.label)).Disabled(entry.disabled)
 		if entry.icon != nil {
 			item.Icon(*entry.icon)
 		}
@@ -68,9 +68,9 @@ func (w *workspace) tabMenuEntries(tab tabPage) []menuEntry {
 	}
 	add(copyNameAction, "Copy Tab Name", &lucide.Copy, func() {
 		if err := ui.SetClipboardText(fullTitle(tab)); err != nil {
-			w.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
+			w.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 		} else {
-			w.toaster.Show("Copied", "", ui.ToastDefault)
+			w.toaster.Show(tr("Copied"), "", ui.ToastDefault)
 		}
 	})
 	entries = append(entries, menuEntry{label: "Split", icon: &lucide.ArrowRight, entries: w.splitEntries(tab)})
@@ -158,16 +158,16 @@ func (w *workspace) closeEntries(tab tabPage) []menuEntry {
 // tabOrderMenu is the part of the web client's tab organization menu that this client has.
 func (w *workspace) tabOrderMenu(menu *ui.MenuItems) {
 	menu.RowHeight(28)
-	menu.Label("Tab bar position")
+	menu.Label(tr("Tab bar position"))
 	bottom := w.panes.layout.TabsAtBottom
-	if menu.Item("Top").Icon(lucide.PanelTop).Chosen(!bottom).Toggled() {
+	if menu.Item(tr("Top")).Icon(lucide.PanelTop).Chosen(!bottom).Toggled() {
 		w.keepLayout(func(l *layout) { l.TabsAtBottom = false })
 	}
-	if menu.Item("Bottom").Icon(lucide.PanelBottom).Chosen(bottom).Toggled() {
+	if menu.Item(tr("Bottom")).Icon(lucide.PanelBottom).Chosen(bottom).Toggled() {
 		w.keepLayout(func(l *layout) { l.TabsAtBottom = true })
 	}
 	menu.Separator()
-	menu.Label("Group by")
+	menu.Label(tr("Group by"))
 	for _, choice := range []struct {
 		grouping tabGrouping
 		label    string
@@ -177,12 +177,12 @@ func (w *workspace) tabOrderMenu(menu *ui.MenuItems) {
 		{byDatabase, "Group by database", lucide.Database}, {byConnection, "Group by connection", lucide.Server},
 		{byTree, "Group by connection, database and table", lucide.Server},
 	} {
-		if menu.Item(choice.label).Icon(choice.icon).Chosen(w.panes.layout.TabGrouping == choice.grouping).Toggled() {
+		if menu.Item(tr(choice.label)).Icon(choice.icon).Chosen(w.panes.layout.TabGrouping == choice.grouping).Toggled() {
 			w.keepLayout(func(l *layout) { l.TabGrouping = choice.grouping })
 		}
 	}
 	menu.Separator()
-	menu.Label("Sort by")
+	menu.Label(tr("Sort by"))
 	for _, order := range []struct {
 		sort  tabSort
 		label string
@@ -191,12 +191,12 @@ func (w *workspace) tabOrderMenu(menu *ui.MenuItems) {
 		{manualOrder, "Manual order", lucide.ListOrdered}, {sortByCreation, "Creation time", lucide.Clock3},
 		{sortByUse, "Recently used", lucide.Clock3}, {sortByTitle, "Tab name", lucide.ArrowDownAZ},
 	} {
-		if menu.Item(order.label).Icon(order.icon).Chosen(w.panes.layout.TabSort == order.sort).Toggled() {
+		if menu.Item(tr(order.label)).Icon(order.icon).Chosen(w.panes.layout.TabSort == order.sort).Toggled() {
 			w.keepLayout(func(l *layout) { l.TabSort = order.sort })
 		}
 	}
 	menu.Separator()
-	menu.Label("Maximum tab width")
+	menu.Label(tr("Maximum tab width"))
 	for _, limit := range []struct {
 		width float32
 		label string
@@ -205,7 +205,7 @@ func (w *workspace) tabOrderMenu(menu *ui.MenuItems) {
 		if limit.width == 0 {
 			icon = lucide.Maximize2
 		}
-		if menu.Item(limit.label).Icon(icon).Chosen(w.panes.layout.TabMaxWidth == limit.width).Toggled() {
+		if menu.Item(tr(limit.label)).Icon(icon).Chosen(w.panes.layout.TabMaxWidth == limit.width).Toggled() {
 			w.keepLayout(func(l *layout) { l.TabMaxWidth = limit.width })
 		}
 	}

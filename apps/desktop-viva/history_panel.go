@@ -189,7 +189,7 @@ func (h *historyPanel) declare(w *workspace) {
 
 func (h *historyPanel) declareHeader(w *workspace) {
 	ui.Row().FillWidth().Height(35).Shrink(0).PadX(8).Gap(4).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
-		ui.Text("History").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr("History")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		if h.total > 0 {
 			ui.Text(strconv.Itoa(h.total)).FontSize(10).Color(mutedInk)
 		}
@@ -216,7 +216,7 @@ func (h *historyPanel) declareHeader(w *workspace) {
 
 // dockButton is a button in the header of a panel.
 func dockButton(label string, icon gfx.Icon) ui.Box {
-	button := ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 	return button.Children(func() { ui.Icon(icon).Size(16, 16).Color(ink) })
 }
 
@@ -226,8 +226,8 @@ func filterButton(label string, height, pad float32, chosen bool) ui.Box {
 	if chosen {
 		fill, edge, color = primaryInk, primaryInk, onPrimary
 	}
-	button := ui.ButtonBase(label).Height(height).Shrink(0).PadX(pad).Radius(6).Border(1, edge).Background(fill).Items(ui.Center).Focus(focusLook())
-	return button.Children(func() { ui.Text(label).FontSize(12).Color(color).PadBottom(1) })
+	button := ui.ButtonBase(tr(label)).Height(height).Shrink(0).PadX(pad).Radius(6).Border(1, edge).Background(fill).Items(ui.Center).Focus(focusLook())
+	return button.Children(func() { ui.Text(tr(label)).FontSize(12).Color(color).PadBottom(1) })
 }
 
 func (h *historyPanel) declareSources() {
@@ -263,7 +263,7 @@ func (h *historyPanel) declareSearch(w *workspace) {
 			if !mcp {
 				ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk).MarginRight(4)
 			}
-			ui.TextFieldBase(&h.field, "Search history...", "Search history...").Basis(0).Grow(1).FillHeight().FontSize(12).PlaceholderColor(mutedInk)
+			ui.TextFieldBase(&h.field, tr("Search history..."), tr("Search history...")).Basis(0).Grow(1).FillHeight().FontSize(12).PlaceholderColor(mutedInk)
 		})
 		h.dates.declare(&h.filter)
 		h.scope.declare(w, &h.filter)
@@ -274,10 +274,10 @@ func (h *historyPanel) declareSearch(w *workspace) {
 func (h *historyPanel) declareTools() {
 	name := h.filter.tool
 	if name == "" {
-		name = "All tools"
+		name = tr("All tools")
 	}
 	button := ui.ButtonBase(name).Height(20).MaxWidth(208).Shrink(0).PadX(4).Gap(4).Radius(6).Border(1, hairline).Background(paper).Items(ui.Center).
-		Focus(focusLook()).Tooltip("Filter by MCP tool name...")
+		Focus(focusLook()).Tooltip(tr("Filter by MCP tool name..."))
 	button.Children(func() {
 		ui.Text(name).FontSize(12).Color(ink).Ellipsis()
 		ui.Icon(lucide.ChevronDown).Size(12, 12).Shrink(0).Color(ink)
@@ -290,7 +290,7 @@ func (h *historyPanel) declareTools() {
 		for _, tool := range append([]string{""}, h.tools...) {
 			label := tool
 			if tool == "" {
-				label = "All tools"
+				label = tr("All tools")
 			}
 			if menu.Item(label).Chosen(h.filter.tool == tool).Clicked() {
 				h.filter.tool = tool
@@ -305,8 +305,8 @@ func narrowButton(label string, icon gfx.Icon, active bool) ui.Box {
 	if active {
 		fill, edge, color, hover = primaryInk.WithAlpha(0.1), primaryInk.WithAlpha(0.4), primaryInk, primaryInk.WithAlpha(0.15)
 	}
-	button := ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Border(1, edge).Background(fill).Center().
-		Hover(ui.Look{}.Background(hover)).Focus(focusLook()).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Border(1, edge).Background(fill).Center().
+		Hover(ui.Look{}.Background(hover)).Focus(focusLook()).Tooltip(tr(label))
 	return button.Children(func() { ui.Icon(icon).Size(12, 12).Color(color) })
 }
 
@@ -319,7 +319,7 @@ func (h *historyPanel) declareChips() {
 	}
 	ui.Flow().FillWidth().PadSides(0, 8, 8, 8).Gap(4).Children(func() {
 		if dates != "" {
-			if narrowChip("Time range", lucide.CalendarClock, "Execution time: "+dates) {
+			if narrowChip("Time range", lucide.CalendarClock, trf("Execution time: %s", dates)) {
 				h.dates.show(&h.filter)
 			}
 			if clearChip("Clear") {
@@ -339,8 +339,8 @@ func (h *historyPanel) declareChips() {
 
 func narrowChip(label string, icon gfx.Icon, text string) bool {
 	ui.Key(label)
-	chip := ui.ButtonBase(label).Height(22.5).PadX(6).Gap(4).Radius(6).Border(1, primaryInk.WithAlpha(0.3)).Background(primaryInk.WithAlpha(0.1)).Items(ui.Center).
-		Hover(ui.Look{}.Background(primaryInk.WithAlpha(0.15))).Focus(focusLook()).Tooltip(label)
+	chip := ui.ButtonBase(tr(label)).Height(22.5).PadX(6).Gap(4).Radius(6).Border(1, primaryInk.WithAlpha(0.3)).Background(primaryInk.WithAlpha(0.1)).Items(ui.Center).
+		Hover(ui.Look{}.Background(primaryInk.WithAlpha(0.15))).Focus(focusLook()).Tooltip(tr(label))
 	chip.Children(func() {
 		ui.Icon(icon).Size(12, 12).Shrink(0).Color(primaryInk)
 		ui.Text(text).FontSize(11).Weight(gfx.WeightMedium).Color(primaryInk).Ellipsis()
@@ -349,7 +349,7 @@ func narrowChip(label string, icon gfx.Icon, text string) bool {
 }
 
 func clearChip(label string) bool {
-	button := ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 	button.Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(mutedInk) })
 	return button.Clicked()
 }
@@ -359,19 +359,19 @@ func (h *historyPanel) declareList(w *workspace) {
 		h.declareEmpty()
 		return
 	}
-	ui.List(&h.list, len(h.entries), func(row ui.ListRow) { h.declareRow(w, row) }).Label("History").FillWidth().Basis(0).Grow(1)
+	ui.List(&h.list, len(h.entries), func(row ui.ListRow) { h.declareRow(w, row) }).Label(tr("History")).FillWidth().Basis(0).Grow(1)
 	if h.next == nil {
 		return
 	}
 	rule()
-	more := ui.ButtonBase("Load more").FillWidth().Height(31).Shrink(0).Gap(4).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(h.more)
+	more := ui.ButtonBase(tr("Load more")).FillWidth().Height(31).Shrink(0).Gap(4).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook()).Disabled(h.more)
 	more.Children(func() {
 		label := "Load more"
 		if h.more {
 			label = "Loading..."
 			ui.Spinner().Size(14, 14)
 		}
-		ui.Text(label).FontSize(12).Color(mutedInk)
+		ui.Text(tr(label)).FontSize(12).Color(mutedInk)
 	})
 	if more.Clicked() {
 		h.loadMore(w)
@@ -380,15 +380,15 @@ func (h *historyPanel) declareList(w *workspace) {
 
 func (h *historyPanel) declareEmpty() {
 	ui.Row().FillWidth().PadX(12).PadY(32).Gap(8).Justify(ui.Center).Items(ui.Center).Children(func() {
-		text, color := "No history yet", mutedInk
+		text, color := tr("No history yet"), mutedInk
 		switch {
 		case h.loading:
 			ui.Spinner().Size(14, 14)
-			text = "Loading..."
+			text = tr("Loading...")
 		case h.failure != "":
 			text, color = h.failure, danger
 		case h.filter != historyFilter{source: h.filter.source, kind: "all", scope: h.filter.scope} || h.scope.summary() != "":
-			text = "No history matches the current filters"
+			text = tr("No history matches the current filters")
 		}
 		ui.Wrap(text).FontSize(12).Color(color)
 	})
@@ -437,7 +437,7 @@ func (e *historyEntry) declareCard() {
 		if e.Success {
 			text, color = formatDuration(e.Milliseconds), ranInk
 		}
-		ui.Text(text).PadBottom(1).FontSize(12).Color(color).Shrink(0)
+		ui.Text(tr(text)).PadBottom(1).FontSize(12).Color(color).Shrink(0)
 	})
 }
 
@@ -453,19 +453,19 @@ func (h *historyPanel) declareMenu(w *workspace, card ui.Box, entry *historyEntr
 		open = true
 		menu.RowHeight(24)
 		menu.FontSize(13)
-		if menu.Item("View details").Clicked() {
+		if menu.Item(tr("View details")).Clicked() {
 			h.shown.show(w, *entry)
 		}
 		if !entry.fromMCP() {
-			if menu.Item("Restore to editor").Clicked() {
+			if menu.Item(tr("Restore to editor")).Clicked() {
 				restored := *entry
 				ui.After(func() { w.restoreHistory(&restored) })
 			}
-			if menu.Item("Copy SQL").Clicked() {
+			if menu.Item(tr("Copy SQL")).Clicked() {
 				w.copyText(entry.SQL)
 			}
 		}
-		if menu.Item("Delete").Destructive().Clicked() {
+		if menu.Item(tr("Delete")).Destructive().Clicked() {
 			h.question = historyQuestion{open: true, id: entry.ID}
 		}
 	})
@@ -481,10 +481,10 @@ func (h *historyPanel) declareMenu(w *workspace, card ui.Box, entry *historyEntr
 // copyText puts text on the clipboard and says so.
 func (w *workspace) copyText(text string) {
 	if err := ui.SetClipboardText(text); err != nil {
-		w.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
+		w.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 		return
 	}
-	w.toaster.Show("Copied", "", ui.ToastDefault)
+	w.toaster.Show(tr("Copied"), "", ui.ToastDefault)
 }
 
 // historyQuestion asks before an entry or a whole source is deleted.
@@ -498,20 +498,20 @@ func (q *historyQuestion) declare(w *workspace) {
 	if !q.open {
 		return
 	}
-	title, message := "Delete", "Delete this history entry?"
+	title, message := "Delete", tr("Delete this history entry?")
 	if q.id == "" {
-		title, message = "Clear History", "Clear all "+sourceNames[q.source]+" history?"
+		title, message = "Clear History", trf("Clear all %s history?", tr(sourceNames[q.source]))
 	}
 	ui.Key("history question")
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: title, width: 400, focus: cancelID}.declare(func() {
-		ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	dismissed, closed := dialog{title: tr(title), width: 400, focus: cancelID}.declare(func() {
+		ui.Wrap(tr(message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
-		confirmed = textButton("Execute", dangerButton, nil).Clicked()
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
+		confirmed = textButton(tr("Execute"), dangerButton, nil).Clicked()
 	})
 	if cancel || confirmed || dismissed || closed {
 		q.open = false

@@ -347,16 +347,16 @@ func (w *workspace) tabGroupMenu(menu *ui.MenuItems, pane *editorGroup, group *t
 	menu.RowHeight(24)
 	menu.FontSize(13)
 	if group.parent == nil {
-		if menu.Item("Edit Tab Group").Icon(lucide.Pencil).Clicked() {
+		if menu.Item(tr("Edit Tab Group")).Icon(lucide.Pencil).Clicked() {
 			w.groupEditor.start(group)
 		}
-		if group.look != (tabGroupLook{}) && menu.Item("Reset Tab Group").Icon(lucide.RotateCcw).Clicked() {
+		if group.look != (tabGroupLook{}) && menu.Item(tr("Reset Tab Group")).Icon(lucide.RotateCcw).Clicked() {
 			w.keepTabGroup(group.key, tabGroupLook{})
 		}
 		menu.Separator()
 	}
-	all := menu.Item("Collapse All").Icon(lucide.ChevronsDownUp).Clicked()
-	if none := menu.Item("Expand All").Icon(lucide.ChevronsUpDown).Clicked(); all || none {
+	all := menu.Item(tr("Collapse All")).Icon(lucide.ChevronsDownUp).Clicked()
+	if none := menu.Item(tr("Expand All")).Icon(lucide.ChevronsUpDown).Clicked(); all || none {
 		for _, row := range w.tabRows(pane) {
 			for _, entry := range row.entries {
 				if entry.tab == nil {
@@ -369,10 +369,10 @@ func (w *workspace) tabGroupMenu(menu *ui.MenuItems, pane *editorGroup, group *t
 	others := slices.DeleteFunc(w.tabsOf(pane), func(tab tabPage) bool {
 		return tab.head().pinned != group.pinned || slices.Contains(group.tabs, tab)
 	})
-	if menu.Item("Close Other Tab Groups").Icon(lucide.X).Disabled(len(others) == 0).Clicked() {
+	if menu.Item(tr("Close Other Tab Groups")).Icon(lucide.X).Disabled(len(others) == 0).Clicked() {
 		w.closeTabs(others)
 	}
-	if menu.Item("Close Tab Group").Icon(lucide.X).Destructive().Clicked() {
+	if menu.Item(tr("Close Tab Group")).Icon(lucide.X).Destructive().Clicked() {
 		w.closeTabs(group.tabs)
 	}
 }
@@ -419,11 +419,11 @@ func (e *tabGroupEditor) declare(w *workspace) {
 	}
 	save, reset, cancel := false, false, false
 	ui.Key("tab group editor")
-	dismissed, closed := dialog{title: "Edit group: " + group.name, marker: &shown, width: 400}.declare(func() {
-		ui.Text("Group name").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
-		field := ui.TextField(&e.name, "Group name", group.name, ui.MaxLength(80)).MarginTop(6).FillWidth().Height(36).Focus(focusLook()).AutoFocus()
+	dismissed, closed := dialog{title: trf("Edit group: %s", group.name), marker: &shown, width: 400}.declare(func() {
+		ui.Text(tr("Group name")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
+		field := ui.TextField(&e.name, tr("Group name"), group.name, ui.MaxLength(80)).MarginTop(6).FillWidth().Height(36).Focus(focusLook()).AutoFocus()
 		save = field.Submitted()
-		ui.Text("Group color").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).MarginTop(16)
+		ui.Text(tr("Group color")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).MarginTop(16)
 		ui.Row().Gap(8).MarginTop(1).PadX(1).Children(func() {
 			if declareColorChoice("Use default color", muted, own, e.color == "", func() { ui.Icon(lucide.RotateCcw).Size(14, 14).Color(mutedInk) }) {
 				e.color = ""
@@ -437,11 +437,11 @@ func (e *tabGroupEditor) declare(w *workspace) {
 			}
 		})
 	}, func() {
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		save = textButton("Save", primaryButton, nil).Clicked() || save
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		save = textButton(tr("Save"), primaryButton, nil).Clicked() || save
 		if group.look != (tabGroupLook{}) {
 			ui.Spacer()
-			reset = textButton("Reset", quietButton, nil).Clicked()
+			reset = textButton(tr("Reset"), quietButton, nil).Clicked()
 		}
 	})
 	if save || reset {
@@ -458,7 +458,7 @@ func (e *tabGroupEditor) declare(w *workspace) {
 
 // declareColorChoice is a round button of a color with a ring around the chosen one.
 func declareColorChoice(label string, color, ringColor gfx.Color, chosen bool, face func()) bool {
-	button := ui.ButtonBase(label).Size(28, 28).Shrink(0).Items(ui.Center).Justify(ui.Center).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Items(ui.Center).Justify(ui.Center).Tooltip(tr(label))
 	button.Draw(func(d *ui.DrawContext) {
 		r, c := d.Rect, d.Canvas
 		if chosen {

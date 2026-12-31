@@ -38,7 +38,7 @@ func (b toolButton) sized(size, icon float32) bool {
 	if b.hover.Alpha == 0 {
 		b.hover = faded(b.color, 0.1)
 	}
-	button := ui.ButtonBase(b.label).Size(size, size).Shrink(0).Radius(8).Center().Disabled(b.disabled).Tooltip(b.tip)
+	button := ui.ButtonBase(tr(b.label)).Size(size, size).Shrink(0).Radius(8).Center().Disabled(b.disabled).Tooltip(tr(b.tip))
 	if b.background.Alpha > 0 {
 		button = button.Background(b.background)
 	}
@@ -51,7 +51,7 @@ func (b toolButton) sized(size, icon float32) bool {
 		} else if b.icon != nil {
 			ui.Icon(*b.icon).Size(icon, icon).Color(color)
 		} else {
-			ui.Text(b.letter).Mono().FontSize(14).Bold().Color(color)
+			ui.Text(tr(b.letter)).Mono().FontSize(14).Bold().Color(color)
 		}
 	})
 	return button.Clicked()
@@ -68,24 +68,24 @@ func (e *sqlEditor) declareBar() {
 			}
 		})
 	bar.Children(func() {
-		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: "Execute selection/query (" + keyHint("Mod+Enter") + ")",
+		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: trf("Execute selection/query (%s)", keyHint("Mod+Enter")),
 			color: runInk, background: runTint, hover: runHover, disabled: busy || empty}).clicked() {
 			e.runCurrent()
 		}
 		if e.tab.speaksMongo() {
 			e.declareLanguage()
 		}
-		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: "Execute all SQL (" + keyHint("Alt+X") + ")",
+		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: trf("Execute all SQL (%s)", keyHint("Alt+X")),
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
 		if e.tab.speaksMongo() {
 			// Its find() explains itself.
 		} else if e.tab.results.plan.loading {
-			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: "Stop explain", color: danger, background: danger.WithAlpha(0.1)}).clicked() {
+			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: tr("Stop explain"), color: danger, background: danger.WithAlpha(0.1)}).clicked() {
 				e.tab.stopPlan()
 			}
-		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: "Explain plan (" + keyHint("Mod+E") + ")",
+		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: trf("Explain plan (%s)", keyHint("Mod+E")),
 			color: planInk, disabled: busy || empty}).clicked() {
 			e.explain()
 		}
@@ -93,15 +93,15 @@ func (e *sqlEditor) declareBar() {
 		if name := analyzes(e.tab.databaseType()); name != "" && narrow < 3 {
 			e.declareAnalyze(name, busy)
 		}
-		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: "Toggle line comment (" + keyHint("Mod+/") + ")",
+		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: trf("Toggle line comment (%s)", keyHint("Mod+/")),
 			color: mutedInk, hover: muted, disabled: busy || empty}).clicked() {
 			e.toggleComment()
 			e.focus = true
 		}
 		if narrow < 2 {
-			layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: "Format SQL (" + keyHint("Shift+Mod+F") + ")", color: amberInk, disabled: busy || empty}
+			layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: trf("Format SQL (%s)", keyHint("Shift+Mod+F")), color: amberInk, disabled: busy || empty}
 			if e.formatting.slow() {
-				layOut = toolButton{label: "Cancel", tip: "Cancel", color: amberInk, running: true}
+				layOut = toolButton{label: "Cancel", tip: tr("Cancel"), color: amberInk, running: true}
 			}
 			switch clicked := layOut.clicked(); {
 			case clicked && layOut.running:
@@ -122,18 +122,18 @@ func (e *sqlEditor) declareBar() {
 			ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab, narrow) })
 			return
 		}
-		save := "Save to SQL Library (" + keyHint("Mod+S") + ")"
+		save := trf("Save to SQL Library (%s)", keyHint("Mod+S"))
 		if e.path != "" {
-			save = "Save to Original File (" + keyHint("Mod+S") + ")"
+			save = trf("Save to Original File (%s)", keyHint("Mod+S"))
 		}
 		if (toolButton{icon: &EditorSave, label: "Save SQL", tip: save, color: saveInk, disabled: empty}).clicked() {
 			e.save()
 		}
 		if narrow == 0 {
-			if (toolButton{icon: &EditorFolderOpen, label: "Open SQL file", tip: "Open SQL file", color: openInk}).clicked() {
+			if (toolButton{icon: &EditorFolderOpen, label: "Open SQL file", tip: tr("Open SQL file"), color: openInk}).clicked() {
 				e.open()
 			}
-			if (toolButton{icon: &lucide.Download, label: "Import Result Archive", tip: "Import Result Archive", color: cyanInk}).clicked() {
+			if (toolButton{icon: &lucide.Download, label: "Import Result Archive", tip: tr("Import Result Archive"), color: cyanInk}).clicked() {
 				ui.After(e.tab.workspace.openArchive)
 			}
 		} else {
@@ -180,18 +180,18 @@ func (e *sqlEditor) narrowness() int {
 }
 
 func (e *sqlEditor) declareRareTools(idle bool) {
-	if (toolButton{icon: &lucide.Minimize2, label: "Compress SQL", tip: "Compress SQL",
+	if (toolButton{icon: &lucide.Minimize2, label: "Compress SQL", tip: tr("Compress SQL"),
 		color: amberInk, disabled: idle}).clicked() {
 		e.compress()
 	}
-	letters := toolButton{letter: "A", label: "Use lower-case SQL keywords", tip: "Use lower-case SQL keywords", color: faded(amberInk, 0.7), hover: faded(amberTint, 0.1)}
+	letters := toolButton{letter: "A", label: "Use lower-case SQL keywords", tip: tr("Use lower-case SQL keywords"), color: faded(amberInk, 0.7), hover: faded(amberTint, 0.1)}
 	if prefs.lowerCase() {
-		letters = toolButton{letter: "a", label: "Use upper-case SQL keywords", tip: "Use upper-case SQL keywords", color: amberStrong, background: faded(amberTint, 0.1), hover: faded(amberTint, 0.2)}
+		letters = toolButton{letter: "a", label: "Use upper-case SQL keywords", tip: tr("Use upper-case SQL keywords"), color: amberStrong, background: faded(amberTint, 0.1), hover: faded(amberTint, 0.2)}
 	}
 	if letters.clicked() {
 		e.toggleCaseOfKeywords()
 	}
-	wrap := toolButton{icon: &EditorWrapText, label: "Word wrap", tip: "Word wrap", color: faded(mutedInk, 0.5), hover: muted}
+	wrap := toolButton{icon: &EditorWrapText, label: "Word wrap", tip: tr("Word wrap"), color: faded(mutedInk, 0.5), hover: muted}
 	if prefs.WordWrap {
 		wrap.color, wrap.background, wrap.hover = wrapInk, faded(skyTint, 0.1), faded(skyTint, 0.2)
 	}
@@ -202,38 +202,38 @@ func (e *sqlEditor) declareRareTools(idle bool) {
 
 // declareMoreTools is the menu with the tools that have no room.
 func (e *sqlEditor) declareMoreTools(idle bool, narrow int) {
-	more := ui.ButtonBase("More actions").Size(24, 24).Shrink(0).Radius(8).Center().Tooltip("More actions").Hover(ui.Look{}.Background(muted))
+	more := ui.ButtonBase(tr("More actions")).Size(24, 24).Shrink(0).Radius(8).Center().Tooltip(tr("More actions")).Hover(ui.Look{}.Background(muted))
 	more.Children(func() { ui.Icon(lucide.Ellipsis).Size(14, 14).Color(mutedInk) })
 	if more.Clicked() {
 		e.more = !e.more
 	}
 	ui.Menu(more, &e.more, func(menu *ui.MenuItems) {
-		if name := analyzes(e.tab.databaseType()); name != "" && narrow > 2 && menu.Item(name).Checked(e.analyze).Clicked() {
+		if name := analyzes(e.tab.databaseType()); name != "" && narrow > 2 && menu.Item(tr(name)).Checked(e.analyze).Clicked() {
 			e.analyze = !e.analyze
 		}
-		if narrow > 1 && menu.Item("Format SQL").Icon(EditorAlignLeft).Disabled(idle).Clicked() {
+		if narrow > 1 && menu.Item(tr("Format SQL")).Icon(EditorAlignLeft).Disabled(idle).Clicked() {
 			ui.After(e.format)
 		}
-		if menu.Item("Compress SQL").Icon(lucide.Minimize2).Disabled(idle).Clicked() {
+		if menu.Item(tr("Compress SQL")).Icon(lucide.Minimize2).Disabled(idle).Clicked() {
 			ui.After(e.compress)
 		}
 		letters := "Use lower-case SQL keywords"
 		if prefs.lowerCase() {
 			letters = "Use upper-case SQL keywords"
 		}
-		if menu.Item(letters).Clicked() {
+		if menu.Item(tr(letters)).Clicked() {
 			e.toggleCaseOfKeywords()
 		}
-		if menu.Item("Word wrap").Icon(EditorWrapText).Checked(prefs.WordWrap).Clicked() {
+		if menu.Item(tr("Word wrap")).Icon(EditorWrapText).Checked(prefs.WordWrap).Clicked() {
 			e.toggleWordWrap()
 		}
-		if menu.Item("Open SQL file").Icon(EditorFolderOpen).Clicked() {
+		if menu.Item(tr("Open SQL file")).Icon(EditorFolderOpen).Clicked() {
 			ui.After(e.open)
 		}
-		if menu.Item("Import Result Archive").Icon(lucide.Download).Clicked() {
+		if menu.Item(tr("Import Result Archive")).Icon(lucide.Download).Clicked() {
 			ui.After(e.tab.workspace.openArchive)
 		}
-		if at := e.tab.at; narrow > 1 && at.Database != "" && menu.Item("Clear database").Icon(lucide.X).Clicked() {
+		if at := e.tab.at; narrow > 1 && at.Database != "" && menu.Item(tr("Clear database")).Icon(lucide.X).Clicked() {
 			ui.After(func() { e.tab.retarget(target{ConnectionID: at.ConnectionID}) })
 		}
 	})

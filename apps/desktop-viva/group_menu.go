@@ -24,7 +24,7 @@ func (s *sidebar) declareGroupMenu(row ui.Box, n *treeNode) {
 		}
 		menu.RowHeight(24)
 		menu.FontSize(13)
-		item := func(name string, icon gfx.Icon) ui.MenuItem { return menu.Item(name).Icon(icon) }
+		item := func(name string, icon gfx.Icon) ui.MenuItem { return menu.Item(tr(name)).Icon(icon) }
 		do := func(item ui.MenuItem, act func()) {
 			if item.Clicked() {
 				ui.After(act)
@@ -44,31 +44,31 @@ func (s *sidebar) declareGroupMenu(row ui.Box, n *treeNode) {
 		do(item("New Connection", lucide.Plus), s.workspace.newConnection) // the group is selected
 		do(item("New Group...", lucide.FolderPlus), func() { s.createGroup(n.group) })
 		opening, closing := s.connectionsOf(n, false), s.connectionsOf(n, true)
-		do(item(fmt.Sprintf("Open Connections in Group (%d)", len(opening)), lucide.Plug).Disabled(len(opening) == 0), func() {
+		do(item(trf("Open Connections in Group (%d)", len(opening)), lucide.Plug).Disabled(len(opening) == 0), func() {
 			s.groups.layout.collapse(n.group, false)
 			s.arranged()
 			for _, root := range opening {
 				s.contents.open(root, nil)
 			}
 		})
-		do(item(fmt.Sprintf("Close Connections in Group (%d)", len(closing)), lucide.Unplug).Disabled(len(closing) == 0), func() {
+		do(item(trf("Close Connections in Group (%d)", len(closing)), lucide.Unplug).Disabled(len(closing) == 0), func() {
 			for _, root := range closing {
 				s.contents.disconnect(root)
 			}
 			s.stale = true
 		})
 		if ids := s.groups.layout.connections(n.group); len(ids) > 1 {
-			do(item(fmt.Sprintf("Test connections (%d)", len(ids)), lucide.Activity), func() { s.workspace.testConnections(ids) })
+			do(item(trf("Test connections (%d)", len(ids)), lucide.Activity), func() { s.workspace.testConnections(ids) })
 		}
 		menu.Separator()
 		do(item("Rename Group", lucide.Pencil).Keys(0, "f2"), func() { s.renameGroup(n) })
-		menu.Sub("Color", func(colors *ui.MenuItems) {
+		menu.Sub(tr("Color"), func(colors *ui.MenuItems) {
 			colors.RowHeight(24)
 			colors.FontSize(13)
 			group := s.groups.layout.group(n.group)
 			for _, color := range connectionColors {
 				chosen := group != nil && strings.EqualFold(group.Color, color.value)
-				if colors.Item(color.name).Icon(colorDots[color.name]).Checked(chosen).Clicked() && group != nil {
+				if colors.Item(tr(color.name)).Icon(colorDots[color.name]).Checked(chosen).Clicked() && group != nil {
 					ui.After(func() { group.Color = color.value; s.arranged() })
 				}
 			}
@@ -99,7 +99,7 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 		return !slices.ContainsFunc(ids, func(id string) bool { _, _, in := s.groups.layout.find(id); return in != group })
 	}
 	into := func(name string, icon gfx.Icon, group string) {
-		if menu.Item("Move to Group · " + name).Icon(icon).Disabled(inside(group)).Clicked() {
+		if menu.Item(trf("Move to Group · %s", name)).Icon(icon).Disabled(inside(group)).Clicked() {
 			ui.After(func() { s.putInGroup(group, ids...); s.picks.clear() })
 		}
 	}
@@ -108,16 +108,16 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 		into(strings.Join(path.names, " / "), lucide.FolderOpen, path.id)
 	}
 	if !inside("") {
-		into("Ungrouped", lucide.FolderInput, "")
+		into(tr("Ungrouped"), lucide.FolderInput, "")
 	}
 	name := "Move to New Group"
 	if len(paths) > 0 {
 		name = "Move to Group · New Group..."
 	}
-	if menu.Item(name).Icon(lucide.FolderPlus).Clicked() {
+	if menu.Item(tr(name)).Icon(lucide.FolderPlus).Clicked() {
 		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
-	if menu.Item(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids))).Icon(lucide.CopyPlus).Clicked() {
+	if menu.Item(tr(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids)))).Icon(lucide.CopyPlus).Clicked() {
 		ui.After(func() { s.duplicate(ids) })
 	}
 }
@@ -154,7 +154,7 @@ func (s *sidebar) duplicate(ids []string) {
 				w.report(err)
 				return
 			}
-			w.toaster.Show(ofSeveral("Connection duplicated", "%d connections duplicated", len(ids)), "", ui.ToastSuccess)
+			w.toaster.Show(tr(ofSeveral("Connection duplicated", "%d connections duplicated", len(ids))), "", ui.ToastSuccess)
 		}
 	})
 }
@@ -172,12 +172,12 @@ func (s *sidebar) declareNewGroupQuestion() {
 	}
 	ui.Key("move to a new group")
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "New Group", width: 400}.declare(func() {
-		confirmed = lineField(&asked.name, "Group name", "Group name").AutoFocus().Submitted()
+	dismissed, closed := dialog{title: tr("New Group"), width: 400}.declare(func() {
+		confirmed = lineField(&asked.name, "Group name", tr("Group name")).AutoFocus().Submitted()
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		confirmed = enabled(textButton("New Group", primaryButton, nil), strings.TrimSpace(asked.name) != "").Clicked() || confirmed
+		cancel = textButton(tr("Cancel"), outlineButton, nil).Clicked()
+		confirmed = enabled(textButton(tr("New Group"), primaryButton, nil), strings.TrimSpace(asked.name) != "").Clicked() || confirmed
 	})
 	if name := strings.TrimSpace(asked.name); confirmed && name != "" {
 		s.groups.moving = nil
@@ -208,16 +208,16 @@ func (s *sidebar) declareGroupDeletion() {
 	ui.Part("cancel")
 	cancelID := ui.ID()
 	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: "Delete Group", width: 400, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr("Delete Group"), width: 400, focus: cancelID}.declare(func() {
 		paragraph(fmt.Sprintf(`Delete group "%s" and all of its subgroups? Choose below whether to also delete the connections inside.`, asked.node.label))
 		ui.Row().FillWidth().MarginTop(16).PadX(12).PadY(8).Gap(8).Items(ui.Start).Radius(6).Border(1, hairline).Children(func() {
-			box := ui.Checkbox(&asked.connections, "Also delete all connections").Size(16, 16).Shrink(0).MarginTop(2).Disabled(asked.running)
-			ui.Wrap("Also delete all connections inside the selected groups and their subgroups").FontSize(14).LineHeight(20).Color(ink).Basis(0).Grow(1).LabelFor(box.N().ID)
+			box := ui.Checkbox(&asked.connections, tr("Also delete all connections")).Size(16, 16).Shrink(0).MarginTop(2).Disabled(asked.running)
+			ui.Wrap(tr("Also delete all connections inside the selected groups and their subgroups")).FontSize(14).LineHeight(20).Color(ink).Basis(0).Grow(1).LabelFor(box.N().ID)
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = enabled(textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel"), !asked.running).Clicked()
-		confirmed = enabled(textButton("Delete Group", dangerButton, nil), !asked.running).Clicked()
+		cancel = enabled(textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")), !asked.running).Clicked()
+		confirmed = enabled(textButton(tr("Delete Group"), dangerButton, nil), !asked.running).Clicked()
 	})
 	switch {
 	case confirmed:
@@ -255,7 +255,7 @@ func (s *sidebar) deleteGroup(asked *groupDeletion) {
 				}
 				s.pin(false, append(s.groups.layout.within(asked.node.group), asked.node.group)...)
 				s.groups.layout.dissolve(asked.node.group)
-				w.toaster.Show("Group deleted", "", ui.ToastSuccess)
+				w.toaster.Show(tr("Group deleted"), "", ui.ToastSuccess)
 			}
 			s.arranged()
 			w.report(err)

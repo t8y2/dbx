@@ -54,7 +54,7 @@ func (d *historyDates) declare(f *historyFilter) {
 			d.toPick = datepicker.New().Layout(dateLayout).Placeholder("yyyy/mm/dd")
 		}
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Text("Time range").FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Time range")).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
 			ui.Row().FillWidth().Gap(8).Items(ui.End).Children(func() {
 				declareDate("Start date", d.fromPick, &d.from)
 				ui.Text("->").FontSize(12).Color(mutedInk).PadBottom(8)
@@ -63,7 +63,7 @@ func (d *historyDates) declare(f *historyFilter) {
 			valid := d.from.IsZero() || d.to.IsZero() || !d.from.After(d.to)
 			if !valid {
 				ui.Row().FillWidth().PadX(8).PadY(6).Radius(6).Border(1, danger.WithAlpha(0.3)).Background(danger.WithAlpha(0.1)).Children(func() {
-					ui.Text("Start date cannot be later than end date").FontSize(12).Color(danger)
+					ui.Text(tr("Start date cannot be later than end date")).FontSize(12).Color(danger)
 				})
 			}
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).PadTop(4).Children(func() {
@@ -85,7 +85,7 @@ func (d *historyDates) declare(f *historyFilter) {
 
 func declareDate(label string, picker *datepicker.DatePicker, date *time.Time) {
 	ui.Column().Gap(4).Children(func() {
-		ui.Text(label).FontSize(11).Color(mutedInk)
+		ui.Text(tr(label)).FontSize(11).Color(mutedInk)
 		picker.View(label, date).Size(112, 32).FontSize(12).PadX(8)
 	})
 }
@@ -100,8 +100,8 @@ func smallButton(label string, kind buttonKind) ui.Box {
 	case primaryButton:
 		fill, edge, color, hover = primaryInk, primaryInk, onPrimary, ui.Look{}
 	}
-	button := ui.ButtonBase(label).Height(32).Shrink(0).PadX(8).Radius(6).Border(1, edge).Background(fill).Items(ui.Center).Hover(hover).Focus(focusLook())
-	return button.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(color) })
+	button := ui.ButtonBase(tr(label)).Height(32).Shrink(0).PadX(8).Radius(6).Border(1, edge).Background(fill).Items(ui.Center).Hover(hover).Focus(focusLook())
+	return button.Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(color) })
 }
 
 // historyScopes narrows the list to connections, and to databases of them.
@@ -234,7 +234,7 @@ func (s *historyScopes) declare(w *workspace, f *historyFilter) {
 func (s *historyScopes) declareChoices(w *workspace, f *historyFilter) {
 	ui.Column().FillWidth().Children(func() {
 		ui.Row().FillWidth().Height(24).Items(ui.Center).Children(func() {
-			ui.Text("Connection and database").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(tr("Connection and database")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 			ui.Spacer()
 			if enabled(scopeButton("Reset", quietButton).Height(24), s.summary() != "").Clicked() {
 				s.choose(f, nil, nil)
@@ -243,7 +243,7 @@ func (s *historyScopes) declareChoices(w *workspace, f *historyFilter) {
 		field := ui.Row().FillWidth().Height(28).MarginTop(18).PadX(7).Gap(8).Radius(6).Border(1, hairline).Background(paper).Items(ui.Center)
 		field.Children(func() {
 			ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk)
-			ui.TextFieldBase(&s.field, "Search connections or databases...", "Search connections or databases...").Basis(0).Grow(1).FillHeight().FontSize(12).PlaceholderColor(mutedInk)
+			ui.TextFieldBase(&s.field, tr("Search connections or databases..."), tr("Search connections or databases...")).Basis(0).Grow(1).FillHeight().FontSize(12).PlaceholderColor(mutedInk)
 		})
 		ui.Row().FillWidth().MarginTop(18).Gap(4).Children(func() {
 			if scopeButton("All connections", outlineButton).Basis(0).Grow(1).Clicked() {
@@ -295,19 +295,19 @@ func (s *historyScopes) declareChoices(w *workspace, f *historyFilter) {
 }
 
 func scopeButton(label string, kind buttonKind) ui.Box {
-	button := ui.ButtonBase(label).Height(28).PadX(8).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(28).PadX(8).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	if kind == outlineButton {
 		button.Background(raised).Border(1, hairline)
 	}
-	return button.Children(func() { ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(ink) })
+	return button.Children(func() { ui.Text(tr(label)).FontSize(11).Weight(gfx.WeightMedium).Color(ink) })
 }
 
 func scopeList(title string, scopes []historyScope, row func(historyScope)) {
-	ui.Text(title).FontSize(11).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk).MarginTop(18)
+	ui.Text(tr(title)).FontSize(11).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk).MarginTop(18)
 	ui.Scroll().FillWidth().MaxHeight(128).MarginTop(14).Radius(6).Border(1, hairline).Children(func() {
 		if len(scopes) == 0 {
 			ui.Row().FillWidth().PadY(12).Justify(ui.Center).Children(func() {
-				ui.Text("No matching options").FontSize(11).Color(mutedInk)
+				ui.Text(tr("No matching options")).FontSize(11).Color(mutedInk)
 			})
 		}
 		for i, scope := range scopes {
@@ -330,7 +330,7 @@ const (
 
 func scopeRow(name, note string, mark scopeMark) bool {
 	if name == "" {
-		name = "Unknown connection"
+		name = tr("Unknown connection")
 	}
 	row := ui.ButtonBase(name).FillWidth().Height(28).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Focus(focusLook())
 	row.Children(func() {

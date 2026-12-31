@@ -341,6 +341,49 @@ class DamengAgentCompletionAssistantTest {
     }
 
     @Test
+    void implicitSchemaFallbackKeepsTableAndColumnCandidatesInTheCurrentSchema() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("OTHER", "ORDERLINES", "TABLE", "other"),
+            tableRow("APP", "ORDERS", "TABLE", "orders")
+        ), List.of(
+            columnRow("OTHER", "ORDERS", 1, "ORDER_OTHER", "INT", null, null, 4, null, null, null),
+            columnRow("APP", "ORDERS", 1, "ORDERNO", "INT", null, null, 4, null, null, null)
+        ), List.of("APP", "OTHER"), new SQLException("权限不足", "28000", -5669)));
+
+        CompletionAssistantResponse tables = invokeDirect(agent, """
+            {"object_kinds":["table"],"mask":"ord","match_mode":"prefix","max_results":1}
+            """);
+        CompletionAssistantResponse columns = invokeDirect(agent, """
+            {"object_kinds":["column"],"parent_name":"ORDERS","mask":"ord","match_mode":"prefix","max_results":1}
+            """);
+
+        Assertions.assertEquals(List.of("ORDERS"), tables.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        Assertions.assertEquals(List.of("ORDERNO"), columns.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        Assertions.assertEquals("APP", columns.getCandidates().getFirst().getParent_schema());
+    }
+
+    @Test
+    void columnCompletionKeepsTimeoutDisconnectAndUnrelatedFunctionFailures() {
+        SQLException disconnected = new SQLException("权限不足", "28000", -5669);
+        disconnected.setNextException(new SQLException("unavailable", "08006"));
+        for (SQLException failure : List.of(
+            disconnected,
+            new java.sql.SQLTimeoutException("权限不足", "HYT00", -5669),
+            new SQLException("无法解析的成员访问表达式[OTHER_FUNCTION]", "22000", -2207)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(), List.of(), List.of("APP"), failure));
+
+            RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> invokeDirect(agent, """
+                {"schema":"APP","parent_name":"ORDERS","object_kinds":["column"],"match_mode":"prefix"}
+                """));
+
+            Assertions.assertSame(failure, error.getCause());
+        }
+    }
+
+    @Test
     void dictionaryUnavailableAndLegacyModeDegradeToJdbcMetadata() throws Exception {
         DamengAgent permissionDeniedAgent = new DamengAgent();
         SQLException denied = new SQLException("没有表或视图[ALL_OBJECTS]的查询权限", "42501", -5669);

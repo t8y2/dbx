@@ -29,8 +29,33 @@ it("moves selected connections once, preserving other members and reusing the to
     { id: "b", host: "172.16.2.3" },
   ];
   const next = groupConnectionsBySubnet(layout, selected, 8);
+  expect(next.groups[0].collapsed).toBe(false);
+  expect(layout.groups[0].collapsed).toBe(true);
   expect(next.groups.map((group) => group.name)).toEqual(["172.0.0.0/8", "192.0.0.0/8"]);
   expect(next.order).toMatchObject([{ id: "old", children: [{ id: "other" }, { id: "b" }] }, { children: [{ id: "a" }] }]);
   expect(groupConnectionsBySubnet(next, selected, 8)).toBe(next);
   expect(layout.order).toMatchObject([{ children: [{ id: "a" }, { id: "other" }] }, { id: "b" }]);
+});
+
+it("does not expand unrelated folders or folders whose members already belong there", () => {
+  const layout: SidebarLayout = {
+    groups: [
+      { id: "existing", name: "10.0.0.0/8", collapsed: true },
+      { id: "unrelated", name: "other", collapsed: true },
+    ],
+    order: [
+      { type: "group", id: "existing", children: [{ type: "connection", id: "a" }] },
+      { type: "group", id: "unrelated", children: [] },
+      { type: "connection", id: "b" },
+    ],
+  };
+  const next = groupConnectionsBySubnet(
+    layout,
+    [
+      { id: "a", host: "10.0.0.2" },
+      { id: "b", host: "172.16.0.2" },
+    ],
+    8,
+  );
+  expect(next.groups.map((group) => group.collapsed)).toEqual([true, true, false]);
 });

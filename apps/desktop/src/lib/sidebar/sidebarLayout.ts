@@ -506,7 +506,8 @@ export function groupConnectionsBySubnet(layout: SidebarLayout, selected: readon
   if (!destinations.size) return layout;
   const roots = new Map(remaining.filter((entry) => entry.type === "group").map((entry) => [entry.id, entry]));
   for (const [id, groupId] of destinations) roots.get(groupId)!.children!.push({ type: "connection", id });
-  return { groups, order: remaining };
+  const expanded = new Set(destinations.values());
+  return { groups: groups.map((group) => (expanded.has(group.id) && group.collapsed ? { ...group, collapsed: false } : group)), order: remaining };
 }
 
 export type DropPosition = "before" | "after" | "inside";

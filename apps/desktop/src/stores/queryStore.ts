@@ -8506,6 +8506,7 @@ export const useQueryStore = defineStore("query", () => {
     // A grid reload or sort must not take over the editor's execution slot
     // while another result is still being published on this tab.
     if (hasParallelReads(tab)) return false;
+    const groupedResultIndex = (options?.replaceActiveResultInGroup || options?.appendResult) && tab.results?.length ? tab.activeResultIndex : undefined;
     const paginationResult = (options?.preservePageOnFailure || options?.appendResult) && tab.result && !isQueryExecutionErrorResult(tab.result) ? tab.result : undefined;
     if (paginationResult && resultPaginationFailures.get(paginationResult)?.kind === "session-lost") return false;
     const previousPaginationCursor = options?.pagination?.sessionId ?? tab.resultSessionId ?? paginationResult?.session_id;
@@ -9805,7 +9806,7 @@ export const useQueryStore = defineStore("query", () => {
           if (report && isCurrentEditor() && tab.result === result) setObjectSourceCompileErrors(id, { ...report, editorRevision });
         };
       }
-      const releaseDiscardedResponse = (results: QueryResult[]) => {
+      const releaseDiscardedResponse = (results: QueryResult[], staleGroupedResult = false) => {
         // A cancelled offset fetch or a local timeout can discard the rows
         // even though MySQL rolled back the transaction. A later transaction
         // on the same tab must keep its own session and pending work.
@@ -9824,7 +9825,12 @@ export const useQueryStore = defineStore("query", () => {
           }
         }
         void releaseResultLargeValues(...results);
-        if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
+        if (staleGroupedResult) {
+          // A discarded page may already have advanced its source cursor.
+          const cursorPage = options?.pagination?.sessionId && paginationResult;
+          if (cursorPage) recordResultPaginationFailure(cursorPage, new Error("Query session not found"), "session-lost");
+          closeDiscardedCursors(cursorPage ? [...results, cursorPage] : results);
+        } else if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
         else if (editorRead?.parallel) closeDiscardedCursors(results);
       };
       const closeDiscardedCursors = (results: QueryResult[], retainedCursor?: string | null) => {
@@ -10298,10 +10304,10 @@ export const useQueryStore = defineStore("query", () => {
       }
       if (oracleBatch) bindOracleBatchRowIds(annotatedResults.results, oracleBatch, markResultReplayUnavailable);
       const results = offsetBatchQueryResultIndexes(annotatedResults.results, batchResume?.startStatementIndex ?? 0);
-      const nextPage = results.length === 1 ? results[0] : undefined;
-      if (paginationResult && nextPage) {
-        if (isQueryExecutionErrorResult(nextPage)) throw queryResultFailure(nextPage);
-        if (options?.pagination?.sessionId && paginationResult.columns.length > 0 && isLegacyOracleMissingCursorPage(nextPage, effectiveDbType)) {
+      const rawPage = results.length === 1 ? results[0] : undefined;
+      if (paginationResult && rawPage) {
+        if (isQueryExecutionErrorResult(rawPage)) throw queryResultFailure(rawPage);
+        if (options?.pagination?.sessionId && paginationResult.columns.length > 0 && isLegacyOracleMissingCursorPage(rawPage, effectiveDbType)) {
           throw new Error("Query session not found");
         }
       }
@@ -10348,6 +10354,8 @@ export const useQueryStore = defineStore("query", () => {
       // 要跟着走，否则工具栏、标签标题和侧栏仍指向旧库（#9941）。SQL Server 走上面的
       // 分支，它有额外的事务与 reset 语义。
       const mysqlUseDatabase = switchesDatabaseWithUseStatement(effectiveDbType) ? annotatedResults.useDatabase : undefined;
+      // Bind the published page after removing any trailing pagination column.
+      const nextPage = results.length === 1 ? results[0] : undefined;
       // Cursor pages carry the projection of the original request, not one
       // computed from potentially newer dictionary metadata during the fetch.
       const cursorProjection = options?.pagination?.sessionId && paginationResult?.session_id === options.pagination.sessionId && paginationResult.sourceStatement === nextPage?.sourceStatement ? paginationResult.oracleRowIdProjection : undefined;
@@ -10399,6 +10407,11 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = publicationTarget();
       if (current) {
+        if (groupedResultIndex !== undefined && current.activeResultIndex !== groupedResultIndex) {
+          // The response belongs to the result whose page or refresh was requested.
+          releaseDiscardedResponse(results, true);
+          return false;
+        }
         if (paginationResult && execution.cancelled()) {
           releaseDiscardedResponse(results);
           return false;
@@ -10751,6 +10764,7 @@ export const useQueryStore = defineStore("query", () => {
       if (editorRead?.parallel && execution.cancelled()) return false;
       const current = publicationTarget();
       if (current) {
+        if (groupedResultIndex !== undefined && current.activeResultIndex !== groupedResultIndex) return false;
         const localCancellation = current.isCancelling === true && !execution.waitForMysqlResponse;
         failBatchSqlExecution(current, executionId, e, localCancellation);
         const restoredRetainedResult = captureResultRun && (localCancellation || !executionDispatched) && restorePendingResultRun(current, executionId);

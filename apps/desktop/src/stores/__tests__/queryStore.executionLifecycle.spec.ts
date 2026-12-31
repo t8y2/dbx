@@ -123,10 +123,19 @@ describe("query execution ownership", () => {
       await check("TEMP_IDS_B", ["ID_B", "V_2"]);
       const first = tab.results?.[0];
       for (const pagination of [undefined, { limit: 1, offset: 1 }]) {
-        vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementationOnce(async ({ sql }) => ({ sqlToExecute: `SELECT * FROM (${sql}) WHERE ROWNUM <= 2`, useAgentResultSession: false, pageSql: sql, pageLimit: 1, pageOffset: pagination?.offset ?? 0 }));
-        vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...bRows(), statement_index: 0 }]);
+        const pageHelper = pagination ? "__dbx_row_num" : undefined;
+        const pageSql = (sql: string) => (pageHelper ? `SELECT * FROM (SELECT p.*, ROWNUM AS "${pageHelper}" FROM (${sql}) p WHERE ROWNUM <= 2) WHERE "${pageHelper}" > 1` : `SELECT * FROM (${sql}) WHERE ROWNUM <= 2`);
+        vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementationOnce(async ({ sql }) => ({ sqlToExecute: pageSql(sql), useAgentResultSession: false, pageSql: sql, pageLimit: 1, pageOffset: pagination?.offset ?? 0, paginationRowNumberColumn: pageHelper }));
+        const result = bRows();
+        if (pageHelper) {
+          result.columns.push(pageHelper);
+          result.rows[0]!.push("2");
+        }
+        vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...result, statement_index: 0 }]);
         await store.executeTabSql(id, b, { resultBaseSql: b, replaceActiveResultInGroup: true, preserveResultDuringExecution: true, pagination });
-        expect(vi.mocked(api.executeMulti).mock.calls.at(-1)?.[2]).toBe(`SELECT * FROM (${b.replace("SELECT *", `SELECT T.*, ${rowId}`)}) WHERE ROWNUM <= 2`);
+        expect(vi.mocked(api.executeMulti).mock.calls.at(-1)?.[2]).toBe(pageSql(b.replace("SELECT *", `SELECT T.*, ${rowId}`)));
+        expect(tab.result?.columns).toEqual(bRows().columns);
+        expect(tab.result?.rows).toEqual(bRows().rows);
         expect(tab.resultPageOffset).toBe(pagination?.offset ?? 0);
         expect(tab.results?.[0]).toBe(first);
         expect(tab.result?.statement_index).toBe(1);
@@ -153,6 +162,35 @@ describe("query execution ownership", () => {
       expect(tab.results?.[1]).toBe(sibling);
       expect(tab.querySourceColumns).toEqual(["ID_A", "ID_B", "V_1", "__DBX_ROWID"]);
       expect(tab.result?.hidden_column_indexes).toEqual([3]);
+    });
+
+    it.each([false, true])("does not publish a pending page to a selected sibling (append: %s)", async (append) => {
+      const { store, id, tab, execute } = oracle();
+      execute.mockResolvedValueOnce([{ ...aRows(), session_id: "cursor-a", has_more: true }, bRows()]);
+      await store.executeTabSql(id, batch);
+      await vi.advanceTimersByTimeAsync(0);
+      const first = tab.results?.[0];
+      const sibling = tab.results?.[1];
+      const pending = deferred<ReturnType<typeof aRows>[]>();
+      const sent = deferred<void>();
+      vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementationOnce(async ({ sql }) => ({ sqlToExecute: sql, pageLimit: 1, pageOffset: 1, useAgentResultSession: true }));
+      vi.mocked(api.closeQuerySession).mockResolvedValue(true);
+      vi.mocked(api.executeMulti).mockImplementationOnce(() => {
+        sent.resolve();
+        return pending.promise;
+      });
+      const fetching = store.executeTabSql(id, a, { resultBaseSql: a, replaceActiveResultInGroup: true, preservePageOnFailure: true, pagination: { limit: 1, offset: 1, sessionId: "cursor-a" }, ...(append ? { appendResult: { maxRows: 20 } } : {}) });
+      await sent.promise;
+      store.setActiveResultIndex(id, 1);
+      pending.resolve([{ ...aRows(), session_id: "cursor-a", has_more: true }]);
+      expect(await fetching).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.result).toBe(sibling);
+      expect(tab.results?.[0]).toBe(first);
+      expect(tab.queryAnalysis?.tableName).toBe("TEMP_IDS_B");
+      expect(tab.result?.rows).toEqual(bRows().rows);
+      expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "cursor-a", id, undefined, undefined);
     });
 
     it("keeps user aliases visible and associates reordered responses by statement index", async () => {

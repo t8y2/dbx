@@ -131,11 +131,15 @@ it("requires an explicit Impala LDAP choice for AuthMech=3 and preserves unrelat
   }
 });
 
-it("restores saved LDAP for Impala and clears it on an explicit switch to no authentication", async () => {
-  const app = mountDialog("impala", "auth=NOSASL;AUTH=ldap;httpPath=gateway");
+it.each([
+  ["LDAP", "auth=NOSASL;AUTH=ldap"],
+  ["Kerberos", "auth=LDAP;auth=kerberos;principal=impala/_HOST@EXAMPLE.COM"],
+] as const)("clears all Impala authentication entries when switching from %s to no authentication", async (mode, auth) => {
+  const suffix = "httpPath=gateway?timezone=UTC#day=1";
+  const app = mountDialog("impala", auth + ";" + suffix);
   try {
     await nextTick();
-    expect(button("LDAP")?.getAttribute("aria-pressed")).toBe("true");
+    expect(button(mode)?.getAttribute("aria-pressed")).toBe("true");
     button("无").click();
     await nextTick();
     expect(button("LDAP").getAttribute("aria-pressed")).toBe("false");
@@ -143,7 +147,7 @@ it("restores saved LDAP for Impala and clears it on an explicit switch to no aut
     await nextTick();
     button("原始文本").click();
     await nextTick();
-    expect(document.querySelector<HTMLTextAreaElement>("#connection-parameter-raw")!.value).toBe("httpPath=gateway");
+    expect(document.querySelector<HTMLTextAreaElement>("#connection-parameter-raw")!.value).toBe(suffix);
   } finally {
     app.unmount();
   }

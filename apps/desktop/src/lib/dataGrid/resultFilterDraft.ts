@@ -18,8 +18,9 @@ export function resultFilterDraftSource(result: QueryResult, dialect: DatabaseTy
   const assessment = classifySqlRisk(source, { dialect });
   if (assessment.statements.length !== 1 || assessment.risk !== "read" || !["select", "with"].includes(assessment.statements[0]?.firstKeyword ?? "")) return undefined;
   // SQL Server 不能直接嵌套 CTE 或普通 ORDER BY，保留原查询而不猜测改写方式。
+  if (dialect === "sqlserver" && assessment.statements[0]?.firstKeyword === "with") return undefined;
   const tokens = tokenizeSqlSemantic(source, dialect);
-  if (tokens.some((token) => token.depth === 0 && token.kind === "word" && (token.normalized === "into" || (dialect === "sqlserver" && ["with", "order", "option", "for"].includes(token.normalized))))) return undefined;
+  if (tokens.some((token) => token.depth === 0 && token.kind === "word" && (token.normalized === "into" || (dialect === "sqlserver" && ["order", "option", "for"].includes(token.normalized))))) return undefined;
   return source;
 }
 

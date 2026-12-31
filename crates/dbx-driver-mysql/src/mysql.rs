@@ -42,15 +42,13 @@ pub use crate::mysql_data_charset::{
 };
 use crate::mysql_event_sql::MysqlEventInfo;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum MySqlStatisticsColumns {
-    /// MySQL 8+: EXPRESSION + INDEX_COMMENT.
     Full = 0,
-    /// MySQL 5.5–5.7, Doris, StarRocks v5: INDEX_COMMENT without EXPRESSION.
     WithoutExpression = 1,
-    /// MySQL 5.0/5.1: neither EXPRESSION nor INDEX_COMMENT.
-    Minimal = 2,
+    WithoutComment = 2,
+    Minimal = 3,
 }
 
 impl MySqlStatisticsColumns {
@@ -58,6 +56,7 @@ impl MySqlStatisticsColumns {
         match value {
             0 => Self::Full,
             1 => Self::WithoutExpression,
+            2 => Self::WithoutComment,
             _ => Self::Minimal,
         }
     }
@@ -66,16 +65,13 @@ impl MySqlStatisticsColumns {
         match self {
             Self::Full => (true, true),
             Self::WithoutExpression => (false, true),
+            Self::WithoutComment => (true, false),
             Self::Minimal => (false, false),
         }
     }
 
-    fn downgrade(self) -> Option<Self> {
-        match self {
-            Self::Full => Some(Self::WithoutExpression),
-            Self::WithoutExpression => Some(Self::Minimal),
-            Self::Minimal => None,
-        }
+    fn without(self, unavailable: Self) -> Self {
+        Self::from_u8(self as u8 | unavailable as u8)
     }
 }
 
@@ -173,7 +169,7 @@ impl MySqlMetadataCapabilities {
     }
 
     fn record_statistics_columns(&self, columns: MySqlStatisticsColumns) {
-        self.statistics_columns.fetch_max(columns as u8, Ordering::Relaxed);
+        self.statistics_columns.fetch_or(columns as u8, Ordering::Relaxed);
     }
 
     fn mariadb_quoted_defaults(&self) -> Option<bool> {
@@ -195,7 +191,7 @@ impl MySqlMetadataCapabilities {
         // initially because Doris 3.x supports it and older engines that reject
         // it still discover and cache omit_completion_escape on first use.
         self.routine_use_dtd_identifier.store(true, Ordering::Relaxed);
-        self.statistics_columns.fetch_max(MySqlStatisticsColumns::WithoutExpression as u8, Ordering::Relaxed);
+        self.record_statistics_columns(MySqlStatisticsColumns::WithoutExpression);
     }
 }
 
@@ -9900,6 +9896,9 @@ fn missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
         1054 => {
             message.split_once('\'').and_then(|(_, rest)| rest.split_once('\'')).is_some_and(|(name, _)| name == column)
         }
+        // YashanDB reports a named missing identifier via its MySQL protocol.
+        // Only retry the exact optional column rejected by the server.
+        4243 if server.state == "HY000" => message.trim() == format!(r#"yas-04243 invalid identifier "{column}""#),
         1105 => message.contains(&format!("unknown column '{column}'")),
         3009 | 4518 if server.state.eq_ignore_ascii_case("HY000") => {
             message.contains(&format!("column '{column}' not found"))
@@ -9910,7 +9909,7 @@ fn missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
 
 fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> bool {
     match error {
-        mysql_async::Error::Server(server_error) if server_error.code == 1054 => {
+        mysql_async::Error::Server(server_error) if matches!(server_error.code, 1054 | 4243) => {
             missing_statistics_column(error, "expression")
         }
         mysql_async::Error::Server(server_error)
@@ -9934,22 +9933,27 @@ fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> boo
     }
 }
 
-fn mysql_statistics_column_is_unsupported(error: &mysql_async::Error, columns: MySqlStatisticsColumns) -> bool {
-    match columns {
-        MySqlStatisticsColumns::Full => mysql_statistics_expression_is_unsupported(error),
-        MySqlStatisticsColumns::WithoutExpression => match error {
-            mysql_async::Error::Server(server_error) if server_error.code == 1054 => {
-                missing_statistics_column(error, "index_comment")
-            }
-            mysql_async::Error::Server(server_error)
-                if server_error.code == 1105 && server_error.state.eq_ignore_ascii_case("HY000") =>
-            {
-                server_error.message.to_ascii_lowercase().contains("unknown column 'index_comment' in ")
-            }
-            _ => false,
-        },
-        MySqlStatisticsColumns::Minimal => false,
+fn statistics_columns_after_error(
+    error: &mysql_async::Error,
+    columns: MySqlStatisticsColumns,
+) -> Option<MySqlStatisticsColumns> {
+    let (with_expression, with_comment) = columns.flags();
+    if with_expression && mysql_statistics_expression_is_unsupported(error) {
+        return Some(columns.without(MySqlStatisticsColumns::WithoutExpression));
     }
+    if !with_comment {
+        return None;
+    }
+    let comment_unsupported = match error {
+        mysql_async::Error::Server(server) if matches!(server.code, 1054 | 4243) => {
+            missing_statistics_column(error, "index_comment")
+        }
+        mysql_async::Error::Server(server) if server.code == 1105 && server.state.eq_ignore_ascii_case("HY000") => {
+            server.message.to_ascii_lowercase().contains("unknown column 'index_comment' in ")
+        }
+        _ => false,
+    };
+    comment_unsupported.then_some(columns.without(MySqlStatisticsColumns::WithoutComment))
 }
 
 fn append_mysql_index_row(
@@ -10141,10 +10145,8 @@ async fn indexes_on_connection(
 ) -> Result<Vec<IndexInfo>, String> {
     let mut current = pool.metadata_capabilities.statistics_columns();
     let mut with_order = pool.metadata_capabilities.include_statistics_key_order(conn.server_version());
-    // Column sets shrink in steps: MySQL 8+ carries both EXPRESSION and
-    // INDEX_COMMENT, 5.5–5.7 / Doris / StarRocks v5 omit EXPRESSION, and
-    // 5.0/5.1 also lack INDEX_COMMENT. Persist downgrades on the pool so later
-    // tables do not repeat doomed probes (#14021, #15528).
+    // Gateways can omit either column first. Merge independent downgrades on
+    // the pool so later tables do not probe unavailable columns again.
     loop {
         let (with_expression, with_comment) = current.flags();
         let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment, with_order);
@@ -10160,18 +10162,17 @@ async fn indexes_on_connection(
                 with_order = false;
                 continue;
             }
-            Err(error) if mysql_statistics_column_is_unsupported(&error, current) => {
-                if let Some(next) = current.downgrade() {
-                    pool.metadata_capabilities.record_statistics_columns(next);
-                    log::debug!(
-                        "MySQL STATISTICS columns are unavailable (expression={with_expression}, comment={with_comment}), retrying with a smaller column set: {error}"
-                    );
-                    current = next;
-                    continue;
-                }
-                return Err(error.to_string());
+            Err(error) => {
+                let Some(next) = statistics_columns_after_error(&error, current) else {
+                    return Err(error.to_string());
+                };
+                pool.metadata_capabilities.record_statistics_columns(next);
+                log::debug!(
+                    "MySQL STATISTICS columns are unavailable (expression={with_expression}, comment={with_comment}), retrying with a smaller column set: {error}"
+                );
+                current = pool.metadata_capabilities.statistics_columns();
+                continue;
             }
-            Err(error) => return Err(error.to_string()),
         };
         let include_expression = with_expression;
         let include_index_comment = with_comment;
@@ -14294,8 +14295,8 @@ mod tests {
             state: "42S22".into(),
         });
         assert!(missing_statistics_column(&order_error, "is_visible"));
-        assert!(!mysql_statistics_column_is_unsupported(&order_error, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&order_error, MySqlStatisticsColumns::WithoutExpression));
+        assert!(statistics_columns_after_error(&order_error, MySqlStatisticsColumns::Full).is_none());
+        assert!(statistics_columns_after_error(&order_error, MySqlStatisticsColumns::WithoutExpression).is_none());
         assert!(!missing_statistics_column(&permission_denied, "collation"));
     }
 
@@ -14305,14 +14306,61 @@ mod tests {
             completion_server_error(1054, "42S22", &format!("Unbekanntes Tabellenfeld '{name}' in 'field list'"))
         };
         assert!(mysql_statistics_expression_is_unsupported(&missing("EXPRESSION")));
-        assert!(mysql_statistics_column_is_unsupported(
-            &missing("INDEX_COMMENT"),
-            MySqlStatisticsColumns::WithoutExpression
-        ));
+        assert_eq!(
+            statistics_columns_after_error(&missing("INDEX_COMMENT"), MySqlStatisticsColumns::WithoutExpression),
+            Some(MySqlStatisticsColumns::Minimal)
+        );
         assert!(missing_statistics_column(&missing("IS_VISIBLE"), "is_visible"));
         assert!(!mysql_statistics_expression_is_unsupported(&missing("EXPRESSION_EXTRA")));
         let context = completion_server_error(1054, "42S22", "Unknown column 'id' in 'EXPRESSION'");
         assert!(!mysql_statistics_expression_is_unsupported(&context));
+    }
+
+    #[test]
+    fn yashan_statistics_retry_only_removes_the_named_optional_column() {
+        let missing = |code, state: &str, column: &str| {
+            completion_server_error(code, state, &format!(r#"YAS-04243 invalid identifier "{column}""#))
+        };
+        let expression = missing(4243, "HY000", "EXPRESSION");
+        let comment = missing(4243, "HY000", "INDEX_COMMENT");
+        use MySqlStatisticsColumns::{Full, Minimal, WithoutExpression};
+        assert!(statistics_columns_after_error(&expression, Full).is_some());
+        assert!(statistics_columns_after_error(&expression, WithoutExpression).is_none());
+        assert_eq!(statistics_columns_after_error(&comment, Full), Some(MySqlStatisticsColumns::WithoutComment));
+        assert_eq!(statistics_columns_after_error(&expression, MySqlStatisticsColumns::WithoutComment), Some(Minimal));
+        assert!(statistics_columns_after_error(&comment, WithoutExpression).is_some());
+        assert!(statistics_columns_after_error(&comment, Minimal).is_none());
+        for other in [
+            missing(4243, "42000", "EXPRESSION"),
+            missing(1044, "HY000", "EXPRESSION"),
+            missing(4243, "HY000", "COLUMN_NAME"),
+        ] {
+            assert!(statistics_columns_after_error(&other, Full).is_none());
+        }
+    }
+
+    #[test]
+    fn yashan_statistics_key_order_retries_are_independent_of_expression_and_comment() {
+        use MySqlStatisticsColumns::{Full, Minimal, WithoutExpression};
+        let missing =
+            |name: &str| completion_server_error(4243, "HY000", &format!(r#"YAS-04243 invalid identifier "{name}""#));
+        for column in ["collation", "sub_part", "is_visible"] {
+            let error = missing(&column.to_ascii_uppercase());
+            assert!(missing_statistics_column(&error, column));
+            for columns in [Full, WithoutExpression, Minimal] {
+                assert!(statistics_columns_after_error(&error, columns).is_none());
+            }
+            for other in ["EXPRESSION", "INDEX_COMMENT", "COLUMN_NAME", "IS_VISIBLE_EXTRA"] {
+                assert!(!missing_statistics_column(&missing(other), column));
+            }
+        }
+        for error in [
+            completion_server_error(4243, "42000", r#"YAS-04243 invalid identifier "IS_VISIBLE""#),
+            completion_server_error(4243, "HY000", r#"YAS-04243 invalid identifier "IS_VISIBLE" extra"#),
+            completion_server_error(4243, "HY000", r#"YAS-04242 invalid identifier "IS_VISIBLE""#),
+        ] {
+            assert!(!missing_statistics_column(&error, "is_visible"));
+        }
     }
 
     #[test]
@@ -14383,17 +14431,19 @@ mod tests {
         });
 
         assert!(mysql_statistics_expression_is_unsupported(&doris_expression));
-        assert!(mysql_statistics_column_is_unsupported(&doris_expression, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_expression, MySqlStatisticsColumns::WithoutExpression));
-        assert!(mysql_statistics_column_is_unsupported(
-            &doris_index_comment,
-            MySqlStatisticsColumns::WithoutExpression
-        ));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_index_comment, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_index_comment, MySqlStatisticsColumns::Minimal));
+        assert!(statistics_columns_after_error(&doris_expression, MySqlStatisticsColumns::Full).is_some());
+        assert!(statistics_columns_after_error(&doris_expression, MySqlStatisticsColumns::WithoutExpression).is_none());
+        assert!(
+            statistics_columns_after_error(&doris_index_comment, MySqlStatisticsColumns::WithoutExpression).is_some()
+        );
+        assert_eq!(
+            statistics_columns_after_error(&doris_index_comment, MySqlStatisticsColumns::Full),
+            Some(MySqlStatisticsColumns::WithoutComment)
+        );
+        assert!(statistics_columns_after_error(&doris_index_comment, MySqlStatisticsColumns::Minimal).is_none());
         assert!(!mysql_statistics_expression_is_unsupported(&doris_unrelated));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_unrelated, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_unrelated, MySqlStatisticsColumns::WithoutExpression));
+        assert!(statistics_columns_after_error(&doris_unrelated, MySqlStatisticsColumns::Full).is_none());
+        assert!(statistics_columns_after_error(&doris_unrelated, MySqlStatisticsColumns::WithoutExpression).is_none());
     }
 
     #[test]
@@ -14446,14 +14496,25 @@ mod tests {
         mysql_metadata_test_socket(listener.accept().await.unwrap().0).await
     }
 
-    async fn mysql_metadata_test_socket(mut socket: tokio::net::TcpStream) -> Vec<String> {
+    async fn mysql_metadata_test_socket(socket: tokio::net::TcpStream) -> Vec<String> {
+        mysql_metadata_test_socket_for_version(socket, DORIS_TEST_VERSION, &[]).await
+    }
+
+    const DORIS_TEST_VERSION: &[u8] = b"5.7.99-Doris-3.1.1";
+    const YASHAN_TEST_VERSION: &[u8] = b"8.0.13-YashanDB";
+
+    async fn mysql_metadata_test_socket_for_version(
+        mut socket: tokio::net::TcpStream,
+        version: &[u8],
+        missing_statistics_columns: &[&str],
+    ) -> Vec<String> {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
 
         let mut recorded_queries = Vec::new();
         let greeting = mysql_common::packets::HandshakePacket::new(
             10,
-            &b"5.7.99-Doris-3.1.1"[..],
+            version,
             1,
             *b"12345678",
             Some(&b"abcdefghijkl\0"[..]),
@@ -14482,6 +14543,13 @@ mod tests {
                     let sql = String::from_utf8_lossy(&command[1..]).to_string();
                     recorded_queries.push(sql.clone());
                     let upper = sql.to_ascii_uppercase();
+                    if version == YASHAN_TEST_VERSION && upper.contains("INFORMATION_SCHEMA.STATISTICS") {
+                        if let Some(column) = missing_statistics_columns.iter().find(|name| upper.contains(**name)) {
+                            let message = format!(r#"YAS-04243 invalid identifier "{column}""#);
+                            mysql_tls_test_write(&mut socket, 1, &mysql_test_err_packet(4243, "HY000", &message)).await;
+                            continue;
+                        }
+                    }
                     if upper.starts_with("SHOW ") && upper.contains("FROM `PROXY``DB`") {
                         let err = mysql_test_err_packet(1064, "42000", "unexpected FROM");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
@@ -14507,14 +14575,19 @@ mod tests {
                     {
                         let err = mysql_test_err_packet(1044, "42000", "Access denied for routines");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
-                    } else if upper.contains("INFORMATION_SCHEMA.STATISTICS") && upper.contains("EXPRESSION") {
+                    } else if version == DORIS_TEST_VERSION
+                        && upper.contains("INFORMATION_SCHEMA.STATISTICS")
+                        && upper.contains("EXPRESSION")
+                    {
                         let err = mysql_test_err_packet(
                             1105,
                             "HY000",
                             "errCode = 2, detailMessage = Unknown column 'EXPRESSION' in 'table list' in PROJECT clause",
                         );
                         mysql_tls_test_write(&mut socket, 1, &err).await;
-                    } else if upper.contains("INFORMATION_SCHEMA.ROUTINES") && upper.contains("DATA_TYPE AS DATA_TYPE")
+                    } else if version == DORIS_TEST_VERSION
+                        && upper.contains("INFORMATION_SCHEMA.ROUTINES")
+                        && upper.contains("DATA_TYPE AS DATA_TYPE")
                     {
                         let err = mysql_test_err_packet(
                             1105,
@@ -14540,6 +14613,69 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn yashan_statistics_fallbacks_are_cached_across_tables() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            mysql_metadata_test_socket_for_version(
+                listener.accept().await.unwrap().0,
+                YASHAN_TEST_VERSION,
+                &["EXPRESSION", "IS_VISIBLE", "INDEX_COMMENT"],
+            )
+            .await
+        });
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for table in ["events", "logs"] {
+            assert!(list_indexes(&pool, "app", table).await.unwrap().is_empty());
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let statistics: Vec<_> =
+            queries.into_iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(
+            statistics,
+            [
+                mysql_list_indexes_sql("app", "events", true, true, true),
+                mysql_list_indexes_sql("app", "events", false, true, true),
+                mysql_list_indexes_sql("app", "events", false, true, false),
+                mysql_list_indexes_sql("app", "events", false, false, false),
+                mysql_list_indexes_sql("app", "logs", false, false, false),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn yashan_statistics_omits_only_the_missing_index_comment() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            mysql_metadata_test_socket_for_version(
+                listener.accept().await.unwrap().0,
+                YASHAN_TEST_VERSION,
+                &["INDEX_COMMENT"],
+            )
+            .await
+        });
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for table in ["events", "logs"] {
+            assert!(list_indexes(&pool, "app", table).await.unwrap().is_empty());
+        }
+        pool.disconnect().await.unwrap();
+        let statistics: Vec<_> =
+            server.await.unwrap().into_iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(
+            statistics,
+            [
+                mysql_list_indexes_sql("app", "events", true, true, true),
+                mysql_list_indexes_sql("app", "events", true, false, true),
+                mysql_list_indexes_sql("app", "logs", true, false, true),
+            ]
+        );
     }
 
     #[tokio::test]

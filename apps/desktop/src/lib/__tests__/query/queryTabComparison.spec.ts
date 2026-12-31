@@ -115,6 +115,17 @@ it("excludes projected Neo4j nodes and retained single-connection runs after a s
   expect(canCompareQueryTab(tab)).toBe(false);
 });
 
+it("requires a result-owned target before comparing an ambiguously attributed retained result", () => {
+  const page = result(["id"], [[1]]);
+  page.sourceStatementAmbiguous = true;
+  const run = { id: "retained", title: "result", connectionId: "c", sequence: 1, sql: "select 1", createdAt: 1 };
+  const tab = { mode: "query" as const, isExecuting: false, connectionId: "c", result: page, resultRuns: [run], activeResultRunId: run.id };
+
+  expect(canCompareQueryTab(tab)).toBe(false);
+  page.sourceExecutionTarget = { connectionId: "c", database: "reporting" };
+  expect(canCompareQueryTab(tab)).toBe(true);
+});
+
 it("does not exclude a same-named column masked only in another database", () => {
   const page = result(["phone"], []);
   const tab = { querySourceColumns: ["phone"], tableMeta: { tableName: "users", columns: [], primaryKeys: [] } };

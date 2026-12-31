@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildSqlCompletionItems } from "@/lib/sql/sqlCompletion";
+import { mysqlRoutineVariableDeclaration } from "@/lib/sql/mysqlRoutineVariables";
 
 const variables = (source: string, databaseType: "mysql" | "postgres" = "mysql") => {
   const cursor = source.indexOf("|");
@@ -73,5 +74,28 @@ describe("MySQL routine variable completion (#12293)", () => {
   it("does not collect values outside a MySQL routine", () => {
     expect(variables("DECLARE v_outside INT; SELECT v_")).toEqual([]);
     expect(variables(procedure("SELECT p_"), "postgres")).toEqual([]);
+  });
+});
+
+describe("MySQL routine variable hover", () => {
+  const declaration = (source: string, name = "v_ids") => mysqlRoutineVariableDeclaration(source.replace("|", ""), source.indexOf("|"), name);
+
+  it("shows the nearest complete declaration and restores the outer one after END", () => {
+    const nested = procedure("DECLARE v_ids, v_other JSON DEFAULT (JSON_ARRAY('a;b', 8)); BEGIN DECLARE V_IDS INT DEFAULT 3; ");
+    expect(declaration(nested + "SELECT v_ids|;")).toBe("DECLARE V_IDS INT DEFAULT 3");
+    expect(declaration(nested + "END; SET v_ids = NULL; SELECT v_ids|;")).toBe("DECLARE v_ids, v_other JSON DEFAULT (JSON_ARRAY('a;b', 8))");
+    expect(declaration(nested + "SELECT v_other|;", "v_other")).toBe("DECLARE v_ids, v_other JSON DEFAULT (JSON_ARRAY('a;b', 8))");
+  });
+
+  it("does not treat other SQL objects, literals, comments or session variables as local values", () => {
+    for (const clause of ["SELECT * FROM v_ids|", "SELECT t.v_ids|", "SELECT @v_ids|", "SELECT 'v_ids|'", "SELECT v_ids|()", "-- v_ids|", "END; SELECT v_ids|"]) {
+      expect(declaration(procedure("DECLARE v_ids INT; " + clause)), clause).toBeUndefined();
+    }
+  });
+
+  it("isolates DELIMITER definitions and preserves quoted local names", () => {
+    const fn = "DELIMITER $$\nCREATE FUNCTION f() RETURNS INT BEGIN DECLARE `v_ids` INT DEFAULT 5; ";
+    expect(declaration(fn + "RETURN `v_ids`|; END$$")).toBe("DECLARE `v_ids` INT DEFAULT 5");
+    expect(declaration(fn + "RETURN v_ids; END$$\nCREATE PROCEDURE p() BEGIN SELECT v_ids|; END$$")).toBeUndefined();
   });
 });

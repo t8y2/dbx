@@ -42,7 +42,9 @@ export function collectMysqlRoutineVariables(sql: string, cursor: number): strin
 
 export function mysqlRoutineVariableDeclaration(sql: string, end: number, name: string): string | undefined {
   if (!/\bdeclare\b/i.test(sql.slice(0, end)) || /^\s*\(/.test(sql.slice(end))) return undefined;
-  return visibleRoutineVariables(sql, end, name.toLowerCase())?.scopes.reverse().find((scope) => scope.declaration)?.declaration;
+  return visibleRoutineVariables(sql, end, name.toLowerCase())
+    ?.scopes.reverse()
+    .find((scope) => scope.declaration)?.declaration;
 }
 
 function visibleRoutineVariables(sql: string, cursor: number, hoveredName?: string) {

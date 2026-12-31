@@ -272,6 +272,8 @@ export interface EditorWorkspacePersistState {
 export type QueryMetadataPatch = Pick<QueryTab, "queryAnalysis" | "querySourceColumns" | "queryWriteTargets" | "queryEditabilityReason" | "tableMeta" | "resultColumnComments" | "resultColumnTypeLabels" | "queryDisplaySourceColumns">;
 type QueryDisplayMetadataReady = Pick<QueryMetadataPatch, "resultColumnComments" | "resultColumnTypeLabels" | "queryDisplaySourceColumns">;
 
+type QueryDisplayCallback = (display: QueryDisplayMetadataReady, partial?: boolean) => void;
+
 interface BatchSqlResumeOptions {
   batch: BatchSqlExecution;
   previousResults: QueryResult[];
@@ -1129,7 +1131,7 @@ function bindColumnsForSource(
         return { ...column, sourceName: canonicalName };
       }
       if (column.sourceQualifier) return column;
-      if (dbType === "oceanbase-oracle" && !column.sourceNameQuoted && column.sourceName.toUpperCase() === "ROWID" && editableQuerySources(analysis).length === 1) {
+      if ((dbType === "oracle" || dbType === "oceanbase-oracle") && !column.sourceNameQuoted && column.sourceName.toUpperCase() === "ROWID" && editableQuerySources(analysis).length === 1) {
         return { ...column, sourceKey: source.key };
       }
       const matchingSources = allSourceColumns.flatMap((entry) => {
@@ -2356,6 +2358,7 @@ export const useQueryStore = defineStore("query", () => {
     toggleResultRunPinned,
     renameResultRun,
     unpinAllResultRuns,
+    closeAllResultRuns,
     closeOtherResultRuns,
     closeResultRunsToLeft,
     closeResultRunsToRight,
@@ -3180,7 +3183,8 @@ export const useQueryStore = defineStore("query", () => {
     }
     const messages = errors.executionId ? errors.messages : locateCompilerMessages(tab.sql, errors.messages);
     tab.objectSourceCompileErrors = { ...errors, messages };
-    updateTabUiState(id, { activeOutputView: "messages", resultPaneOpen: true, autoSwitchedToMessagesDuringExecution: false });
+    if (tab.resultOutput) tab.resultOutput.autoSwitchedToMessages = false;
+    updateTabUiState(id, { activeOutputView: "messages", resultPaneOpen: true });
     // Executions use ContentArea's focus tracking. A source save has no execution.
     if (!errors.executionId && activeTabId.value === id) {
       const first = firstCompilerErrorPosition(tab.objectSourceCompileErrors);
@@ -7105,7 +7109,18 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  type EditorSqlOptions = { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number; continueOnError?: boolean };
+  type EditorSqlOptions = {
+    tabId?: string;
+    skipRedisSafetyCheck?: boolean;
+    sourceOffset?: number;
+    manualSelection?: true;
+    openInNewResultTab?: boolean;
+    syntaxDialect?: SqlParameterOptions["syntaxDialect"];
+    onExecutionStarted?: (executionTab: QueryTab) => void;
+    resultOutput?: QueryTab["resultOutput"];
+    timeoutSecsOverride?: number;
+    continueOnError?: boolean;
+  };
   type EditorRead = { parallel?: boolean; output?: QueryTab; analyze?: (tabId: string, runId: string) => Promise<void> };
 
   // The generic statement and risk scanners can treat part of an identifier
@@ -7202,7 +7217,7 @@ export const useQueryStore = defineStore("query", () => {
     worker.resultAutoSave = false;
     worker.explainClientSessionId = undefined;
     const sequence = nextResultRunSequence(tab);
-    const pending = { id, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: tab.connectionId };
+    const pending = { id, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: tab.connectionId, resultOutput: options.resultOutput };
     tab.parallelResultRuns = [...(tab.parallelResultRuns ?? []), pending];
     resultSelection.invalidate(tab);
     projectResultRun(tab, pending);
@@ -7688,6 +7703,44 @@ export const useQueryStore = defineStore("query", () => {
     return loadedEditableSourceFromMetadata(target, loadedMetadata.metadata);
   }
 
+  async function loadQueryColumnSources(targets: EditableSourceMetadataTarget[], limiterScope: string, traceId: string | undefined, analysis: EditableQueryInfo, dbType: string, resultColumns: string[], onDisplayReady?: QueryDisplayCallback): Promise<LoadedEditableSource[]> {
+    // Only a qualified, fixed-position projection can be bound before every
+    // table is known. A star changes ordinals and a bare name may be ambiguous.
+    const progressive = onDisplayReady && targets.length > 1 && !analysis.selectStar && analysis.columns.length === resultColumns.length && !analysis.columns.some((column) => column.star);
+    const comments: Array<string | undefined> = Array.from({ length: progressive ? resultColumns.length : 0 });
+    const typeLabels = comments.slice();
+    let pending = targets.length;
+    try {
+      return await Promise.all(
+        targets.map((target) =>
+          groupedDisplayMetadataLimiter.run(limiterScope, "query-column-comments", async () => {
+            const loadedColumns = await loadTableColumns({
+              ...target.request,
+              traceLogger: (event) => queryExecutionLog("debug", "metadata:table-columns-trace", { sourceTraceId: traceId, ...event }),
+            });
+            const loaded = loadedEditableSourceFromColumns(target, loadedColumns);
+            if (progressive && --pending > 0 && analysis.columns.some((column) => column.sourceKey === loaded.source.key)) {
+              const info = resolveResultColumnInfo(dbType, analysis, resultColumns, [loaded]);
+              let changed = false;
+              info.mapping.forEach((ref, index) => {
+                if (!ref || ref.sourceKey !== analysis.columns[index]?.sourceKey) return;
+                comments[index] = info.comments[index];
+                typeLabels[index] = info.typeLabels[index];
+                changed = true;
+              });
+              // Keep identity, write access and display waiters gated on the complete result.
+              if (changed) onDisplayReady?.({ resultColumnComments: comments.slice(), resultColumnTypeLabels: typeLabels.slice() }, true);
+            }
+            return loaded;
+          }),
+        ),
+      );
+    } finally {
+      // Sibling loads may still finish after one request failed.
+      pending = 0;
+    }
+  }
+
   /**
    * Load JOIN/source table metadata in two phases so result headers can show
    * comments and declared type lengths as soon as columns return, without
@@ -7702,22 +7755,12 @@ export const useQueryStore = defineStore("query", () => {
     executionDatabase: string,
     traceId: string | undefined,
     elapsed: (() => string) | undefined,
-    onDisplayReady?: (display: QueryDisplayMetadataReady) => void,
+    onDisplayReady?: QueryDisplayCallback,
   ): Promise<LoadedEditableSource[]> {
     const targets = sources.map((source) => resolveEditableSourceMetadataTarget(tab, analysis, source, conn, dbType, executionDatabase));
     const limiterScope = `${GROUPED_DISPLAY_LIMITER_SCOPE_PREFIX}${tab.connectionId}`;
 
-    const columnSources = await Promise.all(
-      targets.map((target) =>
-        groupedDisplayMetadataLimiter.run(limiterScope, "query-column-comments", async () => {
-          const loadedColumns = await loadTableColumns({
-            ...target.request,
-            traceLogger: (event) => queryExecutionLog("debug", "metadata:table-columns-trace", { sourceTraceId: traceId, ...event }),
-          });
-          return loadedEditableSourceFromColumns(target, loadedColumns);
-        }),
-      ),
-    );
+    const columnSources = await loadQueryColumnSources(targets, limiterScope, traceId, analysis, dbType, tab.result?.columns ?? [], onDisplayReady);
 
     if (onDisplayReady && tab.result?.columns.length) {
       const displayInfo = resolveResultColumnInfo(dbType, analysis, tab.result.columns, columnSources);
@@ -7991,6 +8034,7 @@ export const useQueryStore = defineStore("query", () => {
     connection: ConnectionConfig | undefined,
     allowMysqlEditing = true,
     readOnlyReason: "aggregation" | "complex-source" = "aggregation",
+    onDisplayReady?: QueryDisplayCallback,
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query" || !tab.connectionId || !tab.result || !tab.result.columns.length) return undefined;
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
@@ -8018,17 +8062,7 @@ export const useQueryStore = defineStore("query", () => {
       const metadataSources = displayStructure ? sources.filter((source) => !displayStructure!.derivedOutputColumns.has(source.tableName)) : sources;
       const targets = metadataSources.map((source) => resolveEditableSourceMetadataTarget(tab, analysis!, source, conn, dbType, executionDatabase));
       const limiterScope = `${GROUPED_DISPLAY_LIMITER_SCOPE_PREFIX}${tab.connectionId}`;
-      const loadedSources = await Promise.all(
-        targets.map((target) =>
-          groupedDisplayMetadataLimiter.run(limiterScope, "query-column-comments", async () => {
-            const loadedColumns = await loadTableColumns({
-              ...target.request,
-              traceLogger: (event) => queryExecutionLog("debug", "metadata:table-columns-trace", { sourceTraceId: traceId, ...event }),
-            });
-            return loadedEditableSourceFromColumns(target, loadedColumns);
-          }),
-        ),
-      );
+      const loadedSources = await loadQueryColumnSources(targets, limiterScope, traceId, analysis, dbType, tab.result.columns, onDisplayReady);
       // Derived placeholders contribute their static output labels so result
       // ordinals stay aligned; they carry no physical columns, so nothing
       // resolves to them and their columns simply show no comment.
@@ -8123,7 +8157,7 @@ export const useQueryStore = defineStore("query", () => {
     elapsed?: () => string,
     hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [],
     connection?: ConnectionConfig,
-    onDisplayReady?: (display: QueryDisplayMetadataReady) => void,
+    onDisplayReady?: QueryDisplayCallback,
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query") return;
     if (!tab.result || !tab.result.columns.length) {
@@ -8164,9 +8198,9 @@ export const useQueryStore = defineStore("query", () => {
     if (!editability.editable) {
       let displayPatch: QueryMetadataPatch | undefined;
       if (editability.reason === "aggregation") {
-        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection);
+        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, true, "aggregation", onDisplayReady);
       } else if (editability.reason === "complex-source") {
-        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, false, "complex-source");
+        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, false, "complex-source", onDisplayReady);
       }
       if (displayPatch) return displayPatch;
       return {
@@ -8203,8 +8237,29 @@ export const useQueryStore = defineStore("query", () => {
       // true for an empty key set, so joined results must exclude such sources.
       const candidates = loadedSources
         .map((loaded) => {
-          const metadataAnalysis = expandStarProjectionColumnsForSource(bindColumnsForSource(dbType, loaded.analysis, loaded.source, loaded.tableMeta.columns, allSourceColumns), loaded.source, loaded.tableMeta.columns);
+          let metadataAnalysis = expandStarProjectionColumnsForSource(bindColumnsForSource(dbType, loaded.analysis, loaded.source, loaded.tableMeta.columns, allSourceColumns), loaded.source, loaded.tableMeta.columns);
           const primaryKeys = loaded.tableMeta.primaryKeys;
+          const expandOracleJoin = dbType === "oracle" && loadedSources.length > 1 && metadataAnalysis.columns.some((column) => column.star) && shouldIncludeSyntheticRowId(dbType, primaryKeys, loaded.tableMeta.tableType);
+          if (expandOracleJoin) {
+            // 只接受明确属于当前表的唯一 ROWID，不从联查结果的列名猜测定位键。
+            const locators = metadataAnalysis.columns.filter((column) => !column.sourceNameQuoted && column.sourceName === "ROWID");
+            const locator = locators[0];
+            if (locators.length !== 1 || !locator?.sourceQualifier || locator.sourceKey !== loaded.source.key || metadataAnalysis.distinct || allSourceColumns.some(({ columns }) => !columns.length)) return undefined;
+
+            // 其他表的星号会占用多列。列数和顺序必须与所有投影吻合，不能按相似标签回填。
+            metadataAnalysis = allSourceColumns.reduce((current, entry) => expandStarProjectionColumnsForSource(current, entry.source, entry.columns), metadataAnalysis);
+            const { columns, rows } = tab.result!;
+            if (metadataAnalysis.columns.length !== columns.length || metadataAnalysis.columns.some((column, index) => column.star || normalizeUppercaseFoldedMetadataIdentifier(dbType, column.resultName, column.resultNameQuoted) !== columns[index])) return undefined;
+
+            // 外连接的空定位值和一对多联查中的重复目标不能作为独立可编辑行。
+            const locatorIndex = metadataAnalysis.columns.indexOf(locator);
+            const seen = new Set<string>();
+            for (const row of rows) {
+              const rowId = row[locatorIndex];
+              if (typeof rowId !== "string" || !rowId || seen.has(rowId)) return undefined;
+              seen.add(rowId);
+            }
+          }
           const sourceColumns = sourceColumnsForResult(metadataAnalysis, tab.result!.columns, loaded.source.key, dbType as DatabaseType, primaryKeys);
           const primaryKeysPresent = primaryKeysPresentForSource(dbType, primaryKeys, tab.result!.columns, metadataAnalysis, loaded.source.key, loaded.tableMeta.columns);
           const keylessAllowed = sources.length === 1 && canUseQueryKeylessRowPredicate(dbType as DatabaseType, loaded);
@@ -8216,9 +8271,11 @@ export const useQueryStore = defineStore("query", () => {
             sourceColumns,
             primaryKeysPresent,
             keylessAllowed,
+            expandOracleJoin,
             editableSourceColumnCount,
           };
         })
+        .filter((loaded) => loaded !== undefined)
         .filter((loaded) => ((loaded.primaryKeysPresent && loaded.tableMeta.primaryKeys.length > 0) || loaded.keylessAllowed) && !!loaded.sourceColumns && loaded.editableSourceColumnCount > 0);
 
       if (loadedSources.length === 1) {
@@ -8323,7 +8380,7 @@ export const useQueryStore = defineStore("query", () => {
         // when that source's complete primary key is present in the projection.
         // The candidate filter above guarantees that identity before enabling
         // the primary-key based delete SQL.
-        allowDelete: true,
+        allowDelete: !target.expandOracleJoin,
         allowInsertDelete: false,
         multiSource: true,
       };
@@ -8398,11 +8455,11 @@ export const useQueryStore = defineStore("query", () => {
       finishDisplay = resolve;
     });
     pendingQueryDisplayMetadata.set(result, pendingDisplay);
-    const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
+    const applyDisplayReady: QueryDisplayCallback = (display, partial) => {
       if (publish((owner) => applyQueryDisplayMetadata(owner, display))) {
         queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
       }
-      finishDisplay();
+      if (!partial) finishDisplay();
     };
     // Metadata requests outlive the displayed result when another query starts
     // or a retained run is selected. Analyze this result, not the live tab.
@@ -8494,7 +8551,8 @@ export const useQueryStore = defineStore("query", () => {
       refreshActiveResultRun?: boolean;
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
-      onExecutionStarted?: () => void;
+      onExecutionStarted?: (executionTab: QueryTab) => void;
+      resultOutput?: QueryTab["resultOutput"];
       editorRead?: EditorRead;
       batchResume?: BatchSqlResumeOptions;
       continueOnError?: boolean;
@@ -8660,7 +8718,6 @@ export const useQueryStore = defineStore("query", () => {
     const editorSql = tab.sql;
     const editorSchema = tab.schema;
     let collectCompilerErrors: ((result: QueryResult) => Promise<void>) | undefined;
-    options?.onExecutionStarted?.();
     const tableDataNativeSelectionBlockOwner = tab.mode === "data" ? {} : undefined;
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
@@ -8687,10 +8744,12 @@ export const useQueryStore = defineStore("query", () => {
     if (captureResultRun && tab.activeResultRunId) {
       pendingResultRunRestores.set(executionId, tab.activeResultRunId);
     }
+    if (options?.resultOutput || (!options?.refreshActiveResultRun && !batchResume)) tab.resultOutput = options?.resultOutput;
     if (openInNewResultTab) {
       const sequence = nextResultRunSequence(tab);
-      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
+      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId, resultOutput: tab.resultOutput };
     }
+    options?.onExecutionStarted?.(tab);
     if (batchResume) {
       tab.batchSqlExecution = prepareBatchSqlRecovery(batchResume.batch, executionId, batchResume.startStatementIndex);
       liveBatchSqlExecutions.set(tab, tab.batchSqlExecution);
@@ -8733,7 +8792,7 @@ export const useQueryStore = defineStore("query", () => {
             if (tab.result && !tab.activeResultRunId) captureDisplayedResultRun(tab, previousDisplayedSql);
             if (tab.activeResultRunId) pendingResultRunRestores.set(executionId, tab.activeResultRunId);
             const sequence = nextResultRunSequence(tab);
-            tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: tab.queryExecutionStartedAt ?? Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
+            tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: tab.queryExecutionStartedAt ?? Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId, resultOutput: tab.resultOutput };
           }
           tab.pendingResultRun.parallel = true;
           tab.executingResultRunId = null;
@@ -11475,7 +11534,7 @@ export const useQueryStore = defineStore("query", () => {
             if (result.has_more === true && !nextSessionId) throw new Error("Result session ended before table export completed");
           }
           if (columns.length === 0) columns = result.columns;
-          rows.push(...result.rows);
+          for (const row of result.rows) rows.push(row);
           executionTimeMs += result.execution_time_ms ?? 0;
           onProgress?.({ rowsExported: rows.length, totalRows });
           sessionId = nextSessionId;
@@ -11769,7 +11828,7 @@ export const useQueryStore = defineStore("query", () => {
         incomplete = incomplete || (result.truncated === true && !reachedConfiguredFileExportLimit);
         if (columns.length === 0) columns = result.columns;
         if (columnTypes.length === 0 && result.column_types?.length) columnTypes = result.column_types;
-        rows.push(...result.rows);
+        for (const row of result.rows) rows.push(row);
         executionTimeMs += result.execution_time_ms ?? 0;
         onProgress?.({ rowsExported: rows.length, totalRows });
         const shouldFetchNextPage = plan.useAgentResultSession ? result.has_more === true : result.rows.length >= plan.pageLimit || ((probeRowLimit || capture?.batch) && result.has_more === true);
@@ -12252,6 +12311,7 @@ export const useQueryStore = defineStore("query", () => {
     toggleResultRunPinned,
     renameResultRun,
     unpinAllResultRuns,
+    closeAllResultRuns,
     closeOtherResultRuns,
     closeResultRunsToLeft,
     closeResultRunsToRight,

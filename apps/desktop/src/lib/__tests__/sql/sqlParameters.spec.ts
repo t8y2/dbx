@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
+import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
+import { restoreMyBatisFragment, extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
 
 describe("extractSqlParameters", () => {
   it("shares strict braced-placeholder validation", () => {
@@ -2100,5 +2101,38 @@ describe("Oracle substitution variables", () => {
 describe("sqlParameterLiteral", () => {
   it("falls back to quoted strings for invalid boolean input", () => {
     expect(sqlParameterLiteral({ kind: "boolean", value: "maybe" })).toBe("'maybe'");
+  });
+});
+
+describe("explicit MyBatis paste (#5721)", () => {
+  it("shows nested conditional bodies and restores only comparison CDATA", () => {
+    const source = `where 1=1<if test="a > 0">AND a <![CDATA[>=]]> #{a}<if abc='b != null'>AND b<![CDATA[<]]>#{b}</if></if>`;
+    const restored = restoreMyBatisFragment(source, "oracle");
+    expect(restored.trim()).toBe("where 1=1 AND a >= #{a} AND b<#{b}");
+    expect(extractSqlParameters(restored)).toEqual(["a", "b"]);
+  });
+
+  it("skips empty if elements without undoing restoration of the rest of the fragment", () => {
+    const source = "select * from t where id <![CDATA[>=]]> 1<if test='x'/><if test='y'>and id <![CDATA[<]]> 9</if>";
+    expect(restoreMyBatisFragment(source, "oracle").trim().replace(/\s+/g, " ")).toBe("select * from t where id >= 1 and id < 9");
+  });
+
+  it("restores MyBatis syntax after joining source-code strings", () => {
+    const source = '"select * from t " + "where id <![CDATA[>=]]> 1<if test=\'x\'/>"';
+    const restored = restoreSqlFromSourcePaste(source);
+    expect(restored.changed).toBe(true);
+    expect(restoreMyBatisFragment(restored.sql, "oracle").trim()).toBe("select * from t where id >= 1");
+  });
+
+  it("preserves literals and comments including markers inside Oracle strings", () => {
+    const sql = `select q'[it's </if>]', '<![CDATA[>]]>' /* <if test="x"> */ -- </if>
+from t where a <![CDATA[<>]]> 3`;
+    expect(restoreMyBatisFragment(sql, "oracle")).toBe(sql.replace("<![CDATA[<>]]>", "<>"));
+    expect(restoreMyBatisFragment("select $$<![CDATA[>]]>$$", "postgres")).toBe("select $$<![CDATA[>]]>$$");
+  });
+
+  it.each(["<if test='x'>abc", "</if>", "<![CDATA[>]", "<![CDATA[DROP TABLE t]]>", "<if test=broken>x</if>", "<if test='broken"])("leaves the whole fragment unchanged for %s", (suffix) => {
+    const sql = "select * from t where a <![CDATA[>=]]> 1 " + suffix;
+    expect(restoreMyBatisFragment(sql, "oracle")).toBe(sql);
   });
 });

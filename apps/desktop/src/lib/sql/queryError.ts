@@ -47,3 +47,21 @@ export function isQueryTimeoutErrorMessage(message: string, backendError?: Backe
 export function isMysqlCollationError(message: string, backendError?: BackendError): boolean {
   return /\bERROR\s+(?:1267|1270|1271)\b(?:\s*\(HY000\))?\s*:/i.test(backendError?.detail || message);
 }
+
+// 只解释驱动返回的首个错误，避免把 SQL 文本或后续调用栈中的错误号当成原因。
+export function oracleQueryErrorHint(message: string, summaries: readonly string[] = []) {
+  const start = summaries.find((summary) => message.startsWith(summary))?.length ?? 0;
+  const title = /^(?:Agent RPC error \(-?\d+\):\s*)?(?:java\.sql\.SQL\w*Exception:\s*)?(ORA-\d{5})[:：]/.exec(message.slice(start, start + 256).trimStart())?.[1];
+  switch (title) {
+    case "ORA-00955":
+      return { title, messageKey: "editor.oracleNameInUse" };
+    case "ORA-00942":
+      return { title, messageKey: "editor.oracleMissingTable" };
+    case "ORA-00904":
+      return { title, messageKey: "editor.oracleInvalidIdentifier" };
+    case "ORA-00001":
+      return { title, messageKey: "editor.oracleDuplicateKey" };
+    default:
+      return undefined;
+  }
+}

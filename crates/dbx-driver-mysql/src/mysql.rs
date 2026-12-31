@@ -3320,12 +3320,11 @@ fn mysql_setup_queries_for_database_with_mode(
     if setup_mode == MySqlSetupMode::Standard
         && charset == MYSQL_DEFAULT_CHARSET
         && session_variables.is_none()
+        && floor.is_some()
         && matches!(extra_setup_queries, [autocommit] if autocommit == "SET autocommit = 1")
     {
-        if let Some(assignment) = floor.as_deref().and_then(|sql| sql.strip_prefix("SET ")) {
-            queries.push(format!("SET NAMES utf8mb4, {assignment}, autocommit = 1"));
-            return queries;
-        }
+        queries.push(crate::db::MYSQL_COMBINED_POOL_SETUP.to_string());
+        return queries;
     }
     if let Some(session_variables) = session_variables {
         queries.push(session_variables);

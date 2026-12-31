@@ -281,6 +281,9 @@ async fn serve_client(stream: &mut TcpStream, endpoint: Arc<NavicatMysqlEndpoint
 }
 
 pub(crate) fn validate_stateless_query(sql: &str) -> Result<(), String> {
+    if sql == crate::db::MYSQL_COMBINED_POOL_SETUP {
+        return Ok(());
+    }
     let mut tokens = Vec::new();
     stateless_query_tokens(sql, &mut tokens)?;
     for statement in tokens.split(|token| *token == Token::SemiColon) {

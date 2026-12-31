@@ -900,7 +900,6 @@ describe("query execution ownership", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
 
-    clearTableMetadataCache();
     vi.mocked(useConnectionStore().lookupLocalCompletionTables).mockReturnValue([{ schema: "demo", name: "ext_orders", type: "table", tableType: "TABLE" }]);
     vi.mocked(api.listTables).mockClear();
     vi.mocked(api.executeQuery).mockClear();
@@ -912,6 +911,26 @@ describe("query execution ownership", () => {
     expect(api.listTables).not.toHaveBeenCalled();
     expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
     expect(tab.queryEditabilityReason).toBe("no-primary-key");
+  });
+
+  it("reclassifies a replaced PostgreSQL foreign table after metadata invalidation", async () => {
+    const { store, id, tab, sql } = setupPostgresExternalTable(true);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[null, "f"]] });
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.tableType).toBe("FOREIGN TABLE");
+
+    clearTableMetadataCache();
+    vi.mocked(useConnectionStore().lookupLocalCompletionTables).mockReturnValue([{ schema: "demo", name: "ext_orders", type: "table", tableType: "FOREIGN TABLE" }]);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [["heap", "r"]] });
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload", "__DBX_PK_0"], rows: [["order", "42:(0,1):7"]] }]);
+    await store.executeTabSql(id, sql, { refreshActiveResultRun: true, publicationOrigin: "refresh" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.executeQuery).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.executeMulti).mock.calls[1]?.[2]).toContain("ctid");
+    expect(tab.tableMeta?.tableType).toBe("BASE TABLE");
+    expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
   });
 
   it.each(["empty", "error"])("checks the exact relation after an %s PostgreSQL probe result", async (result) => {

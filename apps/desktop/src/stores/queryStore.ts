@@ -7466,10 +7466,10 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function oracleCompletionTableType(tab: QueryTab, metadataDbType: string, database: string, schema: string, tableName: string, catalog?: string): string | undefined {
-    if (metadataDbType !== "oracle" && metadataDbType !== "oceanbase-oracle" && metadataDbType !== "postgres") return undefined;
+    if (metadataDbType !== "oracle" && metadataDbType !== "oceanbase-oracle") return undefined;
     const resolvedSchema = schema.trim() || tab.schema?.trim();
     if (!resolvedSchema) return undefined;
-    const normalizeIdentifier = (value: string | undefined) => (metadataDbType === "postgres" ? value : value?.trim().toLowerCase()) ?? "";
+    const normalizeIdentifier = (value: string | undefined) => value?.trim().toLowerCase() ?? "";
     const targetName = normalizeIdentifier(tableName);
     const targetSchema = normalizeIdentifier(resolvedSchema);
     const targetCatalog = catalog?.trim() ? normalizeIdentifier(catalog) : undefined;
@@ -7479,13 +7479,6 @@ export const useQueryStore = defineStore("query", () => {
     if (matches.length !== 1) return undefined;
     const match = matches[0]!;
     return match.tableType?.trim() || match.type?.toUpperCase();
-  }
-
-  // Completion groups foreign tables under "table". Hints can rule out a
-  // locator, but only the relation probe or an exact catalog lookup can enable it.
-  function postgresNonBaseTableHint(type?: string): string | undefined {
-    const normalized = type?.trim().toUpperCase();
-    return normalized === "FOREIGN TABLE" || isViewTableType(normalized) ? normalized : undefined;
   }
 
   function canUseQueryKeylessRowPredicate(databaseType: DatabaseType, loaded: LoadedEditableSource): boolean {
@@ -7598,10 +7591,16 @@ export const useQueryStore = defineStore("query", () => {
     // Keep SQL Server writes unqualified unless the SELECT source explicitly
     // named a schema, so SELECT and UPDATE resolve the same object.
     const writeSchema = dbType === "sqlserver" && !source.schema ? undefined : metadataSchema || undefined;
-    const localTableType = oracleCompletionTableType(tab, metadataDbType, metadataDatabase, metadataSchema || (resolveInCurrentOceanbaseSchema ? tab.schema : undefined) || conn?.default_schema || "", metadataTableName, metadataCatalog);
-    const sameTable = metadataDbType === "postgres" ? tab.tableMeta?.tableName === metadataTableName && tab.tableMeta.database === metadataDatabase : tab.tableMeta?.tableName.toLowerCase() === metadataTableName.toLowerCase();
-    const tabTableType = sameTable && normalizeOptionalSchema(tab.tableMeta?.schema) === normalizeOptionalSchema(metadataSchema) ? tab.tableMeta?.tableType : undefined;
-    const knownTableType = metadataDbType === "postgres" ? (postgresNonBaseTableHint(tabTableType) ?? postgresNonBaseTableHint(localTableType)) : (localTableType ?? tabTableType);
+    // PostgreSQL relation types come from the shared metadata cache. A type
+    // copied from a completion entry or the previous result can survive the
+    // cache invalidation that follows DDL and skip the fresh catalog lookup.
+    let knownTableType: string | undefined;
+    if (metadataDbType !== "postgres") {
+      const localTableType = oracleCompletionTableType(tab, metadataDbType, metadataDatabase, metadataSchema || (resolveInCurrentOceanbaseSchema ? tab.schema : undefined) || conn?.default_schema || "", metadataTableName, metadataCatalog);
+      const sameTable = tab.tableMeta?.tableName.toLowerCase() === metadataTableName.toLowerCase();
+      const tabTableType = sameTable && normalizeOptionalSchema(tab.tableMeta?.schema) === normalizeOptionalSchema(metadataSchema) ? tab.tableMeta?.tableType : undefined;
+      knownTableType = localTableType ?? tabTableType;
+    }
     return {
       source: metadataSource,
       analysis: normalizeUppercaseFoldedQueryAnalysis(metadataDbType, cloneAnalysisForSource(analysis, metadataSource), metadataSchema || undefined, metadataTableName),

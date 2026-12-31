@@ -13494,6 +13494,11 @@ mod tests {
         check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=false", 0).await;
     }
 
+    #[tokio::test]
+    async fn mysql_proxy_explicit_reset_does_not_override_the_rejected_probe_fallback() {
+        check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=true", 1).await;
+    }
+
     async fn check_proxy_reset_attempts(version: &'static [u8], options: &str, expected_resets: usize) {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
@@ -13686,11 +13691,19 @@ mod tests {
         conn.query_drop("SELECT 1").await.expect("query succeeds after fallback");
         drop(conn);
         pool.disconnect().await.expect("pool disconnect succeeds");
-        server.abort();
 
         assert!(ignored_reset_cmds.load(AtomicOrdering::SeqCst) >= 1);
         assert!(accepted.load(AtomicOrdering::SeqCst) >= 2);
         assert!(started.elapsed() < Duration::from_secs(5), "fallback must finish before the overall connect timeout");
+
+        let probes = ignored_reset_cmds.load(AtomicOrdering::SeqCst);
+        let connections = accepted.load(AtomicOrdering::SeqCst);
+        let explicit = format!("{url}&reset_connection=false");
+        let pool = connect_with_ca_cert_and_pool_limit(&explicit, None, Duration::from_secs(5), 3).await.unwrap();
+        pool.disconnect().await.unwrap();
+        server.abort();
+        assert_eq!(ignored_reset_cmds.load(AtomicOrdering::SeqCst), probes);
+        assert_eq!(accepted.load(AtomicOrdering::SeqCst), connections + 1);
     }
 
     #[tokio::test]

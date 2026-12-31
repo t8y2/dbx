@@ -369,7 +369,7 @@ fn restore_physical_window_state<R: Runtime>(
     let restored_rect = if cfg!(target_os = "windows") {
         matching_monitor(persisted_rect, monitors)
             .or(fallback_monitor)
-            .map(|target| windows_window_rect(persisted_rect, stored, target))
+            .map(|target| windows_window_rect(persisted_rect, stored, target, scale_factor))
             .unwrap_or(saved_rect)
     } else {
         matching_monitor(saved_rect, monitors)
@@ -400,8 +400,8 @@ fn windows_window_rect(
     saved: PhysicalWindowRect,
     stored: Option<WindowGeometry>,
     monitor: MonitorRect,
+    initial_scale: f64,
 ) -> PhysicalWindowRect {
-    let scale = clean_scale_factor(monitor.scale_factor);
     let (width, height) = match stored.filter(WindowGeometry::is_usable).filter(|g| {
         (g.width * g.scale_factor).round() == f64::from(saved.width)
             && (g.height * g.scale_factor).round() == f64::from(saved.height)
@@ -411,9 +411,11 @@ fn windows_window_rect(
     }) {
         Some(g) => {
             let (width, height) = sane_logical_size(g.width, g.height);
+            let scale = clean_scale_factor(monitor.scale_factor);
             ((width * scale).round() as u32, (height * scale).round() as u32)
         }
-        None => sane_window_size((saved.width, saved.height), scale),
+        // Keep the physical restore policy for profiles without matching logical geometry.
+        None => sane_window_size((saved.width, saved.height), initial_scale),
     };
     let resized = PhysicalWindowRect { width, height, ..saved };
     corrected_window_rect(resized, monitor).unwrap_or(resized)

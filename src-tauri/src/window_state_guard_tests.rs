@@ -337,15 +337,18 @@ fn windows_restores_saved_logical_size_on_the_destination_monitor() {
     let external = rect(-1800, 50, 1600, 1000);
     let geometry = Some(WindowGeometry::from_reported(external, 1.0));
     let laptop = monitor(0, 0, 3200, 2000, 2.0);
-    let restored = crate::window_state_guard::windows_window_rect(external, geometry, laptop);
+    let restored = crate::window_state_guard::windows_window_rect(external, geometry, laptop, 1.0);
     assert_eq!(restored, rect(0, 0, 3200, 2000));
     let smaller = rect(-1800, 50, 1300, 900);
     let geometry = Some(WindowGeometry::from_reported(smaller, 1.0));
-    assert_eq!(crate::window_state_guard::windows_window_rect(smaller, geometry, laptop), rect(300, 50, 2600, 1800));
+    assert_eq!(
+        crate::window_state_guard::windows_window_rect(smaller, geometry, laptop, 1.0),
+        rect(300, 50, 2600, 1800)
+    );
     let laptop_rect = rect(50, 60, 2600, 1800);
     let geometry = Some(WindowGeometry::from_reported(laptop_rect, 2.0));
     assert_eq!(
-        crate::window_state_guard::windows_window_rect(laptop_rect, geometry, monitor(0, 0, 1920, 1080, 1.0)),
+        crate::window_state_guard::windows_window_rect(laptop_rect, geometry, monitor(0, 0, 1920, 1080, 1.0), 2.0),
         rect(50, 60, 1300, 900)
     );
 }
@@ -355,21 +358,21 @@ fn windows_preserves_pixel_origins_and_handles_fractional_scaling() {
     let saved = rect(-1920, 0, 1280, 800);
     let geometry = Some(WindowGeometry::from_reported(saved, 1.0));
     assert_eq!(
-        crate::window_state_guard::windows_window_rect(saved, geometry, monitor(-1920, 0, 1920, 1200, 1.25)),
+        crate::window_state_guard::windows_window_rect(saved, geometry, monitor(-1920, 0, 1920, 1200, 1.25), 1.0),
         rect(-1920, 0, 1600, 1000)
     );
     let small = monitor(0, 0, 1366, 768, 1.5);
-    assert_eq!(crate::window_state_guard::windows_window_rect(saved, geometry, small), rect(0, 0, 1366, 768));
+    assert_eq!(crate::window_state_guard::windows_window_rect(saved, geometry, small, 1.0), rect(0, 0, 1366, 768));
 }
 
 #[test]
 fn windows_does_not_apply_a_stale_or_invalid_geometry_to_a_newer_physical_size() {
-    let saved = rect(100, 100, 1900, 1400);
+    let saved = rect(100, 100, 1000, 700);
     let monitor = monitor(0, 0, 3200, 2000, 2.0);
     let mut stale = WindowGeometry::from_reported(rect(100, 100, 1800, 1300), 1.0);
     for geometry in [None, Some(stale)] {
-        assert_eq!(crate::window_state_guard::windows_window_rect(saved, geometry, monitor), saved);
+        assert_eq!(crate::window_state_guard::windows_window_rect(saved, geometry, monitor, 1.0), saved);
     }
     stale.scale_factor = f64::NAN;
-    assert_eq!(crate::window_state_guard::windows_window_rect(saved, Some(stale), monitor), saved);
+    assert_eq!(crate::window_state_guard::windows_window_rect(saved, Some(stale), monitor, 1.0), saved);
 }

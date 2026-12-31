@@ -4825,9 +4825,9 @@ impl AppState {
                     &url,
                     Some(&db_config.username),
                     Some(&db_config.password),
-                    db_config.ssl,
+                    Some(&db_config.ca_cert_path),
                     connect_timeout,
-                )
+                )?
                 .with_database(db_config.database.as_deref());
                 db::vector_driver::test_connection(&client, connect_timeout).await?;
                 PoolKind::VectorDb(client)

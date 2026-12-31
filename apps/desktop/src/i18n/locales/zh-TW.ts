@@ -1487,6 +1487,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "每次建立連線後執行的 SQL 語句，可用於工作階段設定，例如 SET ARITHABORT ON。",
     sqliteExtensionBrowse: "選擇 SQLite 擴充庫",
     user: "使用者名稱",
+    milvusApiKeyHint: "使用 API 金鑰時，請清空使用者名稱，並在密碼欄位輸入金鑰。",
     password: "密碼",
     dynamodbEndpoint: "Endpoint",
     dynamodbRegion: "區域",

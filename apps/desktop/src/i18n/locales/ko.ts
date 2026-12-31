@@ -1508,6 +1508,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "연결이 열릴 때마다 실행되는 SQL 구문입니다. SET ARITHABORT ON 과 같은 세션 설정에 사용할 수 있습니다.",
     sqliteExtensionBrowse: "SQLite 확장 선택",
     user: "사용자",
+    milvusApiKeyHint: "API 키를 사용하려면 사용자 이름을 지우고 비밀번호란에 키를 입력하세요.",
     password: "비밀번호",
     dynamodbEndpoint: "엔드포인트",
     dynamodbRegion: "리전",

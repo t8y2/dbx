@@ -992,6 +992,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "Bağlantı her açıldığında çalıştırılan SQL ifadeleri; SET ARITHABORT ON gibi oturum ayarları için kullanın.",
     sqliteExtensionBrowse: "SQLite uzantısı seçin",
     user: "Kullanıcı",
+    milvusApiKeyHint: "API anahtarı kullanmak için kullanıcı adını silin ve anahtarı parola alanına girin.",
     password: "Parola",
     dynamodbEndpoint: "Uç nokta",
     dynamodbRegion: "Bölge",

@@ -1510,6 +1510,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "Instruções SQL executadas sempre que a conexão é aberta; use-as para configurações de sessão como SET ARITHABORT ON.",
     sqliteExtensionBrowse: "Selecionar extensão SQLite",
     user: "Usuário",
+    milvusApiKeyHint: "Para usar uma chave de API, apague o nome de usuário e insira a chave no campo de senha.",
     password: "Senha",
     dynamodbEndpoint: "Endpoint",
     dynamodbRegion: "Região",

@@ -1349,6 +1349,7 @@ export default withEnglishFallback({
     initScriptHint: "Instructions SQL exécutées à chaque ouverture de la connexion (INSTALL/LOAD, SET, CREATE SECRET, ATTACH ...). Les bases de données attachées ici apparaissent dans la barre latérale.",
     sqliteExtensionBrowse: "Sélectionner une extension SQLite",
     user: "Utilisateur",
+    milvusApiKeyHint: "Pour utiliser une clé API, effacez le nom d’utilisateur et saisissez la clé dans le champ du mot de passe.",
     password: "Mot de passe",
     dynamodbEndpoint: "Point de terminaison",
     dynamodbRegion: "Région",

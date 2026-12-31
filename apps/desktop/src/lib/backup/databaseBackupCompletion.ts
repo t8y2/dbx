@@ -32,3 +32,8 @@ export function createBackupCompletionObserver(notify: (events: readonly BackupC
     }
   };
 }
+
+export function scheduledBackupNotices(events: readonly BackupCompletion[], windowKind: string, preference: string | null | undefined) {
+  if (windowKind !== "main" || preference !== "true") return [];
+  return events.filter((event) => event.trigger === "scheduled");
+}

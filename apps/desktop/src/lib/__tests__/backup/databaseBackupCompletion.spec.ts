@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createBackupCompletionObserver } from "../../backup/databaseBackupCompletion";
+import { createBackupCompletionObserver, scheduledBackupNotices } from "../../backup/databaseBackupCompletion";
 import type { DatabaseBackupRun } from "../../backup/scheduledDatabaseBackup";
 function run(id: string, status: DatabaseBackupRun["status"], source: DatabaseBackupRun["source"] = "scheduled"): DatabaseBackupRun {
   return { id, status, source, scheduleName: "Nightly", trigger: "scheduled", files: [], connectionId: "id", connectionName: "Test", startedAt: "2026-12-30T00:00:00Z", destinationDirectory: "private" };
@@ -24,4 +24,12 @@ it("isolates callback failure and does not redeliver a failed callback", () => {
   observe([run("a", "success")]);
   observe([run("a", "success")]);
   expect(error).toHaveBeenCalledOnce();
+});
+
+it("notifies only the main window about scheduled completions after explicit opt-in", () => {
+  const scheduled = { id: "daily", scheduleName: "nightly", trigger: "scheduled", status: "success", fileCount: 1 } as const;
+  const events = [scheduled, { ...scheduled, id: "manual", trigger: "manual" as const }];
+  for (const preference of [undefined, null, "false", "1"]) expect(scheduledBackupNotices(events, "main", preference)).toEqual([]);
+  expect(scheduledBackupNotices(events, "detached-tab", "true")).toEqual([]);
+  expect(scheduledBackupNotices(events, "main", "true")).toEqual([scheduled]);
 });

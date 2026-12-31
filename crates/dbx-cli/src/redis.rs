@@ -90,7 +90,33 @@ pub(super) async fn run(argv: &[String]) -> Result<String, (CliError, bool)> {
 }
 
 fn store_error() -> CliError {
-    CliError::new("CONNECTION_STORE_ERROR", "Cannot load DBX connections or permissions. Check dbx doctor.")
+    CliError::new("CONNECTION_STORE_ERROR", "Cannot load DBX connections. Check dbx doctor.")
+}
+
+fn policy_error(_: String) -> CliError {
+    CliError::new("CONNECTION_STORE_ERROR", "Cannot load DBX permissions or connection groups.")
+}
+
+fn command_error(error: String) -> CliError {
+    // Both driver details and Web error envelopes can contain keys, arguments or credentials.
+    // Only use known error tags to select a fixed message; never echo the source text.
+    let web = error
+        .strip_prefix("API request /api/redis/execute-command failed: 500 Internal Server Error ")
+        .and_then(|body| serde_json::from_str::<Value>(body).ok());
+    let message = web.as_ref().and_then(|body| body.get("detail")).and_then(Value::as_str).unwrap_or(&error);
+    let cause = message.strip_prefix("Redis connection failed: ").unwrap_or(message);
+    let tag = cause.split_once(':').map_or(cause, |(tag, _)| tag);
+    let hint = match tag.trim_matches('"') {
+        "WRONGTYPE" => "WRONGTYPE: check the key type with TYPE before reading it.",
+        "NOPERM" | "NoPerm" => "NOPERM: check Redis ACL permissions for this command and key.",
+        "NOAUTH" | "WRONGPASS" => "Redis authentication failed. Check the saved credentials.",
+        "CROSSSLOT" | "CrossSlot" => "CROSSSLOT: the keys must be in the same Redis cluster slot.",
+        _ if message.starts_with("Redis connection failed:") => {
+            "Redis connection failed. Check connectivity and credentials."
+        }
+        _ => "Redis command failed. Check the database, key type, arguments and permissions.",
+    };
+    CliError::new("REDIS_COMMAND_ERROR", hint)
 }
 
 fn database(connection: &ConnectionConfig, scope: &McpScope, requested: Option<u32>) -> Result<u32, CliError> {
@@ -162,8 +188,8 @@ async fn execute(backend: &dyn DbxBackend, request: &Request<'_>, scope: &McpSco
     let db = database(connection, scope, request.db)?;
     // The backend maps legacy policies to v2 losslessly. Projecting v2 back to
     // v1 would deny native dbIndex rules before Redis can resolve both aliases.
-    let access = backend.load_mcp_access_policy().await.map_err(|_| store_error())?;
-    let layout = backend.load_connection_group_layout().await.map_err(|_| store_error())?;
+    let access = backend.load_mcp_access_policy().await.map_err(policy_error)?;
+    let layout = backend.load_connection_group_layout().await.map_err(policy_error)?;
     let path = layout.connections.get(&connection.id);
     let groups = path.map(|p| p.ids.as_slice()).unwrap_or_default();
     if scope.schema.is_some()
@@ -196,12 +222,7 @@ async fn execute(backend: &dyn DbxBackend, request: &Request<'_>, scope: &McpSco
     let result = tokio::time::timeout(timeout, backend.execute_redis_command(connection, db, &command, false))
         .await
         .map_err(|_| CliError::new("REDIS_TIMEOUT", "Redis timed out. Verify any write before retrying."))?
-        .map_err(|_| {
-            CliError::new(
-                "REDIS_COMMAND_ERROR",
-                "Redis command failed. Check the database, key type, arguments and permissions.",
-            )
-        })?;
+        .map_err(command_error)?;
     Ok(format_reply(&name, db, result.value, request.json))
 }
 
@@ -327,6 +348,29 @@ mod tests {
             assert!(command_level(name, true).is_err(), "{name}");
         }
         assert_eq!(command_level("GET", false).unwrap(), McpAccessLevel::Read);
+    }
+
+    #[test]
+    fn backend_diagnostics_only_expose_fixed_hints() {
+        for (tag, expected) in [
+            ("\"WRONGTYPE\"", "WRONGTYPE"),
+            ("NoPerm", "NOPERM"),
+            ("CrossSlot", "CROSSSLOT"),
+            ("\"NOAUTH\"", "authentication"),
+            ("Redis connection failed", "connectivity"),
+            ("unknown", "Redis command failed"),
+        ] {
+            let detail = format!("{tag}: private-value");
+            let body = json!({"detail": detail});
+            for error in
+                [detail, format!("API request /api/redis/execute-command failed: 500 Internal Server Error {body}")]
+            {
+                let result = command_error(error);
+                assert_eq!(result.code, "REDIS_COMMAND_ERROR");
+                assert!(result.message.contains(expected));
+                assert!(!result.message.contains("private-value"));
+            }
+        }
     }
 
     #[test]

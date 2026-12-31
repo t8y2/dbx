@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ColumnInfo, IndexInfo, QueryTab } from "@/types/database";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
-import { canPreviewOracleTable, clearTableMetadataCache, getCachedTableMetadata } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewNativeTable, clearTableMetadataCache, getCachedTableMetadata } from "@/lib/metadata/tableMetadataCache";
 
 const mocks = vi.hoisted(() => ({
   generation: 1,
@@ -140,13 +140,13 @@ describe.each(Object.entries(openers))("Oracle %s", (_, open) => {
 
 it("keeps compatibility profiles, views, defaults and proxy dialects on the full load", () => {
   const oracle = { db_type: "oracle" };
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none")).toBe(true);
-  for (const driver_profile of ["oci", "oracle-legacy", "oracle-10g"]) expect(canPreviewOracleTable({ ...oracle, driver_profile }, "oracle", "TABLE", "none")).toBe(false);
-  expect(canPreviewOracleTable({ db_type: "jdbc" }, "oracle", "TABLE", "none")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "VIEW", "none")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "database")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", "ID=1")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", undefined, "ID DESC")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "none")).toBe(true);
+  for (const driver_profile of ["oci", "oracle-legacy", "oracle-10g"]) expect(canPreviewNativeTable({ ...oracle, driver_profile }, "oracle", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable({ db_type: "jdbc" }, "oracle", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "VIEW", "none")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "database")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "none", "ID=1")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "none", undefined, "ID DESC")).toBe(false);
 });
 
 describe.each(Object.entries(openers))("PostgreSQL %s", (_, open) => {

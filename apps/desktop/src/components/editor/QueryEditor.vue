@@ -3959,6 +3959,7 @@ defineExpose({
       ref="searchPanelRef"
       :view="view"
       :switch-to-results="resultSearchPeer"
+      find-history
       docked
       @open="
         gotoLinePanelRef?.closeGotoLine();

@@ -516,7 +516,8 @@ impl NacosOpenApiAdmin {
         if let Some(body) = body {
             req = req.json(body);
         }
-        req.send().await.map_err(|e| format!("Nacos request to {path} failed: {e}"))
+        // 没有收到 HTTP 响应时，端口和代理路径里的数字不能参与状态码判断。
+        req.send().await.map_err(|e| format!("Nacos request to {path} failed: {}", e.without_url()))
     }
 
     fn should_retry_without_context(&self, status: reqwest::StatusCode) -> bool {

@@ -384,6 +384,11 @@ function isOracleSafePropertyValue(value: string): boolean {
   return ORACLE_SAFE_PROPERTY_VALUE.test(value);
 }
 
+export function hasSapHanaDatabaseName(urlParams?: string): boolean {
+  // 与 Agent 保持一致，显式的 databaseName（包括空值）优先于数据库字段。
+  return /(?:^|[&;])databaseName=/i.test((urlParams ?? "").trim().replace(/^\?+/, ""));
+}
+
 function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, withCredentials: boolean): string | null | undefined {
   const host = config.host?.trim() ?? "";
   const rawParams = (config.url_params ?? "").trim();
@@ -446,8 +451,11 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
     }
     case "saphana": {
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
-      const query = joinNonEmpty("&", [database && `databaseName=${database}`, ...credentials, rawParams.replace(/^[?&]+/, "")]);
-      return `jdbc:sap://${formatHostForUrl(host)}${portPart}/${query ? `?${query}` : ""}`;
+      const raw = rawParams.replace(/^\?+/, "");
+      // Agent 用 NON_ALPHANUMERIC 编码字段值，用户已有的参数则保持原样。
+      const tenant = database && !hasSapHanaDatabaseName(raw) ? encodeURIComponent(database).replace(/[!~*'()._-]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`) : "";
+      const query = joinNonEmpty("&", [tenant && `databaseName=${tenant}`, ...credentials, raw]);
+      return `jdbc:sap://${formatHostForUrl(host)}${portPart}${query ? `/?${query}` : ""}`;
     }
     case "teradata": {
       const params = normalizeJdbcProperties(rawParams, "teradata");

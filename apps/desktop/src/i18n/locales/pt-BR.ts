@@ -1,4 +1,5 @@
 import { batchStructureRefreshPtBR as batchStructureRefresh } from "./batchStructureRefresh";
+import { redisTransferPtBR as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPastePtBR as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuPtBR as sidebarMenu } from "./sidebarMenuMessages";
@@ -312,9 +313,19 @@ export default withEnglishFallback({
       empty: "Nenhum rastreamento coletado.",
     },
     log: { status: "Status", time: "Hora", message: "Resultado", empty: "Nenhuma atividade de depuração" },
-    cursorNotOpen: "O cursor não foi aberto quando o procedimento retornou.",
-    cursorEmpty: "O cursor não retornou nenhuma linha.",
-    outcome: { title: "Parâmetros OUT / valor de retorno", name: "Nome", mode: "Modo", type: "Tipo", value: "Valor", returnLabel: "RETURN", copy: "Copiar valor", copyAll: "Copiar tudo", empty: "Os parâmetros OUT / IN OUT disponíveis e o valor de retorno aparecem após a execução." },
+    outcome: {
+      title: "Parâmetros OUT / valor de retorno",
+      name: "Nome",
+      mode: "Modo",
+      type: "Tipo",
+      value: "Valor",
+      returnLabel: "RETURN",
+      cursorNotOpen: "O cursor não foi aberto quando o procedimento retornou.",
+      cursorEmpty: "O cursor não retornou nenhuma linha.",
+      copy: "Copiar valor",
+      copyAll: "Copiar tudo",
+      empty: "Os parâmetros OUT / IN OUT disponíveis e o valor de retorno aparecem após a execução.",
+    },
   },
   objectDependencies: {
     dependencies: "Dependências",
@@ -580,6 +591,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "Base",
@@ -1535,6 +1547,7 @@ export default withEnglishFallback({
     promptPasswordCancel: "Cancelar",
     promptRememberPassword: "Lembrar senha",
     rememberPasswordSaveFailed: "Conectado, mas o DBX não conseguiu lembrar a senha: {message}",
+    oceanbaseLoginUsernameHint: "Nome de usuário para login: {username}",
     mysqlMissingPasswordHint: "Nenhuma senha do banco de dados foi enviada. Digite a senha e tente novamente.",
     database: "Banco de dados",
     sapHanaTenant: "Banco do locatário",
@@ -2186,6 +2199,8 @@ export default withEnglishFallback({
     mqBootstrapServersPlaceholder: "127.0.0.1:9092",
     mqKafkaConnectionSource: "Origem da conexão",
     mqKafkaConnectionSourceBootstrap: "Bootstrap Servers",
+    mqKafkaUseBootstrapForBrokers: "Usar endereço de bootstrap para conexões com brokers",
+    mqKafkaUseBootstrapForBrokersHint: "Para um único broker acessado por encaminhamento de porta ou NAT. Informe um endereço de bootstrap que aponte diretamente para esse broker.",
     mqKafkaConnectionSourceZooKeeper: "ZooKeeper (Kafka 1.x)",
     mqKafkaZooKeeperServers: "Servidores ZooKeeper",
     mqKafkaZooKeeperServersPlaceholder: "zk1:2181,zk2:2181/kafka",
@@ -3081,6 +3096,9 @@ export default withEnglishFallback({
     line: "Linha",
     bar: "Barra",
     pie: "Pizza",
+    groupBy: "Agrupar por coluna",
+    noGrouping: "Sem agrupamento",
+    groupLimit: "Os grupos e as colunas Y geram mais de {max} séries. Reduza o número de grupos ou de colunas Y.",
     noNumericData: "Nenhum dado numérico disponível para gerar o gráfico",
     showLabels: "Mostrar valores",
     xAxisType: "Tipo do eixo X",
@@ -3859,6 +3877,7 @@ export default withEnglishFallback({
     detailSearchNoMatch: "Nenhuma correspondência",
     rawValue: "Valor Bruto",
     largeValuePreviewHint: "Visualizando os primeiros {count} caracteres. A cópia ainda usa o valor completo.",
+    viewFullTextValue: "Visualizar texto completo",
     largeValueRowUnavailable: "Não foi possível localizar a linha no banco de dados. A operação foi cancelada sem usar o valor de visualização.",
     largeValueColumnUnavailable: "Não foi possível localizar a coluna de origem deste valor grande.",
     largeValueLoadFailed: "Falha ao carregar o valor completo do campo grande.",
@@ -4577,6 +4596,7 @@ export default withEnglishFallback({
     searchHistory: "Histórico de pesquisa",
     searchHistoryEmpty: "Nenhum histórico de pesquisa",
     clearSearchHistory: "Limpar histórico de pesquisa",
+    x11ClipboardTextTooLarge: "O texto excede o limite de tamanho da área de transferência do X11. Em vez disso, exporte os dados para um arquivo.",
   },
   dateTimePicker: {
     inputPlaceholder: "AAAA-MM-DD HH:mm:ss",
@@ -9000,6 +9020,8 @@ export default withEnglishFallback({
     clearHistory: "Limpar histórico",
     useRawForAll: "Usar SQL bruto para todos",
     ignore: "Ignorar",
+    requestPending: "Já existe uma solicitação de parâmetros pendente. Execute-a ou cancele-a antes de executar outra consulta.",
+    targetChanged: "A conexão ou o banco de dados mudou enquanto os parâmetros estavam pendentes; por isso, a solicitação foi cancelada. Execute a consulta novamente.",
     kind: {
       string: "Texto",
       number: "Número",
@@ -9145,6 +9167,7 @@ export default withEnglishFallback({
     autoCloseOnStart: "Fechar esta janela ao iniciar a transferência",
     startConfirmTitle: "Confirmar transferência",
     startConfirmMessage: "{count} objetos selecionados de {source} serão transferidos para {target}. Iniciar agora?",
+    postgresSourceSnapshotWarning: "Esta transferência não compartilha um snapshot de transação da origem entre as tabelas. Se a origem mudar durante a transferência, as tabelas ou páginas podem refletir diferentes momentos de commit.",
     cancel: "Cancelar",
     progress: "Transferindo...",
     transferring: "Transferindo {table}...",
@@ -12435,6 +12458,10 @@ export default withEnglishFallback({
     tabGroupRowsDescription: "Aplica-se apenas a uma barra de abas no topo ou na base com agrupamento ativado: os grupos ocupam uma linha própria e as abas do grupo selecionado aparecem na linha seguinte.",
     linuxFloatingFrame: "Efeito de transparência da janela",
     linuxFloatingFrameDescription: "Ativa automaticamente bordas transparentes em desktops compatíveis. Pode ser desativado se a janela piscar; entra em vigor após aplicar e reiniciar o DBX. As configurações de variáveis de ambiente têm prioridade.",
+    linuxFloatingFrameUnavailableDmabuf: "Indisponível nesta sessão (a janela permanece opaca): o renderizador DMABuf do WebKitGTK está desativado (por exemplo, pelo AppImage, por uma solução alternativa de compatibilidade de GPU ou por WEBKIT_DISABLE_DMABUF_RENDERER).",
+    linuxFloatingFrameUnavailableNoCompositing: "Indisponível nesta sessão (a janela permanece opaca): nenhum compositor de janelas foi detectado.",
+    linuxFloatingFrameUnavailableEnvDisabled: "Indisponível nesta sessão (a janela permanece opaca): desativado por DBX_LINUX_FLOATING_FRAME=0.",
+    linuxFloatingFrameUnavailableUnsupportedSession: "Indisponível nesta sessão (a janela permanece opaca): a transparência automática requer uma sessão GNOME Wayland.",
     shortcutExecuteAllSql: "Executar todo o SQL",
     showConnectionGroupPath: "Mostrar caminho completo do grupo da conexão de consulta",
     snippetCompletionSingleLine: "Inserir snippets de conclusão em linha única",
@@ -13709,6 +13736,10 @@ export default withEnglishFallback({
     timeOrder: "Ordem temporal",
     newestFirst: "Mais recentes primeiro",
     oldestFirst: "Mais antigas primeiro",
+    kafkaValue: "Valor",
+    kafkaTimestampColumn: "Data/hora",
+    kafkaRaw: "Bruto",
+    kafkaResizePreview: "Redimensionar pré-visualização da mensagem",
     kafkaLatestHint: "Lê até N candidatos por partição e seleciona as N mensagens mais recentes do tópico por data e hora.",
     kafkaEarliestHint: "Lê a partir da primeira mensagem disponível de cada partição selecionada.",
     kafkaOffsetHint: "Lê a partir do offset informado na partição escolhida, ou em todas se deixada vazia.",

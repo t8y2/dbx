@@ -9862,7 +9862,12 @@ mod tests {
             assert!(sql.contains(catalog), "runtime dependency catalog {catalog}: {sql}");
         }
         assert!(sql.contains("fkc.referenced_object_id = @dbx_object_id"), "inbound FK predicate: {sql}");
-        assert!(sql.contains("THEN N''PRIMARY KEY '' ELSE N''UNIQUE '' END"), "preserve key object type: {sql}");
+        // Both the single-statement wrapper and version selector quote the dependency SQL.
+        assert!(
+            sql.contains("THEN N''''PRIMARY KEY '''' ELSE N''''UNIQUE '''' END"),
+            "preserve key object type: {sql}"
+        );
+        assert!(sql.contains("EXEC sys.sp_executesql @dbx_batch"), "execute the selected version: {sql}");
         assert!(sql.contains("ALTER COLUMN [amount] bigint NOT NULL"), "column alter: {sql}");
         assert!(!sql.contains("idx_events_amount"), "dependency names must come from the live target catalog: {sql}");
         assert!(!sql.contains("fk_events_parent"), "dependency names must come from the live target catalog: {sql}");

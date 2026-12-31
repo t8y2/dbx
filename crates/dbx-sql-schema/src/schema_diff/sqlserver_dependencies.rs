@@ -7,11 +7,7 @@
 //! dropping anything, performs the caller-provided alteration, and restores
 //! the objects in dependency order.
 
-const DEPENDENCY_CAPTURE_AND_DROP_SQL: &str = r#"
-DECLARE @dbx_qualified_table nvarchar(517);
-SET @dbx_qualified_table =
-    QUOTENAME(OBJECT_SCHEMA_NAME(@dbx_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(@dbx_object_id));
-
+const UNSUPPORTED_INDEX_CHECK: &str = r#"
 DECLARE @dbx_unsupported_index sysname;
 SELECT TOP (1) @dbx_unsupported_index = idx.name
 FROM sys.indexes AS idx
@@ -33,8 +29,9 @@ BEGIN
     SET @dbx_unsupported_index_message =
         N'DBX cannot safely preserve affected SQL Server index ' + QUOTENAME(@dbx_unsupported_index) +
         N' because its index type is not a supported rowstore type.';
-    RAISERROR (N'%s', 16, 1, @dbx_unsupported_index_message);
-    RETURN;
+"#;
+
+const PARTITION_COLUMN_CHECK: &str = r#"
 END;
 
 IF EXISTS (
@@ -61,8 +58,9 @@ IF EXISTS (
       )
 )
 BEGIN
-    RAISERROR (N'DBX could not resolve the partition column for an affected SQL Server index.', 16, 1);
-    RETURN;
+"#;
+
+const START_DEPENDENCY_CAPTURE: &str = r#"
 END;
 
 DECLARE @dbx_started_transaction bit;
@@ -82,33 +80,30 @@ BEGIN TRY
         SET @dbx_has_savepoint = 1;
     END;
 
-    -- Filtered indexes and sys.sql_expression_dependencies appeared in
-    -- SQL Server 2008. Compile those catalog references only on that path.
     DECLARE @dbx_filters TABLE (kind char(1), id int, filter_sql nvarchar(max) NOT NULL);
     DECLARE @dbx_checks TABLE (constraint_id int);
-    IF CONVERT(int, PARSENAME(CONVERT(varchar(128), SERVERPROPERTY('ProductVersion')), 4)) = 9
-    BEGIN
-        INSERT INTO @dbx_checks
-        SELECT sd.object_id FROM sys.sql_dependencies AS sd
-        WHERE sd.referenced_major_id = @dbx_object_id AND sd.referenced_minor_id = @dbx_column_id;
-    END
-    ELSE
-    BEGIN
-        INSERT INTO @dbx_checks
-        EXEC sys.sp_executesql
-            N'SELECT sed.referencing_id FROM sys.sql_expression_dependencies AS sed
-              WHERE sed.referenced_id = @object_id AND sed.referenced_minor_id = @column_id',
-            N'@object_id int, @column_id int', @dbx_object_id, @dbx_column_id;
-        INSERT INTO @dbx_filters
-        EXEC sys.sp_executesql
-            N'SELECT ''I'', idx.index_id, idx.filter_definition FROM sys.indexes AS idx
-              WHERE idx.object_id = @object_id AND idx.has_filter = 1
-              UNION ALL
-              SELECT ''S'', stats.stats_id, stats.filter_definition FROM sys.stats AS stats
-              WHERE stats.object_id = @object_id AND stats.has_filter = 1',
-            N'@object_id int', @dbx_object_id;
-    END;
+"#;
 
+const CATALOG_2005: &str = r#"
+    INSERT INTO @dbx_checks
+    SELECT sd.object_id FROM sys.sql_dependencies AS sd
+    WHERE sd.referenced_major_id = @dbx_object_id AND sd.referenced_minor_id = @dbx_column_id;
+"#;
+
+// Filtered indexes and sys.sql_expression_dependencies appeared in SQL Server 2008.
+const CATALOG_2008_AND_LATER: &str = r#"
+    INSERT INTO @dbx_checks
+    SELECT sed.referencing_id FROM sys.sql_expression_dependencies AS sed
+    WHERE sed.referenced_id = @dbx_object_id AND sed.referenced_minor_id = @dbx_column_id;
+    INSERT INTO @dbx_filters
+    SELECT 'I', idx.index_id, idx.filter_definition FROM sys.indexes AS idx
+    WHERE idx.object_id = @dbx_object_id AND idx.has_filter = 1
+    UNION ALL
+    SELECT 'S', stats.stats_id, stats.filter_definition FROM sys.stats AS stats
+    WHERE stats.object_id = @dbx_object_id AND stats.has_filter = 1;
+"#;
+
+const DEPENDENCY_CAPTURE_AND_DROP_SQL: &str = r#"
     DECLARE @dbx_dependencies TABLE (
         dependency_id int IDENTITY(1, 1) NOT NULL,
         drop_order tinyint NOT NULL,
@@ -118,15 +113,15 @@ BEGIN TRY
     );
 
     -- Foreign keys are captured first and dropped before key constraints.  The
-    -- filter_sql covers outgoing, inbound, composite, and self-referencing FKs.
+    -- predicate covers outgoing, inbound, composite, and self-referencing FKs.
     INSERT INTO @dbx_dependencies (drop_order, create_order, drop_sql, create_sql)
     SELECT
         10,
         50,
-        N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.' +
-            QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(fk.name) + N';',
-        N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.' +
-            QUOTENAME(OBJECT_NAME(fk.parent_object_id)) +
+        N'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(parent_obj.schema_id)) + N'.' +
+            QUOTENAME(parent_obj.name) + N' DROP CONSTRAINT ' + QUOTENAME(fk.name) + N';',
+        N'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(parent_obj.schema_id)) + N'.' +
+            QUOTENAME(parent_obj.name) +
             CASE WHEN fk.is_not_trusted = 1 THEN N' WITH NOCHECK' ELSE N' WITH CHECK' END +
             N' ADD CONSTRAINT ' + QUOTENAME(fk.name) + N' FOREIGN KEY (' +
             STUFF((
@@ -139,8 +134,8 @@ BEGIN TRY
                 ORDER BY fkc.constraint_column_id
                 FOR XML PATH(''), TYPE
             ).value('.', 'nvarchar(max)'), 1, 2, N'') + N') REFERENCES ' +
-            QUOTENAME(OBJECT_SCHEMA_NAME(fk.referenced_object_id)) + N'.' +
-            QUOTENAME(OBJECT_NAME(fk.referenced_object_id)) + N' (' +
+            QUOTENAME(SCHEMA_NAME(referenced_obj.schema_id)) + N'.' +
+            QUOTENAME(referenced_obj.name) + N' (' +
             STUFF((
                 SELECT N', ' + QUOTENAME(referenced_column.name)
                 FROM sys.foreign_key_columns AS fkc
@@ -156,11 +151,15 @@ BEGIN TRY
             CASE WHEN fk.update_referential_action_desc = N'NO_ACTION' THEN N''
                  ELSE N' ON UPDATE ' + REPLACE(fk.update_referential_action_desc, N'_', N' ') END +
             CASE WHEN fk.is_not_for_replication = 1 THEN N' NOT FOR REPLICATION' ELSE N'' END + N'; ' +
-            N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.' +
-            QUOTENAME(OBJECT_NAME(fk.parent_object_id)) +
+            N'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(parent_obj.schema_id)) + N'.' +
+            QUOTENAME(parent_obj.name) +
             CASE WHEN fk.is_disabled = 1 THEN N' NOCHECK' ELSE N' CHECK' END +
             N' CONSTRAINT ' + QUOTENAME(fk.name) + N';'
     FROM sys.foreign_keys AS fk
+    -- Keep unresolved dependencies in the snapshot. Its NOT NULL columns
+    -- abort the operation before dropping anything if a name is inaccessible.
+    LEFT JOIN sys.objects AS parent_obj ON parent_obj.object_id = fk.parent_object_id
+    LEFT JOIN sys.objects AS referenced_obj ON referenced_obj.object_id = fk.referenced_object_id
     WHERE EXISTS (
         SELECT 1
         FROM sys.foreign_key_columns AS fkc
@@ -427,66 +426,149 @@ BEGIN CATCH
     ELSE IF @dbx_has_savepoint = 1 AND XACT_STATE() = 1
         ROLLBACK TRANSACTION dbx_alter_column_dependencies;
 
-    DECLARE @dbx_error_message nvarchar(4000);
+"#;
+
+const LEGACY_RETHROW: &str = r#"    DECLARE @dbx_error_message nvarchar(4000);
     SET @dbx_error_message = ERROR_MESSAGE();
     RAISERROR (N'%s', 16, 1, @dbx_error_message);
-    RETURN;
-END CATCH;
-"#;
+    RETURN;"#;
 
 fn escape_tsql_string_literal(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// Build one executable T-SQL batch that preserves live dependencies around an
-/// `ALTER COLUMN` operation.
-///
-/// `table` is the already-quoted target table name used by generated DDL (for
-/// example `[dbo].[orders]`). `column_name` is the unquoted catalog name.
-/// `alter_batch` may contain more than one statement, such as the existing
-/// default-constraint preservation batch followed by `ALTER COLUMN`.
-pub(super) fn build_dependency_aware_alter_column_batch(table: &str, column_name: &str, alter_batch: &str) -> String {
-    let table_literal = escape_tsql_string_literal(table);
-    let column_literal = escape_tsql_string_literal(column_name);
-    let alter_batch = alter_batch.trim();
+enum BatchPart<'a> {
+    Sql(&'a str),
+    // Minimum server major version, supported syntax, fallback syntax.
+    Since(u8, &'a str, &'a str),
+}
 
-    let mut batch = String::with_capacity(
-        DEPENDENCY_CAPTURE_AND_DROP_SQL.len() + DEPENDENCY_RECREATE_AND_FINISH_SQL.len() + alter_batch.len() + 512,
+const SESSION_OPTIONS: &str = "SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET ARITHABORT ON;
+SET NUMERIC_ROUNDABORT OFF;
+";
+
+/// Offline schema plans do not know the target version. Have the target
+/// select the syntax *before* parsing the dependency batch. Even unreachable
+/// THROW statements fail to parse on 2005/2008, and executing just THROW in
+/// a nested batch would lose the original CATCH scope on 2012+.
+fn render_for_target(parts: &[BatchPart<'_>]) -> String {
+    use std::fmt::Write;
+
+    let mut sql = SESSION_OPTIONS.to_owned();
+    // Parse the first component like the driver, regardless of the number of
+    // version components. An unknown version cannot safely omit index filters.
+    // Seed the concatenation with MAX to avoid truncation at 4000 characters.
+    sql.push_str(
+        "DECLARE @dbx_version varchar(128), @dbx_major int;\n\
+         SET @dbx_version = CONVERT(varchar(128), SERVERPROPERTY('ProductVersion'));\n\
+         SET @dbx_major = CONVERT(int, LEFT(@dbx_version, CHARINDEX('.', @dbx_version + '.') - 1));\n\
+         IF @dbx_major IS NULL OR @dbx_major < 9\nBEGIN\n    RAISERROR (N'DBX requires SQL Server 2005 or later for ALTER COLUMN.', 16, 1);\n    RETURN;\nEND;\n\
+         DECLARE @dbx_batch nvarchar(max);\n\
+         SET @dbx_batch = CAST(N'' AS nvarchar(max))",
     );
-    batch.push_str(
-        "SET ANSI_NULLS ON;\n\
-         SET QUOTED_IDENTIFIER ON;\n\
-         SET ANSI_PADDING ON;\n\
-         SET ANSI_WARNINGS ON;\n\
-         SET CONCAT_NULL_YIELDS_NULL ON;\n\
-         SET ARITHABORT ON;\n\
-         SET NUMERIC_ROUNDABORT OFF;\n\
-         DECLARE @dbx_object_id int;\nSET @dbx_object_id = OBJECT_ID(N'",
-    );
-    batch.push_str(&table_literal);
-    batch.push_str("');\nDECLARE @dbx_column_id int;\nSET @dbx_column_id = COLUMNPROPERTY(@dbx_object_id, N'");
-    batch.push_str(&column_literal);
-    batch.push_str("', 'ColumnId');\nIF @dbx_object_id IS NULL OR @dbx_column_id IS NULL\n");
-    batch.push_str("BEGIN\n    RAISERROR (N'DBX could not resolve the SQL Server column before ALTER COLUMN.', 16, 1);\n    RETURN;\nEND;\n");
-    batch.push_str(DEPENDENCY_CAPTURE_AND_DROP_SQL);
-    batch.push('\n');
-    batch.push_str("    ");
-    batch.push_str(alter_batch);
-    if !alter_batch.ends_with(';') {
-        batch.push(';');
+    for part in parts {
+        match part {
+            BatchPart::Sql(text) => write!(sql, "\n + N'{}'", escape_tsql_string_literal(text)),
+            BatchPart::Since(major, supported, fallback) => write!(
+                sql,
+                "\n + CASE WHEN @dbx_major >= {major} THEN N'{}' ELSE N'{}' END",
+                escape_tsql_string_literal(supported),
+                escape_tsql_string_literal(fallback)
+            ),
+        }
+        .unwrap();
     }
-    batch.push('\n');
-    batch.push_str(DEPENDENCY_RECREATE_AND_FINISH_SQL);
-    batch
+    sql.push_str(";\nEXEC sys.sp_executesql @dbx_batch;");
+    sql
+}
+
+/// Build one executable T-SQL batch that preserves live dependencies around an
+/// `ALTER COLUMN` operation. Keep caller-supplied SQL separate from the version
+/// choices so literals and delimited identifiers are never rewritten.
+pub(super) fn build_dependency_aware_alter_column_batch(table: &str, column_name: &str, alter_batch: &str) -> String {
+    dependency_batch(table, column_name, alter_batch, render_for_target)
+}
+
+fn dependency_batch(
+    table: &str,
+    column_name: &str,
+    alter_batch: &str,
+    render: impl FnOnce(&[BatchPart<'_>]) -> String,
+) -> String {
+    use BatchPart::{Since, Sql};
+
+    // OBJECT_SCHEMA_NAME was added in SQL Server 2005 SP2. Use the catalog
+    // and SCHEMA_NAME for the target and both ends of foreign keys on RTM too.
+    let resolve = format!(
+        "DECLARE @dbx_object_id int;\nSET @dbx_object_id = OBJECT_ID(N'{}');\n\
+         DECLARE @dbx_column_id int;\nSET @dbx_column_id = COLUMNPROPERTY(@dbx_object_id, N'{}', 'ColumnId');\n\
+         DECLARE @dbx_qualified_table nvarchar(517);\n\
+         SELECT @dbx_qualified_table = QUOTENAME(SCHEMA_NAME(obj.schema_id)) + N'.' + QUOTENAME(obj.name)\n\
+         FROM sys.objects AS obj WHERE obj.object_id = @dbx_object_id;\n\
+         IF @dbx_qualified_table IS NULL OR @dbx_column_id IS NULL\nBEGIN\n",
+        escape_tsql_string_literal(table),
+        escape_tsql_string_literal(column_name)
+    );
+    let alter_batch = alter_batch.trim();
+    let terminator = if alter_batch.ends_with(';') { "" } else { ";" };
+    render(&[
+        Sql(&resolve),
+        Since(
+            11,
+            "    ;THROW 50000, 'DBX could not resolve the SQL Server column before ALTER COLUMN.', 1;",
+            "    RAISERROR (N'DBX could not resolve the SQL Server column before ALTER COLUMN.', 16, 1);\n    RETURN;",
+        ),
+        Sql("\nEND;\n"),
+        Sql(UNSUPPORTED_INDEX_CHECK),
+        Since(
+            11,
+            // THROW reserves %, while legacy RAISERROR receives the name as data via %s.
+            "    SET @dbx_unsupported_index_message = REPLACE(@dbx_unsupported_index_message, N'%', N'%%');\n    THROW 50001, @dbx_unsupported_index_message, 1;",
+            "    RAISERROR (N'%s', 16, 1, @dbx_unsupported_index_message);\n    RETURN;",
+        ),
+        Sql(PARTITION_COLUMN_CHECK),
+        Since(
+            11,
+            "    ;THROW 50002, 'DBX could not resolve the partition column for an affected SQL Server index.', 1;",
+            "    RAISERROR (N'DBX could not resolve the partition column for an affected SQL Server index.', 16, 1);\n    RETURN;",
+        ),
+        Sql(START_DEPENDENCY_CAPTURE),
+        Since(10, CATALOG_2008_AND_LATER, CATALOG_2005),
+        Sql(DEPENDENCY_CAPTURE_AND_DROP_SQL),
+        Sql(&format!("\n    {alter_batch}{terminator}\n")),
+        Sql(DEPENDENCY_RECREATE_AND_FINISH_SQL),
+        Since(11, "    THROW;", LEGACY_RETHROW),
+        Sql("\nEND CATCH;\n"),
+    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn for_version(major: u8, table: &str, column: &str, alter: &str) -> String {
+        dependency_batch(table, column, alter, |parts| {
+            let mut sql = SESSION_OPTIONS.to_owned();
+            for part in parts {
+                sql.push_str(match part {
+                    BatchPart::Sql(text) => text,
+                    BatchPart::Since(min, supported, _) if major >= *min => supported,
+                    BatchPart::Since(_, _, fallback) => fallback,
+                });
+            }
+            sql
+        })
+    }
+
     #[test]
     fn dependency_batch_escapes_catalog_literals_and_keeps_alter_sql() {
-        let sql = build_dependency_aware_alter_column_batch(
+        let sql = for_version(
+            16,
             "[odd].[O'Brien]",
             "amount's value",
             "ALTER TABLE [odd].[O'Brien] ALTER COLUMN [amount's value] bigint NULL;",
@@ -499,7 +581,8 @@ mod tests {
 
     #[test]
     fn dependency_batch_covers_every_supported_dependency_kind() {
-        let sql = build_dependency_aware_alter_column_batch(
+        let sql = for_version(
+            16,
             "[dbo].[orders]",
             "amount",
             "ALTER TABLE [dbo].[orders] ALTER COLUMN [amount] bigint NOT NULL;",
@@ -538,16 +621,15 @@ mod tests {
 
     #[test]
     fn dependency_batch_rejects_unsupported_indexes_before_dropping_anything() {
-        let sql = build_dependency_aware_alter_column_batch(
+        let sql = for_version(
+            16,
             "[dbo].[events]",
             "payload",
             "ALTER TABLE [dbo].[events] ALTER COLUMN [payload] varbinary(max) NULL;",
         );
 
         let guard = sql.find("idx.type NOT IN (1, 2)").expect("unsupported-index guard");
-        let rejection = sql
-            .find("RAISERROR (N'%s', 16, 1, @dbx_unsupported_index_message);\n    RETURN;")
-            .expect("unsupported-index error and abort");
+        let rejection = sql.find("THROW 50001, @dbx_unsupported_index_message, 1;").expect("unsupported-index error");
         let drop_cursor = sql.find("dbx_dependency_drop_cursor CURSOR").expect("drop cursor");
         assert!(guard < rejection && rejection < drop_cursor, "guard must run before every dependency drop: {sql}");
     }
@@ -555,7 +637,7 @@ mod tests {
     #[test]
     fn dependency_batch_is_atomic_and_recreates_after_the_alter() {
         let alter = "ALTER TABLE [dbo].[metrics] ALTER COLUMN [value] decimal(18,2) NOT NULL;";
-        let sql = build_dependency_aware_alter_column_batch("[dbo].[metrics]", "value", alter);
+        let sql = for_version(16, "[dbo].[metrics]", "value", alter);
 
         let drop_cursor = sql.find("dbx_dependency_drop_cursor CURSOR").expect("drop cursor");
         let alter_position = sql.find(alter).expect("alter statement");
@@ -566,35 +648,61 @@ mod tests {
         assert!(sql.contains("SAVE TRANSACTION dbx_alter_column_dependencies"), "{sql}");
         assert!(sql.contains("ROLLBACK TRANSACTION dbx_alter_column_dependencies"), "{sql}");
         assert!(sql.contains("IF @dbx_started_transaction = 1\n        COMMIT TRANSACTION"), "{sql}");
-        assert!(sql.contains("RAISERROR (N'%s', 16, 1, @dbx_error_message);\n    RETURN;\nEND CATCH"), "{sql}");
-        assert!(sql.find("ROLLBACK TRANSACTION;") < sql.find("SET @dbx_error_message = ERROR_MESSAGE();"));
+        assert!(sql.contains("THROW;\nEND CATCH"), "{sql}");
+        assert!(sql.find("ROLLBACK TRANSACTION;") < sql.find("THROW;"));
     }
 
     #[test]
-    fn legacy_dependency_batch_avoids_modern_syntax_and_isolates_new_catalog_columns() {
-        let sql = build_dependency_aware_alter_column_batch(
-            "[db].[t]",
-            "col%1",
-            "ALTER TABLE [db].[t] ALTER COLUMN [col%1] int NULL",
-        );
-        assert!(!sql.contains("THROW"), "{sql}");
-        assert!(!sql.lines().any(|line| line.trim_start().starts_with("DECLARE @") && line.contains(" = ")));
-        assert_eq!(sql.matches("RAISERROR (").count(), 4);
-        assert_eq!(sql.matches("RETURN;").count(), 4);
-        assert!(sql.contains("SERVERPROPERTY('ProductVersion')), 4)) = 9"));
-        assert!(sql.contains("sys.sql_dependencies AS sd"));
-        assert!(sql.contains("N'SELECT ''I'', idx.index_id, idx.filter_definition"));
-        assert!(sql.contains("kind = 'S' AND id = stats.stats_id"));
-        assert!(sql.contains("kind = 'I' AND id = idx.index_id"));
+    fn error_syntax_and_catalogs_follow_independent_version_boundaries() {
+        for major in [9, 10, 11, 16] {
+            let sql = for_version(major, "[db].[t]", "col%1", "ALTER TABLE [db].[t] ALTER COLUMN [col%1] int NULL");
+            let catch = sql.split_once("BEGIN CATCH").unwrap().1;
+            assert!(!sql.contains("OBJECT_SCHEMA_NAME("));
+            assert!(sql.contains("QUOTENAME(SCHEMA_NAME(obj.schema_id))"));
+            assert!(sql.contains("LEFT JOIN sys.objects AS parent_obj ON parent_obj.object_id = fk.parent_object_id"));
+            assert!(sql.contains(
+                "LEFT JOIN sys.objects AS referenced_obj ON referenced_obj.object_id = fk.referenced_object_id"
+            ));
+            assert_eq!(sql.contains("REPLACE(@dbx_unsupported_index_message, N'%', N'%%')"), major >= 11);
+            assert_eq!(sql.contains("sys.sql_dependencies AS sd"), major == 9);
+            assert_eq!(sql.contains("sys.sql_expression_dependencies"), major >= 10);
+            assert_eq!(sql.contains("idx.filter_definition"), major >= 10);
+            assert_eq!(sql.contains("stats.has_filter"), major >= 10);
+            if major < 11 {
+                assert!(!sql.contains("THROW"), "{sql}");
+                assert!(!sql.lines().any(|line| line.trim_start().starts_with("DECLARE @") && line.contains(" = ")));
+                assert_eq!(sql.matches("RAISERROR (").count(), 4);
+                assert_eq!(sql.matches("RETURN;").count(), 4);
+                assert!(catch.ends_with("RAISERROR (N'%s', 16, 1, @dbx_error_message);\n    RETURN;\nEND CATCH;\n"));
+            } else {
+                for number in 50000..=50002 {
+                    assert!(sql.contains(&format!("THROW {number},")));
+                }
+                assert!(!sql.contains("RAISERROR"));
+                assert!(catch.ends_with("    THROW;\nEND CATCH;\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn version_selection_wraps_the_whole_batch_and_quotes_the_alter_only_once() {
+        let alter = "ALTER TABLE [t] ADD DEFAULT (N'it''s 100%') FOR [x]";
+        let sql = build_dependency_aware_alter_column_batch("[t]", "x", alter);
+        assert!(sql.contains("SERVERPROPERTY('ProductVersion')"));
+        assert!(sql.contains("LEFT(@dbx_version, CHARINDEX('.', @dbx_version + '.') - 1)"));
+        assert!(sql.contains("IF @dbx_major IS NULL OR @dbx_major < 9"));
+        assert!(sql.contains("SET @dbx_batch = CAST(N'' AS nvarchar(max))"));
+        assert_eq!(sql.matches("CASE WHEN @dbx_major >= 11 THEN").count(), 4);
+        assert_eq!(sql.matches("CASE WHEN @dbx_major >= 10 THEN").count(), 1);
+        assert!(sql.contains("CASE WHEN @dbx_major >= 11 THEN N'    THROW;' ELSE N'"));
+        assert_eq!(sql.matches("ALTER TABLE [t] ADD DEFAULT (N''it''''s 100%'') FOR [x];").count(), 1);
+        assert!(sql.ends_with("EXEC sys.sp_executesql @dbx_batch;"));
     }
 
     #[test]
     fn dependency_batch_terminates_an_unterminated_alter_batch_once() {
-        let sql = build_dependency_aware_alter_column_batch(
-            "[dbo].[metrics]",
-            "value",
-            "ALTER TABLE [dbo].[metrics] ALTER COLUMN [value] bigint NULL",
-        );
+        let sql =
+            for_version(16, "[dbo].[metrics]", "value", "ALTER TABLE [dbo].[metrics] ALTER COLUMN [value] bigint NULL");
         assert!(sql.contains("ALTER TABLE [dbo].[metrics] ALTER COLUMN [value] bigint NULL;\n"), "{sql}");
         assert!(!sql.contains("bigint NULL;;"), "{sql}");
     }

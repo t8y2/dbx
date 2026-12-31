@@ -942,6 +942,10 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
     throw new Error("Connection URL is empty");
   }
   if (/^obclient(?:\s|$)/.test(input)) return parseObClientConnection(input, preferredProfile);
+  // 原生连接只接受单节点，不能把 Connector/J 的负载均衡地址解析为空主机。
+  if (/^jdbc:mysql:loadbalance:\/\//i.test(input)) {
+    throw new Error("Unsupported MySQL JDBC URL variant: loadbalance");
+  }
   if (/^jdbc:oceanbase:(?:oracle:)?loadbalance:\/\//i.test(input)) {
     throw new Error("Unsupported OceanBase JDBC URL variant: loadbalance");
   }

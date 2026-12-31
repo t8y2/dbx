@@ -760,6 +760,8 @@ const qualifiedGlobalSearch = computed(() => {
   return splitQualifiedTableQuery(deferredSearchQuery.value);
 });
 
+const keepSearchNavigation = computed(() => !qualifiedGlobalSearch.value && !searchableNodeTypes.value);
+
 // Paged database lists (huge ProxySQL schema counts) keep most databases out of
 // the tree; mount the ones this search matches so the filter below can show
 // them. In `schema.table` the first segment names the MySQL database.
@@ -1027,7 +1029,8 @@ watch(
 );
 
 const connectionSearchNodeTypes = new Set<TreeNodeType>(["connection"]);
-const filteredNodes = computed(() => {
+const searchProjection = computed(() => {
+  const navigationOnlyConnectionIds = new Set<string>();
   let nodes = displayedTreeNodes.value;
   if (showConnectedConnectionsOnly.value) {
     nodes = filterSidebarTreeToConnectedConnections(nodes, store.connectedIds);
@@ -1048,6 +1051,8 @@ const filteredNodes = computed(() => {
   });
   const qualified = qualifiedGlobalSearch.value;
   const treeSearchOptions = {
+    keepNavigation: keepSearchNavigation.value && !activeSearchDatabase.value,
+    navigationOnlyConnectionIds,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
     expandedOnly: searchOnlyExpandedBranches.value,
@@ -1080,8 +1085,9 @@ const filteredNodes = computed(() => {
     nodes = filterSidebarSearchRootsByConnectionState(nodes, store.connectedIds);
   }
 
-  return nodes;
+  return { nodes, navigationOnlyConnectionIds };
 });
+const filteredNodes = computed(() => searchProjection.value.nodes);
 
 // Inactive rows are navigation targets, not hits or additional search scopes.
 const navigationNodes = computed(() => {
@@ -1136,15 +1142,16 @@ const projectedConnectionIds = computed<ReadonlySet<string>>(() => {
   const connectionIds = new Set<string>();
   // Never select against the previous results during the search debounce.
   if (searchProjectionPending.value) return connectionIds;
+  const { nodes, navigationOnlyConnectionIds } = searchProjection.value;
   const visit = (nodes: readonly TreeNode[]) => {
     for (const node of nodes) {
-      if (node.type === "connection" && node.connectionId === node.id) connectionIds.add(node.id);
+      if (node.type === "connection" && node.connectionId === node.id && !navigationOnlyConnectionIds.has(node.id)) connectionIds.add(node.id);
       if (node.type === "connection-group" && node.children?.length) visit(node.children);
     }
   };
   // Navigation can retain non-matching offline connections during a search.
   // Only matches can be included by either the group or toolbar checkbox.
-  visit(filteredNodes.value);
+  visit(nodes);
   return connectionIds;
 });
 
@@ -2838,7 +2845,7 @@ function onSearchToggle(node: TreeNode) {
     if (node.children?.length) collectDescendants(node.children);
   } else {
     next.delete(node.id);
-    if (node.type === "group-partitions" || (keepInactiveVisible.value && node.children?.length)) expanded.add(node.id);
+    expanded.add(node.id);
   }
   searchCollapsedIds.value = next;
   searchExpandedIds.value = expanded;

@@ -138,6 +138,12 @@ For an `UPDATE`, `INSERT`, or `DELETE` statement, the toolbar shows a **Preview 
 
 Statements DBX cannot rewrite safely (for example some dialect-specific forms, or `UPDATE ... FROM`) are reported as **Preview is not supported** and can still be executed normally.
 
+### Commit controls in manual MySQL mode
+
+After you run `CREATE TABLE` or `ALTER TABLE` in manual mode, **Commit** and **Rollback** may still appear in the toolbar. DBX keeps the tab’s manual session open and offers these actions after a statement it cannot confirm was read-only. The buttons alone cannot tell you when the server last committed.
+
+An ordinary MySQL table creation or alteration can implicitly commit earlier writes in the same session. Rolling back afterward cannot undo those committed changes, even if the toolbar still shows manual mode. Settle any pending writes separately before changing the schema.
+
 ## Execution Scope and Target Picker
 
 | Scope | How it is selected | Best for |
@@ -179,6 +185,18 @@ For PostgreSQL, MySQL, and SQLite, DBX also runs dialect-aware syntax diagnostic
 - Search embedded object-source views and open SQL in the editor for further work
 
 Navigation depends on SQL parsing and current metadata. Dynamic SQL, ambiguous names, or references without a schema may require manual confirmation.
+
+### A PostgreSQL foreign table opens but the query cannot find it
+
+Compare the connection and database in the table tab with those in the SQL toolbar. The tree can show several databases at once. Even a qualified name such as `ext.orders` resolves only in schema `ext` of the current database. If the tab selects `postgres` and the table was imported into `reporting`, select `reporting` in that tab and verify the context with a read-only query.
+
+Run the following statement on its own in the affected tab. Replace `ext.orders` with the current local name. Preserve double quotes for mixed-case names, for example `'ext."RemoteOrders"'`.
+
+```sql
+SELECT current_database(), current_schema(), to_regclass('ext.orders') AS local_relation;
+```
+
+If `local_relation` is `NULL`, check the database, schema, capitalization and any local rename. If the name resolves, use the [FAQ](/en/docs/faq) to distinguish local object lookup issues from remote connection failures.
 
 ## Bookmarks across SQL tabs
 

@@ -102,7 +102,8 @@ it("never consumes the previous projection while typing and respects the filtere
   search("qa-blue");
   await nextTick();
   expect(button(toggleAll).disabled).toBe(true);
-  await vi.waitFor(() => expect(root.querySelector('[data-node-id="qa-red"]')).toBeNull());
+  await vi.waitFor(() => expect(button(toggleAll).disabled).toBe(false));
+  expect(root.querySelector('[data-node-id="qa-red"]')).not.toBeNull();
   button('[data-node-id="folder"] [data-sidebar-group-selection-toggle]').click();
   await nextTick();
   expect(store.selectedTreeNodeIds).toEqual(["qa-blue"]);
@@ -112,6 +113,39 @@ it("never consumes the previous projection while typing and respects the filtere
   button(toggleAll).click();
   await nextTick();
   expect(store.selectedTreeNodeIds).toEqual(["qa-blue"]);
+});
+
+it("allows normal navigation to a retained nonmatch and resets the batch scope when search clears", async () => {
+  const { store, root, search } = await mountSidebar();
+  search("qa-red");
+  await nextTick();
+  await vi.waitFor(() => expect(button(toggleAll).disabled).toBe(false));
+  const blue = root.querySelector<HTMLElement>('[data-node-id="qa-blue"]')!;
+  blue.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await nextTick();
+  expect(store.selectedTreeNodeId).toBe("qa-blue");
+  expect(store.connectionMultiSelectActive).toBe(false);
+  button(toggleAll).click();
+  await nextTick();
+  expect(store.selectedTreeNodeIds).toEqual(["qa-red"]);
+  search("");
+  await nextTick();
+  await vi.waitFor(() => expect(button(toggleAll).disabled).toBe(false));
+  button(toggleAll).click();
+  await nextTick();
+  expect(store.selectedTreeNodeIds).toEqual(["qa-red", "qa-blue"]);
+});
+
+it("includes a connection matched through its children but excludes the other retained rows", async () => {
+  const { store, root, search } = await mountSidebar();
+  store.connectedIds.add("qa-red");
+  store.treeNodes = store.treeNodes.map((node) => (node.id === "qa-red" ? { ...node, children: [{ id: "qa-red:archive", label: "archive_needle", type: "table", connectionId: "qa-red", database: "main", tableName: "archive_needle" }] } : node));
+  search("archive_needle");
+  await vi.waitFor(() => expect(root.querySelector('[data-node-id="qa-red:archive"]')).not.toBeNull());
+  expect(root.querySelector('[data-node-id="qa-blue"]')).not.toBeNull();
+  button(toggleAll).click();
+  await nextTick();
+  expect(store.selectedTreeNodeIds).toEqual(["qa-red"]);
 });
 
 it("keeps deletion behind confirmation and never applies an old confirmation to replacement IDs", async () => {
@@ -253,7 +287,9 @@ it("does not clear a different selection made while deletion was in flight", asy
 it("reveals collapsed matches before applying an explicit group selection without expanding the unfiltered tree", async () => {
   const { store, root, search } = await mountSidebar();
   search("qa-blue");
-  await vi.waitFor(() => expect(root.querySelector('[data-node-id="qa-red"]')).toBeNull());
+  await nextTick();
+  await vi.waitFor(() => expect(button(toggleAll).disabled).toBe(false));
+  expect(root.querySelector('[data-node-id="qa-red"]')).not.toBeNull();
   const folder = '[data-node-id="folder"]';
   button(folder + " button").click();
   await vi.waitFor(() => expect(root.querySelector('[data-node-id="qa-blue"]')).toBeNull());

@@ -21,14 +21,21 @@ final class PostgresDatabaseRoutingTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final List<Physical> PHYSICAL = new CopyOnWriteArrayList<>();
     private final List<String> sessions = new ArrayList<>();
+    private final List<Driver> previousDrivers = Collections.list(DriverManager.getDrivers());
 
     @AfterEach
     void cleanup() throws Exception {
         for (String session : sessions) call("closeJdbcSession", params("a", null).put("jdbcSessionId", session));
         call("close", MAPPER.createObjectNode());
-        var field = DbxJdbcPlugin.class.getDeclaredField("logicalDriverKey");
-        field.setAccessible(true);
-        field.set(null, null);
+        // Never let the fake driver intercept another fixture's PostgreSQL URL.
+        for (Driver driver : Collections.list(DriverManager.getDrivers())) {
+            if (!previousDrivers.contains(driver)) DriverManager.deregisterDriver(driver);
+        }
+        for (String key : List.of("logicalDriverKey", "registeredDriver", "registeredDriverKey")) {
+            var field = DbxJdbcPlugin.class.getDeclaredField(key);
+            field.setAccessible(true);
+            field.set(null, null);
+        }
         PHYSICAL.clear();
     }
 
@@ -39,6 +46,44 @@ final class PostgresDatabaseRoutingTest {
             assertEquals(List.of(database + "_only", "public"), MAPPER.convertValue(result, List.class));
         }
         assertEquals(List.of("a", "b", "a"), PHYSICAL.stream().map(physical -> physical.database).toList());
+    }
+
+    @Test
+    void panweiDiscoversConnectableDatabasesAndRoutesTheSelectedCatalog() throws Exception {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.set("connection", config("jdbc:panweidb://localhost:5432/postgres?sslmode=require"));
+        JsonNode databases = ok(call("listDatabases", request));
+        assertEquals(List.of("postgres", "panweidb", "testdb"), databases.findValuesAsText("name"));
+        Physical initial = PHYSICAL.getFirst();
+        assertTrue(initial.catalogSql.contains("pg_catalog.pg_database"));
+        assertTrue(initial.catalogSql.contains("datallowconn"));
+        assertTrue(initial.catalogSql.contains("NOT d.datistemplate"));
+        assertTrue(initial.catalogSql.contains("pg_catalog.has_database_privilege(d.oid, 'CONNECT')"));
+        assertTrue(initial.catalogStatementClosed);
+
+        assertEquals("testdb_only", ok(call("listSchemas", request.put("database", "testdb"))).get(0).asText());
+        assertEquals("jdbc:panweidb://localhost:5432/testdb?sslmode=require", PHYSICAL.getLast().url);
+        ok(call("beginManualTransaction", request));
+        assertEquals(List.of("testdb"), ok(call("listDatabases", request)).findValuesAsText("name"));
+        assertNull(PHYSICAL.getLast().catalogSql);
+        assertTrue(call("listSchemas", request.put("database", "postgres")).has("error"));
+        assertFalse(PHYSICAL.getLast().closed);
+        ok(call("rollbackManualTransaction", request.put("database", "testdb")));
+    }
+
+    @Test
+    void panweiCatalogQueryIsOptionalAndVendorSpecific() throws Exception {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.set("connection", config("jdbc:panweidb://localhost/limited"));
+        assertEquals(List.of("limited"), ok(call("listDatabases", request)).findValuesAsText("name"));
+        assertTrue(PHYSICAL.getLast().catalogStatementClosed);
+        request.set("connection", config("jdbc:panweidb://localhost/no_metadata"));
+        assertTrue(ok(call("listDatabases", request)).findValuesAsText("name").contains("testdb"));
+        request.set("connection", config("jdbc:panweidb://localhost/complete"));
+        assertEquals(List.of("complete", "existing"), ok(call("listDatabases", request)).findValuesAsText("name"));
+        assertNull(PHYSICAL.getLast().catalogSql);
+        assertEquals(List.of("postgres"), ok(call("listDatabases", params("postgres", null))).findValuesAsText("name"));
+        assertNull(PHYSICAL.getLast().catalogSql);
     }
 
     @Test
@@ -191,7 +236,7 @@ final class PostgresDatabaseRoutingTest {
     }
 
     private static String database(String url) {
-        String location = url.substring("jdbc:postgresql:".length()).split("\\?", 2)[0];
+        String location = url.substring(url.indexOf(':', 5) + 1).split("\\?", 2)[0];
         String value = location.startsWith("//") ? location.substring(location.indexOf('/', 2) + 1) : location;
         for (String part : url.substring(url.indexOf('?') + 1).split("&")) {
             if (part.startsWith("PGDBNAME=") || part.startsWith("dbname=")) value = part.substring(part.indexOf('=') + 1);
@@ -208,7 +253,7 @@ final class PostgresDatabaseRoutingTest {
             PHYSICAL.add(physical);
             return physical.connection;
         }
-        public boolean acceptsURL(String url) { return url.startsWith("jdbc:postgresql:"); }
+        public boolean acceptsURL(String url) { return url.startsWith("jdbc:postgresql:") || url.startsWith("jdbc:panweidb:"); }
         public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) { return new DriverPropertyInfo[0]; }
         public int getMajorVersion() { return 1; }
         public int getMinorVersion() { return 0; }
@@ -224,6 +269,17 @@ final class PostgresDatabaseRoutingTest {
         boolean closed;
         boolean autoCommit = true;
         int rollbacks;
+        String catalogSql;
+        boolean catalogStatementClosed;
+
+        private ResultSet catalogs(List<String> names) {
+            int[] row = {-1};
+            return proxy(ResultSet.class, (rs, method, args) -> switch (method.getName()) {
+                case "next" -> ++row[0] < names.size();
+                case "getString" -> names.get(row[0]);
+                default -> defaultValue(method.getReturnType());
+            });
+        }
 
         Physical(String database, String url, Properties properties) {
             this.database = database;
@@ -231,6 +287,11 @@ final class PostgresDatabaseRoutingTest {
             this.properties = properties;
             DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (object, method, args) -> {
                 if (method.getName().equals("supportsTransactions")) return true;
+                if (method.getName().equals("getCatalogs")) {
+                    if (database.equals("no_metadata")) throw new SQLException("unsupported metadata");
+                    if (database.equals("complete")) return catalogs(List.of(database, "existing"));
+                    return catalogs(List.of(database));
+                }
                 if (method.getName().equals("getSchemas")) {
                     List<String> schemas = args == null || args[0] == null || database.equals(args[0])
                         ? List.of(database + "_only", "public") : List.of();
@@ -245,6 +306,15 @@ final class PostgresDatabaseRoutingTest {
             });
             connection = proxy(Connection.class, (object, method, args) -> switch (method.getName()) {
                 case "getMetaData" -> metadata;
+                case "createStatement" -> proxy(Statement.class, (statement, operation, values) -> switch (operation.getName()) {
+                    case "executeQuery" -> {
+                        catalogSql = (String) values[0];
+                        if (database.equals("limited")) throw new SQLException("catalog unavailable", "42501");
+                        yield catalogs(List.of("panweidb", "postgres", "testdb"));
+                    }
+                    case "close" -> { catalogStatementClosed = true; yield null; }
+                    default -> defaultValue(operation.getReturnType());
+                });
                 case "getCatalog" -> database;
                 case "getAutoCommit" -> autoCommit;
                 case "setAutoCommit" -> { autoCommit = (boolean) args[0]; yield null; }

@@ -647,6 +647,13 @@ export function deleteGroups(layout: SidebarLayout, groupIds: Iterable<string>):
   };
 }
 
+export function discardEmptyGroupCopy(layout: SidebarLayout, groupId: string, name: string, parentId: string | null): SidebarLayout {
+  const group = layout.groups.find((item) => item.id === groupId);
+  if (!group || group.name !== name || group.color || findEntryParentGroupId(layout.order, groupId) !== parentId) return layout;
+  const entry = findGroupEntry(layout.order, groupId);
+  return entry && !entryChildren(entry).length ? deleteGroup(layout, groupId) : layout;
+}
+
 export function deleteGroup(layout: SidebarLayout, groupId: string): SidebarLayout {
   return deleteGroups(layout, [groupId]);
 }

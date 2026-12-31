@@ -7,7 +7,7 @@ use crate::window_geometry::{
 };
 use crate::window_state_guard::{
     corrected_window_rect, parse_geometry_file, restore_geometry, sane_window_size, updated_geometry_file,
-    PersistedWindowState, WindowGeometry,
+    windows_window_rect, PersistedWindowState, WindowGeometry,
 };
 use tauri_plugin_window_state::StateFlags;
 
@@ -90,22 +90,22 @@ fn persisted_state_excludes_window_visibility() {
 
 #[test]
 fn keeps_persisted_size_at_or_above_the_minimum() {
-    assert_eq!(sane_window_size((1280, 800), 1.0), (1280, 800));
+    assert_eq!(sane_window_size((1280, 800), 1.0, false), (1280, 800));
     // 900x600 px at 2x is 450x300 pt, below the logical minimum; the old
     // physical check let it through, the logical one falls back to the default.
-    assert_eq!(sane_window_size((900, 600), 2.0), (2560, 1600));
-    assert_eq!(sane_window_size((1800, 1200), 2.0), (1800, 1200));
-    assert_eq!(sane_window_size((3150, 2168), 2.0), (3150, 2168));
+    assert_eq!(sane_window_size((900, 600), 2.0, false), (2560, 1600));
+    assert_eq!(sane_window_size((1800, 1200), 2.0, false), (1800, 1200));
+    assert_eq!(sane_window_size((3150, 2168), 2.0, false), (3150, 2168));
 }
 
 #[test]
 fn replaces_corrupt_persisted_size_with_the_scaled_default() {
     for corrupt in [(0, 0), (160, 28), (440, 68), (1280, 0), (0, 800), (759, 800), (1280, 599)] {
-        assert_eq!(sane_window_size(corrupt, 1.0), (1280, 800), "{corrupt:?}");
-        assert_eq!(sane_window_size(corrupt, 2.0), (2560, 1600), "{corrupt:?}");
+        assert_eq!(sane_window_size(corrupt, 1.0, false), (1280, 800), "{corrupt:?}");
+        assert_eq!(sane_window_size(corrupt, 2.0, false), (2560, 1600), "{corrupt:?}");
     }
-    assert_eq!(sane_window_size((0, 0), f64::NAN), (1280, 800));
-    assert_eq!(sane_window_size((0, 0), 0.0), (1280, 800));
+    assert_eq!(sane_window_size((0, 0), f64::NAN, false), (1280, 800));
+    assert_eq!(sane_window_size((0, 0), 0.0, false), (1280, 800));
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn stored_geometry_round_trips_on_every_display() {
     let monitors = external_above_left();
     for (reported, factor) in [(rect(-500, -1200, 2000, 1100), 1.0), (rect(582, 244, 3000, 1800), 2.0)] {
         let stored = WindowGeometry::from_reported(reported, factor);
-        assert_eq!(restore_geometry(Some(stored), None, &monitors), Some(stored), "{reported:?} at {factor}");
+        assert_eq!(restore_geometry(Some(stored), None, &monitors, false), Some(stored), "{reported:?} at {factor}");
     }
 }
 
@@ -274,7 +274,7 @@ fn a_window_closed_on_the_external_display_reopens_there_at_full_size() {
     // back as absolute, and this layout skipped the logical path altogether.
     let monitors = external_above_left();
     let stored = WindowGeometry::from_reported(rect(-500, -1200, 2000, 1100), 1.0);
-    let restored = restore_geometry(Some(stored), None, &monitors).expect("restorable");
+    let restored = restore_geometry(Some(stored), None, &monitors, false).expect("restorable");
     assert_eq!(restored.logical(), logical(-500.0, -1200.0, 2000.0, 1100.0));
     assert_eq!(monitor_for_logical(restored.logical(), &monitors), Some(monitors[1]));
 }
@@ -284,22 +284,37 @@ fn stored_geometry_wins_over_the_plugin_pixels() {
     let monitors = external_above_left();
     let stored = WindowGeometry::from_reported(rect(582, 244, 3000, 1800), 2.0);
     let state = legacy_state(582, 244, 2560, 1600);
-    assert_eq!(restore_geometry(Some(stored), Some(&state), &monitors), Some(stored));
+    assert_eq!(restore_geometry(Some(stored), Some(&state), &monitors, false), Some(stored));
 }
 
 #[test]
 fn a_window_on_a_disconnected_display_is_centered_on_the_main_display() {
     let stored = WindowGeometry::from_reported(rect(-500, -1200, 2000, 1100), 1.0);
     let built_in_only = vec![monitor(0, 0, 3600, 2338, 2.0)];
-    let restored = restore_geometry(Some(stored), None, &built_in_only).expect("restorable");
+    let restored = restore_geometry(Some(stored), None, &built_in_only, false).expect("restorable");
     // Capped to the 1800×1169 pt display and centered on it.
     assert_eq!(restored.logical(), logical(0.0, 35.0, 1800.0, 1100.0));
 }
 
 #[test]
+fn restores_small_window_only_when_enabled() {
+    let monitors = external_above_left();
+    let stored = WindowGeometry::from_reported(rect(200, 200, 960, 720), 2.0);
+    let state = legacy_state(200, 200, 960, 720);
+    assert_eq!(restore_geometry(Some(stored), None, &monitors, true), Some(stored));
+    assert_eq!(restore_geometry(None, Some(&state), &monitors, true), Some(stored));
+    assert_eq!(sane_window_size((960, 720), 2.0, true), (960, 720));
+    assert_eq!(sane_window_size((960, 720), 2.0, false), (2560, 1600));
+    for minimized in [(0, 0), (160, 28), (440, 68), (1280, 0), (0, 800)] {
+        assert_eq!(sane_window_size(minimized, 1.0, true), (1280, 800));
+        assert_eq!(sane_window_size(minimized, 2.0, true), (2560, 1600));
+    }
+}
+
+#[test]
 fn corrupt_stored_size_falls_back_to_the_default() {
     let stored = WindowGeometry { x: 100.0, y: 100.0, width: 160.0, height: 28.0, scale_factor: 2.0 };
-    let restored = restore_geometry(Some(stored), None, &external_above_left()).expect("restorable");
+    let restored = restore_geometry(Some(stored), None, &external_above_left(), false).expect("restorable");
     assert_eq!(restored.logical(), logical(100.0, 100.0, 1280.0, 800.0));
 }
 
@@ -307,9 +322,10 @@ fn corrupt_stored_size_falls_back_to_the_default() {
 fn without_stored_geometry_the_plugin_pixels_are_read_at_their_display_factor() {
     let monitors = external_above_left();
     // The user's actual state file: 2560×1600 px at (582, 244) on the 2x display.
-    let restored = restore_geometry(None, Some(&legacy_state(582, 244, 2560, 1600)), &monitors).expect("restorable");
+    let restored =
+        restore_geometry(None, Some(&legacy_state(582, 244, 2560, 1600)), &monitors, false).expect("restorable");
     assert_eq!(restored.logical(), logical(291.0, 122.0, 1280.0, 800.0));
-    assert_eq!(restore_geometry(None, None, &monitors), None);
+    assert_eq!(restore_geometry(None, None, &monitors, false), None);
 }
 
 #[test]
@@ -330,4 +346,73 @@ fn geometry_file_keeps_other_entries_and_survives_garbage() {
     assert_eq!(parse_geometry_file(br#"{"main":{"x":0.0}}"#, "main"), None);
     let unusable = br#"{"main":{"x":0.0,"y":0.0,"width":0.0,"height":800.0,"scale_factor":2.0}}"#;
     assert_eq!(parse_geometry_file(unusable, "main"), None);
+}
+
+#[test]
+fn windows_restores_saved_logical_size_on_the_destination_monitor() {
+    let external = rect(-1800, 50, 1600, 1000);
+    let geometry = Some(WindowGeometry::from_reported(external, 1.0));
+    let laptop = monitor(0, 0, 3200, 2000, 2.0);
+    let restored = windows_window_rect(external, geometry, laptop, 1.0, false);
+    assert_eq!(restored, rect(0, 0, 3200, 2000));
+    let smaller = rect(-1800, 50, 1300, 900);
+    let geometry = Some(WindowGeometry::from_reported(smaller, 1.0));
+    assert_eq!(windows_window_rect(smaller, geometry, laptop, 1.0, false), rect(300, 50, 2600, 1800));
+    let laptop_rect = rect(50, 60, 2600, 1800);
+    let geometry = Some(WindowGeometry::from_reported(laptop_rect, 2.0));
+    assert_eq!(
+        windows_window_rect(laptop_rect, geometry, monitor(0, 0, 1920, 1080, 1.0), 2.0, false),
+        rect(50, 60, 1300, 900)
+    );
+}
+
+#[test]
+fn windows_preserves_pixel_origins_and_handles_fractional_scaling() {
+    let saved = rect(-1920, 0, 1280, 800);
+    let geometry = Some(WindowGeometry::from_reported(saved, 1.0));
+    assert_eq!(
+        windows_window_rect(saved, geometry, monitor(-1920, 0, 1920, 1200, 1.25), 1.0, false),
+        rect(-1920, 0, 1600, 1000)
+    );
+    let small = monitor(0, 0, 1366, 768, 1.5);
+    assert_eq!(windows_window_rect(saved, geometry, small, 1.0, false), rect(0, 0, 1366, 768));
+}
+
+#[test]
+fn windows_does_not_apply_a_stale_or_invalid_geometry_to_a_newer_physical_size() {
+    let saved = rect(100, 100, 1000, 700);
+    let monitor = monitor(0, 0, 3200, 2000, 2.0);
+    let mut stale = WindowGeometry::from_reported(rect(100, 100, 1800, 1300), 1.0);
+    for geometry in [None, Some(stale)] {
+        assert_eq!(windows_window_rect(saved, geometry, monitor, 1.0, false), saved);
+    }
+    stale.scale_factor = f64::NAN;
+    assert_eq!(windows_window_rect(saved, Some(stale), monitor, 1.0, false), saved);
+}
+
+#[test]
+fn windows_scales_tiled_frames_on_the_destination_only_when_enabled() {
+    let saved = rect(100, 100, 960, 720);
+    let geometry = Some(WindowGeometry::from_reported(saved, 2.0));
+    let target = monitor(0, 0, 3200, 2000, 1.25);
+    assert_eq!(windows_window_rect(saved, geometry, target, 2.0, true), rect(100, 100, 600, 450));
+    assert_eq!(windows_window_rect(saved, geometry, target, 2.0, false), rect(100, 100, 1600, 1000));
+
+    // A minimized title strip should not be scaled into a restored tile.
+    let strip = rect(100, 100, 440, 68);
+    let minimized = Some(WindowGeometry::from_reported(strip, 2.0));
+    assert_eq!(windows_window_rect(strip, minimized, target, 2.0, true), rect(100, 100, 1600, 1000));
+}
+
+#[test]
+fn windows_applies_the_tiling_preference_to_legacy_and_stale_physical_state() {
+    let saved = rect(100, 100, 960, 720);
+    let target = monitor(0, 0, 3200, 2000, 1.25);
+    let stale = WindowGeometry::from_reported(rect(100, 100, 1600, 900), 1.0);
+    for geometry in [None, Some(stale)] {
+        assert_eq!(windows_window_rect(saved, geometry, target, 2.0, true), saved);
+        assert_eq!(windows_window_rect(saved, geometry, target, 2.0, false), rect(100, 100, 2560, 1600));
+        let strip = rect(100, 100, 440, 68);
+        assert_eq!(windows_window_rect(strip, geometry, target, 2.0, true), rect(100, 100, 2560, 1600));
+    }
 }

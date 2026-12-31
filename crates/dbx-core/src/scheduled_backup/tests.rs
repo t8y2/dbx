@@ -915,6 +915,7 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
         plan.retention_count = 2;
         plan.config.connection_id = "postgres".into();
         plan.config.databases = vec![database.clone()];
+        plan.config.drop_table_if_exists = true;
         plan.config.output_compression = "gzip".into();
         plan.config.table_filter_mode = "include".into();
         plan.config.table_patterns = vec!["app.orders".into(), "MixedCase".into()];
@@ -929,6 +930,9 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
             completed.files.iter().map(|f| &f.display_name).collect::<Vec<_>>()
         );
         let sql = read_backup(&completed.files[0].file_path, true);
+        let schema_ddl = r#"CREATE SCHEMA IF NOT EXISTS "app";"#;
+        assert_eq!(sql.matches(schema_ddl).count(), 1, "{sql}");
+        assert!(sql.find(schema_ddl).unwrap() < sql.find("DROP TABLE IF EXISTS").unwrap(), "{sql}");
         assert!(sql.contains("CREATE TABLE \"app\".\"orders\""), "{sql}");
         assert!(sql.contains("\"MixedCase\""), "{sql}");
         assert!(sql.contains("420.00"), "{sql}");
@@ -1005,12 +1009,15 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
         service.state.configs.write().await.insert(restore_config.id.clone(), restore_config);
         // Selected-table dumps retain their source schema. Prepare the matching
         // namespace, as a restore into an existing application database does.
-        execute_sql_statement(&service.state, "postgres-restore", &restore_database, "CREATE SCHEMA app", None, None)
+        let statements = crate::sql::split_sql_statements_for_database(
+            &exact_sql,
+            crate::models::connection::DatabaseType::Postgres,
+        );
+        assert!(statements[0].contains(schema_ddl), "{exact_sql}");
+        execute_sql_statement(&service.state, "postgres-restore", &restore_database, &statements[0], None, None)
             .await
             .unwrap();
-        for statement in
-            crate::sql::split_sql_statements_for_database(&exact_sql, crate::models::connection::DatabaseType::Postgres)
-        {
+        for statement in statements {
             execute_sql_statement(&service.state, "postgres-restore", &restore_database, &statement, None, None)
                 .await
                 .unwrap();

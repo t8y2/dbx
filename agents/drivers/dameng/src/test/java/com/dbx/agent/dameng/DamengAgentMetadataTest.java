@@ -519,6 +519,148 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void checksEmptyCrossSchemaTableGroupThroughJdbcWithoutMixingOwners() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "APPXDATA", "other owner"),
+                List.of("B", "TABLE", "app_data", "different case"),
+                List.of("C", "VIEW", "APP_DATA", "view"),
+                List.of("MTAB$_D", "TABLE", "APP_DATA", "internal"),
+                List.of("VISIBLE", "TABLE", "APP_DATA", "visible")
+            ),
+            null, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+        String request = """
+            {"id":1,"method":"list_tables","params":{"schema":"APP_DATA","object_types":["TABLE"],"limit":1}}
+            """;
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request)).getAsJsonObject();
+
+        Assertions.assertFalse(response.has("error"), response.toString());
+        TableInfo[] tables = new Gson().fromJson(response.get("result"), TableInfo[].class);
+        Assertions.assertEquals(1, tables.length);
+        Assertions.assertEquals("VISIBLE", tables[0].getName());
+        Assertions.assertEquals("visible", tables[0].getComment());
+        Assertions.assertEquals(List.of("catalog=null,schema=APP\\_DATA,table=%,types=null"), calls);
+    }
+
+    @Test
+    void keepsCrossSchemaTableFallbackForSearchLaterPagesAndUngroupedLists() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "OTHER", "hidden"),
+                List.of("B", "TABLE", "APP", "first"),
+                List.of("C", "TABLE", "APP", "target")
+            ),
+            null, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+        List<String> tables = List.of("TABLE");
+
+        List<TableInfo> next = agent.listTables("APP", new MetadataListConstraints(null, 1, 1, tables));
+        List<TableInfo> search = agent.listTables("APP", new MetadataListConstraints("target", 1, null, tables));
+        List<TableInfo> simple = agent.listTables("APP");
+
+        Assertions.assertEquals(List.of("C"), next.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("C"), search.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("B", "C"), simple.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(3, calls.size());
+    }
+
+    @Test
+    void mergesJdbcOnlyTablesWithDictionaryViewsBeforeApplyingSearchAndPaging() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) -> {
+            if ("prepareStatement".equals(method.getName())) {
+                String sql = (String) args[0];
+                if (sql.contains("FROM ALL_OBJECTS o") && !sql.contains("o.OBJECT_TYPE IN (?)")) {
+                    return metadataStatement(List.of(List.of("Z_VIEW", "VIEW", "shared view")));
+                }
+                return metadataStatement(List.of());
+            }
+            if ("getMetaData".equals(method.getName())) {
+                return jdbcTableMetadata(calls, List.of(
+                    List.of("OTHER_TABLE", "TABLE", "OTHER", "wrong owner"),
+                    List.of("JDBC_VIEW", "VIEW", "APP", "not a table"),
+                    List.of("Z_VIEW", "TABLE", "APP", "prefer dictionary type"),
+                    List.of("A_TABLE", "TABLE", "APP", "shared table")
+                ), null);
+            }
+            return defaultValue(method.getReturnType());
+        }));
+        setConnectedUsername(agent, "READER");
+
+        List<TableInfo> simple = agent.listTables("APP");
+        List<TableInfo> first = agent.listTables("APP", new MetadataListConstraints(null, 1, null, null));
+        List<TableInfo> next = agent.listTables("APP", new MetadataListConstraints(null, 1, 1, null));
+        List<TableInfo> search = agent.listTables("APP", new MetadataListConstraints("shared table", 1, null, null));
+
+        Assertions.assertEquals(List.of("A_TABLE", "Z_VIEW"), simple.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("TABLE", "VIEW"), simple.stream().map(TableInfo::getTable_type).toList());
+        Assertions.assertEquals(List.of("A_TABLE"), first.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("Z_VIEW"), next.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("A_TABLE"), search.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(4, calls.size());
+    }
+
+    @Test
+    void doesNotScanJdbcWhenOnlyTheFilteredDictionaryResultIsEmpty() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        int[] calls = {0};
+        TestSupport.setPrivateConnection(agent, advancedTableConnection(sqls, calls));
+        setConnectedUsername(agent, "READER");
+
+        List<TableInfo> result = agent.listTables("APP", new MetadataListConstraints("missing", 10, null, List.of("TABLE")));
+
+        Assertions.assertTrue(result.isEmpty());
+        Assertions.assertEquals(0, calls[0]);
+        Assertions.assertEquals(2, sqls.size());
+        Assertions.assertTrue(sqls.get(1).contains("LIMIT ?"));
+        Assertions.assertFalse(sqls.get(1).contains("UPPER(o.OBJECT_NAME)"));
+    }
+
+    @Test
+    void avoidsExtraMetadataReadsForOwnSchemaAndOtherObjectGroups() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), null, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+        List<String> tables = List.of("TABLE");
+
+        Assertions.assertTrue(agent.listTables("READER", tables).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP", new MetadataListConstraints(null, null, null, tables, true)).isEmpty());
+        Assertions.assertTrue(agent.listTables("APP", List.of("VIEW")).isEmpty());
+        Assertions.assertTrue(calls.isEmpty(), calls.toString());
+    }
+
+    @Test
+    void propagatesEmptyTableGroupJdbcFailureWithoutRetryingWithALooserOwnerScope() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        SQLException failure = new SQLException("no ALL_OBJECTS privilege");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), failure, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listTables("APP", List.of("TABLE")));
+
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertEquals(1, calls.size());
+    }
+
+    @Test
     void fallsBackToJdbcMetadataForRestrictedSchemaTables() {
         DamengAgent agent = new DamengAgent();
         List<String> sqls = new ArrayList<>();
@@ -3700,7 +3842,7 @@ class DamengAgentMetadataTest {
             if ("prepareStatement".equals(name)) {
                 String sql = (String) args[0];
                 sqls.add(sql);
-                return failingMetadataStatement(catalogError);
+                return catalogError == null ? metadataStatement(List.of()) : failingMetadataStatement(catalogError);
             }
             if ("getMetaData".equals(name)) {
                 return jdbcTableMetadata(jdbcMetadataCalls, rows, jdbcMetadataError);

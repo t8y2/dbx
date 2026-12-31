@@ -866,6 +866,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn malformed_proxy_status_does_not_echo_response_text() {
+        for response in [b"private-marker\r\n\r\n".as_slice(), b"HTTP/1.1 bad private-marker\r\n\r\n"] {
+            let error = parse_http_connect_response(response).unwrap_err();
+            assert!(!error.contains("private-marker"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_proxy_handshake_has_a_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = ProxyEndpoint {
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let remote = RemoteEndpoint { host: "db.example.com".into(), port: 5432 };
+        let attempt = tokio::spawn(async move { connect_via_proxy(&proxy, &remote).await });
+        let (mut socket, _) = timeout(CONNECT_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        let mut greeting = [0; 3];
+        timeout(CONNECT_TIMEOUT, socket.read_exact(&mut greeting)).await.unwrap().unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+
+        tokio::time::pause();
+        tokio::time::advance(CONNECT_TIMEOUT).await;
+        let result = timeout(Duration::from_secs(1), attempt).await.unwrap().unwrap();
+        assert!(result.unwrap_err().contains("handshake timed out"));
+    }
+
     #[tokio::test]
     async fn runtime_http_connect_preserves_same_read_payload() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

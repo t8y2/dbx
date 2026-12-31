@@ -28,7 +28,7 @@ Use JDBC when:
 
 | Item                   |         Required | Notes                                                                                  |
 | ---------------------- | ---------------: | -------------------------------------------------------------------------------------- |
-| DBX JDBC plugin        |              Yes | Installed from DBX settings; lets DBX call JDBC                                        |
+| DBX JDBC plugin        |              Yes | Install in Driver Manager to let DBX call JDBC                                       |
 | Java Runtime           |              Yes | The host running the plugin needs Java 21 or later                                    |
 | Vendor JDBC driver JAR |              Yes | For example PostgreSQL, MySQL, Dameng DM, Oracle, H2, SQLite, or another vendor driver |
 | JDBC URL               |              Yes | The URL usually contains host, port, database name, and parameters                     |
@@ -90,7 +90,7 @@ This command checks the Java resolved by your shell. If you use `JAVA_HOME` or a
 
 In DBX Desktop:
 
-1. Open **Settings**
+1. Open **Driver Manager** from the toolbar
 2. Go to **JDBC Drivers**
 3. Click **Install JDBC Plugin**
 
@@ -130,13 +130,11 @@ Common examples:
 
 In DBX:
 
-1. Open **Settings**
+1. Open **Driver Manager** from the toolbar
 2. Go to **JDBC Drivers**
-3. In the **JDBC driver JARs** section, choose the downloaded `.jar`
+3. Under **JDBC driver JARs**, click **Import JAR** and select the driver and its required dependency JARs
 
-You can also paste a local JAR path and import it. DBX copies imported JARs into the app data directory, and new JDBC connections can select them from the driver dropdown.
-
-Importing a driver only copies local files. It does not change your system Java installation, install database clients, or upload the driver anywhere.
+On Desktop, you can also paste a local JAR path to import it. In Web, choosing local files uploads them to the DBX server. Select the imported driver when creating a JDBC connection. Importing a driver leaves system Java and database clients unchanged.
 
 ## Step 5: Create a JDBC Connection
 
@@ -209,10 +207,9 @@ SELECT * FROM users;
 
 ## Example: PostgreSQL
 
-1. Download the PostgreSQL JDBC driver JAR
-2. Import it in settings
-3. Create a new JDBC connection
-4. Fill in:
+If your organization requires a specific PostgreSQL driver, import that version and its dependencies in **Driver Manager → JDBC Drivers**. Create a **JDBC** connection and select the imported driver. Check that the paths do not include a second version of the same driver.
+
+The example below uses the standard PostgreSQL driver. For a custom driver, use the class name and URL specified by its vendor.
 
 | Field                   | Value                                       |
 | ----------------------- | ------------------------------------------- |

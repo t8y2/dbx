@@ -546,3 +546,23 @@ it("confines missing capture privileges to the sample read", async () => {
   expect(diagnostics.snapshot.value.sql.data?.text).toBe("oracle");
   expect(diagnostics.busy.value).toBe(false);
 });
+
+it("stops the bind read without changing a completed snapshot or publishing late values", async () => {
+  const { diagnostics } = start();
+  await vi.waitFor(() => expect(diagnostics.busy.value).toBe(false));
+  const snapshot = diagnostics.snapshot.value;
+  const pending = Promise.withResolvers<ReturnType<typeof result>>();
+  api.executeQuery.mockImplementationOnce(() => pending.promise);
+  const reading = diagnostics.loadBindSamples();
+  expect(diagnostics.busy.value).toBe(true);
+  diagnostics.stop();
+  expect(diagnostics.busy.value).toBe(false);
+  expect(diagnostics.snapshot.value).toBe(snapshot);
+  expect(diagnostics.bindSamples.value?.state).toBe("cancelled");
+  pending.resolve(result({ VALUE_STRING: "late" }));
+  await reading;
+  expect(diagnostics.bindSamples.value).toMatchObject({ state: "cancelled" });
+  expect(diagnostics.snapshot.value).toBe(snapshot);
+  await diagnostics.loadBindSamples();
+  expect(diagnostics.bindSamples.value?.data?.rows).toEqual([[":code", "sample"]]);
+});

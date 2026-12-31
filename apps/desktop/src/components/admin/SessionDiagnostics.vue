@@ -172,6 +172,7 @@ function tableRows(result?: QueryResult) {
                 <p class="font-mono text-muted-foreground">{{ bindSamples.source }} · {{ formattedTime(bindSamples.sampledAt) }}</p>
                 <p v-if="bindSamples.state === 'timeout' || bindSamples.state === 'cancelled'">{{ t(`sessionDiagnostics.states.${bindSamples.state}`) }}</p>
                 <p v-else-if="sectionStatus(bindSamples)">{{ sectionStatus(bindSamples) }}</p>
+                <p v-if="bindSamples.error" role="alert" class="break-words text-destructive">{{ bindSamples.error }}</p>
                 <p v-if="bindSamples.incomplete">{{ t("sessionDiagnostics.incomplete") }}</p>
                 <div v-if="bindSamples.data" class="overflow-x-auto">
                   <table class="w-full select-text text-left font-mono">

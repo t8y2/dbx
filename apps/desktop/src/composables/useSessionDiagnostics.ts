@@ -22,7 +22,7 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
   const cleanupFailed = ref(false);
   const selection = shallowRef<DiagnosticSelection>({});
   let target: OracleDiagnosticTarget | OceanbaseDiagnosticTarget | undefined;
-  let activeSample: { reader: SessionDiagnosticReader; previousSnapshot?: SessionDiagnosticsSnapshot } | undefined;
+  let activeSample: { reader: SessionDiagnosticReader; bindRead?: boolean; previousSnapshot?: SessionDiagnosticsSnapshot } | undefined;
   let generation = 0;
   let disposed = false;
 
@@ -33,6 +33,10 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
     activeSample = undefined;
     sample.reader.stop();
     busy.value = false;
+    if (sample.bindRead) {
+      if (!disposed) bindSamples.value = { state: "cancelled", source: "GV$SQL_BIND_CAPTURE", sampledAt: new Date().toISOString() };
+      return;
+    }
     if (sample.previousSnapshot) {
       snapshot.value = mergeSessionDiagnostics(sample.previousSnapshot, { interrupted: "cancelled" });
       return;
@@ -132,7 +136,7 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
     const contextKey = JSON.stringify(context.value);
     const current = () => !disposed && generation === attempt && JSON.stringify(context.value) === contextKey;
     const reader = createSessionDiagnosticReader({ connectionId: context.value.connection.id, database: context.value.database });
-    activeSample = { reader, previousSnapshot: snapshot.value };
+    activeSample = { reader, bindRead: true };
     busy.value = true;
     bindSamples.value = undefined;
     try {

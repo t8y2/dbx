@@ -7,6 +7,7 @@ import type { ProcessRow } from "@/lib/database/processListDrivers";
 import SessionDiagnostics from "../SessionDiagnostics.vue";
 
 const mocks = vi.hoisted(() => ({
+  bindSamples: null as ReturnType<typeof shallowRef<unknown>> | null,
   snapshot: null as ReturnType<typeof shallowRef<SessionDiagnosticsSnapshot>> | null,
   busy: null as ReturnType<typeof ref<boolean>> | null,
   error: null as ReturnType<typeof ref<string>> | null,
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/composables/useSessionDiagnostics", async () => {
   const { ref: createRef, shallowRef: createShallowRef } = await import("vue");
+  mocks.bindSamples = createShallowRef();
   mocks.snapshot = createShallowRef(emptySessionDiagnostics("oracle"));
   mocks.busy = createRef(false);
   mocks.error = createRef("");
@@ -34,7 +36,7 @@ vi.mock("@/composables/useSessionDiagnostics", async () => {
       selection: mocks.selection,
       refresh: mocks.refresh,
       diagnoseLatestSql: mocks.diagnoseLatestSql,
-      bindSamples: createShallowRef(),
+      bindSamples: mocks.bindSamples,
       loadBindSamples: mocks.loadBindSamples,
       stop: mocks.stop,
     }),
@@ -106,6 +108,7 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   document.body.replaceChildren();
+  mocks.bindSamples!.value = undefined;
   mocks.snapshot!.value = emptySessionDiagnostics("oracle");
   mocks.busy!.value = false;
   mocks.error!.value = "";
@@ -205,4 +208,12 @@ it("requests historical Oracle bind samples only on an explicit click for the cu
   setSnapshot({ stale: true });
   await nextTick();
   expect(button("sessionDiagnostics.oracleBindSamples")).toBeUndefined();
+});
+
+it("shows the server diagnostic for a failed sample separately from the SQL", async () => {
+  mount();
+  setSnapshot({ sql: { state: "ready", source: "GV$SQL", sampledAt: "", data: { text: "select :n from dual", completeness: "complete" } } });
+  mocks.bindSamples!.value = { state: "error", source: "GV$SQL_BIND_CAPTURE", sampledAt: "", error: "sample fixture failed" };
+  await nextTick();
+  expect(document.querySelector('section [role="alert"]')?.textContent).toBe("sample fixture failed");
 });

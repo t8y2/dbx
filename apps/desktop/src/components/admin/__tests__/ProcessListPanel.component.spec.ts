@@ -65,3 +65,19 @@ it("filters the current snapshot locally and removes hidden sessions from bulk s
   expect(host.querySelector<HTMLInputElement>("tbody input")!.checked).toBe(false);
   expect(query).toHaveBeenCalledTimes(2);
 });
+
+it("keeps keyword matching, resets on connection changes and skips other profiles", async () => {
+  const { host, visible, connection } = await mountPanel();
+  host.querySelector<HTMLInputElement>("[data-active-sql]")!.click();
+  const search = host.querySelector<HTMLInputElement>("input[placeholder]")!;
+  search.value = "ORDERS";
+  search.dispatchEvent(new Event("input"));
+  await nextTick();
+  expect(visible()).toEqual([expect.stringContaining("orders")]);
+  connection.value = { ...connection.value, id: "second", driver_profile: "mysql" };
+  await vi.waitFor(() => expect(visible()).toHaveLength(4));
+  expect(host.querySelector<HTMLInputElement>("[data-active-sql]")!.checked).toBe(false);
+  connection.value = { ...connection.value, driver_profile: "tidb" };
+  await nextTick();
+  expect(host.querySelector("[data-active-sql]")).toBeNull();
+});

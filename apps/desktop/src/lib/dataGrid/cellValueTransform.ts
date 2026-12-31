@@ -7,12 +7,13 @@ export const CELL_TRANSFORM_MAX_OUTPUT = 200_000;
 export const CELL_TRANSFORM_MAX_RADIX_DIGITS = 4_096;
 /** Base64 二进制转换的输入字符上限（约 7.5MB 解码字节），与 BLOB 下载路径的量级一致。 */
 export const CELL_TRANSFORM_MAX_BINARY_INPUT = 10_000_000;
-export const CELL_TRANSFORM_KINDS = ["timestamp", "json", "jsonCompact", "xml", "html", "base64Encode", "base64Decode", "base64Image", "base64File", "urlEncode", "urlDecode", "unicodeEscape", "radix", "flattenLines"] as const;
+export const CELL_TRANSFORM_KINDS = ["timestamp", "json", "jsonCompact", "stripControls", "xml", "html", "base64Encode", "base64Decode", "base64Image", "base64File", "urlEncode", "urlDecode", "unicodeEscape", "radix", "flattenLines"] as const;
 export type CellTransformKind = (typeof CELL_TRANSFORM_KINDS)[number];
 export const BINARY_CELL_TRANSFORM_KINDS: readonly CellTransformKind[] = ["base64Image", "base64File"];
 export type CellTransformError = "tooLarge" | "invalid" | "invalidTimestamp" | "ambiguousUnit" | "invalidInteger" | "invalidBase64";
 export interface CellTransformOptions {
   kind: CellTransformKind;
+  formatCleanJson?: boolean;
   unit?: "auto" | "seconds" | "milliseconds";
   timezone?: string;
   pattern?: string;
@@ -107,6 +108,21 @@ function formatFromMime(mimeType: string | null): BinaryFormat | null {
   return [...IMAGE_FORMATS, ...OTHER_FILE_FORMATS].find((candidate) => candidate.format.mimeType === mimeType)?.format ?? null;
 }
 
+function stripControlCharacters(source: string, formatCleanJson: boolean): string {
+  if (!formatCleanJson) return source.replace(/\p{Cc}/gu, "");
+  // 转义序列保持原文。字符串外用空格分隔，防止原本非法的相邻数字拼成另一个值。
+  let quoted = false;
+  const cleaned = source.replace(/\\[\s\S]|"|\p{Cc}/gu, (token) => {
+    if (token.startsWith("\\")) return token;
+    if (token === '"') {
+      quoted = !quoted;
+      return token;
+    }
+    return quoted ? "" : " ";
+  });
+  return formatJsonSource(cleaned, 2);
+}
+
 /** Pure, opt-in text conversion. Never feed this result into the cell commit path. */
 export function transformCellValue(source: string, options: CellTransformOptions): CellTransformResult {
   const maxInput = BINARY_CELL_TRANSFORM_KINDS.includes(options.kind) ? CELL_TRANSFORM_MAX_BINARY_INPUT : CELL_TRANSFORM_MAX_INPUT;
@@ -142,6 +158,9 @@ export function transformCellValue(source: string, options: CellTransformOptions
         break;
       case "jsonCompact":
         text = formatJsonSource(source);
+        break;
+      case "stripControls":
+        text = stripControlCharacters(source, !!options.formatCleanJson);
         break;
       case "xml":
         text = formatXmlSource(source);

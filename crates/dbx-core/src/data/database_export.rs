@@ -1078,13 +1078,9 @@ fn format_standard_sql_literal(
     if value.is_null() {
         return "NULL".to_string();
     }
-    // 标准 INSERT 保留普通字符串写法，bytea 需要 PostgreSQL 的十六进制前缀才能按字节还原。
+    // bytea 的十六进制前缀在旧会话中会被当作字符串转义，沿用源方言的字节解码。
     if is_postgres_bytea_export_column(database_type, column_type) {
-        if let Some(hex) =
-            value.as_str().and_then(strip_postgres_bytea_hex_prefix).filter(|hex| is_postgres_bytea_hex_payload(hex))
-        {
-            return format!(r"'\x{hex}'");
-        }
+        return format_postgres_bytea_export_literal(value);
     }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
@@ -12900,9 +12896,9 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         )
         .unwrap();
         let sql = String::from_utf8(output).unwrap();
-        assert!(sql.contains(r"('\x00ff', '0x00ff')"), "{sql}");
-        assert!(sql.contains(r"('\x00ff', '\x00ff')"), "{sql}");
-        assert!(sql.contains(r"('\x', NULL)"), "{sql}");
+        assert!(sql.contains(r"(decode('00ff','hex'), '0x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('00ff','hex'), '\x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('','hex'), NULL)"), "{sql}");
         assert!(sql.contains("(NULL, '0x')"), "{sql}");
     }
 
@@ -13133,7 +13129,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     fn postgres_standard_bytea_only_converts_complete_hex_with_known_type() {
         let pg = Some(DatabaseType::Postgres);
         let bytea = Some("pg_catalog.bytea");
-        assert_eq!(format_standard_sql_literal(&json!("0X00Ff"), pg, bytea), r"'\x00Ff'");
+        assert_eq!(format_standard_sql_literal(&json!("0X00Ff"), pg, bytea), "decode('00Ff','hex')");
         assert_eq!(format_standard_sql_literal(&json!("0xabc"), pg, bytea), "'0xabc'");
         assert_eq!(format_standard_sql_literal(&json!("0xg1"), pg, bytea), "'0xg1'");
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, None), "'0x00ff'");
@@ -13144,7 +13140,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
         assert_eq!(
             format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
-            r"'\x00ff'"
+            "decode('00ff','hex')"
         );
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
         assert_eq!(

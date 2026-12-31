@@ -748,10 +748,18 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
     }
     let mut parents = Vec::new();
     let mut scope = Scope::default();
+    let mysql = dialect.is::<MySqlDialect>();
+    let mut after_period = false;
+    let mut mysql_item_start = false;
     loop {
         let token = &parser.peek_token_ref().token;
         match token {
             Token::EOF => return false,
+            // A qualified name like t.case cannot open a CASE or split its arms.
+            Token::Word(_) if after_period => {}
+            // MySQL permits a bare column named minus. At the start of a
+            // projection or argument there is no left query for a set operation.
+            Token::Word(w) if mysql_item_start && w.keyword == Keyword::MINUS => {}
             Token::SemiColon if parents.is_empty() => scope = Scope::default(),
             Token::Comma => scope.next_item(),
             Token::LParen => scope.enter(&mut parents, End::Paren),
@@ -784,6 +792,10 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
         if parents.len() + scope.depth() >= LIMIT {
             return true;
         }
+        mysql_item_start = mysql
+            && (matches!(token, Token::Comma | Token::LParen)
+                || matches!(token, Token::Word(w) if !after_period && matches!(w.keyword, Keyword::SELECT | Keyword::AS | Keyword::DISTINCT)));
+        after_period = *token == Token::Period;
         parser.advance_token();
     }
 }
@@ -2350,6 +2362,37 @@ mod tests {
         for suffix in [", @x := 1 FROM t", ", unknown_udf(v) FROM t", " FROM t FOR UPDATE", " FROM t; DELETE FROM t"] {
             let sql = format!("SELECT {projection}{suffix}");
             assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::Unproven, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn mysql_keyword_columns_remain_shallow_and_require_a_read_proof() {
+        let db = DatabaseType::Mysql;
+        for column in ["t.case", "t.union", "t.intersect", "t.except", "t.minus", "minus"] {
+            let wide = (0..160).map(|i| format!("{column} + {i} AS c{i}")).collect::<Vec<_>>().join(", ");
+            let query = format!("SELECT {wide}, v FROM t ORDER BY id");
+            assert!(!exceeds_expression_budget(&query, &MySqlDialect {}), "{column}");
+            assert_eq!(prove_read_only_for_database(&query, db), ReadProof::ProvenReadOnly, "{column}");
+            let unsafe_query = format!("SELECT {wide}, unknown_udf(v) FROM t");
+            assert_eq!(prove_read_only_for_database(&unsafe_query, db), ReadProof::Unproven, "{column}");
+        }
+    }
+
+    #[test]
+    fn mysql_keyword_columns_do_not_reset_an_enclosing_case_expression() {
+        for column in ["t.when", "t.then", "t.else"] {
+            let chain = vec![column; 256].join(" + ");
+            let query = format!("SELECT CASE WHEN v = 1 THEN {chain} ELSE 0 END FROM t");
+            assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{column}");
+            assert_eq!(prove_read_only_for_database(&query, DatabaseType::Mysql), ReadProof::Unproven);
+        }
+    }
+
+    #[test]
+    fn mysql_keyword_columns_do_not_hide_real_set_operations() {
+        for lhs in ["SELECT t.select", "SELECT t.minus", "SELECT minus", "SELECT 1 AS minus"] {
+            let query = vec![lhs; 160].join(" MINUS ");
+            assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{lhs}");
         }
     }
 

@@ -100,11 +100,7 @@ func (d *resultDialog) declare() {
 	if d.danger {
 		question.icon, question.danger = &lucide.TriangleAlert, true
 	}
-	ui.Key("result question")
-	ui.Part("cancel")
-	cancelID := ui.ID()
-	ui.Part("agree")
-	agreeID := ui.ID()
+	cancelID, agreeID := dialogPart(d.title, "cancel"), dialogPart(d.title, "agree")
 	// As in the web client, Enter confirms the questions about danger but keeps drafts.
 	question.focus = cancelID
 	if d.danger {

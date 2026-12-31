@@ -122,6 +122,8 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenTable(saved)
 	case searchKind:
 		tab = w.reopenSearch(saved)
+	case objectsKind, databasesKind, usersKind:
+		tab = w.reopenPage(saved)
 	default:
 		return nil
 	}
@@ -166,6 +168,9 @@ func kindIcon(kind tabKind) gfx.Icon {
 	case searchKind:
 		return lucide.Search
 	}
+	if page, ok := pageKinds[kind]; ok {
+		return *page.icon
+	}
 	return lucide.FileCode
 }
 
@@ -178,6 +183,9 @@ func kindLabel(kind tabKind) string {
 		return "Edit Structure"
 	case searchKind:
 		return "Search Database"
+	}
+	if page, ok := pageKinds[kind]; ok {
+		return page.label
 	}
 	return "SQL"
 }

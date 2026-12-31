@@ -65,6 +65,10 @@ func (tab *queryTab) savedQuery() *savedFile { return tab.workspace.library.file
 // saveTab saves the SQL of a tab: to the file it came from, over the saved query it shows,
 // or as a new one the user names. done tells whether it was saved.
 func (w *workspace) saveTab(tab *queryTab, done func(saved bool)) {
+	if tab.source != nil {
+		tab.source.save(tab, done)
+		return
+	}
 	if tab.editor.path != "" {
 		done(tab.editor.saveFile(""))
 		return

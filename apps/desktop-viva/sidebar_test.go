@@ -118,6 +118,7 @@ func TestTreeLoadsWhatIsOpened(t *testing.T) {
    +Views
   +Queries
  +other
+  Users & Privileges
 `)
 	if columns.children[0].index != primaryIndex || columns.children[1].index != uniqueIndex {
 		t.Fatal("the columns do not show their indexes")
@@ -135,7 +136,7 @@ func TestTreeLoadsWhatIsOpened(t *testing.T) {
 	tree.toggle(tree.roots[0])
 	tree.toggle(tree.roots[0])
 	core.deliver()
-	expect(t, tree.rows(tree.roots, none, nil), "\n-Server\n +dbx\n +other\n")
+	expect(t, tree.rows(tree.roots, none, nil), "\n-Server\n +dbx\n +other\n  Users & Privileges\n")
 	if len(core.calls) != calls {
 		t.Fatalf("opening again called %v", core.calls[calls:])
 	}
@@ -150,7 +151,7 @@ func TestTreeShowsFailuresAndTriesAgain(t *testing.T) {
 		t.Fatalf("after a failure the connection is %+v", root)
 	}
 	core.answers["tree.profile"] = profile
-	if openPath(core, tree); root.failure != "" || len(root.children) != 2 {
+	if openPath(core, tree); root.failure != "" || len(root.children) != 3 {
 		t.Fatalf("after another try the connection is %+v", root)
 	}
 }
@@ -196,7 +197,7 @@ func TestConnectionsChangeWhileTheWindowIsOpen(t *testing.T) {
 	if !tree.follow([]connection{{ID: "d", Name: "New"}, renamed}) || tree.follow([]connection{{ID: "d", Name: "New"}, renamed}) {
 		t.Fatal("the tree does not tell a change from none")
 	}
-	expect(t, tree.rows(tree.roots, none, nil), "\n+New\n-Main\n +dbx\n +other\n")
+	expect(t, tree.rows(tree.roots, none, nil), "\n+New\n-Main\n +dbx\n +other\n  Users & Privileges\n")
 	if tree.roots[1] != server || tree.roots[0].id == 0 {
 		t.Fatal("the nodes do not keep their identity")
 	}
@@ -249,7 +250,7 @@ func TestSearchLooksIntoSchemasInUse(t *testing.T) {
     +pilgrims
 `)
 	// What the search loaded does not open or count anything in the tree itself.
-	expect(t, tree.rows(tree.roots, &sidebarSearch{}, nil), "\n-Server\n -dbx\n  +journey\n  +Queries\n +other\n")
+	expect(t, tree.rows(tree.roots, &sidebarSearch{}, nil), "\n-Server\n -dbx\n  +journey\n  +Queries\n +other\n  Users & Privileges\n")
 	folded[tree.roots[0].children[0]] = true
 	expect(t, tree.rows(tree.roots, search, folded), "\n-Server\n +dbx\n")
 	// A comment counts, and only what open branches show when that is asked for.

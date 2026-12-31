@@ -1,5 +1,6 @@
 //! The C ABI of dbx-core for the Viva desktop client. See `include/dbx_viva.h`.
 
+mod admin;
 mod bundles;
 mod connections;
 mod editor;
@@ -12,16 +13,21 @@ mod history;
 mod import;
 mod library;
 mod methods;
+mod objects;
 mod passwords;
 mod prompts;
 mod query;
 mod quick;
+mod roles;
+mod routines;
 mod safety;
 mod save;
 mod script;
 mod search;
+mod sequence;
 mod session;
 mod settings;
+mod source;
 mod sql_file;
 mod statements;
 mod table;

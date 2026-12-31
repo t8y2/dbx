@@ -1,0 +1,143 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+
+	"github.com/vivaui/viva/gfx"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+const (
+	objectsKind   tabKind = "objects"
+	databasesKind tabKind = "databases"
+	usersKind     tabKind = "users"
+)
+
+// serverPage is what the tabs have in common that list something of a server.
+type serverPage struct {
+	tabHead
+	at    target
+	asked bool // for what it lists, which waits until the tab is seen after a restart
+}
+
+func (p *serverPage) place() target { return p.at }
+
+func (p *serverPage) facts() [][2]string {
+	return [][2]string{{"Connection:", p.workspace.connectionName(p.at.ConnectionID)}, {"Database:", p.at.Database}, {"Schema:", p.at.Schema}}
+}
+
+func (w *workspace) serverPage(at target) serverPage {
+	w.nextTab++
+	return serverPage{tabHead: tabHead{workspace: w, id: w.nextTab}, at: at}
+}
+
+// showPage shows the tab of the kind that is for the same place, or opens the one that
+// make returns.
+func showPage[P tabPage](w *workspace, at target, make func() P) P {
+	for _, tab := range w.tabs {
+		if page, ok := tab.(P); ok && page.place() == at {
+			w.activate(page)
+			return page
+		}
+	}
+	page := make()
+	w.insertTab(len(w.tabs), page)
+	return page
+}
+
+func (*objectsPage) kind() tabKind   { return objectsKind }
+func (*databasesPage) kind() tabKind { return databasesKind }
+func (*usersPage) kind() tabKind     { return usersKind }
+
+func (p *objectsPage) baseTitle() string   { return cmp.Or(p.title, p.at.Schema, p.at.Database) }
+func (p *databasesPage) baseTitle() string { return cmp.Or(p.title, "Databases") }
+func (p *usersPage) baseTitle() string     { return cmp.Or(p.title, "Users & Privileges") }
+
+func (p *objectsPage) focusSearch()   { p.searching = true }
+func (p *databasesPage) focusSearch() { p.searching = true }
+func (p *usersPage) focusSearch()     { p.searching = true }
+
+func (p *objectsPage) takeKeyboard() bool   { p.searching = true; return true }
+func (p *databasesPage) takeKeyboard() bool { p.searching = true; return true }
+func (p *usersPage) takeKeyboard() bool     { p.searching = true; return true }
+
+// The source shown beside the objects can be changed there.
+
+func (p *objectsPage) drafted() bool {
+	return p.panel.open && !p.panel.isType && p.panel.editor.changed()
+}
+
+func (p *objectsPage) unsaved() bool { return p.drafted() }
+
+func (p *objectsPage) save(done func(bool)) { p.saveDrafts(done) }
+
+func (p *objectsPage) saveDrafts(done func(bool)) {
+	if !p.drafted() {
+		done(true)
+		return
+	}
+	p.panel.editor.save(done)
+}
+
+func (p *objectsPage) discardDrafts() {
+	if p.drafted() {
+		p.panel.editor.setText(p.panel.editor.stored)
+	}
+}
+
+// objectsState is what the user chose, which comes back with the tab.
+type objectsState struct {
+	Kind   objectKind `json:"filter"`
+	Chosen bool       `json:"filterChosen"`
+}
+
+func (p *objectsPage) snapshot() savedTab {
+	state, _ := json.Marshal(objectsState{p.view.kind, p.kindChosen})
+	return savedTab{State: state}
+}
+
+// reopenPage makes a tab again that lists something of a server.
+func (w *workspace) reopenPage(saved savedTab) tabPage {
+	switch saved.Kind {
+	case databasesKind:
+		return newDatabasesPage(w, saved.place())
+	case usersKind:
+		return newUsersPage(w, saved.place())
+	}
+	var state objectsState
+	_ = json.Unmarshal(saved.State, &state) // all objects are as good
+	page := newObjectsPage(w, saved.place())
+	page.view.kind, page.kindChosen = state.Kind, state.Chosen
+	return page
+}
+
+// pageKinds are the icons and names of the kinds, where no tab is there to tell.
+var pageKinds = map[tabKind]struct {
+	icon  *gfx.Icon
+	label string
+}{
+	objectsKind: {&lucide.TableProperties, "Browse Objects"}, databasesKind: {&lucide.Database, "Browse Databases"},
+	usersKind: {&lucide.Users, "Users & Privileges"},
+}
+
+// sourceState is the object of a tab that edits the source of one.
+type sourceState struct {
+	Object   objectRequest `json:"objectSource"`
+	Label    string        `json:"label"`
+	Editable bool          `json:"editable"`
+}
+
+func (s *sourceTab) state() json.RawMessage {
+	state, _ := json.Marshal(sourceState{s.object, s.label, s.editable})
+	return state
+}
+
+// reopenSource makes a source tab of a query tab if that is what it was.
+func (tab *queryTab) reopenSource(saved json.RawMessage) {
+	var state sourceState
+	if json.Unmarshal(saved, &state) == nil && state.Object.Name != "" {
+		tab.source = &sourceTab{object: state.Object, label: state.Label, editable: state.Editable}
+	}
+}

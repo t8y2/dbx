@@ -35,6 +35,8 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				ui.After(act)
 			}
 		}
+		s.browseItems(n, item)
+		s.triggerItems(n, menu)
 		data := n.kind == objectNode && n.of.opensData()
 		switch {
 		case n.kind == connectionNode && s.connected(n):
@@ -64,6 +66,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			}
 		}
 		s.databaseExportMenu(n, item)
+		s.adminItems(n, menu)
 		menu.Separator()
 		if data {
 			menu.Sub("Structure tools", func(tools *ui.MenuItems) {
@@ -90,7 +93,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			menu.Sub("Connection management", func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
 		}
 		s.declareDataTools(menu, n)
-		if n.droppable() || n.kind == connectionNode {
+		if s.droppable(n) || n.kind == connectionNode {
 			menu.Separator()
 			menu.Sub("Dangerous operations", func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
 				Icon(lucide.TriangleAlert).Destructive()
@@ -116,19 +119,35 @@ func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
 		}
 	}
 	if menu.Item(n.dropTitle()).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
-		ui.After(func() { s.alter(n, dropAction) })
+		ui.After(func() { s.drop(n) })
 	}
 }
 
-// droppable reports whether the core writes the statement that drops the object.
-func (n *treeNode) droppable() bool { return n.kind == objectNode && n.of.hasSource() }
+// droppable reports whether the core writes the statement that drops what the node is.
+func (s *sidebar) droppable(n *treeNode) bool {
+	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n)
+}
+
+func (s *sidebar) drop(n *treeNode) {
+	if !s.dropPlace(n) {
+		s.alter(n, dropAction)
+	}
+}
 
 var dropNames = map[objectKind]string{
 	tableKind: "Table", viewKind: "View", materializedViewKind: "Materialized View", procedureKind: "Procedure",
 	functionKind: "Function", sequenceKind: "Sequence",
 }
 
-func (n *treeNode) dropTitle() string { return "Drop " + dropNames[n.of] }
+func (n *treeNode) dropTitle() string {
+	switch n.kind {
+	case databaseNode:
+		return "Drop Database"
+	case schemaNode:
+		return "Drop Schema"
+	}
+	return "Drop " + dropNames[n.of]
+}
 
 // dangerDialog asks before a statement that cannot be undone, and shows the statement.
 type dangerDialog struct {
@@ -231,15 +250,14 @@ func (d *dangerDialog) declareCascade(s *sidebar) {
 // execute runs the confirmed statement as it was shown, and lists the group again when
 // an object is gone.
 func (d *dangerDialog) execute(s *sidebar) {
-	d.running, d.failure = true, ""
 	dialog := *d
+	s.workspace.guardChange(dialog.node.at, fromSidebar, dialog.sql, func() { d.run(s, dialog) })
+}
+
+func (d *dangerDialog) run(s *sidebar, dialog dangerDialog) {
+	d.running, d.failure = true, ""
 	s.workspace.background.run(func() func() {
-		var result any
-		err := s.contents.call("query.run", struct {
-			target
-			SQL     string    `json:"sql"`
-			History recording `json:"history"`
-		}{dialog.node.at, dialog.sql, recording{dialog.node.label}}, &result)
+		err := s.workspace.core.runStatement(dialog.node.at, dialog.sql, dialog.node.label)
 		return func() {
 			s.workspace.historyChanged()
 			d.running = false

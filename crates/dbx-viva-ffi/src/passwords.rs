@@ -19,7 +19,7 @@ use crate::session::{Session, configured};
 const CANCELLED: &str = "Connection attempt cancelled";
 
 /// Methods that open a connection the user is looking at.
-const OPENING: [&str; 16] = [
+const OPENING: [&str; 19] = [
     "query.run",
     "query.count",
     "tree.databases",
@@ -36,6 +36,9 @@ const OPENING: [&str; 16] = [
     "search.tables",
     "search.table",
     "search.structure",
+    "objects.list",
+    "objects.databases",
+    "roles.list",
 ];
 
 /// Methods that would open one on their own, to complete what is typed. A method that

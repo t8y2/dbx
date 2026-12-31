@@ -108,6 +108,15 @@ func (e *sqlEditor) declareBar() {
 		if narrow == 0 {
 			e.declareRareTools(busy || empty)
 		}
+		if e.tab.source != nil {
+			e.tab.source.declareButtons(e.tab)
+			if narrow > 0 {
+				e.declareMoreTools(busy || empty, narrow)
+			}
+			ui.Spacer()
+			ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab, narrow) })
+			return
+		}
 		save := "Save to SQL Library (" + keyHint("Mod+S") + ")"
 		if e.path != "" {
 			save = "Save to Original File (" + keyHint("Mod+S") + ")"

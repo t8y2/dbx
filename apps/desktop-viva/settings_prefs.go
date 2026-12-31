@@ -52,8 +52,11 @@ type preferences struct {
 	// PlanView is the view of an explain plan that is shown first.
 	PlanView string `json:"defaultExplainView"`
 
-	ConnectionNotes bool `json:"sidebarShowConnectionNotes"`
-	GroupCounts     bool `json:"sidebarShowGroupConnectionCounts"`
+	ObjectView      string `json:"objectBrowserViewMode"`
+	ObjectChecks    bool   `json:"objectBrowserShowCheckbox"`
+	ObjectDetails   bool   `json:"objectBrowserAutoOpenDetailPanel"`
+	ConnectionNotes bool   `json:"sidebarShowConnectionNotes"`
+	GroupCounts     bool   `json:"sidebarShowGroupConnectionCounts"`
 }
 
 const (
@@ -75,6 +78,7 @@ var defaultPreferences = preferences{
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, PlanView: string(planCanvas),
+	ObjectView: listView, ObjectDetails: true,
 }
 
 // The least and most of the settings that are numbers.
@@ -108,6 +112,9 @@ func (p preferences) normal() preferences {
 	p.Formatter, p.Variables = p.Formatter.sparse(), p.Variables.sparseVariables()
 	p.TablePageSize = min(max(p.TablePageSize, minPageSize), maxPageSize)
 	p.PageSize = min(max(p.PageSize, minPageSize), maxPageSize)
+	if p.ObjectView != gridView && p.ObjectView != compactView {
+		p.ObjectView = listView
+	}
 	return p
 }
 

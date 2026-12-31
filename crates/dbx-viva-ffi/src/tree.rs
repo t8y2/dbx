@@ -15,11 +15,11 @@ use dbx_core::db::{
     ObjectInfo, ObjectSourceKind, SchemaInfo, TableInfo, TriggerInfo,
 };
 use dbx_core::db_admin_sql::{
-    DatabaseObjectType, DropObjectSqlOptions, TableAdminSqlOptions, build_drop_object_sql, build_drop_table_sql,
+    DatabaseObjectType, DropObjectSqlOptions, DropTableChildObjectSqlOptions, TableAdminSqlOptions,
+    TableChildObjectType, build_drop_object_sql, build_drop_table_child_object_sql, build_drop_table_sql,
     build_empty_table_sql, build_truncate_table_sql,
 };
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
-use dbx_core::production_safety::is_production_database;
 use dbx_core::schema;
 use dbx_core::sql_dialect::{TableDataSelectSqlOptions, build_table_data_select_sql_with_database};
 use serde::{Deserialize, Serialize};
@@ -56,12 +56,12 @@ pub(crate) struct TreeDatabase {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TreeObject {
-    name: String,
+    pub(crate) name: String,
     kind: String,
     schema: Option<String>,
     comment: Option<String>,
     signature: Option<String>,
-    table_type: Option<String>,
+    pub(crate) table_type: Option<String>,
     type_kind: Option<String>,
     has_members: bool,
     parent_name: Option<String>,
@@ -99,13 +99,16 @@ pub(crate) struct ObjectRequest {
     pub(crate) table_type: Option<String>,
     #[serde(default)]
     pub(crate) signature: Option<String>,
+    /// The table a trigger is of.
+    #[serde(default)]
+    pub(crate) table: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AlterRequest {
     #[serde(flatten)]
-    object: ObjectRequest,
+    pub(crate) object: ObjectRequest,
     action: AlterAction,
     #[serde(default)]
     cascade: bool,
@@ -113,10 +116,16 @@ pub(crate) struct AlterRequest {
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "camelCase")]
-enum AlterAction {
+pub(crate) enum AlterAction {
     Drop,
     Truncate,
     Empty,
+}
+
+impl AlterRequest {
+    pub(crate) fn drops_table(&self) -> bool {
+        self.action == AlterAction::Drop && self.object.kind == "TABLE"
+    }
 }
 
 /// How many objects a group shows at first, the web client's default.
@@ -313,14 +322,6 @@ impl Session {
     /// The statement that drops or empties an object, for the user to confirm.
     pub(crate) fn tree_alter(&self, request: AlterRequest) -> Result<String, String> {
         let config = self.connection(&request.object.target.connection_id)?;
-        if config.read_only {
-            return Err("This connection is read-only".into());
-        }
-        // The web client asks a second time for these. Until this client can, it does
-        // not touch them.
-        if is_production_database(&config, &request.object.target.database) {
-            return Err("This is a production database".into());
-        }
         alter_statement(&config, request)
     }
 
@@ -332,7 +333,7 @@ impl Session {
         })
     }
 
-    fn connection(&self, id: &str) -> Result<ConnectionConfig, String> {
+    pub(crate) fn connection(&self, id: &str) -> Result<ConnectionConfig, String> {
         let wanted = id.to_string();
         let config = self.run(move |state| async move { Ok(state.configs.read().await.get(&wanted).cloned()) })?;
         config.ok_or_else(|| format!("Unknown connection: {id}"))
@@ -396,6 +397,16 @@ fn alter_statement(config: &ConnectionConfig, request: AlterRequest) -> Result<S
         identifier_quote: None,
         foreign_table: object.table_type.is_some_and(|kind| kind.eq_ignore_ascii_case("FOREIGN TABLE")),
     };
+    if let (AlterAction::Drop, "TRIGGER", Some(table_name)) = (action, object.kind.as_str(), &object.table) {
+        return build_drop_table_child_object_sql(DropTableChildObjectSqlOptions {
+            database_type,
+            object_type: TableChildObjectType::Trigger,
+            schema: statement_schema(config, &object.target),
+            table_name: table_name.clone(),
+            name: object.name,
+            identifier_quote: None,
+        });
+    }
     let object_type = match (action, object.kind.as_str()) {
         (AlterAction::Truncate, "TABLE") => return Ok(build_truncate_table_sql(table(object))),
         (AlterAction::Empty, "TABLE") => return Ok(build_empty_table_sql(table(object))),
@@ -485,7 +496,7 @@ fn object_kind(name: &str) -> String {
 }
 
 /// The name of the type whose rules a connection follows.
-fn database_type(config: &ConnectionConfig) -> String {
+pub(crate) fn database_type(config: &ConnectionConfig) -> String {
     let name = |value| serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_string));
     let own = name(config.db_type).unwrap_or_default();
     let profile = config.driver_profile.as_deref().unwrap_or_default().to_lowercase();
@@ -609,7 +620,7 @@ fn pages_table_roots(database_type: &str) -> bool {
 
 /// The schema a list is asked for. Where databases have no schemas, the database is
 /// one, as the core's drivers expect.
-fn query_schema(database_type: &str, target: &Target) -> String {
+pub(crate) fn query_schema(database_type: &str, target: &Target) -> String {
     match target.schema.as_deref() {
         Some(schema) if !schema.is_empty() => schema.into(),
         _ if has_trait(database_type, "databaseObjectTree") => String::new(),
@@ -833,7 +844,7 @@ fn is_system_schema(database_type: &str, name: &str) -> bool {
 
 /// The order of names in the sidebar: numbers by their value, and otherwise as a
 /// dictionary has them, with punctuation before digits before letters.
-fn natural_order(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_order(a: &str, b: &str) -> Ordering {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     enum Part {
         Punctuation(char),

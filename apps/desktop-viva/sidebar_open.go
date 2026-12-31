@@ -72,11 +72,11 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 }
 
 func (s *sidebar) openSource(n *treeNode) {
-	title := "Source - " + n.label
-	if n.of.opensData() {
-		title = "DDL - " + n.label
+	if n.of != tableKind {
+		s.workspace.openSource(n.request(), n.label)
+		return
 	}
-	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, title, sql) })
+	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, "DDL - "+n.label, sql) })
 }
 
 func (s *sidebar) newQuery(n *treeNode) {
@@ -97,6 +97,8 @@ func (s *sidebar) newQuery(n *treeNode) {
 func (s *sidebar) locateTab() {
 	if tab := s.workspace.tab(); tab != nil {
 		s.locate(tab)
+	} else if page := s.workspace.page(); page != nil {
+		s.locateObject(page.place(), treeObject{})
 	}
 }
 

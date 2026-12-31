@@ -59,6 +59,7 @@ type safetyGate struct {
 	sql       string
 	again     bool   // it ran before
 	source    string // where the SQL is from, in words
+	confirmed bool   // the user has agreed to these statements in a dialog of their own
 	questions runQuestions
 	shown     safetyQuestion
 	focus     bool // the next paint gives the answer the keyboard, also after another question
@@ -109,13 +110,13 @@ func (g *safetyGate) begin(tab *queryTab, at target, sql string, again bool, pro
 func (g *safetyGate) next() {
 	g.shown, g.focus, g.unlock, g.quiet = noQuestion, true, 60, false
 	switch q := &g.questions; {
-	case len(q.Blocked) > 0:
+	case len(q.Blocked) > 0 && !g.confirmed:
 		g.shown = blockedQuestion
 	case q.ReadOnly:
 		g.shown = unlockQuestion
 	case q.Production:
 		g.shown = productionQuestion
-	case q.Dangerous:
+	case q.Dangerous && !g.confirmed:
 		g.shown = dangerQuestion
 	default:
 		g.asking = false
@@ -181,14 +182,9 @@ func (g *safetyGate) declare() {
 		}
 		details = fmt.Sprintf("Connection: %s\nDatabase: %s\nSource: %s", name, database, g.source)
 	}
-	ui.Key("run question")
-	ui.KeyInt(int(g.shown))
-	ui.Part("cancel")
-	cancelID := ui.ID()
-	ui.Part("agree")
-	agreeID := ui.ID()
+	cancelID, agreeID := dialogPart(title, "cancel"), dialogPart(title, "agree")
 	question := dialog{title: title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID}
-	if action == "" {
+	if action == "" || g.confirmed {
 		question.focus = cancelID
 	}
 	agreed, cancelled, settings := false, false, false

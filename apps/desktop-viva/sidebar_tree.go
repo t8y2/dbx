@@ -126,7 +126,11 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		}
 		var databases []treeDatabase
 		err := t.call("tree.databases", n.at, &databases)
-		return databaseNodes(n.at, databases), err
+		nodes := databaseNodes(n.at, databases)
+		if databaseType == "postgres" {
+			nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
+		}
+		return nodes, err
 	case databaseNode:
 		var nodes []*treeNode
 		if profile.Schemas {

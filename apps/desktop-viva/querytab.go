@@ -12,8 +12,9 @@ import (
 type queryTab struct {
 	tabHead
 	at      target
-	saved   string // the SQL that is not a change: what the tab opened with
-	savedID string // the saved query it shows, or ""
+	saved   string     // the SQL that is not a change: what the tab opened with
+	savedID string     // the saved query it shows, or ""
+	source  *sourceTab // the object whose source it edits, or nil
 	editor  sqlEditor
 	results resultPane
 	busy    bool
@@ -49,6 +50,9 @@ func (tab *queryTab) kind() tabKind {
 func (tab *queryTab) place() target { return tab.at }
 
 func (tab *queryTab) icon() (gfx.Icon, gfx.Color) {
+	if tab.source != nil {
+		return tab.source.icon()
+	}
 	if tab.kind() == dataKind {
 		return kindIcon(dataKind), tableIconColor
 	}
@@ -113,6 +117,9 @@ func (tab *queryTab) snapshot() savedTab {
 	if tab.table != nil {
 		saved.State = tab.table.state()
 	}
+	if tab.source != nil {
+		saved.State = tab.source.state()
+	}
 	if original := tab.saved; original != saved.SQL {
 		saved.Original = &original
 	}
@@ -129,6 +136,9 @@ func (w *workspace) reopenQuery(saved savedTab) *queryTab {
 	tab.editor.view.Code.SetScrollY(saved.Scroll[1])
 	tab.savedID, tab.editor.path = saved.SavedID, saved.Path
 	w.sidebar.remember(tab, saved.Object)
+	if saved.Kind == queryKind {
+		tab.reopenSource(saved.State)
+	}
 	return tab
 }
 

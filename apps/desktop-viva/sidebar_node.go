@@ -24,6 +24,7 @@ const (
 	moreNode    // loads the next page of a group
 	queriesNode // the saved queries of a database
 	queryNode
+	usersNode           // the users of a server
 	connectionGroupNode // connections the user put together
 )
 
@@ -63,7 +64,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode:
 		return false
 	case objectNode:
 		return n.of.opensData() || n.of == typeObjectKind && n.object.HasMembers

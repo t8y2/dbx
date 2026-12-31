@@ -102,6 +102,9 @@ func (w *workspace) focusSearch() {
 		case *searchTab:
 			tab.focus = true
 			return
+		case interface{ focusSearch() }:
+			tab.focusSearch()
+			return
 		}
 	}
 	w.sidebar.focusSearch()
@@ -110,8 +113,8 @@ func (w *workspace) focusSearch() {
 // newQuery opens an empty tab where the user is working: on the database of the tab
 // shown, or else on the first connection.
 func (w *workspace) newQuery() {
-	if tab := w.tab(); tab != nil && slices.ContainsFunc(w.connections, func(c connection) bool { return c.ID == tab.at.ConnectionID }) {
-		w.openQuery("", tab.at, "")
+	if tab := w.page(); tab != nil && slices.ContainsFunc(w.connections, func(c connection) bool { return c.ID == tab.place().ConnectionID }) {
+		w.openQuery("", tab.place(), "")
 	} else if len(w.connections) > 0 {
 		w.openConnectionQuery(&w.connections[0])
 	}

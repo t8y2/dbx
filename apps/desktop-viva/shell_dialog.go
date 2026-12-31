@@ -19,6 +19,7 @@ type dialog struct {
 	calm   bool       // its icon has the color of the title and does not warn
 	asks   bool       // it needs an answer: only its buttons close it
 	marker *gfx.Color // a bar before the title
+	tint   gfx.Color  // of the icon, instead of that of a warning
 	width  float32
 	height float32 // of all of it, for a body that scrolls; the body's own when zero
 	// focus is the button that has the keyboard as the dialog opens.
@@ -51,6 +52,8 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	switch {
 	case d.compact:
 		iconInk = ink
+	case d.tint != (gfx.Color{}):
+		iconInk = d.tint
 	case d.icon != nil:
 		head = 20
 	}

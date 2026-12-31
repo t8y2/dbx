@@ -88,6 +88,10 @@ type workspace struct {
 	settings     settingsPage
 	sessionFile  *sessionFile
 	toaster      ui.Toaster
+	changes      changes
+	routine      routineDialog
+	admin        adminForms
+	height       float32 // of the window, for dialogs that fill it
 
 	tasks        taskList
 	dump         databaseExport
@@ -169,7 +173,9 @@ func (w *workspace) view() {
 	w.refreshRestored()
 	w.followSystemLook()
 	w.declareShortcuts()
-	ui.Column().Fill().Background(paper).Children(func() {
+	page := ui.Column().Fill().Background(paper)
+	page.Draw(func(d *ui.DrawContext) { w.height = d.Rect.Height })
+	page.Children(func() {
 		if tab := w.fullResults(); tab != nil {
 			ui.KeyInt(tab.id)
 			ui.Column().Fill().Children(func() { tab.results.declare(tab) })
@@ -206,6 +212,9 @@ func (w *workspace) view() {
 	w.declareScript()
 	w.declareDataTransfer()
 	w.gate.declare(w)
+	w.admin.declare(w)
+	w.changes.declare(w)
+	w.routine.declare(w)
 	ui.Toasts(&w.toaster)
 	w.tasks.answerToasts(w)
 	w.keepSplitters()

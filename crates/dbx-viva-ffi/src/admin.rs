@@ -1,0 +1,271 @@
+//! The statements that create, change and drop databases, schemas and extensions, and
+//! what the forms for them show.
+//!
+//! Most come from the core. The others follow `extensionSql.ts`,
+//! `sidebarObjectTemplates.ts` and `renamePostgresSchema` in SidebarTreeRuntimeHost.vue.
+
+use dbx_core::db::{EventTriggerInfo, ExtensionInfo};
+use dbx_core::db_admin_sql::{
+    DatabaseNameSqlOptions, DatabasePropertyEditSqlOptions, DatabasePropertyTarget, SchemaNameSqlOptions,
+    build_create_schema_sql, build_drop_database_sql, build_drop_schema_sql, build_rename_database_preflight_sql,
+    build_rename_database_sql, build_update_database_properties_sql,
+};
+use dbx_core::schema;
+use dbx_core::sql_dialect::quote_table_identifier;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::session::{Session, Target};
+
+#[derive(Deserialize)]
+pub(crate) struct AdminRequest {
+    #[serde(flatten)]
+    target: Target,
+    #[serde(flatten)]
+    change: Change,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase")]
+enum Change {
+    CreateSchema {
+        name: String,
+    },
+    RenameSchema {
+        name: String,
+        value: String,
+    },
+    DropSchema {
+        name: String,
+    },
+    DropDatabase {
+        name: String,
+    },
+    CommentDatabase {
+        name: String,
+        value: String,
+    },
+    CommentSchema {
+        name: String,
+        value: String,
+    },
+    InstallExtension {
+        name: String,
+        value: String,
+    },
+    DropExtension {
+        name: String,
+    },
+    /// What a tab starts with that creates one.
+    NewView,
+    NewSequence,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabaseRename {
+    #[serde(flatten)]
+    target: Target,
+    new_name: String,
+}
+
+/// A database cannot be renamed from a connection to it, so `database` is another.
+#[derive(Serialize)]
+pub(crate) struct RenameStatement {
+    database: String,
+    sql: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NamedRequest {
+    #[serde(flatten)]
+    target: Target,
+    name: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Extensions {
+    available: Vec<ExtensionInfo>,
+    installed: Vec<ExtensionInfo>,
+}
+
+impl Session {
+    pub(crate) fn admin_statement(&self, request: AdminRequest) -> Result<String, String> {
+        let config = self.connection(&request.target.connection_id)?;
+        let database_type = Some(config.db_type);
+        let quote = |name: &str| quote_table_identifier(database_type, name);
+        let schema = |name| SchemaNameSqlOptions { database_type, name, identifier_quote: None };
+        let comment = |target, name, comment| {
+            build_update_database_properties_sql(DatabasePropertyEditSqlOptions {
+                database_type,
+                driver_profile: config.driver_profile.clone(),
+                target,
+                name,
+                charset: None,
+                collation: None,
+                comment: Some(comment),
+                identifier_quote: None,
+            })
+        };
+        match request.change {
+            Change::CreateSchema { name } => build_create_schema_sql(schema(name)),
+            Change::DropSchema { name } => Ok(build_drop_schema_sql(schema(name))),
+            Change::RenameSchema { name, value } => {
+                if value.starts_with("pg_") || value.contains('\0') || value.len() > 63 {
+                    return Err(
+                        "Use up to 63 bytes. A schema name cannot start with pg_ or contain a null character.".into()
+                    );
+                }
+                Ok(format!("ALTER SCHEMA {} RENAME TO {};", quote(&name), quote(&value)))
+            }
+            Change::DropDatabase { name } => Ok(build_drop_database_sql(DatabaseNameSqlOptions {
+                database_type,
+                name,
+                identifier_quote: None,
+                close_existing_connections: false,
+            })),
+            Change::CommentDatabase { name, value } => comment(DatabasePropertyTarget::Database, name, value),
+            Change::CommentSchema { name, value } => comment(DatabasePropertyTarget::Schema, name, value),
+            Change::InstallExtension { name, value } if value.is_empty() => {
+                Ok(format!("CREATE EXTENSION {};", quote(&name)))
+            }
+            Change::InstallExtension { name, value } => {
+                Ok(format!("CREATE EXTENSION {} WITH SCHEMA {};", quote(&name), quote(&value)))
+            }
+            Change::DropExtension { name } => Ok(format!("DROP EXTENSION {};", quote(&name))),
+            Change::NewView => Ok(format!("CREATE VIEW {} AS\nSELECT\n  *\nFROM table_name;\n", quote("new_view"))),
+            Change::NewSequence => {
+                let name = match request.target.schema.filter(|schema| !schema.is_empty()) {
+                    Some(schema) => format!("{}.new_sequence", quote(&schema)),
+                    None => "new_sequence".into(),
+                };
+                Ok(format!(
+                    "CREATE SEQUENCE {name}\n    INCREMENT BY 1\n    NO MINVALUE\n    NO MAXVALUE\n    START WITH 1\n    \
+                     CACHE 1\n    NO CYCLE;"
+                ))
+            }
+        }
+    }
+
+    /// The statements that rename a database, or why it cannot be renamed now. They end
+    /// the other sessions in it when there are any.
+    pub(crate) fn rename_database(&self, request: DatabaseRename) -> Result<RenameStatement, String> {
+        let config = self.connection(&request.target.connection_id)?;
+        let database_type = Some(config.db_type);
+        let name = request.target.database.clone();
+        let database = maintenance_database(config.database.as_deref(), &name);
+        let target = Target { database: database.clone(), schema: None, ..request.target };
+        let state = self.rows(target, build_rename_database_preflight_sql(database_type, &name)?)?;
+        let row = state.rows.first();
+        let count = |index: usize| {
+            let value = row.and_then(|row| row.get(index));
+            value.and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok())).unwrap_or_default()
+        };
+        let owned = match row.and_then(|row| row.get(2)) {
+            Some(Value::Bool(owned)) => *owned,
+            Some(Value::String(owned)) => owned == "t" || owned == "true",
+            _ => false,
+        };
+        if !owned {
+            return Err(format!("Only the database owner can rename \"{name}\"."));
+        }
+        if count(1) > 0 {
+            return Err(format!(
+                "Database \"{name}\" has {} pending prepared transaction(s). Please COMMIT or ROLLBACK them first.",
+                count(1)
+            ));
+        }
+        let sql = build_rename_database_sql(database_type, &name, &request.new_name, count(0) > 0, None)?;
+        Ok(RenameStatement { database, sql })
+    }
+
+    /// Close what is open to a database, which has to be before it can be renamed.
+    pub(crate) fn close_database(&self, target: Target) -> Result<(), String> {
+        self.run(move |state| async move {
+            state.close_database_pool(&target.connection_id, Some(&target.database)).await.map(|_| ())
+        })
+    }
+
+    pub(crate) fn extensions(&self, target: Target) -> Result<Extensions, String> {
+        self.run(move |state| async move {
+            let (id, database) = (&target.connection_id, &target.database);
+            Ok(Extensions {
+                available: schema::list_available_extensions_core(&state, id, database).await?,
+                installed: schema::list_extensions_core(&state, id, database, None).await?,
+            })
+        })
+    }
+}
+
+impl Session {
+    /// An event trigger with the statements that would create it.
+    pub(crate) fn event_trigger(&self, request: NamedRequest) -> Result<EventTriggerInfo, String> {
+        let triggers = self.tree_event_triggers(request.target)?;
+        let mut trigger = triggers
+            .into_iter()
+            .find(|trigger| trigger.name == request.name)
+            .ok_or("The event trigger no longer exists or is not visible.")?;
+        // Few servers have a function that writes them.
+        if trigger.source.is_none() {
+            trigger.source = Some(event_trigger_source(&trigger));
+        }
+        Ok(trigger)
+    }
+}
+
+/// Follows `ddlSource` in EventTriggerDetailsDialog.vue.
+fn event_trigger_source(trigger: &EventTriggerInfo) -> String {
+    let name = crate::roles::quote(&trigger.name);
+    let mut sql = format!("CREATE EVENT TRIGGER {name} ON {}", trigger.event);
+    if let Some(tags) = trigger.tags.as_ref().filter(|tags| !tags.is_empty()) {
+        let tags: Vec<String> = tags.iter().map(|tag| format!("'{}'", tag.replace('\'', "''"))).collect();
+        sql += &format!("\n  WHEN TAG IN ({})", tags.join(", "));
+    }
+    if let Some(function) = &trigger.function {
+        sql += &format!("\n  EXECUTE FUNCTION {function}");
+    }
+    sql.push(';');
+    let state = match trigger.enabled.as_deref() {
+        Some("D") => "DISABLE",
+        Some("A") => "ENABLE ALWAYS",
+        Some("R") => "ENABLE REPLICA",
+        _ => return sql,
+    };
+    format!("{sql}\n\nALTER EVENT TRIGGER {name} {state};")
+}
+
+fn maintenance_database(configured: Option<&str>, renamed: &str) -> String {
+    match configured {
+        Some(database) if !database.is_empty() && database != renamed => database.into(),
+        _ if renamed == "postgres" => "template1".into(),
+        _ => "postgres".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_trigger_is_written_with_its_tags_and_state() {
+        let mut trigger: EventTriggerInfo = serde_json::from_value(serde_json::json!({
+            "name": "audit", "event": "ddl_command_end", "function": "public.audit()",
+            "tags": ["DROP TABLE", "ALTER TABLE"], "enabled": "D"
+        }))
+        .unwrap();
+        assert_eq!(
+            event_trigger_source(&trigger),
+            "CREATE EVENT TRIGGER \"audit\" ON ddl_command_end\n  WHEN TAG IN ('DROP TABLE', 'ALTER TABLE')\n  \
+             EXECUTE FUNCTION public.audit();\n\nALTER EVENT TRIGGER \"audit\" DISABLE;"
+        );
+        (trigger.tags, trigger.enabled) = (None, Some("O".into()));
+        assert!(event_trigger_source(&trigger).ends_with("ON ddl_command_end\n  EXECUTE FUNCTION public.audit();"));
+    }
+
+    #[test]
+    fn a_database_is_renamed_from_another() {
+        assert_eq!(maintenance_database(Some("app"), "sales"), "app");
+        assert_eq!(maintenance_database(Some("sales"), "sales"), "postgres");
+        assert_eq!(maintenance_database(Some(""), "postgres"), "template1");
+    }
+}

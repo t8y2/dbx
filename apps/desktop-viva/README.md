@@ -27,6 +27,12 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Panels on the right | `library_dock.go` | |
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
+| Object and database browsers | `objects_*.go` | `objects.*` in `objects.rs` |
+| Source of views and routines | `source_*.go` | `source.*` in `source.rs` |
+| Running a procedure | `objects_routine.go` | `routine.*` in `routines.rs` |
+| Questions before a change | `admin_change.go` | |
+| Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
+| Users and privileges | `admin_users.go` | `roles.*` in `roles.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
 | Long operations and their list | `task_*.go` | `task.*` in `tasks.rs` |
 | Exporting tables and databases | `export_*.go` | `export.table`, `export.databases` in `export_tables.rs` |
@@ -48,6 +54,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Exporting | `result_export.go`, `result_export_options.go` | `export.*` in `export.rs` |
 
 - `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
+- `serverPage` in `objects_tabs.go` is what the tabs have in common that list something of a server. They read it when they are first seen, so a restart asks only for the tab on screen.
+- `roles.rs`, `sequence.rs` and `routines.rs` write SQL that dbx-core has no function for; they follow the web client's TypeScript, which each file names.
+- A menu or a form that changes a database asks with `workspace.changes.ask`, which shows the statements, asks once more on a production or read-only connection, and runs them with `runChange`.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
 - The connection dialog edits a `connectionConfig`, which has the field names of the core's `ConnectionConfig`. `connections.rs` puts it over the saved connection, so what the dialog does not have stays. A new setting is a field there and a control on one of the tabs. `connectionKinds` in `connection_kinds.go` are the database types it offers and the settings each has.
 - `prompts.rs` hands what the core asks during an SSH login to `connection_prompt.go`. The core fails such a login when nobody listens.

@@ -121,6 +121,7 @@ type objectRequest struct {
 	Kind      objectKind `json:"kind,omitempty"`
 	TableType string     `json:"tableType,omitempty"`
 	Signature string     `json:"signature,omitempty"`
+	Table     string     `json:"table,omitempty"` // that a trigger is of
 }
 
 type alterAction string

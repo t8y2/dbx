@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 use crate::query;
+use crate::roles;
 use crate::session::Session;
 use crate::settings::Nothing;
 
@@ -112,6 +113,26 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "tree.select" => with(params, |request| session.tree_select(request)),
         "tree.ddl" => with(params, |request| session.tree_ddl(request)),
         "tree.alter" => with(params, |request| session.tree_alter(request)),
+        "objects.list" => with(params, |target| session.browser_objects(target)),
+        "objects.statistics" => with(params, |target| session.browser_statistics(target)),
+        "objects.databases" => with(params, |request| session.browser_databases(request)),
+        "objects.alter" => with(params, |batch| session.alter_batch(batch)),
+        "admin.statement" => with(params, |request| session.admin_statement(request)),
+        "admin.planDatabase" => with(params, |new| session.plan_database(new)),
+        "admin.renameDatabase" => with(params, |rename| session.rename_database(rename)),
+        "admin.closeDatabase" => with(params, |target| session.close_database(target)),
+        "admin.extensions" => with(params, |target| session.extensions(target)),
+        "admin.eventTrigger" => with(params, |request| session.event_trigger(request)),
+        "roles.change" => with(params, roles::role_statement),
+        "roles.grants" => with(params, |request| session.role_grants(request)),
+        "roles.plan" => with(params, |new| session.plan_role(new)),
+        "roles.list" => with(params, |target| session.roles(target)),
+        "sequence.read" => with(params, |object| session.sequence(object)),
+        "sequence.alter" => with(params, |change| session.alter_sequence(change)),
+        "routine.parameters" => with(params, |object| session.routine_parameters(object)),
+        "routine.call" => with(params, |call| session.routine_call(call)),
+        "source.read" => with(params, |request| session.read_source(request)),
+        "source.statements" => with(params, |edited| session.source_statements(edited)),
         "tree.disconnect" => with(params, |target| session.disconnect(target)),
         "table.open" => with(params, |request| session.open_table(request)),
         "table.overview" => with(params, |request| session.table_overview(request)),

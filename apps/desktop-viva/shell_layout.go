@@ -49,6 +49,9 @@ type layout struct {
 	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
 	LibraryFolders string `json:"libraryFolders"`
 
+	// ObjectColumns is the choice of columns of the object browsers, as JSON for the same
+	// reason.
+	ObjectColumns string `json:"objectColumns"`
 	// Export are the last options of a database export.
 	Export         *dumpOptions `json:"export,omitempty"`
 	TransferStays  bool         `json:"transferStays"` // the dialog of a transfer, once that runs

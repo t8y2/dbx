@@ -401,8 +401,8 @@ func (s *sidebar) shortcuts(area ui.Box) {
 			s.workspace.deleteConnection(n.at.ConnectionID)
 		} else if n.kind == queryNode {
 			s.workspace.library.panel.ask(s.workspace, n.savedID)
-		} else if n.droppable() {
-			ui.After(func() { s.alter(n, dropAction) })
+		} else if s.droppable(n) {
+			ui.After(func() { s.drop(n) })
 		}
 	}
 }
@@ -427,6 +427,10 @@ func (s *sidebar) toggle(row treeRow) {
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
 	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
+	if again && n.kind == connectionNode {
+		s.workspace.openDatabases(n.at.ConnectionID)
+		return
+	}
 	if again && !group {
 		return
 	}
@@ -440,6 +444,13 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.openData(n, false)
 	case n.kind == objectNode && n.of.hasSource():
 		s.openSource(n)
+	case n.kind == detailNode && n.of == triggerKind:
+		trigger, _ := n.trigger()
+		s.workspace.openSource(trigger, n.label)
+	case n.kind == usersNode:
+		s.workspace.openUsers(n.at.ConnectionID)
+	case n.kind == extensionNode || n.kind == eventTriggerNode:
+		s.workspace.openDetails(n)
 	case n.branch():
 		s.toggle(row)
 	}
@@ -492,11 +503,11 @@ func (s *sidebar) refreshAll() {
 
 // declareEndpoint tells where the connection of the active tab is.
 func (s *sidebar) declareEndpoint() {
-	tab := s.workspace.tab()
+	tab := s.workspace.page()
 	if tab == nil {
 		return
 	}
-	connection := s.workspace.connection(tab.at.ConnectionID)
+	connection := s.workspace.connection(tab.place().ConnectionID)
 	if connection == nil || connection.endpoint() == "" {
 		return
 	}

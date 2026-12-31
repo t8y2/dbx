@@ -6956,6 +6956,7 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "DOUBLE".into(),
         },
         "decimal" | "numeric" | "number" if *target_db == DatabaseType::DuckDb => duckdb_decimal_type(&t),
+        "decimal" | "numeric" | "number" if is_sqlite_transfer_dialect(target_db) => sqlite_decimal_type(&t).into(),
         "decimal" | "numeric" | "number" => {
             if t.contains('(') {
                 let params = &t[t.find('(').unwrap()..];
@@ -7107,6 +7108,22 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "BIT".into(),
         },
         _ => target_text_type(target_db).into(),
+    }
+}
+
+/// SQLite has no decimal type. A NUMERIC column stores a number as a 64-bit integer when it is
+/// one and as a double otherwise, also when the statement gives it as text, and a double keeps
+/// 15 digits. Decimals that can be longer go to a TEXT column, which keeps every digit; SQLite
+/// still calculates with them, but compares and sorts them as text unless they are cast.
+fn sqlite_decimal_type(source_type: &str) -> &'static str {
+    let mut digits =
+        source_type.split(['(', ')']).nth(1).unwrap_or_default().split(',').map(|part| part.trim().parse::<i32>().ok());
+    let precision = digits.next().flatten();
+    let whole = digits.next().is_none_or(|scale| scale == Some(0));
+    match precision {
+        Some(..=15) => "NUMERIC",
+        Some(..=18) if whole => "NUMERIC",
+        _ => "TEXT",
     }
 }
 
@@ -32425,6 +32442,28 @@ SELECT 1 FROM dual"#
             normalize_postgres_transfer_bytea(&mut rows, &columns, &DatabaseType::Postgres, &target);
             assert_eq!(escape_value_typed(&rows[0][0], &target, Some(kind)), literal, "{target:?}");
         }
+    }
+
+    #[test]
+    fn decimals_a_double_cannot_keep_are_text_in_sqlite() {
+        for (source, target) in [
+            ("numeric(10,2)", "NUMERIC"),
+            ("numeric(15, 6)", "NUMERIC"),
+            ("numeric(16,6)", "TEXT"),
+            ("decimal(18,0)", "NUMERIC"),
+            ("decimal(18)", "NUMERIC"),
+            ("decimal(19,0)", "TEXT"),
+            ("decimal(20,6) unsigned", "TEXT"),
+            ("numeric", "TEXT"),
+            ("number(*,2)", "TEXT"),
+        ] {
+            for target_db in
+                [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1]
+            {
+                assert_eq!(map_column_type(source, &DatabaseType::Postgres, &target_db), target, "{source}");
+            }
+        }
+        assert_eq!(map_column_type("DECIMAL(38,10)", &DatabaseType::Sqlite, &DatabaseType::Sqlite), "DECIMAL(38,10)");
     }
 
     #[test]

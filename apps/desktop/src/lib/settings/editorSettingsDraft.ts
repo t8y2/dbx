@@ -88,6 +88,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabDoubleClickAction",
   "tabGroupRows",
   "tabGroupFollowsSidebar",
+  "allowSmallMainWindow",
   "showColumnCommentsInHeader",
   "dataGridColumnCommentsInInfoArea",
   "showColumnTypesInHeader",

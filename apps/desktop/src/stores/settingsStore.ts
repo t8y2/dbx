@@ -1230,6 +1230,7 @@ export interface EditorSettings {
   /** 分组标签在水平标签栏中的行数：single 为分组与标签混排一行，two-row 为分组独占一行。 */
   tabGroupRows: TabGroupRowMode;
   tabGroupFollowsSidebar: boolean;
+  allowSmallMainWindow: boolean;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
   windowControlsStyle: WindowControlsStyle;
@@ -1738,6 +1739,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabDoubleClickAction: "default",
   tabGroupRows: "single",
   tabGroupFollowsSidebar: false,
+  allowSmallMainWindow: false,
   appLayout: "classic",
   webLogoPosition: "left",
   windowControlsStyle: "native",
@@ -2615,6 +2617,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
     tabGroupRows: normalizeTabGroupRows(settings.tabGroupRows),
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
+    allowSmallMainWindow: settings.allowSmallMainWindow === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
     windowControlsStyle: normalizeWindowControlsStyle(settings.windowControlsStyle),
@@ -3721,6 +3724,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
     if (partial.tabGroupRows !== undefined) editorSettings.value.tabGroupRows = normalizeTabGroupRows(partial.tabGroupRows);
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
+    if (partial.allowSmallMainWindow !== undefined) editorSettings.value.allowSmallMainWindow = partial.allowSmallMainWindow === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
     if (partial.windowControlsStyle !== undefined) editorSettings.value.windowControlsStyle = normalizeWindowControlsStyle(partial.windowControlsStyle);

@@ -480,6 +480,36 @@ impl McpAccessPolicy {
         McpResolvedAccess { visible, level: if visible { level } else { McpAccessLevel::None }, source }
     }
 
+    /// Resolve Redis database access using the saved v1 or v2 scope name.
+    /// When both aliases are present, both must admit the database.
+    pub fn resolve_redis_database(
+        &self,
+        group_ids: &[String],
+        connection_id: &str,
+        database: u32,
+    ) -> McpResolvedAccess {
+        let has_kind = |kind: &str| {
+            self.rules.keys().any(|target| {
+                matches!(target, McpRuleTarget::Scope { connection_id: id, scope, .. }
+                    if id == connection_id && scope == kind)
+            })
+        };
+        let has_database = has_kind("database");
+        let has_index = has_kind("dbIndex");
+        let value = database.to_string();
+        let kind = if has_index && !has_database { "dbIndex" } else { "database" };
+        let mut resolved = self.resolve(group_ids, connection_id, Some((kind, &value)));
+        if has_index && has_database {
+            let indexed = self.resolve(group_ids, connection_id, Some(("dbIndex", &value)));
+            resolved.visible &= indexed.visible;
+            resolved.level = resolved.level.min(indexed.level);
+        }
+        if let Some(ceiling) = self.toolset_ceiling(connection_id, "redis") {
+            resolved.level = resolved.level.min(ceiling);
+        }
+        resolved
+    }
+
     /// A toolset ceiling on the connection narrows the resolved level for
     /// calls of that toolset (e.g. Salesforce writes).
     pub fn toolset_ceiling(&self, connection_id: &str, toolset: &str) -> Option<McpAccessLevel> {

@@ -281,7 +281,7 @@ import {
   tableStructureDatabaseTypeForConnection,
   transferDatabaseTypeForConnection,
 } from "@/lib/database/jdbcDialect";
-import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
+import { canTransferViewsAsTables, transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { isObjectCacheInvalidationError } from "@/lib/metadata/objectCacheInvalidationError";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
 import {
@@ -1751,7 +1751,9 @@ function viewTransferPrefill() {
   const targetConfig = connectionStore.getConfig(target.connectionId);
   if (!sourceConfig || !targetConfig || connectionIsEffectivelyReadOnly(targetConfig)) return null;
   const sourceType = transferDatabaseTypeForConnection(sourceConfig);
-  if (!supportsTransfer(sourceType) || !transferObjectKindsForDatabase(sourceType).includes("VIEW") || sourceType !== transferDatabaseTypeForConnection(targetConfig) || effectiveDatabaseTypeForConnection(sourceConfig) !== effectiveDatabaseTypeForConnection(targetConfig)) return null;
+  const targetType = transferDatabaseTypeForConnection(targetConfig);
+  const sameDialect = sourceType === targetType && effectiveDatabaseTypeForConnection(sourceConfig) === effectiveDatabaseTypeForConnection(targetConfig);
+  if (!supportsTransfer(sourceType) || !supportsTransfer(targetType) || !transferObjectKindsForDatabase(sourceType).includes("VIEW") || (!sameDialect && !canTransferViewsAsTables(sourceType, targetType))) return null;
 
   const sourceSchema = normalizeTreeClipboardSchema(clipboard.connectionId, clipboard.database, clipboard.schema);
   const targetSchema = target.schema ?? undefined;

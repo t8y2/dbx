@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { transferObjectFamily, transferObjectKindsForDatabase, isSameTransferFamily, crossFamilyTransferableKinds, isTransferPairSupported, TransferObjectFamily, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
+import { canTransferViewsAsTables, transferObjectFamily, transferObjectKindsForDatabase, isSameTransferFamily, crossFamilyTransferableKinds, isTransferPairSupported, TransferObjectFamily, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
 import { XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE } from "@/lib/sidebar/xuguPublicSynonyms";
 import { manifestDatabaseTypes } from "@/lib/database/databaseDriverManifest";
 import { supportsTransfer } from "@/lib/database/databaseFeatureSupport";
@@ -8,6 +8,13 @@ import type { DatabaseType } from "@/types/database";
 const TABLE_ONLY_TRANSFER_DATABASES: DatabaseType[] = ["sqlite", "rqlite", "turso", "cloudflare-d1", "duckdb", "clickhouse", "mongodb", "highgo", "vastbase", "goldendb", "yashandb", "questdb", "h2", "hive", "argo", "transwarp", "kyuubi", "impala", "db2", "iris", "spark"];
 
 describe("transferObjectKinds", () => {
+  it("keeps view snapshots separate from cross-family VIEW definitions", () => {
+    expect(canTransferViewsAsTables("oracle", "kingbase")).toBe(true);
+    expect(crossFamilyTransferableKinds("oracle", "kingbase")).not.toContain("VIEW");
+    for (const type of ["oceanbase-oracle", "dameng", "kingbase", "postgres", undefined] as const) expect(canTransferViewsAsTables(type, "kingbase")).toBe(false);
+    expect(canTransferViewsAsTables("oracle", "postgres")).toBe(false);
+  });
+
   it("keeps Xugu synthetic scopes out of both transfer schema selectors without filtering other engines", () => {
     const schemas = ["APP", "SYSDBA", XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE];
     expect(transferSchemasForDatabase("xugu", schemas)).toEqual(["APP", "SYSDBA"]);

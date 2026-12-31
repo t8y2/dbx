@@ -2,7 +2,7 @@
 
 import { createApp, h, nextTick, ref, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listSchemas, listTables } from "@/lib/backend/api";
+import { listSchemas, listTables, type TransferRequest } from "@/lib/backend/api";
 import DataTransferDialog from "../DataTransferDialog.vue";
 
 const { startDataTransferTask, toast, preview } = vi.hoisted(() => ({ startDataTransferTask: vi.fn(() => ({ status: "Running", errorMessage: "" })), toast: vi.fn(), preview: vi.fn(async (..._args: unknown[]) => ({ missingOwners: [], targetOwner: "" })) }));
@@ -10,10 +10,11 @@ vi.mock("@/composables/useExportTracker", () => ({ useExportTracker: () => ({ st
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("vue-i18n", async (importOriginal) => ({ ...(await importOriginal<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ cancelScope: vi.fn() }) }));
-vi.mock("@/stores/transferTaskStore", () => ({ useTransferTaskStore: () => ({ initFromStorage: vi.fn() }) }));
+vi.mock("@/stores/transferTaskStore", () => ({ useTransferTaskStore: () => ({ initFromStorage: vi.fn(), getTask: vi.fn() }) }));
 vi.mock("@/stores/connectionStore", () => {
-  const connections = ["source", "target"].map((id) => ({ id, name: id, db_type: "mysql" }));
+  const connections: { id: string; name: string; db_type: string; connection_string?: string }[] = ["source", "target"].map((id) => ({ id, name: id, db_type: "mysql" }));
   connections.push({ id: "oracle", name: "oracle", db_type: "oracle" }, { id: "kingbase", name: "kingbase", db_type: "kingbase" });
+  connections.push({ id: "jdbc", name: "oracle JDBC", db_type: "jdbc", connection_string: "jdbc:oracle:thin:@demo:1521/db" });
   connections.push({ id: "pg", name: "pg", db_type: "postgres" });
   return { useConnectionStore: () => ({ connections, getConfig: (id: string) => connections.find((c) => c.id === id), ensureConnected: vi.fn() }) };
 });
@@ -21,7 +22,7 @@ vi.mock("@/composables/useDatabaseOptions", () => ({ fetchNamespaceOptionsForCon
 vi.mock("@/lib/backend/api", () => ({
   listSchemas: vi.fn(async () => ["public"]),
   listTables: vi.fn(async (_id: string, database: string) => [{ name: database === "archive" ? "history" : "orders", table_type: "TABLE" }]),
-  listObjects: async (id: string, _database: string, _schema: string, kinds: string[]) => (id === "oracle" && kinds[0] === "VIEW" ? [{ name: "ACTIVE_ORDERS" }] : []),
+  listObjects: async (id: string, _database: string, schema: string, kinds: string[]) => (["oracle", "jdbc"].includes(id) && schema === "public" && kinds[0] === "VIEW" ? [{ name: "ACTIVE_ORDERS" }] : []),
   previewTransferOwnership: preview,
 }));
 vi.mock("@/components/transfer/DataTransferProgressDialog.vue", () => ({ default: () => null }));
@@ -49,18 +50,20 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 let app: App;
+const dialog = ref<InstanceType<typeof DataTransferDialog>>();
 function mountDialog(source = "source", prefillSchema?: string, target = "target") {
   const open = ref(true);
   app = createApp(() =>
     h(DataTransferDialog, {
+      ref: dialog,
       open: open.value,
       "onUpdate:open": (value: boolean) => (open.value = value),
       prefillConnectionId: source,
       prefillSchema,
-      prefillDatabase: source === "pg" || source === "oracle" ? "db" : undefined,
+      prefillDatabase: ["pg", "oracle", "jdbc"].includes(source) ? "db" : undefined,
       prefillTargetConnectionId: target,
-      prefillTables: source === "oracle" ? undefined : ["orders"],
-      prefillViews: source === "oracle" ? ["ACTIVE_ORDERS"] : undefined,
+      prefillTables: ["oracle", "jdbc"].includes(source) ? undefined : ["orders"],
+      prefillViews: ["oracle", "jdbc"].includes(source) ? ["ACTIVE_ORDERS"] : undefined,
     }),
   );
   app.mount(document.body.appendChild(document.createElement("div")));
@@ -173,8 +176,8 @@ it("shows preview progress and cancels only the pending review when closed", asy
   expect(startDataTransferTask).not.toHaveBeenCalled();
 });
 
-it("requires opt-in and transfers Oracle views as ordinary tables without view DDL for Kingbase", async () => {
-  mountDialog("oracle", "public", "kingbase");
+it.each(["oracle", "jdbc"])("requires opt-in and transfers %s views as ordinary tables without view DDL for Kingbase", async (source) => {
+  mountDialog(source, "public", "kingbase");
   const switchButton = () => document.querySelector<HTMLButtonElement>("#transfer-oracle-views-as-tables")!;
   await vi.waitFor(() => expect(switchButton()?.getAttribute("aria-checked")).toBe("false"));
   expect(startButtons()[0].disabled).toBe(true);
@@ -186,7 +189,7 @@ it("requires opt-in and transfers Oracle views as ordinary tables without view D
   switchButton().click();
   await startTransfer();
   expect(startDataTransferTask).toHaveBeenCalledWith(
-    expect.objectContaining({ sourceConnectionId: "oracle", targetConnectionId: "kingbase", tables: ["ACTIVE_ORDERS"], content: "structureAndData", createTable: true, objects: [] }),
+    expect.objectContaining({ sourceConnectionId: source, targetConnectionId: "kingbase", sourceViewsAsTables: ["ACTIVE_ORDERS"], tables: ["ACTIVE_ORDERS"], content: "structureAndData", createTable: true, objects: [] }),
     expect.any(String),
     expect.objectContaining({ oracleViewsAsTables: ["ACTIVE_ORDERS"] }),
   );
@@ -197,4 +200,38 @@ it("does not enable view copying for unrelated target databases", async () => {
   await vi.waitFor(() => expect(document.querySelector("output")?.textContent).toBe("orders"));
   expect(document.querySelector("#transfer-oracle-views-as-tables")).toBeNull();
   expect(startButtons()[0].disabled).toBe(true);
+});
+
+it.each([false, true])("restores a mixed table/view transfer and target names before re-confirming (legacy %s)", async (legacy) => {
+  mountDialog("oracle", "public", "kingbase");
+  await vi.waitFor(() => expect(document.querySelector("#transfer-oracle-views-as-tables")).not.toBeNull());
+  const req: TransferRequest = {
+    transferId: "prior",
+    sourceConnectionId: "oracle",
+    sourceDatabase: "db",
+    sourceSchema: "public",
+    targetConnectionId: "kingbase",
+    targetDatabase: "db",
+    targetSchema: "public",
+    tables: ["orders", "ACTIVE_ORDERS"],
+    sourceViewsAsTables: legacy ? undefined : ["ACTIVE_ORDERS"],
+    objects: [],
+    mode: "append",
+    createTable: true,
+    content: "structureAndData",
+    quoteTargetColumnNames: true,
+    targetTableNameCase: "preserve",
+    batchSize: 1000,
+    dropTargetBeforeCreate: false,
+    dropTargetConfirmed: false,
+    targetTableNames: { ACTIVE_ORDERS: "snapshot" },
+  };
+  const { setupState: state } = dialog.value!.$ as unknown as { setupState: { handleReexecuteTask: (task: unknown) => Promise<void>; currentConfig: () => { objects: Record<string, string[]>; oracleViewsAsTables: boolean } } };
+  const pending = state.handleReexecuteTask({ dataTransferRequest: req, dataTransferOptions: legacy ? { oracleViewsAsTables: ["ACTIVE_ORDERS"] } : undefined });
+  await vi.waitFor(() => expect(startButtons()).toHaveLength(2));
+  expect(state.currentConfig()).toMatchObject({ objects: { TABLE: ["orders"], VIEW: ["ACTIVE_ORDERS"] }, oracleViewsAsTables: true });
+  expect(startDataTransferTask).not.toHaveBeenCalled();
+  startButtons()[1].click();
+  await pending;
+  await vi.waitFor(() => expect(startDataTransferTask).toHaveBeenCalledWith(expect.objectContaining({ tables: req.tables, sourceViewsAsTables: ["ACTIVE_ORDERS"], targetTableNames: req.targetTableNames, objects: [] }), expect.any(String), expect.any(Object)));
 });

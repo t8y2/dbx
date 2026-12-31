@@ -135,7 +135,12 @@ pub(super) async fn prepare_table_ddl_for_session(
         });
     }
 
-    let foreign_keys = if let Some(foreign_keys) = known_foreign_keys.get(table) {
+    // Materializing a view copies its projection only. In particular, a
+    // rebuild must not try to read foreign keys for a nonexistent base table.
+    let materialize_view = request.source_views_as_tables.contains(table);
+    let foreign_keys = if materialize_view {
+        Vec::new()
+    } else if let Some(foreign_keys) = known_foreign_keys.get(table) {
         foreign_keys.clone()
     } else if rebuild {
         // Strict for rebuilds: silently dropping foreign keys the inspection failed on
@@ -172,14 +177,16 @@ pub(super) async fn prepare_table_ddl_for_session(
         Vec::new()
     };
 
-    let can_reuse = can_reuse_source_table_ddl(
-        source_db_type,
-        target_db_type,
-        source_driver_profile.as_deref(),
-        target_driver_profile.as_deref(),
-        target_table == table && request.preserves_column_names(),
-    ) && (request.quote_target_column_names
-        || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
+    let can_reuse = !materialize_view
+        && can_reuse_source_table_ddl(
+            source_db_type,
+            target_db_type,
+            source_driver_profile.as_deref(),
+            target_driver_profile.as_deref(),
+            target_table == table && request.preserves_column_names(),
+        )
+        && (request.quote_target_column_names
+            || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
     let effective_strip_not_null = request.strip_not_null
         && supports_transfer_strip_not_null(
             source_db_type,
@@ -793,6 +800,79 @@ mod tests {
         assert_eq!(foreign_keys[0].ref_table, "Parent");
         assert!(crate::db::sqlite::execute_query(&target, "INSERT INTO child VALUES (1, 999)").await.is_err());
         assert!(prepared.reused_source_ddl);
+    }
+
+    #[test]
+    fn oracle_view_rows_require_the_explicit_pair_and_an_unambiguous_table_plan() {
+        let mut req = request(false);
+        assert!(req.source_views_as_tables.is_empty());
+        assert!(serde_json::to_value(&req).unwrap().get("sourceViewsAsTables").is_none());
+        req.source_views_as_tables.insert("child".into());
+        let data = serde_json::to_value(&req).unwrap();
+        assert_eq!(data["sourceViewsAsTables"], json!(["child"]));
+        let mut req: TransferRequest = serde_json::from_value(data).unwrap();
+        let valid = |req: &TransferRequest| {
+            validate_transfer_database_pair(req, &DatabaseType::Oracle, &DatabaseType::Kingbase).is_ok()
+        };
+        assert!(valid(&req));
+        assert!(validate_transfer_database_pair(&req, &DatabaseType::Oracle, &DatabaseType::Postgres).is_err());
+        assert!(validate_transfer_database_pair(&req, &DatabaseType::OceanbaseOracle, &DatabaseType::Kingbase).is_err());
+        assert!(!valid(&TransferRequest { create_table: false, ..req.clone() }));
+        assert!(!valid(&TransferRequest { content: TransferContent::StructureOnly, ..req.clone() }));
+        assert!(!valid(&TransferRequest { content: TransferContent::DataOnly, ..req.clone() }));
+        assert!(!valid(&TransferRequest { tables: vec!["other".into()], ..req.clone() }));
+        req.objects =
+            Some(vec![TransferObjectSelection { object_type: TransferObjectKind::View, names: vec!["child".into()] }]);
+        assert!(!valid(&req));
+    }
+
+    #[tokio::test]
+    async fn oracle_view_rows_plan_regular_kingbase_tables_and_inserts_even_on_rebuild() {
+        let (state, _directory) = state_fixture().await;
+        for rebuild in [false, true] {
+            let mut req = request(rebuild);
+            req.tables = vec!["ACTIVE_ORDERS".into()];
+            req.objects = Some(Vec::new());
+            req.source_views_as_tables.insert("ACTIVE_ORDERS".into());
+            req.target_table_names.insert("ACTIVE_ORDERS".into(), "snapshot".into());
+            let source = DatabaseType::Oracle;
+            let target = DatabaseType::Kingbase;
+            validate_transfer_request(&req).unwrap();
+            validate_transfer_database_pair(&req, &source, &target).unwrap();
+            assert!(!should_transfer_schema_objects(&source, &target, &req));
+            let table = req.target_table_name("ACTIVE_ORDERS");
+            let columns = [db::ColumnInfo { name: "id".into(), data_type: "INTEGER".into(), ..Default::default() }];
+            let plan = prepare_table_ddl(
+                &state,
+                &req,
+                "ACTIVE_ORDERS",
+                &table,
+                &source,
+                &target,
+                "no-base-table",
+                &columns,
+                None,
+                &HashMap::new(),
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(!plan.reused_source_ddl);
+            assert!(plan.ddl.contains("CREATE TABLE"), "{}", plan.ddl);
+            assert!(!plan.ddl.contains("CREATE VIEW"));
+            let names = vec!["id".to_string()];
+            let read = transfer_offset_page_sql(&names, "ACTIVE_ORDERS", "APP", &source, 0, 50, &[], None, None);
+            assert!(read.contains(r#""APP"."ACTIVE_ORDERS""#), "{read}");
+            // Exercise the generated table and write SQL on their portable
+            // subset. This also proves duplicate projected rows are retained.
+            let target_db = rusqlite::Connection::open_in_memory().unwrap();
+            target_db.execute_batch(&plan.ddl).unwrap();
+            let insert = generate_insert(&names, &[vec![json!(12)], vec![json!(12)]], &table, "main", &target);
+            target_db.execute_batch(&insert).unwrap();
+            let count: i64 =
+                target_db.query_row("SELECT COUNT(*) FROM snapshot WHERE id=12", [], |row| row.get(0)).unwrap();
+            assert_eq!(count, 2);
+        }
     }
 
     #[tokio::test]

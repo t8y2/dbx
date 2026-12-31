@@ -1407,6 +1407,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "Uwierzytelnianie korzysta z Application Default Credentials. Aby użyć klucza konta usługi, dodaj credentials=/path/key.json do parametrów URL.",
     spannerFieldsRequired: "Wymagane są projekt, instancja i baza danych Cloud Spanner.",
     hiveAuthMode: "Uwierzytelnianie",
+    impalaLdapHint: "Wbudowany sterownik Impala nie włącza LDAP po ustawieniu AuthMech=3. Aby użyć uwierzytelniania LDAP, wybierz powyżej LDAP.",
     hiveAuthNone: "Brak",
     hivePrincipal: "Podmiot uwierzytelniany",
     hiveKerberosPrincipalRequired: "Wymagana jest nazwa główna Kerberos",

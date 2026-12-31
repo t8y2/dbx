@@ -1353,6 +1353,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "Autentikasi menggunakan Application Default Credentials. Untuk menggunakan file kunci service account, tambahkan credentials=/path/key.json ke Parameter URL.",
     spannerFieldsRequired: "Project, instance, dan database Cloud Spanner wajib diisi.",
     hiveAuthMode: "Auth",
+    impalaLdapHint: "Driver Impala bawaan tidak mengaktifkan LDAP dengan AuthMech=3. Untuk autentikasi LDAP, pilih LDAP di atas.",
     hiveAuthNone: "Tidak ada",
     hivePrincipal: "Principal",
     hiveKerberosPrincipalRequired: "Principal Kerberos Hive wajib diisi",

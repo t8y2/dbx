@@ -1951,6 +1951,7 @@ export default {
     spannerCredentialsHint: "Authentication uses Application Default Credentials. To use a service account key file, add credentials=/path/key.json to URL Params.",
     spannerFieldsRequired: "Cloud Spanner project, instance, and database are required.",
     hiveAuthMode: "Auth",
+    impalaLdapHint: "The built-in Impala driver does not enable LDAP from AuthMech=3. For LDAP authentication, select LDAP above.",
     hiveAuthNone: "None",
     hivePrincipal: "Principal",
     hiveKerberosPrincipalRequired: "Kerberos principal is required",

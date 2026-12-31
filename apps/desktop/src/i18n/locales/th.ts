@@ -1747,6 +1747,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "การตรวจสอบสิทธิ์ใช้ Application Default Credentials หากต้องการใช้ไฟล์คีย์ Service Account ให้เพิ่ม credentials=/path/key.json ในพารามิเตอร์ URL",
     spannerFieldsRequired: "ต้องระบุโปรเจกต์ อินสแตนซ์ และฐานข้อมูล Cloud Spanner",
     hiveAuthMode: "Auth",
+    impalaLdapHint: "ไดรเวอร์ Impala ในตัวไม่เปิดใช้ LDAP เมื่อกำหนด AuthMech=3 หากต้องการยืนยันตัวตนผ่าน LDAP ให้เลือก LDAP ด้านบน",
     hiveAuthNone: "ไม่มี",
     hivePrincipal: "Principal",
     hiveKerberosPrincipalRequired: "ต้องระบุ Kerberos Principal",

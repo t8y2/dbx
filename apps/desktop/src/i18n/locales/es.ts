@@ -1662,6 +1662,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "La autenticación usa Application Default Credentials. Para usar un archivo de clave de cuenta de servicio, añade credentials=/path/key.json a los parámetros de URL.",
     spannerFieldsRequired: "Se requieren el proyecto, la instancia y la base de datos de Cloud Spanner.",
     hiveAuthMode: "Autenticación",
+    impalaLdapHint: "El controlador integrado de Impala no activa LDAP con AuthMech=3. Para autenticarte con LDAP, selecciona LDAP arriba.",
     hiveAuthNone: "Ninguna",
     hivePrincipal: "Principal",
     hiveKerberosPrincipalRequired: "El principal de Kerberos es obligatorio",

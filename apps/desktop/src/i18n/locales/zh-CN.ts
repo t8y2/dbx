@@ -2276,6 +2276,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "最多一次",
     mqttQosAtLeastOnce: "至少一次",
     mqttQosExactlyOnce: "精确一次",
+    mqttReceivedTopics: "收到的主题",
+    mqttReceivedTopicsHint: "按当前历史中的接收消息计数，最多 {count} 条。点选主题筛选，再点取消。",
     mqttSubscriptionConfig: "订阅配置",
     mqttNewSubscription: "新建订阅",
     mqttEditSubscription: "编辑订阅",

@@ -1894,6 +1894,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "Au plus une fois",
     mqttQosAtLeastOnce: "Au moins une fois",
     mqttQosExactlyOnce: "Exactement une fois",
+    mqttReceivedTopics: "Sujets reçus",
+    mqttReceivedTopicsHint: "Compte les messages reçus dans l’historique actuel, jusqu’à {count}. Sélectionnez un sujet pour filtrer, puis à nouveau pour effacer le filtre.",
     mqttSubscriptionConfig: "Configuration de l'abonnement",
     mqttNewSubscription: "Nouvel abonnement",
     mqttEditSubscription: "Modifier l'abonnement",

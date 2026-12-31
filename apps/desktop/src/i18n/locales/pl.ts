@@ -1756,6 +1756,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "Co najwyżej raz",
     mqttQosAtLeastOnce: "Co najmniej raz",
     mqttQosExactlyOnce: "Dokładnie raz",
+    mqttReceivedTopics: "Odebrane tematy",
+    mqttReceivedTopicsHint: "Zlicza odebrane wiadomości w bieżącej historii, do {count}. Wybierz temat, aby filtrować, a następnie wybierz go ponownie, aby wyczyścić filtr.",
     mqttSubscriptionConfig: "Konfiguracja subskrypcji",
     mqttNewSubscription: "Nowa subskrypcja",
     mqttEditSubscription: "Edytuj subskrypcję",

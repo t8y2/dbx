@@ -2510,6 +2510,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "最大 1 回",
     mqttQosAtLeastOnce: "最低 1 回",
     mqttQosExactlyOnce: "正確に 1 回",
+    mqttReceivedTopics: "受信トピック",
+    mqttReceivedTopicsHint: "現在の履歴の受信メッセージを最大 {count} 件まで集計します。トピックを選択して絞り込み、再選択して解除します。",
     mqttSubscriptionConfig: "購読設定",
     mqttNewSubscription: "購読を新規作成",
     mqttEditSubscription: "購読を編集",

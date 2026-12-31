@@ -2344,6 +2344,8 @@ export default {
     mqttQosAtMostOnce: "At most once",
     mqttQosAtLeastOnce: "At least once",
     mqttQosExactlyOnce: "Exactly once",
+    mqttReceivedTopics: "Received topics",
+    mqttReceivedTopicsHint: "Counts received messages in the current history, up to {count}. Select a topic to filter, then select it again to clear.",
     mqttSubscriptionConfig: "Subscription configuration",
     mqttNewSubscription: "New subscription",
     mqttEditSubscription: "Edit subscription",

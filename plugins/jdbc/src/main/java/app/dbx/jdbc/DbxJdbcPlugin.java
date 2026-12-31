@@ -137,6 +137,7 @@ public final class DbxJdbcPlugin {
     private static final JdbcDriverQuirks USE_CATALOG_QUIRKS = DEFAULT_QUIRKS.withUseCatalogFallbackSql(true);
     private static final String WRAPPED_HIVE2_PREFIX = "jdbc:dualsecurity:hive2:";
     private static final JdbcDriverQuirks HIVE_QUIRKS = USE_CATALOG_QUIRKS.withSchemasAsDatabasesFallback(true);
+    private static final JdbcDriverQuirks PHOENIX_THIN_QUIRKS = DEFAULT_QUIRKS.withIgnoreCatalogForSchemaMetadata(true);
     private static final JdbcDriverQuirks KINGBASE_QUIRKS = DEFAULT_QUIRKS.withIgnoreCatalogForSchemaMetadata(true);
     private static final JdbcDriverQuirks SQLSERVER_QUIRKS = DEFAULT_QUIRKS.withMergeEmptyCatalogSchemas(true);
     private static final JdbcDriverQuirks TAOS_QUIRKS = DEFAULT_QUIRKS
@@ -185,6 +186,7 @@ public final class DbxJdbcPlugin {
         new JdbcDriverQuirkRule("jdbc:doris:", USE_CATALOG_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:hive2:", HIVE_QUIRKS),
         new JdbcDriverQuirkRule(WRAPPED_HIVE2_PREFIX, HIVE_QUIRKS),
+        new JdbcDriverQuirkRule("jdbc:phoenix:thin:", PHOENIX_THIN_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:kingbase", KINGBASE_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:sqlserver:", SQLSERVER_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:jtds:sqlserver:", SQLSERVER_QUIRKS),
@@ -212,6 +214,7 @@ public final class DbxJdbcPlugin {
         String sharedConnectionKey = "";
         Connection sharedConnection;
         boolean manualTransactionActive;
+        boolean phoenixSchemaSelected;
         NativeLegacyJobSession nativeLegacyJob;
         String nativeLegacyJobConnectionKey = "";
         NativeJobSession nativeJobSession;
@@ -1419,6 +1422,7 @@ public final class DbxJdbcPlugin {
             closeSharedConnection();
         }
         state.sharedConnection = opened;
+        state.phoenixSchemaSelected = false;
         state.sharedConnectionKey = key;
         configureOrdinaryAutoCommit(state.sharedConnection);
         return state.sharedConnection;
@@ -3168,6 +3172,27 @@ public final class DbxJdbcPlugin {
             return;
         }
         String catalog = emptyToNull(database);
+        if (quirks == PHOENIX_THIN_QUIRKS) {
+            String target = emptyToNull(schema) != null ? schema : catalog;
+            // 默认模式没有名称，复用已切换过模式的连接时才需要清空上次的选择。
+            JdbcConnectionState state = connectionState();
+            if (target != null) {
+                // Phoenix normalizes this JDBC property by stripping only the outer quotes
+                // or uppercasing an unquoted value. Pass the catalog name verbatim inside them.
+                conn.setSchema("\"" + target + "\"");
+                state.phoenixSchemaSelected = true;
+            } else if (state.phoenixSchemaSelected) {
+                // Avatica会省略空属性。带引号的空标识符可传到远端，Phoenix去掉引号后得到默认模式。
+                String reset = quoteAnsiIdentifier("");
+                conn.setSchema(reset);
+                String current = conn.getSchema();
+                if (current != null && !current.isEmpty() && !reset.equals(current)) {
+                    throw new SQLException("Phoenix Thin did not reset the default schema");
+                }
+                state.phoenixSchemaSelected = false;
+            }
+            return;
+        }
         if (catalog != null) {
             try {
                 conn.setCatalog(catalog);
@@ -3280,6 +3305,33 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
             addDatabasesFromSqlitePragma(conn, result);
         }
+        if (quirks == PHOENIX_THIN_QUIRKS) {
+            // Query Server可能把远端不支持Catalog的异常包装成普通SQLException。
+            if (catalogFailure != null && !(catalogFailure instanceof SQLFeatureNotSupportedException)
+                && !String.valueOf(catalogFailure.getMessage()).contains("java.sql.SQLFeatureNotSupportedException")) {
+                throw catalogFailure;
+            }
+            if (result.isEmpty()) {
+                try (ResultSet schemas = metadata.getSchemas()) {
+                    boolean hasDefault = false;
+                    while (schemas.next()) {
+                        String name = schemas.getString("TABLE_SCHEM");
+                        if (name == null || name.isBlank()) hasDefault = true;
+                        else addDatabase(result, name);
+                    }
+                    if (!hasDefault) {
+                    // With namespace mapping enabled, getSchemas lists registered namespaces,
+                    // which can omit the default namespace even when it contains tables.
+                    try (ResultSet tables = metadata.getTables(null, "", "%", jdbcTableTypes(metadata))) {
+                        hasDefault = tables.next();
+                    }
+                }
+                if (hasDefault) result.insertObject(0).put("name", "");
+                }
+            }
+            addDatabase(result, optionalText(connection, "database"));
+            return result;
+        }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
             throw catalogFailure;
@@ -3360,6 +3412,11 @@ public final class DbxJdbcPlugin {
         ArrayNode result = MAPPER.createArrayNode();
         Connection conn = openConnection(connection);
         JdbcDriverQuirks quirks = driverQuirks(connection);
+        if (quirks == PHOENIX_THIN_QUIRKS) {
+            // 库节点已经对应单个模式，默认库下直接列出表。
+            if (database != null) result.add(database);
+            return result;
+        }
         String catalog = metadataCatalog(database, quirks);
         if (quirks.useOracleMetadata()) {
             return oracleListSchemas(conn);
@@ -4082,6 +4139,7 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks
     ) throws SQLException {
         String schemaPattern = emptyToNull(schema);
+        if (schemaPattern == null && quirks == PHOENIX_THIN_QUIRKS) return database == null ? "" : database;
         if (schemaPattern == null || !quirks.caseInsensitiveSchemaMetadata()) {
             return schemaPattern;
         }

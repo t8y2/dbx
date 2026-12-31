@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.Callable;
 
 public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
     private static final String GAUSSDB_COMPATIBILITY_SQL =
@@ -29,6 +30,7 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
     private JdbcConnectionPoolRegistry.Lease pooledLease;
     private ConnectParams connectParams;
     private String poolIdentity;
+    private JdbcConnectionPoolRegistry.ConnectionFactory pooledConnectionFactory;
     private boolean requestActive;
     private boolean leasePinnedAtRequestStart;
     private boolean sessionAffinity;
@@ -87,7 +89,11 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
                 return;
             }
 
-            JdbcConnectionPoolRegistry.Lease lease = borrowPooledConnection();
+            Callable<Connection> opener = capturePoolConnection(params);
+            pooledConnectionFactory = () -> openInitializedConnection(params, opener);
+            JdbcConnectionPoolRegistry.Lease lease = borrowPooledConnection(
+                poolRegistry, poolIdentity, params, pooledConnectionFactory
+            );
             connection = lease.connection();
             try {
                 afterConnect(params, connection);
@@ -313,6 +319,7 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
             }
             connectParams = null;
             poolIdentity = null;
+            pooledConnectionFactory = null;
             sessionAffinity = false;
             requestActive = false;
             leasePinnedAtRequestStart = false;
@@ -376,6 +383,7 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
         ConnectParams params;
         String identity;
         JdbcConnectionPoolRegistry registry;
+        JdbcConnectionPoolRegistry.ConnectionFactory factory;
         synchronized (this) {
             if (nativeJobConnection) return;
             if (poolRegistry == null) {
@@ -393,11 +401,12 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
             params = connectParams;
             identity = poolIdentity;
             registry = poolRegistry;
+            factory = pooledConnectionFactory;
         }
 
         JdbcConnectionPoolRegistry.Lease borrowed;
         try {
-            borrowed = borrowPooledConnection(registry, identity, params);
+            borrowed = borrowPooledConnection(registry, identity, params, factory);
         } catch (Exception error) {
             synchronized (this) {
                 requestActive = false;
@@ -774,8 +783,17 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
         return this::resultValue;
     }
 
+    /** Capture any driver state that must stay fixed for the lifetime of the pool key. */
+    protected Callable<Connection> capturePoolConnection(ConnectParams params) {
+        return () -> openConnection(params);
+    }
+
     protected final Connection openInitializedConnection(ConnectParams params) throws Exception {
-        Connection opened = openConnection(params);
+        return openInitializedConnection(params, () -> openConnection(params));
+    }
+
+    private Connection openInitializedConnection(ConnectParams params, Callable<Connection> opener) throws Exception {
+        Connection opened = opener.call();
         try {
             afterPhysicalConnect(params, opened);
             return opened;
@@ -840,24 +858,17 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
         }
     }
 
-    private JdbcConnectionPoolRegistry.Lease borrowPooledConnection() throws Exception {
-        ConnectParams params = connectParams;
-        if (params == null || poolIdentity == null || poolRegistry == null) {
-            throw new IllegalStateException("Not connected");
-        }
-        return borrowPooledConnection(poolRegistry, poolIdentity, params);
-    }
-
     private JdbcConnectionPoolRegistry.Lease borrowPooledConnection(
         JdbcConnectionPoolRegistry registry,
         String identity,
-        ConnectParams params
+        ConnectParams params,
+        JdbcConnectionPoolRegistry.ConnectionFactory factory
     ) throws Exception {
         return registry.borrow(
             identity,
             JdbcSessionRole.from(params.getSessionRole()),
             connectionValidationQuery(),
-            () -> openInitializedConnection(params)
+            factory
         );
     }
 

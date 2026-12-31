@@ -81,9 +81,11 @@ export function stringifyJsonPreservingLargeNumbers(value: unknown, indent?: num
  * Validate JSON and re-emit source tokens while only changing insignificant
  * whitespace. Unlike {@link safeJsonFormat}, this keeps duplicate object
  * members, key order, string escapes, and number spellings intact.
+ * In cleanup mode, controls are ignored between source tokens and removed
+ * from string content only after the scanner has recognized complete escapes.
  */
-export function formatJsonSource(text: string, indent?: number): string {
-  const scanner = new JsonSourceScanner(text);
+export function formatJsonSource(text: string, indent?: number, { stripControlCharacters = false }: { stripControlCharacters?: boolean } = {}): string {
+  const scanner = new JsonSourceScanner(text, stripControlCharacters);
   const writer = new JsonSourceWriter(indent);
   writeJsonValue(scanner, writer, 0);
   scanner.skipWhitespace();
@@ -454,12 +456,16 @@ function restoreLosslessNumbers(value: unknown, numbers: Map<string, string>): u
   return value;
 }
 
+const JSON_CONTROL_CHARACTER = /\p{Cc}/u;
+
 class JsonSourceScanner {
   readonly text: string;
+  private readonly stripControlCharacters: boolean;
   position = 0;
 
-  constructor(text: string) {
+  constructor(text: string, stripControlCharacters: boolean) {
     this.text = text;
+    this.stripControlCharacters = stripControlCharacters;
   }
 
   eof(): boolean {
@@ -473,7 +479,7 @@ class JsonSourceScanner {
   skipWhitespace() {
     while (this.position < this.text.length) {
       const character = this.text[this.position];
-      if (character === " " || character === "\t" || character === "\n" || character === "\r") {
+      if (character === " " || character === "\t" || character === "\n" || character === "\r" || (this.stripControlCharacters && JSON_CONTROL_CHARACTER.test(character))) {
         this.position += 1;
         continue;
       }
@@ -496,6 +502,8 @@ class JsonSourceScanner {
     }
 
     const start = this.position;
+    let chunkStart = start;
+    let cleanChunks: string[] | undefined;
     this.position += 1;
     let escaped = false;
     while (this.position < this.text.length) {
@@ -522,7 +530,14 @@ class JsonSourceScanner {
       }
       if (character === '"') {
         this.position += 1;
-        return this.text.slice(start, this.position);
+        const tail = this.text.slice(chunkStart, this.position);
+        return cleanChunks ? cleanChunks.join("") + tail : tail;
+      }
+      if (this.stripControlCharacters && JSON_CONTROL_CHARACTER.test(character)) {
+        (cleanChunks ??= []).push(this.text.slice(chunkStart, this.position));
+        this.position += 1;
+        chunkStart = this.position;
+        continue;
       }
       // JSON strings cannot contain raw control characters.
       if (character.charCodeAt(0) < 0x20) {

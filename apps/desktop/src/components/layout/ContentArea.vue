@@ -14,6 +14,7 @@ import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
 import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
+import { canCompareQueryTab } from "@/lib/query/queryTabComparison";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
@@ -85,7 +86,7 @@ import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
 const RoutineExecutionPanel = defineAsyncComponent(() => import("@/components/objects/RoutineExecutionPanel.vue"));
 import MysqlCollationActions from "@/components/common/MysqlCollationActions.vue";
-import { isMysqlCollationError } from "@/lib/sql/queryError";
+import { isMysqlCollationError, oracleQueryErrorHint } from "@/lib/sql/queryError";
 import { connectionParameterCatalog } from "@/lib/connection/connectionParameterCatalog";
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
@@ -337,7 +338,8 @@ const props = defineProps<
 
 const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [button: HTMLElement] }>();
 
-const { t } = useI18n();
+const i18n = useI18n();
+const { t } = i18n;
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const resultDockedRight = computed(() => props.resultFullscreen === false && settingsStore.editorSettings.queryResultsOnRight);
 const queryStore = useQueryStore();
@@ -817,7 +819,18 @@ const collationTarget = computed(() => {
   };
 });
 
-const collationHint = computed(() => (collationTarget.value ? { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") } : undefined));
+const queryErrorHint = computed(() => {
+  if (collationTarget.value) return { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") };
+  if (!activeQueryError.value) return undefined;
+  const tab = props.activeTab;
+  const connection = connectionStore.getConfig(resultRunConnectionId(tab.activeResultRunId));
+  if (effectiveDatabaseTypeForConnection(connection) !== "oracle") return undefined;
+  // 保留的错误行可能使用执行时的语言。只移除已加载的后端摘要，避免把嵌套异常当成主错误。
+  const error = tab.result?.error;
+  const summaries = error?.detail ? [] : i18n.availableLocales.map((locale) => t(error?.messageKey ?? "backendErrors.jdbc.legacyFailure", error?.messageParams ?? {}, { locale }));
+  const hint = oracleQueryErrorHint(error?.detail || activeQueryError.value, summaries);
+  return hint ? { title: hint.title, message: t(hint.messageKey) } : undefined;
+});
 
 const collationCanEditParameters = computed(() => {
   const target = collationTarget.value;
@@ -853,6 +866,8 @@ const allResultExportSheets = computed(() => {
     result: activeEffectiveDatabaseType.value === "neo4j" ? projectNeo4jNodeResult(item.result) : item.result,
     sql: item.index === props.activeTab.activeResultIndex ? queryResultExecutionSql(props.activeTab) : queryResultSqlWithPreamble(item.result),
     captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result),
+    captureSqlReader: isBatchResultIncomplete(item.result, props.activeTab) ? () => queryStore.captureTabResultForExport(tabId, item.result) : undefined,
+    resolveInsertMetadata: () => queryStore.resolveResultMetadataForBatch(tabId, item.result),
   }));
 });
 
@@ -860,6 +875,13 @@ type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
 const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const QueryTabComparisonDialog = defineAsyncComponent(() => import("@/components/layout/QueryTabComparisonDialog.vue"));
+const queryComparisonOpen = ref(false);
+
+function openQueryComparison() {
+  dataGridViewOptionsOpen.value = false;
+  queryComparisonOpen.value = true;
+}
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
   set: (open) => {
@@ -873,6 +895,7 @@ function compareSelectedResults(items: ResultSetItem[]) {
 
 watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
   comparisonOpen.value = false;
+  queryComparisonOpen.value = false;
 });
 watch(
   () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
@@ -1032,12 +1055,19 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
 }
-function executeResultFilterInNewTab(sql: string) {
+// 固定结果集对应的执行目标，异步生成条件期间切换连接时可识别过期草稿。
+const createResultFilterTab = computed(() => {
   const connectionId = activeResultConnectionId.value;
-  if (!connectionId) return;
+  if (!connectionId) return undefined;
   const catalog = activeResultExecutionTarget.value?.catalog ?? props.activeTab.catalog;
-  const tabId = queryStore.createTab(connectionId, activeResultDatabase.value, t("grid.filterValueOnServer"), "query", activeResultSchema.value, sql, catalog, { forceNew: true });
-  emit("executeSql", tabId, sql);
+  const database = activeResultDatabase.value;
+  const schema = activeResultSchema.value;
+  return (sql: string, title = t("grid.editResultWhere")) => queryStore.createTab(connectionId, database, title, "query", schema, sql, catalog, { forceNew: true });
+});
+
+function executeResultFilterInNewTab(sql: string) {
+  const tabId = createResultFilterTab.value?.(sql, t("grid.filterValueOnServer"));
+  if (tabId) emit("executeSql", tabId, sql);
 }
 
 function openQueryResultTransfer() {
@@ -1281,10 +1311,13 @@ function setRedisResultViewMode(mode: RedisResultViewMode) {
 }
 
 function selectOutputView(tabId: string, view: TabOutputView) {
-  queryStore.updateTabUiState(tabId, {
-    activeOutputView: view,
-    autoSwitchedToMessagesDuringExecution: false,
-  });
+  const tab = props.activeTab;
+  if (tab.id === tabId && (tab.isExecuting || tab.resultOutput)) {
+    const output = (tab.resultOutput ??= {});
+    output.selectedViewWhileRunning = tab.isExecuting ? view : undefined;
+    output.autoSwitchedToMessages = false;
+  }
+  queryStore.updateTabUiState(tabId, { activeOutputView: view });
   emit("update:activeOutputView", tabId, view);
 }
 
@@ -1647,14 +1680,23 @@ watch(
   },
 );
 
+const singleOutputStatement = computed(() => props.activeTab.resultOutput?.statementCount === 1 && (props.activeTab.batchSqlExecution?.total ?? 1) === 1);
 watch(
   () => liveResultMessages.value?.length ?? 0,
   (count, previousCount) => {
-    if (count > 0 && !previousCount && props.activeTab.isExecuting && !props.editorOnly && !hasTabularResult.value && (props.activeOutputView === "result" || props.activeOutputView === "summary")) {
-      queryStore.updateTabUiState(props.activeTab.id, {
-        activeOutputView: "messages",
-        autoSwitchedToMessagesDuringExecution: true,
-      });
+    if (
+      count > 0 &&
+      !previousCount &&
+      (!singleOutputStatement.value || settingsStore.editorSettings.nonTabularOutput !== "summary") &&
+      !props.activeTab.resultOutput?.selectedViewWhileRunning &&
+      props.activeTab.isExecuting &&
+      !props.editorOnly &&
+      !hasTabularResult.value &&
+      (props.activeOutputView === "result" || props.activeOutputView === "summary")
+    ) {
+      const output = (props.activeTab.resultOutput ??= {});
+      output.autoSwitchedToMessages = true;
+      queryStore.updateTabUiState(props.activeTab.id, { activeOutputView: "messages" });
       emit("update:activeOutputView", props.activeTab.id, "messages");
     }
   },
@@ -1682,9 +1724,9 @@ watch(
       emit("update:activeOutputView", props.activeTab.id, "result");
       return;
     }
-    if (hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
+    if (!props.activeTab.resultOutput?.selectedViewWhileRunning && hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
-      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result) : "summary");
+      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, singleOutputStatement.value ? settingsStore.editorSettings.nonTabularOutput : undefined) : "summary");
       return;
     }
   },
@@ -2253,6 +2295,14 @@ async function closeResultRange(runId: string, action: "closeOtherResultRuns" | 
   if ((await queryStore[action](tab.id, runId)) && current() && tab.activeResultRunId === runId) emit("update:activeOutputView", tab.id, "result");
 }
 
+async function closeAllResultRuns(runId: string) {
+  const tab = props.activeTab;
+  const current = beginResultInteraction();
+  if (executionCompletion) executionCompletion.revoked = true;
+  dispatchBeforeResultTabSwitch();
+  if ((await queryStore.closeAllResultRuns(tab.id, runId)) && current()) emit("update:activeOutputView", tab.id, "result");
+}
+
 function openResultRunRename(run: (typeof resultRuns.value)[number]) {
   resultRunRenameId.value = run.id;
   resultRunRenameTitle.value = run.title || run.sourceLabel || t("tabs.runN", { n: run.sequence });
@@ -2295,6 +2345,12 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     },
     { label: "", separator: true },
     {
+      label: t("tabs.closeResult"),
+      action: () => void removeResultRun(run.id),
+      disabled: index < 0,
+      icon: X,
+    },
+    {
       label: t("tabs.closeOtherResultRuns"),
       action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
       disabled: savedRuns.length <= 1,
@@ -2310,6 +2366,12 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
       label: t("tabs.closeResultRunsToRight"),
       action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
       disabled: index >= savedRuns.length - 1,
+      icon: X,
+    },
+    {
+      label: t("tabs.closeAllResultRuns"),
+      action: () => void closeAllResultRuns(run.id),
+      disabled: index < 0 || props.activeTab.isExecuting,
       icon: X,
     },
   ];
@@ -2332,7 +2394,7 @@ async function selectResultRun(runId: string) {
     if (tab.activeResultRunId === activeResultRunId && tab.resultViewGeneration === resultViewGeneration && !tab.isExecuting && tab.resultRuns?.some((run) => run.id === runId)) toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
-  emit("update:activeOutputView", props.activeTab.id, "result");
+  emit("update:activeOutputView", tab.id, tab.resultOutput?.selectedViewWhileRunning ?? "result");
   return true;
 }
 
@@ -3101,6 +3163,7 @@ defineExpose({
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
                     </div>
+                    <Button v-if="canCompareQueryTab(activeTab) && queryStore.tabs.some((tab) => tab.id !== activeTab.id && canCompareQueryTab(tab))" variant="ghost" size="sm" class="w-full justify-start text-xs" @click="openQueryComparison">{{ t("tabs.compareQueryTabs") }}</Button>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
                         <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -3669,7 +3732,7 @@ defineExpose({
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
                 @update:result-transpose-enabled="(resultTransposeEnabled) => queryStore.updateTabUiState(activeTab.id, { resultTransposeEnabled })"
                 :database-type="activeEffectiveDatabaseType"
-                :error-hint="collationHint"
+                :error-hint="queryErrorHint"
                 :connection-id="activeResultConnectionId"
                 :database="activeResultDatabase"
                 :schema="activeResultSchema"
@@ -3690,6 +3753,7 @@ defineExpose({
                 :full-export-result="fetchGridResultForExport"
                 :capture-full-export-result="captureGridResultForExport"
                 :capture-query-result-export-request="hasNeo4jNodes ? undefined : (queued: boolean) => queryStore.captureQueryResultExportRequest(activeTab.id, queued)"
+                :on-edit-result-filter="createResultFilterTab"
                 :on-execute-result-filter="executeResultFilterInNewTab"
                 :transfer-query-result="openQueryResultTransfer"
                 :query-result-export-request="
@@ -4245,7 +4309,7 @@ defineExpose({
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"
-          :error-hint="collationHint"
+          :error-hint="queryErrorHint"
           :connection-id="activeTab.connectionId"
           :database="activeTab.database"
           :execution-database="activeDataTabExecutionDatabase"
@@ -4709,6 +4773,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <QueryTabComparisonDialog v-if="queryComparisonOpen" v-model:open="queryComparisonOpen" :tab="activeTab" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

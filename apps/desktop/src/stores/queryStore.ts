@@ -4936,10 +4936,10 @@ export const useQueryStore = defineStore("query", () => {
     tab.externalSqlFileMissing = undefined;
   }
 
-  function markExternalSqlFileSaved(id: string, version: NonNullable<QueryTab["externalSqlFileVersion"]>) {
+  function markExternalSqlFileSaved(id: string, version: NonNullable<QueryTab["externalSqlFileVersion"]>, writtenSql?: string) {
     const tab = tabs.value.find((candidate) => candidate.id === id);
     if (!tab?.externalSqlPath) return;
-    tab.originalSql = tab.sql;
+    tab.originalSql = writtenSql ?? tab.sql;
     tab.externalSqlFileVersion = version;
     tab.externalSqlIgnoredFileVersion = undefined;
     tab.externalSqlFileMissing = undefined;

@@ -16,16 +16,22 @@ function functionSource(source: string, startMarker: string, endMarker: string) 
 test("external SQL saves persist their selected data source before closing", () => {
   const source = functionSource(appSource, "async function writeExternalSqlTab", "async function saveExternalSqlPath");
   const write = source.indexOf("api.writeExternalSqlFile");
-  const remember = source.indexOf("rememberExternalSqlFileTarget");
+  const remember = source.indexOf("finishExternalSqlSave(tab, result.version, sql)");
+  const finish = functionSource(appSource, "function finishExternalSqlSave", "async function writeExternalSqlTab");
+  const autoSave = functionSource(appSource, "= useExternalSqlRevisions(", "const historyIndex");
   const close = source.indexOf("queryStore.closeTab");
 
   assert.ok(write >= 0);
   assert.ok(write < remember);
   assert.ok(remember < close);
-  assert.ok(source.includes("catalog: tab.catalog"));
+  assert.ok(finish.includes("rememberExternalSqlFileTarget(tab.externalSqlPath"));
+  assert.ok(finish.includes("queryStore.markExternalSqlFileSaved(tab.id, version, sql)"));
+  assert.ok(autoSave.includes("saved: finishExternalSqlSave"));
+  assert.ok(autoSave.includes("formattedSqlForSave(tab, false)"));
+  assert.ok(finish.includes("catalog: tab.catalog"));
   // The schema is part of the saved target too: without it a reopened file lands
   // on the connection default and sidebar locate misses the table (issue #7648).
-  assert.ok(source.includes("schema: tab.schema"));
+  assert.ok(finish.includes("schema: tab.schema"));
 });
 
 test("external SQL open entry points restore a saved data source", () => {

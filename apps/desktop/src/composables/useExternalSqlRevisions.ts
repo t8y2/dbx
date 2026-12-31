@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, reactive, ref, watch } from "vue";
+import { isSqlOrScriptFilePath } from "@/lib/sql/sqlFileOpen";
 import type { QueryTab } from "@/types/database";
 import type { ExternalSqlFileWriteResult } from "@/lib/backend/tauri";
 
@@ -12,7 +13,13 @@ interface FileState {
   versions: { sql: string; at: number }[];
 }
 
-export function useExternalSqlRevisions(tabs: () => Document[], write: Write, onPause: () => void) {
+interface SaveActions<T extends Document> {
+  format: (tab: T) => Promise<string>;
+  write: Write;
+  update: (id: string, sql: string) => void;
+  saved: (tab: T, version: NonNullable<QueryTab["externalSqlFileVersion"]>, sql: string) => void;
+}
+export function useExternalSqlRevisions<T extends Document>(tabs: () => T[], actions: SaveActions<T>, onPause: () => void) {
   const tracked = reactive(new Map<string, FileState>());
   const selected = ref("");
   const state = computed(() => tracked.get(selected.value));
@@ -24,15 +31,25 @@ export function useExternalSqlRevisions(tabs: () => Document[], write: Write, on
     file.versions.length = Math.min(file.versions.length, 10);
   }
   function canSave(tab: Document) {
-    return !!tab.externalSqlPath?.toLowerCase().endsWith(".sql") && !!tab.externalSqlFileVersion?.contentHash && !tab.externalSqlFileMissing && !tab.externalSqlIgnoredFileVersion && tab.originalSql !== undefined && tab.sql.length <= limit && tab.originalSql.length <= limit;
+    return !!tab.externalSqlPath && isSqlOrScriptFilePath(tab.externalSqlPath) && !!tab.externalSqlFileVersion?.contentHash && !tab.externalSqlFileMissing && !tab.externalSqlIgnoredFileVersion && tab.originalSql !== undefined && tab.sql.length <= limit && tab.originalSql.length <= limit;
   }
   function openHistory(id: string) {
     const tab = tabs().find((entry) => entry.id === id);
-    if (!tab?.externalSqlPath?.toLowerCase().endsWith(".sql")) return;
+    if (!tab?.externalSqlPath || !isSqlOrScriptFilePath(tab.externalSqlPath)) return;
     const path = tab.externalSqlPath;
     if (tracked.get(id)?.path !== path) tracked.set(id, { path, enabled: false, saving: false, versions: [] });
     record(tracked.get(id)!, tab.originalSql);
     selected.value = id;
+  }
+  function restore(index: number) {
+    const file = state.value;
+    const tab = current.value;
+    const version = file?.versions[index];
+    if (!version || !file || !tab || file.saving || tab.externalSqlPath !== file.path || tab.sql.length > limit || tab.sql === version.sql) return;
+    file.enabled = false;
+    record(file, tab.sql);
+    actions.update(tab.id, version.sql);
+    selected.value = "";
   }
   function cancel(id: string) {
     clearTimeout(timers.get(id));
@@ -59,16 +76,26 @@ export function useExternalSqlRevisions(tabs: () => Document[], write: Write, on
       }, 2000),
     );
   }
-  async function save(tab: Document, file: FileState) {
+  async function save(tab: T, file: FileState) {
     const id = tab.id;
     timers.delete(id);
     if (!file.enabled || file.saving || selected.value === id || !canSave(tab) || !tab.sql.trim() || tab.sql === tab.originalSql || tab.externalSqlPath !== file.path || !tabs().includes(tab)) return;
     const before = tab.originalSql;
-    const sql = tab.sql;
+    const input = tab.sql;
+    const encoding = tab.externalSqlEncoding;
     const hash = tab.externalSqlFileVersion!.contentHash;
     file.saving = true;
     try {
-      const result = await write(file.path, sql, { expectedContentHash: hash, encoding: tab.externalSqlEncoding ?? "auto" });
+      const sql = await actions.format(tab);
+      // Formatting can outlive an edit, a manual save or a tab switch.
+      if (tracked.get(id) !== file || !tabs().includes(tab) || !file.enabled || selected.value === id || tab.externalSqlPath !== file.path || tab.sql !== input || tab.externalSqlEncoding !== encoding || tab.originalSql !== before || tab.externalSqlFileVersion?.contentHash !== hash || !canSave(tab))
+        return;
+      if (!sql.trim() || sql.length > limit) {
+        file.enabled = false;
+        onPause();
+        return;
+      }
+      const result = await actions.write(file.path, sql, { expectedContentHash: hash, encoding: encoding ?? "auto" });
       if (tracked.get(id) !== file || !tabs().includes(tab) || tab.externalSqlPath !== file.path) return;
       if (result.kind !== "written" || tab.externalSqlFileVersion?.contentHash !== hash || tab.originalSql !== before || tab.externalSqlIgnoredFileVersion || tab.externalSqlFileMissing) {
         file.enabled = false;
@@ -77,11 +104,13 @@ export function useExternalSqlRevisions(tabs: () => Document[], write: Write, on
       }
       record(file, before);
       // Preserve newer edits made while the write was in flight.
-      tab.originalSql = sql;
-      tab.externalSqlFileVersion = result.version;
+      if (tab.sql === input && sql !== input) actions.update(tab.id, sql);
+      actions.saved(tab, result.version, sql);
     } catch {
-      file.enabled = false;
-      onPause();
+      if (tracked.get(id) === file && tabs().includes(tab)) {
+        file.enabled = false;
+        onPause();
+      }
     } finally {
       file.saving = false;
       if (tracked.get(id) === file) schedule(id, file);
@@ -109,5 +138,5 @@ export function useExternalSqlRevisions(tabs: () => Document[], write: Write, on
     for (const id of timers.keys()) cancel(id);
     tracked.clear();
   });
-  return { openHistory, current, selected, state, canSave, record };
+  return { openHistory, current, selected, state, canSave, restore };
 }

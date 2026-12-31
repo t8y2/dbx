@@ -131,7 +131,7 @@ import {
   tabIconClass,
   tabTooltipLines,
 } from "@/lib/tabs/tabPresentation";
-import { queryTabExternalFilePath } from "@/lib/sql/sqlFileOpen";
+import { queryTabExternalFilePath, isSqlOrScriptFilePath } from "@/lib/sql/sqlFileOpen";
 import { activeTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import "./appTabBar.css";
 import type { QueryTab } from "@/types/database";
@@ -2342,7 +2342,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onToggle: () => queryStore.togglePinnedTab(tab.id),
       }),
     ),
-    ...(tab.externalSqlPath?.toLowerCase().endsWith(".sql") && toolbar?.externalSqlHistory ? [{ label: t("savedSql.fileRevisions"), icon: Save, action: () => toolbar.externalSqlHistory?.(tab.id) }] : []),
+    ...(tab.externalSqlPath && isSqlOrScriptFilePath(tab.externalSqlPath) && toolbar?.externalSqlHistory ? [{ label: t("savedSql.fileRevisions"), icon: Save, action: () => toolbar.externalSqlHistory?.(tab.id) }] : []),
     ...(tab.savedSqlId && toolbar?.saveSqlAsLocalFile ? [{ label: t("savedSql.saveAsLocalFile"), icon: Save, action: () => toolbar.saveSqlAsLocalFile?.(tab.id) }] : []),
     withTabAction(
       "saveAll",

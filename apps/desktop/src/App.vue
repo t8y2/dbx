@@ -1479,23 +1479,18 @@ const {
   state: historyFile,
   selected: historyId,
   canSave: canAutoSaveFile,
-  record: keepCurrentRevision,
+  restore: restoreRevision,
 } = useExternalSqlRevisions(
   () => queryStore.tabs,
-  api.writeExternalSqlFile,
+  {
+    write: api.writeExternalSqlFile,
+    format: (tab) => formattedSqlForSave(tab, false),
+    update: (id, sql) => queryStore.updateSql(id, sql),
+    saved: finishExternalSqlSave,
+  },
   () => toast(t("savedSql.fileSavePaused"), 5000),
 );
 const historyIndex = ref(0);
-function restoreFileRevision() {
-  const file = historyFile.value;
-  const tab = historyTab.value;
-  const version = file?.versions[historyIndex.value];
-  if (!version || !file || !tab || file.saving || tab.externalSqlPath !== file.path) return;
-  file.enabled = false;
-  keepCurrentRevision(file, tab.sql);
-  queryStore.updateSql(tab.id, version.sql);
-  historyId.value = "";
-}
 const toolbarAgentDriverUpdateCount = computed(() => Math.max(agentDriverUpdateCount.value, componentUpdates.driverUpdateCount.value));
 const toolbarDriverUpdateCount = computed(() => toolbarAgentDriverUpdateCount.value);
 const toolbarJdbcUpdateAvailable = computed(() => componentUpdates.jdbcUpdateAvailable.value);
@@ -3010,20 +3005,29 @@ function handleCloseActionPromptOpenChange(open: boolean) {
   }
 }
 
+function finishExternalSqlSave(tab: QueryTab, version: NonNullable<QueryTab["externalSqlFileVersion"]>, sql: string) {
+  if (!tab.externalSqlPath) return;
+  rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
+  queryStore.markExternalSqlFileSaved(tab.id, version, sql);
+}
+
 async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: boolean; expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<"saved" | "retry" | "failed"> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return "failed";
   try {
-    const result = await api.writeExternalSqlFile(tab.externalSqlPath, await formattedSqlForSave(tab), {
+    const path = tab.externalSqlPath;
+    const sql = await formattedSqlForSave(tab);
+    if (tab.externalSqlPath !== path) return "failed";
+    const result = await api.writeExternalSqlFile(path, sql, {
       expectedContentHash: options.expectedContentHash,
       expectedMissing: options.expectedMissing,
       // "auto" tells the backend to keep the file's current encoding (#17041).
       encoding: tab.externalSqlEncoding ?? "auto",
     });
     if (result.kind !== "written") return "retry";
-    rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
-    queryStore.markExternalSqlFileSaved(tab.id, result.version);
+    if (tab.externalSqlPath !== path) return "failed";
+    finishExternalSqlSave(tab, result.version, sql);
     toast(t("savedSql.saved"), 2000);
-    if (options.closeAfterSave) queryStore.closeTab(tab.id, { force: true });
+    if (options.closeAfterSave && tab.sql === sql) queryStore.closeTab(tab.id, { force: true });
     return "saved";
   } catch (e: any) {
     toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
@@ -3091,7 +3095,7 @@ function resetSaveSqlFolderForTab(tab: QueryTab) {
  * SQL, the tab content is also updated so the editor reflects exactly what was
  * saved and stays clean if `markTabClean` runs afterwards.
  */
-async function formattedSqlForSave(tab: QueryTab): Promise<string> {
+async function formattedSqlForSave(tab: QueryTab, apply = true): Promise<string> {
   if (!settingsStore.editorSettings.formatSqlOnSqlFileSave) return tab.sql;
   const connection = connectionStore.getConfig(tab.connectionId);
   const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
@@ -3116,7 +3120,9 @@ async function formattedSqlForSave(tab: QueryTab): Promise<string> {
         if (structured.kind === "unsupported") return sql;
         return formatSqlForEditing(sql, sqlFormatDialectForDbType(databaseType), settingsStore.editorSettings.sqlFormatter);
       },
-      (formatted) => queryStore.updateSql(tab.id, formatted),
+      (formatted) => {
+        if (apply) queryStore.updateSql(tab.id, formatted);
+      },
     );
   } catch {
     return tab.sql;
@@ -7133,7 +7139,7 @@ onUnmounted(() => {
           </div>
           <DialogFooter
             ><Button variant="outline" @click="historyId = ''">{{ t("common.close") }}</Button
-            ><Button :disabled="historyFile.saving || historyTab.sql.length > 256 * 1024 || !historyFile.versions[historyIndex] || historyFile.versions[historyIndex]?.sql === historyTab.sql" @click="restoreFileRevision">{{ t("savedSql.fileRestore") }}</Button></DialogFooter
+            ><Button :disabled="historyFile.saving || historyTab.sql.length > 256 * 1024 || !historyFile.versions[historyIndex] || historyFile.versions[historyIndex]?.sql === historyTab.sql" @click="restoreRevision(historyIndex)">{{ t("savedSql.fileRestore") }}</Button></DialogFooter
           >
         </DialogContent>
       </Dialog>

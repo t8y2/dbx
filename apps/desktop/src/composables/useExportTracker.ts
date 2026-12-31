@@ -1037,9 +1037,9 @@ export function useExportTracker() {
     task.tableIndex = progress.tableIndex;
     task.totalTables = progress.totalTables;
     // 表切换即记一条「开始传输」日志（#13281）：progress 事件可能对同一表多次
-    // 触发（行块推进），只在表名变化时记，避免日志刷屏。
+    // 触发（行块推进）。串行按表名变化，交错并发按各工作线程的首次事件记录。
     const tableChanged = progress.table && progress.table !== task.currentTable;
-    if (tableChanged) {
+    if (progress.firstTableEvent ?? tableChanged) {
       appendTaskLogLine(task, "transfer.log.tableStarted", "info", { table: progress.table, index: progress.tableIndex + 1, total: progress.totalTables || "?" });
     }
     task.currentTable = progress.table || task.currentTable;

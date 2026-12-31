@@ -112,3 +112,22 @@ it("restores only valid saved concurrency values", () => {
   for (const value of [undefined, null, "3", 0, 5, 1.5, Number.NaN]) expect(transferConcurrency(value)).toBe(1);
   for (const value of [1, 2, 3, 4]) expect(transferConcurrency(value)).toBe(value);
 });
+
+it("logs each worker once with its original table position despite interleaving and reverse completion", async () => {
+  const h = harness();
+  h.api.start.mockImplementation(async (req, emit, start) => {
+    start();
+    const name = req.tables[0]!;
+    for (let row = 1; row <= (name === "a" ? 4 : 2); row++) {
+      emit({ transferId: req.transferId, status: "running", rowsTransferred: row, totalRows: 4 } as TransferProgress);
+      await Promise.resolve();
+    }
+    emit({ transferId: req.transferId, status: "done", terminal: true } as TransferProgress);
+  });
+  await h.run();
+  const events = h.emit.mock.calls.map(([p]) => p).filter((p) => p.table);
+  expect(events.slice(0, 4).map((p) => p.table)).toEqual(["a", "b", "a", "b"]);
+  expect(events.filter((p) => p.firstTableEvent).map((p) => p.table)).toEqual(["a", "b", "c"]);
+  for (const event of events) expect(event.tableIndex).toBe(request.tables.indexOf(event.table));
+  expect(events.find((p) => p.status === "tableDone")).toMatchObject({ table: "b", tableIndex: 1, firstTableEvent: false });
+});

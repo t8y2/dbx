@@ -8,7 +8,7 @@ interface Transport {
   id: () => string;
 }
 
-export type GroupProgress = TransferProgress & { completedUnits?: number };
+export type GroupProgress = TransferProgress & { completedUnits?: number; firstTableEvent?: boolean };
 
 export function transferConcurrency(value: unknown) {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 4 ? value : 1;
@@ -79,7 +79,14 @@ export async function runTableTransfer(request: TransferRequest, limit: number, 
   }
   async function work() {
     while (!stopped && !failed && next < request.tables.length) {
-      const table = request.tables[next++]!;
+      const tableIndex = next++;
+      const table = request.tables[tableIndex]!;
+      // Workers interleave, so the previous global table is not a start marker.
+      let firstTableEvent = true;
+      function report(progress: GroupProgress) {
+        emit({ ...progress, table, tableIndex, firstTableEvent });
+        firstTableEvent = false;
+      }
       const id = api.id();
       active.add(id);
       let done = false;
@@ -94,7 +101,7 @@ export async function runTableTransfer(request: TransferRequest, limit: number, 
             if (progress.status === "tableDone" || progress.status === "running") {
               state.count = Math.max(state.count, progress.rowsTransferred);
               if (progress.totalRows) state.fraction = Math.max(state.fraction, Math.min(1, state.count / progress.totalRows));
-              emit({ ...base, ...progressTotals(), table, tableIndex: completed, status: "running" });
+              report({ ...base, ...progressTotals(), status: "running" });
             }
             if (progress.status === "error") problem = progress.error || "Transfer failed";
             if (isTerminalTransferProgress(progress)) {
@@ -115,10 +122,10 @@ export async function runTableTransfer(request: TransferRequest, limit: number, 
       if (problem || (!done && !stopped)) {
         failed = true;
         firstError ??= problem || "Transfer ended without a result";
-        emit({ ...base, ...progressTotals(), table, tableIndex: completed, status: "error", error: problem || firstError });
+        report({ ...base, ...progressTotals(), status: "error", error: problem || firstError });
       } else if (done) {
         const totals = progressTotals();
-        emit({ ...base, ...totals, completedUnits: totals.completedUnits + 1, table, tableIndex: completed, status: "tableDone" });
+        report({ ...base, ...totals, completedUnits: totals.completedUnits + 1, status: "tableDone" });
       }
       completed++;
     }

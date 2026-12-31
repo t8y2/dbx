@@ -2225,12 +2225,19 @@ fn quote_sqlserver_identifier(identifier: &str) -> String {
 struct SqlServerToken {
     text: String,
     start: usize,
+    outermost_parenthesis: Option<usize>,
 }
 
 fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
+    sqlserver_tokens(sql, 0)
+}
+
+/// Words outside comments, literals and delimited identifiers, down to `max_depth` parentheses.
+fn sqlserver_tokens(sql: &str, max_depth: usize) -> Vec<SqlServerToken> {
     let mut tokens = Vec::new();
     let mut i = 0;
     let mut depth = 0usize;
+    let mut outermost_parenthesis = None;
 
     while i < sql.len() {
         let ch = next_char(sql, i);
@@ -2270,22 +2277,28 @@ fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
             continue;
         }
         if ch == '(' {
+            if depth == 0 {
+                outermost_parenthesis = Some(i);
+            }
             depth += 1;
             i += ch.len_utf8();
             continue;
         }
         if ch == ')' {
             depth = depth.saturating_sub(1);
+            if depth == 0 {
+                outermost_parenthesis = None;
+            }
             i += ch.len_utf8();
             continue;
         }
-        if depth == 0 && is_sqlserver_token_start(ch) {
+        if depth <= max_depth && is_sqlserver_token_start(ch) {
             let start = i;
             i += ch.len_utf8();
             while i < sql.len() && is_sqlserver_token_part(next_char(sql, i)) {
                 i += next_char(sql, i).len_utf8();
             }
-            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start });
+            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start, outermost_parenthesis });
             continue;
         }
         i += ch.len_utf8();
@@ -4796,8 +4809,7 @@ pub async fn execute_query_with_max_rows_progress(
     progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
     timeout: Option<std::time::Duration>,
 ) -> Result<QueryResult, String> {
-    let returns_rows = starts_with_executable_sql_keyword(sql, &["SELECT", "EXEC", "WITH", "TABLE"])
-        || sqlserver_dml_output_returns_rows(sql);
+    let returns_rows = sqlserver_batch_may_return_result_set(sql) || sqlserver_dml_output_returns_rows(sql);
     if !returns_rows {
         // DDL/DML expose no incremental progress, so keep the original wall-clock
         // budget: a hung write must still be bounded by the configured timeout.
@@ -4863,7 +4875,7 @@ async fn execute_query_with_max_rows_inner(
         strip_dbx_sqlserver_row_number_column(&mut result, sql);
         Ok(result)
     } else if !sqlserver_batch_can_use_execute(sql) {
-        execute_simple_batch_first_result_with_max_rows(client, sql, max_rows).await
+        execute_simple_batch_first_result_with_max_rows(client, sql, max_rows, progress_clock).await
     } else {
         let (result, messages) = capture_sqlserver_messages(sqlserver_driver_result(client.execute(sql, &[]))).await;
         let result = result?;
@@ -5075,6 +5087,7 @@ async fn execute_simple_batch_first_result_with_max_rows(
     client: &mut SqlServerClient,
     sql: &str,
     max_rows: Option<usize>,
+    progress_clock: Option<&crate::execution::StreamProgressClock>,
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     let result_offset = crate::query_result_sql::sqlserver_result_offset(sql);
@@ -5088,7 +5101,7 @@ async fn execute_simple_batch_first_result_with_max_rows(
             result_offset,
             sql,
             &query,
-            None,
+            progress_clock,
             false,
         ))
         .await
@@ -5292,7 +5305,8 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
         let tokens = top_level_sqlserver_tokens(statement);
         let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
         if starts_with_dml {
-            return false;
+            return tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE"))
+                && sqlserver_dml_precedes_result_set(statement);
         }
         let starts_with_cte_dml = tokens.first().is_some_and(|token| token.text == "WITH")
             && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
@@ -5302,6 +5316,45 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
                     || (token.text == "WITH" && !starts_with_cte_dml)
             })
     })
+}
+
+/// T-SQL does not need a semicolon between statements, so text that starts with a write may
+/// still end with a query, as in `UPDATE ... SELECT ...`. A top-level SELECT or EXEC belongs
+/// to the write only when it supplies the rows of an INSERT.
+fn sqlserver_dml_precedes_result_set(sql: &str) -> bool {
+    let mut insert_needs_source = false;
+    let mut insert_top_parenthesis = None;
+    let mut previous = String::new();
+    for SqlServerToken { text, start, outermost_parenthesis } in sqlserver_tokens(sql, usize::MAX) {
+        // `@select` and `#select` are names, not keywords.
+        if sql[..start].ends_with(['@', '#']) {
+            previous.clear();
+            continue;
+        }
+        if outermost_parenthesis.is_some() && outermost_parenthesis == insert_top_parenthesis {
+            continue;
+        }
+        match (outermost_parenthesis, text.as_str()) {
+            (None, "INSERT") => {
+                insert_needs_source = true;
+                insert_top_parenthesis = None;
+            }
+            (None, "TOP") if insert_needs_source => {
+                // The entire TOP expression precedes the insert source, including nested subqueries.
+                let tail = skip_sqlserver_leading_trivia(&sql[start + text.len()..]);
+                insert_top_parenthesis = tail.starts_with('(').then(|| sql.len() - tail.len());
+            }
+            (None, "VALUES") => insert_needs_source = false,
+            (None, "SELECT") if matches!(previous.as_str(), "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
+            // The source may be parenthesized: `INSERT INTO t (id) (SELECT ...)`.
+            (_, "SELECT") if insert_needs_source => insert_needs_source = false,
+            (None, "EXEC" | "EXECUTE") if insert_needs_source => insert_needs_source = false,
+            (None, "SELECT" | "EXEC" | "EXECUTE") => return true,
+            _ => {}
+        }
+        previous = text;
+    }
+    false
 }
 
 fn sqlserver_dml_output_returns_rows(sql: &str) -> bool {
@@ -7266,6 +7319,51 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_queries_after_an_unterminated_write_keep_simple_query_path() {
+        for sql in [
+            "UPDATE dbo.users SET active = 0 WHERE id = 1\nSELECT id FROM dbo.users",
+            "DELETE dbo.users WHERE id = 1 SELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) VALUES (1)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users DEFAULT VALUES\nSELECT SCOPE_IDENTITY()",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION ALL SELECT 2\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users EXEC dbo.list_users\nSELECT id FROM dbo.users",
+            "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nSELECT id FROM dbo.audit",
+            "UPDATE dbo.users SET active = 0\nEXEC dbo.list_users",
+            "UPDATE dbo.users SET active = 0 WHERE id >= ALL (SELECT id FROM dbo.source)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION ALL (SELECT 2)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) (SELECT id FROM dbo.source)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users ((SELECT 1))\nEXEC dbo.list_users",
+            "INSERT INTO dbo.users SELECT id FROM #insert\nSELECT id FROM dbo.users",
+            "UPDATE dbo.users SET active = @all\nSELECT id FROM dbo.users",
+            "INSERT TOP /* limit */ (COALESCE((SELECT MAX(n) FROM dbo.limits), 1)) [dbo].[users] (id) (SELECT id FROM dbo.source) SELECT id FROM dbo.users",
+        ] {
+            assert!(super::sqlserver_batch_may_return_result_set(sql), "{sql}");
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+
+        // These batches only write, so they keep reporting one total of affected rows.
+        for sql in [
+            "INSERT INTO dbo.users(id) SELECT id FROM dbo.source",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION SELECT 2 UNION ALL -- more\nSELECT 3 EXCEPT SELECT 4",
+            "INSERT INTO dbo.users(id) (SELECT id FROM dbo.source)",
+            "INSERT INTO dbo.users WITH (TABLOCK) (id) SELECT id FROM dbo.source",
+            "INSERT INTO dbo.users EXECUTE dbo.list_users",
+            "UPDATE dbo.users SET note = 'SELECT 1', [select] = 1 WHERE id IN (SELECT id FROM dbo.source)",
+            "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nDELETE dbo.source",
+            "INSERT INTO dbo.users(id) (SELECT 1) UNION ALL (SELECT 2)",
+            "INSERT TOP ((SELECT 5)) INTO dbo.users SELECT id FROM dbo.source",
+            "INSERT TOP /* limit */ (COALESCE((SELECT MAX(n) FROM dbo.limits), 1)) INTO dbo.users (id) SELECT id FROM dbo.source",
+            "INSERT TOP (CASE WHEN EXISTS (SELECT 1 FROM dbo.limits) THEN 2 ELSE 1 END) [dbo].[users] (id) (SELECT id FROM dbo.source)",
+            "INSERT INTO #select SELECT id FROM dbo.source",
+            "UPDATE #select SET active = @exec",
+            "MERGE dbo.users AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET active = 0 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
+        ] {
+            assert!(!super::sqlserver_batch_may_return_result_set(sql), "{sql}");
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
     fn sqlserver_dml_output_detection_distinguishes_client_rows_from_output_into() {
         assert!(sqlserver_dml_output_returns_rows(
             "INSERT INTO dbo.users(name) OUTPUT inserted.id, inserted.name VALUES (N'Ada')"
@@ -7298,7 +7396,8 @@ mod tests {
         let execute_query = execute_query.split("pub async fn execute_batch(").next().unwrap();
 
         assert!(execute_query.contains("!sqlserver_batch_can_use_execute(sql)"));
-        assert!(execute_query.contains("execute_simple_batch_first_result_with_max_rows(client, sql, max_rows)"));
+        assert!(execute_query
+            .contains("execute_simple_batch_first_result_with_max_rows(client, sql, max_rows, progress_clock)"));
         assert!(!execute_query.contains("execute_simple_batch_with_max_rows(client, sql, max_rows)"));
 
         let first_result = source.split("async fn execute_simple_batch_first_result_with_max_rows").nth(1).unwrap();
@@ -9441,6 +9540,55 @@ mod tests {
             }
             assert_eq!(results[1].rows, vec![vec![serde_json::json!(7)]]);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_unterminated_write_keeps_the_following_query_result() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        let mut client =
+            super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+        super::execute_batch(&mut client, "CREATE TABLE #writes (id INT); INSERT INTO #writes VALUES (1), (2);")
+            .await
+            .unwrap();
+
+        for (write, affected_rows, ids) in [
+            ("UPDATE #writes SET id = id + 10", 2, vec![11, 12]),
+            ("DELETE #writes WHERE id = 12", 1, vec![11]),
+            ("INSERT INTO #writes VALUES (13)", 1, vec![11, 13]),
+            ("INSERT INTO #writes SELECT 14 UNION ALL SELECT 15", 2, vec![11, 13, 14, 15]),
+            ("INSERT INTO #writes EXEC (N'SELECT 16')", 1, vec![11, 13, 14, 15, 16]),
+            ("INSERT INTO #writes (id) (SELECT 17)", 1, vec![11, 13, 14, 15, 16, 17]),
+            ("DELETE #writes WHERE id >= ALL (SELECT id FROM #writes)", 1, vec![11, 13, 14, 15, 16]),
+        ] {
+            let batch = format!("{write}\nSELECT id FROM #writes ORDER BY id");
+            let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();
+            assert_eq!(results.len(), 2, "{write}");
+            assert_eq!(results[0].affected_rows, affected_rows, "{write}");
+            assert!(results[0].columns.is_empty(), "{write}");
+            assert_eq!(results[1].columns, vec!["id"], "{write}");
+            let rows = ids.iter().map(|id| vec![serde_json::json!(id)]).collect::<Vec<_>>();
+            assert_eq!(results[1].rows, rows, "{write}");
+        }
+
+        let single = super::execute_query_with_max_rows(
+            &mut client,
+            "DELETE #writes WHERE id > 11 SELECT id FROM #writes",
+            Some(200),
+        )
+        .await
+        .unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(11)]]);
+
+        let write_only =
+            super::execute_batch(&mut client, "INSERT INTO #writes SELECT 17 UNION ALL SELECT 18").await.unwrap();
+        assert_eq!(write_only.len(), 1);
+        assert_eq!(write_only[0].affected_rows, 2);
     }
 
     #[tokio::test]

@@ -351,7 +351,8 @@ describe("达梦过程参数", () => {
       { name: "P_RESULT", mode: "OUT", ordinal: 3, dataType: "VARCHAR2" },
     ]);
     const sql = buildProcedureExecutionSqlFromValues({ ...target, parameters: parameters.map((parameter) => ({ ...parameter, value: "demo", useDefault: !!parameter.hasDefault })) });
-    expect(sql).toContain(`"APP"."FIND_VALUE"('demo')`);
+    expect(sql).toContain(`"APP"."FIND_VALUE"("SEARCH_STRING" => 'demo', "P_RESULT" => dbx_output_3)`);
+    expect(sql).toContain('SELECT dbx_output_3 AS "P_RESULT" FROM DUAL;');
   });
 
   it.each(["IF NOT EXISTS APP.FIND_VALUE", '"APP"."FIND_VALUE" WITH ENCRYPTION', "IF NOT EXISTS APP.FIND_VALUE WITH ENCRYPTION", "FIND_VALUE"])("识别达梦过程声明 %s 和OUT IN参数", async (header) => {
@@ -362,6 +363,15 @@ describe("达梦过程参数", () => {
       { name: "PRICE", mode: "INOUT", dataType: "DEC(9, 2)", ordinal: 1 },
       { name: "NOTE", mode: "OUT", dataType: "VARCHAR2", ordinal: 2 },
     ]);
+  });
+
+  it("跳过中间默认参数时按达梦规则折叠普通名称，保留显式引用的大小写和双引号", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source: 'PROCEDURE FIND_VALUE(p_step INT, p_delta INT DEFAULT 3, "pTotal" IN OUT DEC(9, 2), "p""Text" OUT VARCHAR2) AS BEGIN NULL; END;' });
+    const parameters = await loadRoutineParameters(target);
+    const sql = buildProcedureExecutionSqlFromValues({ ...target, parameters: parameters.map((parameter, index) => ({ ...parameter, value: ["5", "", "7.25", ""][index], useDefault: parameter.hasDefault })) });
+    expect(sql).toContain('"APP"."FIND_VALUE"("P_STEP" => 5, "pTotal" => dbx_output_3, "p""Text" => dbx_output_4);');
+    expect(sql).toContain('SELECT dbx_output_3 AS "pTotal", dbx_output_4 AS "p""Text" FROM DUAL;');
   });
 
   it("优先按顺序使用通用JDBC的结构化元数据，排除返回值", async () => {

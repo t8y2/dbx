@@ -55,14 +55,11 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
     return buildGaussProcedureExecutionSql(options.databaseType, routine, sortedParameters);
   }
-  if (options.databaseType === "oracle" || options.databaseType === "oceanbase-oracle") {
-    return buildOracleProcedureExecutionSql(options.databaseType, routine, sortedParameters);
+  if (options.databaseType === "oracle" || options.databaseType === "oceanbase-oracle" || options.databaseType === "dameng") {
+    return buildPlSqlProcedureExecutionSql(options.databaseType, routine, sortedParameters);
   }
   const values = sortedParameters.filter((parameter) => shouldIncludeParameter(parameter));
   const useNamedArguments = shouldUseNamedArguments(options.databaseType, sortedParameters);
-  if (options.databaseType === "dameng") {
-    return `BEGIN\n  ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});\nEND;`;
-  }
   if (options.databaseType === "databend") {
     return `CALL PROCEDURE ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});`;
   }
@@ -133,7 +130,10 @@ export function routineParameterSqlValue(databaseType: DatabaseType | undefined,
   if (parameter.useNull) return "NULL";
   const raw = parameter.value;
   if (raw.trim() === "") return "NULL";
-  if (looksLikeNumericType(parameter.dataType)) return raw.trim();
+  if (looksLikeNumericType(parameter.dataType)) {
+    if (databaseType === "dameng" && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw.trim())) return quoteSqlString(raw);
+    return raw.trim();
+  }
   if (looksLikeBooleanType(parameter.dataType)) return normalizeBooleanLiteral(raw, databaseType);
   return quoteSqlString(raw);
 }
@@ -205,22 +205,38 @@ function buildSqlServerProcedureExecutionSql(routine: string, sortedParameters: 
   return statements.join("\n");
 }
 
-function buildOracleProcedureExecutionSql(databaseType: "oracle" | "oceanbase-oracle", routine: string, sortedParameters: RoutineParameterValue[]): string {
+function damengOutputTypeSupported(dataType: string): boolean {
+  // 变量声明来自字典或源码，只允许可直接回读的标量类型及其数值精度，禁止拼入任意 SQL。
+  const type = dataType.trim();
+  return (
+    /^(?:TINYINT|SMALLINT|INT|INTEGER|BIGINT|REAL|DOUBLE(?: PRECISION)?|BIT|BOOL|BOOLEAN|DATE|CLOB|BLOB|TEXT)$/i.test(type) ||
+    /^(?:NUMBER|NUMERIC|DECIMAL|DEC|FLOAT)(?:\s*\(\s*\d+\s*(?:,\s*-?\d+\s*)?\))?$/i.test(type) ||
+    /^(?:N?VARCHAR2?|N?CHAR|VARBINARY|BINARY|RAW)(?:\s*\(\s*\d+(?:\s+(?:CHAR|BYTE))?\s*\))?$/i.test(type) ||
+    /^(?:TIME|TIMESTAMP|DATETIME)(?:\s*\(\s*\d+\s*\))?(?: WITH (?:LOCAL )?TIME ZONE)?$/i.test(type)
+  );
+}
+
+function buildPlSqlProcedureExecutionSql(databaseType: "oracle" | "oceanbase-oracle" | "dameng", routine: string, sortedParameters: RoutineParameterValue[]): string {
   const outputBindings = new Map<RoutineParameterValue, string>();
   const declarations: string[] = [];
-  const printStatements: string[] = [];
+  const outputs: string[] = [];
 
-  sortedParameters.forEach((parameter, index) => {
-    if (!returnsRoutineOutput(parameter)) return;
+  for (const [index, parameter] of sortedParameters.entries()) {
+    if (!returnsRoutineOutput(parameter)) continue;
+    if (databaseType === "dameng" && !damengOutputTypeSupported(parameter.dataType)) return "";
     const variableName = `dbx_output_${index + 1}`;
     const initialValue = parameter.mode === "INOUT" ? ` := ${routineParameterSqlValue(databaseType, parameter)}` : "";
     declarations.push(`  ${variableName} ${oracleVariableType(parameter.dataType)}${initialValue};`);
     outputBindings.set(parameter, variableName);
+    if (databaseType === "dameng") {
+      outputs.push(`${variableName} AS ${quoteTableIdentifier(databaseType, parameter.name || `output_${index + 1}`)}`);
+      continue;
+    }
     const printable = oraclePrintableValue(parameter.dataType, variableName);
     if (printable) {
-      printStatements.push(`  DBMS_OUTPUT.PUT_LINE(${quoteSqlString(`${parameter.name || `output_${index + 1}`} = `)} || ${printable});`);
+      outputs.push(`  DBMS_OUTPUT.PUT_LINE(${quoteSqlString(`${parameter.name || `output_${index + 1}`} = `)} || ${printable});`);
     }
-  });
+  }
 
   const useNamedArguments = shouldUseOracleNamedArguments(sortedParameters, outputBindings);
   const args = sortedParameters.flatMap((parameter) => {
@@ -233,7 +249,9 @@ function buildOracleProcedureExecutionSql(databaseType: "oracle" | "oceanbase-or
   });
   const call = `  ${routine}(${args.join(", ")});`;
   if (outputBindings.size === 0) return `BEGIN\n${call}\nEND;`;
-  return ["DECLARE", ...declarations, "BEGIN", call, ...printStatements, "END;"].join("\n");
+  // 达梦客户端块中不带 INTO 的查询会作为结果集交给现有执行窗口。
+  const readback = databaseType === "dameng" ? [`  SELECT ${outputs.join(", ")} FROM DUAL;`] : outputs;
+  return ["DECLARE", ...declarations, "BEGIN", call, ...readback, "END;"].join("\n");
 }
 
 function shouldUseOracleNamedArguments(sortedParameters: RoutineParameterValue[], outputBindings: Map<RoutineParameterValue, string>): boolean {
@@ -295,7 +313,7 @@ function routineArgumentSql(databaseType: DatabaseType | undefined, parameter: R
 }
 
 function shouldUseNamedArguments(databaseType: DatabaseType | undefined, sortedParameters: RoutineParameterValue[]): boolean {
-  if (databaseType !== "postgres" && databaseType !== "oracle" && databaseType !== "dameng" && databaseType !== "oceanbase-oracle") {
+  if (databaseType !== "postgres" && databaseType !== "oracle" && databaseType !== "oceanbase-oracle") {
     return false;
   }
   let omittedDefault = false;

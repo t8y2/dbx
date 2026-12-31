@@ -153,7 +153,9 @@ test("table refresh reuses only current cached metadata when explicitly requeste
     const columns = vi.spyOn(api, "getColumns").mockResolvedValue([id]);
     const indexes = vi.spyOn(api, "listIndexes").mockResolvedValue([]);
     const build = vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT id FROM orders WHERE id > 10 ORDER BY id DESC LIMIT 50 OFFSET 100");
-    const execute = vi.spyOn(queryStore, "executeTabSql").mockResolvedValue(undefined);
+    const execute = vi.spyOn(queryStore, "executeTabSql").mockImplementation(async () => {
+      queryStore.setExecuting(tabId, false);
+    });
     const { metadata } = await loadTableMetadata(scope);
     queryStore.setTableMeta(tabId, tableMetadataToDataTabMeta(metadata));
     const actions = useDataGridActions(computed(() => tab));

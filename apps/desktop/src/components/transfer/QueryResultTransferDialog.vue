@@ -23,6 +23,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { validateImportMappings } from "@/lib/table/tableImport";
 import { quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import type { ColumnInfo, ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
 import {
@@ -187,9 +188,41 @@ const reviewOpen = computed({
   },
 });
 const compatibilityBlocked = computed(() => mysqlDataCharsetEnabled(connections.getConfig(props.sourceConnectionId)) || mysqlDataCharsetEnabled(targetConfig.value));
+const reuseSourceDdl = computed(() => {
+  if (!createTable.value || !props.sourceTable || props.sourceDatabaseType !== targetDatabaseType.value) return false;
+  const analysis = analyzeEditableQuery(props.sourceSql || "");
+  return !!analysis?.selectStar && !analysis.sources?.length;
+});
+const canMapColumns = computed(() => targetDatabaseType.value === "mysql" && !reuseSourceDdl.value);
+const mappingEnabled = ref(false);
+const mappings = ref<{ index: number; position: number; sourceColumn: string; targetColumn: string; included: boolean }[]>([]);
+watch(
+  () => [open.value, props.result, props.sourceSql, props.sourceConnectionId],
+  () => {
+    mappingEnabled.value = false;
+    mappings.value = [];
+  },
+  { flush: "sync" },
+);
+watch(mappingEnabled, (enabled) => {
+  if (!enabled || mappings.value.length) return;
+  const indexes = visibleColumnIndexes(props.result);
+  const names = uniqueColumnNames(indexes.map((index) => props.result.columns[index]!));
+  mappings.value = indexes.map((index, position) => ({ index, position, sourceColumn: props.result.columns[index]!, targetColumn: names[position]!, included: true }));
+});
+const selectedMappings = computed(() => (mappingEnabled.value ? mappings.value.filter((entry) => entry.included).map((entry) => ({ ...entry, targetColumn: entry.targetColumn.trim() })) : null));
+const mappingError = computed(() => {
+  const selected = selectedMappings.value;
+  if (!selected) return "";
+  if (!canMapColumns.value) return t("grid.exportDatabaseMappingScope");
+  if (!selected.length) return t("grid.exportDatabaseNoWritableColumns");
+  if (selected.some((entry) => !entry.targetColumn || entry.targetColumn.includes("\0")) || !validateImportMappings(selected).valid) return t("grid.exportDatabaseMappingInvalid");
+  return "";
+});
 const canTransfer = computed(
   () =>
     !compatibilityBlocked.value &&
+    !mappingError.value &&
     open.value &&
     !!targetConfig.value &&
     !!targetDatabaseType.value &&
@@ -205,7 +238,23 @@ const operationSummary = computed(() => t(createTable.value ? "grid.exportDataba
 // Any edited source/target invalidates the pending approval. Never execute a
 // different destination or result than the one shown in the confirmation.
 watch(
-  () => [open.value, props.result, props.sourceSql, props.sourceDatabaseType, props.sourceConnectionId, props.sourceDatabase, props.sourceSchema, props.sourceTable, targetConfig.value, targetDatabase.value, targetSchema.value, targetTable.value, mode.value, createTable.value],
+  () => [
+    open.value,
+    props.result,
+    props.sourceSql,
+    props.sourceDatabaseType,
+    props.sourceConnectionId,
+    props.sourceDatabase,
+    props.sourceSchema,
+    props.sourceTable,
+    targetConfig.value,
+    targetDatabase.value,
+    targetSchema.value,
+    targetTable.value,
+    mode.value,
+    createTable.value,
+    selectedMappings.value,
+  ],
   () => {
     reviewMode.value = null;
   },
@@ -296,6 +345,11 @@ watch([open, targetConnectionId, targetDatabase], async ([isOpen, id, selectedDa
   schemasLoading.value = false;
 });
 
+function visibleColumnIndexes(result: QueryResult) {
+  const hidden = new Set(result.hidden_column_indexes ?? []);
+  return result.columns.map((_, index) => index).filter((index) => !hidden.has(index));
+}
+
 function uniqueColumnNames(columns: string[]): string[] {
   const used = new Set<string>();
   return columns.map((column, index) => {
@@ -331,6 +385,9 @@ async function transfer() {
   if (!config || !databaseType || (!database && !namespaceOptionsAreSchemas(config)) || !tableName || (isSchemaAware(databaseType) && !schema) || submitting.value) return;
   const target = { config: { ...config }, databaseType, database, schema, tableName, mode: mode.value, createTable: createTable.value };
   const source = { ...props };
+  const mapped = selectedMappings.value;
+  const canReuseSourceDdl = reuseSourceDdl.value;
+  const sourceColumns = mapped ? mappings.value.map(({ index, sourceColumn }) => ({ index, sourceColumn })) : null;
   const revision = sourceRevision;
   const identifierQuote = connections.connectionIdentifierQuote(config.id);
   const quote = (name: string) => (!identifierQuote ? quoteTableIdentifier(databaseType, name) : identifierQuote === "[" ? `[${name.replaceAll("]", "]]")}]` : `${identifierQuote}${name.replaceAll(identifierQuote, identifierQuote + identifierQuote)}${identifierQuote}`);
@@ -371,8 +428,13 @@ async function transfer() {
     if (rowLimit && fullResult.rows.length > rowLimit) throw new Error(t("grid.exportDatabaseRowLimit", { limit: rowLimit }));
     if (queryResultTransferIncomplete(fullResult, rowLimit)) throw new Error(t("grid.exportDatabaseIncomplete"));
 
-    const analysis = analyzeEditableQuery(source.sourceSql || "");
-    const canReuseSourceDdl = target.createTable && source.sourceDatabaseType === target.databaseType && !!source.sourceTable && !!analysis?.selectStar && !analysis.sources?.length;
+    // JOIN 可出现同名列。完整结果必须与确认时的列名和原始位置一致，不能凭列名猜测。
+    const indexes = visibleColumnIndexes(fullResult);
+    // 完整导出会剔除隐藏列并同步压缩行值和列类型，按确认时的可见顺序还原映射。
+    const compressed = !fullResult.hidden_column_indexes?.length && fullResult.columns.length < source.result.columns.length;
+    if (sourceColumns && (sourceColumns.length !== indexes.length || sourceColumns.some(({ index, sourceColumn }, i) => (!compressed && indexes[i] !== index) || fullResult.columns[indexes[i]!] !== sourceColumn))) {
+      throw new Error(t("grid.exportDatabaseIncomplete"));
+    }
     let tableDdl: string | undefined;
     let existingColumns: ColumnInfo[] | undefined;
     if (canReuseSourceDdl) {
@@ -393,11 +455,14 @@ async function transfer() {
     const declaredTemporalTypes = tableDdl ? temporalColumnTypesFromDdl(tableDdl, target.databaseType) : new Map<string, string | null>();
     const identity = tableDdl ? identityColumnNamesFromDdl(tableDdl, target.databaseType) : new Set<string>();
     const alwaysIdentity = tableDdl ? alwaysIdentityColumnNamesFromDdl(tableDdl, target.databaseType) : new Set<string>();
-    const hidden = new Set(fullResult.hidden_column_indexes ?? []);
-    const visibleIndexes = fullResult.columns.map((_, index) => index).filter((index) => !hidden.has(index));
-    const visibleNames = visibleIndexes.map((index) => fullResult.columns[index]!);
+    const visibleIndexes = mapped ? mapped.map((entry) => indexes[entry.position]!) : indexes;
+    const visibleNames = mapped ? mapped.map((entry) => entry.targetColumn) : visibleIndexes.map((index) => fullResult.columns[index]!);
     const existingColumn = (name: string) => existingColumns?.find((item) => item.name === name) ?? (["mysql", "goldendb", "sqlserver"].includes(target.databaseType) ? existingColumns?.find((item) => item.name.toLowerCase() === name.toLowerCase()) : undefined);
     const columnNames = tableDdl ? visibleNames.map((name) => existingColumn(name)?.name ?? name) : uniqueColumnNames(visibleNames);
+    if (mapped && existingColumns) {
+      const missing = columnNames.find((column) => !existingColumn(column) || nonInsertable.has(column));
+      if (missing) throw new Error(t("grid.exportDatabaseTargetColumnMissing", { column: missing }));
+    }
     const writableIndexes = columnNames.map((column, index) => ({ column, index: visibleIndexes[index]! })).filter(({ column }) => !nonInsertable.has(column));
     if (!writableIndexes.length) throw new Error(t("grid.exportDatabaseNoWritableColumns"));
     const identityColumns = writableIndexes.filter(({ column }) => identity.has(column));
@@ -589,6 +654,26 @@ async function transfer() {
           <label class="flex items-center gap-2"><input v-model="mode" :disabled="submitting" type="radio" value="append" />{{ t("transfer.modeAppend") }}</label>
           <label class="flex items-center gap-2"><input v-model="mode" :disabled="submitting" type="radio" value="overwrite" />{{ t("grid.exportDatabaseModeOverwrite") }}</label>
         </div>
+        <label v-if="canMapColumns || mappingEnabled" class="flex items-center gap-2 text-xs">
+          <input v-model="mappingEnabled" type="checkbox" data-transfer-mapping :disabled="submitting" />
+          {{ t("tableImport.mapping") }}
+        </label>
+        <div v-if="mappingEnabled" class="space-y-1 text-xs">
+          <div class="max-h-40 overflow-auto rounded-md border">
+            <div class="sticky top-0 grid grid-cols-2 gap-3 bg-muted px-2 py-1.5">
+              <span>{{ t("tableImport.sourceColumn") }}</span>
+              <span>{{ t("tableImport.targetColumn") }}</span>
+            </div>
+            <div v-for="entry in mappings" :key="entry.index" class="grid grid-cols-2 items-center gap-3 px-2 py-1">
+              <label class="flex min-w-0 items-center gap-2">
+                <input v-model="entry.included" type="checkbox" data-map-include :disabled="submitting" />
+                <span class="truncate" :title="entry.sourceColumn">{{ entry.index + 1 }} · {{ entry.sourceColumn }}</span>
+              </label>
+              <Input v-model="entry.targetColumn" data-map-target :disabled="!entry.included || submitting" :aria-label="t('tableImport.targetColumn') + ' ' + (entry.index + 1)" class="h-7 text-xs" />
+            </div>
+          </div>
+          <p v-if="mappingError" role="alert" class="text-destructive">{{ mappingError }}</p>
+        </div>
         <p v-if="progress" class="text-xs text-muted-foreground">{{ progress }}</p>
         <p v-if="compatibilityBlocked" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
       </div>
@@ -616,7 +701,10 @@ async function transfer() {
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseOperations") }}</dt>
           <dd>{{ operationSummary }}</dd>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseColumns") }}</dt>
-          <dd class="max-h-28 overflow-y-auto break-words">{{ result.columns.join(", ") }}</dd>
+          <dd v-if="selectedMappings" class="max-h-28 overflow-y-auto break-words">
+            <div v-for="entry in selectedMappings" :key="entry.index">{{ entry.index + 1 }} · {{ entry.sourceColumn }} → {{ entry.targetColumn }}</div>
+          </dd>
+          <dd v-else class="max-h-28 overflow-y-auto break-words">{{ result.columns.join(", ") }}</dd>
         </dl>
         <p class="text-xs text-muted-foreground">{{ t("grid.exportDatabasePreviewScopeNote") }}</p>
         <p v-if="!createTable && mode === 'overwrite'" class="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{{ t("grid.exportDatabaseOverwriteWarning") }}</p>

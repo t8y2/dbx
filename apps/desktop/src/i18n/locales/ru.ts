@@ -3332,6 +3332,8 @@ export default withEnglishFallback({
     clearSelection: "Снять выделение",
     export: "Экспорт",
     exportDatabase: "Экспорт в базу данных",
+    exportDatabaseMappingInvalid: "Имена целевых столбцов должны быть непустыми и уникальными.",
+    exportDatabaseMappingScope: "Используйте таблицу MySQL, существующую или созданную по результатам запроса, без копирования исходной структуры.",
     exportDatabasePreview: "Предпросмотр выполнения",
     exportDatabaseConfirmTitle: "Подтверждение переноса",
     exportDatabaseConfirmDescription: "Проверьте назначение и операции. После подтверждения начнётся запись в целевую базу данных.",

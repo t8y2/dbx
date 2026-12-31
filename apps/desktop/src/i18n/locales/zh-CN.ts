@@ -3577,6 +3577,8 @@ export default withEnglishFallback({
     clearSelection: "清除选区",
     export: "导出",
     exportDatabase: "导出到数据库",
+    exportDatabaseMappingInvalid: "目标字段名不能为空或重复。",
+    exportDatabaseMappingScope: "字段映射仅适用于MySQL已有表或按查询结果建表，不能用于复制源表结构。",
     exportDatabasePreview: "执行预览",
     exportDatabaseConfirmTitle: "确认执行传输",
     exportDatabaseConfirmDescription: "请核对目标位置及执行操作，确认后将开始写入目标数据库。",

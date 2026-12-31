@@ -3106,6 +3106,8 @@ export default withEnglishFallback({
     clearSelection: "清除選區",
     export: "匯出",
     exportDatabase: "匯出至資料庫",
+    exportDatabaseMappingInvalid: "目標欄位名稱不得為空或重複。",
+    exportDatabaseMappingScope: "欄位對應僅適用於MySQL既有資料表或依查詢結果建表，不能複製來源資料表結構。",
     exportDatabasePreview: "執行預覽",
     exportDatabaseConfirmTitle: "確認執行傳輸",
     exportDatabaseConfirmDescription: "請核對目標位置及執行操作，確認後將開始寫入目標資料庫。",

@@ -2511,6 +2511,8 @@ export default withEnglishFallback({
     clearSelection: "Seçimi təmizlə",
     export: "İxrac et",
     exportDatabase: "Verilənlər bazasına ixrac et",
+    exportDatabaseMappingInvalid: "Hədəf sütun adları boş və ya təkrar ola bilməz.",
+    exportDatabaseMappingScope: "Mənbə strukturunu köçürmədən mövcud MySQL cədvəlini və ya sorğu nəticəsindən yaradılan cədvəli seçin.",
     exportDatabasePreview: "İcraya ön baxış",
     exportDatabaseConfirmTitle: "Köçürməni təsdiqlə",
     exportDatabaseConfirmDescription: "Hədəfi və əməliyyatları yoxlayın. Təsdiqdən sonra hədəf verilənlər bazasına yazılmağa başlanacaq.",

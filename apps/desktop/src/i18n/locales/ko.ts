@@ -3246,6 +3246,8 @@ export default withEnglishFallback({
     clearSelection: "선택 해제",
     export: "내보내기",
     exportDatabase: "데이터베이스로 내보내기",
+    exportDatabaseMappingInvalid: "대상 열 이름은 비어 있거나 중복될 수 없습니다.",
+    exportDatabaseMappingScope: "기존 MySQL 테이블 또는 쿼리 결과로 만든 테이블만 지원합니다. 원본 구조 복사는 지원하지 않습니다.",
     exportDatabasePreview: "실행 미리보기",
     exportDatabaseConfirmTitle: "전송 확인",
     exportDatabaseConfirmDescription: "대상 위치와 작업을 확인하세요. 확인하면 대상 데이터베이스에 쓰기를 시작합니다.",

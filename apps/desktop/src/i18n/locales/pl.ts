@@ -2873,6 +2873,8 @@ export default withEnglishFallback({
     clearSelection: "Wyczyść zaznaczenie",
     export: "Eksportuj",
     exportDatabase: "Eksportuj do bazy danych",
+    exportDatabaseMappingInvalid: "Nazwy kolumn docelowych muszą być unikalne i niepuste.",
+    exportDatabaseMappingScope: "Użyj istniejącej tabeli MySQL lub utworzonej z wyniku zapytania bez kopiowania struktury źródłowej.",
     exportDatabasePreview: "Podgląd wykonania",
     exportDatabaseConfirmTitle: "Potwierdź transfer",
     exportDatabaseConfirmDescription: "Sprawdź miejsce docelowe i planowane operacje. Potwierdzenie rozpocznie zapis do docelowej bazy danych.",

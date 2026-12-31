@@ -3223,6 +3223,8 @@ export default withEnglishFallback({
     clearSelection: "Limpar Seleção",
     export: "Exportar",
     exportDatabase: "Exportar para banco de dados",
+    exportDatabaseMappingInvalid: "Os nomes de destino devem ser únicos e não vazios.",
+    exportDatabaseMappingScope: "Use uma tabela MySQL existente ou criada a partir do resultado, sem copiar a estrutura de origem.",
     exportDatabasePreview: "Prévia da execução",
     exportDatabaseConfirmTitle: "Confirmar transferência",
     exportDatabaseConfirmDescription: "Revise o destino e as operações. Ao confirmar, a gravação no banco de dados de destino será iniciada.",

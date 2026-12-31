@@ -2803,6 +2803,8 @@ export default withEnglishFallback({
     clearSelection: "Bersihkan Pilihan",
     export: "Ekspor",
     exportDatabase: "Ekspor ke Basis Data",
+    exportDatabaseMappingInvalid: "Nama kolom tujuan harus unik dan tidak kosong.",
+    exportDatabaseMappingScope: "Gunakan tabel MySQL yang ada atau yang dibuat dari hasil kueri, tanpa menyalin struktur sumber.",
     exportDatabasePreview: "Pratinjau eksekusi",
     exportDatabaseConfirmTitle: "Konfirmasi transfer",
     exportDatabaseConfirmDescription: "Periksa tujuan dan operasi. Konfirmasi akan memulai penulisan ke basis data tujuan.",

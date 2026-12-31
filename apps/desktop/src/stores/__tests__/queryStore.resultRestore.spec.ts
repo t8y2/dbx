@@ -125,6 +125,34 @@ it("restores a pinned survivor before closing the ordinary results", async () =>
   expect(tab.result?.rows).toEqual([[2]]);
 });
 
+it("tries the next retained snapshot when the first pinned result is missing", async () => {
+  const { store, id, tab, read } = setup();
+  tab.resultRuns!.push(run("d"));
+  store.toggleResultRunPinned(id, "b");
+  store.toggleResultRunPinned(id, "d");
+  read.mockResolvedValueOnce(undefined).mockResolvedValueOnce(snapshot("d", 4));
+
+  expect(await store.closeAllResultRuns(id, "a")).toBe(true);
+  expect(read.mock.calls.map(([key]) => key)).toEqual(["b", "d"]);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["b", "d"]);
+  expect(tab.activeResultRunId).toBe("d");
+  expect(tab.result?.rows).toEqual([[4]]);
+});
+
+it("does not retry a retained snapshot after a newer user choice", async () => {
+  const { store, id, tab, read, slow, pick } = setup();
+  tab.resultRuns!.push(run("d"));
+  store.toggleResultRunPinned(id, "b");
+  store.toggleResultRunPinned(id, "d");
+  const pending = store.closeAllResultRuns(id, "a");
+  await pick("c");
+  slow.resolve(undefined);
+  expect(await pending).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+  expect(tab.resultRuns).toHaveLength(4);
+  expect(tab.activeResultRunId).toBe("c");
+});
+
 it.each(["switched", "missing", "executing", "repinned"])("abandons close all when the survivor changes during restoration: %s", async (reason) => {
   const { store, id, tab, slow, pick } = setup();
   store.toggleResultRunPinned(id, "b");

@@ -16,7 +16,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 
-const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import" }>();
+const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import"; selectedTables?: string[] }>();
 const open = defineModel<boolean>("open", { default: false });
 const { t } = useI18n();
 const connectionStore = useConnectionStore();
@@ -83,6 +83,7 @@ watch(
   { immediate: true },
 );
 const filePath = ref("");
+const selected = computed(() => (props.selectedTables?.length ? props.selectedTables : undefined));
 const schemas = ref(props.database);
 const tables = ref("");
 const remapFrom = ref("");
@@ -109,8 +110,8 @@ const canStart = computed(
     !confirming.value &&
     !readonly.value &&
     !!filePath.value.trim() &&
-    // Import remap is optional, but a target without a source is a mistake.
-    (!exporting.value ? !remapTo.value.trim() || !!remapFrom.value.trim() : true),
+    // In table scope, the selected tables already determine the remap source.
+    (exporting.value || !!selected.value || !remapTo.value.trim() || !!remapFrom.value.trim()),
 );
 
 function resetConfigure() {
@@ -163,13 +164,26 @@ async function start() {
   let clock: ReturnType<typeof setInterval> | undefined;
   error.value = "";
   progress.value = null;
+  const selection = selected.value;
+  const sourceSchema = selection ? props.database : remapFrom.value.trim();
+  const targetSchema = remapTo.value.trim();
+  const remapSchema: [string, string] | null = !exporting.value && sourceSchema && (!selection || targetSchema) ? [sourceSchema, targetSchema || sourceSchema] : null;
+  const request = {
+    connectionId: props.connectionId,
+    kind: props.mode,
+    filePath: filePath.value.trim(),
+    schemas: selection ? [] : parseList(schemas.value),
+    tables: selection ? [...selection] : exporting.value ? parseList(tables.value) : [],
+    remapSchema,
+    tableExistsAction: exporting.value ? null : tableExistsAction.value,
+  };
   try {
-    if (!exporting.value) {
+    if (request.kind === "import") {
       const allowed = await executeWithProductionContextGuard({
         connection: connection.value,
-        database: remapTo.value.trim() || schemas.value.trim() || props.database,
+        database: selection ? (request.remapSchema?.[1] ?? sourceSchema) : targetSchema || schemas.value.trim() || props.database,
         source: t("damengDump.importTitle"),
-        reviewText: `IMPORT ${filePath.value.trim()}${remapFrom.value.trim() ? ` REMAP_SCHEMA=${remapFrom.value.trim()}:${remapTo.value.trim() || remapFrom.value.trim()}` : ""} TABLE_EXISTS_ACTION=${tableExistsAction.value}`,
+        reviewText: `IMPORT ${request.filePath}${selection ? ` TABLES=${request.tables.join(",")}` : ""}${request.remapSchema ? ` REMAP_SCHEMA=${request.remapSchema.join(":")}` : ""} TABLE_EXISTS_ACTION=${request.tableExistsAction}`,
         execute: async () => true,
       });
       if (!allowed || current !== generation || !open.value) return;
@@ -187,29 +201,15 @@ async function start() {
     }, 1000);
     stage(t("settings.damengConnecting"));
     taskId.value = uuid();
-    await connectionStore.ensureConnected(props.connectionId);
+    await connectionStore.ensureConnected(request.connectionId);
     if (current !== generation) return;
     stage(t("settings.damengResolving"));
-    const toolPath = await api.resolveDamengDumpTool(binDir.value, props.mode);
+    const toolPath = await api.resolveDamengDumpTool(binDir.value, request.kind);
     if (current !== generation) return;
-    const remapSchema: [string, string] | null = !exporting.value && remapFrom.value.trim() ? [remapFrom.value.trim(), remapTo.value.trim() || remapFrom.value.trim()] : null;
     stage(t("damengDump.running"));
-    progress.value = await api.startDamengDump(
-      {
-        taskId: taskId.value,
-        connectionId: props.connectionId,
-        kind: props.mode,
-        toolPath,
-        filePath: filePath.value.trim(),
-        schemas: parseList(schemas.value),
-        tables: exporting.value ? parseList(tables.value) : [],
-        remapSchema,
-        tableExistsAction: exporting.value ? null : tableExistsAction.value,
-      },
-      (value) => {
-        if (current === generation) progress.value = value;
-      },
-    );
+    progress.value = await api.startDamengDump({ taskId: taskId.value, toolPath, ...request }, (value) => {
+      if (current === generation) progress.value = value;
+    });
   } catch (cause) {
     if (current === generation) error.value = String(cause instanceof Error ? cause.message : cause);
   } finally {
@@ -280,12 +280,16 @@ function close() {
               </Button>
             </div>
           </div>
-          <div class="space-y-1">
+          <div v-if="selected" class="space-y-1">
+            <Label>{{ t("tabs.table") }}</Label>
+            <Input :model-value="selected.join(',')" class="h-8" readonly />
+          </div>
+          <div v-else class="space-y-1">
             <Label>{{ t("damengDump.schemas") }}</Label>
             <Input v-model="schemas" class="h-8" :placeholder="props.database" :disabled="running" />
             <p class="text-xs text-muted-foreground">{{ t("damengDump.schemasHint") }}</p>
           </div>
-          <div v-if="exporting" class="space-y-1">
+          <div v-if="exporting && !selected" class="space-y-1">
             <Label>{{ t("damengDump.tables") }}</Label>
             <Input v-model="tables" class="h-8" :placeholder="t('damengDump.tablesPlaceholder')" :disabled="running" />
             <p class="text-xs text-muted-foreground">{{ t("damengDump.tablesHint") }}</p>
@@ -293,7 +297,8 @@ function close() {
           <div v-if="!exporting" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="space-y-1">
               <Label>{{ t("damengDump.remapFrom") }}</Label>
-              <Input v-model="remapFrom" class="h-8" :placeholder="t('damengDump.remapFromPlaceholder')" :disabled="running" />
+              <Input v-if="selected" :model-value="props.database" class="h-8" :placeholder="t('damengDump.remapFromPlaceholder')" readonly />
+              <Input v-else v-model="remapFrom" class="h-8" :placeholder="t('damengDump.remapFromPlaceholder')" :disabled="running" />
             </div>
             <div class="space-y-1">
               <Label>{{ t("damengDump.remapTo") }}</Label>

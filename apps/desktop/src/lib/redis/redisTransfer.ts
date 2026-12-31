@@ -42,6 +42,10 @@ export function redisCopyTarget(config: ConnectionConfig) {
   return config.db_type === "redis" && !config.read_only && !config.is_production && !config.production_databases?.length;
 }
 
+export function availableRedisCopyTarget(source: ConnectionConfig | undefined, target: ConnectionConfig, connected: ReadonlySet<string>, readOnly: boolean) {
+  return !!source && source.id !== target.id && redisCopyTarget(target) && connected.has(target.id) && (!readOnly || !sameRedisEndpoint(source, target));
+}
+
 // The DB list and the user's overwrite choice apply to this exact connection pair.
 // Read connection revisions again before each write, even for a same-ID reconnect.
 export function redisCopyRevision(store: { getConfig(id: string): ConnectionConfig | undefined; connectedIds: ReadonlySet<string>; connectionStateRevision(id: string): number }, from: string, to: string) {

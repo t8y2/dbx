@@ -9,7 +9,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { redisListDatabases, type RedisDatabaseInfo } from "@/lib/backend/api";
 import { quoteRedisKeyRaw } from "@/lib/redis/redisCommandPreview";
 import { redisDatabaseLabel } from "@/lib/redis/redisDatabaseAlias";
-import { redisCopyRevision, redisCopyTarget, sameRedisEndpoint, parseRedisBackup, runRedisTransfer, TRANSFER_FILE_LIMIT, type BackupEntry, type TransferFormat, type TransferMode, type TransferSummary } from "@/lib/redis/redisTransfer";
+import { redisCopyRevision, availableRedisCopyTarget, sameRedisEndpoint, parseRedisBackup, runRedisTransfer, TRANSFER_FILE_LIMIT, type BackupEntry, type TransferFormat, type TransferMode, type TransferSummary } from "@/lib/redis/redisTransfer";
 
 const props = defineProps<{ connectionId: string; db: number; aliases?: Record<string, string>; mode: TransferMode; keyRaws: string[]; readOnly: boolean }>();
 const emit = defineEmits<{ close: []; changed: [number[]] }>();
@@ -25,11 +25,12 @@ const databases = shallowRef<RedisDatabaseInfo[]>([]);
 const target = ref<string>();
 const store = useConnectionStore();
 const destinationId = ref(props.connectionId);
-const connections = computed(() => store.connections.filter((conn) => conn.id === props.connectionId || (redisCopyTarget(conn) && store.connectedIds.has(conn.id))));
+const connections = computed(() => store.connections.filter((conn) => conn.id === props.connectionId || availableRedisCopyTarget(store.getConfig(props.connectionId), conn, store.connectedIds, props.readOnly)));
 const remote = computed(() => props.mode === "copy" && destinationId.value !== props.connectionId);
 const destination = computed(() => connections.value.find((conn) => conn.id === destinationId.value));
 const destinationLabel = (db: number) => redisDatabaseLabel(db, remote.value ? destination.value?.redis_database_aliases : props.aliases);
 let generation = 0;
+const reload = ref(0);
 let listedRevision: string | undefined;
 const copyRevision = () => (remote.value ? redisCopyRevision(store, props.connectionId, destinationId.value) : undefined);
 const replace = ref(false);
@@ -45,12 +46,12 @@ const progress = ref(0);
 const summary = ref<TransferSummary>();
 const controller = new AbortController();
 const count = computed(() => (props.mode === "restore" ? entries.value.length : props.keyRaws.length));
-const allowed = computed(() => !loading.value && !running.value && !summary.value && count.value > 0 && (!props.readOnly || props.mode === "export") && (!crossDb || (databases.value.some((item) => String(item.db) === target.value) && (!remote.value || !!destination.value))));
+const allowed = computed(() => !loading.value && !running.value && !summary.value && count.value > 0 && (!props.readOnly || props.mode === "export" || remote.value) && (!crossDb || (databases.value.some((item) => String(item.db) === target.value) && (!remote.value || !!destination.value))));
 const singleKey = computed(() => (props.keyRaws.length === 1 ? quoteRedisKeyRaw(props.keyRaws[0]) : undefined));
 const dbLabel = (db: number) => redisDatabaseLabel(db, props.aliases);
 
 watch(
-  [destinationId, copyRevision, () => props.db, () => props.connectionId],
+  [destinationId, copyRevision, () => props.db, () => props.connectionId, reload],
   async () => {
     const run = ++generation;
     if (!crossDb || running.value || summary.value) return;
@@ -118,12 +119,11 @@ async function execute() {
   const run = generation;
   const revision = listedRevision;
   const targetDb = Number(target.value);
-  const dest = remote.value ? { id: destinationId.value, writable: () => run === generation && !!revision && revision === copyRevision() && !props.readOnly } : undefined;
+  const dest = remote.value ? { id: destinationId.value, writable: () => run === generation && !!revision && revision === copyRevision() && !!destination.value } : undefined;
   if (dest && !dest.writable()) {
-    target.value = undefined;
-    replace.value = false;
-    databases.value = [];
-    error.value = t("redisTransfer.unavailable");
+    // A reconnect can change only the non-reactive revision. Reload the list
+    // and require a new database and overwrite choice, never replay a write.
+    reload.value++;
     return;
   }
   if (crossDb) confirmedDestination.value = targetLabel.value;
@@ -248,7 +248,8 @@ async function execute() {
             <p v-if="remote">{{ t("redisTransfer.remoteHint") }}</p>
             <p v-if="replace" class="text-destructive">{{ t("redisTransfer.replaceHint") }}</p>
             <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
-            <p v-if="readOnly && mode !== 'export'" class="text-destructive">{{ t("connection.readOnlyBadge") }}</p>
+            <Button v-if="crossDb && error && !loading" variant="outline" @click="reload++">{{ t("common.refresh") }}</Button>
+            <p v-if="readOnly && mode !== 'export' && !remote" class="text-destructive">{{ t("connection.readOnlyBadge") }}</p>
           </div>
         </template>
       </div>

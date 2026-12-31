@@ -23,7 +23,7 @@ import { quoteRedisKeyRaw, redisDeleteGroupPreview, redisDeleteKeysPreview } fro
 import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import RedisTransferDialog from "./RedisTransferDialog.vue";
-import type { TransferMode } from "@/lib/redis/redisTransfer";
+import { availableRedisCopyTarget, type TransferMode } from "@/lib/redis/redisTransfer";
 import RedisValueViewer from "./RedisValueViewer.vue";
 import RedisPubSubPanel from "./RedisPubSubPanel.vue";
 import RedisSlowlogPanel from "./RedisSlowlogPanel.vue";
@@ -2675,8 +2675,12 @@ const transferActions = [
   { mode: "restore", icon: Upload },
 ] as const;
 
+function transferBlocked(mode: TransferMode) {
+  if (!isReadOnlyConnection.value || mode === "export") return false;
+  return mode !== "copy" || !connectionStore.connections.some((conn) => availableRedisCopyTarget(connectionStore.getConfig(props.connectionId), conn, connectionStore.connectedIds, true));
+}
 function openTransfer(mode: TransferMode, key?: string) {
-  if (selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value)) return;
+  if (selectionBusy.value || transferBlocked(mode)) return;
   const keys = mode === "restore" ? [] : key === undefined ? Array.from(checkedKeys.value) : [key];
   if (mode !== "restore" && !keys.length) return;
   transfer.value = { mode, keys };
@@ -2688,7 +2692,7 @@ function transferMenuItems(key: string): ContextMenuItem[] {
     .map(({ mode, icon }) => ({
       label: t("redisTransfer." + mode),
       icon,
-      disabled: () => selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value),
+      disabled: () => selectionBusy.value || transferBlocked(mode),
       action: () => openTransfer(mode, key),
     }));
 }
@@ -4562,9 +4566,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   <Button variant="ghost" size="sm" class="h-5 shrink-0 gap-1 px-1.5 text-xs" :disabled="selectionBusy" :title="t('redisTransfer.menu')" data-redis-transfer-menu> <ArrowRightLeft class="size-3.5" />{{ t("redisTransfer.menu") }} </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" class="w-max min-w-44">
-                  <DropdownMenuItem v-for="item in transferActions" :key="item.mode" :data-transfer-action="item.mode" :disabled="item.mode !== 'export' && isReadOnlyConnection" @select="openTransfer(item.mode)">
-                    <component :is="item.icon" class="size-4" />{{ t("redisTransfer." + item.mode) }}
-                  </DropdownMenuItem>
+                  <DropdownMenuItem v-for="item in transferActions" :key="item.mode" :data-transfer-action="item.mode" :disabled="transferBlocked(item.mode)" @select="openTransfer(item.mode)"> <component :is="item.icon" class="size-4" />{{ t("redisTransfer." + item.mode) }} </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               <Button

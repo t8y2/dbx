@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canEditStructuredTriggerDraft,
+  canEditKingbaseAutoIncrement,
   cloneColumnDraftAsNew,
   combineDataTypeForDatabase,
   combineDataTypeForDatabaseWithLengthUnit,
@@ -599,6 +600,28 @@ describe("tableStructureEditorState", () => {
     copied.extra.onUpdateCurrentTimestamp = false;
     expect(source?.enumValues).toEqual(["draft", "published"]);
     expect(source?.extra.onUpdateCurrentTimestamp).toBe(true);
+  });
+
+  it("round trips a Kingbase MySQL primary key without inferring AUTO_INCREMENT from defaults", () => {
+    const [key, other] = createColumnDrafts(
+      [
+        { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: "AUTO_INCREMENT" },
+        { name: "code", data_type: "bigint", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      ],
+      "kingbase",
+    );
+    expect(key!.extra).toEqual({ autoIncrement: true });
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!])).toBe(true);
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    key!.extra.autoIncrement = false;
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(true);
+    other!.name = "renamed_code";
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!], other!)).toBe(true);
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!], other!)).toBe(false);
+    other!.defaultValue = "nextval('code_seq')";
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(false);
+    expect(parseExtraToColumnExtra("auto_increment", "postgres")).toEqual({});
   });
 
   it("parses Kingbase SQLServer compatibility identity metadata", () => {

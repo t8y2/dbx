@@ -20,7 +20,7 @@ import {
   type DataGridSavedBatchRecord,
   type DataGridSavedRevertUnavailableReason,
 } from "@/lib/dataGrid/dataGridSavedRevertHistory";
-import { normalizeDataGridSaveError } from "@/lib/dataGrid/dataGridSql";
+import { normalizeDataGridSaveError, type GridCellValue } from "@/lib/dataGrid/dataGridSql";
 import { isOpaqueAggregateStateColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { findColumnIndexByName, findColumnMetadata } from "@/lib/dataGrid/columnNameMatch";
 import { rowStatusFilterAfterAddingRow, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
@@ -34,7 +34,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { assessProductionSql, productionContextForDatabase } from "@/lib/database/productionSafety";
 import { ensureReadOnlyWriteAccess, isWriteUnlockActive } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import type { ColumnInfo, DatabaseType } from "@/types/database";
+import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
 import { DBX_NEO4J_ELEMENT_ID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
@@ -150,7 +150,7 @@ export interface SavedRowRefreshRequest {
 }
 
 export interface UseDataGridEditorOptions {
-  result: ComputedRef<{ columns: string[]; rows: CellValue[][]; column_types?: string[]; appended_from_row_count?: number }>;
+  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "appended_from_row_count" | "raw_blob_cells">>;
   editable: ComputedRef<boolean | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   connectionId: ComputedRef<string | undefined>;
@@ -188,6 +188,8 @@ export interface UseDataGridEditorOptions {
   confirmRevertSavedChange?: ComputedRef<((request: DataGridRevertConfirmationRequest) => Promise<boolean>) | undefined>;
   /** `生成 SQL 时包含数据库名` — qualify saved tables with their database. */
   includeDatabaseNameInSaveSql?: ComputedRef<boolean>;
+  /** `生成 SQL 时为标识符添加引号` — false omits optional identifier quotes in saved statements (#17794). */
+  quoteIdentifiersInSaveSql?: ComputedRef<boolean>;
   initialEditColumn?: ComputedRef<number>;
   /** Converts a grid value to the text presented by the cell editor. */
   cellEditorText?: (value: CellValue, columnIndex: number) => string;
@@ -475,6 +477,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     dataGridQuickEntryEnabled = computed(() => false),
     confirmDangerousRowDeletion = computed(() => true),
     includeDatabaseNameInSaveSql = computed(() => false),
+    quoteIdentifiersInSaveSql = computed(() => true),
     initialEditColumn,
     cellEditorText,
     normalizeEditorInput,
@@ -2110,6 +2113,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   }
 
   function applyDirtyRowsToResult(snapshot: PendingSaveSnapshot) {
+    const blobCells = new Set(result.value.raw_blob_cells?.map((cell) => `${cell.row_index}:${cell.column_index}`));
     for (const [sourceIndex, changes] of snapshot.dirtyRows) {
       const row = result.value.rows[sourceIndex];
       if (row) {
@@ -2122,7 +2126,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
             if (live) live.set(colIdx, previous);
             else dirtyRows.value.set(sourceIndex, new Map([[colIdx, previous]]));
           }
-          row[colIdx] = value;
+          if (!blobCells.has(`${sourceIndex}:${colIdx}`)) row[colIdx] = value;
         }
       }
     }
@@ -2205,6 +2209,23 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
             ),
           }
         : meta;
+    const rows: GridCellValue[][] = result.value.rows;
+    let saveRows = rows;
+    const blobCells = result.value.raw_blob_cells;
+    if (blobCells && (snapshot.dirtyRows.size || snapshot.deletedRows.size)) {
+      saveRows = [...rows];
+      // SQLite TEXT and BLOB can share the same 0x… preview in a BLOB column.
+      // Tag originals only. New input keeps the grid's existing binary editor semantics.
+      for (const index of new Set([...snapshot.dirtyRows.keys(), ...snapshot.deletedRows])) {
+        const row = rows[index];
+        if (row) saveRows[index] = row.map((value) => (typeof value === "string" ? { $dbxSqliteText: value } : value));
+      }
+      for (const { row_index, column_index, hex } of blobCells) {
+        const row = saveRows[row_index];
+        if (!row || row === rows[row_index] || column_index < 0 || column_index >= row.length) continue;
+        row[column_index] = { $dbxSqliteBlob: hex };
+      }
+    }
     return {
       databaseType: resolvedDatabaseType.value,
       serverVersion: databaseInfo?.productVersion,
@@ -2213,15 +2234,21 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       tableMeta: saveMeta,
       columns: result.value.columns,
       sourceColumns: sourceColumns.value,
-      rows: result.value.rows,
+      rows: saveRows,
       dirtyRows: [...snapshot.dirtyRows.entries()].map(([rowIndex, changes]) => [rowIndex, [...changes.entries()]] as [number, Array<[number, CellValue]>]),
       deletedRows: [...snapshot.deletedRows],
       newRows: snapshot.newRows,
       includeDatabaseName: includeDatabaseNameInSaveSql.value,
+      quoteIdentifiers: quoteIdentifiersInSaveSql.value,
     };
   }
 
-  async function prepareSaveStatements(stmtOptions: NonNullable<ReturnType<typeof saveStatementOptions>>) {
+  async function prepareSaveStatements(stmtOptions: NonNullable<ReturnType<typeof saveStatementOptions>>): ReturnType<typeof api.prepareDataGridSave> {
+    const { databaseType, dirtyRows, deletedRows } = stmtOptions;
+    const sqliteDialect = databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
+    if (sqliteDialect && !result.value.raw_blob_cells && (dirtyRows.length || deletedRows.length)) {
+      return { statements: [], rollbackStatements: [], validationError: "Cannot verify SQLite row identity. Reload a smaller result before saving. If you use an older SQLite worker, update it first." };
+    }
     const targets = joinedWriteTargets.value;
     if (!targets?.length) return api.prepareDataGridSave(stmtOptions, saveDriverProfile());
     const groups = joinedSaveOptions(targets, {

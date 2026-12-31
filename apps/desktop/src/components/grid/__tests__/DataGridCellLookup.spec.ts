@@ -15,7 +15,7 @@ import DataGrid from "../DataGrid.vue";
 const openTableTarget = vi.hoisted(() => vi.fn());
 vi.mock("@/composables/useNavigationTargets", () => ({ useNavigationTargets: () => ({ openTableTarget }) }));
 
-async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-data" | "results" = "table-data") {
+async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-data" | "results" = "table-data", masked = false, spatial = false) {
   openTableTarget.mockReset();
   vi.spyOn(api, "listIndexes").mockResolvedValue([]);
   vi.spyOn(api, "listPlugins").mockResolvedValue([]);
@@ -27,8 +27,9 @@ async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-dat
   setActivePinia(pinia);
   useConnectionStore(pinia).connections.push({ id: "db", db_type: "mysql", database: "other" } as ConnectionConfig);
   Object.assign(useSettingsStore(pinia).editorSettings, { dataGridRenderMode: "dom", dataGridQuickEntry: false });
-  const result = shallowRef<QueryResult>({ columns: ["customer"], column_types: [type], rows: [["ignored"], [value]], affected_rows: 0, execution_time_ms: 1 });
+  const result = shallowRef<QueryResult>({ columns: ["customer"], column_types: [type], spatial_columns: spatial ? [{ column_index: 0, srid: 4326 }] : undefined, rows: [["ignored"], [value]], affected_rows: 0, execution_time_ms: 1 });
   const database = shallowRef("sales");
+  const tableName = shallowRef("orders");
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const host = document.body.appendChild(document.createElement("div"));
   const app = createApp(() =>
@@ -40,7 +41,7 @@ async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-dat
         connectionId: "db",
         database: database.value,
         databaseType: "mysql",
-        tableMeta: { database: database.value, tableName: "orders", primaryKeys: [], columns: [{ name: "customer", data_type: type, is_nullable: true, is_primary_key: false, column_default: null, extra: null }] },
+        tableMeta: { database: database.value, tableName: tableName.value, primaryKeys: [], columns: [{ name: "customer", data_type: type, is_nullable: true, is_primary_key: false, column_default: null, extra: null }] },
         editable: false,
       }),
     ),
@@ -52,12 +53,21 @@ async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-dat
     vi.restoreAllMocks();
   });
   await nextTick();
-  const state = (grid.value!.$ as unknown as { setupState: { onCellContext: (id: number, row: number, col: number, visible: number) => void; onGridContextMenuOpen: () => void; onGridContextMenuClose: () => void; gridContextMenuItems: CellMenuItem[] } }).setupState;
+  const state = (
+    grid.value!.$ as unknown as {
+      setupState: { onCellContext: (id: number, row: number, col: number, visible: number) => void; onGridContextMenuOpen: () => void; onGridContextMenuClose: () => void; gridContextMenuItems: CellMenuItem[]; formatterKeyForColumn: (index: number) => string; statisticsColumnIndexes: number[] };
+    }
+  ).setupState;
+  function mask() {
+    useSettingsStore(pinia).editorSettings.columnFormatters[state.formatterKeyForColumn(0)] = { kind: "mask", prefix: 1, suffix: 1 };
+    expect(state.statisticsColumnIndexes).toEqual([]);
+  }
+  if (masked) mask();
   state.onCellContext(1, 1, 0, 0);
   state.onGridContextMenuOpen();
   const item = state.gridContextMenuItems.find((entry) => entry.cellMenuActionId === "cellLookup");
   state.onGridContextMenuClose();
-  return { item, tables, columns, condition, result, database };
+  return { item, tables, columns, condition, result, database, mask, tableName };
 }
 
 async function click(selector: string) {
@@ -167,4 +177,55 @@ it("leaves lookup disabled on denied metadata access", async () => {
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Access denied"));
   expect(document.querySelector<HTMLButtonElement>("[data-lookup-confirm]")!.disabled).toBe(true);
   expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("does not expose a masked column in the lookup menu", async () => {
+  const { item, tables } = await mountGrid("synthetic-customer-204", "VARCHAR", "table-data", true);
+  expect(item).toBeUndefined();
+  expect(tables).not.toHaveBeenCalled();
+});
+
+it.each(["menu", "dialog", "pending"])("invalidates the %s when a column is masked", async (phase) => {
+  const { item, mask, condition, tables } = await mountGrid("synthetic-customer-204");
+  const pending = Promise.withResolvers<string>();
+  condition.mockReturnValueOnce(pending.promise);
+  if (phase === "menu") mask();
+  item!.action!();
+  if (phase !== "menu") {
+    await click("[data-lookup-table]");
+    await click("[data-lookup-column]");
+    if (phase === "pending") await click("[data-lookup-confirm]");
+    mask();
+  }
+  await nextTick();
+  pending.resolve("late predicate");
+  await pending.promise;
+  await nextTick();
+  if (phase === "menu") expect(tables).not.toHaveBeenCalled();
+  expect(document.querySelector("[data-lookup-confirm]")).toBeNull();
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("ignores an old menu action after switching tables in the same database", async () => {
+  const { item, tableName, tables } = await mountGrid(1);
+  tableName.value = "orders_history";
+  await nextTick();
+  item!.action!();
+  await nextTick();
+  expect(tables).not.toHaveBeenCalled();
+});
+
+it.each(["POINT", "linestring", "MULTIPOLYGON", "geometrycollection", "VARCHAR"])("excludes %s spatial source cells by type or result metadata", async (type) => {
+  const { item } = await mountGrid("POINT (1 2)", type, "table-data", false, type === "VARCHAR");
+  expect(item).toBeUndefined();
+});
+
+it("only offers scalar target columns", async () => {
+  const { item, columns } = await mountGrid("demo");
+  columns.mockResolvedValueOnce(["point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "BLOB", "VARCHAR"].map((data_type) => ({ name: data_type, data_type, is_nullable: true, is_primary_key: false, column_default: null, extra: null })));
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  expect(document.querySelectorAll("[data-lookup-column]")).toHaveLength(1);
+  expect(document.querySelector("[data-lookup-column]")?.textContent).toContain("VARCHAR");
 });

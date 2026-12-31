@@ -16559,8 +16559,9 @@ watch(
   },
 );
 
-const cellLookup = shallowRef<{ connectionId: string; database: string; columnName: string; value: CellValue }>();
-watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId], () => {
+const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue } }>();
+const cellLookupMasked = computed(() => !!cellLookup.value && resolvedColumnFormatters.value[cellLookup.value.columnIndex]?.kind === "mask");
+watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId, cellLookupMasked], () => {
   cellLookup.value = undefined;
 });
 
@@ -16573,22 +16574,25 @@ function contextCellLookupItem(): ContextMenuItem | null {
   if (props.context !== "table-data" || resolvedConnectionConfig.value?.db_type !== "mysql" || resolvedDatabaseType.value !== "mysql") return null;
   if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
   const type = allColumnTypes.value[cell.col];
-  const value = row.data[cell.col];
-  if (value === undefined || isBinaryCellColumnType(type) || isGeometryColumnType(type)) return null;
+  const masked = () => resolvedColumnFormatters.value[cell.col]?.kind === "mask";
+  if (masked() || row.data[cell.col] === undefined || isBinaryCellColumnType(type) || allColumnTypeVisualKinds.value[cell.col] === "spatial" || props.result.spatial_columns?.some((column) => column.column_index === cell.col)) return null;
+  const sourceTable = currentForeignKeyTableIdentity.value;
+  const sourceTab = queryStore.activeTabId;
   const columnName = props.result.columns[cell.col]!;
   const source = props.result;
   return {
     label: t("grid.cellLookup"),
     icon: ArrowUpRight,
     action: () => {
-      if (source === props.result && props.connectionId === connectionId && tableStructureDatabase.value === database) cellLookup.value = { connectionId, database, columnName, value };
+      if (source !== props.result || sourceTable !== currentForeignKeyTableIdentity.value || sourceTab !== queryStore.activeTabId || tableStructureDatabase.value !== database || masked()) return;
+      cellLookup.value = { columnIndex: cell.col, dialog: { connectionId, database, columnName, value: row.data[cell.col] } };
     },
   };
 }
 
 async function openCellLookup(tableName: string, columnName: string, whereInput: string) {
-  const source = cellLookup.value;
-  if (!source || !whereInput) return;
+  const source = cellLookup.value?.dialog;
+  if (!source || !whereInput || cellLookupMasked.value) return;
   cellLookup.value = undefined;
   try {
     await openTableTarget(
@@ -20331,7 +20335,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       />
     </div>
 
-    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
+    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup.dialog" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.dialog.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
 
     <MenuPreferencesDialog
       v-if="cellMenuPreferencesOpen"

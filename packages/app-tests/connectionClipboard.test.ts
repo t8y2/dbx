@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
@@ -230,5 +230,40 @@ test("clones empty groups independently and ignores a missing group", async () =
       ["Reports", "Reports (Copy)", "Reports (Copy 2)"],
     );
     assert.equal(store.connections.length, 0);
+  });
+});
+
+test("saves the copied group and configs in layout order and stops on a failed save", async () => {
+  const layout: SidebarLayout = {
+    groups: [{ id: "src", name: "Service", collapsed: false }],
+    order: [{ type: "group", id: "src", children: ["b", "a", "c"].map((id) => ({ type: "connection", id })) }],
+  };
+  await withConnectionStore([conn("a", "A"), conn("b", "B"), conn("c", "C")], layout, async (store) => {
+    const request = globalThis.fetch;
+    const writes: ConnectionConfig[][] = [];
+    const layouts: SidebarLayout[] = [];
+    globalThis.fetch = async (input, init) => {
+      if (String(input) === "/api/connection/save") {
+        writes.push(JSON.parse(String(init?.body)).configs);
+        if (writes.length === 2) return new Response("save failed", { status: 500 });
+      }
+      if (String(input) === "/api/layout/sidebar" && init?.method === "POST") layouts.push(JSON.parse(String(init.body)).layout);
+      return request(input, init);
+    };
+    await assert.rejects(store.cloneConnectionGroup("src"));
+    assert.equal(writes.length, 2);
+    assert.deepEqual(
+      writes[0].slice(3).map((item) => item.name),
+      ["B (Copy)"],
+    );
+    assert.deepEqual(
+      writes[1].slice(3).map((item) => item.name),
+      ["B (Copy)", "A (Copy)"],
+    );
+    const copy = store.sidebarLayout.groups.find((item) => item.id !== "src")!;
+    assert.deepEqual(store.connectionIdsInGroups(["src"]), ["b", "a", "c"]);
+    assert.deepEqual(store.connectionIdsInGroups([copy.id]), [writes[0][3].id]);
+    assert.equal(store.getConfig(writes[1][4].id), undefined);
+    await vi.waitFor(() => assert.deepEqual(layouts.at(-1), JSON.parse(JSON.stringify(store.sidebarLayout))));
   });
 });

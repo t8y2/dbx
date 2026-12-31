@@ -442,19 +442,41 @@ describe("达梦过程参数", () => {
     await expect(loadRoutineParameters(target)).rejects.toThrow(SyntaxError);
   });
 
-  it("达梦DM8集成用例使用从声明恢复参数后生成的完整调用块", async () => {
+  it("达梦DM8集成用例从声明和非空字典生成相同的定点参数调用块", async () => {
     const fixture = readFileSync(new URL("../../../../../../agents/drivers/dameng/src/test/resources/routine-call.sql", import.meta.url), "utf8");
     const [source, call] = fixture.trim().split(/\r?\n\/\r?\n/);
     apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
     apiMocks.getObjectSource.mockResolvedValue({ source });
-    const options = { ...target, schema: undefined, routineName: "DBX_DM_12147" };
+    const options = { ...target, routineName: "DBX_DM_12147" };
     const parameters = await loadRoutineParameters(options);
     expect(parameters.map(({ name, mode }) => [name, mode])).toEqual([
       ["P_STEP", "IN"],
       ["P_TOTAL", "INOUT"],
       ["P_TEXT", "OUT"],
+      ["P_INPUT", "OUT"],
     ]);
-    const sql = buildProcedureExecutionSqlFromValues({ ...options, parameters: parameters.map((parameter, index) => ({ ...parameter, value: ["5", "7", ""][index] })) });
+    const build = (params: typeof parameters) => buildProcedureExecutionSqlFromValues({ databaseType: options.databaseType, routineName: options.routineName, parameters: params.map((parameter, index) => ({ ...parameter, value: ["5", "7.25", "", ""][index] })) });
+    expect(build(parameters)).toBe(call);
+    apiMocks.getObjectSource.mockClear();
+    apiMocks.executeQuery.mockResolvedValue(
+      queryResult(
+        [...columns, "data_length", "data_precision", "data_scale"],
+        [
+          ["P_STEP", "INT", "IN", 1, "N", 4, null, 0],
+          ["P_TOTAL", "DECIMAL", "IN/OUT", 2, "N", 9, null, 2],
+          ["P_TEXT", "VARCHAR", "OUT", 3, "N", 100, null, 0],
+          ["P_INPUT", "DECIMAL", "OUT", 4, "N", 9, null, 2],
+        ],
+      ),
+    );
+    const sql = build(await loadRoutineParameters(options));
+    const query = apiMocks.executeQuery.mock.calls[1][2];
+    expect(query).toContain('SEQUENCE AS "ordinal"');
+    expect(query).toContain('DATA_LENGTH AS "data_length"');
+    expect(query).toContain('DATA_PRECISION AS "data_precision"');
+    expect(query).toContain('DATA_SCALE AS "data_scale"');
+    expect(query).toContain("POSITION >= 0");
+    expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
     expect(sql).toBe(call);
     expect(splitSqlStatementRanges(sql, "dameng").map((range) => range.sql)).toEqual([sql]);
   });

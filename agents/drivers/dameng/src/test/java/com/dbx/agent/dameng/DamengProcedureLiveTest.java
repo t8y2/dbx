@@ -35,13 +35,30 @@ class DamengProcedureLiveTest {
         try (var statement = agent.getConnection().createStatement()) {
             statement.execute(statements[0]);
             try {
+                var arguments = agent.executeQuery("""
+                    SELECT ARGUMENT_NAME, DATA_TYPE, IN_OUT, DATA_LENGTH, DATA_PRECISION, DATA_SCALE
+                    FROM ALL_ARGUMENTS
+                    WHERE OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND OBJECT_NAME = '%s' AND POSITION >= 0
+                    ORDER BY SEQUENCE
+                    """.formatted(name), null, new ExecuteQueryOptions()).getRows();
+                assertEquals(4, arguments.size());
+                for (int index : List.of(1, 3)) {
+                    var argument = arguments.get(index);
+                    assertEquals("DECIMAL", argument.get(1));
+                    assertEquals(index == 1 ? "IN/OUT" : "OUT", argument.get(2));
+                    assertEquals("9", String.valueOf(argument.get(4) == null ? argument.get(3) : argument.get(4)));
+                    assertEquals("2", String.valueOf(argument.get(5)));
+                }
+                assertEquals("100", String.valueOf(arguments.get(2).get(3)));
                 var results = agent.executeQueryResults(statements[1], null, new ExecuteQueryOptions());
                 assertEquals(1, results.size());
                 var result = results.get(0);
-                assertEquals(List.of("P_TOTAL", "P_TEXT"), result.getColumns());
+                assertEquals(List.of("P_TOTAL", "P_TEXT", "P_INPUT"), result.getColumns());
                 assertEquals(1, result.getRows().size());
                 var row = result.getRows().get(0);
-                assertEquals("12", String.valueOf(row.get(0)));
+                // 先回显过程实际收到的初值，区分传入时丢失小数和回读时丢失小数。
+                assertEquals("7.25", String.valueOf(row.get(2)));
+                assertEquals("12.25", String.valueOf(row.get(0)));
                 assertEquals("it's ok", row.get(1));
             } finally {
                 statement.execute("DROP PROCEDURE " + name);

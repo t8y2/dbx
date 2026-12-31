@@ -149,3 +149,7 @@ describe("oracleQueryErrorHint", () => {
     expect(oracleQueryErrorHint("ORA-00001: unique constraint violated")?.messageKey).toBe("editor.oracleDuplicateKey");
   });
 });
+
+it.each(["ORA-009550: other", "ORA-06512: at line 1\nORA-00955: other", "ORA-20001: ORA-00942: nested", "SELECT 'ORA-00955: example'", "Error in identifier ORA-00904: text", " ".repeat(256) + "ORA-00001: ignored"])("ignores unrelated or nested Oracle errors: %s", (message) => {
+  expect(oracleQueryErrorHint(message)).toBeUndefined();
+});

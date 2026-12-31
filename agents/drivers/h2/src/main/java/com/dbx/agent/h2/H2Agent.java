@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.concurrent.Callable;
 
 public class H2Agent extends AbstractJdbcAgent {
     private static final String QUOTED_IDENTIFIER = "\"(?:\"\"|[^\"])*\"";
@@ -70,6 +71,11 @@ public class H2Agent extends AbstractJdbcAgent {
         return loadedDriver.driver();
     }
 
+    @Override
+    protected String loadedDriverIdentity() {
+        return loadedDriver == null ? null : loadedDriver.identity();
+    }
+
     private void selectDriver(ConnectParams params) throws Exception {
         H2DriverVersion selected = H2DriverVersion.select(params);
         if (selected == H2DriverVersion.CUSTOM) {
@@ -84,18 +90,33 @@ public class H2Agent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected Callable<Connection> capturePoolConnection(ConnectParams params) {
+        H2DriverLoader.LoadedDriver selected = loadedDriver;
+        return () -> openWithSelectedDriver(params, selected);
+    }
+
+    @Override
     protected Connection openConnection(ConnectParams params) throws Exception {
+        // Standalone operations can still resolve the active file driver at open time.
+        return openWithSelectedDriver(params, null);
+    }
+
+    private Connection openWithSelectedDriver(ConnectParams params, H2DriverLoader.LoadedDriver poolDriver) throws Exception {
         String url = buildJdbcUrl(params);
         if (H2FileFormatDetector.localDatabaseBasePath(url) != null) {
             synchronized (H2FileConnections.class) {
-                selectDriver(params);
+                H2DriverLoader.LoadedDriver selected = poolDriver;
+                if (selected == null) {
+                    selectDriver(params);
+                    selected = loadedDriver;
+                }
                 H2DriverLoader.LoadedDriver active = H2FileConnections.find(url);
-                if (active != null && !active.identity().equals(loadedDriver.identity())) {
+                if (active != null && !active.identity().equals(selected.identity())) {
                     throw new SQLException("This H2 file is already open with a different driver; use the same H2 driver profile or disconnect it first");
                 }
-                Connection opened = connectWithDriver(params);
+                Connection opened = connectWithDriver(params, url, selected);
                 try {
-                    H2FileConnections.register(url, opened, loadedDriver);
+                    H2FileConnections.register(url, opened, selected);
                 } catch (Exception error) {
                     try {
                         opened.close();
@@ -107,16 +128,16 @@ public class H2Agent extends AbstractJdbcAgent {
                 return opened;
             }
         }
-        return connectWithDriver(params);
+        return connectWithDriver(params, url, poolDriver == null ? loadedDriver : poolDriver);
     }
 
-    private Connection connectWithDriver(ConnectParams params) throws Exception {
-        if (loadedDriver == null) {
+    private Connection connectWithDriver(ConnectParams params, String url, H2DriverLoader.LoadedDriver selected) throws Exception {
+        if (selected == null) {
             throw new IllegalStateException("H2 JDBC driver was not loaded");
         }
-        Connection opened = loadedDriver.driver().connect(buildJdbcUrl(params), buildConnectionProperties(params));
+        Connection opened = selected.driver().connect(url, buildConnectionProperties(params));
         if (opened == null) {
-            throw new SQLException("H2 JDBC driver rejected URL: " + buildJdbcUrl(params));
+            throw new SQLException("H2 JDBC driver rejected URL: " + url);
         }
         return opened;
     }

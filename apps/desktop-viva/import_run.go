@@ -32,9 +32,34 @@ func (d *tableImport) start(w *workspace) {
 		at := d.at
 		runTask(w, run.task, "import.run", request, run.hear, func() {
 			w.tablesChanged(at)
+			w.rowsImported(at, request.Table)
 			run.finish(w)
 		})
 	})
+}
+
+// rowsImported reads the rows of a table again in the tabs that show them, also after an
+// import that failed: some of its rows may be there. Tabs with changes that are not saved
+// or not applied keep what they show.
+func (w *workspace) rowsImported(at target, table string) {
+	for _, tab := range w.queryTabs() {
+		page, pane := tab.table, &tab.results
+		if page == nil || page.waiting || page.structure != nil || page.object.Name != table || page.object.target != at {
+			continue
+		}
+		result := pane.current()
+		if result != nil {
+			if _, editing := result.grid.grid.Editing(); editing || pane.pending() > 0 || pane.saving || pane.typing() {
+				continue
+			}
+			result.counted = false // there are more now
+		}
+		rows := page.firstPage()
+		if result != nil {
+			rows = result.page
+		}
+		page.read(page.query, rows, true, nil)
+	}
 }
 
 func (r *importRun) hear(progress importProgress) {

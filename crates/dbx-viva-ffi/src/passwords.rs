@@ -19,7 +19,7 @@ use crate::session::{Session, configured};
 const CANCELLED: &str = "Connection attempt cancelled";
 
 /// Methods that open a connection the user is looking at.
-const OPENING: [&str; 19] = [
+const OPENING: [&str; 24] = [
     "query.run",
     "query.count",
     "tree.databases",
@@ -32,7 +32,12 @@ const OPENING: [&str; 19] = [
     "table.structure",
     "table.values",
     "explain.run",
-    "export.run",
+    "export.tables",
+    "import.preview",
+    "import.previewTable",
+    "import.previewRows",
+    "transfer.objects",
+    "transfer.preview",
     "search.tables",
     "search.table",
     "search.structure",
@@ -40,6 +45,11 @@ const OPENING: [&str; 19] = [
     "objects.databases",
     "roles.list",
 ];
+
+/// Methods that start a task which opens one. The task tells its errors when this call is
+/// long over, so the connection is opened before it starts.
+const STARTING: [&str; 6] =
+    ["export.run", "export.table", "export.databases", "import.run", "sqlFile.run", "transfer.run"];
 
 /// Methods that would open one on their own, to complete what is typed. A method that
 /// opens one is passive too when its caller is, which sets `passive`.
@@ -92,6 +102,27 @@ pub(crate) struct NewPassword {
     new_password: String,
 }
 
+/// The connections the parameters of a method name, each once.
+fn connections(params: &Value) -> Vec<String> {
+    let requests = match params {
+        Value::Array(requests) => requests.as_slice(),
+        _ if params["request"].is_object() => std::slice::from_ref(&params["request"]),
+        _ => std::slice::from_ref(params),
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for request in requests {
+        let named = ["connectionId", "sourceConnectionId", "targetConnectionId"].map(|name| request[name].as_str());
+        let named: Vec<_> = named.into_iter().flatten().collect();
+        let named = if named.is_empty() { request["id"].as_str().into_iter().collect() } else { named };
+        for id in named {
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.into());
+            }
+        }
+    }
+    ids
+}
+
 fn expired(config: &ConnectionConfig, error: &str) -> bool {
     let error = error.to_lowercase();
     config.db_type == DatabaseType::Mysql
@@ -128,26 +159,48 @@ impl Session {
         run: impl Fn() -> Result<T, String>,
     ) -> Result<T, String> {
         let (opening, passive) = (OPENING.contains(&method), PASSIVE.contains(&method));
+        let starting = STARTING.contains(&method);
         let read = || serde_json::from_str::<Value>(params).unwrap_or_default();
-        let id = || {
-            let params = read();
-            params["connectionId"].as_str().or(params["id"].as_str()).unwrap_or_default().to_string()
-        };
         if method == "tree.disconnect" {
-            let id = id();
-            self.passwords.without.lock().unwrap().remove(&id);
-            self.state.session_credentials.clear_connection(&id);
+            for id in connections(&read()) {
+                self.passwords.without.lock().unwrap().remove(&id);
+                self.state.session_credentials.clear_connection(&id);
+            }
         }
-        if !opening && !passive {
+        if !opening && !starting && !passive {
             return run();
         }
-        let (id, passive) = (id(), passive || read()["passive"] == true);
-        self.log_in(&id, passive)?;
+        let params = read();
+        if starting && params["rows"].is_array() {
+            return run(); // it writes what is in memory
+        }
+        let (ids, passive) = (connections(&params), passive || params["passive"] == true);
+        for id in &ids {
+            self.log_in(id, passive)?;
+            if starting {
+                self.retry(id, || self.reach(id))?;
+            }
+        }
+        match ids.as_slice() {
+            _ if passive || starting => run(),
+            [id] => self.retry(id, run),
+            ids => {
+                for id in ids {
+                    self.retry(id, || self.reach(id))?;
+                }
+                run()
+            }
+        }
+    }
+
+    /// Run what needs a connection, and once more with another password when it fails for
+    /// the lack of one.
+    fn retry<T>(&self, id: &str, run: impl Fn() -> Result<T, String>) -> Result<T, String> {
         let result = run();
-        let (Err(error), false) = (&result, passive) else {
+        let Err(error) = &result else {
             return result;
         };
-        let Ok(config) = self.wait(configured(&self.state, &id)) else {
+        let Ok(config) = self.wait(configured(&self.state, id)) else {
             return result;
         };
         let renew = expired(&config, error);
@@ -157,6 +210,11 @@ impl Session {
         let typed = self.ask(&config, renew)?;
         self.wait(self.take(config, &typed))?;
         run()
+    }
+
+    fn reach(&self, id: &str) -> Result<(), String> {
+        let id = id.to_string();
+        self.run(move |state| async move { state.get_or_create_pool(&id, None).await.map(|_| ()) })
     }
 
     /// Ask for a password that is not saved, and connect with it once to see that it is
@@ -186,17 +244,13 @@ impl Session {
         }
         let mut typed = self.ask(&config, false)?;
         self.keep_for_session(id, &typed.password);
-        let connect = || {
-            let id = id.to_string();
-            self.run(move |state| async move { state.get_or_create_pool(&id, None).await.map(|_| ()) })
-        };
-        let mut result = connect();
+        let mut result = self.reach(id);
         if let Err(error) = &result
             && expired(&config, error)
         {
             typed = self.ask(&config, true)?;
             self.keep_for_session(id, &typed.password);
-            result = connect();
+            result = self.reach(id);
         }
         if let Err(error) = result {
             self.state.session_credentials.clear_connection(id);
@@ -312,6 +366,18 @@ mod tests {
     }
 
     #[test]
+    fn every_connection_of_a_method_is_asked_for_once() {
+        let of = |params: Value| connections(&params);
+        assert_eq!(of(json!({"connectionId": "a", "id": "x"})), ["a"]);
+        assert_eq!(of(json!({"id": "a"})), ["a"]);
+        assert_eq!(of(json!([{"connectionId": "a"}, {"connectionId": "a"}, {"connectionId": "b"}])), ["a", "b"]);
+        let pair = json!({"sourceConnectionId": "a", "targetConnectionId": "b"});
+        assert_eq!(of(pair.clone()), ["a", "b"]);
+        assert_eq!(of(json!({"request": pair, "operationTimeoutSecs": null})), ["a", "b"]);
+        assert!(of(Value::Null).is_empty());
+    }
+
+    #[test]
     fn a_call_waits_for_a_password_that_is_not_saved() {
         let state_dir = std::env::temp_dir().join(format!("dbx-viva-passwords-{}", std::process::id()));
         let config = config(json!({"db_type": "sqlite", "host": ":memory:", "port": 0, "save_password": false}));
@@ -333,6 +399,9 @@ mod tests {
             answer(json!({"password": "", "remember": false}));
             assert_eq!(call.join().unwrap(), Ok(()));
         });
+        // A task has its connection before it starts.
+        let started = session.with_login("sqlFile.run", params, || Ok(()));
+        assert_eq!(started, Ok(()));
         // The next one does not ask, and one after the connection was closed does.
         assert_eq!(session.with_login("query.run", params, || Ok(())), Ok(()));
         assert_eq!(session.with_login("tree.disconnect", params, || Ok(())), Ok(()));

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +112,44 @@ func TestFileSize(t *testing.T) {
 		if got := fileSize(bytes); got != want {
 			t.Errorf("fileSize(%d) = %q, want %q", bytes, got, want)
 		}
+	}
+}
+
+func TestAnImportRefreshesTheTabsOfItsTable(t *testing.T) {
+	core := &recordedCore{replies: map[string]string{
+		"table.open": strings.TrimSuffix(peopleSource, "}") + `,"names":[{"plain":"id"},{"plain":"name"}]}`, "table.rows": peopleReply, "editor.statements": "[]", "query.count": "2", "grid.preview": `{"statements":["UPDATE"]}`,
+	}}
+	w := testWorkspace()
+	w.core = core.session(t)
+	shop := target{ConnectionID: "a", Database: "shop", Schema: "public"}
+	people := w.openTable(objectRequest{target: shop, Name: "people", Kind: tableKind}, "")
+	w.openTable(objectRequest{target: shop, Name: "orders", Kind: tableKind}, "")
+	w.settle()
+	reads := func() int {
+		count := 0
+		for _, call := range core.calls {
+			if call.method == "table.rows" {
+				count++
+			}
+		}
+		return count
+	}
+	before := reads()
+	w.rowsImported(shop, "people")
+	w.settle()
+	if got := reads() - before; got != 1 {
+		t.Fatalf("%d tabs read their rows again, want the one of the table", got)
+	}
+	people.table.where.set("id > 1")
+	w.rowsImported(shop, "people")
+	people.table.where.set("")
+	people.results.current().grid.set.commit(area(0, 1, 0, 1), "Anna")
+	if people.results.pending() == 0 {
+		t.Fatal("the edit is not pending")
+	}
+	w.rowsImported(shop, "people")
+	w.settle()
+	if got := reads() - before; got != 1 {
+		t.Error("a tab lost what the user typed")
 	}
 }

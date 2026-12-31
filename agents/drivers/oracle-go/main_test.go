@@ -2699,6 +2699,38 @@ func TestListTablesSessionUserFallsBackToUserObjectsWhenDictionaryViewIsMissing(
 	}
 }
 
+func TestListTablesSessionUserReportsFallbackConnectionError(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')",
+			args:          []driver.Value{},
+			columns:       []string{"USER"},
+			rows:          [][]driver.Value{{"APP"}},
+		},
+		{
+			queryContains: "USER_MVIEWS",
+			args:          []driver.Value{},
+			err:           &network.OracleError{ErrCode: 942, ErrMsg: "ORA-00942: table or view does not exist"},
+		},
+		{
+			queryContains: "USER_OBJECTS",
+			args:          []driver.Value{},
+			err:           &network.OracleError{ErrCode: 3113, ErrMsg: "ORA-03113: end-of-file on communication channel"},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	_, err := s.listTables("APP", metadataListConstraints{})
+	if scripted.next != 3 || err == nil || !strings.Contains(err.Error(), "ORA-00942") {
+		t.Fatalf("expected both queries and the original dictionary error in the diagnostic, got %d queries, error %v", scripted.next, err)
+	}
+	data := errorResponse(nil, err, "list_tables", "test-session").Error.Data
+	if data.VendorCode == nil || *data.VendorCode != 3113 || data.Category != "connection" || data.SessionDisposition != "quarantine" {
+		t.Fatalf("expected the fallback connection failure to quarantine the session, got %#v", data)
+	}
+}
+
 func TestListObjectsSessionUserTableQueryUsesUserObjectsInsteadOfMviews(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{

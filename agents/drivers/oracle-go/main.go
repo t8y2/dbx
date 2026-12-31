@@ -2602,8 +2602,10 @@ func (s *server) listTables(schema string, constraints metadataListConstraints) 
 	rows, err := s.queryRows(query.SQL, query.Args)
 	if err != nil && sessionUser && oracleMissingDictionaryView(err) {
 		fallback := oracleListSessionUserTablesLegacyQuery(constraints)
-		if fallbackRows, fallbackErr := s.queryRows(fallback.SQL, fallback.Args); fallbackErr == nil {
-			rows, err = fallbackRows, nil
+		primaryErr := err
+		rows, err = s.queryRows(fallback.SQL, fallback.Args)
+		if err != nil {
+			err = fmt.Errorf("Oracle table metadata fallback after %v: %w", primaryErr, err)
 		}
 	}
 	if err != nil {

@@ -3391,6 +3391,7 @@ export default withEnglishFallback({
     exportCurrentResultSql: "Экспорт всех данных текущего набора результатов в SQL INSERT",
     exportCurrentResultTxt: "Экспорт всех данных текущего набора результатов в TXT",
     exportSqlInvalidResult: "Невозможно создать SQL INSERT для {name}. Убедитесь, что запрос выполнен успешно и каждый столбец имеет уникальное имя.",
+    exportSqlDatabaseTargetUnavailable: "Невозможно однозначно указать целевую таблицу и базу данных для {name} в одном файле SQL. Экспортируйте результаты по отдельности.",
     exportSqlResultsChanged: "Результаты или подключение изменились. Повторите экспорт.",
     exportAllResultsSql: "Экспортировать все результаты этого запуска в один файл SQL INSERT",
     exportAllResultsXlsx: "Экспорт всех наборов результатов этого запуска в XLSX",

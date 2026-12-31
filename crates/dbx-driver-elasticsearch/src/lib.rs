@@ -1347,7 +1347,8 @@ async fn es_send_page(
             _ => {}
         }
     }
-    let active_cursor = if next_cursor.is_some() || is_continuation { Some(encode(current_mode)?) } else { None };
+    // 有下一页时调用方直接用下一页游标清理快照，末页才需单独保留最新的会话标识。
+    let active_cursor = if is_continuation && next_cursor.is_none() { Some(encode(current_mode)?) } else { None };
 
     Ok(EsPageOutcome { status: status.as_u16(), response, next_cursor, active_cursor })
 }
@@ -4789,6 +4790,31 @@ mod tests {
         // 传输层失败换个分页方式也送不到，只会让用户多等一倍。
         assert!(error.starts_with("Elasticsearch request failed:"), "{error}");
         assert!(client.supports_pit_search(), "transport failures must not downgrade the connection");
+    }
+
+    #[tokio::test]
+    async fn paged_search_only_retains_a_cleanup_cursor_for_the_last_page() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = json!({"pit_id": "pit-2", "hits": {"hits": [{"sort": [7]}]}});
+        let last = json!({"pit_id": "pit-3", "hits": {"hits": []}});
+        let server = serve_responses(listener, vec![(200, first.to_string()), (200, last.to_string())]).await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let page = super::EsPageCursor {
+            index: "products".into(),
+            body: json!({}),
+            size: 1,
+            mode: super::EsPageMode::Pit { pit_id: "pit-1".into(), keep_alive: "1m".into(), search_after: vec![] },
+        };
+
+        let full = super::es_send_page(&client, &page, false).await.map_err(String::from).unwrap();
+        assert!(full.active_cursor.is_none());
+        let next = super::decode_es_search_cursor(&full.next_cursor.unwrap()).unwrap();
+        let super::EsSearchCursor::Page(page) = next else { panic!("expected page cursor") };
+        let last = super::es_send_page(&client, &page, true).await.map_err(String::from).unwrap();
+        assert!(last.next_cursor.is_none());
+        assert!(last.active_cursor.unwrap().contains("pit-3"));
+        server.await.unwrap();
     }
 
     #[tokio::test]

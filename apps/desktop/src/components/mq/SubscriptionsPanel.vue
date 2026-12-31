@@ -90,6 +90,7 @@ const consumerGroupTypeFilters = ref<Record<RocketMqConsumerGroupType, boolean>>
 });
 
 const isRocketMqCluster = computed(() => props.mqSystemKind === "rocketmq");
+const isRabbitMqCluster = computed(() => props.mqSystemKind === "rabbitmq");
 // RocketMQ consumer tab always lists cluster-wide groups (Dashboard groupList.query), regardless of breadcrumb topic.
 const isClusterWideMode = computed(() => isRocketMqCluster.value && !!props.tenant && !!props.namespace);
 const canShowPanel = computed(() => isClusterWideMode.value || !!props.topic);
@@ -357,7 +358,7 @@ function handleDelete(sub: SubscriptionInfo) {
 async function confirmDelete() {
   if (!(await guardWritable(t("mqSubscriptions.delete")))) return;
   const sub = deleteTarget.value;
-  if (!sub) return;
+  if (!sub || isRabbitMqCluster.value) return;
   const topicRef = getListTopicRef();
   if (!topicRef) return;
   deleting.value = true;
@@ -450,7 +451,7 @@ function handleClearBacklog(sub: SubscriptionInfo) {
 async function confirmClearBacklog() {
   if (!(await guardWritable(t("mqSubscriptions.clearBacklog")))) return;
   const sub = clearBacklogTarget.value;
-  if (!sub) return;
+  if (!sub || isRabbitMqCluster.value) return;
   const topicRef = getPulsarTopicRef();
   if (!topicRef) return;
   clearingBacklog.value = true;
@@ -524,6 +525,10 @@ watch(
     subscriptionContextVersion += 1;
     closeResetDialog();
     selectedSub.value = undefined;
+    if (isRabbitMqCluster.value) {
+      showClearBacklogDialog.value = false;
+      showDeleteDialog.value = false;
+    }
     invalidatePeekRequest();
     loadSubscriptions();
   },
@@ -628,6 +633,10 @@ onBeforeUnmount(() => {
                   <button @click.stop="openRocketMqDetail(sub)" class="btn-sm">{{ t("mqSubscriptions.viewDetail") }}</button>
                   <button @click.stop="openRocketMqConfig(sub)" :disabled="readOnly" class="btn-sm">{{ t("mqSubscriptions.editConfig") }}</button>
                   <button @click.stop="handleDelete(sub)" :disabled="readOnly" class="btn-sm btn-danger">{{ t("mqSubscriptions.delete") }}</button>
+                </template>
+                <!-- RabbitMQ 中一行代表一个消费者，清空操作却会作用于整个队列。 -->
+                <template v-else-if="isRabbitMqCluster">
+                  <button v-if="supportsPeekMessages" @click.stop="openPeekDialog(sub)" :disabled="!topic" class="btn-sm">{{ t("mqSubscriptions.peek") }}</button>
                 </template>
                 <template v-else>
                   <button v-if="supportsResetCursor !== false" @click.stop="openResetDialog(sub)" :disabled="readOnly || !topic" class="btn-sm">{{ t("mqSubscriptions.resetCursor") }}</button>
@@ -771,10 +780,11 @@ onBeforeUnmount(() => {
     <div v-if="!isRocketMqCluster && showPeekDialog" class="dialog-overlay" @click="showPeekDialog = false">
       <div class="dialog dialog-wide" @click.stop>
         <div class="dialog-header">
-          <h3>{{ t("mqSubscriptions.peekDialogTitle", { name: selectedSub?.name }) }}</h3>
+          <h3>{{ t("mqSubscriptions.peekDialogTitle", { name: isRabbitMqCluster ? topic?.shortName : selectedSub?.name }) }}</h3>
           <button @click="showPeekDialog = false" class="btn-close">×</button>
         </div>
         <div class="dialog-body">
+          <p v-if="isRabbitMqCluster">{{ t("mqMessages.rabbitmqPeekHint") }}</p>
           <div class="peek-toolbar">
             <label>
               {{ t("mqSubscriptions.count") }}
@@ -798,7 +808,8 @@ onBeforeUnmount(() => {
             <div v-for="message in peekedMessages" :key="message.position" class="peek-message">
               <div class="peek-message-header">
                 <span>#{{ message.position }}</span>
-                <span v-if="message.messageId">{{ message.messageId }}</span>
+                <span v-if="!isRabbitMqCluster && message.messageId">{{ message.messageId }}</span>
+                <span v-if="isRabbitMqCluster && message.redelivered">{{ t("mqMessages.rabbitmqRedelivered") }}</span>
                 <span v-if="message.key">{{ t("mqSubscriptions.peekMessageKey", { key: message.key }) }}</span>
               </div>
               <div v-if="Object.keys(message.properties).length" class="peek-properties">

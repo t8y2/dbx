@@ -4778,7 +4778,8 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
 
 /// PostgreSQL reports a default as an expression. Kept are the constants and the current time, which
 /// MySQL can say too; a sequence, a function or a default of a type that takes none is left out.
-fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
+/// `expression_defaults` tells whether the server takes one for text and JSON, in parentheses.
+fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults: bool) -> Option<String> {
     static CONSTANT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r#"(?s)\A\(?('(?:[^']|'')*'|-?[0-9.]+)\)?(?:::[a-zA-Z_ ."]+(?:\([0-9, ]+\)[a-zA-Z_ ]*)?)?\z"#)
             .expect("valid constant regex")
@@ -4795,7 +4796,10 @@ fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
         target_type.strip_suffix(')').and_then(|kind| kind.split_once('(')).unwrap_or((target_type, "0"));
     let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
-        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "BLOB" | "LONGBLOB" | "JSON" => None,
+        "BLOB" | "LONGBLOB" => None,
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => constant
+            .filter(|value| expression_defaults && value.starts_with('\''))
+            .map(|value| format!("({})", value.replace('\\', r"\\"))),
         "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
         "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
         "DATETIME" => match NOW.captures(&value.to_ascii_uppercase()) {
@@ -4810,6 +4814,16 @@ fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
         // A backslash is an ordinary character in PostgreSQL's constants.
         _ => constant.map(|value| value.replace('\\', r"\\")),
     }
+}
+
+/// Whether a MySQL server takes an expression as a default, which text and JSON columns need.
+/// MySQL does since 8.0.13. Servers that only speak its protocol keep doing without.
+fn mysql_takes_expression_defaults(version: &str) -> bool {
+    let other = ["mariadb", "tidb", "oceanbase", "starrocks", "doris"];
+    let lower = version.to_ascii_lowercase();
+    let mut parts = version.split(|c: char| !c.is_ascii_digit()).map_while(|part| part.parse::<u32>().ok());
+    let number = [(); 3].map(|()| parts.next().unwrap_or_default());
+    number >= [8, 0, 13] && !other.iter().any(|name| lower.contains(name))
 }
 
 fn dameng_to_postgres_default(value: &str, target_type: &str) -> Option<String> {
@@ -4848,6 +4862,7 @@ fn column_default_clause(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
     target_type: &str,
+    expression_defaults: bool,
 ) -> Option<String> {
     if is_postgres_compat_transfer(source_db, target_db) {
         return postgres_default_clause(column, source_schema, target_schema, source_db, target_db);
@@ -4862,7 +4877,8 @@ fn column_default_clause(
             return None;
         }
         if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
-            return postgres_to_mysql_default(default_value, target_type).map(|value| format!("DEFAULT {value}"));
+            return postgres_to_mysql_default(default_value, target_type, expression_defaults)
+                .map(|value| format!("DEFAULT {value}"));
         }
         return Some(format!("DEFAULT {}", format_mysql_default_literal(default_value, &column.data_type)));
     }
@@ -7195,6 +7211,7 @@ fn generate_create_table_ddl_with_column_quoting(
         catalog,
         quote_target_column_names,
         false,
+        false,
     )
 }
 
@@ -7211,6 +7228,7 @@ fn generate_create_table_ddl_with_source_profile(
     catalog: Option<&str>,
     quote_target_column_names: bool,
     strip_not_null: bool,
+    expression_defaults: bool,
 ) -> String {
     let full_table = qualified_table(table, schema, target_db, catalog);
     // MySQL-compatible profiles can return SQL literals instead of raw string values.
@@ -7330,9 +7348,15 @@ fn generate_create_table_ddl_with_source_profile(
                         && (mysql_identity_source
                             || mysql_extra_clauses.as_ref().is_some_and(|extra| extra.auto_increment));
                     if !skip_default && !mysql_auto_increment {
-                        if let Some(default_clause) =
-                            column_default_clause(c, source_schema, schema, source_db, target_db, &mapped_type)
-                        {
+                        if let Some(default_clause) = column_default_clause(
+                            c,
+                            source_schema,
+                            schema,
+                            source_db,
+                            target_db,
+                            &mapped_type,
+                            expression_defaults,
+                        ) {
                             line.push(' ');
                             line.push_str(&default_clause);
                         }
@@ -15451,6 +15475,7 @@ where
                             request.target_catalog.as_deref(),
                             request.quote_target_column_names,
                             request.strip_not_null,
+                            false,
                         );
                         let target_table_created = transfer_create_table_created(
                             execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&ddl, target_quote))
@@ -22964,6 +22989,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
             true,
             false,
+            false,
         );
         assert!(default_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{default_ddl}");
         assert!(default_ddl.contains("\"name\" VARCHAR(100 CHAR) NOT NULL"), "{default_ddl}");
@@ -22983,6 +23009,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
             true,
             true,
+            false,
         );
         assert!(stripped_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{stripped_ddl}");
         assert!(stripped_ddl.contains("\"name\" VARCHAR(100 CHAR),"), "{stripped_ddl}");
@@ -23021,6 +23048,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 None,
                 true,
                 true,
+                false,
             );
             let lines: Vec<&str> = ddl.lines().collect();
             let tenant_line = lines.iter().find(|line| line.contains("tenant_id")).expect("tenant_id line");
@@ -23565,7 +23593,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
         assert_eq!(
-            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)"),
+            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)", false),
             Some("DEFAULT b'0'".to_string())
         );
     }
@@ -32406,14 +32434,50 @@ SELECT 1 FROM dual"#
             ("lower('A'::text)", "VARCHAR(20)", None),
             ("'a'::text || 'b'::text", "VARCHAR(20)", None),
         ] {
-            assert_eq!(postgres_to_mysql_default(value, target).as_deref(), expected, "{value}");
+            assert_eq!(postgres_to_mysql_default(value, target, false).as_deref(), expected, "{value}");
+        }
+        for (value, target, expected) in [
+            ("'none'::text", "TEXT", Some("('none')")),
+            (r"'it''s C:\tmp'::text", "LONGTEXT", Some(r"('it''s C:\\tmp')")),
+            ("'{}'::jsonb", "JSON", Some("('{}')")),
+            (r"'\x00'::bytea", "LONGBLOB", None),
+            ("lower('A'::text)", "TEXT", None),
+            ("'new'::character varying", "VARCHAR(20)", Some("'new'")),
+        ] {
+            assert_eq!(postgres_to_mysql_default(value, target, true).as_deref(), expected, "{value}");
         }
         // The other databases of the family take other types, so their defaults stay as they were.
         let column = db::ColumnInfo { column_default: Some("now()".into()), ..test_column("at", "timestamp") };
         assert_eq!(
-            column_default_clause(&column, "app", "app", &DatabaseType::Postgres, &DatabaseType::Doris, "TIMESTAMP"),
+            column_default_clause(
+                &column,
+                "app",
+                "app",
+                &DatabaseType::Postgres,
+                &DatabaseType::Doris,
+                "TIMESTAMP",
+                true
+            ),
             Some("DEFAULT now()".into())
         );
+    }
+
+    #[test]
+    fn only_mysql_itself_takes_expression_defaults() {
+        for (version, takes) in [
+            ("8.0.13", true),
+            ("8.4.6", true),
+            ("9.1.0-commercial", true),
+            ("8.0.12", false),
+            ("5.7.44-log", false),
+            ("8.0.11-TiDB-v8.1.0", false),
+            ("8.0.30-TiDB-v7.5.0", false),
+            ("5.5.5-10.6.12-MariaDB", false),
+            ("11.4.2-MariaDB", false),
+            ("", false),
+        ] {
+            assert_eq!(mysql_takes_expression_defaults(version), takes, "{version}");
+        }
     }
 
     #[test]

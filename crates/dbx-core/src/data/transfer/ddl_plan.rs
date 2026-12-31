@@ -22,6 +22,18 @@ pub(crate) struct PreparedTableDdl {
     pub source_evidence: Option<serde_json::Value>,
 }
 
+/// A server that does not tell its version gets the table without such defaults.
+async fn target_takes_expression_defaults(state: &AppState, request: &TransferRequest) -> bool {
+    let catalog = request.target_catalog.as_deref();
+    let version = async {
+        let pool =
+            ensure_transfer_pool(state, &request.target_connection_id, &request.target_database, catalog).await?;
+        execute_read_on_pool(state, &pool, "SELECT VERSION()").await
+    };
+    let version = version.await.ok().and_then(|result| result.rows.first()?.first()?.as_str().map(str::to_owned));
+    version.is_some_and(|version| mysql_takes_expression_defaults(&version))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn prepare_table_ddl(
     state: &AppState,
@@ -372,6 +384,10 @@ pub(super) async fn prepare_table_ddl_for_session(
             )
         }
     } else {
+        let expression_defaults = is_postgres_transfer_dialect(source_db_type)
+            && *target_db_type == DatabaseType::Mysql
+            && columns.iter().any(|column| column.column_default.is_some())
+            && target_takes_expression_defaults(state, request).await;
         generate_create_table_ddl_with_source_profile(
             columns,
             staged_table.as_ref().map_or(target_table, |stage| stage.name.as_str()),
@@ -384,6 +400,7 @@ pub(super) async fn prepare_table_ddl_for_session(
             request.target_catalog.as_deref(),
             request.quote_target_column_names,
             effective_strip_not_null,
+            expression_defaults,
         )
     };
 

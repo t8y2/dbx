@@ -134,6 +134,62 @@ test("data reload executes before slow metadata refresh completes", async () => 
   }
 });
 
+test("table refresh reuses only current cached metadata when explicitly requested", async () => {
+  const restoreStorage = installMemoryStorage();
+  const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+  const { loadTableMetadata, tableMetadataToDataTabMeta, invalidateTableMetadataCache } = await import("../../apps/desktop/src/lib/metadata/tableMetadataCache.ts");
+  const api = await import("../../apps/desktop/src/lib/backend/api.ts");
+  const scope = { connectionId: "cached-refresh", database: "shop", schema: "shop", tableName: "orders", databaseType: "mysql", tableType: "TABLE" } as const;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(null);
+
+  try {
+    setActivePinia(createPinia());
+    useConnectionStore().addEphemeralConnection(conn(scope.connectionId));
+    const queryStore = useQueryStore();
+    const tabId = queryStore.createTab(scope.connectionId, scope.database, scope.tableName, "data");
+    const tab = queryStore.tabs.find((item) => item.id === tabId)!;
+    const id = { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: null };
+    const columns = vi.spyOn(api, "getColumns").mockResolvedValue([id]);
+    const indexes = vi.spyOn(api, "listIndexes").mockResolvedValue([]);
+    const build = vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT id FROM orders WHERE id > 10 ORDER BY id DESC LIMIT 50 OFFSET 100");
+    const execute = vi.spyOn(queryStore, "executeTabSql").mockResolvedValue(undefined);
+    const { metadata } = await loadTableMetadata(scope);
+    queryStore.setTableMeta(tabId, tableMetadataToDataTabMeta(metadata));
+    const actions = useDataGridActions(computed(() => tab));
+    columns.mockClear();
+    indexes.mockClear();
+    const reload = (intent: "refresh" | "cached-refresh") => actions.onReloadData(tabId, undefined, undefined, "id > 10", "id DESC", 50, 100, intent);
+    await reload("cached-refresh");
+    assert.equal(columns.mock.calls.length, 0);
+    assert.equal(indexes.mock.calls.length, 0);
+    assert.equal(execute.mock.calls.length, 1);
+    const options = build.mock.calls[0]![0];
+    assert.deepEqual(options.columns, ["id"]);
+    assert.deepEqual(options.primaryKeys, ["id"]);
+    assert.equal(options.whereInput, "id > 10");
+    assert.equal(options.orderBy, "id DESC");
+    assert.equal(options.limit, 50);
+    assert.equal(options.offset, 100);
+
+    invalidateTableMetadataCache(scope);
+    columns.mockResolvedValue([id, { ...id, name: "amount", is_primary_key: false }]);
+    await reload("cached-refresh");
+    assert.equal(columns.mock.calls.length, 1);
+    assert.deepEqual(build.mock.calls[1]![0].columns, ["id", "amount"]);
+    assert.equal(execute.mock.calls.length, 2);
+
+    await reload("refresh");
+    assert.equal(columns.mock.calls.length, 2);
+    assert.equal(execute.mock.calls.length, 3);
+  } finally {
+    invalidateTableMetadataCache(scope);
+    vi.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("data reload preserves current page offset instead of resetting to page 1", async () => {
   // Verifies the fix: onReloadData called with offset=400 (page 5, pageSize=100)
   // should pass offset=400 to build-table-select-sql and store it in resultPageOffset,

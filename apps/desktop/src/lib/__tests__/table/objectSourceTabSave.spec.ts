@@ -18,6 +18,7 @@ vi.mock("@/lib/backend/api", () => ({
   executeOracleRoutineOperation: vi.fn(),
   observeOracleRoutineOperation: vi.fn(),
   executeQuery: vi.fn(),
+  executeBatch: vi.fn(),
   saveOpenTabsState: vi.fn(async () => {}),
 }));
 
@@ -336,9 +337,9 @@ describe("template draft Save handler", () => {
 
     expect(api.buildNewObjectSourceStatements).toHaveBeenCalledTimes(1);
     expect(api.buildExecutableObjectSourceStatements).toHaveBeenLastCalledWith({ databaseType: "mysql", objectType: "PROCEDURE", schema: "shop", name: "new_customer_report", source: edited });
-    const executed = api.executeQuery.mock.calls.map((call) => call[2]);
-    expect(executed).toEqual([created, ...replacement]);
-    expect(executed.some((sql) => sql.includes("new_procedure"))).toBe(false);
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual([created]);
+    expect(api.executeBatch).toHaveBeenCalledExactlyOnceWith("template-draft-mysql", "shop", replacement, "shop", undefined, false);
+    expect(replacement.some((sql) => sql.includes("new_procedure"))).toBe(false);
   });
 
   // The tab only binds itself to an object it can place in its own schema. Anything else keeps

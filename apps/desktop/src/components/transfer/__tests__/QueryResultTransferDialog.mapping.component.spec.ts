@@ -78,6 +78,6 @@ it.each([false, true])("maps duplicate source names by position, skipping hidden
   await confirm();
   await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
   expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["INSERT INTO `orders` (`id`, `buyer`) VALUES (101, 17)"]);
-  if (create) expect(vi.mocked(api.executeQuery).mock.calls[0]![2]).toMatch(/^CREATE TABLE `orders` \(`id` \w+, `buyer` \w+\)$/);
+  if (create) expect(vi.mocked(api.executeQuery).mock.calls[0]![2]).toBe("CREATE TABLE `orders` (`id` DECIMAL(20,0), `buyer` DECIMAL(20,0))");
   else expect(api.executeQuery).not.toHaveBeenCalled();
 });

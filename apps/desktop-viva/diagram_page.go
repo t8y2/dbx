@@ -180,6 +180,23 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 			d.declareSchemas(w)
 		}
 		ui.TextField(&d.search, "Search tables, columns, keys...", "Search tables, columns, keys...").Icon(lucide.Search).Width(220).Height(32).FontSize(12)
+		ui.Row().Height(32).Shrink(0).Radius(6).Border(1, hairline).Clip().Children(func() {
+			mode := func(label string, icon gfx.Icon, engineering bool) {
+				button := ui.ButtonBase(label).FillHeight().PadX(8).Gap(4).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+					ui.Icon(icon).Size(14, 14)
+					ui.Text(label).FontSize(12).Weight(gfx.WeightMedium)
+				})
+				if d.engineering == engineering {
+					button.Background(accent)
+				}
+				if button.Clicked() {
+					d.setMode(engineering)
+				}
+			}
+			mode("Table View", lucide.Table2, false)
+			ui.Row().Width(1).FillHeight().Background(hairline)
+			mode("Engineering ER", lucide.Network, true)
+		})
 		if tool("New table", lucide.Plus, false, idle && d.edits(w) && at.Database != "") {
 			schema := ""
 			if len(d.schemas) > 0 {
@@ -291,6 +308,8 @@ func (d *schemaDiagram) declareBody(w *workspace) {
 			message("Select a connection and database")
 		case len(d.nodes) == 0:
 			message("No matching tables")
+		case d.engineering:
+			d.declareEngineering(w)
 		default:
 			d.declareCanvas(w)
 		}

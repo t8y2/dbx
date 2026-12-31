@@ -29,6 +29,9 @@ enum Change {
     DropDatabase,
     CreateCollection {
         collection: String,
+        /// The command that makes one with options.
+        #[serde(default)]
+        command: Option<String>,
     },
     DropCollection {
         collection: String,
@@ -128,7 +131,10 @@ impl Session {
             match change {
                 Change::CreateDatabase => mongo_ops::mongo_create_database_core(state, id, database).await?,
                 Change::DropDatabase => mongo_ops::mongo_drop_database_core(state, id, database).await?,
-                Change::CreateCollection { collection } => {
+                Change::CreateCollection { command: Some(command), .. } => {
+                    mongo_ops::mongo_run_command_core(state, id, database, &command).await?;
+                }
+                Change::CreateCollection { collection, .. } => {
                     mongo_ops::mongo_create_collection_core(state, id, database, &collection).await?
                 }
                 Change::DropCollection { collection } => {

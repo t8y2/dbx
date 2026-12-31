@@ -25,6 +25,9 @@ var diagramFormats = []struct{ name, extension, kind string }{
 
 func (d *schemaDiagram) export(w *workspace, canvas *gfx.Canvas, format int) {
 	kind := diagramFormats[format]
+	if d.engineering && kind.kind == "table-structure" {
+		kind.kind = "engineering-er"
+	}
 	name := []string{"dbx"}
 	for _, part := range []string{w.connectionName(d.place.at.ConnectionID), d.place.at.Database} {
 		part = strings.Trim(strings.Map(func(r rune) rune {
@@ -151,10 +154,13 @@ func (d *schemaDiagram) json(w *workspace, now time.Time) string {
 			"position": object{"x": frame.X, "y": frame.Y}, "width": frame.Width, "height": frame.Height,
 		})
 	}
-	at := d.place.at
+	at, mode := d.place.at, "table"
+	if d.engineering {
+		mode = "engineering"
+	}
 	data, err := json.MarshalIndent(object{
 		"meta": object{
-			"connectionName": w.connectionName(at.ConnectionID), "database": at.Database, "schema": strings.Join(d.schemas, ","), "mode": "table",
+			"connectionName": w.connectionName(at.ConnectionID), "database": at.Database, "schema": strings.Join(d.schemas, ","), "mode": mode,
 			"exportedAt": now.UTC().Format("2006-01-02T15:04:05.000Z"),
 		},
 		"tables": tables, "relationships": relations, "positions": places, "layers": layers, "customRelationships": modeled,

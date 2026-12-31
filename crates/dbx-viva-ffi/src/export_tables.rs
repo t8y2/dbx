@@ -126,13 +126,13 @@ async fn export_database(
 /// A file that is written in a folder beside its place and moved there when it is
 /// complete. It has its own name meanwhile, because the core names the parts of an
 /// archive after it; `StagedExportTarget` gives it another.
-struct StagedFile {
+pub(crate) struct StagedFile {
     destination: PathBuf,
     folder: PathBuf,
 }
 
 impl StagedFile {
-    fn new(destination: &str) -> Result<Self, String> {
+    pub(crate) fn new(destination: &str) -> Result<Self, String> {
         let destination = PathBuf::from(destination);
         let folder = destination.with_file_name(format!(".dbx-export-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&folder).map_err(|error| format!("Failed to create temporary export folder: {error}"))?;
@@ -143,11 +143,11 @@ impl StagedFile {
         self.folder.join(self.destination.file_name().unwrap_or("export".as_ref()))
     }
 
-    fn path(&self) -> Result<String, String> {
+    pub(crate) fn path(&self) -> Result<String, String> {
         self.staged().into_os_string().into_string().map_err(|_| "Export path is not valid UTF-8".into())
     }
 
-    fn commit(self) -> Result<(), String> {
+    pub(crate) fn commit(self) -> Result<(), String> {
         std::fs::rename(self.staged(), &self.destination)
             .map_err(|error| format!("Failed to replace {}: {error}", self.destination.display()))
     }

@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::mongo_files;
 use crate::mongo_script;
 use crate::query;
 use crate::redis;
@@ -188,6 +189,20 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "mongo.suggest" => with(params, |request| session.suggest_mongo(request)),
         "mongo.formatShell" => with(params, |request: Value| mongo_script::call::<Value>("formatShell", &request)),
         "mongo.translate" => with(params, |request: Value| mongo_script::call::<Value>("translate", &request)),
+        "mongo.indexes" => with(params, |request| session.mongo_indexes(request)),
+        "mongo.changeIndex" => with(params, |request| session.change_mongo_index(request)),
+        "mongo.indexRequest" => with(params, |request: Value| mongo_script::call::<Value>("indexRequest", &request)),
+        "mongo.collectionRequest" => {
+            with(params, |request: Value| mongo_script::call::<Value>("collectionRequest", &request))
+        }
+        "mongo.export" => with(params, |request| session.export_mongo(request)),
+        "mongo.importPreview" => with(params, |request| session.preview_mongo_import(request)),
+        "mongo.import" => with(params, |request| session.import_mongo(request)),
+        "mongo.dumpCatalog" => with(params, |target| session.mongo_dump_catalog(target)),
+        "mongo.dump" => with(params, |request| session.dump_mongo(request)),
+        "mongo.openDump" => with(params, |request| session.open_mongo_dump(request)),
+        "mongo.releaseDump" => with(params, mongo_files::release_dump),
+        "mongo.restore" => with(params, |request| session.restore_mongo(request)),
         "mongo.change" => with(params, |change| session.change_mongo(change)),
         "table.open" => with(params, |request| session.open_table(request)),
         "table.overview" => with(params, |request| session.table_overview(request)),

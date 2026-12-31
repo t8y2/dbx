@@ -66,6 +66,9 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			if writes {
 				item("Create Collection", lucide.Plus, func() { w.createCollection(n.at) })
 			}
+			menu.Separator()
+			item("Dump database...", lucide.Upload, func() { w.dumpMongo(n.at, false) })
+			item("Restore database...", lucide.Download, func() { w.dumpMongo(n.at, true) })
 			refresh()
 			if writes {
 				menu.Separator()
@@ -76,10 +79,25 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			menu.Separator()
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
 			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+			if writes && n.object.TableType != "VIEW" {
+				item("Manage Indexes", lucide.PencilRuler, func() { w.manageMongoIndexes(n.request()) })
+			}
 			if writes && n.object.ordinary() {
 				item("Rename", lucide.Pencil, func() { w.renameCollection(n.request()) }).Keys(0, "f2")
 				item("Clone Collection", lucide.CopyPlus, func() { w.cloneCollection(n.request()) })
 			}
+			if n.object.TableType != "VIEW" {
+				item("Import Data", lucide.Download, func() { w.importDocuments(n.request()) })
+			}
+			menu.Sub("Export Data", func(formats *ui.MenuItems) {
+				formats.RowHeight(24)
+				formats.FontSize(13)
+				for _, format := range mongoExportFormats {
+					if formats.Item(format.label).Clicked() {
+						ui.After(func() { w.exportDocuments(mongoExport{target: n.at, Collection: n.object.Name}, format) })
+					}
+				}
+			}).Icon(lucide.Upload)
 			refresh()
 			if writes {
 				menu.Separator()
@@ -96,6 +114,8 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			}
 		case n.kind == detailGroupNode:
 			if writes && n.of == objectIndexKind {
+				item("Create Index", lucide.Plus, func() { w.createMongoIndex(n.request()) })
+				menu.Separator()
 				item("Drop All Indexes", lucide.Trash2, func() { w.dropAllMongoIndexes(n.request()) }).Destructive()
 				menu.Separator()
 			}
@@ -144,6 +164,9 @@ type mongoChange struct {
 	Collection string  `json:"collection,omitempty"`
 	NewName    string  `json:"newName,omitempty"`
 	Name       *string `json:"name,omitempty"` // of an index
+	Command    string  `json:"command,omitempty"`
+
+	text string // the change in the shell, when it is no simple one
 }
 
 func quoted(text string) string {
@@ -153,13 +176,14 @@ func quoted(text string) string {
 
 // shell is the change as it is written in the shell.
 func (c mongoChange) shell() string {
+	if c.text != "" {
+		return c.text
+	}
 	db := "db.getSiblingDB(" + quoted(c.Database) + ")"
 	in := db + ".getCollection(" + quoted(c.Collection) + ")"
 	switch c.Action {
 	case "createDatabase":
 		return db + `.createCollection("dbx_init");`
-	case "createCollection":
-		return db + ".createCollection(" + quoted(c.Collection) + ");"
 	case "dropDatabase":
 		return db + ".dropDatabase()"
 	case "dropCollection":
@@ -301,20 +325,6 @@ func (w *workspace) dropMongoDatabase(at target) {
 	})
 }
 
-func (w *workspace) createCollection(at target) {
-	form := &w.admin.name
-	*form = nameForm{open: true, title: "Create Collection", hint: "Collection name", action: "Create", width: 420, submit: func(name string) {
-		changeMongo(w, mongoChange{target: at, Action: "createCollection", Collection: name}, func(_ any, err error) {
-			if err != nil {
-				form.failure = err.Error()
-				return
-			}
-			form.open = false
-			w.changedCollections(at, fmt.Sprintf(`Collection "%s" created`, name), nil)
-		})
-	}}
-}
-
 func (w *workspace) renameCollection(object objectRequest) {
 	form := &w.admin.name
 	*form = nameForm{open: true, title: "Rename Object", hint: "New name", action: "Rename", width: 420, before: object.Name, value: object.Name, submit: func(name string) {
@@ -401,6 +411,9 @@ func (w *workspace) dropAllMongoIndexes(object objectRequest) {
 func (w *workspace) dropMongoIndexes(change mongoChange, message string) {
 	changeMongo(w, change, func(dropped droppedIndexes, err error) {
 		w.sidebar.indexesChanged(change.target, change.Collection)
+		if m := &w.mongo.indexes; m.open && m.object.target == change.target && m.object.Name == change.Collection {
+			m.load(w)
+		}
 		switch {
 		case err != nil:
 			w.reportOperation(err)
@@ -433,7 +446,17 @@ func (s *sidebar) indexesChanged(at target, collection string) {
 
 // mongoParts is what the window has for MongoDB.
 type mongoParts struct {
-	question mongoQuestion
+	question   mongoQuestion
+	collection collectionForm
+	indexes    indexManager
+	reading    mongoImport
+	dump       mongoDump
 }
 
-func (m *mongoParts) declare() { m.question.declare() }
+func (m *mongoParts) declare(w *workspace) {
+	m.collection.declare(w)
+	m.indexes.declare(w)
+	m.reading.declare(w)
+	m.dump.declare(w)
+	m.question.declare() // which the others ask
+}

@@ -18,6 +18,8 @@ mod library;
 mod methods;
 mod mongo;
 mod mongo_documents;
+mod mongo_files;
+mod mongo_forms;
 mod mongo_script;
 mod mongo_shell;
 mod objects;

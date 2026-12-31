@@ -204,6 +204,9 @@ type schemaDiagram struct {
 	search, searched ui.Field
 	unfolded         map[string]bool // cards with all their columns
 	view             diagram.Diagram
+	engineering      bool // the Engineering view is shown, which is plan
+	plan             engineeringPlan
+	sheet            *ui.ScrollState // of the plan
 
 	// What is shown, from all of the above: arrange works it out.
 	shown     []int // of tables
@@ -231,7 +234,7 @@ func (d *schemaDiagram) key() string {
 func (w *workspace) openDiagram(at target, tables []string) {
 	d := &w.diagram
 	d.close()
-	*d = schemaDiagram{open: true, focus: tables, place: placeFields{at: at, loads: d.place.loads}, load: d.load, panels: diagramPanels{layers: true}}
+	*d = schemaDiagram{open: true, focus: tables, place: placeFields{at: at, loads: d.place.loads}, load: d.load, panels: diagramPanels{layers: true}, engineering: d.engineering}
 	d.place.load(w, func() { d.choosePlace(w) })
 }
 
@@ -496,6 +499,9 @@ func (d *schemaDiagram) arrange() {
 		d.view.Choose(node)
 	} else if edge := slices.IndexFunc(d.relations, func(r diagramRelation) bool { return r.ends() == chosenEnds }); edge >= 0 {
 		d.view.ChooseEdge(edge)
+	}
+	if d.engineering {
+		d.plan = d.engineer()
 	}
 }
 

@@ -246,7 +246,7 @@ func TestRandomPressesOnADiagram(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := target{ConnectionID: "m", Database: "shop"}
-			w.diagram = schemaDiagram{open: true, place: placeFields{at: at, shown: at, databases: []string{"shop"}}, unfolded: map[string]bool{}, panels: diagramPanels{layers: true, model: seed%2 == 0}}
+			w.diagram = schemaDiagram{open: true, place: placeFields{at: at, shown: at, databases: []string{"shop"}}, unfolded: map[string]bool{}, engineering: seed%3 == 0, panels: diagramPanels{layers: true, model: seed%2 == 0}}
 			d := &w.diagram
 			d.arrangement = arrangement{Layers: []diagramLayer{{Name: "Layer 1", Tables: []string{"products"}}}}.clone()
 			d.take(w, update)

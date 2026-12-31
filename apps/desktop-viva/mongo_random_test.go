@@ -26,12 +26,16 @@ func TestRandomPressesOnDocuments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for seed := range uint64(40) {
+	for seed := range uint64(70) {
 		alive := pressAtRandom(t, library, seed, connections, func(w *workspace) {
 			w.connections = append([]connection{}, summaries...)
 			prefs.DocumentView = []string{"document", tableDocuments}[seed%2]
 			at := target{ConnectionID: summaries[0].ID, Database: "rsdb"}
 			name := []string{"a", "missing"}[seed/2%2]
+			if seed >= 40 {
+				w.mongoFormAtRandom(seed, objectRequest{target: at, Name: name, Kind: collectionKind, TableType: "TABLE"}, file)
+				return
+			}
 			if seed%4 == 3 {
 				w.newTab("Shell", at, "db.a.find({n: {$gt: 1}}).limit(5)\n// note\ndb.a.deleteMany({})").execute("db.a.find()")
 				return
@@ -41,6 +45,28 @@ func TestRandomPressesOnDocuments(t *testing.T) {
 		if !alive {
 			return
 		}
+	}
+}
+
+// mongoFormAtRandom opens one of the dialogs of a database or a collection. A file is read as
+// documents and as a dump, which it is not.
+func (w *workspace) mongoFormAtRandom(seed uint64, object objectRequest, file string) {
+	switch seed % 6 {
+	case 0:
+		w.createCollection(object.target)
+	case 1:
+		w.manageMongoIndexes(object)
+	case 2:
+		w.createMongoIndex(object)
+	case 3:
+		w.importDocuments(object)
+		w.mongo.reading.path, w.mongo.reading.format = file, "json"
+	case 4:
+		w.dumpMongo(object.target, false)
+		w.mongo.dump.path = "/nowhere/at/all"
+	default:
+		w.dumpMongo(object.target, true)
+		w.mongo.dump.path = file
 	}
 }
 

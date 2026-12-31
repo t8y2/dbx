@@ -17,17 +17,27 @@ import (
 // it starts, ends or has its middle.
 type sheet interface {
 	box(r gfx.Rect, radius float32, fill, line gfx.Color)
+	shape(kind shapeKind, r gfx.Rect, fill, line gfx.Color)
 	line(points []gfx.Point, width float32, tint gfx.Color, dashed bool, title string)
 	text(s string, x, y float32, look sheetText)
 }
 
+// shapeKind is a shape that touches the middles of the sides of its box.
+type shapeKind uint8
+
+const (
+	ovalShape shapeKind = iota
+	diamondShape
+)
+
 type sheetText struct {
-	size  float32
-	bold  bool
-	mono  bool
-	tint  gfx.Color
-	align textAlign
-	room  float32 // the most it may take, or zero
+	size       float32
+	bold       bool
+	underlined bool
+	mono       bool
+	tint       gfx.Color
+	align      textAlign
+	room       float32 // the most it may take, or zero
 }
 
 type textAlign uint8
@@ -49,6 +59,9 @@ var (
 
 // extent is how large a picture of the diagram is.
 func (d *schemaDiagram) extent() gfx.Size {
+	if d.engineering {
+		return d.plan.size
+	}
 	var size gfx.Size
 	for _, node := range d.nodes {
 		size.Width, size.Height = max(size.Width, node.Bounds.X+node.Bounds.Width), max(size.Height, node.Bounds.Y+node.Bounds.Height)
@@ -62,6 +75,10 @@ func (d *schemaDiagram) extent() gfx.Size {
 }
 
 func (d *schemaDiagram) drawOn(s sheet) {
+	if d.engineering {
+		d.plan.drawOn(s)
+		return
+	}
 	size := d.extent()
 	s.box(gfx.Rect{Width: size.Width, Height: size.Height}, 0, sheetPaper, gfx.Color{})
 	for i, layer := range d.Layers {
@@ -160,6 +177,17 @@ func (s *svgSheet) box(r gfx.Rect, radius float32, fill, line gfx.Color) {
 		svgNumber(r.X), svgNumber(r.Y), svgNumber(r.Width), svgNumber(r.Height), svgNumber(radius), svgPaint("fill", fill), svgPaint("stroke", line))
 }
 
+func (s *svgSheet) shape(kind shapeKind, r gfx.Rect, fill, line gfx.Color) {
+	x, y := r.X+r.Width/2, r.Y+r.Height/2
+	paint := svgPaint("fill", fill) + svgPaint("stroke", line)
+	if kind == ovalShape {
+		fmt.Fprintf(s, `<ellipse cx="%s" cy="%s" rx="%s" ry="%s"%s/>`, svgNumber(x), svgNumber(y), svgNumber(r.Width/2), svgNumber(r.Height/2), paint)
+		return
+	}
+	fmt.Fprintf(s, `<polygon points="%[1]s,%[3]s %[4]s,%[2]s %[1]s,%[5]s %[6]s,%[2]s"%[7]s/>`,
+		svgNumber(x), svgNumber(y), svgNumber(r.Y), svgNumber(r.X+r.Width), svgNumber(r.Y+r.Height), svgNumber(r.X), paint)
+}
+
 func (s *svgSheet) line(points []gfx.Point, width float32, tint gfx.Color, dashed bool, title string) {
 	s.WriteString(`<path d="`)
 	for i, p := range points {
@@ -180,6 +208,9 @@ func (s *svgSheet) text(text string, x, y float32, look sheetText) {
 	fmt.Fprintf(s, `<text x="%s" y="%s" font-size="%s" dominant-baseline="middle"%s`, svgNumber(x), svgNumber(y), svgNumber(look.size), svgPaint("fill", look.tint))
 	if look.bold {
 		s.WriteString(` font-weight="600"`)
+	}
+	if look.underlined {
+		s.WriteString(` text-decoration="underline"`)
 	}
 	if look.mono {
 		s.WriteString(` font-family="Menlo, Consolas, monospace"`)
@@ -256,7 +287,53 @@ func (s *pictureSheet) box(r gfx.Rect, radius float32, fill, line gfx.Color) {
 	}
 }
 
-// line draws a line whose parts run along the axes, as those of a diagram do.
+// shape fills a shape and draws its outline, as box does.
+func (s *pictureSheet) shape(kind shapeKind, r gfx.Rect, fill, line gfx.Color) {
+	a, b := float64(r.Width*s.scale/2), float64(r.Height*s.scale/2)
+	middleX, middleY := float64(r.X*s.scale)+a, float64(r.Y*s.scale)+b
+	half := max(s.scale, 1) / 2
+	inner, outer := rgba(fill), rgba(line)
+	for y := int(middleY - b - 2); y <= int(middleY+b+2); y++ {
+		for x := int(middleX - a - 2); x <= int(middleX+a+2); x++ {
+			dx, dy := math.Abs(float64(x)+0.5-middleX), math.Abs(float64(y)+0.5-middleY)
+			distance := (dx/a + dy/b - 1) / math.Hypot(1/a, 1/b)
+			if kind == ovalShape { // close to it, and that is where it matters
+				far := math.Hypot(dx/a, dy/b)
+				distance = far * (far - 1) / max(math.Hypot(dx/a/a, dy/b/b), 1e-6)
+			}
+			s.blend(x, y, inner, 0.5-float32(distance))
+			s.blend(x, y, outer, half+0.5-float32(math.Abs(distance)))
+		}
+	}
+}
+
+// slant draws a line in any direction: each step along its longer side covers the pixels
+// across it.
+func (s *pictureSheet) slant(a, b gfx.Point, width float32, paint color.RGBA) {
+	ax, ay, bx, by := a.X*s.scale, a.Y*s.scale, b.X*s.scale, b.Y*s.scale
+	steep := max(by-ay, ay-by) > max(bx-ax, ax-bx)
+	if steep {
+		ax, ay, bx, by = ay, ax, by, bx
+	}
+	if ax > bx {
+		ax, ay, bx, by = bx, by, ax, ay
+	}
+	rise := (by - ay) / (bx - ax)
+	half := width * s.scale / 2 * float32(math.Hypot(1, float64(rise)))
+	for x := int(ax); x < int(math.Ceil(float64(bx))); x++ {
+		middle := ay + rise*(float32(x)+0.5-ax)
+		for y := int(math.Floor(float64(middle - half))); y <= int(middle+half); y++ {
+			share := min(middle+half, float32(y+1)) - max(middle-half, float32(y))
+			if steep {
+				s.blend(y, x, paint, share)
+			} else {
+				s.blend(x, y, paint, share)
+			}
+		}
+	}
+}
+
+// line draws a line. Only one whose parts run along the axes can be dashed.
 func (s *pictureSheet) line(points []gfx.Point, width float32, tint gfx.Color, dashed bool, _ string) {
 	const dash = 5
 	paint := rgba(tint)
@@ -266,6 +343,10 @@ func (s *pictureSheet) line(points []gfx.Point, width float32, tint gfx.Color, d
 		a, b := points[i-1], points[i]
 		length := max(a.X-b.X, b.X-a.X, a.Y-b.Y, b.Y-a.Y)
 		if length == 0 {
+			continue
+		}
+		if a.X != b.X && a.Y != b.Y {
+			s.slant(a, b, width, paint)
 			continue
 		}
 		stepX, stepY := (b.X-a.X)/length, (b.Y-a.Y)/length
@@ -337,6 +418,9 @@ func (s *pictureSheet) text(text string, x, y float32, look sheetText) {
 		x -= width / 2
 	case fromEnd:
 		x -= width
+	}
+	if look.underlined {
+		s.fill(gfx.Rect{X: x, Y: y + look.size*0.55, Width: width, Height: 1}, rgba(look.tint))
 	}
 	height := look.size * 1.6
 	if text == "" || s.err != nil {

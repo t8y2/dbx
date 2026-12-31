@@ -104,6 +104,10 @@ The archive is restored as a whole database script rather than through the colum
 
 CSV, TSV, delimited text, and SQL scripts support auto detection, UTF-8, GBK, UTF-16 LE, and UTF-16 BE. If detection is wrong, select an encoding manually and recheck the preview.
 
+### Custom Delimiters
+
+For CSV, TSV, or delimited text, enter the file’s delimiter in **Delimiter**. With `||`, the preview should show three fields for `1||"customer||order"||42` and keep `customer||order` together in the middle field. Multi-character delimiters cannot contain double quotes or line breaks. Enter `\t` for a tab. Check the header, field count, and quoted values before starting the import.
+
 ### Row Range
 
 - **Title row** chooses the row used for field names

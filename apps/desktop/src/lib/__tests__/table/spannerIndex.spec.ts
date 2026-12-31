@@ -8,7 +8,7 @@ const target = spannerIndexTarget(index)!;
 
 it("accepts table indexes in the blank GoogleSQL schema, excluding protected and special nodes", () => {
   expect(target).toMatchObject({ schema: "", name: "ByCustomer", table: "Orders" });
-  for (const delta of [{ is_primary: true }, { constraint_backed: true }, { name: "primary_key" }, { index_type: "SEARCH" }, { index_type: "VECTOR" }]) expect(spannerIndexTarget({ ...index, meta: { ...meta, ...delta } })).toBeUndefined();
+  for (const delta of [{ is_primary: true }, { constraint_backed: true }, { name: "primary_key" }, { index_type: "SEARCH" }, { index_type: "VECTOR" }, { index_type: "ScaNN" }]) expect(spannerIndexTarget({ ...index, meta: { ...meta, ...delta } })).toBeUndefined();
   for (const schema of [undefined, index.database]) expect(spannerIndexTarget({ ...index, schema })).toBeUndefined();
   expect(spannerIndexTarget({ ...index, objectScope: "schema" })).toBeUndefined();
 });
@@ -16,12 +16,19 @@ it("accepts table indexes in the blank GoogleSQL schema, excluding protected and
 it("performs a scoped metadata read and returns editable GoogleSQL without executing DDL", async () => {
   const read = vi.fn(async (_sql: string) => ({ rows: [["INDEX", false]] }));
   expect(await prepareSpannerIndexSql(target, "`", "drop", read)).toBe("DROP INDEX `ByCustomer`;");
-  expect(read).toHaveBeenCalledExactlyOnceWith("SELECT index_type, spanner_is_managed FROM information_schema.indexes WHERE table_schema = '' AND table_name = 'Orders' AND index_name = 'ByCustomer'");
+  expect(read).toHaveBeenCalledOnce();
+  const sql = read.mock.calls[0]![0];
+  expect(sql).toContain("i.table_schema = '' AND i.table_name = 'Orders' AND i.index_name = 'ByCustomer'");
+  expect(sql).toContain("NOT EXISTS");
+  expect(sql).toContain("FROM information_schema.index_options AS opts");
+  expect(sql).toContain("opts.table_schema = i.table_schema AND opts.table_name = i.table_name AND opts.index_name = i.index_name");
+  expect(sql).toContain("UPPER(opts.index_type) <> 'INDEX'");
   expect(await prepareSpannerIndexSql({ ...target, schema: "sales" }, "`", "edit", read)).toContain("ALTER INDEX `sales`.`ByCustomer` ADD STORED COLUMN");
 });
 
-it("respects PostgreSQL names and uses INCLUDE", async () => {
-  const read = vi.fn(async (_sql: string) => ({ rows: [["INDEX", "NO"]] }));
+it.each(["LOCAL", "GLOBAL"])("respects PostgreSQL %s names and uses INCLUDE", async (kind) => {
+  expect(spannerIndexTarget({ ...index, meta: { ...meta, index_type: kind } })).toEqual(target);
+  const read = vi.fn(async (_sql: string) => ({ rows: [[kind, "NO"]] }));
   const pg = { ...target, schema: 'user"data', name: "Jim's Index" };
   expect(await prepareSpannerIndexSql(pg, '"', "drop", read)).toBe('DROP INDEX "user""data"."Jim\'s Index";');
   expect(read.mock.calls[0]?.[0]).toContain("index_name = 'Jim''s Index'");
@@ -34,6 +41,8 @@ it("declines ambiguous, managed, stale and unsupported indexes", async () => {
     [["INDEX", true]],
     [["INDEX", "YES"]],
     [["SEARCH", false]],
+    [["VECTOR", false]],
+    [["LOCAL", false]],
     [["INDEX", null]],
     [
       ["INDEX", "NO"],
@@ -46,4 +55,16 @@ it("declines ambiguous, managed, stale and unsupported indexes", async () => {
   expect(await prepareSpannerIndexSql(target, undefined, "edit", read)).toBeUndefined();
   expect(await prepareSpannerIndexSql({ ...target, name: "bad`name" }, "`", "drop", read)).toBeUndefined();
   expect(read).not.toHaveBeenCalled();
+});
+
+it("declines managed and special PostgreSQL indexes even if driver metadata was incomplete", async () => {
+  for (const row of [
+    ["GLOBAL", "YES"],
+    ["PRIMARY_KEY", "NO"],
+    ["ScaNN", "NO"],
+    ["SEARCH", "NO"],
+    ["INDEX", "NO"],
+  ]) {
+    expect(await prepareSpannerIndexSql({ ...target, schema: "public" }, '"', "edit", async () => ({ rows: [row] }))).toBeUndefined();
+  }
 });

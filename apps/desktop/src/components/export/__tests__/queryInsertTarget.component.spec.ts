@@ -45,3 +45,15 @@ it("rejects empty or qualified table input and allows an explicitly unqualified 
   submit.click();
   expect(confirmed[0]?.insertTarget).toEqual({ schema: undefined, tableName: "订单_2026" });
 });
+
+it.each([
+  ["schema", "", undefined, "Sales Orders"],
+  ["schema", "new_schema", "new_schema", "Sales Orders"],
+  ["table", "new_table", "My DB", "new_table"],
+] as const)("only validates the edited %s field when setting it to %s", async (field, value, schema, tableName) => {
+  const confirmed = show({ tableName: "Sales Orders", schema: "My DB" });
+  await nextTick();
+  await enter(field, value);
+  document.querySelector<HTMLButtonElement>("[data-sql-insert-mode-confirm]")!.click();
+  expect(confirmed[0]?.insertTarget).toEqual({ tableName, schema });
+});

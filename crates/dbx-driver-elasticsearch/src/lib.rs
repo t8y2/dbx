@@ -161,13 +161,11 @@ impl EsClient {
         client_cert_path: Option<&str>,
         client_key_path: Option<&str>,
     ) -> Result<Self, String> {
-        let kibana_base_path = elasticsearch_kibana_base_path(external_config);
-        let transport_mode = if kibana_base_path.is_some() {
-            ElasticsearchTransportMode::KibanaProxy
-        } else {
-            ElasticsearchTransportMode::Direct
+        let (transport_mode, base_path) = match elasticsearch_kibana_base_path(external_config) {
+            Some(path) => (ElasticsearchTransportMode::KibanaProxy, path),
+            None => (ElasticsearchTransportMode::Direct, elasticsearch_direct_path_prefix(url_params)?),
         };
-        let base_url = format!("{}{}", url.trim_end_matches('/'), kibana_base_path.as_deref().unwrap_or(""));
+        let base_url = format!("{}{base_path}", url.trim_end_matches('/'));
         let connectivity_check_path = elasticsearch_connectivity_check_path(external_config);
         let connectivity_check_disabled = elasticsearch_connectivity_check_disabled(external_config);
         let index_grouping = elasticsearch_index_grouping(external_config);
@@ -288,6 +286,32 @@ impl Clone for EsClient {
             sql_endpoint_uses_put: Arc::clone(&self.sql_endpoint_uses_put),
         }
     }
+}
+
+fn elasticsearch_direct_path_prefix(url_params: Option<&str>) -> Result<String, String> {
+    // Connection parameters use form encoding, where a raw '+' is a space.
+    // Decode it before percent decoding so an escaped '%2B' remains a literal '+'.
+    let query = url_params.unwrap_or("").trim().trim_start_matches('?').replace('+', " ");
+    let Some(value) = elasticsearch_parameter_value(&query, "pathPrefix") else {
+        return Ok(String::new());
+    };
+    // 连通性检查可能只允许访问某个索引，只有显式配置的代理路径才应用于全部请求。
+    let path = value.trim();
+    if path.is_empty() || path == "/" {
+        return Ok(String::new());
+    }
+    if path.contains(['?', '#', '\\']) || path.contains("//") || path.chars().any(char::is_control) {
+        return Err("Invalid Elasticsearch pathPrefix: expected a path such as /es".into());
+    }
+    let mut prefix = String::new();
+    for segment in path.trim_matches('/').split('/') {
+        if matches!(segment, "." | "..") {
+            return Err("Invalid Elasticsearch pathPrefix: relative segments are not allowed".into());
+        }
+        prefix.push('/');
+        prefix.push_str(&elasticsearch_path_segment(segment));
+    }
+    Ok(prefix)
 }
 
 fn elasticsearch_kibana_base_path(external_config: Option<&Value>) -> Option<String> {
@@ -2046,6 +2070,10 @@ fn is_elasticsearch_cat_path(path: &str) -> bool {
 
 fn elasticsearch_query_parameter(path: &str, name: &str) -> Option<String> {
     let query = path.split_once('?')?.1;
+    elasticsearch_parameter_value(query, name)
+}
+
+fn elasticsearch_parameter_value(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|part| {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
         let key = percent_decode_str(key).decode_utf8_lossy();
@@ -3654,6 +3682,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_path_prefix_routes_probe_indices_aliases_and_search_together() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (line, body) in [
+                ("GET /tenant%20one/es/_cluster/health ", "{}"),
+                ("GET /tenant%20one/es/_cat/indices?format=json&h=index ", r#"[{"index":"orders"}]"#),
+                ("GET /tenant%20one/es/_alias ", r#"{"orders":{"aliases":{"orders-write":{}}}}"#),
+                ("POST /tenant%20one/es/orders/_search ", r#"{"hits":{"hits":[]}}"#),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                assert!(request.starts_with(line), "{}", request.lines().next().unwrap());
+                write_json_http_response(&mut socket, 200, body).await;
+            }
+        });
+
+        let mut client = EsClient::from_config(
+            &format!("http://{addr}/"),
+            None,
+            None,
+            false,
+            Some("?verify=true&pathPrefix=%2Ftenant+one%2Fes%2F"),
+            Some(&json!({"connectivityCheckPath": "GET /_cluster/health"})),
+            Duration::from_secs(2),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::test_connection(&mut client, Duration::from_secs(2)).await.unwrap();
+        let entries = super::list_indices_with_aliases(&client).await.unwrap();
+        assert_eq!(entries, vec![entry("orders", &["orders-write"])]);
+        super::execute_rest_query(&client, "POST /orders/_search\n{}").await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn list_indices_lists_aliases_from_existing_alias_endpoint() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3961,6 +4027,50 @@ mod tests {
         assert_eq!(client.base_url, "https://localhost:9200");
         assert_eq!(client.fallback_base_urls, vec!["https://127.0.0.1:9200"]);
         assert_eq!(client.connectivity_check_path, "/");
+    }
+
+    #[test]
+    fn direct_path_prefix_keeps_probe_and_kibana_paths_independent() {
+        let client = |params, config| {
+            EsClient::from_config(
+                "https://localhost:9200",
+                None,
+                None,
+                false,
+                params,
+                config,
+                Duration::from_secs(1),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let probe = json!({ "connectivityCheckPath": "/es" });
+        for params in [None, Some("pathPrefix=/")] {
+            let direct = client(params, Some(&probe));
+            assert_eq!(direct.connectivity_check_path, "/es");
+            assert_eq!(direct.get("/_cat/indices").build().unwrap().url().path(), "/_cat/indices");
+        }
+
+        let direct = client(Some("pathPrefix=tenant%20one/es/"), None);
+        assert_eq!(direct.base_url, "https://localhost:9200/tenant%20one/es");
+        assert_eq!(direct.fallback_base_urls, vec!["https://127.0.0.1:9200/tenant%20one/es"]);
+        assert_eq!(direct.get("/").build().unwrap().url().path(), "/tenant%20one/es/");
+
+        let literal_plus = client(Some("pathPrefix=tenant%2Bone/es"), None);
+        assert_eq!(literal_plus.get("/").build().unwrap().url().path(), "/tenant+one/es/");
+
+        let proxy = json!({ "mode": "kibana", "kibanaBasePath": "/kibana" });
+        let kibana = client(Some("pathPrefix=/es"), Some(&proxy));
+        assert_eq!(kibana.get("/_cat/indices").build().unwrap().url().path(), "/kibana/api/console/proxy");
+    }
+
+    #[test]
+    fn direct_path_prefix_rejects_urls_query_fragments_and_relative_segments() {
+        for value in ["https://example.com", "//host", "/es?x", "es%23x", "/./es", "es/%2E%2E", "a%5Cb", "a%0Ab"] {
+            assert!(super::elasticsearch_direct_path_prefix(Some(&format!("pathPrefix={value}"))).is_err(), "{value}");
+        }
     }
 
     #[test]

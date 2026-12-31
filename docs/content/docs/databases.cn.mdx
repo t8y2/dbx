@@ -172,6 +172,12 @@ DBX 可以解析许多常见 DSN/URL，但不同数据库版本和云厂商参�
 
 切换模式会保留自定义端口和用户名，并重置驱动专用的 URL 参数。请按实例的实际配置核对连接参数和 TLS 设置，再测试连接。已保存的 PolarDB MySQL 连接可继续使用。
 
+### Elasticsearch 反向代理子路径
+
+如果 Nginx 将 `https://search.example.com/es/` 转发至 Elasticsearch，在直连模式下填写主机 `search.example.com`、端口 `443` 并启用 HTTPS。在 **连接参数 → 添加参数** 中填写参数名 `pathPrefix`，值为 `/es`。仅填写路径，完整地址、查询参数和相对路径段会被拒绝。
+
+将 **连通性检查路径** 留空即可探测 `/es/`。如需探测 `/es/_cluster/health`，填写 `/_cluster/health`。展开索引将请求 `/es/_cat/indices`。在查询编辑器中使用 `GET /orders/_search` 即可，无需重复填写 `/es`。单独设置连通性检查路径只影响探测请求。Kibana 代理仍使用自己的基础路径。
+
 ### Elasticsearch API Key 认证
 
 ![Elasticsearch API Key authentication](/screenshots/elasticsearch-api-key.png)

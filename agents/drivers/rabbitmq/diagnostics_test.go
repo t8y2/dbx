@@ -259,7 +259,7 @@ func TestMoveMessagesCreatesASelfDeletingShovel(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := stringOrEmpty(first, "shovel")
-	if !strings.HasPrefix(name, "dbx-move-") || path != "/api/parameters/shovel/team%2Fdev/"+name || longOrDefault(first, "messagesAtStart", 0) != 4 {
+	if !strings.HasPrefix(name, "dbx-move-") || path != "/api/parameters/shovel/team%2Fdev/"+name || longOrDefault(first, "readyMessagesBeforeStart", 0) != 4 {
 		t.Fatalf("unexpected result %#v for %s", first, path)
 	}
 	want := mustObject(t, `{"value":{"src-protocol":"amqp091","src-uri":"amqp:///team%2Fdev","src-queue":"a",

@@ -236,7 +236,10 @@ func (s *server) listPluginRows(params jsonObject, resource, plugin string, fiel
 }
 
 // moveMessages does what "Move messages" does in the management UI: it creates
-// a shovel that deletes itself after the messages present at the start.
+// a shovel that deletes itself after moving as many messages as the source
+// queue holds when RabbitMQ starts the shovel. RabbitMQ takes that count itself
+// and does not report it here, so the count in the result is only the one read
+// just before, and an active queue can have changed in between.
 func (s *server) moveMessages(params jsonObject) (any, error) {
 	source, err := requireBindingName(params, "source")
 	if err != nil {
@@ -266,7 +269,7 @@ func (s *server) moveMessages(params jsonObject) (any, error) {
 		return nil, err
 	}
 	name := "dbx-move-" + hex.EncodeToString(suffix)
-	messages := s.readyMessages(params, source, sourceInfo)
+	readyBefore := s.readyMessages(params, source, sourceInfo)
 	_, err = managementSend(connection, http.MethodPut,
 		"/api/parameters/shovel/"+urlEncodeVhost(vhost)+"/"+urlEncodePathSegment(name),
 		jsonObject{"value": moveShovel(vhost, source, destination)})
@@ -283,7 +286,7 @@ func (s *server) moveMessages(params jsonObject) (any, error) {
 		}
 		return nil, err
 	}
-	return jsonObject{"ok": true, "shovel": name, "messagesAtStart": messages}, nil
+	return jsonObject{"ok": true, "shovel": name, "readyMessagesBeforeStart": readyBefore}, nil
 }
 
 func moveShovel(vhost, source, destination string) jsonObject {

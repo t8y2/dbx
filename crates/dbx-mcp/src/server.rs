@@ -1681,16 +1681,21 @@ impl DbxMcpServer {
             if let Some(vhost) = &vhost {
                 call.args["vhost"] = json!(vhost);
             }
+            let operation = tool.strip_prefix("dbx_rabbitmq_").unwrap_or(tool);
             let (access, decision) =
                 match self.authorize_rabbitmq(&resolved, tool, vhost.as_deref(), &call.queues).await {
                     Ok(authorized) => authorized,
                     Err(error) => return error,
                 };
             if decision == McpCallDecision::Confirm {
+                let arguments = crate::approval::arguments_preview(&call.args);
                 let approval = crate::approval::ToolApprovalRequest::new(
                     crate::approval::ToolApprovalKind::ProductTool,
                     tool,
-                    crate::approval::arguments_preview(&call.args),
+                    match approval_notice(operation) {
+                        Some(notice) => format!("{notice}\n\n{arguments}"),
+                        None => arguments,
+                    },
                 )
                 .with_target(Some(&resolved.connection.id), vhost.as_deref());
                 mark_call_confirmation("requested");
@@ -1718,7 +1723,6 @@ impl DbxMcpServer {
                 }
             }
 
-            let operation = tool.strip_prefix("dbx_rabbitmq_").unwrap_or(tool);
             let connection = &resolved.connection;
             let queue_visible = |queue: &str| {
                 let level = rabbitmq_access(&access, &resolved, tool, Some(queue)).level;
@@ -2929,7 +2933,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_rabbitmq_move_messages",
-        description = "Move the messages of one RabbitMQ queue to another existing queue in the same virtual host. The move runs in the background as a shovel that removes itself when done; follow it with dbx_rabbitmq_list_shovels or dbx_rabbitmq_get_queue. Recent RabbitMQ versions allow it only for administrator users. Streams are not supported. High-risk: needs Full access, or desktop confirmation when enabled.",
+        description = "Move messages from one RabbitMQ queue to another existing queue in the same virtual host. RabbitMQ counts the source queue when the move starts and moves that many messages, so on a queue in use the number can differ from readyMessagesBeforeStart in the result, which is read before the start. The move runs in the background as a shovel that removes itself when done; follow it with dbx_rabbitmq_list_shovels or dbx_rabbitmq_get_queue. Recent RabbitMQ versions allow it only for administrator users. Streams are not supported. High-risk: needs Full access, or desktop confirmation when enabled.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn rabbitmq_move_messages(
@@ -13752,7 +13756,7 @@ mod tests {
             (
                 "move_messages",
                 json!({"source_queue":" a ", "destination_queue":"b", "vhost":"qa"}),
-                json!({"sourceQueue":"a", "destinationQueue":"b", "vhost":"qa"}),
+                json!({"sourceQueue":" a ", "destinationQueue":"b", "vhost":"qa"}),
             ),
             ("close_connection", json!({"name":"c", "reason":" "}), json!({"name":"c", "vhost":"/"})),
             (
@@ -13987,7 +13991,8 @@ mod tests {
             let result = call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_move_messages", args.clone()).await;
             let approvals = backend.tool_approvals.lock().unwrap();
             assert_eq!(approvals.len(), 1, "{name}");
-            let detail: serde_json::Value = serde_json::from_str(&approvals[0].detail).unwrap();
+            let (_, arguments) = approvals[0].detail.split_once("\n\n").unwrap();
+            let detail: serde_json::Value = serde_json::from_str(arguments).unwrap();
             assert_eq!(detail, json!({"sourceQueue":"from", "destinationQueue":"to", "vhost":"/"}));
             if expected.is_some_and(|code| code != "TOOL_BLOCKED") {
                 assert_eq!(result.is_error, Some(true), "{name} {queues:?} after approval");
@@ -14139,6 +14144,27 @@ mod tests {
             assert!(backend.tool_approvals.lock().unwrap().is_empty());
             let read = call_rabbitmq(&server, "rabbitmq_get_queue", json!({"queue":"orders"})).await;
             assert_ne!(read.is_error, Some(true), "{}", result_text(&read));
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn rabbitmq_move_confirmation_says_that_the_count_is_not_fixed() {
+        for (tool, args, notice) in [
+            ("rabbitmq_move_messages", json!({"source_queue":"from", "destination_queue":"to"}), true),
+            ("rabbitmq_purge_queue", json!({"queue":"from"}), false),
+        ] {
+            let access = rabbitmq_policy(McpAccessLevel::Full, Default::default(), &[]);
+            let backend = Arc::new(FakeBackend {
+                policy: call_safety_policy(true),
+                tool_approval_answer: Some(true),
+                ..rabbitmq_backend(Some(access))
+            });
+            call_rabbitmq(&rabbitmq_server(&backend), tool, args).await;
+            let approvals = backend.tool_approvals.lock().unwrap();
+            let detail = &approvals[0].detail;
+            assert_eq!(detail.contains("does not move a fixed set of messages"), notice, "{detail}");
+            assert!(detail.contains("\"from\""), "the arguments stay visible: {detail}");
         }
     }
 

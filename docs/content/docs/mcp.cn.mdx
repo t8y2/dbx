@@ -249,7 +249,7 @@ Nacos、Consul 和 RabbitMQ 按产品提供工具集。客户端工具列表会�
 | `dbx_rabbitmq_delete_exchange` | 高危 | （`rabbitmq.topology`）删除一个 RabbitMQ 交换机 |
 | `dbx_rabbitmq_set_policy` | 高危 | （`rabbitmq.topology`）创建或更新一条 RabbitMQ 策略 |
 | `dbx_rabbitmq_delete_policy` | 高危 | （`rabbitmq.topology`）删除一条 RabbitMQ 策略 |
-| `dbx_rabbitmq_move_messages` | 高危 | （`rabbitmq.topology`）通过临时 shovel 在后台将同一 vhost 中一个队列里的现有消息全部迁移到另一个队列（需要 `rabbitmq_shovel` 插件，较新的 RabbitMQ 版本还要求 administrator 用户，且两个队列都必须存在并符合队列权限规则） |
+| `dbx_rabbitmq_move_messages` | 高危 | （`rabbitmq.topology`）通过临时 shovel 在后台将消息从同一 vhost 中的一个队列迁移到另一个队列；迁移数量为 RabbitMQ 启动 shovel 时源队列的长度，并非一组固定的消息（需要 `rabbitmq_shovel` 插件，较新的 RabbitMQ 版本还要求 administrator 用户，且两个队列都必须存在并符合队列权限规则） |
 | `dbx_rabbitmq_get_overview` | 只读 | （`rabbitmq.monitoring`）读取 RabbitMQ 集群概览与消息速率 |
 | `dbx_rabbitmq_list_nodes` | 只读 | （`rabbitmq.monitoring`）列出 RabbitMQ 集群节点 |
 | `dbx_rabbitmq_list_consumers` | 只读 | （`rabbitmq.monitoring`）列出指定队列的消费者 |
@@ -278,6 +278,7 @@ RabbitMQ（`rabbitmq.topology`、`rabbitmq.monitoring`）补充说明：
 - headers 绑定中值为 `null` 的参数会匹配任何带有该 header 的消息，不论其值。RabbitMQ 会将这种参数列为字符串 `"undefined"`；解除绑定时请再次传入 `null`；
 - `null`、浮点数、数组和对象参数需要支持它们的 RabbitMQ 驱动版本；旧版本驱动会拒绝调用，并提示在驱动管理中更新；
 - 清空队列（`dbx_rabbitmq_purge_queue`）仅移除就绪（ready）消息；
+- 批准 `dbx_rabbitmq_move_messages` 表示同意迁移 RabbitMQ 启动 shovel 时在源队列中统计到的消息数量，而不是调用时已有的那些消息。结果中的 `readyMessagesBeforeStart` 是在启动之前读取的，仅供参考。对于正在使用的队列，其间发布或消费的消息会改变该数量；如果迁移过程中有其他消费者取走消息，shovel 会继续运行并迁移后到的消息，直到达到该数量。如需精确的一组消息，请先暂停发布者和消费者；
 - 用户、权限和虚拟主机（vhost）管理操作不对外暴露；
 - Web / Docker MCP 后端不提供这些 RabbitMQ 产品工具；
 - `dbx_rabbitmq_health_check`、`dbx_rabbitmq_get_quorum_status`、`dbx_rabbitmq_list_shovels`、`dbx_rabbitmq_list_federation_links` 和 `dbx_rabbitmq_move_messages` 需要支持它们的 RabbitMQ 驱动版本；旧版本驱动会返回提示，引导用户在驱动管理中更新。`dbx_rabbitmq_close_connection` 仅在传入关闭原因时需要新版驱动。

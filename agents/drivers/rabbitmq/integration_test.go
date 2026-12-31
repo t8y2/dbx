@@ -4,6 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -146,6 +150,7 @@ func TestRabbitMQIntegration(t *testing.T) {
 	}
 
 	t.Run("argument types", func(t *testing.T) { testArgumentTypes(t, service, connection, vhost) })
+	t.Run("move from an active queue", func(t *testing.T) { testMoveFromActiveQueue(t, service, connection, vhost) })
 	t.Run("exact names", func(t *testing.T) { testExactNames(t, service, vhost) })
 
 	if _, err := service.setPolicy(jsonObject{
@@ -390,6 +395,105 @@ func testArgumentTypes(t *testing.T, service *server, connection jsonObject, vho
 	}
 	if remaining := listBindings(); len(remaining) != 0 {
 		t.Fatalf("the null binding was not removed: %#v", remaining)
+	}
+}
+
+// testMoveFromActiveQueue changes the source queue after the agent counted it
+// and before RabbitMQ creates the shovel. The broker's own count decides.
+func testMoveFromActiveQueue(t *testing.T, service *server, connection jsonObject, vhost string) {
+	if _, err := managementGet(connection, "/api/shovels"); err != nil {
+		t.Skip("the broker has no rabbitmq_shovel_management plugin")
+	}
+	channel, err := service.channelFor(jsonObject{"virtual_host": vhost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(queue string) int {
+		t.Helper()
+		info, err := channel.QueueDeclarePassive(queue, true, false, false, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Messages
+	}
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	publish := func(queue string, messages int) {
+		t.Helper()
+		want := count(queue) + messages
+		for index := 0; index < messages; index++ {
+			if _, err := service.sendMessage(jsonObject{"topic": queue, "virtual_host": vhost, "payloadBase64": "bQ=="}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitFor("published messages", func() bool { return count(queue) == want })
+	}
+	for name, test := range map[string]struct {
+		change func(source string)
+		moved  int
+	}{
+		"unchanged": {func(string) {}, 3},
+		"published": {func(source string) { publish(source, 2) }, 5},
+		"consumed": {func(source string) {
+			if _, ok, err := channel.Get(source, true); !ok || err != nil {
+				t.Fatalf("no message to consume: %v", err)
+			}
+		}, 2},
+		"emptied": {func(source string) {
+			if _, err := channel.QueuePurge(source, false); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+	} {
+		source, destination := "from-"+name, "to-"+name
+		for _, queue := range []string{source, destination} {
+			if _, err := service.createTopic(jsonObject{"name": queue, "virtual_host": vhost}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		publish(source, 3)
+
+		baseURLs, err := managementBaseURLs(connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, err := url.Parse(baseURLs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		forward := httputil.NewSingleHostReverseProxy(target)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut {
+				test.change(source)
+			}
+			forward.ServeHTTP(w, r)
+		}))
+		proxied := deepCopyObject(connection)
+		proxied["management_url"] = proxy.URL
+		result, err := service.moveMessages(jsonObject{
+			"connection": proxied, "source": source, "destination": destination, "virtual_host": vhost,
+		})
+		proxy.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if before := result.(jsonObject)["readyMessagesBeforeStart"]; before != int64(3) {
+			t.Fatalf("%s: unexpected count before the start: %#v", name, before)
+		}
+		shovel := "/api/parameters/shovel/" + urlEncodeVhost(vhost) + "/" + stringOrEmpty(result.(jsonObject), "shovel")
+		waitFor(name+" shovel to finish", func() bool {
+			_, err := managementGet(connection, shovel)
+			return err != nil
+		})
+		if moved, left := count(destination), count(source); moved != test.moved || left != 0 {
+			t.Fatalf("%s: moved %d and left %d messages, want %d and 0", name, moved, left, test.moved)
+		}
 	}
 }
 

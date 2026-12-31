@@ -203,6 +203,17 @@ fn pagination(
     }))
 }
 
+/// What a confirmation dialog adds to the arguments when they do not say how far
+/// the operation reaches.
+#[cfg(feature = "mq-admin")]
+pub fn approval_notice(operation: &str) -> Option<&'static str> {
+    (operation == "move_messages").then_some(
+        "This does not move a fixed set of messages. RabbitMQ counts the source queue when the move starts, \
+         after this approval, and keeps running until it has moved that many messages. If the queue is in use, that number and the \
+         messages moved can differ from what the queue holds now.",
+    )
+}
+
 macro_rules! impl_selector {
     () => {
         fn selector(&self) -> &ConnectionSelector {
@@ -596,7 +607,7 @@ pub struct RabbitMqMoveMessagesRequest {
     pub selector: ConnectionSelector,
     #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
     pub vhost: Option<String>,
-    #[schemars(description = "Queue to take the messages from")]
+    #[schemars(description = "Queue to take the messages from; how many is its length when RabbitMQ starts the move")]
     pub source_queue: String,
     #[schemars(description = "Existing queue in the same virtual host to put them in")]
     pub destination_queue: String,
@@ -825,7 +836,7 @@ mod tests {
             ),
             (
                 "move to itself",
-                call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":"a", "destination_queue":" a "})),
+                call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":"a", "destination_queue":"a"})),
             ),
             ("connection name", call::<RabbitMqCloseConnectionRequest>(json!({"name":" "}))),
             ("reason header", call::<RabbitMqCloseConnectionRequest>(json!({"name":"c", "reason":"a\r\nX-Evil: 1"}))),
@@ -883,7 +894,7 @@ mod tests {
         assert!(exchange.queues.is_empty(), "an exchange binding can reach any queue");
         let moved =
             call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":" a ", "destination_queue":"b"})).unwrap();
-        assert_eq!(moved.queues, ["a", "b"]);
+        assert_eq!(moved.queues, [" a ", "b"]);
         let close = call::<RabbitMqCloseConnectionRequest>(json!({"name":"c"})).unwrap();
         assert!(close.queues.is_empty(), "a connection can use any queue");
     }

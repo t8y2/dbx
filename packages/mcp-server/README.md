@@ -182,7 +182,7 @@ Ask the MCP client to:
 | `dbx_rabbitmq_delete_exchange` | Delete a RabbitMQ exchange |
 | `dbx_rabbitmq_set_policy` | Create or update a RabbitMQ policy |
 | `dbx_rabbitmq_delete_policy` | Delete a RabbitMQ policy |
-| `dbx_rabbitmq_move_messages` | Move all messages currently in one RabbitMQ queue to another queue in the same vhost via a temporary background shovel |
+| `dbx_rabbitmq_move_messages` | Move messages from one RabbitMQ queue to another in the same vhost via a temporary background shovel; the number is the source queue length when the shovel starts |
 | `dbx_rabbitmq_get_overview` | Read RabbitMQ cluster overview and message rates |
 | `dbx_rabbitmq_list_nodes` | List RabbitMQ cluster nodes |
 | `dbx_rabbitmq_list_consumers` | List the consumers of one RabbitMQ queue |
@@ -621,7 +621,7 @@ MCP 配置：
 | `dbx_rabbitmq_delete_exchange` | 删除 RabbitMQ 交换机 |
 | `dbx_rabbitmq_set_policy` | 创建或更新 RabbitMQ 策略 |
 | `dbx_rabbitmq_delete_policy` | 删除 RabbitMQ 策略 |
-| `dbx_rabbitmq_move_messages` | 通过临时 shovel 在后台将同一 vhost 中一个 RabbitMQ 队列的现有消息全部迁移到另一个队列 |
+| `dbx_rabbitmq_move_messages` | 通过临时 shovel 在后台将消息从同一 vhost 中的一个 RabbitMQ 队列迁移到另一个队列；数量为 shovel 启动时源队列的长度 |
 | `dbx_rabbitmq_get_overview` | 读取 RabbitMQ 集群概览与消息速率 |
 | `dbx_rabbitmq_list_nodes` | 列出 RabbitMQ 集群节点 |
 | `dbx_rabbitmq_list_consumers` | 列出指定 RabbitMQ 队列的消费者 |

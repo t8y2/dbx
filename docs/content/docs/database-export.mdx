@@ -121,6 +121,16 @@ Use [SQL File Execution](/en/docs/sql-file) to preview and run an exported scrip
 - Create, object, and data-write privileges
 - Table counts, row counts, indexes, constraints, sequences, and critical objects after import
 
+### Verify MySQL Line Breaks
+
+Run `SELECT HEX(body) FROM notes WHERE id = 1` on the same row in the source and destination, substituting your table, column, and key. These examples use UTF-8 text and a restore session with backslash escapes enabled.
+
+| Text between A and B in the source | Value in the SQL file | Restored `HEX(body)` |
+| --- | --- | --- |
+| Line feed (LF) | `'A\nB'` | `410A42` |
+| Carriage return and line feed (CRLF) | `'A\r\nB'` | `410D0A42` |
+| Backslash and the letter n | `'A\\nB'` | `415C6E42` |
+
 <Callout type="warn">Exported files may contain password hashes, tokens, personal information, and business-sensitive data. Do not commit unmasked exports to public repositories or send them to untrusted environments.</Callout>
 
 ## Related Features

@@ -8864,6 +8864,14 @@ pub(crate) fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool 
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
 }
 
+pub(crate) fn mysql_browser_can_share_database_list_pool(config: &ConnectionConfig) -> bool {
+    // mysql-ads 的无库连接是 ADMIN 会话，只能列库或建库，读取表时需要在握手阶段选库。
+    let version = config.database_info.as_ref().and_then(|info| info.product_version.as_deref());
+    is_native_mysql_browser_config(config)
+        && (config.mysql_connection_limit > 0
+            || !version.is_some_and(|value| value.trim().to_ascii_lowercase().ends_with("-mysql-ads")))
+}
+
 /// Keep in sync with frontend `supportsMysqlTablePartitions`.
 /// TDSQL uses `SHOW FULL TABLES` for logical table listing (so it stays off
 /// `is_native_mysql_browser_config`), but still exposes MySQL-compatible

@@ -51,7 +51,7 @@ pub(crate) async fn load_with_concurrency(
         }
         let config = connection_config(state, &connection_id).await;
         if !config.as_ref().is_some_and(|c| {
-            is_native_mysql_browser_config(c)
+            mysql_browser_can_share_database_list_pool(c)
                 && c.mysql_connection_limit == 0
                 && !c
                     .transport_layers

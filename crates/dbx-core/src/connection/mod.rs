@@ -1741,7 +1741,7 @@ fn metadata_pool_database<'a>(
     // Native MySQL metadata names its target in the query. Reuse the database
     // list pool across catalogs, but keep explicit sessions on their own pools.
     if client_session_id.is_none_or(|id| id.trim().is_empty())
-        && config.is_some_and(crate::schema::is_native_mysql_browser_config)
+        && config.is_some_and(crate::schema::mysql_browser_can_share_database_list_pool)
     {
         return None;
     }

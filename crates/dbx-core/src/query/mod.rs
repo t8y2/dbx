@@ -4845,7 +4845,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         let configs = state.configs.read().await;
         browser_page.filter(|_| {
             configs.get(connection_id).is_some_and(|config| {
-                crate::schema::is_native_mysql_browser_config(config)
+                crate::schema::mysql_browser_can_share_database_list_pool(config)
                     && config.mysql_connection_limit == 0
                     && !config
                         .transport_layers

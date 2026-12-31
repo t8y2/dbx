@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -93,6 +94,39 @@ func TestAResultKeepsTheDatabaseItCameFrom(t *testing.T) {
 	}
 }
 
+func TestRefreshRunsTheWholeScriptAgain(t *testing.T) {
+	people := peopleReply[len(`{"statements":[`) : len(peopleReply)-2]
+	core := &recordedCore{replies: map[string]string{
+		"query.run": `{"statements":[` + people + "," + people + `]}`, "query.describe": peopleSource,
+		"editor.questions": `{"dangerous":true}`,
+	}}
+	w := testWorkspace()
+	w.core = core.session(t)
+	shop := target{ConnectionID: "a", Database: "shop"}
+	tab := w.openQuery("", shop, "", false)
+	tab.execute("select * from people; select * from people")
+	w.settle()
+	tab.results.open(1)
+	w.settle()
+	tab.retarget(target{ConnectionID: "a", Database: "archive"})
+	core.calls = nil
+	tab.results.refresh()
+	w.settle()
+	gate := &tab.editor.safety
+	if len(core.calls) != 1 || core.calls[0] != (recordedCall{"editor.questions", shop}) || gate.shown != dangerQuestion {
+		t.Fatalf("refresh called %v and asks %d, want it to ask first", core.calls, gate.shown)
+	}
+	core.calls = nil
+	gate.agree()
+	w.settle()
+	if len(core.calls) != 2 || core.calls[0] != (recordedCall{"query.run", shop}) {
+		t.Errorf("refresh called %v", core.calls)
+	}
+	if tab.results.shown != 1 || !tab.results.current().grid.set.editable {
+		t.Error("the second result is not shown, or cannot be edited")
+	}
+}
+
 func TestAFailedSaveKeepsTheDrafts(t *testing.T) {
 	core := &recordedCore{replies: map[string]string{
 		"query.run": peopleReply, "query.describe": peopleSource, "grid.save": `null,"error":"duplicate key"`,
@@ -141,5 +175,22 @@ func TestEachStatementHasItsOwnResult(t *testing.T) {
 	}
 	if tab.editor.outcome.at != 21 {
 		t.Errorf("the error is marked at %d", tab.editor.outcome.at)
+	}
+}
+
+func TestTheErrorIsFoundInTheScript(t *testing.T) {
+	editor := &sqlEditor{}
+	editor.setText("select 1;\nselect é, nope")
+	at := strings.Index(editor.text(), "nope")
+	editor.outcome = outcome{script: editor.text(), result: failed, at: at}
+	if line, column, ok := editor.errorPlace(); line != 2 || column != 11 || !ok {
+		t.Errorf("the error is at line %d, column %d, %v", line, column, ok)
+	}
+	if editor.goToError(); editor.caret() != at {
+		t.Errorf("the caret went to %d", editor.caret())
+	}
+	editor.setText("select 2")
+	if _, _, ok := editor.errorPlace(); ok {
+		t.Error("a script that has changed still has the place of the error")
 	}
 }

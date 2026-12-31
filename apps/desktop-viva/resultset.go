@@ -110,6 +110,9 @@ type resultSet struct {
 	// order is the place in the result of each row of the grid; nil is all of them as
 	// they came.
 	order []int
+	// columns is the place in the result of each column of the grid; nil is all of them
+	// as they came.
+	columns []int
 	// table holds, for each result column, its column in the table; nil until the
 	// metadata arrives, and for a column that is not one of the table's.
 	table    []*tableColumn
@@ -212,9 +215,24 @@ func (set *resultSet) place(row int) int {
 	return row
 }
 
+// column is where a column of the grid is in the result.
+func (set *resultSet) column(column int) int {
+	if set.columns != nil && column >= 0 && column < len(set.columns) {
+		return set.columns[column]
+	}
+	return column
+}
+
+// width is how many columns the grid shows.
+func (set *resultSet) width() int {
+	if set.columns != nil {
+		return len(set.columns)
+	}
+	return len(set.result.Columns)
+}
+
 func (set *resultSet) inResult(cell datagrid.Cell) datagrid.Cell {
-	cell.Row = set.place(cell.Row)
-	return cell
+	return datagrid.Cell{Row: set.place(cell.Row), Column: set.column(cell.Column)}
 }
 
 // added is the added row at a row of the grid, or nil.
@@ -238,14 +256,23 @@ func (set *resultSet) original(cell datagrid.Cell) value {
 }
 
 // at is the value a cell shows: its draft, or what the database returned.
-func (set *resultSet) at(cell datagrid.Cell) value {
-	if added := set.added(cell.Row); added != nil {
-		return added.values[cell.Column]
+func (set *resultSet) at(cell datagrid.Cell) value { return set.valueAt(set.inResult(cell)) }
+
+// valueAt is the value at a place in the result, which may be in an added row.
+func (set *resultSet) valueAt(place datagrid.Cell) value {
+	if added := place.Row - len(set.result.Rows); added >= 0 {
+		if added < len(set.drafts.added) && place.Column < len(set.drafts.added[added].values) {
+			return set.drafts.added[added].values[place.Column]
+		}
+		return value{}
 	}
-	if draft, ok := set.drafts.cells[set.inResult(cell)]; ok {
+	if draft, ok := set.drafts.cells[place]; ok {
 		return draft
 	}
-	return set.original(cell)
+	if row := set.result.Rows[place.Row]; place.Column < len(row) {
+		return row[place.Column]
+	}
+	return value{}
 }
 
 func (set *resultSet) dirty(cell datagrid.Cell) bool {
@@ -254,19 +281,27 @@ func (set *resultSet) dirty(cell datagrid.Cell) bool {
 }
 
 func (set *resultSet) canEdit(cell datagrid.Cell) bool {
-	return set.takesInput(cell.Column) && !set.deleted(cell.Row)
+	return set.takesInput(set.column(cell.Column)) && !set.deleted(cell.Row)
 }
 
-// takesInput reports whether the cells of a column can be changed.
+// takesInput reports whether the cells of a column of the result can be changed.
 func (set *resultSet) takesInput(column int) bool {
 	return set.editable && !set.saving && column < len(set.table) && set.table[column] != nil && !set.table[column].generated()
 }
 
 func (set *resultSet) typeName(column int) string {
-	if column < len(set.table) && set.table[column] != nil {
-		return set.table[column].DataType
+	if described := set.described(column); described != nil {
+		return described.DataType
 	}
 	return ""
+}
+
+// described is what the table says about a column of the result, or nil.
+func (set *resultSet) described(column int) *tableColumn {
+	if column >= 0 && column < len(set.table) {
+		return set.table[column]
+	}
+	return nil
 }
 
 // editText is what the editor of a cell begins with. A NULL is edited as nothing.
@@ -299,7 +334,7 @@ func (set *resultSet) put(cell datagrid.Cell, next value) bool {
 	}
 	if added := set.added(cell.Row); added != nil {
 		added.values = slices.Clone(added.values)
-		added.values[cell.Column], added.touched = next, true
+		added.values[set.column(cell.Column)], added.touched = next, true
 		return true
 	}
 	place := set.inResult(cell)
@@ -318,11 +353,11 @@ func (set *resultSet) put(cell datagrid.Cell, next value) bool {
 func (set *resultSet) read(cell datagrid.Cell, input string, mode inputMode) value {
 	var original value
 	if added := set.added(cell.Row); added != nil {
-		original = added.values[cell.Column]
+		original = added.values[set.column(cell.Column)]
 	} else if cell.Row >= 0 { // before the first is a row about to be added
 		original = set.original(cell)
 	}
-	return coerce(input, original, set.typeName(cell.Column), mode)
+	return coerce(input, original, set.typeName(set.column(cell.Column)), mode)
 }
 
 func (set *resultSet) fill(area datagrid.Area, next func(datagrid.Cell) value) {
@@ -395,10 +430,10 @@ func (set *resultSet) paste(area datagrid.Area, rows [][]field, wholeColumns boo
 		return 0
 	}
 	from := area[0].From
-	columns, below := len(set.result.Columns), set.rows()-from.Row
+	columns, below := set.width(), set.rows()-from.Row
 	grows := !wholeColumns && set.added(from.Row) == nil && !set.deleted(from.Row)
 	for column := from.Column; column < columns; column++ {
-		grows = grows && set.takesInput(column)
+		grows = grows && set.takesInput(set.column(column))
 	}
 	if !grows && len(rows) > below {
 		rows, dropped = rows[:below], len(rows)-below
@@ -408,10 +443,10 @@ func (set *resultSet) paste(area datagrid.Area, rows [][]field, wholeColumns boo
 		for i, fields := range rows {
 			fields = fields[:min(len(fields), columns-from.Column)]
 			if i >= below {
-				values := make([]value, columns)
+				values := make([]value, len(set.result.Columns))
 				for j, input := range fields {
 					cell := datagrid.Cell{Row: -1, Column: from.Column + j}
-					values[cell.Column] = set.readField(cell, input)
+					values[set.column(cell.Column)] = set.readField(cell, input)
 				}
 				set.drafts.added = append(set.drafts.added, addedRow{values: values, touched: true})
 				changed = true
@@ -552,7 +587,7 @@ func (set *resultSet) block(area datagrid.Area) ([]string, [][]value, bool) {
 	}
 	names := make([]string, len(columns))
 	for i, column := range columns {
-		names[i] = set.result.Columns[column]
+		names[i] = set.result.Columns[set.column(column)]
 	}
 	block := make([][]value, 0, len(rows))
 	for _, row := range rows {

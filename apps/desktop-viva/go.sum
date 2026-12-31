@@ -2,7 +2,7 @@ github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6Xe
 github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
 github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
-github.com/vivaui/viva v0.7.4-0.20261231145443-16abe737e624 h1:9DT25/cAbXsusDhsrY/GazjdVNi+DVeeoRqoP6ZpiZ0=
-github.com/vivaui/viva v0.7.4-0.20261231145443-16abe737e624/go.mod h1:kWr6KvF6k/VqRjqxLchgE+tJU1kB3WBQrlRxIUIldTg=
+github.com/vivaui/viva v0.7.4-0.20261231150107-8b0a89f66d98 h1:q+sQtKHjcCNnwCIOdt5WDUTfp7dRgj9BnfT5AW58tSI=
+github.com/vivaui/viva v0.7.4-0.20261231150107-8b0a89f66d98/go.mod h1:kWr6KvF6k/VqRjqxLchgE+tJU1kB3WBQrlRxIUIldTg=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
 golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

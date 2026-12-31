@@ -33,10 +33,15 @@ func (p *resultPane) declareError(message string) {
 			})
 		})
 		page := ui.CurrentPage()
-		if outlined(resultButton("Copy", lucide.Copy, ink)).Clicked() {
-			_ = page.WriteClipboardText(message)
-			p.say("Copied")
-		}
+		ui.Row().Gap(8).Children(func() {
+			if outlined(resultButton("Copy", lucide.Copy, ink)).Clicked() {
+				_ = page.WriteClipboardText(message)
+				p.say("Copied")
+			}
+			p.declareLocate(func(label string, icon gfx.Icon, ink gfx.Color) ui.Box {
+				return outlined(resultButton(label, icon, ink))
+			})
+		})
 	})
 }
 
@@ -144,9 +149,21 @@ func summaryRow(height float32, cells func(cell func(width float32, end bool, te
 }
 
 func (p *resultPane) declareStatement(index int, r *statementResult) {
-	ui.Row().FillWidth().Height(36).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
+	height := float32(36)
+	if r.Error != "" {
+		height = 54
+	}
+	ui.Row().FillWidth().Height(height).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
 		ui.Text("#" + strconv.Itoa(index+1)).FontSize(12).Color(mutedInk).Width(64).Shrink(0)
-		ui.Text(strings.Join(strings.Fields(r.SQL), " ")).FontSize(12).Mono().Ellipsis().Basis(0).Grow(1)
+		ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {
+			ui.Text(strings.Join(strings.Fields(r.SQL), " ")).FontSize(12).Mono().Ellipsis()
+			if r.Error != "" {
+				ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+					ui.Text(strings.Join(strings.Fields(r.Error), " ")).FontSize(11).Color(danger).Ellipsis().Shrink(1)
+					p.declareLocate(func(label string, icon gfx.Icon, _ gfx.Color) ui.Box { return iconButton(label, icon) })
+				})
+			}
+		})
 		ui.Row().Width(110).Shrink(0).Children(func() {
 			label, fill, line, text := "Success", successFill, successLine, successInk
 			switch {

@@ -35,11 +35,15 @@ type resultView struct {
 	status rowStatus
 	sort   *columnSort
 	// values are, for a column with a filter, the values it lets through.
-	values   map[int]map[value]bool
-	choosing bool // the list of statuses is open
+	values map[int]map[value]bool
+	// conditions are, for a column, what its values have to be.
+	conditions map[int]*condition
+	choosing   bool // the list of statuses is open
 }
 
-func (v *resultView) filtered() bool { return v.status != allRows || len(v.values) > 0 }
+func (v *resultView) filtered() bool {
+	return v.status != allRows || len(v.values) > 0 || len(v.conditions) > 0
+}
 
 // arrange works out the order of the rows after a change of the view or the drafts.
 func (set *resultSet) arrange() {
@@ -68,6 +72,9 @@ func (set *resultSet) arrange() {
 		}
 		for column, allowed := range set.view.values {
 			shown = shown && column < len(values) && allowed[values[column]]
+		}
+		for column, wanted := range set.view.conditions {
+			shown = shown && column < len(values) && wanted.holds(values[column], set.typeOf(column))
 		}
 		if shown {
 			order = append(order, row)
@@ -114,9 +121,7 @@ func sortRows(order []int, rows [][]value, by columnSort, typeName string) {
 		v := rows[row][by.column]
 		key := sortKey{kind: v.kind, text: v.text}
 		if v.kind == numberValue || numeric && v.kind == textValue {
-			if text := strings.TrimSpace(v.text); numberText.MatchString(text) && len(text) < maxSortedDigits {
-				key.number, _ = new(big.Rat).SetString(strings.TrimSuffix(text, "."))
-			}
+			key.number = numberOf(v)
 		}
 		if v.kind == textValue && key.number == nil {
 			key.time = instant(v.text)
@@ -140,6 +145,16 @@ func sortRows(order []int, rows [][]value, by columnSort, typeName string) {
 		}
 		return compared
 	})
+}
+
+// numberOf reads a value as a number, digit for digit; nil when it is none.
+func numberOf(v value) *big.Rat {
+	text := strings.TrimSpace(v.text)
+	if !numberText.MatchString(text) || len(text) >= maxSortedDigits {
+		return nil
+	}
+	number, _ := new(big.Rat).SetString(strings.TrimSuffix(text, "."))
+	return number
 }
 
 func (k sortKey) compare(other sortKey) int {

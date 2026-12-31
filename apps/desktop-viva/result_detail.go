@@ -7,10 +7,11 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/datagrid"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
 // cellDetail is the panel under the grid with the whole value of the selected cell,
@@ -110,7 +111,7 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 		})
 		ui.Scroll().FillWidth().Basis(0).Grow(1).Radius(4).Border(1, hairline).Background(barFill).Children(func() {
 			ui.TextSelectionArea(&d.text).FillWidth().Pad(8).Children(func() {
-				ui.Wrap(readable(v, set.typeName(cell.Column))).FontSize(12).FontFace(gridFace)
+				ui.Wrap(readable(v, set.typeName(set.column(cell.Column)))).FontSize(12).FontFace(gridFace)
 			})
 		})
 	})
@@ -125,7 +126,7 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 func (d *cellDetail) declareEditor(set *resultSet, cell datagrid.Cell) {
 	if set != d.set || cell != d.cell || set.version != d.version {
 		d.set, d.cell, d.version = set, cell, set.version
-		d.filled = readable(set.at(cell), set.typeName(cell.Column))
+		d.filled = readable(set.at(cell), set.typeName(set.column(cell.Column)))
 		if set.at(cell).kind == nullValue {
 			d.filled = ""
 		}

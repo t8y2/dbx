@@ -15,7 +15,7 @@ type savePreview struct {
 	statements []string
 	problem    string
 	revision   int // tells the reply for the last drafts from one for older ones
-	text       ui.TextSelectionState
+	sql        sqlView
 }
 
 // save writes the drafts of the result on screen, in one transaction, and reads its
@@ -35,7 +35,7 @@ func (p *resultPane) save() {
 // whether all of them are in the database now. A save that fails shows why in the pane.
 func (p *resultPane) saveAll(done func(saved bool)) {
 	for i, result := range p.results {
-		result.grid.grid.Finish()
+		result.grid.finish()
 		if result.grid.set.pending() == 0 {
 			continue
 		}
@@ -55,7 +55,7 @@ func (p *resultPane) saveAll(done func(saved bool)) {
 // reread shows the rows after a save, and drops the drafts even when it cannot: they are
 // in the database.
 func (p *resultPane) reread(result *statementResult, then func()) {
-	p.readThen(result.page, func() {
+	p.readAgain(result, func() {
 		result.grid.set.discard()
 		if then != nil {
 			then()
@@ -70,7 +70,7 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 		done(false)
 		return
 	}
-	result.grid.grid.Finish()
+	result.grid.finish()
 	set := &result.grid.set
 	if set.pending() == 0 {
 		return
@@ -101,14 +101,14 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 // rollback drops the drafts and reads the rows again.
 func (p *resultPane) rollback() {
 	if result := p.current(); result != nil && !p.loading {
-		result.grid.grid.Finish()
+		result.grid.finish()
 		result.grid.set.discard()
-		p.refresh()
+		p.readAgain(result, nil)
 	}
 }
 
 func (p *resultPane) togglePreview() {
-	p.current().grid.grid.Finish()
+	p.current().grid.finish()
 	p.preview.open = !p.preview.open
 	p.refreshPreview()
 }
@@ -173,14 +173,7 @@ func (p *resultPane) declarePreview() {
 				})
 			}
 		default:
-			ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
-				ui.TextSelectionArea(&preview.text).FillWidth().PadX(12).PadY(8).Gap(3).Children(func() {
-					for i, statement := range preview.statements {
-						ui.KeyInt(i)
-						ui.Wrap(statement).FontSize(12).Mono()
-					}
-				})
-			})
+			preview.sql.declare("SQL", sql, dialectFor(p.current().grid.databaseType)).FillWidth().Basis(0).Grow(1)
 		}
 	})
 }

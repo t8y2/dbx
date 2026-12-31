@@ -140,10 +140,10 @@ func (e *sqlEditor) run(sql string, start int) {
 	}
 	e.focus = true
 	e.closeCompletion()
-	script := e.text()
-	e.safety.ask(e.tab, sql, func() {
+	script, at := e.text(), e.tab.at
+	e.safety.ask(e.tab, at, sql, func() {
 		e.outcome = outcome{script: script, sql: sql, start: start, at: -1}
-		e.tab.execute(sql)
+		e.tab.run(at, sql, false)
 	})
 }
 

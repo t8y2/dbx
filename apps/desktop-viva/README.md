@@ -16,18 +16,21 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
 | Results of a query and their pages | `result_pane.go`, `result_run.go` | `query.*` in `query.rs` |
 | Result bars, messages, cell details | `result_toolbar.go`, `result_status.go`, `result_messages.go`, `result_detail.go` | |
-| Result grid: headings, sorting, filters | `result_grid.go`, `result_header.go`, `result_view.go` | `grid.extract` in `query.rs` |
-| Drafts and values | `resultset.go`, `value.go`, `columntype.go` | |
+| Result grid: headings, sorting, filters | `result_grid.go`, `result_header.go`, `result_view.go`, `result_filter.go`, `result_columns.go`, `result_transpose.go` | |
+| Context menu, copying, details of a row or column | `result_menu.go`, `result_copy.go`, `result_record.go` | `grid.extract` in `query.rs` |
+| Drafts and values | `resultset.go`, `result_change.go`, `value.go`, `columntype.go` | |
 | Panels on the right | `library_dock.go` | |
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
 | Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |
+| Exporting | `result_export.go`, `result_export_options.go` | `export.*` in `export.rs` |
 
 - `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
+- A cell of the grid is not a cell of the result once rows are sorted or filtered or columns hidden or moved. `resultSet.place` and `resultSet.column` translate; drafts are kept by the place in the result.
 - A result keeps the `target` it was read from. Reading, counting and saving use that one and not the tab's, which the user can change while the result is shown.
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
 - `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.

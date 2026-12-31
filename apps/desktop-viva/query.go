@@ -131,36 +131,3 @@ func (core *coreSession) save(request saveRequest) (saveReply, error) {
 	err := core.call("grid.save", request, &reply)
 	return reply, err
 }
-
-// extract is the clipboard text of a block of cells: the value itself for one, and
-// otherwise TSV that tells an empty string from NULL.
-func (core *coreSession) extract(columns []string, rows [][]value) (string, error) {
-	type column struct {
-		DisplayName string `json:"displayName"`
-		SourceIndex int    `json:"sourceIndex"`
-	}
-	request := struct {
-		Version   int       `json:"version"`
-		Extractor string    `json:"extractor"`
-		Columns   []column  `json:"columns"`
-		Selected  []int     `json:"selectedColumnIndexes"`
-		Rows      [][]value `json:"rows"`
-		Options   struct {
-			TSV struct {
-				NullText string `json:"nullText"`
-			} `json:"dsv"`
-		} `json:"options"`
-	}{Version: 1, Extractor: "tsv", Rows: rows}
-	if len(rows) == 1 && len(columns) == 1 {
-		request.Extractor = "raw"
-	}
-	for i, name := range columns {
-		request.Columns = append(request.Columns, column{name, i})
-		request.Selected = append(request.Selected, i)
-	}
-	var output struct {
-		Text string `json:"text"`
-	}
-	err := core.call("grid.extract", request, &output)
-	return output.Text, err
-}

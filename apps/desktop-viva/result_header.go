@@ -1,8 +1,6 @@
 package main
 
 import (
-	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
-
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,11 +9,13 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/datagrid"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
 // headerMenus are the menus of the buttons in the columns' headings.
 type headerMenus struct {
-	column  int
+	column  int // of the result
 	at      ui.Rect
 	sorting bool // the menu of the sort button is open
 	more    bool // that of the other one is
@@ -31,21 +31,23 @@ const (
 func (view *resultGrid) headerButtons(column int) []datagrid.HeaderButton {
 	name := view.columns[column].Title
 	sort := datagrid.HeaderButton{Icon: &ArrowUpDown, Label: "Sort: " + name}
-	if by := view.set.view.sort; by != nil && by.column == column {
+	if by := view.set.view.sort; by != nil && by.column == view.set.column(column) {
 		sort.On, sort.Icon = true, &lucide.ArrowUp
 		if by.descending {
 			sort.Icon = &lucide.ArrowDown
 		}
 	}
 	more := datagrid.HeaderButton{Icon: &ChevronDown, Label: "More: " + name}
-	if len(view.set.view.values[column]) > 0 {
+	if place := view.set.column(column); len(view.set.view.values[place]) > 0 || view.set.view.conditions[place] != nil {
 		more.On, more.Icon = true, &lucide.Funnel
 	}
 	return []datagrid.HeaderButton{sort, more}
 }
 
-func (h *headerMenus) press(column, button int, at gfx.Rect) {
-	h.column, h.at = column, at
+// press opens the menu of a button in the heading of a column of the grid.
+func (view *resultGrid) pressHeading(column, button int, at gfx.Rect) {
+	h := &view.header
+	h.column, h.at = view.set.column(column), at
 	h.sorting, h.more, h.filter.open = button == sortButton, button == moreButton, false
 }
 
@@ -67,8 +69,9 @@ func (h *headerMenus) declare(view *resultGrid) {
 			h.filter.begin(view, h.column)
 		}
 		menu.Separator()
-		if menu.Item("Clear").Icon(lucide.Eraser).Disabled(len(view.set.view.values[h.column]) == 0).Clicked() {
+		if menu.Item("Clear").Icon(lucide.Eraser).Disabled(len(view.set.view.values[h.column]) == 0 && view.set.view.conditions[h.column] == nil).Clicked() {
 			view.filterValues(h.column, nil)
+			view.filterBy(h.column, nil)
 		}
 	})
 	h.filter.declare(view, h.column, h.at)
@@ -205,7 +208,7 @@ func countMatches(search string, count int) bool {
 }
 
 func (f *valueFilter) declare(view *resultGrid, column int, at ui.Rect) {
-	if !f.open || column >= len(view.columns) {
+	if !f.open || column >= len(view.set.result.Columns) {
 		return
 	}
 	// The panel hangs off a box over the button, which the grid paints itself.
@@ -220,7 +223,7 @@ func (f *valueFilter) declare(view *resultGrid, column int, at ui.Rect) {
 func (f *valueFilter) declareChoices(view *resultGrid, column int) {
 	matching := f.matching()
 	ui.Row().FillWidth().Height(29).Shrink(0).Items(ui.Center).Justify(ui.Center).Background(barFill).Children(func() {
-		ui.Text(fmt.Sprintf("Local Values For '%s'", view.columns[column].Title)).FontSize(12).Weight(gfx.WeightSemibold)
+		ui.Text(fmt.Sprintf("Local Values For '%s'", view.set.result.Columns[column])).FontSize(12).Weight(gfx.WeightSemibold)
 	})
 	rule()
 	ui.Row().FillWidth().Height(41).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {

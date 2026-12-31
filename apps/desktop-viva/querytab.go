@@ -81,8 +81,12 @@ func (tab *queryTab) clearResults() bool {
 
 // execute runs sql and shows its results. What the table says about the rows follows
 // them, and makes them editable.
-func (tab *queryTab) execute(sql string) {
-	if tab.results.holds(func() { tab.execute(sql) }) {
+func (tab *queryTab) execute(sql string) { tab.run(tab.at, sql, false) }
+
+// run is execute on a database of its own, for running a script again: the same of its
+// results is shown then.
+func (tab *queryTab) run(at target, sql string, again bool) {
+	if tab.results.holds(func() { tab.run(at, sql, again) }) {
 		return
 	}
 	w := tab.workspace
@@ -90,7 +94,6 @@ func (tab *queryTab) execute(sql string) {
 	run := tab.runs
 	tab.busy, tab.output = true, true
 	tab.results.running()
-	at := tab.at // the user can choose another while this runs
 	finish := func(apply func()) func() {
 		return func() {
 			if tab.runs == run {
@@ -115,14 +118,19 @@ func (tab *queryTab) execute(sql string) {
 				tab.editor.ran(sql, err)
 				return
 			}
-			tab.results.show(at, reply)
+			shown := tab.results.shown
+			tab.results.show(at, sql, reply)
+			if again {
+				tab.results.showAgain(shown)
+			}
 			tab.editor.ran(sql, reply.failure)
-			if len(reply.result.Columns) == 0 {
+			current := tab.results.current()
+			if !current.hasRows() {
 				tab.busy = false
 				return
 			}
 			w.background.run(func() func() {
-				source, err := w.core.describe(at, reply.SQL)
+				source, err := w.core.describe(at, current.SQL)
 				return finish(func() {
 					tab.busy = false
 					tab.results.describe(source, err)

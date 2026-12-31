@@ -2,6 +2,7 @@
 
 mod connections;
 mod editor;
+mod export;
 mod history;
 mod library;
 mod methods;

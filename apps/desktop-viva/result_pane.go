@@ -20,6 +20,9 @@ type resultPane struct {
 	view    paneView
 	results []*statementResult
 	shown   int
+	// script is what gave the results, and ranAt where it ran.
+	script string
+	ranAt  target
 	// err is why the query as a whole failed.
 	err string
 	// loading is a page being read or drafts being saved.
@@ -36,6 +39,10 @@ type resultPane struct {
 	metric    int // the statistic of the selection in the status bar
 	toaster   ui.Toaster
 	detail    cellDetail
+	exports   exports
+	columns   columnPanels
+	changes   changeDialog
+	record    recordDialog
 	details   ui.TextSelectionState
 }
 
@@ -50,6 +57,7 @@ type statementResult struct {
 	total   int  // rows of the whole result, when known
 	counted bool
 	counts  bool // they are being counted
+	loaded  bool // all rows were asked for, so there are no pages
 	source  *resultSource
 }
 
@@ -79,7 +87,7 @@ func (p *resultPane) pending() int {
 // user drops them.
 func (p *resultPane) holds(proceed func()) bool {
 	if current := p.current(); current != nil {
-		current.grid.grid.Finish()
+		current.grid.finish()
 	}
 	if p.pending() == 0 {
 		return false
@@ -108,23 +116,40 @@ func (p *resultPane) fail(err error) {
 
 // settle forgets what was open over the last result.
 func (p *resultPane) settle() {
+	p.changes.open, p.record.open = false, false
 	p.problem.message = ""
 	p.preview = savePreview{open: p.preview.open}
 	p.dialog = resultDialog{}
 }
 
 // show shows what each statement of a query did, and first the one that matters most.
-func (p *resultPane) show(at target, reply queryPageReply) {
+func (p *resultPane) show(at target, script string, reply queryPageReply) {
+	p.script, p.ranAt = script, at
 	p.loading, p.err = false, ""
 	p.settle()
 	p.results = nil
-	messages := 0
 	for _, run := range reply.Statements {
 		p.results = append(p.results, p.newResult(at, run, len(reply.Statements) == 1))
-		messages += len(run.result.Messages)
 	}
 	p.shown = firstShown(reply.Statements)
-	current := p.current()
+	p.chooseView()
+}
+
+// showAgain shows the result that was shown before the script ran again, unless one
+// that failed is shown for that.
+func (p *resultPane) showAgain(index int) {
+	if index < len(p.results) && p.current().Error == "" {
+		p.shown = index
+		p.chooseView()
+	}
+}
+
+// chooseView shows the rows of the result on screen, or what there is to say without.
+func (p *resultPane) chooseView() {
+	current, messages := p.current(), 0
+	for _, result := range p.results {
+		messages += len(result.result.Messages)
+	}
 	if p.view = tableData; !current.hasRows() && current.Error == "" {
 		if p.view = runSummary; messages > 0 {
 			p.view = runMessages
@@ -177,7 +202,7 @@ func (p *resultPane) say(message string) {
 }
 
 func (p *resultPane) declare(*queryTab) {
-	ui.Column().FillWidth().Basis(0).Grow(1).Children(func() {
+	pane := ui.Column().FillWidth().Basis(0).Grow(1).Children(func() {
 		p.declareTabs()
 		p.declareToolbar()
 		ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
@@ -188,7 +213,14 @@ func (p *resultPane) declare(*queryTab) {
 			p.declarePreview()
 		}
 	})
+	if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
+		p.declareShortcuts(pane, current)
+	}
 	p.dialog.declare()
+	p.declareExportOptions()
+	p.declareExportRun()
+	p.changes.declare()
+	p.record.declare(p)
 }
 
 func (p *resultPane) declareView() {
@@ -209,13 +241,10 @@ func (p *resultPane) declareView() {
 	case current.Error != "":
 		p.declareError(current.Error)
 	case current.hasRows():
-		ui.Stack().FillWidth().Basis(0).Grow(1).Children(func() {
+		ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
 			ui.KeyInt(p.shown)
-			grid := current.grid.declare().Fill()
-			p.declareShortcuts(grid, current)
-			if current.grid.set.rows() == 0 {
-				declareEmpty(current.grid.set.view.filtered())
-			}
+			p.declareGrid(current)
+			p.declareFind(&current.grid)
 		})
 	default:
 		ui.Column().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
@@ -224,9 +253,21 @@ func (p *resultPane) declareView() {
 	}
 }
 
-// declareShortcuts are the keys the web grid takes besides those of its cells.
-func (p *resultPane) declareShortcuts(grid ui.Box, current *statementResult) {
-	refresh, add, commit, remove := grid.Shortcut(ui.Primary, "r"), grid.Shortcut(ui.Primary, "n"), grid.Shortcut(ui.Primary, "s"), grid.Shortcut(ui.Primary, "delete")
+func (p *resultPane) declareGrid(current *statementResult) {
+	ui.Stack().Basis(0).Grow(1).FillHeight().Children(func() {
+		grid := current.grid.declare().Fill()
+		if grid.Shortcut(ui.Primary, "delete") && current.grid.set.editable {
+			ui.After(func() { current.grid.askToDelete(current.grid.targetRows()) })
+		}
+		if current.grid.set.rows() == 0 {
+			declareEmpty(current.grid.set.view.filtered())
+		}
+	})
+}
+
+// declareShortcuts are the keys for the result, wherever in the pane the keyboard is.
+func (p *resultPane) declareShortcuts(pane ui.Box, current *statementResult) {
+	refresh, add, commit := pane.Shortcut(ui.Primary, "r"), pane.Shortcut(ui.Primary, "n"), pane.Shortcut(ui.Primary, "s")
 	switch editable := current.grid.set.editable; {
 	case refresh:
 		p.refresh()
@@ -234,7 +275,5 @@ func (p *resultPane) declareShortcuts(grid ui.Box, current *statementResult) {
 		ui.After(current.grid.addRow)
 	case commit:
 		p.save()
-	case remove && editable:
-		ui.After(func() { current.grid.askToDelete(current.grid.targetRows()) })
 	}
 }

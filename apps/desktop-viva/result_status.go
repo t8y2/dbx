@@ -1,14 +1,14 @@
 package main
 
 import (
-	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
-
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
 // pageControls are the open lists and the fields of the status bar.
@@ -58,6 +58,7 @@ func (p *resultPane) declareStatus(r *statementResult) {
 		if r.CountSQL != "" {
 			p.declarePager(r)
 		}
+		p.declareExports(r)
 	})
 }
 
@@ -139,6 +140,11 @@ func (p *resultPane) declareStatistics(r *statementResult) {
 // declarePager moves through the pages of the result.
 func (p *resultPane) declarePager(r *statementResult) {
 	idle := !p.loading && !p.saving
+	if r.loaded {
+		ui.Text("all loaded").FontSize(12).Color(mutedInk).Shrink(0)
+		p.declareLoadAll(r)
+		return
+	}
 	last, known := r.lastPage()
 	if known {
 		ui.Text(fmt.Sprintf("%d pages", last)).FontSize(12).Color(mutedInk).Shrink(0)
@@ -146,10 +152,7 @@ func (p *resultPane) declarePager(r *statementResult) {
 	p.declarePageSize(r)
 	number := r.pageNumber()
 	step := func(label string, icon gfx.Icon, enabled bool) bool {
-		return ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
-			Hover(ui.Look{}.Background(accent)).Disabled(!enabled || !idle).Children(func() {
-			ui.Icon(icon).Size(12, 12).Color(stepInk(enabled && idle))
-		}).Clicked()
+		return stepButton(label, icon, enabled && idle).Clicked()
 	}
 	ui.Row().Shrink(0).Gap(4).Items(ui.Center).Children(func() {
 		if step("First page", lucide.ChevronsLeft, number > 1) {
@@ -177,15 +180,21 @@ func (p *resultPane) declarePager(r *statementResult) {
 		if step("Last page", lucide.ChevronsRight, r.hasNext()) {
 			p.goToLast()
 		}
+		p.declareLoadAll(r)
 	})
 }
 
-// stepInk is the color of a button that moves between pages.
-func stepInk(enabled bool) gfx.Color {
-	if !enabled {
-		return mutedInk.WithAlpha(0.5)
+func (p *resultPane) declareLoadAll(r *statementResult) {
+	if stepButton("Load all", lucide.ChevronsDown, r.canLoadAll() && !p.loading && !p.saving).Tooltip("Load all").Clicked() {
+		p.loadAll()
 	}
-	return mutedInk
+}
+
+func stepButton(label string, icon gfx.Icon, enabled bool) ui.Box {
+	return ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
+		Hover(ui.Look{}.Background(accent)).Disabled(!enabled).Children(func() {
+		ui.Icon(icon).Size(12, 12).Color(faint(mutedInk, enabled))
+	})
 }
 
 var pageSizes = []int{50, 100, 500, 1000}

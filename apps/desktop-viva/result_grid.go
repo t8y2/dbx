@@ -1,8 +1,6 @@
 package main
 
 import (
-	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
-
 	"fmt"
 	"math"
 	"regexp"
@@ -90,6 +88,9 @@ type resultGrid struct {
 	// widths are the columns the user has sized.
 	widths  map[int]float32
 	fitting []int // the columns to size to their values
+	last    bool  // the last row is to be selected and shown
+	// declared is how many rows the grid was last declared with.
+	declared int
 	// unsaved says the last save failed, which shows on the cells it was for.
 	unsaved bool
 	// offset is how many rows of the result come before its first here.
@@ -101,6 +102,10 @@ type resultGrid struct {
 		rows [][]value
 	}
 	header headerMenus
+	marks  highlights
+	turned transposed
+	// order is every column of the result as the user has arranged them.
+	order []int
 	// summed keeps the statistics of a selection while it stays.
 	summed struct {
 		statistics
@@ -114,7 +119,8 @@ type resultGrid struct {
 func (view *resultGrid) show(result queryResult) {
 	view.set = resultSet{result: result}
 	view.grid = datagrid.State{}
-	view.widths, view.measured = nil, false
+	view.widths, view.measured, view.order = nil, false, nil
+	view.marks, view.turned = highlights{}, transposed{}
 }
 
 // replace shows the same query's rows read again: what the user has selected, sized
@@ -133,11 +139,15 @@ func (view *resultGrid) describe(source resultSource) {
 	view.measured = false
 }
 
+// declare shows the grid, or its rows as columns.
 func (view *resultGrid) declare() ui.Box {
 	if !view.measured || view.themed != themeRevision {
 		view.columns, view.measured, view.themed = view.layout(ui.Canvas()), true, themeRevision
 	}
 	view.fitColumns(ui.Canvas())
+	if view.turned.open {
+		return ui.Stack().Children(view.declareTransposed)
+	}
 	set := &view.set
 	style := gridStyle
 	style.HeaderHeight = gridHeaderHeight
@@ -159,7 +169,7 @@ func (view *resultGrid) declare() ui.Box {
 	spec := datagrid.Spec{
 		Label: "Query results", Columns: view.columns, Rows: set.rows(), Style: style,
 		Text: view.text, Look: view.look, RowLook: view.rowLook, Copy: view.copy,
-		Resize: view.resize, Fit: view.fit, PressButton: view.header.press, Menu: view.menu,
+		Resize: view.resize, Fit: view.fit, PressButton: view.pressHeading, Menu: view.menu,
 	}
 	if set.editable {
 		spec.Editable, spec.EditText, spec.Commit = set.canEdit, set.editText, set.commit
@@ -169,6 +179,18 @@ func (view *resultGrid) declare() ui.Box {
 		spec.DeleteRows = view.askToDelete
 		spec.Below = view.addRow
 	}
+	// The grid knows how many rows there are only once it has been declared with them.
+	if set.rows() == 0 {
+		view.last = false
+	}
+	if last := set.rows() - 1; view.last && view.declared == last+1 {
+		view.last = false
+		view.grid.Selection.SelectRows(last)
+		view.grid.Reveal(datagrid.Cell{Row: last})
+	} else if view.last {
+		ui.Canvas().RequestFrame()
+	}
+	view.declared = set.rows()
 	box := view.grid.Declare(spec)
 	view.header.declare(view)
 	return box
@@ -181,7 +203,7 @@ func (view *resultGrid) resize(column int, width float32) {
 		view.widths = map[int]float32{}
 	}
 	width = max(float32(math.Round(float64(width))), minColumnWidth)
-	view.widths[column], view.columns[column].Width = width, width
+	view.widths[view.set.column(column)], view.columns[column].Width = width, width
 }
 
 // fit makes a column as wide as its values, for a double click on its edge. Text is
@@ -194,22 +216,6 @@ func (view *resultGrid) fitColumns(canvas *gfx.Canvas) {
 		view.resize(column, view.widthOf(canvas, column, maxFitted, maxCharacters))
 	}
 	view.fitting = nil
-}
-
-func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
-	names, rows, ok := view.set.block(area)
-	if !ok {
-		view.pane.say("This extractor requires the same columns to be selected in every row.")
-		return "", false
-	}
-	text, err := view.pane.tab.workspace.core.extract(names, rows)
-	if err != nil {
-		view.pane.say("Copy failed: " + err.Error())
-		return "", false
-	}
-	view.copied.text, view.copied.rows = text, rows
-	view.pane.say("Copied")
-	return text, true
 }
 
 func (view *resultGrid) paste(area datagrid.Area, text string) {
@@ -265,10 +271,10 @@ func (view *resultGrid) askToDelete(rows []int) {
 
 // choices are the values of a boolean or an enum column, after NULL.
 func (view *resultGrid) choices(cell datagrid.Cell) []string {
-	if cell.Column >= len(view.set.table) || view.set.table[cell.Column] == nil {
+	column := view.set.described(view.set.column(cell.Column))
+	if column == nil {
 		return nil
 	}
-	column := view.set.table[cell.Column]
 	names := column.EnumValues
 	if len(names) == 0 && typeKindOf(column.DataType) == booleanType && typeBase(column.DataType) != "bit" {
 		names = []string{"TRUE", "FALSE"}
@@ -289,54 +295,6 @@ func (view *resultGrid) choose(cell datagrid.Cell, choice int) {
 	view.set.fill(area, func(cell datagrid.Cell) value { return view.set.read(cell, text, typedInput) })
 }
 
-// menu is the context menu of the cells. The commands of the web client that are not
-// here yet are left out.
-func (view *resultGrid) menu(menu *ui.MenuItems) {
-	smallMenu(menu)
-	set, area := &view.set, view.grid.Selection.Area()
-	if len(area) == 0 {
-		return
-	}
-	page := ui.CurrentPage()
-	if column := area[0].From.Column; len(view.grid.Selection.Rows()) == 0 && area[0].Columns() == 1 && len(area) == 1 {
-		view.sortItems(menu, column)
-		menu.Separator()
-	}
-	if _, block := view.grid.Selection.Range(); block && menu.Item("Open Cell Details").Icon(lucide.Maximize2).Clicked() {
-		view.pane.detail.open = true
-	}
-	if menu.Item("Copy").Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
-		if text, ok := view.copy(area); ok {
-			_ = page.WriteClipboardText(text)
-		}
-	}
-	if !set.editable {
-		return
-	}
-	writable := false
-	area.Each(func(cell datagrid.Cell) bool { writable = set.canEdit(cell); return !writable })
-	if len(view.grid.Selection.Rows()) == 0 {
-		if menu.Item("Set NULL").Icon(lucide.X).Disabled(!writable).Clicked() {
-			set.clear(area)
-		}
-	}
-	rows := view.targetRows()
-	deletable := set.deletable(rows)
-	menu.Separator()
-	if len(deletable) < len(rows) && !set.saving {
-		label := "Restore Row"
-		if len(rows)-len(deletable) > 1 {
-			label = "Restore Selected Rows"
-		}
-		if menu.Item(label).Icon(lucide.Undo2).Clicked() {
-			set.restoreRows(rows)
-		}
-	}
-	if menu.Item(deleteLabel(len(deletable))).Icon(lucide.Trash2).Destructive().Disabled(len(deletable) == 0).Clicked() {
-		view.askToDelete(rows)
-	}
-}
-
 func deleteLabel(rows int) string {
 	if rows > 1 {
 		return fmt.Sprintf("Delete %d Rows", rows)
@@ -347,8 +305,8 @@ func deleteLabel(rows int) string {
 // placeholder is the default the database gives a cell of an added row that was left
 // empty.
 func (view *resultGrid) placeholder(cell datagrid.Cell) string {
-	if cell.Column < len(view.set.table) && view.set.table[cell.Column] != nil {
-		return view.set.table[cell.Column].Default
+	if column := view.set.described(view.set.column(cell.Column)); column != nil {
+		return column.Default
 	}
 	return ""
 }
@@ -364,7 +322,7 @@ func (view *resultGrid) text(cell datagrid.Cell) string {
 	case v.kind == boolValue:
 		return strings.ToUpper(v.text)
 	case v.kind == textValue && strings.Contains(v.text, "."):
-		return padFraction(v.text, view.set.typeName(cell.Column))
+		return padFraction(v.text, view.set.typeName(view.set.column(cell.Column)))
 	}
 	return v.String()
 }
@@ -386,6 +344,9 @@ func (view *resultGrid) look(cell datagrid.Cell) datagrid.Look {
 	var look datagrid.Look
 	if view.set.at(cell).kind == nullValue {
 		look.Color = mutedInk
+	}
+	if fill, ok := view.highlight(cell); ok {
+		look.Fill = fill
 	}
 	if view.set.dirty(cell) {
 		look.Fill, look.SelectedFill = editedFill, editedSelected
@@ -416,8 +377,8 @@ func (view *resultGrid) rowLook(row int) datagrid.RowLook {
 		look.Strike, look.Opacity = true, 0.7
 		return look
 	}
-	for column := range view.columns {
-		if set.dirty(datagrid.Cell{Row: row, Column: column}) {
+	for column := range set.result.Columns {
+		if _, edited := set.drafts.cells[datagrid.Cell{Row: set.place(row), Column: column}]; edited {
 			look.HeadingFill, look.HeadingColor, look.HeadingBold = editedHeading, editedInk, true
 			break
 		}
@@ -428,10 +389,11 @@ func (view *resultGrid) rowLook(row int) datagrid.RowLook {
 // layout heads the columns and sizes them.
 func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 	set := &view.set
-	columns := make([]datagrid.Column, len(set.result.Columns))
+	columns := make([]datagrid.Column, set.width())
 	view.columns = columns
-	for i, name := range set.result.Columns {
-		column := &columns[i]
+	for shown := range columns {
+		column, i := &columns[shown], set.column(shown)
+		name := set.result.Columns[i]
 		column.Title = name
 		resultType := ""
 		if i < len(set.result.ColumnTypes) {
@@ -474,7 +436,7 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 		if width, ok := view.widths[i]; ok {
 			column.Width = width
 		} else {
-			column.Width = view.widthOf(canvas, i, 360, 40)
+			column.Width = view.widthOf(canvas, shown, 360, 40)
 		}
 	}
 	return columns
@@ -491,7 +453,7 @@ func (view *resultGrid) widthOf(canvas *gfx.Canvas, index int, maxWidth float64,
 		characterWidth, valuePadding = 8, 24 + 12
 		samples                      = 50
 	)
-	column := &view.columns[index]
+	column, place := &view.columns[index], view.set.column(index)
 	width := func(text string, size, weight float32) float64 {
 		return float64(canvas.TextWidthStyle(text, gfx.TextStyle{Face: gridFace, Size: size, Weight: weight}))
 	}
@@ -505,8 +467,8 @@ func (view *resultGrid) widthOf(canvas *gfx.Canvas, index int, maxWidth float64,
 
 	var values []float64
 	for _, row := range sampled(view.set.result.Rows, samples) {
-		if index < len(row) && row[index].kind != nullValue {
-			characters := min(len(utf16.Encode([]rune(row[index].text))), maxCharacters)
+		if place < len(row) && row[place].kind != nullValue {
+			characters := min(len(utf16.Encode([]rune(row[place].text))), maxCharacters)
 			values = append(values, float64(characters*characterWidth+valuePadding))
 		}
 	}

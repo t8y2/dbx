@@ -1,14 +1,14 @@
 package main
 
 import (
-	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
-
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
 // declareTabs is the first bar: a tab for the result of each statement.
@@ -32,6 +32,10 @@ func (p *resultPane) declareTabs() {
 				p.open(i)
 				p.view = tableData
 			}
+		}
+		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
+			ui.Spacer()
+			p.declareColumnButtons(&current.grid)
 		}
 	})
 }
@@ -70,6 +74,7 @@ func (p *resultPane) declareToolbar() {
 			ui.Row().FillHeight().PadX(8).Items(ui.Center).Children(func() { declareRowFilter(set) })
 			ui.Row().Width(1).FillHeight().Background(hairline)
 		}
+		current.grid.declareConditions()
 		ui.Spacer()
 		ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(func() { p.declareActions(current) })
 	})
@@ -142,12 +147,19 @@ func (p *resultPane) declareActions(current *statementResult) {
 	}
 	add := resultButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip("Add Row (Ctrl+N)")
 	if add.Clicked() {
-		view.grid.Finish()
+		view.finish()
 		view.addRow()
+	}
+	turn := resultButton("Transpose Row", lucide.Rows3, ink)
+	if view.turned.open {
+		turn.Background(accent)
+	}
+	if turn.Clicked() {
+		view.transpose()
 	}
 	rows := set.deletable(view.targetRows())
 	if resultButton(deleteLabel(len(rows)), lucide.Trash2, faint(danger, len(rows) > 0)).Disabled(len(rows) == 0).Tooltip("Delete Row (Ctrl+Delete)").Clicked() {
-		view.grid.Finish()
+		view.finish()
 		view.askToDelete(rows)
 	}
 	pending := set.pending()

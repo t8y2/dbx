@@ -51,6 +51,13 @@ func (d *resultDialog) confirmDelete(view *resultGrid, rows []int) {
 	}
 }
 
+func (d *resultDialog) confirmLoadAll(rows int, proceed func()) {
+	*d = resultDialog{
+		open: true, title: "Confirm loading all rows", action: "Load all rows", proceed: proceed,
+		message: fmt.Sprintf("Loading everything fetches up to %d more rows in one request. Very large results consume significant memory and can take a long time. Continue?", rows),
+	}
+}
+
 // describeRows writes rows out for a question about them, the first of many.
 func (view *resultGrid) describeRows(rows []int) string {
 	const most = 20
@@ -62,7 +69,7 @@ func (view *resultGrid) describeRows(rows []int) string {
 		}
 		var fields []string
 		for column, name := range view.set.result.Columns {
-			v := view.set.at(datagrid.Cell{Row: row, Column: column})
+			v := view.set.valueAt(datagrid.Cell{Row: view.set.place(row), Column: column})
 			text := "null"
 			if v.kind != nullValue {
 				text = quoteJSON(v.text)

@@ -29,7 +29,7 @@ func (p *resultPane) readThen(page resultPage, then func()) {
 	if result == nil || p.loading || p.saving {
 		return
 	}
-	result.grid.grid.Finish()
+	result.grid.finish()
 	at, sql, core := result.at, result.SQL, p.tab.workspace.core
 	p.load(func() func() {
 		reply, err := core.readPage(at, sql, page)
@@ -43,7 +43,7 @@ func (p *resultPane) readThen(page resultPage, then func()) {
 			}
 			p.settle()
 			moved := page.Offset != result.page.Offset || page.Size != result.page.Size
-			result.statementRun, result.page = reply.statementRun, page
+			result.statementRun, result.page, result.loaded = reply.statementRun, page, false
 			result.grid.offset, result.grid.unsaved = page.Offset, false
 			result.grid.set.view.sort = page.by
 			result.grid.replace(reply.result)
@@ -57,11 +57,31 @@ func (p *resultPane) readThen(page resultPage, then func()) {
 	})
 }
 
-// refresh reads the page again.
+// refresh runs again what gave the result: all statements of the script when there were
+// several, as in the web client, and otherwise the one, from its first page.
 func (p *resultPane) refresh() {
-	if result := p.current(); result != nil {
-		p.read(result.page)
+	gate, result := &p.tab.editor.safety, p.current()
+	if p.loading || p.saving || result == nil || gate.asking {
+		return
 	}
+	// What is read again may have written: a script, or a DELETE with RETURNING.
+	if len(p.results) > 1 {
+		at, script := p.ranAt, p.script
+		gate.ask(p.tab, at, script, func() { p.tab.run(at, script, true) })
+		return
+	}
+	gate.ask(p.tab, result.at, result.SQL, func() {
+		if p.current() == result {
+			p.readAgain(result, nil)
+		}
+	})
+}
+
+// readAgain reads a result from its first page, and then calls then.
+func (p *resultPane) readAgain(result *statementResult, then func()) {
+	page := result.page
+	page.Offset, page.Size = 0, p.size
+	p.readThen(page, then)
 }
 
 func (p *resultPane) report(title string, err error) {
@@ -73,7 +93,7 @@ func (p *resultPane) open(index int) {
 	if p.shown == index || p.loading {
 		return
 	}
-	p.current().grid.grid.Finish()
+	p.current().grid.finish()
 	p.shown = index
 	result := p.current()
 	if result.source != nil || !result.hasRows() {
@@ -198,13 +218,52 @@ func (p *resultPane) goToLast() {
 	}
 }
 
+// loadedAtOnce is the most rows that are read together without a question.
+const loadedAtOnce = 100_000
+
+// canLoadAll reports whether the rows that are not here can be read. It reads all of
+// them again, which would drop changes.
+func (r *statementResult) canLoadAll() bool {
+	return len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
+}
+
+// loadAll reads every row of the result in place of a page, up to the limit when nobody
+// knows how many there are, and shows the last.
+func (p *resultPane) loadAll() {
+	result := p.current()
+	result.grid.finish()
+	if p.loading || p.saving || !result.canLoadAll() {
+		return
+	}
+	if result.whole() {
+		result.loaded, result.grid.last = true, true
+		return
+	}
+	page := result.page
+	page.Offset, page.Size = 0, max(result.total, loadedAtOnce)
+	read := func() {
+		p.readThen(page, func() {
+			if rows := len(result.result.Rows); result.page == page {
+				if rows < page.Size || result.counted && rows == result.total {
+					result.total, result.counted, result.loaded = rows, true, true
+				}
+				result.grid.last = true
+			}
+		})
+	}
+	if page.Size > loadedAtOnce {
+		p.dialog.confirmLoadAll(page.Size, read)
+		return
+	}
+	read()
+}
+
 // resize changes how many rows a page has, from the first page on.
 func (p *resultPane) resize(size int) {
 	p.size = min(max(size, minPageSize), maxPageSize)
-	if page := p.current().page; page.Size != p.size {
-		page.Size, page.Offset = p.size, 0
-		p.current().counted = false
-		p.read(page)
+	if result := p.current(); result.page.Size != p.size {
+		result.counted = false
+		p.readAgain(result, nil)
 	}
 }
 

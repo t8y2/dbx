@@ -1,0 +1,240 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/datagrid"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// menu is the context menu of the grid: of a cell, of a row by its heading, or of a
+// column by its heading. The order is that of dataGridContextMenu.ts of the web client.
+func (view *resultGrid) menu(menu *ui.MenuItems) {
+	smallMenu(menu)
+	at := view.grid.MenuCell()
+	if len(view.grid.Selection.Area()) == 0 {
+		return
+	}
+	if at.Row < 0 {
+		view.headingItems(menu, at.Column)
+	} else {
+		view.cellItems(menu, at)
+	}
+	menu.Separator()
+	menu.Sub("Export", view.exportItems).Icon(lucide.Upload)
+	menu.Separator()
+	idle := !view.pane.loading && !view.pane.saving
+	if menu.Item("Refresh").Icon(lucide.RefreshCcw).Keys(ui.Primary, "r").Disabled(!idle).Clicked() {
+		view.pane.refresh()
+	}
+}
+
+func (view *resultGrid) cellItems(menu *ui.MenuItems, at datagrid.Cell) {
+	set := &view.set
+	inColumn := at.Column >= 0
+	if inColumn {
+		place := set.column(at.Column)
+		view.sortItems(menu, place)
+		if set.view.sort != nil && menu.Item("Clear Sort").Icon(lucide.Eraser).Clicked() {
+			view.pane.sort(nil)
+		}
+		menu.Separator()
+		menu.Sub("Filter", func(menu *ui.MenuItems) { smallMenu(menu); view.filterItems(menu, place, set.at(at)) }).Icon(lucide.Funnel)
+		menu.Separator()
+		menu.Sub("Highlight", func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, view.menuColumns(at)) }).Icon(lucide.Highlighter)
+		menu.Separator()
+		view.hideIdenticalItem(menu)
+		if menu.Item("Open Cell Details").Icon(lucide.Maximize2).Clicked() {
+			if !view.grid.Selection.Contains(at) || len(view.grid.Selection.Columns()) > 0 {
+				view.grid.Selection.Select(at)
+			}
+			view.pane.detail.open = true
+		}
+		if menu.Item("Open Column Details").Icon(lucide.TableProperties).Clicked() {
+			view.pane.record.openColumn(view, place)
+		}
+	}
+	if menu.Item("Open Row Details").Icon(lucide.ListTree).Clicked() {
+		view.pane.record.openRow(view, at.Row)
+	}
+	menu.Separator()
+	menu.Sub("Copy", func(menu *ui.MenuItems) { smallMenu(menu); view.copyItems(menu, at) }).Icon(lucide.Copy)
+	if set.editable && inColumn {
+		if menu.Item("Paste text into this cell").Icon(lucide.ClipboardPaste).Disabled(!set.canEdit(at)).Clicked() {
+			view.pasteInto(at)
+		}
+	}
+	view.changeItems(menu, inColumn)
+	if menu.Item("Transpose Row").Icon(lucide.Rows3).Clicked() {
+		view.transpose()
+	}
+	if inColumn && menu.Item("Clear Selection").Icon(lucide.SquareDashed).Clicked() {
+		view.grid.Selection.Clear()
+	}
+	if set.editable {
+		menu.Separator()
+		view.rowItems(menu)
+	}
+}
+
+// changeItems change the selected cells.
+func (view *resultGrid) changeItems(menu *ui.MenuItems, setNull bool) {
+	set, area := &view.set, view.grid.Selection.Area()
+	if !set.editable {
+		return
+	}
+	writable := false
+	area.Each(func(cell datagrid.Cell) bool { writable = set.canEdit(cell); return !writable })
+	if len(view.grid.Selection.Rows()) > 0 {
+		return
+	}
+	if setNull && menu.Item("Set NULL").Icon(lucide.X).Disabled(!writable).Clicked() {
+		set.clear(area)
+	}
+	if menu.Item("Bulk Edit Selection").Icon(lucide.Pencil).Disabled(!writable).Clicked() {
+		view.pane.changes.ask(view, false)
+	}
+	menu.Sub("Generate Value", func(menu *ui.MenuItems) { smallMenu(menu); view.generateItems(menu) }).Icon(lucide.WandSparkles).Disabled(!writable)
+	if edited := set.edited(area); len(edited) > 0 {
+		label := "Revert Cell"
+		if len(edited) > 1 {
+			label = fmt.Sprintf("Revert Selected Cells (%d)", len(edited))
+		}
+		if menu.Item(label).Icon(lucide.RotateCcw).Disabled(set.saving).Clicked() {
+			set.revertAll(edited)
+		}
+	}
+}
+
+// rowItems are the commands for the rows the selection is in.
+func (view *resultGrid) rowItems(menu *ui.MenuItems) {
+	set, rows := &view.set, view.targetRows()
+	deletable := set.deletable(rows)
+	several := func(one, many string, count int) string {
+		if count > 1 {
+			return fmt.Sprintf(many, count)
+		}
+		return one
+	}
+	if menu.Item(several("Clone as New Row", "Clone %d as New Rows", len(rows))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
+		set.clone(rows)
+		view.last = true
+	}
+	edited := map[int]bool{}
+	var cells []datagrid.Cell
+	for _, row := range rows {
+		whole := datagrid.Area{{From: datagrid.Cell{Row: row}, To: datagrid.Cell{Row: row, Column: set.width() - 1}}}
+		for _, cell := range set.edited(whole) {
+			edited[row] = true
+			cells = append(cells, cell)
+		}
+	}
+	if len(cells) > 0 && menu.Item(several("Revert Row Changes", "Revert Changes in %d Rows", len(edited))).Icon(lucide.RotateCcw).Disabled(set.saving).Clicked() {
+		set.revertAll(cells)
+	}
+	if deleted := len(rows) - len(deletable); deleted > 0 && !set.saving {
+		if menu.Item(several("Restore Row", "Restore %d Rows", deleted)).Icon(lucide.Undo2).Clicked() {
+			set.restoreRows(rows)
+		}
+	}
+	if len(deletable) == 0 {
+		return
+	}
+	menu.Separator()
+	menu.Sub("Dangerous Operation", func(menu *ui.MenuItems) {
+		smallMenu(menu)
+		if menu.Item(deleteLabel(len(deletable))).Icon(lucide.Trash2).Destructive().Clicked() {
+			view.askToDelete(rows)
+		}
+	}).Icon(lucide.TriangleAlert).Destructive()
+}
+
+// menuColumns are the columns of the result a command of a column is for: those selected
+// by their headings when at is in one of them, and otherwise its own.
+func (view *resultGrid) menuColumns(at datagrid.Cell) []int {
+	columns := view.grid.Selection.Columns()
+	if !slices.Contains(columns, at.Column) {
+		columns = []int{at.Column}
+	}
+	places := make([]int, len(columns))
+	for i, column := range columns {
+		places[i] = view.set.column(column)
+	}
+	return places
+}
+
+func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
+	set, page := &view.set, ui.CurrentPage()
+	place, places := set.column(column), view.menuColumns(datagrid.Cell{Column: column})
+	names := make([]string, len(places))
+	for i, place := range places {
+		names[i] = set.result.Columns[place]
+	}
+	label := "Copy Column Name"
+	if len(names) > 1 {
+		label = fmt.Sprintf("Copy Selected Column Names (%d)", len(names))
+	}
+	if menu.Item(label).Icon(lucide.Copy).Clicked() {
+		view.put(page, strings.Join(names, "\n"), nil)
+	}
+	if menu.Item("Copy Column Metadata").Icon(lucide.Copy).Clicked() {
+		view.put(page, view.columnMetadata(places), nil)
+	}
+	menu.Sub("Copy Column Names", func(menu *ui.MenuItems) { smallMenu(menu); view.columnNameItems(menu) }).Icon(lucide.Copy)
+	if menu.Item("Open Column Details").Icon(lucide.TableProperties).Clicked() {
+		view.pane.record.openColumn(view, place)
+	}
+	menu.Separator()
+	menu.Sub("Highlight", func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, places) }).Icon(lucide.Highlighter)
+	menu.Separator()
+	if menu.Item("Hide This Column").Disabled(set.width() < 2).Clicked() {
+		view.hide([]int{place})
+	}
+	if len(places) > 1 && menu.Item(fmt.Sprintf("Hide Selected Columns (%d)", len(places))).Disabled(len(places) >= set.width()).Clicked() {
+		view.hide(places)
+	}
+	view.hideIdenticalItem(menu)
+	if set.width() < len(set.result.Columns) && menu.Item("Show All Columns").Clicked() {
+		view.showAllColumns()
+	}
+	if len(view.widths) > 0 && menu.Item("Clear remembered column widths").Icon(lucide.RotateCcw).Clicked() {
+		view.widths, view.measured = nil, false
+	}
+	menu.Separator()
+	view.changeItems(menu, false)
+	if menu.Item("Clear Selection").Icon(lucide.SquareDashed).Clicked() {
+		view.grid.Selection.Clear()
+	}
+}
+
+// columnMetadata is a table of what is known of columns, for a spreadsheet.
+func (view *resultGrid) columnMetadata(places []int) string {
+	set := &view.set
+	rows := [][]string{{"Name", "Type", "Source", "Nullable", "Comment"}}
+	for _, place := range places {
+		row := []string{set.result.Columns[place], set.typeOf(place), "", "", ""}
+		if described := set.described(place); described != nil {
+			row[1], row[2], row[3], row[4] = described.typeLabel(view.databaseType), set.source.Schema+"."+set.source.Name+"."+described.Name, "NO", described.Comment
+			if described.Nullable {
+				row[3] = "YES"
+			}
+		}
+		rows = append(rows, row)
+	}
+	return datagrid.FormatTSV(rows)
+}
+
+// pasteInto puts the text of the clipboard in one cell as it is, tabs and lines too.
+func (view *resultGrid) pasteInto(cell datagrid.Cell) {
+	text, err := app.ClipboardText()
+	if err != nil {
+		view.pane.say("Could not paste text into the cell: " + err.Error())
+		return
+	}
+	view.set.fill(datagrid.Area{{From: cell, To: cell}}, func(cell datagrid.Cell) value { return view.set.read(cell, text, pastedInput) })
+}

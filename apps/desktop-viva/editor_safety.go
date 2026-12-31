@@ -70,10 +70,11 @@ type safetyGate struct {
 	unlocking bool
 }
 
-// ask calls proceed once the user has agreed to everything there is to agree to.
-func (g *safetyGate) ask(tab *queryTab, sql string, proceed func()) {
-	*g = safetyGate{asking: true, tab: tab, at: tab.at, sql: sql, proceed: proceed}
-	w, at := tab.workspace, tab.at
+// ask calls proceed once the user has agreed to everything there is to agree to before
+// sql runs on at. Whatever runs a statement of the user, also again, goes through here.
+func (g *safetyGate) ask(tab *queryTab, at target, sql string, proceed func()) {
+	*g = safetyGate{asking: true, tab: tab, at: at, sql: sql, proceed: proceed}
+	w := tab.workspace
 	w.background.run(func() func() {
 		questions, err := w.core.questions(at, sql)
 		return func() {
@@ -81,8 +82,6 @@ func (g *safetyGate) ask(tab *queryTab, sql string, proceed func()) {
 			case err != nil:
 				g.asking = false
 				w.report(err)
-			case tab.at != at:
-				g.ask(tab, sql, proceed) // the user chose another database meanwhile
 			default:
 				g.questions = questions
 				g.preview.show(dialectFor(tab.databaseType()), sql)

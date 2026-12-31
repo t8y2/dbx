@@ -48,6 +48,144 @@ var ChevronLeft = gfx.Icon{
 	},
 }
 
+// chevrons-down is a compiled vector icon.
+var ChevronsDown = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(7.0, 6.0),
+		gfx.LineTo(12.0, 11.0),
+		gfx.LineTo(17.0, 6.0),
+		gfx.MoveTo(7.0, 13.0),
+		gfx.LineTo(12.0, 18.0),
+		gfx.LineTo(17.0, 13.0),
+	},
+}
+
+// circle-check is a compiled vector icon.
+var CircleCheck = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(22.0, 12.0),
+		gfx.CubicTo(22.0, 17.5228, 17.5228, 22.0, 12.0, 22.0),
+		gfx.CubicTo(6.47715, 22.0, 2.0, 17.5228, 2.0, 12.0),
+		gfx.CubicTo(2.0, 6.47715, 6.47715, 2.0, 12.0, 2.0),
+		gfx.CubicTo(17.5228, 2.0, 22.0, 6.47715, 22.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(16.0, 9.0),
+		gfx.LineTo(10.5, 14.5),
+		gfx.LineTo(8.0, 12.0),
+	},
+}
+
+// clipboard-paste is a compiled vector icon.
+var ClipboardPaste = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(11.0, 14.0),
+		gfx.LineTo(21.0, 14.0),
+		gfx.MoveTo(16.0, 4.0),
+		gfx.LineTo(18.0, 4.0),
+		gfx.CubicTo(19.1046, 4.0, 20.0, 4.89543, 20.0, 6.0),
+		gfx.LineTo(20.0, 7.344),
+		gfx.MoveTo(17.0, 18.0),
+		gfx.LineTo(21.0, 14.0),
+		gfx.LineTo(17.0, 10.0),
+		gfx.MoveTo(8.0, 4.0),
+		gfx.LineTo(6.0, 4.0),
+		gfx.CubicTo(4.89543, 4.0, 4.0, 4.89543, 4.0, 6.0),
+		gfx.LineTo(4.0, 20.0),
+		gfx.CubicTo(4.0, 21.1046, 4.89543, 22.0, 6.0, 22.0),
+		gfx.LineTo(18.0, 22.0),
+		gfx.CubicTo(18.7607, 22.0002, 19.4556, 21.5688, 19.793, 20.887),
+		gfx.MoveTo(15.0, 2.0),
+		gfx.CubicTo(15.5523, 2.0, 16.0, 2.44772, 16.0, 3.0),
+		gfx.LineTo(16.0, 5.0),
+		gfx.CubicTo(16.0, 5.55228, 15.5523, 6.0, 15.0, 6.0),
+		gfx.LineTo(9.0, 6.0),
+		gfx.CubicTo(8.44771, 6.0, 8.0, 5.55228, 8.0, 5.0),
+		gfx.LineTo(8.0, 3.0),
+		gfx.CubicTo(8.0, 2.44772, 8.44771, 2.0, 9.0, 2.0),
+		gfx.ClosePath(),
+	},
+}
+
+// code-xml is a compiled vector icon.
+var CodeXml = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(18.0, 16.0),
+		gfx.LineTo(22.0, 12.0),
+		gfx.LineTo(18.0, 8.0),
+		gfx.MoveTo(6.0, 8.0),
+		gfx.LineTo(2.0, 12.0),
+		gfx.LineTo(6.0, 16.0),
+		gfx.MoveTo(14.5, 4.0),
+		gfx.LineTo(9.5, 20.0),
+	},
+}
+
+// copy-plus is a compiled vector icon.
+var CopyPlus = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(15.0, 12.0),
+		gfx.LineTo(15.0, 18.0),
+		gfx.MoveTo(12.0, 15.0),
+		gfx.LineTo(18.0, 15.0),
+		gfx.MoveTo(20.0, 8.0),
+		gfx.CubicTo(21.1046, 8.0, 22.0, 8.89543, 22.0, 10.0),
+		gfx.LineTo(22.0, 20.0),
+		gfx.CubicTo(22.0, 21.1046, 21.1046, 22.0, 20.0, 22.0),
+		gfx.LineTo(10.0, 22.0),
+		gfx.CubicTo(8.89543, 22.0, 8.0, 21.1046, 8.0, 20.0),
+		gfx.LineTo(8.0, 10.0),
+		gfx.CubicTo(8.0, 8.89543, 8.89543, 8.0, 10.0, 8.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(4.0, 16.0),
+		gfx.CubicTo(2.9, 16.0, 2.0, 15.1, 2.0, 14.0),
+		gfx.LineTo(2.0, 4.0),
+		gfx.CubicTo(2.0, 2.9, 2.9, 2.0, 4.0, 2.0),
+		gfx.LineTo(14.0, 2.0),
+		gfx.CubicTo(15.1, 2.0, 16.0, 2.9, 16.0, 4.0),
+	},
+}
+
+// download is a compiled vector icon.
+var Download = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(12.0, 15.0),
+		gfx.LineTo(12.0, 3.0),
+		gfx.MoveTo(21.0, 15.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 15.0),
+		gfx.MoveTo(7.0, 10.0),
+		gfx.LineTo(12.0, 15.0),
+		gfx.LineTo(17.0, 10.0),
+	},
+}
+
 // funnel is a compiled vector icon.
 var Funnel = gfx.Icon{
 	ViewBox: 24.0,
@@ -71,6 +209,27 @@ var Funnel = gfx.Icon{
 		gfx.LineTo(9.483, 12.659),
 		gfx.CubicTo(9.81554, 13.0265, 9.99978, 13.5044, 10.0, 14.0),
 		gfx.ClosePath(),
+	},
+}
+
+// highlighter is a compiled vector icon.
+var Highlighter = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(9.0, 11.0),
+		gfx.LineTo(3.0, 17.0),
+		gfx.LineTo(3.0, 20.0),
+		gfx.LineTo(12.0, 20.0),
+		gfx.LineTo(15.0, 17.0),
+		gfx.MoveTo(22.0, 12.0),
+		gfx.LineTo(17.4, 16.6),
+		gfx.CubicTo(16.6223, 17.3623, 15.3777, 17.3623, 14.6, 16.6),
+		gfx.LineTo(9.4, 11.4),
+		gfx.CubicTo(8.63771, 10.6223, 8.63771, 9.37769, 9.4, 8.6),
+		gfx.LineTo(14.0, 4.0),
 	},
 }
 
@@ -176,6 +335,29 @@ var RefreshCcw = gfx.Icon{
 	},
 }
 
+// rows-3 is a compiled vector icon.
+var Rows3 = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(21.0, 9.0),
+		gfx.LineTo(3.0, 9.0),
+		gfx.MoveTo(21.0, 15.0),
+		gfx.LineTo(3.0, 15.0),
+	},
+}
+
 // save is a compiled vector icon.
 var Save = gfx.Icon{
 	ViewBox: 24.0,
@@ -253,6 +435,40 @@ var Sigma = gfx.Icon{
 	},
 }
 
+// square-dashed is a compiled vector icon.
+var SquareDashed = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(5.0, 3.0),
+		gfx.CubicTo(3.89543, 3.0, 3.0, 3.89543, 3.0, 5.0),
+		gfx.MoveTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.MoveTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.MoveTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.MoveTo(9.0, 3.0),
+		gfx.LineTo(10.0, 3.0),
+		gfx.MoveTo(9.0, 21.0),
+		gfx.LineTo(10.0, 21.0),
+		gfx.MoveTo(14.0, 3.0),
+		gfx.LineTo(15.0, 3.0),
+		gfx.MoveTo(14.0, 21.0),
+		gfx.LineTo(15.0, 21.0),
+		gfx.MoveTo(3.0, 9.0),
+		gfx.LineTo(3.0, 10.0),
+		gfx.MoveTo(21.0, 9.0),
+		gfx.LineTo(21.0, 10.0),
+		gfx.MoveTo(3.0, 14.0),
+		gfx.LineTo(3.0, 15.0),
+		gfx.MoveTo(21.0, 14.0),
+		gfx.LineTo(21.0, 15.0),
+	},
+}
+
 // undo-2 is a compiled vector icon.
 var Undo2 = gfx.Icon{
 	ViewBox: 24.0,
@@ -268,5 +484,63 @@ var Undo2 = gfx.Icon{
 		gfx.CubicTo(17.5376, 9.0, 20.0, 11.4624, 20.0, 14.5),
 		gfx.CubicTo(20.0, 17.5376, 17.5376, 20.0, 14.5, 20.0),
 		gfx.LineTo(11.0, 20.0),
+	},
+}
+
+// upload is a compiled vector icon.
+var Upload = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(12.0, 3.0),
+		gfx.LineTo(12.0, 15.0),
+		gfx.MoveTo(17.0, 8.0),
+		gfx.LineTo(12.0, 3.0),
+		gfx.LineTo(7.0, 8.0),
+		gfx.MoveTo(21.0, 15.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 15.0),
+	},
+}
+
+// wand-sparkles is a compiled vector icon.
+var WandSparkles = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(21.64, 3.64),
+		gfx.LineTo(20.36, 2.36),
+		gfx.CubicTo(20.1327, 2.13038, 19.8231, 2.00118, 19.5, 2.00118),
+		gfx.CubicTo(19.1769, 2.00118, 18.8673, 2.13038, 18.64, 2.36),
+		gfx.LineTo(2.36, 18.64),
+		gfx.CubicTo(2.13038, 18.8673, 2.00118, 19.1769, 2.00118, 19.5),
+		gfx.CubicTo(2.00118, 19.8231, 2.13038, 20.1327, 2.36, 20.36),
+		gfx.LineTo(3.64, 21.64),
+		gfx.CubicTo(3.86591, 21.8721, 4.17608, 22.0031, 4.5, 22.0031),
+		gfx.CubicTo(4.82392, 22.0031, 5.13409, 21.8721, 5.36, 21.64),
+		gfx.LineTo(21.64, 5.36),
+		gfx.CubicTo(21.8721, 5.13409, 22.0031, 4.82392, 22.0031, 4.5),
+		gfx.CubicTo(22.0031, 4.17608, 21.8721, 3.86591, 21.64, 3.64),
+		gfx.MoveTo(14.0, 7.0),
+		gfx.LineTo(17.0, 10.0),
+		gfx.MoveTo(5.0, 6.0),
+		gfx.LineTo(5.0, 10.0),
+		gfx.MoveTo(19.0, 14.0),
+		gfx.LineTo(19.0, 18.0),
+		gfx.MoveTo(10.0, 2.0),
+		gfx.LineTo(10.0, 4.0),
+		gfx.MoveTo(7.0, 8.0),
+		gfx.LineTo(3.0, 8.0),
+		gfx.MoveTo(21.0, 16.0),
+		gfx.LineTo(17.0, 16.0),
+		gfx.MoveTo(11.0, 3.0),
+		gfx.LineTo(9.0, 3.0),
 	},
 }

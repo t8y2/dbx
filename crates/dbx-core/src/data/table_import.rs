@@ -3483,6 +3483,11 @@ fn xlsx_builtin_temporal_kind(num_fmt_id: u16) -> Option<XlsxTemporalKind> {
         18..=21 | 45 | 47 => Some(XlsxTemporalKind::Time),
         22 => Some(XlsxTemporalKind::DateTime),
         46 => Some(XlsxTemporalKind::Duration),
+        // Chinese, Japanese and Korean Excel also reserve 27-36 and 50-58 (ECMA-376 Part 1, 18.8.30)
+        // and save them without a format code. 34, 35, 52, 53, 55 and 56 are left out because they
+        // are a date in some of these languages and a time in others.
+        27..=31 | 36 | 50 | 51 | 54 | 57 | 58 => Some(XlsxTemporalKind::Date),
+        32 | 33 => Some(XlsxTemporalKind::Time),
         _ => None,
     }
 }
@@ -3548,7 +3553,7 @@ fn parse_xlsx_styles(styles_xml: &str) -> Vec<XlsxCellStyle> {
                 if xml_local_name_eq(element.name().as_ref(), b"numFmt") =>
             {
                 let id = xml_attr_value(&reader, &element, b"numFmtId").and_then(|value| value.parse::<u16>().ok());
-                let format_code = xml_attr_value(&reader, &element, b"formatCode");
+                let format_code = xml_attr_value(&reader, &element, b"formatCode").filter(|code| !code.is_empty());
                 if let (Some(id), Some(format_code)) = (id, format_code) {
                     custom_formats.insert(id, format_code);
                 }
@@ -3565,12 +3570,10 @@ fn parse_xlsx_styles(styles_xml: &str) -> Vec<XlsxCellStyle> {
                 let num_fmt_id =
                     xml_attr_value(&reader, &element, b"numFmtId").and_then(|value| value.parse::<u16>().ok());
                 let custom_format_code = num_fmt_id.and_then(|id| custom_formats.get(&id).map(String::as_str));
-                let temporal_kind = num_fmt_id.and_then(|id| {
-                    custom_formats
-                        .get(&id)
-                        .and_then(|code| xlsx_temporal_kind_from_format_code(code))
-                        .or_else(|| xlsx_builtin_temporal_kind(id))
-                });
+                let temporal_kind = match custom_format_code {
+                    Some(code) => xlsx_temporal_kind_from_format_code(code),
+                    None => num_fmt_id.and_then(xlsx_builtin_temporal_kind),
+                };
                 styles.push(XlsxCellStyle {
                     temporal_kind,
                     number_format: if temporal_kind.is_none() {
@@ -10943,7 +10946,7 @@ mod tests {
   <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="13">
+  <cellXfs count="17">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
@@ -10957,6 +10960,10 @@ mod tests {
     <xf numFmtId="173" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="174" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="175" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="31" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="57" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="58" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="32" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
   </styleSheet>"##,
@@ -11915,6 +11922,61 @@ second</t></si>
         assert_eq!(preview.rows, parsed.rows);
         assert_eq!(streamed_rows, parsed.rows);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn xlsx_east_asian_builtin_date_formats_import_as_dates() {
+        for (date1904, day) in [(false, 45996.0), (true, 44534.0)] {
+            let path = std::env::temp_dir().join(format!("dbx-east-asian-dates-{}.xlsx", uuid::Uuid::new_v4()));
+            let sheet = build_styled_test_xlsx(
+                date1904,
+                &[("A2", 13, day), ("B2", 14, day), ("C2", 15, day), ("D2", 16, 0.5625)],
+            );
+            std::fs::write(&path, sheet).unwrap();
+            let path_text = path.to_string_lossy();
+            let options = TableImportParseOptions { title_row: Some(0), ..TableImportParseOptions::default() };
+            let expected = serde_json::json!([["2025-12-05", "2025-12-05", "2025-12-05", "13:30:00"]]);
+
+            let (preview, _) = parse_xlsx_preview_file_with_options(&path_text, &options, 10).unwrap();
+            assert_eq!(serde_json::json!(preview.rows), expected, "preview, date1904 {date1904}");
+
+            let text_columns = preview.columns.iter().cloned().collect::<HashSet<_>>();
+            for text_columns in [HashSet::new(), text_columns] {
+                let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+                stream_xlsx_rows_to_channel(&path_text, &options, 500, None, text_columns, false, sender).unwrap();
+                let mut streamed = Vec::new();
+                while let Some(message) = receiver.blocking_recv() {
+                    if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                        streamed.extend(rows);
+                    }
+                }
+                assert_eq!(serde_json::json!(streamed), expected, "stream, date1904 {date1904}");
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn xlsx_builtin_date_ids_yield_to_the_format_code_of_the_workbook() {
+        let kind = |id: u16, num_fmts: &str| {
+            let xml = format!(
+                r#"<styleSheet><numFmts>{num_fmts}</numFmts><cellXfs><xf numFmtId="{id}"/></cellXfs></styleSheet>"#
+            );
+            parse_xlsx_styles(&xml)[0].temporal_kind
+        };
+        for id in [27, 28, 29, 30, 31, 36, 50, 51, 54, 57, 58] {
+            assert_eq!(kind(id, ""), Some(XlsxTemporalKind::Date), "id {id}");
+        }
+        for id in [32, 33] {
+            assert_eq!(kind(id, ""), Some(XlsxTemporalKind::Time), "id {id}");
+        }
+        // A date or a time depending on the language, and the plain number formats around them.
+        for id in [34, 35, 52, 53, 55, 56, 26, 37, 49, 59] {
+            assert_eq!(kind(id, ""), None, "id {id}");
+        }
+        assert_eq!(kind(50, r#"<numFmt numFmtId="50" formatCode="0.000"/>"#), None);
+        assert_eq!(kind(50, r#"<numFmt numFmtId="50" formatCode="h:mm"/>"#), Some(XlsxTemporalKind::Time));
+        assert_eq!(kind(14, r#"<numFmt numFmtId="14" formatCode=""/>"#), Some(XlsxTemporalKind::Date));
     }
 
     #[test]

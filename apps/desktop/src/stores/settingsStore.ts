@@ -1237,6 +1237,7 @@ export interface EditorSettings {
   tableOpenSortMode: "none" | "database" | "local";
   tableDatabaseSortDirection: "asc" | "desc";
   tableLocalSortDirection: "asc" | "desc";
+  mysqlQueryAutoPagination: boolean;
   queryResultMaxRowsEnabled: boolean;
   queryResultMaxRows: number;
   externalSqlEditorMaxMb: number;
@@ -1744,6 +1745,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tableOpenSortMode: "none",
   tableDatabaseSortDirection: "asc",
   tableLocalSortDirection: "asc",
+  mysqlQueryAutoPagination: true,
   queryResultMaxRowsEnabled: true,
   queryResultMaxRows: DEFAULT_QUERY_RESULT_MAX_ROWS,
   externalSqlEditorMaxMb: 64,
@@ -2620,6 +2622,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tableOpenSortMode: settings.tableOpenSortMode === "database" || settings.tableOpenSortMode === "local" ? settings.tableOpenSortMode : "none",
     tableDatabaseSortDirection: settings.tableDatabaseSortDirection === "desc" ? "desc" : "asc",
     tableLocalSortDirection: settings.tableLocalSortDirection === "desc" ? "desc" : "asc",
+    mysqlQueryAutoPagination: settings.mysqlQueryAutoPagination !== false,
     queryResultMaxRowsEnabled: settings.queryResultMaxRowsEnabled !== false,
     queryResultMaxRows: normalizeQueryResultMaxRows(settings.queryResultMaxRows),
     externalSqlEditorMaxMb: normalizeExternalSqlEditorMaxMb(settings.externalSqlEditorMaxMb),
@@ -3725,6 +3728,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tableOpenSortMode !== undefined) editorSettings.value.tableOpenSortMode = partial.tableOpenSortMode === "database" || partial.tableOpenSortMode === "local" ? partial.tableOpenSortMode : "none";
     if (partial.tableDatabaseSortDirection !== undefined) editorSettings.value.tableDatabaseSortDirection = partial.tableDatabaseSortDirection === "desc" ? "desc" : "asc";
     if (partial.tableLocalSortDirection !== undefined) editorSettings.value.tableLocalSortDirection = partial.tableLocalSortDirection === "desc" ? "desc" : "asc";
+    if (partial.mysqlQueryAutoPagination !== undefined) editorSettings.value.mysqlQueryAutoPagination = Boolean(partial.mysqlQueryAutoPagination);
     if (partial.queryResultMaxRowsEnabled !== undefined) editorSettings.value.queryResultMaxRowsEnabled = Boolean(partial.queryResultMaxRowsEnabled);
     if (partial.queryResultMaxRows !== undefined) editorSettings.value.queryResultMaxRows = normalizeQueryResultMaxRows(partial.queryResultMaxRows, editorSettings.value.queryResultMaxRows);
     if (partial.externalSqlEditorMaxMb !== undefined) editorSettings.value.externalSqlEditorMaxMb = normalizeExternalSqlEditorMaxMb(partial.externalSqlEditorMaxMb);

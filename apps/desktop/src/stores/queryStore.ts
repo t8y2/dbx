@@ -9600,9 +9600,16 @@ export const useQueryStore = defineStore("query", () => {
           : undefined;
       const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, appliedQueryResultMaxRowsOverride)) : undefined;
 
+      // 原生MySQL单条读查询可保留原文。显式翻页、排序和追加仍按各自的执行计划取数。
+      let runOriginalMysqlQuery = false;
+      if (tab.mode === "query" && conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && settingsStore.editorSettings.mysqlQueryAutoPagination === false && !options?.pagination && !options?.appendResult && !options?.querySort && !options?.resultSortedSql) {
+        const assessment = classifySqlRisk(sqlToExecute, { dialect: effectiveDbType });
+        runOriginalMysqlQuery = assessment.risk === "read" && assessment.statements.length === 1 && assessment.statements[0]?.firstKeyword === "select";
+      }
+
       // An implicit T-SQL batch uses the regular query limit. A leading USE
       // script can paginate its separately identified final SELECT.
-      if (tab.mode === "query" && !implicitSqlServerBatch) {
+      if (tab.mode === "query" && !implicitSqlServerBatch && !runOriginalMysqlQuery) {
         sqlBeforeEditableRewrite = sqlToExecute;
         const prepareStatement = (statement: string) => prepareEditableQueryExecution(tab, statement, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
         const sameOracleTarget = effectiveDbType === "oracle" && executionConnectionId === tab.connectionId && targetDatabase === tab.database && targetSchema === tab.schema && executionCatalog === tab.catalog;

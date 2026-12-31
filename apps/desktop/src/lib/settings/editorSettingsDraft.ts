@@ -137,6 +137,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tableOpenSortMode",
   "tableDatabaseSortDirection",
   "tableLocalSortDirection",
+  "mysqlQueryAutoPagination",
   "queryResultMaxRowsEnabled",
   "queryResultMaxRows",
   "externalSqlEditorMaxMb",

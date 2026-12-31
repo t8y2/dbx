@@ -421,6 +421,20 @@ impl<'a> FromSql<'a> for PgNumeric {
 }
 
 fn decode_pg_numeric_bytes(raw: &[u8]) -> Option<String> {
+    decode_pg_numeric_binary(raw).or_else(|| {
+        // 部分兼容库在二进制结果中返回十进制文本。仅接受完整数值，不经浮点转换，以保留精度和末尾零。
+        let text = std::str::from_utf8(raw).ok()?;
+        let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        let valid = match unsigned.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && !fraction.is_empty() && digits(fraction),
+            None => !unsigned.is_empty() && digits(unsigned),
+        };
+        valid.then(|| normalize_pg_numeric_text(text))
+    })
+}
+
+fn decode_pg_numeric_binary(raw: &[u8]) -> Option<String> {
     const POSITIVE: u16 = 0x0000;
     const NEGATIVE: u16 = 0x4000;
     const NAN: u16 = 0xC000;

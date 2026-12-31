@@ -352,7 +352,7 @@ test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed m
   );
 });
 
-test.each(["role.startsWith('a')", "role != null and enabled"])("does not execute or drop an unsupported MyBatis predicate: %s", async (test) => {
+test.each(["role.startsWith('a')", "role != null and enabled", "role == 'A'", "role == 1", "role != true"])("does not execute or drop an unsupported MyBatis predicate: %s", async (test) => {
   const config = connection();
   const sql = `<select id="s">SELECT * FROM users <where><choose><when test="${test}">active = 1</when><otherwise>active = 0</otherwise></choose></where></select>`;
   const tab = { id: "source", connectionId: config.id, database: "app", title: "SQL", sql, mode: "query" };

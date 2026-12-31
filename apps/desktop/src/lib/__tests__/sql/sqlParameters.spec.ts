@@ -2177,6 +2177,17 @@ describe("MyBatis SELECT with a conditional WHERE", () => {
     expect(hasUnsupportedMyBatisChoice(sql.replace("status = 1", "status < 2"), { databaseType })).toBe(false);
   });
 
+  it("distinguishes a quoted string from an OGNL character and rejects coercion", () => {
+    const options = { databaseType: "mysql" as const };
+    expect(hasUnsupportedMyBatisChoice(sql.replace("'admin'", "'A'"), options)).toBe(true);
+    const text = sql.replace(`test="role == 'admin'"`, `test='role == "A"'`);
+    expect(substituteSqlParameters(text, { role: { kind: "string", value: "A" } }, options)).toContain("WHERE status IN (0, 1)");
+    for (const kind of ["number", "boolean", "raw"] as const) {
+      const values = { role: { kind, value: kind === "boolean" ? "true" : "1" } };
+      expect(substituteSqlParameters(sql, values, options)).toBe(sql);
+    }
+  });
+
   it("does not unwrap disabled, incomplete, unsupported or multi-statement mappings", () => {
     expect(substituteSqlParameters(sql, {}, { enabledSyntaxes: [] })).toBe(sql);
     for (const input of [

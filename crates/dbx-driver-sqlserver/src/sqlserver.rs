@@ -7006,7 +7006,7 @@ mod tests {
         assert_eq!(single.affected_rows, 13);
         assert_eq!(super::execute_batch(&mut client, write).await.unwrap()[0].affected_rows, 17);
 
-        // 固定查询传输方式，让两次行响应只对应实际写入，排除首次版本探测。
+        // 固定查询传输方式，让行响应只对应实际写入，排除首次版本探测。
         client.query_transport = super::SqlServerQueryTransport::Rpc;
         for (write, single_count, batch_count) in [
             ("DECLARE @id INT = 1\nUPDATE dbo.dest SET output = @id WHERE id = @id", 31, 37),
@@ -7358,6 +7358,8 @@ mod tests {
             "INSERT INTO dbo.output SELECT id output FROM dbo.source",
             "INSERT INTO output (id) VALUES (1)",
             "INSERT INTO dest OUTPUT inserted.output INTO @audit VALUES (1)",
+            "INSERT INTO dbo /* 表名 */ . output OUTPUT inserted /* 列名 */ . output INTO @audit VALUES (1)",
+            "DELETE TOP (1) FROM output WHERE output > 0",
             "INSERT INTO dest OUTPUT inserted.id AS output INTO dbo.output SELECT id AS output FROM src",
             "INSERT INTO dest OUTPUT inserted.id INTO @audit SELECT output FROM dbo.output",
             "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2",
@@ -7371,6 +7373,10 @@ mod tests {
             "INSERT INTO dbo.output (id) OUTPUT inserted.output INTO @audit OUTPUT inserted.id VALUES (1)",
             "INSERT INTO [output] OUTPUT inserted.id AS output SELECT id AS output FROM src",
             "DELETE FROM dbo.output OUTPUT deleted.output WHERE id = 1",
+            "DELETE TOP (1) FROM [output] OUTPUT deleted.output",
+            "UPDATE dest SET output = COALESCE(output, 0) /* 赋值 */ OUTPUT inserted.id",
+            "MERGE dest USING src ON dest.id = src.id WHEN MATCHED THEN DELETE OUTPUT deleted.id",
+            "MERGE dest USING src ON dest.id = src.id WHEN NOT MATCHED THEN INSERT (id) VALUES (src.id) OUTPUT inserted.id",
             "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2 OUTPUT inserted.id",
             "UPDATE dbo.dest SET output = 2; DELETE FROM dbo.dest OUTPUT deleted.id",
         ] {

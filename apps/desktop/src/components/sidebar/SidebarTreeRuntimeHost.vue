@@ -9045,6 +9045,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
   // 5. Redis DB / Mongo DB
   if (currentDatabaseType() === "hbase" && node.type === "group-tables") {
+    appendTableVGroupContainerItems(node, items);
     if (canCreateTable.value) {
       items.push(createTableMenuItem());
     }

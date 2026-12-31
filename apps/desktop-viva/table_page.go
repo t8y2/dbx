@@ -20,6 +20,8 @@ type tablePage struct {
 	stale  bool       // the table was changed since
 	where  conditionField
 	order  conditionField
+	filter filterBuilder
+	sort   sortBuilder
 	// query is what the rows on screen were read with.
 	query  tableQuery
 	shown  *tableInfo // what the result area was told of the table
@@ -45,6 +47,8 @@ func (tab *queryTab) showTable(object objectRequest) {
 	page := &tablePage{tab: tab, object: object}
 	page.where.init(page, whereCondition)
 	page.order.init(page, orderCondition)
+	page.filter = filterBuilder{table: page, lists: lists{font: 12}}
+	page.sort = sortBuilder{table: page, lists: lists{font: 12}}
 	page.split.Ratio, page.room = 0.5, narrowBar
 	tab.output, tab.table = true, page
 	tab.results.init(tab) // tables have a page size of their own
@@ -184,24 +188,31 @@ func (t *tablePage) refresh() {
 func (t *tablePage) sortBy(by *columnSort) {
 	order := ""
 	if by != nil {
-		order = t.info.Names[by.column].Quoted + " ASC"
-		if by.descending {
-			order = t.info.Names[by.column].Quoted + " DESC"
-		}
+		order = t.info.order(by)
 	}
 	t.order.set(order)
 	t.read(tableQuery{t.query.Where, order}, t.firstPage(), false, nil)
 }
 
 // sorted is the column the rows are ordered by, when it is one.
-func (t *tablePage) sorted() *columnSort {
-	column, direction := strings.TrimSpace(t.query.OrderBy), ""
+func (t *tablePage) sorted() *columnSort { return t.info.orderedBy(t.query.OrderBy) }
+
+// order is a column in ORDER BY, and orderedBy the column that is there, if it is one.
+func (info *tableInfo) order(by *columnSort) string {
+	if by.descending {
+		return info.Names[by.column].Quoted + " DESC"
+	}
+	return info.Names[by.column].Quoted + " ASC"
+}
+
+func (info *tableInfo) orderedBy(term string) *columnSort {
+	column, direction := strings.TrimSpace(term), ""
 	if at := strings.LastIndexByte(column, ' '); at > 0 {
 		if word := strings.ToUpper(column[at+1:]); word == "ASC" || word == "DESC" {
 			column, direction = strings.TrimSpace(column[:at]), word
 		}
 	}
-	for i, name := range t.info.Names {
+	for i, name := range info.Names {
 		if column == name.Quoted || strings.EqualFold(column, name.Plain) {
 			return &columnSort{column: i, descending: direction == "DESC"}
 		}

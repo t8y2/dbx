@@ -161,7 +161,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			s.structureChoice(name("type"), "Type", kind, "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range indexTypes {
 					ui.KeyInt(i)
-					if s.structureItem(option, ink, option == kind) {
+					if s.lists.listItem(option, ink, option == kind) {
 						index.Type = option
 					}
 				}
@@ -199,15 +199,18 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			case index.Dropped:
 				label = "Restore"
 			}
-			button := ui.ButtonBase(label).Height(structureControl).PadX(8).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(s.saving)
-			button.Children(func() {
-				ui.Icon(icon).Size(14, 14).Color(ink)
-				ui.Text(label).FontSize(11).Weight(gfx.WeightMedium)
-			})
-			if button.Clicked() {
+			if s.rowCommand(label, icon).Clicked() {
 				ui.After(func() { s.dropIndex(index) })
 			}
 		})
+	})
+}
+
+// rowCommand is a button of a row with a word.
+func (s *tableStructure) rowCommand(label string, icon gfx.Icon) ui.Box {
+	return ui.ButtonBase(label).Height(structureControl).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(s.saving).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(ink)
+		ui.Text(label).FontSize(11).Weight(gfx.WeightMedium)
 	})
 }
 
@@ -222,14 +225,14 @@ func (s *tableStructure) declarePicker(name, label string, chosen []string, togg
 		toggled := ""
 		ui.Column().FillWidth().Children(func() {
 			ui.Column().FillWidth().Pad(10).Gap(8).Children(func() {
-				ui.TextField(&s.query, "Search columns...", "Search columns...").Icon(lucide.Search).FillWidth().Height(32).FontSize(12).AutoFocus()
+				ui.TextField(&s.lists.query, "Search columns...", "Search columns...").Icon(lucide.Search).FillWidth().Height(32).FontSize(12).AutoFocus()
 				ui.Row().FillWidth().Children(func() {
 					ui.Text(fmt.Sprintf("%d columns selected", len(chosen))).FontSize(11).Color(mutedInk).Basis(0).Grow(1)
 					ui.Text("Type").FontSize(11).Color(mutedInk)
 				})
 			})
 			rule()
-			search := strings.ToLower(strings.TrimSpace(s.query.Text()))
+			search := strings.ToLower(strings.TrimSpace(s.lists.query.Text()))
 			types := map[string]string{}
 			var others []string
 			for _, c := range s.columns {

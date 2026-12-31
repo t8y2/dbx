@@ -67,6 +67,7 @@ pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<
         "table.structure" => with(params, |request| session.table_structure(request)),
         "table.planChange" => with(params, |draft| session.plan_table_change(draft)),
         "table.alter" => with(params, |request| session.alter_table(request)),
+        "table.filter" => with(params, |request| session.table_filter(request)),
         "table.values" => with(params, |request| session.table_values(request)),
         _ => Err(format!("Unknown DBX method: {method}")),
     }

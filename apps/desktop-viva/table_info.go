@@ -235,6 +235,11 @@ func (d *tableDrawer) declare(t *tablePage) {
 	}
 	d.declareTabs(t)
 	d.declareSearch(t)
+	d.declareLoaded(t)
+}
+
+// declareLoaded shows the open part, or that it is not here.
+func (d *tableDrawer) declareLoaded(t *tablePage) {
 	part := &d.parts[d.tab]
 	ui.KeyInt(int(d.tab))
 	switch {

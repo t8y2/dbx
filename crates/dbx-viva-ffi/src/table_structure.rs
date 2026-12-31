@@ -8,16 +8,16 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use dbx_core::connection::AppState;
-use dbx_core::db::{ColumnInfo, IndexInfo};
+use dbx_core::db::{ColumnInfo, ForeignKeyInfo, IndexInfo};
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query::execute_statements_with_transaction_option;
 use dbx_core::schema::{
-    get_columns_core, get_table_comment_core, get_table_owner_core, list_data_types_core, list_indexes_core,
-    list_invalid_indexes_core, table_partition_status_core,
+    get_columns_core, get_table_comment_core, get_table_owner_core, list_data_types_core, list_foreign_keys_core,
+    list_indexes_core, list_invalid_indexes_core, table_partition_status_core,
 };
 use dbx_core::table_structure_sql::{
-    ColumnExtra, ColumnIdentity, EditableStructureColumn, EditableStructureIndex, TableStructureSqlOptions,
-    TableStructureSqlResult, build_table_structure_change_sql_plan,
+    ColumnExtra, ColumnIdentity, EditableStructureColumn, EditableStructureForeignKey, EditableStructureIndex,
+    TableStructureSqlOptions, TableStructureSqlResult, build_table_structure_change_sql_plan,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -28,9 +28,11 @@ use crate::session::{Session, Target, configured};
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Structure {
     columns: Vec<EditableStructureColumn>,
     indexes: Vec<EditableStructureIndex>,
+    foreign_keys: Vec<EditableStructureForeignKey>,
     comment: String,
     owner: Option<String>,
     types: Vec<DataType>,
@@ -55,6 +57,7 @@ pub(crate) struct Draft {
     object: ObjectRequest,
     columns: Vec<EditableStructureColumn>,
     indexes: Vec<EditableStructureIndex>,
+    foreign_keys: Vec<EditableStructureForeignKey>,
     comment: String,
     original_comment: String,
     partitioned: bool,
@@ -81,6 +84,7 @@ impl Session {
             let (id, database) = (&target.connection_id, &target.database);
             let columns = get_columns_core(&state, id, database, &schema, &name).await?;
             let indexes = list_indexes_core(&state, id, database, &schema, &name).await?;
+            let foreign_keys = list_foreign_keys_core(&state, id, database, &schema, &name).await?;
             let comment = get_table_comment_core(&state, id, database, &schema, &name).await?;
             let owner = get_table_owner_core(&state, id, database, &schema, &name).await.ok().flatten();
             // Without its own list the server still takes the types everyone has.
@@ -89,6 +93,7 @@ impl Session {
             Ok(Structure {
                 columns: columns.into_iter().enumerate().map(column_draft).collect::<Result<_, _>>()?,
                 indexes: indexes.into_iter().map(index_draft).collect::<Result<_, _>>()?,
+                foreign_keys: foreign_key_drafts(foreign_keys)?,
                 comment: comment.unwrap_or_default(),
                 owner,
                 types: data_types(types),
@@ -121,6 +126,7 @@ impl Session {
                 "tableName": draft.object.name,
                 "columns": columns,
                 "indexes": draft.indexes,
+                "foreignKeys": draft.foreign_keys,
                 "tableComment": draft.comment,
                 "originalTableComment": draft.original_comment,
                 "partitioned": draft.partitioned,
@@ -222,6 +228,38 @@ fn column_draft((position, mut column): (usize, ColumnInfo)) -> Result<EditableS
         character_set: String::new(),
         collation: column.collation.unwrap_or_default(),
     })
+}
+
+/// One draft for each key: a key of several columns comes as a row for each of them.
+fn foreign_key_drafts(rows: Vec<ForeignKeyInfo>) -> Result<Vec<EditableStructureForeignKey>, String> {
+    let mut keys: Vec<ForeignKeyInfo> = Vec::new();
+    for row in rows {
+        let same = |key: &&mut ForeignKeyInfo| {
+            key.name == row.name && key.ref_schema == row.ref_schema && key.ref_table == row.ref_table
+        };
+        match keys.iter_mut().find(same) {
+            Some(key) => {
+                key.column = format!("{}, {}", key.column, row.column);
+                key.ref_column = format!("{}, {}", key.ref_column, row.ref_column);
+            }
+            None => keys.push(row),
+        }
+    }
+    let draft = |(place, key): (usize, ForeignKeyInfo)| {
+        Ok(EditableStructureForeignKey {
+            id: format!("existing:{}:{place}", key.name),
+            original: Some(converted(&key)?),
+            name: key.name,
+            column: key.column,
+            ref_schema: key.ref_schema.unwrap_or_default(),
+            ref_table: key.ref_table,
+            ref_column: key.ref_column,
+            on_update: key.on_update.unwrap_or_default(),
+            on_delete: key.on_delete.unwrap_or_default(),
+            marked_for_drop: false,
+        })
+    };
+    keys.into_iter().enumerate().map(draft).collect()
 }
 
 fn index_draft(index: IndexInfo) -> Result<EditableStructureIndex, String> {

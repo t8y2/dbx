@@ -153,8 +153,8 @@ func (s *tableStructure) follow(field ui.Box, c *columnDraft) {
 func (s *tableStructure) declareType(c *columnDraft, name string, enabled bool) {
 	base, _ := splitType(c.DataType)
 	s.structureChoice(name, "Type", base, "Select or type...", 1, structureInk(c.DataType), enabled, ui.PopoverSpec{Width: 240, Align: ui.Start, Padding: 4}, func() {
-		field := ui.TextField(&s.query, "Type", "Select or type...").Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
-		typed := strings.TrimSpace(s.query.Text())
+		field := ui.TextField(&s.lists.query, "Type", "Select or type...").Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
+		typed := strings.TrimSpace(s.lists.query.Text())
 		search, chosen, first := strings.ToLower(typed), "", ""
 		ui.Scroll().FillWidth().MaxHeight(260).MarginTop(4).Children(func() {
 			for i := range s.was.Types {
@@ -166,7 +166,7 @@ func (s *tableStructure) declareType(c *columnDraft, name string, enabled bool) 
 					first = option
 				}
 				ui.KeyInt(i)
-				if s.structureItem(option, structureInk(option), option == base) {
+				if s.lists.listItem(option, structureInk(option), option == base) {
 					chosen = option
 				}
 			}
@@ -175,13 +175,13 @@ func (s *tableStructure) declareType(c *columnDraft, name string, enabled bool) 
 					first = typed
 				}
 				ui.KeyInt(len(s.was.Types))
-				if s.structureItem(typed, structureInk(typed), false) {
+				if s.lists.listItem(typed, structureInk(typed), false) {
 					chosen = typed
 				}
 			}
 		})
 		if field.Submitted() && search != "" {
-			chosen, s.open = first, ""
+			chosen, s.lists.open = first, ""
 		}
 		if chosen != "" {
 			c.setType(s, chosen)
@@ -202,14 +202,14 @@ func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled boo
 	}
 	s.follow(field, c)
 	button := structureIcon("Default value presets", lucide.ChevronDown, enabled)
-	s.declareList(button, name, ui.PopoverSpec{Width: 190, Align: ui.End, Padding: 4}, func() {
+	s.lists.declareList(button, name, ui.PopoverSpec{Width: 190, Align: ui.End, Padding: 4}, func() {
 		for i, preset := range defaultPresets {
 			ui.KeyInt(i)
 			color := mutedInk
 			if preset[1] != "" {
 				color = structureInk(preset[1])
 			}
-			if s.structureItem(preset[0], color, preset[0] == c.Default) {
+			if s.lists.listItem(preset[0], color, preset[0] == c.Default) {
 				c.Default = preset[0]
 			}
 		}
@@ -219,7 +219,7 @@ func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled boo
 func (s *tableStructure) declareComments(c *columnDraft, name string, enabled bool) {
 	s.follow(structureField(&c.Comment, "Comment", "", enabled), c)
 	button := structureIcon("Edit comment", lucide.Maximize2, enabled)
-	s.declareList(button, name, ui.PopoverSpec{Width: 420, Align: ui.End, Padding: 10}, func() {
+	s.lists.declareList(button, name, ui.PopoverSpec{Width: 420, Align: ui.End, Padding: 10}, func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text("Edit comment").FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 			ui.Text(c.Name).FontSize(11).Mono().Color(mutedInk).MaxWidth(176).Ellipsis()
@@ -240,7 +240,7 @@ func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bo
 		s.structureChoice(name, "Extended", label, "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 			for i, kind := range identityKinds {
 				ui.KeyInt(i)
-				if s.structureItem(kind.label, ink, kind.generation == generation) {
+				if s.lists.listItem(kind.label, ink, kind.generation == generation) {
 					c.setIdentity(kind.generation)
 				}
 			}

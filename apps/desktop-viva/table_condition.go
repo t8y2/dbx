@@ -259,7 +259,12 @@ func (c *conditionField) declare() {
 		label = orderInk
 	}
 	ui.Key(c.name())
-	ui.Row().Fill().PadX(8).Gap(4).Items(ui.Center).Children(func() {
+	ui.Row().Fill().PadX(4).Gap(4).Items(ui.Center).Children(func() {
+		if c.kind == whereCondition {
+			c.table.filter.declareButton()
+		} else {
+			c.table.sort.declareButton()
+		}
 		ui.Text(c.name()).FontSize(14).Mono().Weight(gfx.WeightSemibold).Color(label).Shrink(0)
 		field := ui.TextFieldBase(&c.input, c.name(), "").Basis(0).Grow(1).Height(24).PadX(2).FontSize(14).Mono().OnKey(c.keys).
 			DrawOver(func(d *ui.DrawContext) { c.bounds = d.Rect })

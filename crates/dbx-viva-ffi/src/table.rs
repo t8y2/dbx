@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use crate::editor::applied_name;
 use crate::query::{query_error, statement_error};
 use crate::session::{Session, Target, configured};
+use crate::table_filter::filter_modes;
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
 /// The most bytes a page may have before the core stops reading it.
@@ -40,7 +41,7 @@ const PREVIEW_BYTES_PER_CHARACTER: usize = 6;
 
 /// A table as the page keeps it. It comes back with every request, and `grid.save`
 /// takes it as the table to write to.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Table {
     database: String,
@@ -67,6 +68,8 @@ pub(crate) struct TablePage {
     names: Vec<ColumnName>,
     /// What quotes a name here.
     quote: String,
+    /// The ways the filter builder can compare.
+    filters: Vec<DataGridContextFilterMode>,
 }
 
 /// How a column is written in a statement.
@@ -163,7 +166,7 @@ impl Session {
             };
             let editability =
                 json!({ "editable": addressed, "analysis": { "selectStar": true, "multiSource": false } });
-            Ok(TablePage { editability, addressed, table, indexes, names, quote })
+            Ok(TablePage { editability, addressed, table, indexes, names, quote, filters: filter_modes(database_type) })
         })
     }
 
@@ -449,10 +452,23 @@ fn mysql_value_is_long(data_type: &str, size: usize) -> bool {
     }
 }
 
+/// What the statements of the grid need to know of a column.
+pub(crate) fn column_details(table: &Table, name: &str) -> Option<DataGridColumnInfo> {
+    let column = table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name))?;
+    Some(DataGridColumnInfo {
+        name: column.name.clone(),
+        data_type: column.data_type.clone(),
+        is_nullable: column.is_nullable,
+        is_primary_key: column.is_primary_key,
+        column_default: column.column_default.clone(),
+        extra: column.extra.clone(),
+        collation: column.collation.clone(),
+    })
+}
+
 /// The condition that finds a row by its key.
 fn key_condition(database_type: DatabaseType, table: &Table, key: Vec<Value>) -> Result<String, String> {
     let conditions = table.primary_keys.iter().zip(key).map(|(name, value)| {
-        let column = table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name));
         let condition = build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
             database_type: Some(database_type),
             identifier_quote: None,
@@ -462,15 +478,7 @@ fn key_condition(database_type: DatabaseType, table: &Table, key: Vec<Value>) ->
             value,
             values: Vec::new(),
             end_value: None,
-            column_info: column.map(|column| DataGridColumnInfo {
-                name: column.name.clone(),
-                data_type: column.data_type.clone(),
-                is_nullable: column.is_nullable,
-                is_primary_key: column.is_primary_key,
-                column_default: column.column_default.clone(),
-                extra: column.extra.clone(),
-                collation: column.collation.clone(),
-            }),
+            column_info: column_details(table, name),
         });
         condition.map(|condition| format!("({condition})"))
     });

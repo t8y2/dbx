@@ -9,11 +9,16 @@ import (
 // tableInfo is what table.open tells of a table; see TablePage in table.rs.
 type tableInfo struct {
 	resultSource
-	Names []struct {
-		Plain  string `json:"plain"`
-		Quoted string `json:"quoted"`
-	} `json:"names"`
-	Quote string `json:"quote"`
+	Names   []columnName `json:"names"`
+	Quote   string       `json:"quote"`
+	Filters []string     `json:"filters"`
+}
+
+// columnName is how a column is written in a statement: quoted only when it has to be,
+// and always.
+type columnName struct {
+	Plain  string `json:"plain"`
+	Quoted string `json:"quoted"`
 }
 
 // rowsOfTable is what a page of a table has besides its rows.

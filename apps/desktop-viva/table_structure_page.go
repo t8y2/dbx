@@ -133,40 +133,57 @@ func structureField(text *string, label, placeholder string, enabled bool) ui.Bo
 	return field
 }
 
-// declareBar chooses between the columns and the indexes, searches them and adds to
-// them.
+var structureTabs = [...]struct {
+	label string
+	add   string // the button that adds one, "" for what can only be looked at
+	hint  string // for its search
+}{
+	structureColumns:     {"Columns", "Add Column", "Search column"},
+	structureIndexes:     {"Indexes", "Add Index", "Search index"},
+	structureForeignKeys: {"Foreign Keys", "Add Foreign Key", ""},
+	structureConstraints: {"Constraints", "", ""},
+	structureTriggers:    {"Triggers", "", ""},
+	structureDDL:         {"DDL", "", ""},
+}
+
+var structureTabOrder = []structureTab{structureDDL, structureColumns, structureIndexes, structureForeignKeys, structureConstraints, structureTriggers}
+
+// declareBar chooses what of the table is shown, searches it and adds to it.
 func (s *tableStructure) declareBar() {
-	add, hint := "Add Column", "Search column"
-	if s.tab == structureIndexes {
-		add, hint = "Add Index", "Search index"
-	}
 	ui.Row().FillWidth().Height(42).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
-			for tab, label := range []string{structureColumns: "Columns", structureIndexes: "Indexes"} {
+			for _, tab := range structureTabOrder {
+				about := structureTabs[tab]
 				color := ink.WithAlpha(0.6)
-				button := ui.ButtonBase(label).FillHeight().PadX(7).Radius(5).Focus(focusLook())
-				if s.tab == structureTab(tab) {
+				button := ui.ButtonBase(about.label).FillHeight().PadX(7).Radius(5).Focus(focusLook())
+				if s.tab == tab {
 					color = ink
 					button.Background(raised)
 				}
-				button.Children(func() { ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
+				button.Children(func() { ui.Text(about.label).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
 				if button.Clicked() {
-					s.tab, s.open = structureTab(tab), ""
+					s.tab, s.lists.open = tab, ""
 					s.search.SetText("")
 				}
 			}
 		})
 		ui.Row().Basis(0).Grow(1)
-		ui.Row().Size(160, structureControl).PadX(8).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
-			ui.Icon(lucide.Search).Size(12, 12).Color(mutedInk)
-			ui.TextFieldBase(&s.search, hint, hint).Basis(0).Grow(1).FontSize(11)
-		})
-		if structureButton(add, lucide.Plus, s.was != nil && !s.saving).Clicked() {
+		about := structureTabs[s.tab]
+		if about.hint != "" {
+			ui.Row().Size(160, structureControl).PadX(8).Gap(6).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
+				ui.Icon(lucide.Search).Size(12, 12).Color(mutedInk)
+				ui.TextFieldBase(&s.search, about.hint, about.hint).Basis(0).Grow(1).FontSize(11)
+			})
+		}
+		if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving).Clicked() {
 			s.search.SetText("")
-			if s.tab == structureColumns {
+			switch s.tab {
+			case structureColumns:
 				s.addColumn()
-			} else {
+			case structureIndexes:
 				s.addIndex()
+			case structureForeignKeys:
+				s.addForeignKey()
 			}
 		}
 	})
@@ -181,9 +198,25 @@ func (s *tableStructure) declareTab() {
 		ui.Column().FillWidth().Basis(0).Grow(1).Center().Children(func() { ui.Spinner().Size(16, 16).Color(mutedInk) })
 	case s.tab == structureColumns:
 		s.declareColumns()
-	default:
+	case s.tab == structureIndexes:
 		s.declareIndexes()
+	case s.tab == structureForeignKeys:
+		s.declareForeignKeys()
+	case s.tab == structureConstraints:
+		s.declareSeen(constraintsTab)
+	case s.tab == structureTriggers:
+		s.declareSeen(triggersTab)
+	case s.tab == structureDDL:
+		s.declareSeen(ddlTab)
 	}
+}
+
+// declareSeen shows what cannot be changed here, as the drawer beside the rows does.
+func (s *tableStructure) declareSeen(tab infoTab) {
+	drawer := &s.page.drawer
+	drawer.tab = tab
+	drawer.read(s.page, tab)
+	drawer.declareLoaded(s.page)
 }
 
 // structureColumn is a column of one of the page's two tables.
@@ -289,41 +322,7 @@ func (s *tableStructure) structureChoice(name, label, text, hint string, chosen 
 		}
 		ui.Icon(lucide.ChevronDown).Size(14, 14).Color(faint(mutedInk, enabled))
 	})
-	s.declareList(button, name, list, body)
-}
-
-// declareList has button open and close the list of the cell called name.
-func (s *tableStructure) declareList(button ui.Box, name string, list ui.PopoverSpec, body func()) {
-	open := s.open == name
-	if button.Clicked() {
-		s.query.SetText("")
-		if open = !open; open {
-			s.open = name
-		}
-	}
-	list.Instant, list.Radius, list.Offset = true, 6, 4
-	ui.Popover(button, &open, list, body)
-	if !open && s.open == name {
-		s.open = ""
-	}
-}
-
-// structureItem is a row of a list. It reports that it was chosen, which closes the list.
-func (s *tableStructure) structureItem(text string, color gfx.Color, chosen bool) bool {
-	item := ui.ButtonBase(text).FillWidth().Height(28).Shrink(0).PadX(8).Gap(8).Radius(4).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(accent))
-	item.Children(func() {
-		ui.Row().Size(14, 14).Shrink(0).Children(func() {
-			if chosen {
-				ui.Icon(lucide.Check).Size(14, 14).Color(ink)
-			}
-		})
-		ui.Text(text).FontSize(11).Color(color).Ellipsis()
-	})
-	if item.Clicked() {
-		s.open = ""
-		return true
-	}
-	return false
+	s.lists.declareList(button, name, list, body)
 }
 
 // planHeight is how high the statements are, with the lines that are wrapped.

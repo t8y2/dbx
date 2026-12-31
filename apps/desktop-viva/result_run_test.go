@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unsafe"
 )
@@ -11,6 +12,7 @@ import (
 // recordedCore answers each method with a fixed result and keeps what it was asked.
 type recordedCore struct {
 	replies map[string]string
+	mutex   sync.Mutex // the calls come from several goroutines
 	calls   []recordedCall
 }
 
@@ -26,7 +28,9 @@ func (f *recordedCore) session(t *testing.T) *coreSession {
 			if err := json.Unmarshal([]byte(params), &at); err != nil {
 				t.Error(err)
 			}
+			f.mutex.Lock()
 			f.calls = append(f.calls, recordedCall{method, at})
+			f.mutex.Unlock()
 			reply := []byte(`{"result":` + f.replies[method] + `}`)
 			*size = uintptr(len(reply))
 			return unsafe.Pointer(&reply[0])

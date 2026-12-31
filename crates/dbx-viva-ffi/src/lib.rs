@@ -13,6 +13,7 @@ mod session;
 mod settings;
 mod statements;
 mod table;
+mod table_filter;
 mod table_structure;
 mod tree;
 

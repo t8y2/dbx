@@ -13,11 +13,12 @@ import (
 // columns and indexes as drafts, and the statements that make the changes. Nothing
 // happens to the table before the statements are applied.
 type tableStructure struct {
-	page    *tablePage
-	was     *structureInfo // nil until it was read
-	columns []*columnDraft
-	indexes []*indexDraft
-	comment string
+	page        *tablePage
+	was         *structureInfo // nil until it was read
+	columns     []*columnDraft
+	indexes     []*indexDraft
+	foreignKeys []*foreignKeyDraft
+	comment     string
 
 	loading, saving bool
 	reads           int    // tells the reply of the last read from one it replaced
@@ -31,12 +32,11 @@ type tableStructure struct {
 
 	tab       structureTab
 	search    ui.Field
-	made      int      // numbers the drafts
-	chosen    int      // the draft whose row is selected, by its number
-	focus     int      // the draft whose name takes the keyboard next
-	open      string   // the cell whose list is open
-	query     ui.Field // what that list is searched for
-	scrolls   [2]*ui.ScrollState
+	made      int // numbers the drafts
+	chosen    int // the draft whose row is selected, by its number
+	focus     int // the draft whose name takes the keyboard next
+	lists     lists
+	scrolls   [structureIndexes + 1]*ui.ScrollState
 	folded    bool    // the statements are out of the way
 	planWidth float32 // the room their lines have
 }
@@ -46,17 +46,22 @@ type structureTab uint8
 const (
 	structureColumns structureTab = iota
 	structureIndexes
+	structureForeignKeys
+	structureConstraints
+	structureTriggers
+	structureDDL
 )
 
 // structureInfo is what table.structure tells; see Structure in table_structure.rs.
 type structureInfo struct {
-	Columns     []*columnDraft `json:"columns"`
-	Indexes     []*indexDraft  `json:"indexes"`
-	Comment     string         `json:"comment"`
-	Owner       string         `json:"owner"`
-	Types       []dataType     `json:"types"`
-	Partitioned bool           `json:"partitioned"`
-	Foreign     bool           `json:"foreign"`
+	Columns     []*columnDraft     `json:"columns"`
+	Indexes     []*indexDraft      `json:"indexes"`
+	ForeignKeys []*foreignKeyDraft `json:"foreignKeys"`
+	Comment     string             `json:"comment"`
+	Owner       string             `json:"owner"`
+	Types       []dataType         `json:"types"`
+	Partitioned bool               `json:"partitioned"`
+	Foreign     bool               `json:"foreign"`
 }
 
 type dataType struct {
@@ -143,7 +148,7 @@ func (t *tablePage) openStructure() {
 	tab.table.open()
 }
 
-func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t} }
+func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t, lists: lists{font: 11}} }
 
 // load reads the structure of the table, and drops the drafts.
 func (s *tableStructure) load() {
@@ -168,8 +173,8 @@ func (s *tableStructure) load() {
 }
 
 func (s *tableStructure) take(info *structureInfo) {
-	s.was, s.columns, s.indexes, s.comment = info, info.Columns, info.Indexes, info.Comment
-	s.plan, s.chosen, s.open = changePlan{}, 0, ""
+	s.was, s.columns, s.indexes, s.foreignKeys, s.comment = info, info.Columns, info.Indexes, info.ForeignKeys, info.Comment
+	s.plan, s.chosen, s.lists.open = changePlan{}, 0, ""
 	for _, c := range s.columns {
 		c.number = s.number()
 		c.readLength(s)
@@ -178,6 +183,10 @@ func (s *tableStructure) take(info *structureInfo) {
 	for _, index := range s.indexes {
 		index.number, index.named = s.number(), true
 	}
+	for _, key := range s.foreignKeys {
+		key.number = s.number()
+	}
+	s.page.drawer.forget()
 	s.planned = s.draft()
 	s.showPlan()
 }
@@ -191,13 +200,14 @@ func (s *tableStructure) number() int {
 func (s *tableStructure) draft() string {
 	draft, _ := json.Marshal(struct {
 		objectRequest
-		Columns         []*columnDraft `json:"columns"`
-		Indexes         []*indexDraft  `json:"indexes"`
-		Comment         string         `json:"comment"`
-		OriginalComment string         `json:"originalComment"`
-		Partitioned     bool           `json:"partitioned"`
-		Foreign         bool           `json:"foreign"`
-	}{s.page.object, s.columns, s.indexes, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign})
+		Columns         []*columnDraft     `json:"columns"`
+		Indexes         []*indexDraft      `json:"indexes"`
+		ForeignKeys     []*foreignKeyDraft `json:"foreignKeys"`
+		Comment         string             `json:"comment"`
+		OriginalComment string             `json:"originalComment"`
+		Partitioned     bool               `json:"partitioned"`
+		Foreign         bool               `json:"foreign"`
+	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign})
 	return string(draft)
 }
 
@@ -250,6 +260,7 @@ func (s *tableStructure) changed() bool {
 func (s *tableStructure) apply(done func(applied bool)) {
 	tab, statements := s.page.tab, s.plan.Statements
 	if !s.ready() || tab.editor.safety.asking {
+		s.folded = false // what is wrong with the drafts is there
 		done(false)
 		return
 	}

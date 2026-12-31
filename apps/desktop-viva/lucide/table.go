@@ -18,7 +18,38 @@ var ChevronUp = gfx.Icon{
 	},
 }
 
-// code-xml is a compiled vector icon.
+// focus is a compiled vector icon.
+var Focus = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(15.0, 12.0),
+		gfx.CubicTo(15.0, 13.6569, 13.6569, 15.0, 12.0, 15.0),
+		gfx.CubicTo(10.3431, 15.0, 9.0, 13.6569, 9.0, 12.0),
+		gfx.CubicTo(9.0, 10.3431, 10.3431, 9.0, 12.0, 9.0),
+		gfx.CubicTo(13.6569, 9.0, 15.0, 10.3431, 15.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(3.0, 7.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.LineTo(7.0, 3.0),
+		gfx.MoveTo(17.0, 3.0),
+		gfx.LineTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.LineTo(21.0, 7.0),
+		gfx.MoveTo(21.0, 17.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(17.0, 21.0),
+		gfx.MoveTo(7.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 17.0),
+	},
+}
+
 // info is a compiled vector icon.
 var Info = gfx.Icon{
 	ViewBox: 24.0,

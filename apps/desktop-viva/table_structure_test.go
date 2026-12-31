@@ -48,3 +48,12 @@ func TestFreeIndexName(t *testing.T) {
 		t.Error(name)
 	}
 }
+
+func TestFreeKeyName(t *testing.T) {
+	if name := freeKeyName("order items", nil); name != "fk_order_items_column" {
+		t.Error(name)
+	}
+	if name := freeKeyName("t", []string{"fk_t_column", "fk_t_column_2"}); name != "fk_t_column_3" {
+		t.Error(name)
+	}
+}

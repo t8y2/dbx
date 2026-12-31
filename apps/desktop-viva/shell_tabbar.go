@@ -214,9 +214,9 @@ func drawTab(d *ui.DrawContext, shown, chosen bool, color gfx.Color) {
 }
 
 // declareTabTitle is a tab's name with its number and, for SQL that was changed, the
-// star and the slant.
+// star and the slant. So does a table whose changes were not applied.
 func declareTabTitle(tab *queryTab, size float32) {
-	changed := tab.sqlChanged()
+	changed := tab.sqlChanged() || tab.table != nil && tab.table.structure != nil && tab.table.structure.changed()
 	text := func(value string) ui.Box {
 		title := ui.Text(value).FontSize(size).Color(ink).MarginBottom(2)
 		if changed {

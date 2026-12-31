@@ -23,7 +23,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
-| The rows of a table, WHERE and ORDER BY | `table_page.go`, `table_condition.go`, `table_suggest.go`, `table_values.go` | `table.*` in `table.rs` |
+| The rows of a table, WHERE and ORDER BY | `table_page.go`, `table_condition.go`, `table_suggest.go`, `table_filter.go`, `table_sort.go`, `table_values.go` | `table.*` in `table.rs`, `table_filter.rs` |
 | What a table is made of, beside its rows | `table_info*.go`, `table_ddl.go` | `table.overview`, `tree.*` |
 | Changing a table | `table_structure*.go` | `table.structure`, `table.planChange`, `table.alter` in `table_structure.rs` |
 | Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |

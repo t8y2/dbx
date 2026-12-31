@@ -49,3 +49,13 @@ it("marks the exact production context on inactive tabs independently of connect
   expect(tab(plain).textContent).toContain("PROD");
   expect(tab(live).textContent).not.toContain("PROD");
 });
+
+it("keeps the production indicator in the compact vertical rail without expanding the title", async () => {
+  const { settings, collapsed, marked, plain, tab } = mountTabs();
+  settings.editorSettings.tabPlacement = "left";
+  collapsed.value = true;
+  await nextTick();
+  expect(tab(marked).querySelector("[data-production-marker]")?.getAttribute("aria-label")).toBe(i18n.global.t("production.title"));
+  expect(tab(marked).textContent).not.toContain("PROD");
+  expect(tab(plain).querySelector("[data-production-marker]")).toBeNull();
+});

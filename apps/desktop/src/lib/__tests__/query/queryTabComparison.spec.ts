@@ -59,3 +59,12 @@ describe("compareLoadedRows", () => {
     expect([...comparableQueryColumns(page, undefined, new Set([4]))]).toEqual([["visible", 6]]);
   });
 });
+
+it("rejects missing cells, non-finite values, unsafe integers and oversized results", () => {
+  const indexes = [0];
+  const a = result(["n"], [[1]]);
+  for (const rows of [[[]], [[NaN]], [[Number.MAX_SAFE_INTEGER + 1]], [["a".repeat(8 * 1024 * 1024 + 1)]], Array(100_000).fill([1])]) {
+    expect(compareLoadedRows(a, result(["n"], rows), indexes, indexes)).toBeUndefined();
+  }
+  expect(compareLoadedRows(a, a, indexes, indexes)).toEqual({ matched: 1, leftOnly: 0, rightOnly: 0 });
+});

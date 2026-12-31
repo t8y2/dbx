@@ -12251,6 +12251,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "มาตรฐาน (240px)",
     tabMaxWidthWide: "กว้าง (320px)",
     iconTheme: "รูปแบบไอคอนและโลโก้",
+    mainWindowTitle: "ชื่อหน้าต่างหลัก (เว้นว่างไว้เพื่อใช้ DBX)",
     iconThemeDefault: "ค่าเริ่มต้น",
     iconThemeDefaultDescription: "ใช้ไอคอนแอป DBX สี",
     iconThemeBlack: "ดำ",

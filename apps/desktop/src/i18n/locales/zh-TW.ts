@@ -9373,6 +9373,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "標準 (240px)",
     tabMaxWidthWide: "寬鬆 (320px)",
     iconTheme: "圖示與 Logo 樣式",
+    mainWindowTitle: "主視窗標題（留空使用 DBX）",
     iconThemeDefault: "預設",
     iconThemeDefaultDescription: "使用彩色 DBX 應用程式圖示。",
     iconThemeBlack: "黑色",

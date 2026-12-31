@@ -10410,6 +10410,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "표준 (240px)",
     tabMaxWidthWide: "넓게 (320px)",
     iconTheme: "아이콘 및 로고 스타일",
+    mainWindowTitle: "메인 창 제목(비워 두면 DBX 사용)",
     iconThemeDefault: "기본",
     iconThemeDefaultDescription: "컬러 DBX 앱 아이콘을 사용합니다.",
     iconThemeBlack: "검정",

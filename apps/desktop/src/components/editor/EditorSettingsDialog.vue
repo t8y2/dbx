@@ -975,6 +975,7 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editMainWindowTitle = ref(settingsStore.editorSettings.mainWindowTitle);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
 const editAllowSmallMainWindow = ref(settingsStore.editorSettings.allowSmallMainWindow);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
@@ -1583,6 +1584,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    mainWindowTitle: editMainWindowTitle.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
     allowSmallMainWindow: editAllowSmallMainWindow.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
@@ -2485,6 +2487,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editMainWindowTitle.value = settingsStore.editorSettings.mainWindowTitle;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
   editAllowSmallMainWindow.value = settingsStore.editorSettings.allowSmallMainWindow;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
@@ -2720,6 +2723,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  mainWindowTitle: editMainWindowTitle,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
   allowSmallMainWindow: editAllowSmallMainWindow,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
@@ -3466,6 +3470,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editAllowSmallMainWindow.value = DEFAULT_EDITOR_SETTINGS.allowSmallMainWindow;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
@@ -3628,6 +3633,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
 }
 
 function resetAllDefaults() {
+  editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
   historyRetention.reset();
   mcpHistoryRetention.reset();
   // Same contract as resetDefaultsForTab: a full reset also exits any
@@ -11235,6 +11241,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb" class="settings-item space-y-2">
+                <Label for="main-window-title">{{ t("settings.mainWindowTitle") }}</Label>
+                <Input id="main-window-title" v-model="editMainWindowTitle" placeholder="DBX" maxlength="96" />
+              </div>
               <div class="settings-appearance-group" data-icon-theme-settings>
                 <Label>{{ t("settings.iconTheme") }}</Label>
                 <div class="settings-appearance-choice-grid settings-icon-theme-grid">

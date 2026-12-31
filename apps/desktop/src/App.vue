@@ -130,6 +130,7 @@ import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitia
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
 import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
+import { followMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { followWindowLimit } from "@/lib/settings/mainWindowSize";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -441,6 +442,11 @@ const { openSqlFile } = useSqlFilePicker();
 const isDesktop = isTauriRuntime();
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
 const windowContext = resolveWindowContext();
+followMainWindowTitle(
+  isDesktop && windowContext.kind === "main",
+  () => settingsStore.editorSettings.mainWindowTitle,
+  async (title) => (await import("@tauri-apps/api/window")).getCurrentWindow().setTitle(title),
+);
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
 if (isDesktop && windowContext.kind === "main") {
   followWindowLimit(

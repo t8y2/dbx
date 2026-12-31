@@ -8919,6 +8919,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Standart (240px)",
     tabMaxWidthWide: "Geniş (320px)",
     iconTheme: "İkon və loqo üslubu",
+    mainWindowTitle: "Əsas pəncərə başlığı (boş buraxsanız DBX istifadə olunur)",
     iconThemeDefault: "Standart",
     iconThemeDefaultDescription: "DBX tətbiqinin rəngli ikonundan istifadə et.",
     iconThemeBlack: "Qara",

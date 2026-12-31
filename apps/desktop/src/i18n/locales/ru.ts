@@ -11876,6 +11876,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Стандартная (240px)",
     tabMaxWidthWide: "Широкая (320px)",
     iconTheme: "Стиль значка и логотипа",
+    mainWindowTitle: "Заголовок главного окна (оставьте пустым, чтобы использовать DBX)",
     iconThemeDefault: "По умолчанию",
     iconThemeDefaultDescription: "Использовать цветной значок приложения DBX.",
     iconThemeBlack: "Чёрный",

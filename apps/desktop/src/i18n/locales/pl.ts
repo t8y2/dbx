@@ -10098,6 +10098,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Standardowa (240px)",
     tabMaxWidthWide: "Szeroka (320px)",
     iconTheme: "Styl ikon i logo",
+    mainWindowTitle: "Tytuł okna głównego (pozostaw puste, aby użyć DBX)",
     iconThemeDefault: "Domyślne",
     iconThemeDefaultDescription: "Używaj kolorowej ikony aplikacji DBX.",
     iconThemeBlack: "Czarny",

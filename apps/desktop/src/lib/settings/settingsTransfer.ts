@@ -261,6 +261,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabMaxWidth",
     "tabDoubleClickAction",
     "tabGroupRows",
+    "mainWindowTitle",
     "tabGroupFollowsSidebar",
     "allowSmallMainWindow",
     "sidebarActivation",

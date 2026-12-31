@@ -11742,6 +11742,7 @@ export default {
     tabMaxWidthStandard: "Standard (240px)",
     tabMaxWidthWide: "Wide (320px)",
     iconTheme: "Icon and logo style",
+    mainWindowTitle: "Main window title (leave blank for DBX)",
     iconThemeDefault: "Default",
     iconThemeDefaultDescription: "Use the color DBX app icon.",
     iconThemeBlack: "Black",

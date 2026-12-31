@@ -10664,6 +10664,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "標準 (240px)",
     tabMaxWidthWide: "ワイド (320px)",
     iconTheme: "アイコンとロゴのスタイル",
+    mainWindowTitle: "メインウィンドウのタイトル（空欄の場合は DBX を使用）",
     iconThemeDefault: "既定",
     iconThemeDefaultDescription: "カラーDBXアプリアイコンを使用。",
     iconThemeBlack: "黒",

@@ -8805,6 +8805,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Standart (240px)",
     tabMaxWidthWide: "Geniş (320px)",
     iconTheme: "Simge ve logo biçemi",
+    mainWindowTitle: "Ana pencere başlığı (boş bırakırsanız DBX kullanılır)",
     iconThemeDefault: "Varsayılan",
     iconThemeDefaultDescription: "Renkli DBX uygulama simgesini kullan.",
     iconThemeBlack: "Siyah",

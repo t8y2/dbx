@@ -9676,6 +9676,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Standar (240px)",
     tabMaxWidthWide: "Lebar (320px)",
     iconTheme: "Gaya ikon dan logo",
+    mainWindowTitle: "Judul jendela utama (kosongkan untuk menggunakan DBX)",
     iconThemeDefault: "Default",
     iconThemeDefaultDescription: "Gunakan ikon aplikasi DBX berwarna.",
     iconThemeBlack: "Hitam",

@@ -15072,11 +15072,33 @@ pub(crate) fn normalize_routine_object_source(source: String) -> String {
     decode_opengauss_functiondef_record(&source).unwrap_or(source)
 }
 
-async fn mysql_object_source(
+fn doris_view_definition_needed(native_doris: bool, kind: &db::ObjectSourceKind, error: &MysqlDdlQueryError) -> bool {
+    native_doris
+        && matches!(kind, db::ObjectSourceKind::View)
+        && matches!(error, MysqlDdlQueryError::Query(mysql_async::Error::Server(error)) if error.code == 1142)
+}
+
+fn doris_view_definition_result(
+    name: &str,
+    primary: MysqlDdlQueryError,
+    fallback: Result<String, MysqlDdlQueryError>,
+) -> Result<String, String> {
+    let definition = match fallback {
+        Ok(value) => db::doris::view_source_from_definition(name, &value),
+        Err(MysqlDdlQueryError::Query(err)) if !matches!(err, mysql_async::Error::Server(_)) => {
+            return Err(err.to_string());
+        }
+        Err(_) => None,
+    };
+    definition.ok_or_else(|| primary.to_string())
+}
+
+pub(crate) async fn mysql_object_source(
     pool: &db::mysql::MySqlPool,
     database: &str,
     name: &str,
     kind: &db::ObjectSourceKind,
+    native_doris: bool,
 ) -> Result<String, String> {
     let primary_sql = mysql_object_source_sql(database, name, kind);
     let primary_column_index = mysql_object_source_ddl_column_index(kind);
@@ -15084,9 +15106,13 @@ async fn mysql_object_source(
 
     match read_mysql_object_source_row(&mut conn, &primary_sql, primary_column_index).await {
         Ok(source) => Ok(source),
+        Err(primary) if doris_view_definition_needed(native_doris, kind, &primary) => {
+            let sql = db::doris::view_definition_sql(database, name);
+            doris_view_definition_result(name, primary, read_mysql_object_source_row(&mut conn, &sql, 0).await)
+        }
         Err(primary_err)
             if matches!(kind, db::ObjectSourceKind::Trigger)
-                && mysql_show_create_trigger_is_unsupported(&primary_err) =>
+                && mysql_show_create_trigger_is_unsupported(&primary_err.to_string()) =>
         {
             // Servers that predate SHOW CREATE TRIGGER (or forks that never
             // implemented it) reject the statement at the TRIGGER keyword.
@@ -15113,7 +15139,7 @@ async fn mysql_object_source(
                 )
             })
         }
-        Err(e) => Err(e),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -15121,11 +15147,11 @@ async fn read_mysql_object_source_row(
     conn: &mut mysql_async::Conn,
     sql: &str,
     ddl_column_index: usize,
-) -> Result<String, String> {
+) -> Result<String, MysqlDdlQueryError> {
     use mysql_async::prelude::*;
-    let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
-    let row = rows.first().ok_or("Object source not found")?;
+    let result = conn.query_iter(sql).await.map_err(MysqlDdlQueryError::Query)?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(MysqlDdlQueryError::Query)?;
+    let row = rows.first().ok_or_else(|| MysqlDdlQueryError::Result("Object source not found".into()))?;
     row.get_opt::<String, usize>(ddl_column_index)
         .and_then(|result| result.ok())
         .or_else(|| {
@@ -15133,7 +15159,7 @@ async fn read_mysql_object_source_row(
                 .and_then(|result| result.ok())
                 .map(|b| String::from_utf8_lossy(&b).to_string())
         })
-        .ok_or_else(|| "Failed to read object source".to_string())
+        .ok_or_else(|| MysqlDdlQueryError::Result("Failed to read object source".into()))
 }
 
 /// Reads the fallback `information_schema.TRIGGERS` row and rebuilds the
@@ -15981,8 +16007,16 @@ async fn get_object_source_once(
                     db::ob_oracle::get_object_source(pool, schema, name, &object_type).await?
                 }
                 PoolKind::Mysql(pool, _) => {
-                    mysql_object_source(pool, mysql_table_metadata_catalog(database, schema), name, &object_type)
-                        .await?
+                    mysql_object_source(
+                        pool,
+                        mysql_table_metadata_catalog(database, schema),
+                        name,
+                        &object_type,
+                        db_config.as_ref().is_some_and(|config| {
+                            db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref())
+                        }),
+                    )
+                    .await?
                 }
                 PoolKind::Postgres(pool)
                     if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss)
@@ -19855,6 +19889,42 @@ COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
             message: message.to_string(),
             state: "HY000".to_string(),
         }))
+    }
+
+    #[test]
+    fn doris_view_definition_requires_native_view_denial() {
+        let view = db::ObjectSourceKind::View;
+        let refused = mysql_server_error(1142, "SHOW CREATE TABLE command denied");
+        for (db_type, profile, expected) in [
+            (DatabaseType::Doris, None, true),
+            (DatabaseType::Mysql, Some("doris"), true),
+            (DatabaseType::Mysql, Some("selectdb"), false),
+            (DatabaseType::Mysql, None, false),
+        ] {
+            let native = db::doris::is_native_profile(&db_type, profile);
+            assert_eq!(doris_view_definition_needed(native, &view, &refused), expected);
+        }
+        assert!(!doris_view_definition_needed(true, &db::ObjectSourceKind::MaterializedView, &refused));
+        assert!(!doris_view_definition_needed(true, &view, &mysql_server_error(1146, "not found")));
+        assert!(!doris_view_definition_needed(true, &view, &MysqlDdlQueryError::Result("1142".into())));
+    }
+
+    #[test]
+    fn doris_view_definition_preserves_original_denial_without_visible_definition() {
+        let denied = || mysql_server_error(1142, "SHOW CREATE TABLE command denied");
+        for fallback in [
+            Err(mysql_server_error(1142, "SELECT command denied")),
+            Err(MysqlDdlQueryError::Result("not found".into())),
+            Ok(String::new()),
+            Ok("NULL".into()),
+            Ok("(SELECT".into()),
+        ] {
+            assert_eq!(doris_view_definition_result("v", denied(), fallback), Err(denied().to_string()));
+        }
+        assert_eq!(
+            doris_view_definition_result("v", denied(), Ok("(SELECT 1)".into())),
+            Ok("CREATE VIEW `v` AS\n(SELECT 1)".into())
+        );
     }
 
     #[tokio::test]

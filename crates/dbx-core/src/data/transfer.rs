@@ -1900,6 +1900,50 @@ pub fn mysql_object_source_query(kind: &TransferObjectKind, database: &str, name
     Ok(ddl)
 }
 
+/// Use the same typed SHOW CREATE error handling as the object editor for
+/// native Doris sources. Replacement backups still require exact target DDL,
+/// including the original definer, which VIEW_DEFINITION cannot guarantee.
+async fn mysql_transfer_object_source(
+    state: &AppState,
+    pool_key: &str,
+    kind: &TransferObjectKind,
+    database: &str,
+    name: &str,
+) -> Result<String, String> {
+    let query = mysql_object_source_query(kind, database, name)?;
+    let native_doris_view = *kind == TransferObjectKind::View && {
+        let configs = state.configs.read().await;
+        config_for_pool_key(pool_key, &configs)
+            .is_some_and(|config| db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref()))
+    };
+    if native_doris_view {
+        let source = with_transfer_pool_recovery(state, pool_key, TransferExecutionSafety::WriteNoReplay, |key| {
+            let query = &query;
+            async move {
+                crate::query::check_read_only_for_connection(state, &key, query).await?;
+                let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, &key).await? else {
+                    return Ok(None);
+                };
+                let (_, _, _, seconds) = transfer_pool_context(state, &key).await;
+                let read = crate::schema::mysql_object_source(&pool, database, name, &db::ObjectSourceKind::View, true);
+                let result = match query_timeout_duration(seconds) {
+                    Some(limit) => tokio::time::timeout(limit, read)
+                        .await
+                        .map_err(|_| format!("Query timed out after {} seconds", limit.as_secs()))?,
+                    None => read.await,
+                };
+                result.map(Some)
+            }
+        })
+        .await?;
+        if let Some(source) = source {
+            return Ok(source);
+        }
+    }
+    let result = execute_on_pool(state, pool_key, &query).await?;
+    mysql_object_ddl_from_result(kind, database, &result.rows)
+}
+
 /// Maps a MySQL DDL query result row to a single DDL string.
 /// SHOW CREATE column index: view=1, routine=2 (same convention as
 /// `schema::mysql_object_source_ddl_column_index`); triggers and events are
@@ -11654,12 +11698,27 @@ async fn execute_on_pool_with_options(
     max_rows: Option<usize>,
     safety: TransferExecutionSafety,
 ) -> Result<db::QueryResult, String> {
-    let (connection_id, database, db_type, _query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+    with_transfer_pool_recovery(state, pool_key, safety, |key| async move {
+        execute_on_pool_once(state, &key, sql, max_rows).await
+    })
+    .await
+}
+
+async fn with_transfer_pool_recovery<T, F>(
+    state: &AppState,
+    pool_key: &str,
+    safety: TransferExecutionSafety,
+    execute: impl Fn(String) -> F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let (connection_id, database, db_type, _) = transfer_pool_context(state, pool_key).await;
     let client_session_id = client_session_id_from_pool_key(pool_key).map(str::to_string);
     let mut current_pool_key = pool_key.to_string();
 
     for attempt in 0..2 {
-        let result = execute_on_pool_once(state, &current_pool_key, sql, max_rows).await;
+        let result = execute(current_pool_key.clone()).await;
         let Some(error) = result.as_ref().err() else {
             return result;
         };
@@ -12943,9 +13002,7 @@ where
             } else {
                 None
             };
-            let query = mysql_object_source_query(&kind, source_db, &name)?;
-            let result = execute_on_pool(state, source_pool_key, &query).await?;
-            let raw_ddl = mysql_object_ddl_from_result(&kind, source_db, &result.rows)?;
+            let raw_ddl = mysql_transfer_object_source(state, source_pool_key, &kind, source_db, &name).await?;
             let ddl = strip_mysql_definer(&raw_ddl);
             let ddl = rewrite_mysql_schema_qualifier(&ddl, source_db, target_db);
             let statements = if exists && replace_existing {
@@ -13402,27 +13459,26 @@ where
                 progress(&mut outcome, TransferStatus::Running, None);
                 continue;
             }
-            let query = match source_family {
-                TransferObjectFamily::Mysql => mysql_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::SqlServer => sqlserver_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::Oracle => oracle_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::Postgres => {
-                    return Err(format!("跨库传输暂不支持 Postgres 源: {name}"));
-                }
-            };
-            let result = execute_on_pool(state, source_pool_key, &query).await?;
             let raw_ddl = match source_family {
-                TransferObjectFamily::Mysql => mysql_object_ddl_from_result(&kind, &source_schema, &result.rows)?,
+                TransferObjectFamily::Mysql => {
+                    mysql_transfer_object_source(state, source_pool_key, &kind, &source_schema, &name).await?
+                }
                 TransferObjectFamily::SqlServer => {
+                    let query = sqlserver_object_source_query(&kind, &source_schema, &name)?;
+                    let result = execute_on_pool(state, source_pool_key, &query).await?;
                     sqlserver_object_ddl_from_result(&result, &source_schema, &name, &kind)?
                 }
-                TransferObjectFamily::Oracle => result
-                    .rows
-                    .first()
-                    .and_then(|row| row.first())
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| format!("No DDL returned for Oracle {:?} {name}", kind))?
-                    .to_string(),
+                TransferObjectFamily::Oracle => {
+                    let query = oracle_object_source_query(&kind, &source_schema, &name)?;
+                    let result = execute_on_pool(state, source_pool_key, &query).await?;
+                    result
+                        .rows
+                        .first()
+                        .and_then(|row| row.first())
+                        .and_then(|value| value.as_str())
+                        .ok_or_else(|| format!("No DDL returned for Oracle {:?} {name}", kind))?
+                        .to_string()
+                }
                 TransferObjectFamily::Postgres => {
                     return Err(format!("跨库传输暂不支持 Postgres 源: {name}"));
                 }
@@ -21571,6 +21627,163 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
     mod transfer_mysql_source_tests {
         use super::*;
+
+        // Refuse SHOW CREATE VIEW and return a definition from the metadata route.
+        async fn serve_view_source(
+            listener: &tokio::net::TcpListener,
+            queries: &mut Vec<String>,
+            disconnect_on_fallback: bool,
+        ) {
+            use mysql_async::consts::{CapabilityFlags as Caps, ColumnType, StatusFlags};
+            use mysql_common::proto::MySerialize;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            async fn send(socket: &mut tokio::net::TcpStream, seq: u8, body: &[u8]) {
+                socket.write_all(&[u8::try_from(body.len()).unwrap(), 0, 0, seq]).await.unwrap();
+                socket.write_all(body).await.unwrap();
+            }
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.44-test"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            send(&mut socket, 0, &payload).await;
+            let ok = [0, 0, 0, 2, 0, 0, 0];
+            loop {
+                let mut header = [0; 4];
+                socket.read_exact(&mut header).await.unwrap();
+                let size = u32::from_le_bytes([header[0], header[1], header[2], 0]);
+                payload.resize(size as usize, 0);
+                socket.read_exact(&mut payload).await.unwrap();
+                if header[3] == 1 || payload.first() != Some(&0x03) {
+                    // Handshake response, ping or pool reset.
+                    send(&mut socket, header[3] + 1, &ok).await;
+                    continue;
+                }
+                let sql = String::from_utf8_lossy(&payload[1..]).to_string();
+                if sql.starts_with("SHOW CREATE VIEW") {
+                    queries.push(sql);
+                    let mut denied = vec![0xff];
+                    denied.extend_from_slice(&1142_u16.to_le_bytes());
+                    denied.extend_from_slice(b"#42000SHOW CREATE TABLE command denied");
+                    send(&mut socket, 1, &denied).await;
+                } else if sql.contains("information_schema.VIEWS") {
+                    queries.push(sql);
+                    if disconnect_on_fallback {
+                        return;
+                    }
+                    send(&mut socket, 1, &[1]).await;
+                    let mut column = Vec::new();
+                    mysql_async::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)
+                        .with_name(b"VIEW_DEFINITION")
+                        .with_character_set(33)
+                        .serialize(&mut column);
+                    send(&mut socket, 2, &column).await;
+                    send(&mut socket, 3, b"\x0a(SELECT 1)").await;
+                    send(&mut socket, 4, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
+                } else {
+                    send(&mut socket, 1, &ok).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn transfer_recovers_view_on_1142_only_for_native_doris() {
+            let (state, dir) = test_app_state().await;
+            for profile in ["doris", "mysql", "selectdb"] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                    "id": profile, "name": profile, "db_type": "mysql", "driver_profile": profile,
+                    "host": "127.0.0.1", "port": port, "username": "test", "password": "", "read_only": true
+                }))
+                .unwrap();
+                state.configs.write().await.insert(profile.to_owned(), config);
+                let key = format!("{profile}:shop");
+                let url = format!("mysql://test@127.0.0.1:{port}/shop?max_allowed_packet=65536&wait_timeout=60");
+                let pool = db::mysql::MySqlPool::new(url.as_str(), 1);
+                state
+                    .update_connection_pools(|pools| {
+                        pools.insert(key.clone(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                    })
+                    .await;
+
+                let mut queries = Vec::new();
+                let result = tokio::select! {
+                    result = mysql_transfer_object_source(&state, &key, &TransferObjectKind::View, "shop", "v1") => result,
+                    _ = serve_view_source(&listener, &mut queries, false) => unreachable!(),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out: {profile}"),
+                };
+                let show = "SHOW CREATE VIEW `shop`.`v1`";
+                if profile == "doris" {
+                    assert_eq!(result.unwrap(), "CREATE VIEW `v1` AS\n(SELECT 1)");
+                    assert_eq!(queries, [show.to_owned(), db::doris::view_definition_sql("shop", "v1")]);
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.contains("SHOW CREATE TABLE command denied"), "{profile}: {error}");
+                    assert_eq!(queries, [show], "{profile}");
+                }
+                state.remove_pool_by_key(&key).await;
+            }
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[tokio::test]
+        async fn transfer_recovers_doris_pool_without_replaying_failed_view_source() {
+            let (state, dir) = test_app_state().await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "doris", "name": "doris", "db_type": "mysql", "driver_profile": "doris",
+                "host": "127.0.0.1", "port": port, "username": "test", "password": "", "read_only": true,
+                "url_params": "max_allowed_packet=65536&wait_timeout=60"
+            }))
+            .unwrap();
+            state.configs.write().await.insert("doris".to_owned(), config);
+            let key = "doris:shop";
+            let url = format!("mysql://test@127.0.0.1:{port}/shop?max_allowed_packet=65536&wait_timeout=60");
+            let pool = db::mysql::MySqlPool::new(url.as_str(), 1);
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(key.to_owned(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                })
+                .await;
+
+            let mut queries = Vec::new();
+            let serve = async {
+                serve_view_source(&listener, &mut queries, true).await;
+                serve_view_source(&listener, &mut queries, false).await;
+            };
+            let result = tokio::select! {
+                result = mysql_transfer_object_source(&state, key, &TransferObjectKind::View, "shop", "v1") => result,
+                _ = serve => panic!("replacement connection closed before recovery completed"),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out"),
+            };
+            let error = result.unwrap_err();
+            assert!(crate::query::is_connection_error(&error), "{error}");
+            assert_eq!(
+                queries,
+                ["SHOW CREATE VIEW `shop`.`v1`".to_owned(), db::doris::view_definition_sql("shop", "v1")]
+            );
+            assert!(state.pool_handle(key).await.is_some(), "pool was not replaced for later transfer work");
+            state.remove_pool_by_key(key).await;
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
 
         #[test]
         fn builds_mysql_object_source_queries() {

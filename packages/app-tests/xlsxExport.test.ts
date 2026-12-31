@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
-import { test } from "vitest";
+import { crc32 } from "node:zlib";
+import { test, vi } from "vitest";
 import { buildXlsxWorkbook, buildXlsxWorkbookMulti, buildXlsxWorkbookMultiWithMaxRows } from "../../apps/desktop/src/lib/export/xlsxExport.ts";
 import { buildXlsxSqlWorksheet } from "../../apps/desktop/src/lib/export/xlsxSqlSheet.ts";
 
@@ -188,6 +189,35 @@ test("web in-memory XLSX export splits oversized worksheets", () => {
   assert.equal(sheet1.match(/<row r="/g)?.length, 3);
   assert.equal(sheet2.match(/<row r="/g)?.length, 3);
   assert.equal(sheet3.match(/<row r="/g)?.length, 2);
+});
+
+test("encodes a wide worksheet incrementally without breaking row boundaries or ZIP checksums", () => {
+  const rows = Array.from({ length: 2500 }, (_, i) => [i + 1, `${i + 1} ${"订单&😀".repeat(80)}`]);
+  const encode = vi.spyOn(TextEncoder.prototype, "encode");
+  let workbook: Uint8Array;
+  try {
+    workbook = buildXlsxWorkbookMulti([
+      { columns: ["id", "name"], rows },
+      { columns: ["total"], rows: [[rows.length]] },
+    ]);
+    const largest = encode.mock.calls.reduce((size, [value]) => Math.max(size, value?.length ?? 0), 0);
+    assert.ok(largest <= 512 * 1024, `Encoded a block of ${largest} characters`);
+  } finally {
+    encode.mockRestore();
+  }
+  const xml = readStoredZipEntry(workbook, "xl/worksheets/sheet1.xml");
+  assert.equal(xml.match(/<row r="/g)?.length, rows.length + 1);
+  assert.match(xml, /2500 订单&amp;😀/);
+  assert.match(readStoredZipEntry(workbook, "xl/worksheets/sheet2.xml"), /<v>2500<\/v>/);
+  const view = new DataView(workbook.buffer, workbook.byteOffset, workbook.byteLength);
+  let offset = 0;
+  while (view.getUint32(offset, true) === 0x04034b50) {
+    const start = offset + 30 + view.getUint16(offset + 26, true) + view.getUint16(offset + 28, true);
+    const end = start + view.getUint32(offset + 18, true);
+    assert.equal(view.getUint32(offset + 14, true), crc32(workbook.subarray(start, end)));
+    offset = end;
+  }
+  assert.equal(view.getUint32(offset, true), 0x02014b50);
 });
 
 test("web in-memory XLSX export handles a realistic large result", () => {

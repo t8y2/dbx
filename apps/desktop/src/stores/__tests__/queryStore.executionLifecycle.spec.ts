@@ -274,6 +274,40 @@ describe("query execution ownership", () => {
     expect(store.getExecutionTab(two.id)).toBeUndefined();
   });
 
+  it.each([false, true])("keeps the output choice with its parallel run (explicit %s)", async (explicit) => {
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    const a = deferred<ReturnType<typeof result>[]>();
+    const b = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    const first = store.executeCurrentSql("SELECT 1 AS n", { tabId: id, openInNewResultTab: explicit, resultOutput: { statementCount: 1 } });
+    let second: ReturnType<typeof store.executeCurrentSql> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      tab.resultOutput!.selectedViewWhileRunning = "summary";
+      store.updateTabUiState(id, { activeOutputView: "summary" });
+      second = store.executeCurrentSql("SELECT 2 AS n", { tabId: id, openInNewResultTab: true, resultOutput: { statementCount: 1 } });
+      await vi.advanceTimersByTimeAsync(0);
+      const [one, two] = resultRunItems(tab);
+      expect(two?.active).toBe(true);
+      expect(tab.resultOutput?.selectedViewWhileRunning).toBeUndefined();
+      expect(await store.setActiveResultRun(id, one!.id)).toBe(true);
+      expect(tab.resultOutput).toEqual({ statementCount: 1, selectedViewWhileRunning: "summary" });
+      expect(tab.uiState?.activeOutputView).toBe("summary");
+      b.resolve([result(2)]);
+      await second;
+      expect(tab.resultOutput?.selectedViewWhileRunning).toBe("summary");
+    } finally {
+      a.resolve([result(1)]);
+      b.resolve([result(2)]);
+      await Promise.all([first, second]);
+    }
+    expect(tab.resultOutput?.selectedViewWhileRunning).toBe("summary");
+    expect(tab.resultRuns?.map((run) => run.resultOutput?.selectedViewWhileRunning)).toEqual(["summary", undefined]);
+  });
+
   it("evicts the inactive cancellation fallback once the original read has published", async () => {
     const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true);
     vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);

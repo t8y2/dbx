@@ -3179,7 +3179,8 @@ export const useQueryStore = defineStore("query", () => {
     }
     const messages = errors.executionId ? errors.messages : locateCompilerMessages(tab.sql, errors.messages);
     tab.objectSourceCompileErrors = { ...errors, messages };
-    updateTabUiState(id, { activeOutputView: "messages", resultPaneOpen: true, autoSwitchedToMessagesDuringExecution: false });
+    if (tab.resultOutput) tab.resultOutput.autoSwitchedToMessages = false;
+    updateTabUiState(id, { activeOutputView: "messages", resultPaneOpen: true });
     // Executions use ContentArea's focus tracking. A source save has no execution.
     if (!errors.executionId && activeTabId.value === id) {
       const first = firstCompilerErrorPosition(tab.objectSourceCompileErrors);
@@ -7104,7 +7105,18 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  type EditorSqlOptions = { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number; continueOnError?: boolean };
+  type EditorSqlOptions = {
+    tabId?: string;
+    skipRedisSafetyCheck?: boolean;
+    sourceOffset?: number;
+    manualSelection?: true;
+    openInNewResultTab?: boolean;
+    syntaxDialect?: SqlParameterOptions["syntaxDialect"];
+    onExecutionStarted?: (executionTab: QueryTab) => void;
+    resultOutput?: QueryTab["resultOutput"];
+    timeoutSecsOverride?: number;
+    continueOnError?: boolean;
+  };
   type EditorRead = { parallel?: boolean; output?: QueryTab; analyze?: (tabId: string, runId: string) => Promise<void> };
 
   // The generic statement and risk scanners can treat part of an identifier
@@ -7201,7 +7213,7 @@ export const useQueryStore = defineStore("query", () => {
     worker.resultAutoSave = false;
     worker.explainClientSessionId = undefined;
     const sequence = nextResultRunSequence(tab);
-    const pending = { id, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: tab.connectionId };
+    const pending = { id, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: tab.connectionId, resultOutput: options.resultOutput };
     tab.parallelResultRuns = [...(tab.parallelResultRuns ?? []), pending];
     resultSelection.invalidate(tab);
     projectResultRun(tab, pending);
@@ -8477,7 +8489,8 @@ export const useQueryStore = defineStore("query", () => {
       refreshActiveResultRun?: boolean;
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
-      onExecutionStarted?: () => void;
+      onExecutionStarted?: (executionTab: QueryTab) => void;
+      resultOutput?: QueryTab["resultOutput"];
       editorRead?: EditorRead;
       batchResume?: BatchSqlResumeOptions;
       continueOnError?: boolean;
@@ -8642,7 +8655,6 @@ export const useQueryStore = defineStore("query", () => {
     const editorSql = tab.sql;
     const editorSchema = tab.schema;
     let collectCompilerErrors: ((result: QueryResult) => Promise<void>) | undefined;
-    options?.onExecutionStarted?.();
     const tableDataNativeSelectionBlockOwner = tab.mode === "data" ? {} : undefined;
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
@@ -8669,10 +8681,12 @@ export const useQueryStore = defineStore("query", () => {
     if (captureResultRun && tab.activeResultRunId) {
       pendingResultRunRestores.set(executionId, tab.activeResultRunId);
     }
+    if (options?.resultOutput || (!options?.refreshActiveResultRun && !batchResume)) tab.resultOutput = options?.resultOutput;
     if (openInNewResultTab) {
       const sequence = nextResultRunSequence(tab);
-      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
+      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId, resultOutput: tab.resultOutput };
     }
+    options?.onExecutionStarted?.(tab);
     if (batchResume) {
       tab.batchSqlExecution = prepareBatchSqlRecovery(batchResume.batch, executionId, batchResume.startStatementIndex);
       liveBatchSqlExecutions.set(tab, tab.batchSqlExecution);
@@ -8715,7 +8729,7 @@ export const useQueryStore = defineStore("query", () => {
             if (tab.result && !tab.activeResultRunId) captureDisplayedResultRun(tab, previousDisplayedSql);
             if (tab.activeResultRunId) pendingResultRunRestores.set(executionId, tab.activeResultRunId);
             const sequence = nextResultRunSequence(tab);
-            tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: tab.queryExecutionStartedAt ?? Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
+            tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: tab.queryExecutionStartedAt ?? Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId, resultOutput: tab.resultOutput };
           }
           tab.pendingResultRun.parallel = true;
           tab.executingResultRunId = null;

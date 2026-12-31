@@ -1660,9 +1660,11 @@ function resolveContextMenuCodeBlockState(currentView: EditorViewType | null) {
 function selectSqlLineFromGutter(currentView: EditorViewType, line: { from: number; to: number }, event: Event): boolean {
   if (!(event instanceof MouseEvent) || event.button !== 0) return false;
   event.preventDefault();
+  // The clicked gutter line is already visible; scrolling to the selection head
+  // (line.to) jumps long or soft-wrapped lines to their far end (#18346).
   currentView.dispatch({
     selection: { anchor: line.from, head: line.to },
-    scrollIntoView: true,
+    scrollIntoView: false,
     userEvent: "select.pointer",
   });
   currentView.focus();

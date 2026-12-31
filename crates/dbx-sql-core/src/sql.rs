@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sqlparser::dialect::{Dialect, OracleDialect, SQLiteDialect};
+use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
@@ -362,10 +363,7 @@ impl SqlDialectProfile {
             return Self { supports_oracle_style_routine_bodies: true, ..Self::default() };
         }
 
-        if matches!(
-            db_type,
-            DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1
-        ) {
+        if Self::is_sqlite_database(db_type) {
             // SQLite strings have no backslash escapes: '\' is a one-character literal.
             return Self {
                 supports_backslash_escaped_quotes: false,
@@ -394,6 +392,13 @@ impl SqlDialectProfile {
     /// Redshift is deliberately absent: it descends from PostgreSQL 8.0, which
     /// predates `standard_conforming_strings` defaulting to `on`, so it keeps the
     /// historical behaviour until its own evidence shows otherwise.
+    fn is_sqlite_database(db_type: DatabaseType) -> bool {
+        matches!(
+            db_type,
+            DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1
+        )
+    }
+
     fn is_postgres_string_lexer_database(db_type: DatabaseType) -> bool {
         matches!(
             db_type,
@@ -3780,6 +3785,7 @@ pub fn optimize_sql_file_import_statements_with_max_insert_batch_statements(
     let merge_adjacent_inserts =
         db_type.as_ref().is_none_or(|db_type| !is_mysql_compatible_import_target(db_type, driver_profile));
     let insert_batch_syntax = insert_batch_syntax(db_type.as_ref());
+    let uses_sqlite_syntax = db_type.is_some_and(SqlDialectProfile::is_sqlite_database);
 
     for statement in statements {
         let action = db_type
@@ -3824,7 +3830,8 @@ pub fn optimize_sql_file_import_statements_with_max_insert_batch_statements(
                         let options = db_type.map(SqlParsingOptions::for_database_type).unwrap_or_default();
                         // A subquery may look up a row that an earlier INSERT in the file
                         // just added. Inside one merged statement it would not see it.
-                        parse_mergeable_insert(&sql, options).filter(|insert| !may_contain_subquery(&insert.values))
+                        parse_mergeable_insert(&sql, options)
+                            .filter(|insert| !may_contain_subquery(&insert.values, uses_sqlite_syntax))
                     })
                     .flatten();
                 if let Some(insert) = mergeable_insert {
@@ -4008,11 +4015,12 @@ fn parse_mergeable_insert(sql: &str, options: SqlParsingOptions) -> Option<Merge
 }
 
 /// Whether an INSERT's values may read a table through `(SELECT ...)`,
-/// `(WITH ... SELECT ...)` or PostgreSQL's `(TABLE ...)`. Text that mentions one is
-/// told apart only when every value is a number, NULL or a string without
+/// `(WITH ... SELECT ...)`, PostgreSQL's `(TABLE ...)`, or SQLite's `IN table`
+/// shorthand. Text that mentions a parenthesized query is told apart only when
+/// every value is a number, NULL or a string without
 /// backslashes, which all dialects read alike. Any other match counts: that row only
 /// loses batching, while a missed subquery would store wrong data.
-fn may_contain_subquery(values: &str) -> bool {
+fn may_contain_subquery(values: &str, uses_sqlite_syntax: bool) -> bool {
     use regex::Regex;
     use std::sync::LazyLock;
 
@@ -4025,7 +4033,29 @@ fn may_contain_subquery(values: &str) -> bool {
         let row = format!(r"\(\s*{value}(?:\s*,\s*{value})*\s*\)");
         Regex::new(&format!(r"(?i)\A\s*{row}(?:\s*,\s*{row})*\s*\z")).expect("valid literals regex")
     });
-    SUBQUERY_RE.is_match(values) && !LITERALS_RE.is_match(values)
+    static IN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bin\b").expect("valid IN regex"));
+
+    if SUBQUERY_RE.is_match(values) && !LITERALS_RE.is_match(values) {
+        return true;
+    }
+    if !uses_sqlite_syntax || !IN_RE.is_match(values) {
+        return false;
+    }
+
+    // In SQLite both `IN table` and `IN table_function(...)` stand for
+    // a SELECT, even when no SELECT keyword occurs in the statement.
+    let Ok(tokens) = Tokenizer::new(&SQLiteDialect {}, values).tokenize() else {
+        return true;
+    };
+    let mut tokens = tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_))).peekable();
+    while let Some(token) = tokens.next() {
+        if matches!(token, Token::Word(word) if word.keyword == Keyword::IN)
+            && tokens.peek().is_some_and(|next| **next != Token::LParen)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn find_top_level_values_keyword(sql: &str) -> Option<(usize, usize)> {
@@ -7682,6 +7712,29 @@ END PKG1;"#;
         let statements = vec!["INSERT INTO t VALUES (7)".to_string(), "INSERT INTO t VALUES ((TABLE t))".to_string()];
         let optimized = optimize_sql_file_import_statements(&statements, Some(DatabaseType::Postgres), None);
         assert_eq!(optimized.len(), 2);
+    }
+
+    #[test]
+    fn sqlite_keeps_inserts_with_implicit_in_subqueries_separate() {
+        for db_type in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            for rhs in ["IN t", "NOT IN /* lookup */ main.\"t\"", "IN json_each('[7]')"] {
+                let statements =
+                    vec!["INSERT INTO t VALUES (7)".to_string(), format!("INSERT INTO t VALUES (7 {rhs})")];
+                let optimized = optimize_sql_file_import_statements(&statements, Some(db_type), None);
+
+                assert_eq!(optimized.iter().map(|statement| statement.sql.as_str()).collect::<Vec<_>>(), statements);
+            }
+        }
+    }
+
+    #[test]
+    fn sqlite_still_merges_inserts_with_in_lists_or_text() {
+        let statements =
+            ["INSERT INTO t VALUES (7 IN /* list */ (1, 7))", "INSERT INTO t VALUES ('7 IN t')"].map(str::to_string);
+        let optimized = optimize_sql_file_import_statements(&statements, Some(DatabaseType::Sqlite), None);
+
+        assert_eq!(optimized.len(), 1);
+        assert_eq!(optimized[0].source_statement_count, 2);
     }
 
     #[test]

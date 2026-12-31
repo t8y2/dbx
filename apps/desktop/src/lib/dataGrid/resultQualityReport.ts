@@ -3,8 +3,8 @@ import type { QueryResult } from "@/types/database";
 import type { DataGridTypeVisualKind } from "./dataGridColumnType";
 import { measureResultColumn, type sampleResultColumns } from "./resultColumnStatistics";
 
-export function buildResultQualityHtml(result: QueryResult, sample: ReturnType<typeof sampleResultColumns>, kinds: DataGridTypeVisualKind[], locale: string, t: (key: string, params?: Record<string, number>) => string) {
-  const title = escapeHtml(t("grid.resultQualityReport"));
+export function buildResultQualityHtml(result: QueryResult, sample: ReturnType<typeof sampleResultColumns>, kinds: DataGridTypeVisualKind[], locale: string, t: (key: string, params?: Record<string, number>) => string, now = new Date(), sourceName?: string) {
+  const title = escapeHtml(t("grid.resultQualityReport") + (sourceName ? " · " + sourceName : ""));
   const scope = escapeHtml(t("grid.resultStatisticsScope", { total: result.rows.length, count: sample.count }));
   const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 });
   const headers = ["#", t("grid.columnName"), t("grid.columnType"), t("grid.resultStatisticsFill"), "NULL", t("grid.emptyStringValue"), t("grid.resultStatisticsDistinct"), t("grid.resultStatisticsRepeated")];
@@ -28,7 +28,7 @@ p{color:#47596c}table{border-collapse:collapse;width:100%;font-variant-numeric:t
 td,th{padding:.65em .8em;text-align:right;border-bottom:1px solid #d3dce5}
 thead{background:#173454;color:white}th:nth-child(2),td:nth-child(3){text-align:left;overflow-wrap:anywhere}
 meter{accent-color:#15765d;width:5em;vertical-align:middle}mark{background:#ffedbf;color:#743800;padding:.1em .4em;border-radius:4px}
-</style></head><body><h1>${title}</h1><p>${scope}</p>
+</style></head><body><h1>${title}</h1><time datetime="${now.toISOString()}">${escapeHtml(now.toLocaleString(locale))}</time><p>${scope}</p>
 <table><thead><tr>${headers.map((text) => `<th scope="col">${escapeHtml(text)}</th>`).join("")}</tr></thead>
 <tbody>${rows.join("\n")}</tbody></table></body></html>`;
 }

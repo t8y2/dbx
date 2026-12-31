@@ -20223,7 +20223,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
-    <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
+    <DataGridResultStatisticsDialog
+      v-if="resultStatisticsOpen && canShowResultStatistics"
+      v-model:open="resultStatisticsOpen"
+      :result="props.result"
+      :source-name="props.context === 'table-data' ? [props.tableMeta?.schema, props.tableMeta?.tableName].filter(Boolean).join('.') : undefined"
+      :column-indexes="statisticsColumnIndexes"
+      :column-types="allColumnTypes"
+      :column-kinds="allColumnTypeVisualKinds"
+    />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
     <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">

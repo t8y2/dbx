@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/composables/useToast";
 import { buildResultQualityHtml } from "@/lib/dataGrid/resultQualityReport";
-import { saveTextFile } from "@/lib/export/saveTextFile";
+import { compactLocalTimestamp, sanitizeExportBaseName, saveTextFile } from "@/lib/export/saveTextFile";
 import { Input } from "@/components/ui/input";
 import type { QueryResult } from "@/types/database";
 import type { DataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
@@ -15,6 +15,7 @@ const { t, locale } = useI18n();
 const open = defineModel<boolean>("open", { required: true });
 const props = defineProps<{
   result: QueryResult;
+  sourceName?: string;
   columnIndexes: number[];
   columnTypes: (string | undefined)[];
   columnKinds: DataGridTypeVisualKind[];
@@ -41,8 +42,10 @@ async function saveReport() {
   if (saving.value || !sample.value.columns.length) return;
   saving.value = true;
   try {
-    const html = buildResultQualityHtml(props.result, sample.value, props.columnKinds, locale.value, (key, params) => t(key, params ?? {}));
-    await saveTextFile(html, "data-quality.html", "HTML", "html");
+    const now = new Date();
+    const base = sanitizeExportBaseName(props.sourceName ?? "");
+    const html = buildResultQualityHtml(props.result, sample.value, props.columnKinds, locale.value, (key, params) => t(key, params ?? {}), now, props.sourceName);
+    await saveTextFile(html, `${base ? base + "-" : ""}data-quality-${compactLocalTimestamp(now)}.html`, "HTML", "html");
   } catch (error) {
     toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   } finally {

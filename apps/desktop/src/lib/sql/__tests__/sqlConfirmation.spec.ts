@@ -41,3 +41,15 @@ describe("editor SQL confirmations", () => {
     expect(requiresSqlConfirmation("SELECT 1\nGO\nUPDATE t SET [WHERE]=1", "sqlserver", custom)).toBe(true);
   });
 });
+it.each([
+  ["WITH w AS (UPDATE t SET n=0 RETURNING id) SELECT * FROM w WHERE id=1", true],
+  ["WITH w AS (UPDATE t SET n=0 WHERE id=1 RETURNING id) SELECT * FROM w", false],
+  ["WITH a AS (SELECT 1), w AS (DELETE FROM t RETURNING *) SELECT * FROM w", true],
+  ["WITH a AS (SELECT * FROM t FOR UPDATE) SELECT * FROM a", false],
+  ["WITH a AS (SELECT * FROM t) UPDATE t SET v=1 WHERE id=1", false],
+] as const)("keeps writable CTE confirmations in the originating scope: %s", (sql, expected) => {
+  expect(requiresSqlConfirmation(sql, "postgres", { confirmUnfilteredUpdatesOnly: true })).toBe(expected);
+});
+it.each(["UPDATE t SET n=0\nSELECT id FROM u WHERE id=1", "UPDATE t SET v=0 UPDATE u SET v=1 WHERE id=2", "UPDATE t SET v=0 WHERE id=1\nUPDATE u SET v=1"])("does not borrow another batch statement's WHERE: %s", (sql) => {
+  expect(requiresSqlConfirmation(sql, "sqlserver", { confirmUnfilteredUpdatesOnly: true })).toBe(true);
+});

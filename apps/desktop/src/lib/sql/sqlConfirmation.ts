@@ -21,26 +21,49 @@ export function requiresSqlConfirmation(sql: string, databaseType?: DatabaseType
   const operations = new Set(normalizeDangerousSqlOperations(settings?.dangerousSqlOperations));
   const needsConfirmation = (statement: string) => {
     const tokens = tokenizeSqlForRisk(statement);
-    const withClause = tokens[0]?.normalized === "with";
+    // Scope filters to their own statement. A modifying CTE can be the
+    // only write in a SELECT, and SQL Server batches may omit semicolons.
+    type Scope = { head: boolean; cte: boolean; update: boolean };
+    const scopes: Scope[] = [{ head: true, cte: false, update: false }];
     let depth = 0;
-    let update = false;
     for (const [index, token] of tokens.entries()) {
       const word = token.normalized;
-      if (word === "(") depth++;
-      if (word === ")") depth--;
-      if (depth !== 0) continue;
-      if (update) {
-        if (word === "where") return false;
+      const scope = scopes[depth];
+      if (word === "(") {
+        const previous = tokens[index - 1]?.normalized;
+        const cteBody = scope.cte && (previous === "as" || previous === "materialized");
+        depth++;
+        scopes[depth] = { head: cteBody, cte: false, update: false };
         continue;
       }
-      if (index > 0 && !withClause) return false;
-      // Skip CTE names and bodies until reaching the outer operation.
-      if (withClause && (word === "select" || word === "insert")) return false;
-      if (!operations.has(word.toUpperCase())) continue;
-      if (word !== "update" || settings?.confirmUnfilteredUpdatesOnly !== true) return true;
-      update = true;
+      if (word === ")") {
+        if (scope.update) return true;
+        depth = Math.max(depth - 1, 0);
+        scopes.length = depth + 1;
+        continue;
+      }
+      if (word === "with" && scope.head) {
+        scope.cte = true;
+        scope.head = false;
+        continue;
+      }
+      if (word === "where") {
+        scope.update = false;
+        continue;
+      }
+      const isCommand = word === "select" || word === "insert" || SQL_CONFIRMATION_OPERATIONS.some((op) => op === word.toUpperCase());
+      const batch = depth === 0 && databaseType === "sqlserver";
+      if (isCommand && (scope.head || scope.cte || batch)) {
+        if (scope.update) return true;
+        scope.cte = false;
+        if (operations.has(word.toUpperCase())) {
+          if (word !== "update" || settings?.confirmUnfilteredUpdatesOnly !== true) return true;
+          scope.update = true;
+        }
+      }
+      scope.head = false;
     }
-    return update;
+    return scopes.some((scope) => scope.update);
   };
   // The safety lexer keeps literals and quoted identifiers opaque, and the
   // statement splitter additionally handles dialect delimiters such as GO.

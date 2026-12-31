@@ -4,7 +4,7 @@ import type { DatabaseType } from "@/types/database";
 
 export const MAX_DATA_GRID_SAVED_REVERT_BATCHES_PER_TAB = 20;
 
-export type DataGridSavedRevertUnavailableReason = DataGridRollbackUnavailableReason | "no_rollback_sql";
+export type DataGridSavedRevertUnavailableReason = DataGridRollbackUnavailableReason;
 
 export interface DataGridSavedBatchRecord {
   id: string;

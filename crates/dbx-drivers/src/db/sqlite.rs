@@ -908,6 +908,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blob_locators_distinguish_identical_grid_values() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(
+            &pool,
+            "CREATE TABLE threads (id BLOB PRIMARY KEY) WITHOUT ROWID;
+             INSERT INTO threads VALUES ('0x00abff'), (X'00ABFF');",
+        )
+        .await
+        .unwrap();
+        let result = execute_query(&pool, "SELECT id FROM threads ORDER BY id").await.unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!("0x00abff")]; 2]);
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["raw_blob_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 0, "hex": "00abff"}]),
+        );
+        assert!(result.raw_key_cells.is_empty());
+        assert_eq!(execute_query(&pool, "SELECT 1").await.unwrap().raw_blob_cells, Some(Vec::new()));
+
+        let result = execute_query(&pool, "SELECT zeroblob(524288), zeroblob(524289)").await.unwrap();
+        let cells = result.raw_blob_cells.unwrap();
+        assert_eq!(cells[0].hex.as_ref().unwrap().len(), 2 * 524288);
+        assert_eq!(cells[1].hex, None);
+    }
+
+    #[tokio::test]
+    async fn blob_locators_are_omitted_from_byte_limited_read_only_snapshots() {
+        let pool = connect_path(":memory:").await.unwrap();
+        let sql = "SELECT X'AB', 'ok' UNION ALL SELECT X'CD', zeroblob(65536)";
+        let query = execute_query_with_max_rows(&pool, sql, Some(10));
+        let snapshot = crate::db::QuerySnapshotBudget::new(10, 4096).scope(query).await.unwrap();
+        assert!(snapshot.truncated);
+        assert_eq!(snapshot.rows.len(), 1);
+        assert!(snapshot.raw_blob_cells.is_none());
+        assert_eq!(execute_query(&pool, sql).await.unwrap().raw_blob_cells.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn blob_locators_respect_the_result_wide_budget() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        let sql = "SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) \
+                   UNION ALL SELECT zeroblob(524288) UNION ALL SELECT x'ff'";
+        let cells = execute_query(&pool, sql).await.unwrap().raw_blob_cells.unwrap();
+        let hex_lens: Vec<_> = cells.iter().map(|cell| cell.hex.as_ref().map(String::len)).collect();
+        assert_eq!(hex_lens, vec![Some(1_048_576), Some(1_048_576), Some(1_048_576), None, Some(2)]);
+
+        let overflowing = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) \
+                           SELECT randomblob(4096) FROM c";
+        let result = execute_query(&pool, overflowing).await.unwrap();
+        assert_eq!(result.rows.len(), 1000);
+        let cells = result.raw_blob_cells.expect("BLOB markers remain available");
+        assert_eq!(cells.len(), 1000);
+        assert_eq!(cells.last().unwrap().hex, None);
+    }
+
+    #[tokio::test]
     async fn create_if_missing_rejects_existing_non_sqlite_file() {
         let path = std::env::temp_dir().join(format!("dbx-not-sqlite-{}.png", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"\x89PNG\r\n\x1a\nnot sqlite").unwrap();
@@ -3428,6 +3483,8 @@ fn execute_query_blocking_with_foreign_key_policy(
             let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
+            // Bounded MCP/AI snapshots are read-only. Do not allocate grid-only metadata outside their byte budget.
+            let mut locators = budget.is_none().then(super::SqliteBlobLocators::default);
 
             let mut truncated = false;
             'read: while let Some(row) = rows.next().map_err(|e| e.to_string())? {
@@ -3469,6 +3526,9 @@ fn execute_query_blocking_with_foreign_key_policy(
                         truncated = true;
                         break 'read;
                     }
+                    if let (Some(locators), ValueRef::Blob(bytes)) = (&mut locators, raw) {
+                        locators.record(result_rows.len(), i, Some(bytes));
+                    }
                     values.push(value);
                 }
                 result_rows.push(values);
@@ -3482,6 +3542,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: locators.and_then(super::SqliteBlobLocators::finish),
                 spatial_values: vec![],
                 rows: result_rows,
                 affected_rows: 0,
@@ -3503,6 +3564,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Some(Vec::new()),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: fk_guard.conn.changes(),

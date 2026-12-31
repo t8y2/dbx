@@ -6,7 +6,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { QueryResult } from "@/types/database";
+import { sortResultRows } from "@/lib/query/results/resultOrder";
+import type { QueryResult, QueryTab } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
 async function mountGrid(mode: "dom" | "canvas", seed: number | string | null, editable = true) {
@@ -43,11 +44,11 @@ async function mountGrid(mode: "dom" | "canvas", seed: number | string | null, e
   grid.value!.selectSingleCell(0, 1);
   await nextTick();
   const handle = host.querySelector<HTMLElement>("[data-increment-fill]");
-  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; undoGridChange: () => boolean } }).setupState;
+  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; undoGridChange: () => boolean; localColumnFilters: Record<number, Set<string>> } }).setupState;
   function drag(type: string, y: number) {
-    (type === "pointerdown" ? handle! : window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: 180, clientY: y }));
+    (type === "pointerdown" ? host.querySelector<HTMLElement>("[data-increment-fill]")! : window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: 180, clientY: y }));
   }
-  return { state, rows, handle, drag, result };
+  return { state, rows, handle, drag, result, grid };
 }
 
 it.each(["dom", "canvas"] as const)("extends only the numeric column in one undoable edit on %s", async (mode) => {
@@ -106,4 +107,22 @@ it.each(["escape", "cancel", "blur", "switch", "outside", "click"])("cancels a p
   }
   drag("pointerup", reason === "outside" ? 300 : reason === "click" ? 27 : 85);
   expect(state.dirtyRows.size).toBe(0);
+});
+
+it("fills in displayed order and leaves filtered-out source records untouched", async () => {
+  const { state, grid, drag, result } = await mountGrid("canvas", 251);
+  result.value = sortResultRows(result.value, { mode: "table-data" } as QueryTab, "ID", 0, "desc");
+  await nextTick();
+  state.localColumnFilters = { 0: new Set(["num:1", "num:3", "num:4"]) };
+  await nextTick();
+  expect(grid.value!.visibleSourceIndexes().map((index) => result.value.rows[index]![0])).toEqual([4, 3, 1]);
+  grid.value!.selectSingleCell(0, 1);
+  await nextTick();
+  drag("pointerdown", 26);
+  drag("pointermove", 66);
+  drag("pointerup", 66);
+  expect([...state.dirtyRows].map(([index, changes]) => [result.value.rows[index]![0], changes.get(1)])).toEqual([
+    [3, 46],
+    [1, 47],
+  ]);
 });

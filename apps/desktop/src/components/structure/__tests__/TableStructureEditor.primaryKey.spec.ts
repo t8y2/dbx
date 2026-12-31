@@ -90,7 +90,15 @@ it("keeps a pending composite key reorder when returning to the columns tab", as
   try {
     expect(editor.drop().disabled).toBe(true);
     editor.drop().click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(api.listConstraints).not.toHaveBeenCalled();
+
+    await vi.runOnlyPendingTimersAsync();
+    expect(api.listConstraints).toHaveBeenCalledOnce();
+    expect(editor.drop().disabled).toBe(true);
+    editor.drop().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.listConstraints).toHaveBeenCalledOnce();
   } finally {
     editor.dispose();
   }

@@ -3713,6 +3713,7 @@ export default {
     exportCurrentResultSql: "Export Current Result Set All Data as SQL INSERT",
     exportCurrentResultTxt: "Export Current Result Set All Data as TXT",
     exportSqlInvalidResult: "Cannot generate SQL INSERT for {name}. Check that the query succeeded and each column has a unique name.",
+    exportSqlDatabaseTargetUnavailable: "Cannot identify the target table and database for {name} in one SQL file. Export the results separately.",
     exportSqlResultsChanged: "The results or connection changed. Start the export again.",
     exportAllResultsSql: "Export all results from this run to one SQL INSERT file",
     exportAllResultsXlsx: "Export This Run's All Result Sets as XLSX",

@@ -1751,6 +1751,13 @@ mod tests {
                 // 直接退出，不经过最后一个连接关闭时的自动检查点。
                 std::process::exit(INTERRUPTED);
             }
+            "holding-writer" => {
+                let writer = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+                writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO entries VALUES (42)").unwrap();
+                std::fs::write(db_path.with_extension("writing"), []).unwrap();
+                std::io::stdin().read_line(&mut String::new()).unwrap();
+                writer.execute_batch("COMMIT").unwrap();
+            }
             "uncoordinated-writer" => {
                 // 模拟不使用 DBX 恢复锁的旧客户端，只遵守 SQLite 自身的锁。
                 let writer = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
@@ -1813,6 +1820,81 @@ mod tests {
             })
             .unwrap();
         assert_eq!(values, "2,42");
+    }
+
+    #[test]
+    fn windows_restore_defers_without_exclusive_ownership_and_preserves_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let recovered = dir.path().join("rebuilt.db");
+        let source = Connection::open(&db_path).unwrap();
+        source.execute_batch("CREATE TABLE entries (value INTEGER); INSERT INTO entries VALUES (1)").unwrap();
+        let rebuilt = Connection::open(&recovered).unwrap();
+        rebuilt.execute_batch("CREATE TABLE entries (value INTEGER); INSERT INTO entries VALUES (2)").unwrap();
+        drop(rebuilt);
+        let original = std::fs::read(&db_path).unwrap();
+        let replacement = std::fs::read(&recovered).unwrap();
+        let result = restore_database_in_place_with_hook(&db_path, &recovered, source, || {
+            panic!("publication without a source transaction");
+        });
+        assert!(matches!(result, Err(SwapLockFailure::Busy(_))));
+        assert_eq!(std::fs::read(&db_path).unwrap(), original);
+        assert_eq!(std::fs::read(&recovered).unwrap(), replacement);
+        assert!(pre_recover_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn windows_failed_restore_retains_the_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let recovered = dir.path().join("rebuilt.db");
+        let source = Connection::open(&db_path).unwrap();
+        source.execute_batch("CREATE TABLE entries (v BLOB); INSERT INTO entries VALUES (randomblob(143360))").unwrap();
+        let original = std::fs::read(&db_path).unwrap();
+        std::fs::write(&recovered, [0xAA; 4096]).unwrap();
+        let version = source.pragma_query_value(None, "data_version", |row| row.get(0)).unwrap();
+        let exclusive = acquire_exclusive_swap_lock(source, version).unwrap_or_else(|_| panic!("source not exclusive"));
+        let result = restore_database_in_place_with_hook(&db_path, &recovered, exclusive, || {});
+        assert!(matches!(result, Err(SwapLockFailure::Other { .. })));
+        assert_eq!(std::fs::read(&db_path).unwrap(), original);
+        let copies = pre_recover_files(dir.path());
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn recovery_defers_for_an_external_writer_and_preserves_its_commit_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        drop(test_storage::open(&db_path).await.unwrap());
+        Connection::open(&db_path).unwrap().execute_batch("CREATE TABLE entries (value INTEGER)").unwrap();
+        destroy_table_root_page(&db_path, APP_STATE_TABLE);
+
+        let mut child = recovery_child(&db_path, "holding-writer").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let start = std::time::Instant::now();
+        while !db_path.with_extension("writing").exists() {
+            assert!(child.try_wait().unwrap().is_none(), "writer exited before starting its transaction");
+            assert!(start.elapsed() < Duration::from_secs(20), "writer did not start its transaction");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let deferred = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(matches!(deferred, StorageRecoveryOutcome::DeferredBusy { .. }), "{deferred:?}");
+        assert!(pre_recover_files(dir.path()).is_empty());
+        assert!(backup_dirs(dir.path()).is_empty());
+
+        let storage = test_storage::open(&db_path).await.unwrap();
+        let value: i64 = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT value FROM entries", [], |row| row.get(0)).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, 42);
+        assert!(storage.with_conn(|conn| check_database_integrity(conn)).await.unwrap().is_empty());
+        assert!(pre_recover_files(dir.path()).is_empty());
+        assert_eq!(backup_dirs(dir.path()).len(), 1);
     }
 
     #[tokio::test]
@@ -1964,6 +2046,33 @@ mod tests {
         assert_eq!(import().unwrap(), DataDbImportResult::SkippedTargetHasData);
         assert!(prefers_start_minimized_to_tray(&db_path));
         assert!(pre_recover_files(target.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_defers_when_an_open_handle_denies_sidecar_deletion() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        drop(test_storage::open(&db_path).await.unwrap());
+        destroy_table_root_page(&db_path, APP_STATE_TABLE);
+        let original = std::fs::read(&db_path).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(dir.path().join("dbx.db-shm"))
+            .unwrap();
+        let outcome = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+        assert!(matches!(outcome, StorageRecoveryOutcome::DeferredBusy { .. }), "{outcome:?}");
+        assert_eq!(std::fs::read(&db_path).unwrap(), original);
+        assert!(pre_recover_files(dir.path()).is_empty());
+        assert!(backup_dirs(dir.path()).is_empty());
+        drop(held);
+        let retry = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+        assert!(matches!(retry, StorageRecoveryOutcome::Recovered(_)), "{retry:?}");
     }
 
     #[tokio::test]

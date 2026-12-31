@@ -126,6 +126,34 @@ class CacheAgentTablesTest {
     }
 
     @Test
+    void preservesSupplementaryCharactersWithoutSplittingSurrogatePairs() throws Exception {
+        Fixture fixture = new Fixture(List.of(table("Alpha", "TABLE", ""), table("Beta", "TABLE", "𠮷田")));
+
+        List<TableInfo> tables = fixture.agent.listTables(null, constraints("𠮷", 1, 0, "TABLE"));
+
+        assertEquals("Beta", tables.get(0).getName());
+        assertFalse(fixture.sql.contains("LIKE"));
+        assertFalse(fixture.sql.contains("TOP"));
+        assertEquals(List.of("TABLE", "BASE TABLE", "SYSTEM TABLE"), fixture.bindings);
+    }
+
+    @Test
+    void keepsLegacyMetadataFilteringAndPagingWhenInformationSchemaIsMissing() throws Exception {
+        Fixture fixture = new Fixture(List.of(
+            table("Alpha", "TABLE", ""),
+            table("Budget", "TABLE", "monthly report"),
+            table("MonthlyReport", "TABLE", "")
+        ));
+        fixture.queryFailure = new SQLException("Table INFORMATION_SCHEMA.TABLES not found", "42S02", -30);
+        fixture.allowJdbc = true;
+
+        List<TableInfo> tables = fixture.agent.listTables("SQLUser", constraints("mrt", 1, 1, "TABLE"));
+
+        assertEquals("MonthlyReport", tables.get(0).getName());
+        assertTrue(fixture.jdbcUsed);
+    }
+
+    @Test
     void supportsUnscopedAndUnpagedLists() throws Exception {
         Fixture fixture = new Fixture(List.of(table("Alpha", "TABLE", ""), table("Beta", "SYSTEM VIEW", "")));
 

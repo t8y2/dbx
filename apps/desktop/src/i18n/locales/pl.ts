@@ -2423,6 +2423,7 @@ export default withEnglishFallback({
       noResults: "Brak wyników",
       inSelection: "W zaznaczeniu",
     },
+    selectedCharacterCount: "Zaznaczone znaki ({count})",
     noExecutableStatementAtCursor: "W pozycji kursora nie ma instrukcji do wykonania.",
     executionPicker: {
       title: "Aktualizacja zabezpieczeń danych",

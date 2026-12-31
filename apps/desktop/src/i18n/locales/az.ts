@@ -2130,6 +2130,7 @@ export default withEnglishFallback({
       noResults: "Nəticə yoxdur",
       inSelection: "Seçim daxilində",
     },
+    selectedCharacterCount: "Seçilmiş simvollar ({count})",
     noExecutableStatementAtCursor: "Kursorun mövqeyində icra edilə bilən ifadə yoxdur.",
     executionPicker: {
       title: "İcra hədəfi",

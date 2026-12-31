@@ -2984,6 +2984,7 @@ export default withEnglishFallback({
       noResults: "結果なし",
       inSelection: "選択範囲内",
     },
+    selectedCharacterCount: "{count} 文字を選択中",
     noExecutableStatementAtCursor: "カーソル位置に実行可能な文がありません。",
     executionPicker: {
       title: "実行対象",

@@ -2905,6 +2905,7 @@ export default withEnglishFallback({
       noResults: "ไม่มีผลลัพธ์",
       inSelection: "เฉพาะข้อความที่เลือก",
     },
+    selectedCharacterCount: "เลือกไว้ {count} อักขระ",
     noExecutableStatementAtCursor: "ไม่มี Statement ที่เรียกใช้ได้ที่เคอร์เซอร์",
     executionPicker: {
       title: "เป้าหมายการเรียกใช้",

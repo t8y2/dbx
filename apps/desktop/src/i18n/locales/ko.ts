@@ -2673,6 +2673,7 @@ export default withEnglishFallback({
       noResults: "결과 없음",
       inSelection: "선택 영역 내",
     },
+    selectedCharacterCount: "{count}자 선택됨",
     noExecutableStatementAtCursor: "커서 위치에 실행 가능한 구문이 없습니다.",
     executionPicker: {
       title: "실행 대상",

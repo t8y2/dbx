@@ -2689,6 +2689,7 @@ export default withEnglishFallback({
       inSelection: "Dans la sélection",
       wholeWord: "Mot entier",
     },
+    selectedCharacterCount: "Caractères sélectionnés ({count})",
     noExecutableStatementAtCursor: "Aucune instruction exécutable à la position du curseur.",
     executionPicker: {
       title: "Cible d'exécution",

@@ -3005,6 +3005,7 @@ export default withEnglishFallback({
       noResults: "无结果",
       inSelection: "选区内",
     },
+    selectedCharacterCount: "已选 {count} 个字符",
     noExecutableStatementAtCursor: "光标所在位置没有可执行语句",
     executeScriptBoundaryMismatch: "此处依赖前面的 SQL 分隔符或批次边界。请从分隔符所在行开始执行，或选中完整脚本执行。",
     executionPicker: {

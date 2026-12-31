@@ -2714,6 +2714,7 @@ export default withEnglishFallback({
       noResults: "無結果",
       inSelection: "選取區內",
     },
+    selectedCharacterCount: "已選取 {count} 個字元",
     noExecutableStatementAtCursor: "游標所在位置沒有可執行語句",
     executeScriptBoundaryMismatch: "此處依賴前方的 SQL 分隔符號或批次邊界。請從分隔符號所在列開始執行，或選取完整指令碼執行。",
     executionPicker: {

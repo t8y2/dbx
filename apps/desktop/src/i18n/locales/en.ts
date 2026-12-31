@@ -3078,6 +3078,7 @@ export default {
       noResults: "No results",
       inSelection: "In selection",
     },
+    selectedCharacterCount: "Selected characters ({count})",
     noExecutableStatementAtCursor: "There is no executable statement at the cursor.",
     executeScriptBoundaryMismatch: "This position depends on a SQL delimiter or batch boundary. Start at the delimiter line, or select the complete script to execute.",
     executionPicker: {

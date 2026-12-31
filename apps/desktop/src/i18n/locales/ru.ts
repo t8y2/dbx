@@ -2755,6 +2755,7 @@ export default withEnglishFallback({
       noResults: "Нет результатов",
       inSelection: "В выделенном",
     },
+    selectedCharacterCount: "Выделено символов ({count})",
     noExecutableStatementAtCursor: "В позиции курсора нет исполняемого оператора.",
     executionPicker: {
       title: "Цель выполнения",

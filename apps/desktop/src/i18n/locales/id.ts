@@ -2390,6 +2390,7 @@ export default withEnglishFallback({
       noResults: "Tidak ada hasil",
       inSelection: "Dalam pilihan",
     },
+    selectedCharacterCount: "Karakter terpilih ({count})",
     noExecutableStatementAtCursor: "Tidak ada pernyataan yang dapat dieksekusi pada posisi kursor.",
     executionPicker: {
       title: "Target Eksekusi",

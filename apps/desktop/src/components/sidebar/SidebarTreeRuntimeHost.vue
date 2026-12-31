@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
+import { supportsPostgresForeignTree } from "@/lib/database/postgresForeignTree";
 import PostgresForeignTreeDialog from "@/components/objects/PostgresForeignTreeDialog.vue";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
@@ -8744,7 +8745,7 @@ const foreignTarget = ref<{ connectionId: string; database: string } | null>(nul
 function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
   appendTableVGroupContainerItems(node, items);
-  if (node.type === "database" && node.connectionId && node.database && connectionStore.getConfig(node.connectionId)?.db_type === "postgres") {
+  if (node.type === "database" && node.connectionId && node.database && supportsPostgresForeignTree(connectionStore.getConfig(node.connectionId))) {
     const { connectionId, database } = node;
     items.push({
       label: t("sidebar.foreignObjects"),

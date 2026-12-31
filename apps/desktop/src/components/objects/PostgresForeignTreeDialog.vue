@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogTitle, DialogHeader } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { BackendErrorException, formatError } from "@/lib/backend/errorUtils";
 import { executeQuery } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { postgresForeignTree, postgresForeignNamesSql } from "@/lib/database/postgresForeignTree";
@@ -33,13 +34,13 @@ async function load() {
     if (disposed) return;
     const result = await executeQuery(connectionId, database, postgresForeignNamesSql, undefined, undefined, { maxRows: 5001, timeoutSecs: 15 });
     if (disposed) return;
-    if (result.execution_error) throw new Error(t("common.failed"));
+    if (result.execution_error) throw new BackendErrorException(result.error ?? t("common.failed"));
     rows.value = result.rows.slice(0, 5000);
     truncated.value = !!result.truncated || result.rows.length > 5000;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    if (!disposed) error.value = formatError(e);
   } finally {
-    busy.value = false;
+    if (!disposed) busy.value = false;
   }
 }
 onMounted(load);

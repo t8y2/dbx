@@ -1,3 +1,10 @@
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
+import type { ConnectionConfig } from "@/types/database";
+
+export function supportsPostgresForeignTree(config?: Pick<ConnectionConfig, "db_type" | "driver_profile">) {
+  return isNativePostgresProfile(config?.db_type, config?.driver_profile?.trim().toLowerCase());
+}
+
 // Names only. Never select FDW options or user mappings.
 export const postgresForeignNamesSql = `SELECT w.fdwname, s.srvname, n.nspname, c.relname
 FROM pg_catalog.pg_foreign_data_wrapper w

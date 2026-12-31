@@ -2809,6 +2809,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbx-viva-ffi"
+version = "0.1.0"
+dependencies = [
+ "dbx-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "dbx-web"
 version = "0.6.86"
 dependencies = [

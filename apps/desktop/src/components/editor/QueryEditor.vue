@@ -3433,6 +3433,7 @@ watch(
     if (!invalidated) return;
     completion.invalidateRequests();
     refreshCompletionCache();
+    if (props.databaseType === "oracle" && props.connectionId && connectionStore.connectedIds.has(props.connectionId)) prefetchCompletionTablesIfEnabled();
     setSemanticDiagnostics([]);
     scheduleSemanticDiagnostics();
   },

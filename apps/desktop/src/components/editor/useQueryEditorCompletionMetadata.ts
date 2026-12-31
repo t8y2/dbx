@@ -275,8 +275,22 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     };
   }
 
+  function oracleIndex(schema?: string, quoted?: boolean) {
+    if (props.databaseType !== "oracle" || !props.connectionId || props.database == null) return;
+    // ALTER SESSION can change the resolution of unqualified references in just this tab.
+    if (!schema && props.completionContextVersion) return;
+    return connectionStore.oracleIntrospection?.lookup(props.connectionId, props.database, schema, quoted);
+  }
+
+  function oracleColumns(table: string, schema?: string, reference?: { nameQuoted?: boolean; schemaQuoted?: boolean }) {
+    const index = oracleIndex(schema, reference?.schemaQuoted);
+    return index?.columns.get(reference?.nameQuoted ? table : table.toUpperCase());
+  }
+
   async function listCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog: string | null = props.catalog ?? null, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">, prefix?: string) {
     cache.value.trackDatabase(database);
+    const local = oracleColumns(table, schema, reference);
+    if (local) return local;
     const requestedVersion = props.completionContextVersion;
     const sessionScoped = usesOracleSessionCompletionColumns(schema);
     const context = completionColumnRequestContext(reference);
@@ -297,6 +311,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   async function refreshCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog: string | null = props.catalog ?? null, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">) {
     cache.value.trackDatabase(database);
+    const local = oracleColumns(table, schema, reference);
+    if (local) return local;
     const requestedVersion = props.completionContextVersion;
     const sessionScoped = usesOracleSessionCompletionColumns(schema);
     const columns = await connectionStore.refreshCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), catalog || undefined);
@@ -340,6 +356,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     target = completionMetadataTarget(table, scope),
     exactKey = completionCacheKey(table, scope, target),
   ): SqlCompletionColumn[] | undefined {
+    const local = target && oracleColumns(table.name, target.schema, table);
+    if (local) return local;
     const exact = cache.value.cachedColumnsByTable.get(exactKey);
     if (exact) return exact;
     // Background revalidation writes into the connection store's completion
@@ -560,6 +578,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (!props.connectionId || props.database == null) return null;
     const target = completionMetadataTarget(table, scope);
     if (!target) return null;
+    const indexed = oracleIndex(target.schema)?.tables.find((item) => item.name === table.name);
+    if (indexed) return indexed;
     const localMatches = connectionStore.lookupLocalCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, target.catalog);
     const matchTarget = supportsCatalogDatabaseQualifierCompletion() ? { name: table.name, catalog: target.catalog, database: target.database } : table;
     // Native Oracle diagnostic references have already been folded using their SQL quote flags.
@@ -742,6 +762,10 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   async function prefetchCompletionTables(): Promise<void> {
     if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata() || connectionStore.isConnectionClosedByUser(props.connectionId)) return;
     const owner = cache.value;
+    if (props.databaseType === "oracle" && connectionStore.oracleIntrospection) {
+      if (connectionStore.connectedIds.has(props.connectionId)) return connectionStore.oracleIntrospection.warm(props.connectionId, props.database);
+      return;
+    }
     if (owner.prefetch) return owner.prefetch;
     if (owner.warmed && owner.cachedTables.length) return;
     const { connectionId, database, schema, catalog } = props;
@@ -895,6 +919,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     isMissingTableMetadataError,
     listCompletionColumnsForEditor,
     listCompletionTablesWithLatencyBudget,
+    oracleIndex,
     prefetchCompletionTables,
     allowsOnDemandQualifiedTableCompletion,
     completionPrefixCacheKey,

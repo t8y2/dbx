@@ -8,11 +8,13 @@ import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
+function editor(databaseType: "oracle" | "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
-  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
+  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" || databaseType === "oracle" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
+    oracleIntrospection: { lookup: (_id: string, _db: string, owner?: string) => (!owner || owner === "APP" ? { tables: local, columns: new Map([["ORDERS", [{ name: "ORDER_ID", table: "ORDERS", schema: "APP" }]]]) } : undefined) },
+    rankCompletionTables: (tables: SqlCompletionTable[]) => tables,
     getConfig: () => ({ db_type: databaseType }),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     completionCacheRevision: () => 0,
@@ -76,6 +78,25 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "s
   }
   return { list, suggest, settings, accept, props, completion, view, runtime };
 }
+
+describe("Oracle introspection (#16694)", () => {
+  it("serves main and selected tables locally, fetching other owners on demand", async () => {
+    const { suggest, list } = editor("oracle", [{ name: "ORDERS", schema: "APP", type: "table" }]);
+    expect(await suggest("SELECT * FROM ORD")).toContain("ORDERS");
+    expect(await suggest("SELECT * FROM APP.ORD")).toContain("ORDERS");
+    expect(list).not.toHaveBeenCalled();
+    list.mockResolvedValue([{ name: "LEDGER", schema: "FIN", type: "table" }]);
+    expect(await suggest("SELECT * FROM FIN.LED")).toContain("LEDGER");
+    expect(list.mock.calls.some((call) => call[4] === "FIN")).toBe(true);
+  });
+  it("completes alias columns using the schema snapshot", async () => {
+    const { completion } = editor("oracle");
+    const sql = "SELECT o. FROM orders o";
+    const state = EditorState.create({ doc: sql, selection: { anchor: 9 } });
+    const result = await completion.provideSqlCompletions(new CompletionContext(state, 9, false));
+    expect(result?.options.map((item) => item.label)).toContain("ORDER_ID");
+  });
+});
 
 describe("table name completion with partial metadata (#17168)", () => {
   it("keeps StarRocks table suggestions after typing a qualified prefix", async () => {

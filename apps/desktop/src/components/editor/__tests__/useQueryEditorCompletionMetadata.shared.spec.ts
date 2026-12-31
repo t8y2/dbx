@@ -263,6 +263,26 @@ function connection(databaseType: "mysql" | "oracle" | "sqlserver" = "mysql") {
 }
 
 describe("connection completion cache", () => {
+  it("shares Oracle metadata across query sessions without reusing it after ALTER SESSION", async () => {
+    const store = connection("oracle");
+    store.connectedIds.add("c");
+    const query = vi.spyOn(api, "executeQuery").mockImplementation(async (_id, _db, sql) => ({ rows: sql.includes("SYS_CONTEXT") ? [["APP"]] : [["ORDERS", "ID", "NUMBER", "N", 1]] }) as Awaited<ReturnType<typeof api.executeQuery>>);
+    const tables = vi.spyOn(api, "listTables").mockResolvedValue([{ name: "ORDERS", table_type: "TABLE" }] as Awaited<ReturnType<typeof api.listTables>>);
+    const first = editor(store, { databaseType: "oracle", schema: undefined });
+    await first.metadata.prefetchCompletionTables();
+    first.close();
+    const second = editor(store, { databaseType: "oracle", schema: undefined });
+    await second.metadata.prefetchCompletionTables();
+    expect(second.metadata.getCachedColumnsForTable({ name: "orders" })?.[0]?.name).toBe("ID");
+    expect(tables).toHaveBeenCalledExactlyOnceWith("c", "db", "APP");
+    expect(query).toHaveBeenCalledTimes(2);
+    const changed = editor(store, { databaseType: "oracle", schema: undefined, completionContextVersion: 1 });
+    expect(changed.metadata.getCachedColumnsForTable({ name: "orders" })).toBeUndefined();
+    expect(changed.metadata.getCachedColumnsForTable({ name: "orders", schema: "APP" })?.[0]?.name).toBe("ID");
+    store.invalidateCompletionCache("c", "db");
+    expect(store.oracleIntrospection.lookup("c", "db", "APP")).toBeUndefined();
+  });
+
   it.each(["mysql", "oracle", "sqlserver"] as const)("keeps %s disconnected when a draft editor remounts after a user close", async (databaseType) => {
     const store = connection(databaseType);
     store.connectedIds.delete("c");

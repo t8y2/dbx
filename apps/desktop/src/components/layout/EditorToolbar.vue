@@ -46,6 +46,8 @@ import ConnectionDetailContent from "@/components/connection/ConnectionDetailCon
 import ConnectionGroupPath from "@/components/connection/ConnectionGroupPath.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import OracleIntrospection from "./OracleIntrospection.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
 import { useQueryStore } from "@/stores/queryStore";
@@ -1314,6 +1316,13 @@ defineExpose({
           {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
         </Button>
       </div>
+      <OracleIntrospection
+        v-if="activeConnection && effectiveDatabaseTypeForConnection(activeConnection) === 'oracle' && activeTab.mode === 'query' && activeTab.database != null"
+        :key="JSON.stringify([activeConnection.id, activeTab.database])"
+        :id="activeConnection.id"
+        :database="activeTab.database"
+        :schemas="activeSchemaOptions"
+      />
       <div v-if="showSchemaSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
           object-kind="SCHEMA"

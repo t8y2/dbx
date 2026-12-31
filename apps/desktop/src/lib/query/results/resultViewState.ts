@@ -5,6 +5,7 @@ import { clearLegacySortBaseline } from "./resultOrder";
 
 export function captureResultViewState(owner: ResultViewState): ResultViewState {
   return {
+    resultOutput: owner.resultOutput,
     resultBaseSql: owner.resultBaseSql,
     resultEditorFingerprint: owner.resultEditorFingerprint,
     resultSortedSql: owner.resultSortedSql,
@@ -36,6 +37,7 @@ export function captureResultViewState(owner: ResultViewState): ResultViewState 
 }
 
 export function clearResultNavigationState(tab: QueryTab) {
+  tab.resultOutput = undefined;
   tab.resultSortedSql = undefined;
   tab.resultSortColumn = undefined;
   tab.resultSortColumnIndex = undefined;

@@ -10879,6 +10879,9 @@ export default withEnglishFallback({
     pinResultTabOnClick: "Épingler un onglet de résultat au clic",
     pinResultTabOnClickDescription:
       "Cliquer sur un onglet de résultat conserve ce résultat lors de l'exécution de la requête suivante. Désactivez cette option si chaque exécution doit remplacer le résultat actuel ; vous pouvez toujours épingler des résultats manuellement depuis le menu de l'onglet de résultat.",
+    nonTabularAuto: "Automatique",
+    nonTabularOutputDescription: "Lorsqu'une requête SQL unique ne renvoie aucun jeu de résultats, le mode Automatique choisit la vue en fonction de l'instruction et des messages. En l'absence de message, un résumé s'affiche.",
+    nonTabularOutput: "Affichage par défaut sans résultat tabulaire",
     multiStatementDefaultView: "Vue par défaut pour les instructions multiples",
     multiStatementDefaultViewDescription: "Choisissez si les lots contenant plusieurs instructions SQL s'ouvrent dans la table de résultats ou dans le résumé d'exécution.",
     defaultExplainView: "Vue par défaut du plan d'exécution",

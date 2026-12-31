@@ -935,9 +935,10 @@ async fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest:
     if client.kind == VectorDbKind::Milvus && client.milvus_v1.load(Ordering::Relaxed) {
         let endpoint = path.trim_end_matches('/');
         if method == "POST" && matches!(endpoint, "/v2/vectordb/entities/query" | "/v1/vector/query") {
-            let json: Value = serde_json::from_str(body).map_err(|e| format!("Vector query body must be JSON: {e}"))?;
+            let mut json: Value =
+                serde_json::from_str(body).map_err(|e| format!("Vector query body must be JSON: {e}"))?;
             if endpoint == "/v2/vectordb/entities/query" {
-                let options = json.as_object().ok_or("Milvus query body must be a JSON object")?;
+                let options = json.as_object_mut().ok_or("Milvus query body must be a JSON object")?;
                 // The v1 server silently ignores unrecognized fields, including v2 partition and consistency options.
                 if let Some(option) = options.keys().find(|option| {
                     !matches!(
@@ -946,6 +947,11 @@ async fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest:
                     )
                 }) {
                     return Err(format!("Milvus query option '{option}' requires the Milvus v2 REST API"));
+                }
+                // The v2 query endpoint defaults to an empty filter and a limit of 100.
+                let filter = options.entry("filter").or_insert_with(|| Value::String(String::new()));
+                if filter.as_str() == Some("") {
+                    options.entry("limit").or_insert_with(|| Value::from(100));
                 }
             }
             return milvus_collection_query(client, json).await;
@@ -1812,6 +1818,35 @@ mod tests {
             let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
             assert_eq!(body["filter"], expected);
             assert_eq!(body["limit"], 7);
+        }
+    }
+
+    #[tokio::test]
+    async fn milvus_v2_omitted_filter_uses_bounded_v1_browsing() {
+        let description = json!({"code": 200, "data": {"fields": [
+            {"name": "id", "type": "Int64", "primaryKey": true}
+        ]}});
+        let rows = json!({"code": 200, "data": [{"id": 42}]});
+        let (client, server) =
+            milvus_server(vec![(200, description.clone()), (200, rows.clone()), (200, description), (200, rows)]).await;
+        client.milvus_v1.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        for limit in [Some(7), None] {
+            let mut body = json!({"collectionName": "orders", "dbName": "db 1"});
+            if let Some(limit) = limit {
+                body["limit"] = json!(limit);
+            }
+            let result =
+                execute_rest_query(&client, &format!("POST /v2/vectordb/entities/query\n{body}")).await.unwrap();
+            assert_eq!(result.rows, vec![vec![json!(42)]]);
+        }
+
+        let requests = server.await.unwrap();
+        for (request, limit) in requests.iter().skip(1).step_by(2).zip([7, 100]) {
+            assert!(request.starts_with("POST /v1/vector/query "));
+            let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["filter"], "id == 0 or id != 0");
+            assert_eq!(body["limit"], limit);
         }
     }
 

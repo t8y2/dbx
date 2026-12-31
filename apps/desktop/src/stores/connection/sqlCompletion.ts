@@ -1173,7 +1173,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
     const type = effectiveDatabaseTypeForConnection(getConfig(connectionId));
     // 跨模式查找时先保留 Oracle 所有者的实际拼写，交给编辑器决定默认模式的同名表。
-    const exactSchema = type === "postgres" || (!schema && isOracleCompletionDatabase(type));
+    const oracle = isOracleCompletionDatabase(type);
+    let exactSchema = type === "postgres" || oracle;
     let indexedTables: SqlCompletionTable[];
     if (matchAnyDatabase) {
       // Connection-root-schema engines (Oracle, Dameng, OceanBase Oracle) share one database
@@ -1194,7 +1195,17 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     }
     // This synchronous snapshot is consumed by an editor event. Tracking
     // every property in a large tree would retain a dependency per field.
-    const treeTables = completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase, exactSchema });
+    const fromTree = (exactSchema: boolean) => completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase, exactSchema });
+    let treeTables = fromTree(exactSchema);
+    if (oracle && schema) {
+      // 建索引和加载树的先后顺序不代表模式优先级。两边均无精确拼写时才兼容旧的大小写匹配。
+      const exact = indexedTables.filter((table) => table.schema === schema);
+      if (exact.length || treeTables.length) indexedTables = exact;
+      else {
+        exactSchema = false;
+        treeTables = fromTree(false);
+      }
+    }
     // The tree snapshot already has distinct catalog/schema/name keys. Only merged
     // sources need another pass to reconcile duplicates and navigation types.
     if (!indexedTables.length) return rankCompletionTables(treeTables, filter, limit ?? 200, { schema, unique: true, exactSchema });

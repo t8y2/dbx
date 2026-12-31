@@ -566,7 +566,7 @@ WHERE n.nspname = %s AND t.typname = %s`, classTable, typeTable, namespaceTable,
 FROM %s e
 WHERE e.enumtypid = %%d ORDER BY e.enumsortorder`, enumTable),
 		compositeMembers: fmt.Sprintf(`SELECT a.attname, %s, a.attnum,
-NOT a.attnotnull, a.atthasdef, %s(ad.adbin, ad.adrelid), col_description(%%d, a.attnum)
+NOT a.attnotnull, a.atthasdef, %s(ad.adbin, ad.adrelid), %%s
 FROM %s a
 JOIN %s at ON at.oid = a.atttypid
 JOIN %s atn ON atn.oid = at.typnamespace
@@ -695,7 +695,7 @@ func (s *server) getTypeDetails(schema, name string) (*customTypeDetails, error)
 			return nil, err
 		}
 	case customTypeKindComposite:
-		details.Members, err = s.customTypeCompositeMembers(queries.compositeMembers, typrelid)
+		details.Members, err = s.customTypeCompositeMembers(catalog, prefix, queries.compositeMembers, typrelid)
 		if err != nil {
 			return nil, err
 		}
@@ -773,8 +773,10 @@ func (s *server) customTypeEnumMembers(sqlTemplate string, oid int64) ([]customT
 	return members, rows.Err()
 }
 
-func (s *server) customTypeCompositeMembers(sqlTemplate string, typrelid int64) ([]customTypeMember, error) {
-	rows, err := s.metadataQuery(fmt.Sprintf(sqlTemplate, typrelid, typrelid))
+func (s *server) customTypeCompositeMembers(catalog, prefix, sqlTemplate string, typrelid int64) ([]customTypeMember, error) {
+	rows, err := s.queryColumnMetadata(catalog, prefix, func(comment string) string {
+		return fmt.Sprintf(sqlTemplate, comment, typrelid)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to read composite fields: %w", err)
 	}
@@ -1243,20 +1245,57 @@ func (s *server) finishCatalogColumns(schema, table string, result []columnInfo,
 // attribute numbers, since a dropped column can leave holes in the numbering.
 func (s *server) queryColumnMetadata(catalog, prefix string, query func(string) string) (*sql.Rows, error) {
 	const original = "col_description(a.attrelid, a.attnum)"
-	lookup := fmt.Sprintf("(SELECT d.description FROM %s.%s_description d WHERE d.classoid = 'pg_catalog.pg_class'::regclass AND d.objoid = a.attrelid AND d.objsubid = a.attnum)", catalog, prefix)
-	rows, err := s.metadataQuery(query("COALESCE(NULLIF(" + original + ", ''), " + lookup + ")"))
-	var dbErr *pq.Error
-	if errors.As(err, &dbErr) {
+	classID := "'pg_catalog.pg_class'::regclass"
+	if prefix == "sys" {
+		// Resolve the stored relation class via the visible catalog. On servers
+		// exposing both names sys_class can itself be a compatibility view.
+		classID = `(SELECT k.oid FROM sys_catalog.sys_class k
+            JOIN sys_catalog.sys_namespace ns ON ns.oid = k.relnamespace
+            WHERE (ns.nspname = 'pg_catalog' AND k.relname = 'pg_class')
+               OR (ns.nspname = 'sys_catalog' AND k.relname = 'sys_class')
+            ORDER BY CASE WHEN ns.nspname = 'pg_catalog' THEN 0 ELSE 1 END LIMIT 1)`
+	}
+	lookup := fmt.Sprintf("(SELECT d.description FROM %s.%s_description d WHERE d.classoid = %s AND d.objoid = a.attrelid AND d.objsubid = a.attnum)", catalog, prefix, classID)
+	fnMissing, catalogMissing := s.columnFunctionUnavailable, s.columnCatalogUnavailable
+	for {
+		comment := "COALESCE(NULLIF(" + original + ", ''), " + lookup + ")"
+		switch {
+		case fnMissing && catalogMissing:
+			comment = "CAST(NULL AS text)"
+		case fnMissing:
+			comment = lookup
+		case catalogMissing:
+			comment = original
+		}
+		rows, err := s.metadataQuery(query(comment))
+		if err == nil {
+			// Cache only routes that succeeded. Unrelated metadata errors
+			// must never disable comments on subsequent requests.
+			s.columnFunctionUnavailable, s.columnCatalogUnavailable = fnMissing, catalogMissing
+			return rows, nil
+		}
+		var dbErr *pq.Error
+		if !errors.As(err, &dbErr) {
+			return nil, err
+		}
 		switch string(dbErr.Code) {
-		case "42883": // Some versions expose the catalog without col_description.
-			if strings.Contains(strings.ToLower(dbErr.Message), "col_description") {
-				return s.metadataQuery(query(lookup))
+		case "42883":
+			if fnMissing || !strings.Contains(strings.ToLower(dbErr.Message), "col_description") {
+				return nil, err
 			}
-		case "42501", "42P01", "42704": // Catalog not readable, or no pg_class/regclass alias.
-			return s.metadataQuery(query(original))
+			fnMissing = true
+		case "42501", "42P01", "42704":
+			if !fnMissing && strings.Contains(strings.ToLower(dbErr.Message), "col_description") {
+				fnMissing = true
+			} else if !catalogMissing {
+				catalogMissing = true
+			} else {
+				return nil, err
+			}
+		default:
+			return nil, err
 		}
 	}
-	return rows, err
 }
 
 func (s *server) queryCatalogColumns(
@@ -2530,8 +2569,8 @@ func (s *server) listPackages(schema string) ([]objectInfo, error) {
 // package table (sys_package) together with the namespace and description
 // tables, so each candidate keeps its own catalog family.
 //
-// The body probe must not compare with '': A-compatibility kernels evaluate ''
-// as NULL (Oracle semantics), which turns `COALESCE(col, '') <> ''` into NULL
+// The body probe must not compare with ”: A-compatibility kernels evaluate ”
+// as NULL (Oracle semantics), which turns `COALESCE(col, ”) <> ”` into NULL
 // for every row and fails the boolean scan. length() is NULL-safe in every
 // compatibility mode.
 func vastbasePackageListQueries(schema string) []string {

@@ -4,11 +4,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { createPinia } from "pinia";
 import { useQueryStore } from "@/stores/queryStore";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { buildColumnFormatterKey } from "@/lib/dataGrid/columnFormatter";
 import { formatColumnNamesForCopy } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { extractorUnavailableForDatabase } from "@/lib/dataGrid/dataGridCopyExtractor";
-import type { DatabaseType, QueryResult } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
 import type { ResultItem } from "../resultSetNavigator";
 import ResultSetComparisonDialog from "../ResultSetComparisonDialog.vue";
 
@@ -196,4 +197,29 @@ it("does not trust a guessed table for an ambiguous statement or mask a differen
   await vi.waitFor(() => expect(grid).toHaveBeenCalledOnce());
   expect(metadata).not.toHaveBeenCalled();
   expect(grid.mock.calls[0]![0].result.rows.map((row: string[]) => row[1])).toEqual(["****", "public"]);
+});
+
+it.each(["postgres", "mysql"] as const)("applies each source dialect's formatter keys independently of the active %s result", async (activeType) => {
+  const pg = activeType === "postgres" ? "primary" : "secondary";
+  const my = activeType === "mysql" ? "primary" : "secondary";
+  const source = (connectionId: string, value: string, index: number) => item(index, { sourceExecutionTarget: { connectionId, database: "orders" }, rows: [[value]] });
+  const button = await mount([source(pg, "PG-809", 0), source(my, "MY-701", 1), source("removed", "DB-913", 2)], activeType);
+  useConnectionStore().connections = [
+    { id: pg, db_type: "postgres" },
+    { id: my, db_type: "mysql" },
+  ] as ConnectionConfig[];
+  const key = (connectionId: string, schema: string) => buildColumnFormatterKey({ connectionId, database: "orders", schema, tableName: "users", column: "id" });
+  useSettingsStore().editorSettings.columnFormatters = {
+    [key(pg, "app")]: { kind: "mask", prefix: 0, suffix: 2 },
+    [key(my, "")]: { kind: "mask", prefix: 2, suffix: 0 },
+    [key("removed", "")]: { kind: "mask", prefix: 0, suffix: 0 },
+  };
+  vi.spyOn(useQueryStore(), "resolveResultMetadataForBatch").mockImplementation(async (_, result) => ({
+    queryDisplaySourceColumns: [{ sourceKey: "u", sourceColumn: "id", tableName: "users", database: "orders", schema: result.sourceExecutionTarget?.connectionId === pg ? "app" : "orders" }],
+  }));
+  button!.click();
+  await vi.waitFor(() => expect(grid).toHaveBeenCalledOnce());
+  const result = grid.mock.calls[0]![0].result;
+  expect(result.rows.map((row: string[]) => row[1])).toEqual(["****09", "MY****", "****"]);
+  expect(JSON.stringify(result)).not.toMatch(/PG-809|MY-701|DB-913/);
 });

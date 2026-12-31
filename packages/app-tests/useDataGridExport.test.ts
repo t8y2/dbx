@@ -424,6 +424,34 @@ test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () =>
   });
 });
 
+test("conditional INSERT only allows a complete, unaliased and non-null key without restricting ordinary copies", async () => {
+  const conditional: DataGridExtractorOptions = { ...DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, sql: { ...DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS.sql, insertMode: "if-missing" } };
+  const selection = { tableMeta: { tableName: "people", primaryKeys: ["id", "name"] }, selectedRowIds: new Set([1, 2]) };
+  assert.equal(buildExportHarness(selection).composable.canCopyWithExtractor("sql-inserts", conditional), true);
+  assert.equal(buildExportHarness({ ...selection, databaseType: "sqlite" }).composable.canCopyWithExtractor("sql-inserts", conditional), true);
+  for (const invalid of [
+    { visibleColumnIndexes: [0] },
+    { sourceColumns: ["id", "nickname"] },
+    { sourceColumns: ["id", "name", "category"], columns: ["id", "name", "category_label"], rows: [[1, "Ada", 3]] },
+    { spatialColumns: [{ column_index: 1, srid: null }] },
+    {
+      rows: [
+        [1, "Ada"],
+        [2, null],
+      ],
+    },
+    { columns: ["id", "name", "id"], rows: [[1, "Ada", 2]] },
+    { columns: ["ID", "name"] },
+    { databaseType: "mysql" as const },
+  ]) {
+    const { composable } = buildExportHarness({ ...selection, ...invalid });
+    assert.equal(composable.canCopyWithExtractor("sql-inserts"), true);
+    assert.equal(composable.canCopyWithExtractor("sql-inserts", conditional), false);
+    assert.equal(await composable.exportWithExtractor("sql-inserts", conditional), false);
+  }
+  assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 0);
+});
+
 test("conditional INSERT exports the full selection only while the dialog selection is current", async () => {
   const capture = installTextDownloadCapture();
   const { composable } = buildExportHarness({

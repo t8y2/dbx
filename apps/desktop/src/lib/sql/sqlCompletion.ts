@@ -8228,7 +8228,10 @@ function buildColumnInfo(column: SqlCompletionColumn, isForeignKey = false): str
   return [title, ...details].join("\n");
 }
 
-const JOIN_SHARED_COLUMN_BOOST = 1700;
+// Rank compatible shared columns ahead of single-column suggestions after `ON `
+// (2000 + 180 type priority, or +500 for key columns), while keeping them below
+// high-confidence key predicates so pre-ON completion only offers key joins.
+const JOIN_SHARED_COLUMN_BOOST = 2650;
 // Key-based predicates outrank unfiltered ID columns (2501 + type priority),
 // while catalog foreign keys (3200+) remain ahead of inferred relationships.
 const JOIN_SHARED_KEY_BOOST = 2700;

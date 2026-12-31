@@ -405,6 +405,7 @@ watch([deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], 
 // returns every other engine's script unchanged.
 const ignoreForeignKeyChecks = ref(false);
 const continueOnError = ref(false);
+const clickHouseAutocommitConfirmed = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
 
@@ -1476,12 +1477,17 @@ async function executeDeploySql() {
       source: t("production.sourceSchemaDiff"),
       execute: async () => {
         if (!targetIsCurrent()) throw new Error(t("processList.oracleConnectionChanged"));
-        if (confirmed.continueOnError) {
+        if (confirmed.continueOnError || confirmed.connection?.db_type === "clickhouse") {
           const results = await api.executeMulti(confirmed.connectionId, confirmed.database, confirmed.sql, confirmed.schema || undefined, undefined, {
-            continueOnError: true,
+            continueOnError: confirmed.continueOnError,
             maxRows: 1,
           });
-          return buildContinueOnErrorDeployLog(results);
+          const log = buildContinueOnErrorDeployLog(results);
+          if (!confirmed.continueOnError && log.error) {
+            const failed = log.metadata.failures.length;
+            throw new Error(`${t("diff.syncSummary", { success: results.length - failed, failed })}\n${log.error}`);
+          }
+          return log;
         }
         const txLog = await api.executeScriptWith2pc(confirmed.connectionId, confirmed.database, [confirmed.sql], confirmed.schema, confirmed.destructive);
         return txLog;
@@ -1748,6 +1754,7 @@ async function handleDeployReview() {
 
 async function handleDeploy() {
   confirmedDeploy = null;
+  clickHouseAutocommitConfirmed.value = false;
   if (isOracleRoutineDeploy.value) {
     if (!canExecuteDeploy.value) return;
     routineConfirmRevision = routineDeployment.value?.revision ?? null;
@@ -1777,6 +1784,7 @@ async function handleDeploy() {
 }
 
 async function onConfirmDeploy() {
+  if (confirmedDeploy?.connection?.db_type === "clickhouse" && !clickHouseAutocommitConfirmed.value) return;
   showConfirmDialog.value = false;
   if (!isOracleRoutineDeploy.value && confirmedDeploy) confirmedDeploy.continueOnError = continueOnError.value;
   if (isOracleRoutineDeploy.value && (routineConfirmRevision !== routineDeployment.value?.revision || !canExecuteDeploy.value)) return;
@@ -2235,6 +2243,11 @@ const targetConnectionInfo = computed(() => {
               </ul>
             </div>
 
+            <label v-if="targetDbType === 'clickhouse'" class="flex cursor-pointer items-start gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200">
+              <input v-model="clickHouseAutocommitConfirmed" type="checkbox" data-clickhouse-autocommit class="mt-0.5 accent-primary" :disabled="executing" />
+              <span>{{ t("grid.nonTransactionalSaveHint", { count: deployStats.total }) }}</span>
+            </label>
+
             <label v-if="!isOracleRoutineDeploy" class="flex items-start gap-2 rounded border border-yellow-300 bg-yellow-50 p-3 text-xs text-yellow-800 dark:border-yellow-700 dark:bg-yellow-950/30 dark:text-yellow-200" :class="executing ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'">
               <input v-model="continueOnError" type="checkbox" class="mt-0.5 accent-primary" :disabled="executing" />
               <span>
@@ -2246,7 +2259,7 @@ const targetConnectionInfo = computed(() => {
 
           <DialogFooter>
             <Button variant="outline" @click="showConfirmDialog = false">{{ t("diff.cancel") }}</Button>
-            <Button variant="destructive" :disabled="deployIsBusy || (isOracleRoutineDeploy && !canExecuteDeploy)" @click="onConfirmDeploy">
+            <Button variant="destructive" :disabled="deployIsBusy || (isOracleRoutineDeploy && !canExecuteDeploy) || (targetDbType === 'clickhouse' && !clickHouseAutocommitConfirmed)" @click="onConfirmDeploy">
               <Loader2 v-if="deployIsBusy" class="w-3.5 h-3.5 mr-1 animate-spin" />
               {{ t("diff.confirmDeploy") }}
             </Button>

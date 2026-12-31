@@ -21,7 +21,10 @@ import { useToast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
-import { formatError } from "@/lib/backend/errorUtils";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
+import { formatError, isManualTransactionSessionExpired, manualTransactionStatementFailureCause } from "@/lib/backend/errorUtils";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { validateImportMappings } from "@/lib/table/tableImport";
 import { quoteTableIdentifier } from "@/lib/table/tableSelectSql";
@@ -393,6 +396,7 @@ async function transfer() {
   const quote = (name: string) => (!identifierQuote ? quoteTableIdentifier(databaseType, name) : identifierQuote === "[" ? `[${name.replaceAll("]", "]]")}]` : `${identifierQuote}${name.replaceAll(identifierQuote, identifierQuote + identifierQuote)}${identifierQuote}`);
   const table = [schema, tableName].filter(Boolean).map(quote).join(".");
   let createdTargetTable = false;
+  let writeSession: string | undefined;
   submitting.value = true;
   canCancel.value = true;
   cancelRequested.value = false;
@@ -511,28 +515,48 @@ async function transfer() {
       else createStatements.push(`CREATE TABLE ${table} (${writableIndexes.map(({ column }, index) => `${quote(column)} ${targetColumnTypes[index]}`).join(", ")})`);
     } else if (target.mode === "overwrite") statements.push(`DELETE FROM ${table}`);
 
+    // 已校验事务引擎的已有表可以边生成边写入，覆盖操作和所有批次共用同一个事务。
+    const writeBatch = async (session: string, batch: string[]) => {
+      for (const sql of batch) {
+        checkCancelled();
+        const results = await api.executeInManualTransaction(session, sql, target.database);
+        const failure = results.find((result) => result.execution_error);
+        if (failure?.manual_transaction_session_ended) writeSession = undefined;
+        if (!results.length || failure) throw new Error(failure?.error ? formatError(failure.error) : t("grid.exportDatabaseExecutionFailed"));
+      }
+      batch.length = 0;
+    };
+    const canStream = !target.createTable && isTauriRuntime() && isNativeMysqlTableConnection(target.config, target.databaseType);
+    const maxBatchBytes = 512 * 1024;
+    let totalBytes = 0;
+    const encoder = new TextEncoder();
     const inserts: string[] = [];
     const buildInserts = (values: string[]) => (target.config.driver_profile === "sqlserver-legacy" ? values.flatMap((value) => queryResultTransferInsertSql(table, columns, [value], target.databaseType)) : queryResultTransferInsertSql(table, columns, values, target.databaseType, overrideIdentity));
     for (let offset = 0; offset < fullResult.rows.length; offset += 200) {
       checkCancelled();
       const rows = fullResult.rows.slice(offset, offset + 200);
-      const values = rows.map((row) => {
+      // Split large batches down to a single row before rejecting oversized values.
+      let batch: string[] = [];
+      let bytes = 0;
+      for (const row of rows) {
         if (row.length !== fullResult.columns.length) throw new Error(t("grid.exportDatabaseIncomplete"));
         const literals = writableIndexes.map(({ column, index }, columnIndex) => {
           const literal = queryResultTransferSqlLiteral(row[index], target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
           if (literal === undefined) throw new Error(t("grid.exportDatabaseValueUnsupported", { column }));
           return literal;
         });
-        return `(${literals.join(", ")})`;
-      });
-      // Split large batches down to a single row before rejecting oversized values.
-      let batch: string[] = [];
-      let bytes = 0;
-      for (const value of values) {
-        const length = new TextEncoder().encode(value).length;
-        if (length > 512 * 1024) throw new Error(t("grid.exportDatabaseBatchTooLarge"));
-        if (bytes + length > 512 * 1024) {
+        const value = `(${literals.join(", ")})`;
+        const length = encoder.encode(value).length;
+        if (length > maxBatchBytes) throw new Error(t("grid.exportDatabaseBatchTooLarge"));
+        totalBytes += length;
+        if (canStream && !writeSession && (fullResult.rows.length > TABLE_DATA_EXPORT_PAGE_SIZE || totalBytes > maxBatchBytes)) {
+          checkCancelled();
+          writeSession = await api.beginManualTransaction(target.config.id, target.database);
+          await writeBatch(writeSession, statements);
+        }
+        if (bytes + length > maxBatchBytes) {
           inserts.push(...buildInserts(batch));
+          if (writeSession) await writeBatch(writeSession, inserts);
           batch = [];
           bytes = 0;
         }
@@ -540,11 +564,14 @@ async function transfer() {
         bytes += length;
       }
       inserts.push(...buildInserts(batch));
+      if (writeSession) await writeBatch(writeSession, inserts);
       progress.value = `${Math.min(offset + rows.length, fullResult.rows.length)} / ${fullResult.rows.length}`;
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!writeSession) await new Promise((resolve) => setTimeout(resolve, 0));
     }
     if (target.databaseType === "sqlserver" && identityColumns.length && inserts.length) statements.push(withSqlServerIdentityInsert(table, inserts));
-    else statements.push(...inserts);
+    else {
+      for (const insert of inserts) statements.push(insert);
+    }
     if (pgIdentity && identityColumns.length && fullResult.rows.length) {
       for (const { column } of identityColumns) {
         statements.push(postgresTransferSequenceSyncSql(table, column));
@@ -553,7 +580,13 @@ async function transfer() {
     checkCancelled();
     progress.value = t("grid.exportDatabaseWriting");
     canCancel.value = false;
-    if (target.createTable && queryResultTransferNeedsCreateCleanup(target.databaseType)) {
+    if (writeSession) {
+      // 后端在发送 COMMIT 前已移除会话，提交结果不明时保留原始错误。
+      const session = writeSession;
+      writeSession = undefined;
+      const result = await api.commitManualTransaction(session);
+      if (result.execution_error) throw new Error(result.error ? formatError(result.error) : t("grid.exportDatabaseExecutionFailed"));
+    } else if (target.createTable && queryResultTransferNeedsCreateCleanup(target.databaseType)) {
       // CREATE can commit implicitly. Only take ownership after it succeeds;
       // a concurrent creator's table must never be deleted by our cleanup.
       await execute(createStatements[0]!);
@@ -568,6 +601,15 @@ async function transfer() {
     open.value = false;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (writeSession && !manualTransactionStatementFailureCause(message) && !isManualTransactionSessionExpired(error)) {
+      try {
+        await api.rollbackManualTransaction(writeSession);
+      } catch (rollbackError) {
+        const failure = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+        toast(`${message}\n${t("history.rollbackFailed", { message: failure })}`, 8000);
+        return;
+      }
+    }
     if (createdTargetTable) {
       try {
         await execute(queryResultTransferCreateCleanupSql(table, target.databaseType));

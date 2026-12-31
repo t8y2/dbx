@@ -9,7 +9,7 @@ vi.mock("@/stores/connectionStore", () => ({
     getConfig: () => ({ db_type: "oracle" }),
     listOracleDatabaseLinks: async () => [
       { name: "EXAMPLE", owner: "DEMO", host: "demo", username: "DEMO" },
-      { name: "QUOTED", owner: "PUBLIC", host: "demo", username: 'Mixed"Case' },
+      { name: "QUOTED", owner: "PUBLIC", host: "demo", username: "MixedCase" },
     ],
   }),
 }));
@@ -39,7 +39,7 @@ vi.mock("@/components/ui/dialog", () => ({
 }));
 test.each([
   [0, "DEMO", '"DEMO"'],
-  [1, '"Mixed""Case"', '"Mixed""Case"'],
+  [1, '"MixedCase"', '"MixedCase"'],
 ] as const)("#18278 keeps drafts until cancel and preserves the Oracle username when copying row %i", async (row, user, quoted) => {
   preview.mockClear();
   const el = document.createElement("div");

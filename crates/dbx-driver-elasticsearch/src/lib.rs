@@ -289,8 +289,10 @@ impl Clone for EsClient {
 }
 
 fn elasticsearch_direct_path_prefix(url_params: Option<&str>) -> Result<String, String> {
-    let query = url_params.unwrap_or("").trim().trim_start_matches('?');
-    let Some(value) = elasticsearch_parameter_value(query, "pathPrefix") else {
+    // Connection parameters use form encoding, where a raw '+' is a space.
+    // Decode it before percent decoding so an escaped '%2B' remains a literal '+'.
+    let query = url_params.unwrap_or("").trim().trim_start_matches('?').replace('+', " ");
+    let Some(value) = elasticsearch_parameter_value(&query, "pathPrefix") else {
         return Ok(String::new());
     };
     // 连通性检查可能只允许访问某个索引，只有显式配置的代理路径才应用于全部请求。
@@ -3685,10 +3687,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             for (line, body) in [
-                ("GET /es/_cluster/health ", "{}"),
-                ("GET /es/_cat/indices?format=json&h=index ", r#"[{"index":"orders"}]"#),
-                ("GET /es/_alias ", r#"{"orders":{"aliases":{"orders-write":{}}}}"#),
-                ("POST /es/orders/_search ", r#"{"hits":{"hits":[]}}"#),
+                ("GET /tenant%20one/es/_cluster/health ", "{}"),
+                ("GET /tenant%20one/es/_cat/indices?format=json&h=index ", r#"[{"index":"orders"}]"#),
+                ("GET /tenant%20one/es/_alias ", r#"{"orders":{"aliases":{"orders-write":{}}}}"#),
+                ("POST /tenant%20one/es/orders/_search ", r#"{"hits":{"hits":[]}}"#),
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = read_http_request(&mut socket).await;
@@ -3702,7 +3704,7 @@ mod tests {
             None,
             None,
             false,
-            Some("?verify=true&pathPrefix=%2Fes%2F"),
+            Some("?verify=true&pathPrefix=%2Ftenant+one%2Fes%2F"),
             Some(&json!({"connectivityCheckPath": "GET /_cluster/health"})),
             Duration::from_secs(2),
             None,
@@ -4055,6 +4057,9 @@ mod tests {
         assert_eq!(direct.base_url, "https://localhost:9200/tenant%20one/es");
         assert_eq!(direct.fallback_base_urls, vec!["https://127.0.0.1:9200/tenant%20one/es"]);
         assert_eq!(direct.get("/").build().unwrap().url().path(), "/tenant%20one/es/");
+
+        let literal_plus = client(Some("pathPrefix=tenant%2Bone/es"), None);
+        assert_eq!(literal_plus.get("/").build().unwrap().url().path(), "/tenant+one/es/");
 
         let proxy = json!({ "mode": "kibana", "kibanaBasePath": "/kibana" });
         let kibana = client(Some("pathPrefix=/es"), Some(&proxy));

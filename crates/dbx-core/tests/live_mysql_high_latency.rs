@@ -268,7 +268,9 @@ async fn live_mysql_reads_recover_from_lost_connections() {
     assert_eq!(connections, 1);
     assert!(round_trips <= 13, "{round_trips}");
 
-    // Neither side is told: the statement disappears instead of failing.
+    // Neither side is told: the statement disappears instead of failing. The
+    // server counts the time of the statement before as idle, too.
+    run(&state, "SELECT SLEEP(4)").await.unwrap();
     tokio::time::sleep(PAUSE).await;
     link.blackhole_open_connections();
     let started = Instant::now();

@@ -2572,6 +2572,7 @@ async fn do_execute_typed(
             )
             .await?;
             let execution_cancel_token = if options.await_cancel_completion { None } else { cancel_token };
+            let sent_at = std::time::Instant::now();
             let statement_result = wait_for_result_opt(
                 execution_cancel_token,
                 query_timeout,
@@ -2595,7 +2596,7 @@ async fn do_execute_typed(
 
             let statement_error = statement_result.as_ref().err().map(String::as_str);
             if statement_error.is_none_or(db::mysql::is_statement_rejection) {
-                p.record_reply(&conn);
+                p.record_reply(&conn, sent_at);
             }
 
             // Client-session pools hold one connection for the whole tab and
@@ -6357,7 +6358,7 @@ async fn execute_multi_mysql(
         return Err(mysql_session_lost_message(statement_error, "the MySQL batch response was out of sync"));
     }
     if error_action.is_none() {
-        pool.record_reply(&conn);
+        pool.record_reply(&conn, statements_started_at);
     }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return

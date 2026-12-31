@@ -314,10 +314,11 @@ impl MySqlPool {
         Ok(())
     }
 
-    /// Remembers that the server just answered on `conn`, so the next checkout
-    /// does not spend a round trip asking again.
-    pub fn record_reply(&self, conn: &mysql_async::Conn) {
-        self.checkout_verifications.record(conn.id(), Instant::now());
+    /// Remembers that the server just answered what was sent on `conn` from
+    /// `sent_at` on, so the next checkout does not spend a round trip asking
+    /// again.
+    pub fn record_reply(&self, conn: &mysql_async::Conn, sent_at: Instant) {
+        self.checkout_verifications.record(conn.id(), sent_at, Instant::now());
     }
 
     /// Whether the server answered recently enough for a replayable statement
@@ -335,6 +336,8 @@ impl MySqlPool {
             opts: conn.opts().clone(),
             connection_id: conn.id(),
             silence_limit: self.liveness_timeout(),
+            last_exchange: self.checkout_verifications.last_exchange(conn.id()),
+            idle_tolerance: self.checkout_verifications.idle_tolerance(),
         })
     }
 
@@ -476,37 +479,52 @@ const MYSQL_PROBE_MAX_TIMEOUT: Duration = Duration::from_secs(15);
 /// Round trips a liveness `PING` may take once the link is known to be slow.
 const MYSQL_LIVENESS_TIMEOUT_ROUND_TRIPS: u32 = 10;
 
-/// When the server last answered on each pooled connection, keyed by its server
+/// Inaccuracy of an idle time in the process list, which counts whole seconds,
+/// on top of the few commands DBX sends around a recorded reply.
+const MYSQL_IDLE_MIN_TOLERANCE: Duration = Duration::from_secs(2);
+
+/// The last thing the server answered on a connection.
+#[derive(Clone, Copy, Debug)]
+struct Exchange {
+    /// At the latest when the server got it. It may have been working since.
+    sent_at: Instant,
+    replied_at: Instant,
+}
+
+/// What the server last answered on each pooled connection, keyed by its server
 /// connection id, and how long a bare round trip took.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct MySqlCheckoutVerifications {
-    verified_at: std::sync::Mutex<HashMap<u32, Instant>>,
+    exchanges: std::sync::Mutex<HashMap<u32, Exchange>>,
     round_trip_ms: AtomicU64,
 }
 
 impl MySqlCheckoutVerifications {
     fn is_recent(&self, connection_id: u32, now: Instant, allowance: Duration) -> bool {
-        let verified_at = self.verified_at.lock().unwrap_or_else(|e| e.into_inner());
-        verified_at.get(&connection_id).is_some_and(|verified| now.saturating_duration_since(*verified) < allowance)
+        self.last_exchange(connection_id).is_some_and(|last| now.saturating_duration_since(last.replied_at) < allowance)
     }
 
     fn any_recent(&self, now: Instant, allowance: Duration) -> bool {
-        let verified_at = self.verified_at.lock().unwrap_or_else(|e| e.into_inner());
-        verified_at.values().any(|verified| now.saturating_duration_since(*verified) < allowance)
+        let exchanges = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+        exchanges.values().any(|last| now.saturating_duration_since(last.replied_at) < allowance)
     }
 
-    fn record(&self, connection_id: u32, now: Instant) {
-        let mut verified_at = self.verified_at.lock().unwrap_or_else(|e| e.into_inner());
-        verified_at.retain(|_, verified| now.saturating_duration_since(*verified) < MYSQL_REPLAYABLE_VERIFY_INTERVAL);
-        verified_at.insert(connection_id, now);
+    fn last_exchange(&self, connection_id: u32) -> Option<Exchange> {
+        self.exchanges.lock().unwrap_or_else(|e| e.into_inner()).get(&connection_id).copied()
+    }
+
+    fn record(&self, connection_id: u32, sent_at: Instant, now: Instant) {
+        let mut exchanges = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
+        exchanges.retain(|_, last| now.saturating_duration_since(last.replied_at) < MYSQL_REPLAYABLE_VERIFY_INTERVAL);
+        exchanges.insert(connection_id, Exchange { sent_at, replied_at: now });
     }
 
     /// Records the reply to a command the server answers without doing any work.
     fn record_round_trip(&self, connection_id: u32, sent_at: Instant, now: Instant) {
         let elapsed = now.saturating_duration_since(sent_at);
         self.round_trip_ms.store(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
-        self.record(connection_id, now);
+        self.record(connection_id, sent_at, now);
     }
 
     /// Zero until the first reply was timed.
@@ -518,6 +536,10 @@ impl MySqlCheckoutVerifications {
         self.round_trip()
             .saturating_mul(MYSQL_LIVENESS_TIMEOUT_ROUND_TRIPS)
             .clamp(MYSQL_LIVENESS_MIN_TIMEOUT, MYSQL_PROBE_MAX_TIMEOUT)
+    }
+
+    fn idle_tolerance(&self) -> Duration {
+        MYSQL_IDLE_MIN_TOLERANCE + self.round_trip().saturating_mul(MYSQL_LIVENESS_TIMEOUT_ROUND_TRIPS)
     }
 }
 
@@ -535,6 +557,8 @@ pub struct UnprovenConnection {
     opts: mysql_async::Opts,
     connection_id: u32,
     silence_limit: Duration,
+    last_exchange: Option<Exchange>,
+    idle_tolerance: Duration,
 }
 
 impl UnprovenConnection {
@@ -572,6 +596,7 @@ impl UnprovenConnection {
 
     /// `false` whenever the server's answer leaves any doubt.
     async fn server_never_received_statement(&self, sent_at: Instant) -> bool {
+        let Some(last_exchange) = self.last_exchange else { return false };
         // The lookup depends on no session setting, and replaying the setup
         // would cost a round trip per statement.
         let opts = mysql_async::OptsBuilder::from_opts(self.opts.clone()).setup(Vec::<String>::new());
@@ -583,33 +608,51 @@ impl UnprovenConnection {
                 self.connection_id
             );
             let rows = conn.query::<mysql_async::Row, _>(sql).await?;
+            let answered_at = Instant::now();
             disconnect_conn_best_effort(conn).await;
-            Ok::<_, mysql_async::Error>((lookup_id, rows))
+            Ok::<_, mysql_async::Error>((lookup_id, rows, answered_at))
         };
-        let Ok(Ok((lookup_id, rows))) = tokio::time::timeout(self.silence_limit * 3, lookup).await else {
+        let Ok(Ok((lookup_id, rows, answered_at))) = tokio::time::timeout(self.silence_limit * 3, lookup).await else {
             return false;
         };
         let session = |id: u32| rows.iter().find(|row| get_opt_i64(row, "ID") == Some(i64::from(id)));
-        // Behind a proxy or on another cluster node these ids mean something
-        // else. Seeing its own session proves the list is the right one.
+        // Behind a proxy these ids mean something else, and then the list does
+        // not even contain the session that asked for it.
         if session(lookup_id).is_none() {
             return false;
         }
+        // A load balancer may have sent the lookup to another server, where the
+        // id belongs to somebody else's session. That one was not idle for just
+        // as long as this connection.
+        let since = |instant: Instant| answered_at.saturating_duration_since(instant);
+        let expected_idle = since(last_exchange.replied_at).saturating_sub(self.idle_tolerance)
+            ..=since(last_exchange.sent_at) + self.idle_tolerance;
         session(self.connection_id).is_some_and(|row| {
             session_slept_through(
                 &get_str_by_name(row, "COMMAND"),
                 get_opt_i64(row, "TIME").unwrap_or_default(),
-                sent_at.elapsed(),
+                since(sent_at),
+                expected_idle,
             )
         })
     }
 }
 
 /// Whether a session with this process list entry has been asleep since before
-/// a statement was sent to it `since_sent` ago. One that already finished the
-/// statement has been asleep for less than that.
-fn session_slept_through(command: &str, seconds: i64, since_sent: Duration) -> bool {
-    command.eq_ignore_ascii_case("Sleep") && seconds as f64 >= since_sent.as_secs_f64() + 1.0
+/// a statement was sent to it `since_sent` ago, and for as long as expected.
+///
+/// MySQL counts the time from the start of the session's last command, so one
+/// that already finished the statement was not idle for longer than that.
+fn session_slept_through(
+    command: &str,
+    seconds: i64,
+    since_sent: Duration,
+    expected_idle: std::ops::RangeInclusive<Duration>,
+) -> bool {
+    let idle = Duration::from_secs(u64::try_from(seconds).unwrap_or_default());
+    command.eq_ignore_ascii_case("Sleep")
+        && idle >= since_sent + Duration::from_secs(1)
+        && expected_idle.contains(&idle)
 }
 
 /// How long a liveness `PING` on `pool` waits before the connection counts as
@@ -739,15 +782,16 @@ impl MySqlPoolAccess for mysql_async::Pool {
 ///
 /// Only SQLSTATE classes that describe the statement or its data count: syntax
 /// and names (`42`), missing database (`3D`), values and constraints (`21`,
-/// `22`, `23`), and deadlocks (`40`). Shutdown and idle-disconnect errors use
-/// other classes.
+/// `22`, `23`), deadlocks (`40`), and errors a routine or trigger raises itself
+/// (`45`), whose text is up to its author. Shutdown and idle-disconnect errors
+/// use other classes.
 pub fn is_statement_rejection(error: &str) -> bool {
     let Some((_, server_error)) = error.split_once("Server error: `ERROR ") else { return false };
     let Some((code, rest)) = server_error.split_once(" (") else { return false };
     let Some((sql_state, _)) = rest.split_once(')') else { return false };
     code.bytes().all(|byte| byte.is_ascii_digit())
         && sql_state.len() == 5
-        && ["42", "3D", "21", "22", "23", "40"].iter().any(|class| sql_state.starts_with(class))
+        && ["42", "3D", "21", "22", "23", "40", "45"].iter().any(|class| sql_state.starts_with(class))
 }
 
 /// Clears a transaction that is still open on a pooled MySQL connection.
@@ -3424,7 +3468,8 @@ fn create_pool_with_reset_mode_and_resolved_ips(
     let checkout_verifications = std::sync::Arc::<MySqlCheckoutVerifications>::default();
     let opened = checkout_verifications.clone();
     builder = builder.after_connect(move |conn| {
-        opened.record(conn.id(), Instant::now());
+        let now = Instant::now();
+        opened.record(conn.id(), now, now);
         Box::pin(std::future::ready(Ok(())))
     });
     let mut pool = MySqlPool::new_with_checkout_timeout(builder, max_connections, checkout_timeout);
@@ -4166,7 +4211,8 @@ async fn verify_pool_connection_for_mode_with_display(
     }
     // This socket has already passed the verification query and optional
     // reset probe. Only this connection id can use the short verification TTL.
-    pool.checkout_verifications.record(conn.id(), Instant::now());
+    let now = Instant::now();
+    pool.checkout_verifications.record(conn.id(), now, now);
     Ok(())
 }
 
@@ -5107,6 +5153,7 @@ async fn browser_metadata_rows_with_budget(
     budget: Duration,
 ) -> Result<Vec<mysql_async::Row>, String> {
     let conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let borrowed_at = Instant::now();
     let mut guard = BrowserMetadataConnection { conn: Some(conn), cancel_timeout: pool.checkout_timeout().min(budget) };
     let result = tokio::time::timeout(budget, async {
         let conn = guard.conn.as_mut().expect("metadata connection is held until completion");
@@ -5123,7 +5170,7 @@ async fn browser_metadata_rows_with_budget(
             let conn = guard.conn.take();
             // Asking for fresh statistics changed a session variable.
             if !fresh_statistics {
-                drop(conn.map(|conn| MetadataConn::new(pool, conn)));
+                drop(conn.map(|conn| MetadataConn::new(pool, conn, borrowed_at)));
             }
             result
         }
@@ -8052,14 +8099,15 @@ where
 struct MetadataConn<'a> {
     conn: mysql_async::Conn,
     verifications: Option<&'a MySqlCheckoutVerifications>,
+    borrowed_at: Instant,
 }
 
 impl<'a> MetadataConn<'a> {
-    fn new<P>(pool: &'a P, conn: mysql_async::Conn) -> Self
+    fn new<P>(pool: &'a P, conn: mysql_async::Conn, borrowed_at: Instant) -> Self
     where
         P: MySqlPoolAccess + ?Sized,
     {
-        Self { conn, verifications: pool.checkout_verifications() }
+        Self { conn, verifications: pool.checkout_verifications(), borrowed_at }
     }
 }
 
@@ -8067,14 +8115,14 @@ async fn metadata_conn<P>(pool: &P, timeout: Duration) -> Result<MetadataConn<'_
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    get_conn_with_timeout(pool, timeout).await.map(|conn| MetadataConn::new(pool, conn))
+    get_conn_with_timeout(pool, timeout).await.map(|conn| MetadataConn::new(pool, conn, Instant::now()))
 }
 
 async fn live_metadata_conn<P>(pool: &P) -> Result<MetadataConn<'_>, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    get_conn_with_health_check(pool).await.map(|conn| MetadataConn::new(pool, conn))
+    get_conn_with_health_check(pool).await.map(|conn| MetadataConn::new(pool, conn, Instant::now()))
 }
 
 impl Deref for MetadataConn<'_> {
@@ -8101,7 +8149,7 @@ impl Drop for MetadataConn<'_> {
             self.conn.reset_connection(false);
             // The rows that were just read prove more than another PING would.
             if let Some(verifications) = self.verifications {
-                verifications.record(self.conn.id(), Instant::now());
+                verifications.record(self.conn.id(), self.borrowed_at, Instant::now());
             }
         }
     }
@@ -11332,7 +11380,7 @@ mod tests {
             assert!(!verifications.is_recent(7, verified, allowance));
             assert!(!verifications.any_recent(verified, allowance));
 
-            verifications.record(7, verified);
+            verifications.record(7, verified, verified);
 
             let last_moment = verified + allowance - Duration::from_millis(1);
             assert!(verifications.is_recent(7, last_moment, allowance));
@@ -11346,13 +11394,24 @@ mod tests {
     #[test]
     fn only_a_session_asleep_since_before_the_statement_missed_it() {
         let since_sent = Duration::from_millis(5_400);
-        // Idle for ten seconds before the statement was sent.
-        assert!(session_slept_through("Sleep", 15, since_sent));
+        // Last used ten seconds before the statement was sent, for a statement
+        // that ran for twenty.
+        let expected = Duration::from_secs(13)..=Duration::from_secs(37);
+        let slept_through = |command, seconds| session_slept_through(command, seconds, since_sent, expected.clone());
+        // Servers count from the end of the last command or from its start.
+        assert!(slept_through("Sleep", 15));
+        assert!(slept_through("Sleep", 35));
+        assert!(!slept_through("Query", 15));
+        assert!(!slept_through("Execute", 15));
+        // Sessions of another server that happen to have the same id.
+        assert!(!slept_through("Sleep", 12));
+        assert!(!slept_through("Sleep", 600));
+
         // Finished the statement, whose reply is still on its way.
-        assert!(!session_slept_through("Sleep", 0, since_sent));
-        assert!(!session_slept_through("Sleep", 5, since_sent));
-        assert!(!session_slept_through("Query", 15, since_sent));
-        assert!(!session_slept_through("Execute", 15, since_sent));
+        let anything = Duration::ZERO..=Duration::MAX;
+        assert!(!session_slept_through("Sleep", 0, since_sent, anything.clone()));
+        assert!(!session_slept_through("Sleep", 5, since_sent, anything.clone()));
+        assert!(!session_slept_through("Sleep", 6, since_sent, anything));
     }
 
     #[test]
@@ -11373,6 +11432,7 @@ mod tests {
             "Server error: `ERROR 1146 (42S02): Table 'loan.connection_log' doesn't exist'",
             "Failed to select query database: Server error: `ERROR 1049 (42000): Unknown database 'idle''",
             "Server error: `ERROR 1062 (23000): Duplicate entry 'closed' for key 'state''",
+            "Server error: `ERROR 1644 (45000): This loan is already closed'",
         ] {
             assert!(is_statement_rejection(rejection), "{rejection}");
         }
@@ -11411,11 +11471,12 @@ mod tests {
     fn checkout_verification_forgets_expired_connections() {
         let verifications = MySqlCheckoutVerifications::default();
         let first = Instant::now();
-        verifications.record(1, first);
+        verifications.record(1, first, first);
 
-        verifications.record(2, first + MYSQL_REPLAYABLE_VERIFY_INTERVAL);
+        let later = first + MYSQL_REPLAYABLE_VERIFY_INTERVAL;
+        verifications.record(2, later, later);
 
-        let tracked: Vec<u32> = verifications.verified_at.lock().unwrap().keys().copied().collect();
+        let tracked: Vec<u32> = verifications.exchanges.lock().unwrap().keys().copied().collect();
         assert_eq!(tracked, vec![2]);
     }
 

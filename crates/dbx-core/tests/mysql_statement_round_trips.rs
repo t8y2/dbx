@@ -323,7 +323,8 @@ async fn a_read_that_never_arrived_runs_again_once_the_server_confirms_it() {
     run(&state, "SELECT 2").await.unwrap();
     tokio::time::sleep(IDLE).await;
     server.script.silent_up_to.store(1, Ordering::SeqCst);
-    *server.script.session_state.lock().unwrap() = Some(("Sleep", 60));
+    // Idle since the first statement: the pause and five seconds of silence.
+    *server.script.session_state.lock().unwrap() = Some(("Sleep", 8));
 
     tokio::time::timeout(Duration::from_secs(10), run(&state, "SELECT 3")).await.expect("must not hang").unwrap();
 
@@ -351,9 +352,10 @@ async fn a_slow_read_is_left_alone() {
         let sent: Vec<_> = commands.iter().filter(|(_, sql)| sql == "SELECT 3").collect();
         assert_eq!(sent, [&(1, "SELECT 3".to_string())], "{commands:?}");
     }
-    // Still running, finished with the reply on its way, and unknown to the
-    // server that answered, as behind a proxy.
-    tokio::join!(check(Some(("Query", 6))), check(Some(("Sleep", 1))), check(None));
+    // Still running, finished with the reply on its way, unknown to the server
+    // that answered, as behind a proxy, and somebody else's session on another
+    // server behind a load balancer.
+    tokio::join!(check(Some(("Query", 6))), check(Some(("Sleep", 1))), check(None), check(Some(("Sleep", 600))));
 }
 
 #[tokio::test]

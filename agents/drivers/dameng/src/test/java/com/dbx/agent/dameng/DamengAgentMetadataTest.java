@@ -519,6 +519,35 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void checksEmptyCrossSchemaTableGroupThroughJdbcWithoutMixingOwners() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "APPXDATA", "other owner"),
+                List.of("B", "TABLE", "app_data", "different case"),
+                List.of("C", "VIEW", "APP_DATA", "view"),
+                List.of("MTAB$_D", "TABLE", "APP_DATA", "internal"),
+                List.of("VISIBLE", "TABLE", "APP_DATA", "visible")
+            ),
+            null, (SQLException) null
+        ));
+        setConnectedUsername(agent, "READER");
+        String request = """
+            {"id":1,"method":"list_tables","params":{"schema":"APP_DATA","object_types":["TABLE"],"limit":1}}
+            """;
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request)).getAsJsonObject();
+
+        Assertions.assertFalse(response.has("error"), response.toString());
+        TableInfo[] tables = new Gson().fromJson(response.get("result"), TableInfo[].class);
+        Assertions.assertEquals(1, tables.length);
+        Assertions.assertEquals("VISIBLE", tables[0].getName());
+        Assertions.assertEquals("visible", tables[0].getComment());
+        Assertions.assertEquals(List.of("catalog=null,schema=APP\\_DATA,table=%,types=null"), calls);
+    }
+
+    @Test
     void fallsBackToJdbcMetadataForRestrictedSchemaTables() {
         DamengAgent agent = new DamengAgent();
         List<String> sqls = new ArrayList<>();
@@ -3700,7 +3729,7 @@ class DamengAgentMetadataTest {
             if ("prepareStatement".equals(name)) {
                 String sql = (String) args[0];
                 sqls.add(sql);
-                return failingMetadataStatement(catalogError);
+                return catalogError == null ? metadataStatement(List.of()) : failingMetadataStatement(catalogError);
             }
             if ("getMetaData".equals(name)) {
                 return jdbcTableMetadata(jdbcMetadataCalls, rows, jdbcMetadataError);

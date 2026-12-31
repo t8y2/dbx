@@ -3382,6 +3382,7 @@ export default withEnglishFallback({
     calculateTotalRows: "统计总行数",
     calculateTotalRowsInline: "（统计总行数）",
     calculateTotalRowsFailed: "统计失败：{message}",
+    notACondition: "WHERE 和 ORDER BY 只能填写条件和排序，不能包含其他语句。未执行任何操作。",
     tableOperationFailed: "表操作失败：{message}",
     rowsAffected: "影响 {count} 行",
     agentExecuteTime: "执行耗时：{duration}",

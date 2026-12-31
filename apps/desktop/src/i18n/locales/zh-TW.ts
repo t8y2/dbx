@@ -3043,6 +3043,7 @@ export default withEnglishFallback({
     calculateTotalRows: "統計總筆數",
     calculateTotalRowsInline: "（統計總筆數）",
     calculateTotalRowsFailed: "統計失敗：{message}",
+    notACondition: "WHERE 和 ORDER BY 只能填寫條件和排序，不能包含其他陳述式。未執行任何操作。",
     rowsAffected: "影響 {count} 筆",
     agentExecuteTime: "執行耗時：{duration}",
     serverExecuteTime: "資料庫執行：{duration}",

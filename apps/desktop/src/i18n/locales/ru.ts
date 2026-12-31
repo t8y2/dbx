@@ -3149,6 +3149,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Подсчитать общее число строк",
     calculateTotalRowsInline: "(подсчитать общее число строк)",
     calculateTotalRowsFailed: "Не удалось подсчитать: {message}",
+    notACondition: "В WHERE и ORDER BY можно указать только условие и порядок сортировки, но не другие инструкции. Ничего не было выполнено.",
     rowsAffected: "Затронуто строк: {count}",
     agentExecuteTime: "Выполнение: {duration}",
     serverExecuteTime: "Выполнение в БД: {duration}",

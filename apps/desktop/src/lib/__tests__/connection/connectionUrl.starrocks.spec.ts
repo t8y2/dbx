@@ -37,3 +37,19 @@ describe("StarRocks MySQL URLs", () => {
     expect(() => parseConnectionUrl(url.toUpperCase())).toThrow(/loadbalance/i);
   });
 });
+
+describe("MySQL protocol selection", () => {
+  it.each([
+    ["doris", 9030],
+    ["selectdb", 9030],
+    ["tidb", 4000],
+    ["mariadb", 3306],
+    ["oceanbase", 2883],
+  ] as const)("keeps the selected built-in %s profile", (profile, port) => {
+    expect(parseConnectionUrl("jdbc:mysql://db.example/warehouse", profile)).toMatchObject({ dbType: "mysql", driverProfile: profile, port });
+  });
+
+  it.each(["replication", "failover", "sequential"])("rejects opaque Connector/J %s endpoints", (variant) => {
+    expect(() => parseConnectionUrl(`jdbc:mysql:${variant}://first.example,second.example/warehouse`, "starrocks")).toThrow(/Unsupported MySQL JDBC URL/);
+  });
+});

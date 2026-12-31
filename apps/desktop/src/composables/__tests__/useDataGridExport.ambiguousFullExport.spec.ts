@@ -1,6 +1,7 @@
 import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import { useDataGridExport, type DataGridExportSheet } from "@/composables/useDataGridExport";
 
@@ -9,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   prompt: vi.fn(),
   notify: vi.fn(),
   exportXlsx: vi.fn(),
+  writeText: vi.fn(),
+  buildInsert: vi.fn(),
 }));
 
 vi.mock("vue-i18n", async (importOriginal) => ({
@@ -46,6 +49,12 @@ vi.mock("@/composables/useDataGridExtractor", () => ({
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/backend/api")>()),
   exportQueryResultsXlsx: mocks.exportXlsx,
+  buildExportSqlInsert: mocks.buildInsert,
+}));
+
+vi.mock("@/lib/export/saveTextFile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/export/saveTextFile")>()),
+  writeExportText: mocks.writeText,
 }));
 
 function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
@@ -120,6 +129,7 @@ describe("ambiguous SQL Server full export guards", () => {
   });
 
   it.each([
+    ["all results SQL", (api: ReturnType<typeof setupSheets>["exportApi"]) => api.exportAllResultsSql()],
     ["all results xlsx", (api: ReturnType<typeof setupSheets>["exportApi"]) => api.exportAllResultsXlsx()],
     ["all results xlsx with sql", (api: ReturnType<typeof setupSheets>["exportApi"]) => api.exportAllResultsXlsxWithSql()],
   ] as const)("blocks %s when an inactive ambiguous sheet is truncated", async (_label, run) => {
@@ -148,5 +158,69 @@ describe("ambiguous SQL Server full export guards", () => {
     expect(mocks.exportXlsx).toHaveBeenCalledOnce();
     expect(mocks.notify).toHaveBeenCalledOnce();
     expect(mocks.toast).not.toHaveBeenCalled();
+  });
+});
+
+describe("all result SQL export", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mocks.prompt.mockReset().mockResolvedValue("/tmp/results.sql");
+    mocks.toast.mockReset();
+    mocks.notify.mockReset();
+    mocks.writeText.mockReset();
+    mocks.buildInsert.mockReset().mockResolvedValueOnce("INSERT 1;").mockResolvedValueOnce("INSERT 2;");
+  });
+
+  it("keeps each result's own target, types and visible columns and saves only once", async () => {
+    const { exportApi, sheets, fullExportResult } = setupSheets([
+      makeResult({ sourceStatement: "SELECT id AS code FROM orders", columns: ["code"], column_types: ["int"] }),
+      makeResult({ columns: ["helper", "label"], column_types: ["int", "varchar"], hidden_column_indexes: [0], rows: [[21, "parcel"]], sourceStatementAmbiguous: true }),
+    ]);
+    sheets.value[0]!.resolveInsertMetadata = async () => ({ tableMeta: { tableName: "orders", primaryKeys: ["id"], columns: [{ name: "id", data_type: "int", is_nullable: false }] }, querySourceColumns: ["id"] });
+    await exportApi.exportAllResultsSql();
+    expect(fullExportResult).not.toHaveBeenCalled();
+    expect(mocks.buildInsert.mock.calls[0]![0]).toMatchObject({ tableName: "orders", columns: ["id"], columnTypes: ["int"], rows: [[1]] });
+    expect(mocks.buildInsert.mock.calls[1]![0]).toMatchObject({ tableName: "query_result_2", columns: ["label"], columnTypes: ["varchar"], rows: [["parcel"]] });
+    expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("/tmp/results.sql", "INSERT 1;\n\nINSERT 2;");
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("uses the inactive sheet's own full reader, never the active SQL", async () => {
+    const { exportApi, sheets, fullExportResult } = setupSheets([makeResult(), makeResult({ page_has_more: true })]);
+    const read = vi.fn(async () => makeResult({ rows: [[2], [3]] }));
+    sheets.value[1]!.captureSqlReader = () => read;
+    await exportApi.exportAllResultsSql();
+    expect(fullExportResult).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledOnce();
+    expect(mocks.buildInsert.mock.calls[1]![0].rows).toEqual([[2], [3]]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it.each([makeResult({ columns: ["id", "id"], rows: [[1, 2]] }), makeResult({ columns: ["id", ""], rows: [[1, 2]] }), makeResult({ large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 1000 }] })])(
+    "does not save a partial file for unresolved columns or a preview",
+    async (result) => {
+      const { exportApi } = setupSheets([makeResult(), result]);
+      await exportApi.exportAllResultsSql();
+      expect(mocks.writeText).not.toHaveBeenCalled();
+      expect(mocks.notify).not.toHaveBeenCalled();
+      expect(mocks.toast).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["blocked", "truncated", "columns", "changed", "limit", "cancel"] as const)("writes nothing when the batch is %s", async (reason) => {
+    const { exportApi, sheets, fullExportResult } = setupSheets([makeResult(), makeResult({ page_has_more: true })]);
+    if (reason === "limit") Object.assign(useSettingsStore().editorSettings, { exportRowLimitEnabled: true, exportRowLimit: 1 });
+    if (reason === "cancel") mocks.prompt.mockResolvedValueOnce(null);
+    const read = vi.fn(async () => {
+      if (reason === "changed") sheets.value[0]!.result = makeResult();
+      return makeResult({ truncated: reason === "truncated", columns: [reason === "columns" ? "different" : "id"] });
+    });
+    sheets.value[1]!.captureSqlReader = () => (reason === "blocked" ? undefined : read);
+    await exportApi.exportAllResultsSql();
+    expect(fullExportResult).not.toHaveBeenCalled();
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+    if (reason === "cancel") expect(read).not.toHaveBeenCalled();
+    else expect(mocks.toast).toHaveBeenCalledOnce();
   });
 });

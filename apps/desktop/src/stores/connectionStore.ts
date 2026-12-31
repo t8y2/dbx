@@ -1755,6 +1755,11 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     // Compare markers against the resolved child list (after connection preserve), not the raw loader payload.
     children = preserveExistingConnectionMetadataChildren(parent, children, options?.trustEmptyConnectionChildren === true);
+    // A loader may return metadata only (or nothing for MQTT). Reconcile the
+    // connection-level scripts against the live index after preserving metadata.
+    if (parent.type === "connection" && parent.connectionId) {
+      children = withConnectionSavedSqlRoot(parent.connectionId, children, savedSqlFilesByDatabase, parent.children);
+    }
     children = decorateDatabaseSavedSqlTreeNodes(children, savedSqlFilesByDatabase, parent.children);
     if (supportsDatabaseSavedSqlTree(parent.type)) {
       children = withDatabaseSavedSqlRoot(parent, children, savedSqlFilesByDatabase);

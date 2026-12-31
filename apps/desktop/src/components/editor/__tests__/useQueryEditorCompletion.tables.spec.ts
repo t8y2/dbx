@@ -74,7 +74,7 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "s
     item.apply({ state, dispatch } as unknown as EditorView, item, result.from, sql.length);
     return state.update(dispatch.mock.calls[0]![0]).state.doc.toString();
   }
-  return { list, suggest, settings, accept, props, completion, view, runtime };
+  return { list, suggest, settings, accept, props, completion, view, runtime, connectionStore };
 }
 
 describe("table name completion with partial metadata (#17168)", () => {
@@ -303,5 +303,29 @@ describe("default-owner table completion (#7611)", () => {
     expect((await suggest("SELECT * FROM customer")).sort()).toEqual(["CUSTOMER_EXTRA", "CUSTOMER_INFO"]);
     expect(await accept("SELECT * FROM customer_i")).toBe("SELECT * FROM CUSTOMER_INFO");
     expect(await accept("SELECT * FROM customer_e")).toBe("SELECT * FROM BB.CUSTOMER_EXTRA");
+  });
+
+  it("still offers explicitly qualified tables and preserves global suggestions outside the connection default", async () => {
+    const { list, suggest, accept, props } = editor("oracle", [current, other], [], 0, "AA");
+    list.mockResolvedValue([current, other]);
+    expect(await accept("SELECT * FROM BB.customer")).toBe("SELECT * FROM BB.CUSTOMER_INFO");
+    props.schema = "BB";
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO", "CUSTOMER_INFO"]);
+    expect(await editor("oracle", [other, current]).suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO", "CUSTOMER_INFO"]);
+  });
+
+  it("keeps other owners available when the default has no exact match", async () => {
+    const { list, suggest } = editor("oracle", [other], [], 0, "AA");
+    list.mockResolvedValue([{ ...other, schema: "CC", applyName: "CC.CUSTOMER_INFO" }]);
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO", "CUSTOMER_INFO"]);
+  });
+
+  it("retains a cached default match even when other owners have filled the global page", async () => {
+    const hits = Array.from({ length: 200 }, (_, i) => ({ ...other, schema: "B" + i, applyName: "B" + i + ".CUSTOMER_INFO" }));
+    const { list, connectionStore, accept } = editor("oracle", hits, [], 0, "AA");
+    vi.spyOn(connectionStore, "lookupLocalCompletionTables").mockImplementation((_id, _db, _prefix, _limit, owner) => (owner === "AA" ? [current] : hits));
+    list.mockResolvedValue(hits);
+    expect(await accept("SELECT * FROM customer_i")).toBe("SELECT * FROM CUSTOMER_INFO");
+    expect(list).toHaveBeenCalledOnce();
   });
 });

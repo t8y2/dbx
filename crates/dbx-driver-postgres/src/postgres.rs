@@ -424,6 +424,9 @@ fn decode_pg_numeric_bytes(raw: &[u8]) -> Option<String> {
     decode_pg_numeric_binary(raw).or_else(|| {
         // 部分兼容库在二进制结果中返回十进制文本。仅接受完整数值，不经浮点转换，以保留精度和末尾零。
         let text = std::str::from_utf8(raw).ok()?;
+        if matches!(text, "NaN" | "Infinity" | "-Infinity") {
+            return Some(text.to_owned());
+        }
         let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
         let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
         let valid = match unsigned.split_once('.') {

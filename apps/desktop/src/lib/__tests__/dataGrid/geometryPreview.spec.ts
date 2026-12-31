@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { looksLikeWkt, parseWktGeometry, renderGeometryOnCanvas, wktToGeoJson } from "@/lib/dataGrid/geometryPreview";
+import { looksLikeWkt, parseWktGeometry, renderGeometryOnCanvas, spatialJsonValue, wktToGeoJson } from "@/lib/dataGrid/geometryPreview";
 
 describe("looksLikeWkt", () => {
   it("accepts real WKT shapes including SRID prefixes, EMPTY and Z variants", () => {
@@ -110,5 +110,69 @@ describe("wktToGeoJson", () => {
     expect(geometry).not.toBeNull();
     renderGeometryOnCanvas(canvas, geometry!);
     expect(fillRules).toContain("evenodd");
+  });
+});
+
+describe("spatialJsonValue", () => {
+  it("keeps the original spatial reference and projected coordinates", () => {
+    expect(spatialJsonValue("SRID=3857; POINT(-1.25e3 4000000)", 4326)).toEqual({ type: "Point", coordinates: [-1250, 4000000], srid: 3857 });
+    expect(spatialJsonValue("MULTIPOINT ((1 2), (3 4))", 0)).toEqual({
+      type: "MultiPoint",
+      coordinates: [
+        [1, 2],
+        [3, 4],
+      ],
+      srid: 0,
+    });
+    expect(spatialJsonValue("POLYGON ((0 0,0 5,5 5,0 0),(1 2,1 3,2 3,1 2))", null)).toEqual({
+      type: "Polygon",
+      coordinates: [
+        [
+          [0, 0],
+          [0, 5],
+          [5, 5],
+          [0, 0],
+        ],
+        [
+          [1, 2],
+          [1, 3],
+          [2, 3],
+          [1, 2],
+        ],
+      ],
+      srid: null,
+    });
+    expect(spatialJsonValue("MULTILINESTRING ((0 0,1 1),(5 5,6 6))", 4326)).toEqual({
+      type: "MultiLineString",
+      coordinates: [
+        [
+          [0, 0],
+          [1, 1],
+        ],
+        [
+          [5, 5],
+          [6, 6],
+        ],
+      ],
+      srid: 4326,
+    });
+    expect(spatialJsonValue("MULTIPOLYGON (((0 0,0 5,5 5,0 0)))", 0)).toEqual({
+      type: "MultiPolygon",
+      coordinates: [
+        [
+          [
+            [0, 0],
+            [0, 5],
+            [5, 5],
+            [0, 0],
+          ],
+        ],
+      ],
+      srid: 0,
+    });
+  });
+
+  it.each([null, "0x0102", "POINT EMPTY", "POINT ()", "POINT (3)", "POINT (1 2, 3 4)", "POINT (1 2 3)", "POINT Z (2 3 4)", "POINT (1e309 2)", "POLYGON ((1 1,2 2)", "MULTIPOINT ((1 2),())", "CIRCULARSTRING (1 1, 2 2, 3 3)"])("retains %s instead of fabricating or dropping coordinates", (value) => {
+    expect(spatialJsonValue(value, 4326)).toBe(value);
   });
 });

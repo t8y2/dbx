@@ -35,6 +35,24 @@ describe("connectionDatabaseInfo", () => {
     }
   });
 
+  it.each(["databaseName=TENANT_A", "encrypt=true;DaTaBaSeNaMe=", "?databaseName=other%5Ftenant"])("never persists a shadowed HANA tenant as a tested database for %s", (url_params) => {
+    const hana = config({ db_type: "saphana", driver_label: "SAP HANA", database: "OLD", url_params });
+    for (const response of ["ok", { message: "ok", databaseInfo: { productName: "SAP HANA", currentDatabase: " " } }]) {
+      const info = normalizeConnectionTestResult(response, hana).databaseInfo;
+      expect(info?.productName).toBe("SAP HANA");
+      expect(info?.currentDatabase).toBeUndefined();
+      expect(JSON.parse(JSON.stringify({ ...hana, database_info: info })).database_info).not.toHaveProperty("currentDatabase");
+    }
+    expect(normalizeConnectionTestResult({ message: "ok", databaseInfo: { currentDatabase: "ACTUAL" } }, hana).databaseInfo?.currentDatabase).toBe("ACTUAL");
+  });
+
+  it("keeps the normal database fallback when there is no HANA override", () => {
+    for (const url_params of ["encrypt=true", "? databaseName=OTHER"]) {
+      expect(normalizeConnectionTestResult("ok", config({ db_type: "saphana", database: "APP", url_params })).databaseInfo?.currentDatabase).toBe("APP");
+    }
+    expect(normalizeConnectionTestResult("ok", config({ database: "APP", url_params: "databaseName=OTHER" })).databaseInfo?.currentDatabase).toBe("APP");
+  });
+
   it("normalizes structured and legacy responses with a configured product fallback", () => {
     expect(normalizeConnectionTestResult("Connection successful", config())).toEqual({
       message: "Connection successful",

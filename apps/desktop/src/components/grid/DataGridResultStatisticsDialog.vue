@@ -2,6 +2,10 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/composables/useToast";
+import { buildResultQualityHtml } from "@/lib/dataGrid/resultQualityReport";
+import { compactLocalTimestamp, sanitizeExportBaseName, saveTextFile } from "@/lib/export/saveTextFile";
 import { Input } from "@/components/ui/input";
 import type { QueryResult } from "@/types/database";
 import type { DataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
@@ -11,6 +15,7 @@ const { t, locale } = useI18n();
 const open = defineModel<boolean>("open", { required: true });
 const props = defineProps<{
   result: QueryResult;
+  sourceName?: string;
   columnIndexes: number[];
   columnTypes: (string | undefined)[];
   columnKinds: DataGridTypeVisualKind[];
@@ -30,6 +35,24 @@ const stats = computed(() => {
 });
 const percent = computed(() => new Intl.NumberFormat(locale.value, { style: "percent", maximumFractionDigits: 2 }));
 
+const { toast } = useToast();
+const saving = ref(false);
+
+async function saveReport() {
+  if (saving.value || !sample.value.columns.length) return;
+  saving.value = true;
+  try {
+    const now = new Date();
+    const base = sanitizeExportBaseName(props.sourceName ?? "");
+    const html = buildResultQualityHtml(props.result, sample.value, props.columnKinds, locale.value, (key, params) => t(key, params ?? {}), now, props.sourceName);
+    await saveTextFile(html, `${base ? base + "-" : ""}data-quality-${compactLocalTimestamp(now)}.html`, "HTML", "html");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    saving.value = false;
+  }
+}
+
 function preview(value: string | number | boolean) {
   const text = String(value);
   return text.length > 120 ? text.slice(0, 120) + "…" : text;
@@ -40,7 +63,10 @@ function preview(value: string | number | boolean) {
   <Dialog v-model:open="open">
     <DialogContent class="grid h-[520px] grid-rows-[auto_minmax(0,1fr)] gap-3 sm:max-w-[860px]">
       <DialogHeader class="pr-6">
-        <DialogTitle>{{ t("grid.resultStatistics") }}</DialogTitle>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <DialogTitle>{{ t("grid.resultStatistics") }}</DialogTitle>
+          <Button type="button" variant="outline" size="sm" :disabled="saving || !sample.columns.length" @click="saveReport">{{ t("common.save") }} · {{ t("grid.resultQualityReport") }} (HTML)</Button>
+        </div>
         <DialogDescription>{{ t("grid.resultStatisticsScope", { total: result.rows.length, count: sample.count }) }}</DialogDescription>
       </DialogHeader>
       <div class="grid min-h-0 grid-rows-[35%_1fr] overflow-hidden rounded-md border text-xs tabular-nums sm:grid-cols-[32%_minmax(0,1fr)] sm:grid-rows-1">

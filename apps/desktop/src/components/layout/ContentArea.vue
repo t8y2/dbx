@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { comparisonSources, initialComparison } from "./openResultComparison";
+import { comparisonAvailability, comparisonMasks, comparisonSources, initialComparison } from "./openResultComparison";
 import { computed, inject, ref, shallowRef, defineAsyncComponent, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
@@ -15,6 +15,7 @@ import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
 import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
+import { canCompareQueryTab } from "@/lib/query/queryTabComparison";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
@@ -87,7 +88,7 @@ import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
 const RoutineExecutionPanel = defineAsyncComponent(() => import("@/components/objects/RoutineExecutionPanel.vue"));
 import MysqlCollationActions from "@/components/common/MysqlCollationActions.vue";
-import { isMysqlCollationError } from "@/lib/sql/queryError";
+import { isMysqlCollationError, oracleQueryErrorHint } from "@/lib/sql/queryError";
 import { connectionParameterCatalog } from "@/lib/connection/connectionParameterCatalog";
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
@@ -340,7 +341,8 @@ const props = defineProps<
 
 const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [button: HTMLElement] }>();
 
-const { t } = useI18n();
+const i18n = useI18n();
+const { t } = i18n;
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const resultDockedRight = computed(() => props.resultFullscreen === false && settingsStore.editorSettings.queryResultsOnRight);
 const queryStore = useQueryStore();
@@ -820,7 +822,18 @@ const collationTarget = computed(() => {
   };
 });
 
-const collationHint = computed(() => (collationTarget.value ? { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") } : undefined));
+const queryErrorHint = computed(() => {
+  if (collationTarget.value) return { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") };
+  if (!activeQueryError.value) return undefined;
+  const tab = props.activeTab;
+  const connection = connectionStore.getConfig(resultRunConnectionId(tab.activeResultRunId));
+  if (effectiveDatabaseTypeForConnection(connection) !== "oracle") return undefined;
+  // 保留的错误行可能使用执行时的语言。只移除已加载的后端摘要，避免把嵌套异常当成主错误。
+  const error = tab.result?.error;
+  const summaries = error?.detail ? [] : i18n.availableLocales.map((locale) => t(error?.messageKey ?? "backendErrors.jdbc.legacyFailure", error?.messageParams ?? {}, { locale }));
+  const hint = oracleQueryErrorHint(error?.detail || activeQueryError.value, summaries);
+  return hint ? { title: hint.title, message: t(hint.messageKey) } : undefined;
+});
 
 const collationCanEditParameters = computed(() => {
   const target = collationTarget.value;
@@ -862,23 +875,34 @@ const allResultExportSheets = computed(() => {
 type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
+const openResultMasks = computed(() => comparisonMasks(settingsStore.editorSettings));
 function loadedSources() {
-  return comparisonSources(queryStore.tabs).map((source) => {
+  const sources = comparisonSources(queryStore.tabs).flatMap((source) => {
     const config = connectionStore.getConfig(source.location.connectionId);
-    return { ...source, connectionName: config?.name ?? source.location.connectionId, databaseType: effectiveDatabaseTypeForConnection(config) };
+    return config ? [{ ...source, connectionName: config.name, databaseType: effectiveDatabaseTypeForConnection(config) }] : [];
   });
+  const available = comparisonAvailability(sources, queryStore.tabs, openResultMasks.value);
+  return sources.filter((_, index) => available[index]);
 }
 const openComparison = shallowRef<{ sources: ReturnType<typeof loadedSources>; pair: [number, number] }>();
+const comparisonConnectionIds = computed(() => {
+  const ids = new Set<string>();
+  for (const { location } of openComparison.value?.sources ?? []) {
+    if (connectionStore.getConfig(location.connectionId)) ids.add(location.connectionId);
+  }
+  return ids;
+});
 function compareWithOpenResult(runId = props.activeTab.activeResultRunId) {
   const sources = loadedSources();
   const tab = props.activeTab;
   const slot = tab.activeResultRunId === runId ? tab : tab.resultRuns?.find((run) => run.id === runId);
-  const index = slot?.activeResultIndex ?? sources.find((s) => s.tabId === tab.id && s.runId === runId)?.item.index ?? 0;
-  const pair = initialComparison(sources, tab.id, runId, index);
+  const pair = initialComparison(sources, tab.id, runId, slot?.activeResultIndex, runId !== tab.activeResultRunId);
   if (!pair) {
     toast(t("tabs.compareOpenNeedsResults"));
     return;
   }
+  dataGridViewOptionsOpen.value = false;
+  queryComparisonOpen.value = false;
   openComparison.value = { sources, pair };
 }
 watch(
@@ -888,6 +912,14 @@ watch(
   },
 );
 const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const QueryTabComparisonDialog = defineAsyncComponent(() => import("@/components/layout/QueryTabComparisonDialog.vue"));
+const queryComparisonOpen = ref(false);
+
+function openQueryComparison() {
+  dataGridViewOptionsOpen.value = false;
+  openComparison.value = undefined;
+  queryComparisonOpen.value = true;
+}
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
   set: (open) => {
@@ -901,6 +933,7 @@ function compareSelectedResults(items: ResultSetItem[]) {
 
 watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
   comparisonOpen.value = false;
+  queryComparisonOpen.value = false;
 });
 watch(
   () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
@@ -1060,12 +1093,19 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
 }
-function executeResultFilterInNewTab(sql: string) {
+// 固定结果集对应的执行目标，异步生成条件期间切换连接时可识别过期草稿。
+const createResultFilterTab = computed(() => {
   const connectionId = activeResultConnectionId.value;
-  if (!connectionId) return;
+  if (!connectionId) return undefined;
   const catalog = activeResultExecutionTarget.value?.catalog ?? props.activeTab.catalog;
-  const tabId = queryStore.createTab(connectionId, activeResultDatabase.value, t("grid.filterValueOnServer"), "query", activeResultSchema.value, sql, catalog, { forceNew: true });
-  emit("executeSql", tabId, sql);
+  const database = activeResultDatabase.value;
+  const schema = activeResultSchema.value;
+  return (sql: string, title = t("grid.editResultWhere")) => queryStore.createTab(connectionId, database, title, "query", schema, sql, catalog, { forceNew: true });
+});
+
+function executeResultFilterInNewTab(sql: string) {
+  const tabId = createResultFilterTab.value?.(sql, t("grid.filterValueOnServer"));
+  if (tabId) emit("executeSql", tabId, sql);
 }
 
 function openQueryResultTransfer() {
@@ -2281,6 +2321,14 @@ async function closeResultRange(runId: string, action: "closeOtherResultRuns" | 
   if ((await queryStore[action](tab.id, runId)) && current() && tab.activeResultRunId === runId) emit("update:activeOutputView", tab.id, "result");
 }
 
+async function closeAllResultRuns(runId: string) {
+  const tab = props.activeTab;
+  const current = beginResultInteraction();
+  if (executionCompletion) executionCompletion.revoked = true;
+  dispatchBeforeResultTabSwitch();
+  if ((await queryStore.closeAllResultRuns(tab.id, runId)) && current()) emit("update:activeOutputView", tab.id, "result");
+}
+
 function openResultRunRename(run: (typeof resultRuns.value)[number]) {
   resultRunRenameId.value = run.id;
   resultRunRenameTitle.value = run.title || run.sourceLabel || t("tabs.runN", { n: run.sequence });
@@ -2304,7 +2352,7 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
   const savedRuns = props.activeTab.resultRuns ?? [];
   const index = savedRuns.findIndex((item) => item.id === run.id);
   return [
-    ...(props.activeTab.mode === "query" && comparisonSources([props.activeTab]).some((source) => source.runId === run.id) ? [{ label: t("tabs.compareResultsTitle"), icon: Columns2, action: () => compareWithOpenResult(run.id) }] : []),
+    ...(props.activeTab.mode === "query" && comparisonSources([props.activeTab]).some((source) => source.runId === run.id) ? [{ label: t("tabs.viewResultsSideBySide"), icon: Columns2, action: () => compareWithOpenResult(run.id) }] : []),
     {
       label: t("tabs.renameResultRun"),
       action: () => openResultRunRename(run),
@@ -2324,6 +2372,12 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     },
     { label: "", separator: true },
     {
+      label: t("tabs.closeResult"),
+      action: () => void removeResultRun(run.id),
+      disabled: index < 0,
+      icon: X,
+    },
+    {
       label: t("tabs.closeOtherResultRuns"),
       action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
       disabled: savedRuns.length <= 1,
@@ -2339,6 +2393,12 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
       label: t("tabs.closeResultRunsToRight"),
       action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
       disabled: index >= savedRuns.length - 1,
+      icon: X,
+    },
+    {
+      label: t("tabs.closeAllResultRuns"),
+      action: () => void closeAllResultRuns(run.id),
+      disabled: index < 0 || props.activeTab.isExecuting,
       icon: X,
     },
   ];
@@ -3072,8 +3132,8 @@ defineExpose({
               </template>
               <div class="ml-auto flex shrink-0 items-center gap-1">
                 <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
-                  <LightTooltip v-if="activeTab.mode === 'query' && !hasNeo4jNodes" :text="t('tabs.compareResultsTitle')">
-                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5" :disabled="activeTab.isExecuting" :aria-label="t('tabs.compareResultsTitle')" @click="compareWithOpenResult()"><Columns2 class="size-3.5" /></Button>
+                  <LightTooltip v-if="activeTab.mode === 'query' && !hasNeo4jNodes" :text="t('tabs.viewResultsSideBySide')">
+                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5" :disabled="activeTab.isExecuting" :aria-label="t('tabs.viewResultsSideBySide')" @click="compareWithOpenResult()"><Columns2 class="size-3.5" /></Button>
                   </LightTooltip>
                   <DataGridCopyFormatControl
                     toolbar
@@ -3133,6 +3193,7 @@ defineExpose({
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
                     </div>
+                    <Button v-if="canCompareQueryTab(activeTab) && queryStore.tabs.some((tab) => tab.id !== activeTab.id && canCompareQueryTab(tab))" variant="ghost" size="sm" class="w-full justify-start text-xs" @click="openQueryComparison">{{ t("tabs.compareQueryTabs") }}</Button>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
                         <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -3701,7 +3762,7 @@ defineExpose({
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
                 @update:result-transpose-enabled="(resultTransposeEnabled) => queryStore.updateTabUiState(activeTab.id, { resultTransposeEnabled })"
                 :database-type="activeEffectiveDatabaseType"
-                :error-hint="collationHint"
+                :error-hint="queryErrorHint"
                 :connection-id="activeResultConnectionId"
                 :database="activeResultDatabase"
                 :schema="activeResultSchema"
@@ -3722,6 +3783,7 @@ defineExpose({
                 :full-export-result="fetchGridResultForExport"
                 :capture-full-export-result="captureGridResultForExport"
                 :capture-query-result-export-request="hasNeo4jNodes ? undefined : (queued: boolean) => queryStore.captureQueryResultExportRequest(activeTab.id, queued)"
+                :on-edit-result-filter="createResultFilterTab"
                 :on-execute-result-filter="executeResultFilterInNewTab"
                 :transfer-query-result="openQueryResultTransfer"
                 :query-result-export-request="
@@ -4277,7 +4339,7 @@ defineExpose({
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"
-          :error-hint="collationHint"
+          :error-hint="queryErrorHint"
           :connection-id="activeTab.connectionId"
           :database="activeTab.database"
           :execution-database="activeDataTabExecutionDatabase"
@@ -4741,7 +4803,8 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
-    <OpenResultComparisonDialog v-if="openComparison" :sources="openComparison.sources" :pair="openComparison.pair" :tabs="queryStore.tabs" @close="openComparison = undefined" />
+    <OpenResultComparisonDialog v-if="openComparison" :sources="openComparison.sources" :pair="openComparison.pair" :tabs="queryStore.tabs" :masks="openResultMasks" :connection-ids="comparisonConnectionIds" @close="openComparison = undefined" />
+    <QueryTabComparisonDialog v-if="queryComparisonOpen" v-model:open="queryComparisonOpen" :tab="activeTab" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

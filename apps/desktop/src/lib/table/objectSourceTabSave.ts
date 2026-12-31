@@ -1,5 +1,7 @@
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 import type { useQueryStore } from "@/stores/queryStore";
+import { executeBatch } from "@/lib/backend/api";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -73,7 +75,16 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     const draft = source.draft ? await buildNewObjectSourceStatements(statementInput) : undefined;
     const statements = draft ? draft.statements : await buildExecutableObjectSourceStatements(statementInput);
     queryStore.setObjectSourceSaveStage(tab.id, "preparing");
-    save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
+    const executable = statements.filter((sql) => sql.trim());
+    if (!draft && source.objectType === "PROCEDURE" && executable.length > 1 && isNativeMysqlTableConnection(connection, databaseType)) {
+      // 保留校验、清理和替换的原始语句边界。后端按序执行并在首错停止，MySQL DDL 不请求事务回滚。
+      save = async () => {
+        await executeBatch(connectionId, database, executable, schema, undefined, false);
+        return undefined;
+      };
+    } else {
+      save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
+    }
     const preparedSave = save;
     const execute = async () => {
       if (!editorIsCurrent()) return;
@@ -90,7 +101,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
         release();
       }
     };
-    const executableSql = statements.filter((sql) => sql.trim()).join(";\n");
+    const executableSql = executable.join(";\n");
     let result;
     if (executableSql.trim()) result = await executeWithProductionSqlGuard({ connection, database, sql: executableSql, source: t("production.sourceObjectSource"), execute });
     else result = await execute();

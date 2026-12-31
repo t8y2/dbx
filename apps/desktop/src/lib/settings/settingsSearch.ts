@@ -274,6 +274,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     targetId: "editor",
     keywordKeys: ["settings.aiSqlApplyTargetFirstDescription", "settings.aiSqlApplyTargetNewDescription", "settings.aiSqlApplyTargetCurrent", "settings.aiSqlApplyTargetFirst", "settings.aiSqlApplyTargetNew"],
   },
+  { id: "production-scope-overview", category: "editor", titleKey: "production.title", descriptionKey: "production.explanation", targetId: "production-scope-overview", keywordKeys: ["production.scope", "production.databases", "production.namespaces"], keywordTexts: ["PROD"] },
   { id: "editor-confirm-dangerous-sql", category: "editor", titleKey: "settings.confirmDangerousSqlExecution", descriptionKey: "settings.confirmDangerousSqlExecutionDescription", targetId: "editor" },
   {
     id: "editor-block-ddl-execution",

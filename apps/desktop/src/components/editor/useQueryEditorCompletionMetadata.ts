@@ -7,7 +7,7 @@ import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
 import type { SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
 import { createSqlCompletionAnalysisWorker } from "@/lib/sql/sqlCompletionAnalysisWorker";
-import { usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns } from "@/lib/sql/oracleCompletionSession";
+import { isOracleCompletionDatabase, usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
 import { isDorisFamilyCatalogCapable, isSchemaAware, isSingleDatabase, normalizeDorisExternalCatalogName, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
@@ -700,7 +700,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   function mergeCompletionTables(existing: SqlCompletionTable[], incoming: SqlCompletionTable[]): SqlCompletionTable[] {
     const merged = [...existing];
-    const identity = (table: SqlCompletionTable) => completionTableIdentity(table, props.databaseType === "postgres", true);
+    const exactNames = props.databaseType === "postgres" || isOracleCompletionDatabase(props.databaseType);
+    const identity = (table: SqlCompletionTable) => completionTableIdentity(table, exactNames, true);
     const indexes = new Map(existing.map((table, index) => [identity(table), index]));
     for (const table of incoming) {
       const key = identity(table);

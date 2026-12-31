@@ -1077,7 +1077,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string) {
-    const exactSchema = effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres";
+    const type = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+    const exactSchema = type === "postgres" || isOracleCompletionDatabase(type);
     const groups = new Map<string, SqlCompletionTable[]>();
     for (const table of tables) {
       const tableSchema = table.schema ?? schema;
@@ -1170,7 +1171,9 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
     if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
     const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
-    const exactSchema = effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres";
+    const type = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+    // 跨模式查找时先保留 Oracle 所有者的实际拼写，交给编辑器决定默认模式的同名表。
+    const exactSchema = type === "postgres" || (!schema && isOracleCompletionDatabase(type));
     let indexedTables: SqlCompletionTable[];
     if (matchAnyDatabase) {
       // Connection-root-schema engines (Oracle, Dameng, OceanBase Oracle) share one database
@@ -1950,9 +1953,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     // case-insensitive because rankCompletionTables normalizes internally.
     const relaxedFilter = relaxedCompletionTableFilter(trimmedFilter);
     const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}:${options.requireComplete ? "complete" : "best-effort"}`;
-    const exactSchema = effectiveDatabaseTypeForConnection(config) === "postgres";
+    const type = effectiveDatabaseTypeForConnection(config);
+    const exactSchema = type === "postgres" || (globalSearch && isOracleCompletionDatabase(type));
     const dedupeTables = (tables: SqlCompletionTable[]) => dedupeCompletionTables(tables, exactSchema);
-    const searchPathOnly = exactSchema && !schema && !globalSearch && !currentSchema;
+    const searchPathOnly = type === "postgres" && !schema && !globalSearch && !currentSchema;
     const cachedTables = completionTablesCache.value[cacheKey];
     if (cachedTables) {
       // The local index also contains tables outside the active search_path.

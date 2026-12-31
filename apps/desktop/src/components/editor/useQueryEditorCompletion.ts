@@ -1612,7 +1612,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       // 全局候选在合并前已截取一页，其他模式可能占满整页。此时仅补读当前模式的本地索引。
       const scoped = tables.length >= MAX_COMPLETION_TABLES && props.database != null ? connectionStore.lookupLocalCompletionTables(props.connectionId, props.database, context.prefix, MAX_COMPLETION_TABLES, schema, props.catalog) : [];
       const candidates = scoped.length ? mergeCompletionTables(scoped, merged) : merged;
-      const inDefaultSchema = (table: SqlCompletionTable & { schemaQuoted?: boolean }) => sameOwner(table.schema, table.schemaQuoted);
+      // 目录返回实际拼写，不携带引号标记。若存在完全匹配的所有者，同名表不能再按大小写折叠。
+      const exact = new Set(candidates.filter((table) => table.schema === schema).map((table) => table.name));
+      const inDefaultSchema = (table: SqlCompletionTable & { schemaQuoted?: boolean }) => (exact.has(table.name) ? table.schema === schema : sameOwner(table.schema, table.schemaQuoted));
       const owned = new Set(candidates.filter(inDefaultSchema).map((table) => table.name));
       return candidates.filter((table) => !table.schema || !owned.has(table.name) || inDefaultSchema(table));
     }

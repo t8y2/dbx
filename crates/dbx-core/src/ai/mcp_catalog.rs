@@ -227,11 +227,17 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     tool("dbx_rabbitmq_delete_exchange", "rabbitmq.topology", Full, RABBITMQ),
     tool("dbx_rabbitmq_set_policy", "rabbitmq.topology", Full, RABBITMQ),
     tool("dbx_rabbitmq_delete_policy", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_move_messages", "rabbitmq.topology", Full, RABBITMQ),
     tool("dbx_rabbitmq_get_overview", "rabbitmq.monitoring", Read, RABBITMQ),
     tool("dbx_rabbitmq_list_nodes", "rabbitmq.monitoring", Read, RABBITMQ),
     tool("dbx_rabbitmq_list_consumers", "rabbitmq.monitoring", Read, RABBITMQ),
     tool("dbx_rabbitmq_list_connections", "rabbitmq.monitoring", Read, RABBITMQ),
     tool("dbx_rabbitmq_list_channels", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_health_check", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_get_quorum_status", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_shovels", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_federation_links", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_close_connection", "rabbitmq.monitoring", Full, RABBITMQ),
     tool("dbx_salesforce_current_user", "salesforce", Read, McpCoverage::Types(&[DatabaseType::Salesforce])),
     // Preparing a write does not send it yet, but it is part of the DML
     // capability and is therefore gated by the same write ceiling as apply.
@@ -700,13 +706,32 @@ mod tests {
         assert_eq!(names("rabbitmq.topology", Write), ["create_queue", "create_exchange", "bind"]);
         assert_eq!(
             names("rabbitmq.topology", Full),
-            ["unbind", "purge_queue", "delete_queue", "delete_exchange", "set_policy", "delete_policy"]
+            [
+                "unbind",
+                "purge_queue",
+                "delete_queue",
+                "delete_exchange",
+                "set_policy",
+                "delete_policy",
+                "move_messages"
+            ]
         );
         assert_eq!(
             names("rabbitmq.monitoring", Read),
-            ["get_overview", "list_nodes", "list_consumers", "list_connections", "list_channels"]
+            [
+                "get_overview",
+                "list_nodes",
+                "list_consumers",
+                "list_connections",
+                "list_channels",
+                "health_check",
+                "get_quorum_status",
+                "list_shovels",
+                "list_federation_links"
+            ]
         );
-        assert_eq!(TOOLS.iter().filter(|tool| tool.toolset.starts_with("rabbitmq.")).count(), 20);
+        assert_eq!(names("rabbitmq.monitoring", Full), ["close_connection"]);
+        assert_eq!(TOOLS.iter().filter(|tool| tool.toolset.starts_with("rabbitmq.")).count(), 26);
     }
 
     #[test]

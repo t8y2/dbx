@@ -815,7 +815,11 @@ func (s *server) closeClientConnection(params jsonObject) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := managementSend(connection, http.MethodDelete, "/api/connections/"+urlEncodeName(name), nil); err != nil {
+	headers := map[string]string{}
+	if reason := strings.TrimSpace(stringOrEmpty(params, "reason")); reason != "" {
+		headers["X-Reason"] = reason
+	}
+	if _, err := managementRequestWithHeaders(connection, http.MethodDelete, "/api/connections/"+urlEncodeName(name), nil, headers); err != nil {
 		return nil, err
 	}
 	return okResult(), nil
@@ -1450,7 +1454,11 @@ func nodeInfoFromJSON(node jsonObject) jsonObject {
 	}
 	putIfPresent(info, "memUsed", longOrNull(node, "mem_used"))
 	putIfPresent(info, "memLimit", longOrNull(node, "mem_limit"))
+	putIfPresent(info, "memAlarm", boolOrNull(node, "mem_alarm"))
 	putIfPresent(info, "diskFree", longOrNull(node, "disk_free"))
+	putIfPresent(info, "diskFreeLimit", longOrNull(node, "disk_free_limit"))
+	putIfPresent(info, "diskFreeAlarm", boolOrNull(node, "disk_free_alarm"))
+	putIfPresent(info, "beingDrained", boolOrNull(node, "being_drained"))
 	putIfPresent(info, "fdUsed", longOrNull(node, "fd_used"))
 	putIfPresent(info, "fdTotal", longOrNull(node, "fd_total"))
 	putIfPresent(info, "socketsUsed", longOrNull(node, "sockets_used"))

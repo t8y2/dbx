@@ -326,11 +326,17 @@ argument = "namespace"         # 工具调用里承载范围的参数，由宿�
 | | `dbx_rabbitmq_delete_exchange` | Full | `delete_exchange` |
 | | `dbx_rabbitmq_set_policy` | Full | `set_policy` |
 | | `dbx_rabbitmq_delete_policy` | Full | `delete_policy` |
+| | `dbx_rabbitmq_move_messages` | Full | RabbitMQ agent 新增方法 |
 | RabbitMQ 集群监控（`rabbitmq.monitoring`） | `dbx_rabbitmq_get_overview` | Read | `get_overview` |
 | | `dbx_rabbitmq_list_nodes` | Read | `list_nodes` |
 | | `dbx_rabbitmq_list_consumers` | Read | `list_consumers` |
 | | `dbx_rabbitmq_list_connections` | Read | `list_client_connections` |
 | | `dbx_rabbitmq_list_channels` | Read | `list_client_channels` |
+| | `dbx_rabbitmq_health_check` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_get_quorum_status` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_list_shovels` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_list_federation_links` | Read | RabbitMQ agent 新增方法 |
+| | `dbx_rabbitmq_close_connection` | Full | `close_client_connection` |
 
 - `vhost` 默认取连接配置的虚拟主机；仅列表类工具支持传入 `"*"` 跨所有虚拟主机列举。
 - 队列级权限规则同时约束队列工具与队列列表过滤。
@@ -341,7 +347,7 @@ argument = "namespace"         # 工具调用里承载范围的参数，由宿�
 | 产品 | 现状 | 对齐方式 |
 |---|---|---|
 | Redis | `dbx_execute_redis_command` | 归入 `builtin:redis`；命令分类器给出级别；子范围为 db index |
-| 消息队列 | `dbx_peek_messages` / `dbx_send_message`，以及 20 个 RabbitMQ 拓扑与监控工具（`rabbitmq.topology`、`rabbitmq.monitoring`） | 归入 `mq` 分类（含 `builtin:mq` 与 RabbitMQ 工具集）；子范围为 topic / queue |
+| 消息队列 | `dbx_peek_messages` / `dbx_send_message`，以及 26 个 RabbitMQ 拓扑与监控工具（`rabbitmq.topology`、`rabbitmq.monitoring`） | 归入 `mq` 分类（含 `builtin:mq` 与 RabbitMQ 工具集）；子范围为 topic / queue |
 | Salesforce | 3 个专用工具 + `allow_salesforce_dml` 字段 | 归入 `builtin:salesforce`；写入由访问级别控制，专用字段按 §6.2 迁移后移除 |
 | etcd、ZooKeeper、Elasticsearch、MQTT、向量库等 | 未接入 MCP | 按需排期，接入时按 §5.2 清单执行，并在 §5.3 补示例表 |
 

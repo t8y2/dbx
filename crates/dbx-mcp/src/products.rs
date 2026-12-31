@@ -352,6 +352,28 @@ struct RabbitMqNameArgs {
 }
 
 #[cfg(feature = "mq-admin")]
+#[derive(Deserialize)]
+struct RabbitMqHealthArgs {
+    check: String,
+    port: Option<u16>,
+}
+
+#[cfg(feature = "mq-admin")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RabbitMqMoveArgs {
+    source_queue: String,
+    destination_queue: String,
+}
+
+#[cfg(feature = "mq-admin")]
+#[derive(Deserialize)]
+struct RabbitMqCloseArgs {
+    name: String,
+    reason: Option<String>,
+}
+
+#[cfg(feature = "mq-admin")]
 async fn dispatch_rabbitmq(
     state: &dbx_core::connection::AppState,
     id: &str,
@@ -433,6 +455,32 @@ async fn dispatch_rabbitmq(
         }
         "delete_policy" => {
             mq::mq_delete_policy_core(state, id, ns, &parse::<RabbitMqNameArgs>(args)?.name).await?;
+            Ok(json!({ "ok": true }))
+        }
+        "health_check" => {
+            let health = parse::<RabbitMqHealthArgs>(args)?;
+            mq::mq_health_check_core(state, id, &health.check, health.port).await
+        }
+        "get_quorum_status" => mq::mq_get_quorum_status_core(state, id, target.queue()?).await,
+        "list_shovels" => to_json(mq::mq_list_shovels_core(state, id, ns).await?),
+        "list_federation_links" => to_json(mq::mq_list_federation_links_core(state, id, ns).await?),
+        "move_messages" => {
+            let queues = parse::<RabbitMqMoveArgs>(args)?;
+            mq::mq_move_messages_core(state, id, ns, &queues.source_queue, &queues.destination_queue).await
+        }
+        "close_connection" => {
+            let close = parse::<RabbitMqCloseArgs>(args)?;
+            // The broker closes by name alone, but protection was checked for
+            // this virtual host, so the connection has to belong to it.
+            let open = mq::mq_list_client_connections_core(state, id, ns.clone()).await?;
+            if !open.iter().any(|connection| connection.name == close.name) {
+                return Err(format!(
+                    "Client connection '{}' was not found in virtual host '{}'.",
+                    close.name, target.vhost
+                ));
+            }
+            mq::mq_close_client_connection_with_reason_core(state, id, ns, &close.name, close.reason.as_deref())
+                .await?;
             Ok(json!({ "ok": true }))
         }
         other => Err(format!("Unknown RabbitMQ operation `{other}`")),

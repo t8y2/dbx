@@ -31,7 +31,7 @@ var capabilities = []string{
 	"mq_connect", "mq_test_connection", "mq_topics",
 	"mq_messages", "mq_config", "mq_monitoring", "mq_exchanges",
 	"mq_client_connections", "mq_user_permissions", "mq_policies",
-	"mq_management_auth", "mq_typed_arguments",
+	"mq_management_auth", "mq_typed_arguments", "mq_rabbitmq_diagnostics",
 }
 
 var allVhostsUnsupportedMethods = map[string]struct{}{
@@ -39,6 +39,7 @@ var allVhostsUnsupportedMethods = map[string]struct{}{
 	"mq_bind": {}, "mq_unbind": {}, "mq_create_exchange": {}, "mq_delete_exchange": {},
 	"mq_peek_messages": {}, "mq_get_topic_stats": {}, "mq_list_consumers": {}, "mq_close_connection": {},
 	"mq_grant_permission": {}, "mq_revoke_permission": {}, "mq_set_policy": {}, "mq_delete_policy": {},
+	"mq_get_quorum_status": {}, "mq_move_messages": {},
 }
 
 type jsonObject map[string]any
@@ -261,6 +262,21 @@ func (s *server) dispatch(method string, params jsonObject) (any, bool, error) {
 		return result, false, err
 	case "mq_list_nodes":
 		result, err := s.listNodes(params)
+		return result, false, err
+	case "mq_health_check":
+		result, err := s.healthCheck(params)
+		return result, false, err
+	case "mq_get_quorum_status":
+		result, err := s.getQuorumStatus(params)
+		return result, false, err
+	case "mq_list_shovels":
+		result, err := s.listShovels(params)
+		return result, false, err
+	case "mq_list_federation_links":
+		result, err := s.listFederationLinks(params)
+		return result, false, err
+	case "mq_move_messages":
+		result, err := s.moveMessages(params)
 		return result, false, err
 	default:
 		return nil, false, fmt.Errorf("Unknown method: %s", method)

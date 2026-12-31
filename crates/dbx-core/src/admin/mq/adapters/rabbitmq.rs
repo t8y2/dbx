@@ -136,6 +136,10 @@ fn validate_amqp_value(value: &serde_json::Value) -> Result<bool, String> {
     }
 }
 
+/// Capability of agents with health checks, quorum status, shovels, federation
+/// links, message moves and a reason for closed connections.
+const DIAGNOSTICS_CAPABILITY: &str = "mq_rabbitmq_diagnostics";
+
 impl RabbitMqAdmin {
     async fn spawn(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
         let mut client = AgentDriverClient::spawn(launch).await?;
@@ -158,6 +162,27 @@ impl RabbitMqAdmin {
                 .to_string());
         }
         Ok(())
+    }
+
+    /// Users keep the agent they installed, so newer calls need a clear error.
+    fn require_diagnostics(&self) -> Result<(), String> {
+        if self.agent_capabilities.iter().any(|capability| capability == DIAGNOSTICS_CAPABILITY) {
+            return Ok(());
+        }
+        Err("Update the RabbitMQ driver in DBX Driver Manager to use this tool.".to_string())
+    }
+
+    /// Call a listing method and take its rows from `key`.
+    async fn diagnostic_rows(
+        &self,
+        method: &str,
+        ns: &NamespaceRef,
+        key: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        self.require_diagnostics()?;
+        let params = with_virtual_host(serde_json::json!({}), &ns.namespace);
+        let mut result: serde_json::Value = self.call(method, params).await?;
+        serde_json::from_value(result[key].take()).map_err(|err| format!("Invalid {key} listing from agent: {err}"))
     }
 
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
@@ -526,9 +551,15 @@ impl MessageQueueAdmin for RabbitMqAdmin {
             .collect()
     }
 
-    async fn close_client_connection(&self, ns: &NamespaceRef, name: &str) -> Result<(), String> {
+    async fn close_client_connection(&self, ns: &NamespaceRef, name: &str, reason: Option<&str>) -> Result<(), String> {
         require_specific_vhost(&ns.namespace)?;
-        self.call_ok("mq_close_connection", serde_json::json!({ "name": name })).await
+        let mut params = serde_json::json!({ "name": name });
+        if let Some(reason) = reason {
+            // An older agent would drop the reason without saying so.
+            self.require_diagnostics()?;
+            params["reason"] = serde_json::json!(reason);
+        }
+        self.call_ok("mq_close_connection", params).await
     }
 
     // ---- Users & virtual-host permissions ----
@@ -820,6 +851,40 @@ impl MessageQueueAdmin for RabbitMqAdmin {
             .into_iter()
             .map(|n| serde_json::from_value(n).map_err(|err| format!("Invalid node entry from agent: {err}")))
             .collect()
+    }
+
+    // ---- Diagnostics ----
+
+    async fn health_check(&self, check: &str, port: Option<u16>) -> Result<serde_json::Value, String> {
+        self.require_diagnostics()?;
+        self.call("mq_health_check", serde_json::json!({ "check": check, "port": port })).await
+    }
+
+    async fn get_quorum_status(&self, topic: &TopicRef) -> Result<serde_json::Value, String> {
+        self.require_diagnostics()?;
+        require_specific_vhost(&topic.namespace)?;
+        let params = with_virtual_host(serde_json::json!({ "name": queue_name(topic) }), &topic.namespace);
+        self.call("mq_get_quorum_status", params).await
+    }
+
+    async fn list_shovels(&self, ns: &NamespaceRef) -> Result<Vec<serde_json::Value>, String> {
+        self.diagnostic_rows("mq_list_shovels", ns, "shovels").await
+    }
+
+    async fn list_federation_links(&self, ns: &NamespaceRef) -> Result<Vec<serde_json::Value>, String> {
+        self.diagnostic_rows("mq_list_federation_links", ns, "links").await
+    }
+
+    async fn move_messages(
+        &self,
+        ns: &NamespaceRef,
+        source: &str,
+        destination: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.require_diagnostics()?;
+        require_specific_vhost(&ns.namespace)?;
+        let params = serde_json::json!({ "source": source, "destination": destination });
+        self.call("mq_move_messages", with_virtual_host(params, &ns.namespace)).await
     }
 
     // ---- Raw request (not supported for RabbitMQ) ----
@@ -1855,6 +1920,78 @@ for line in sys.stdin:
         );
         topic.namespace = "*".into();
         assert!(admin.create_queue(&topic, true, Default::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn diagnostics_need_an_agent_that_reports_them() {
+        let directory = tempfile::tempdir().expect("create fake RabbitMQ agent directory");
+        let script = directory.path().join("agent.py");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "handshake":
+        result = {"capabilities": sys.argv[2:]}
+    elif method == "connect":
+        result = {"ok": True}
+    else:
+        with open(sys.argv[1], "a") as calls:
+            calls.write(json.dumps([method, request["params"]]) + "\n")
+        result = {"ok": True, "shovels": [{"name": "s"}], "links": [{"id": "l"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write fake RabbitMQ agent");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let ns = NamespaceRef { tenant: "_rabbitmq".into(), namespace: "qa".into() };
+        let queue = TopicRef { namespace: "qa".into(), topic: "q".into(), ..Default::default() };
+        for capability in ["mq_connect", DIAGNOSTICS_CAPABILITY] {
+            let calls = directory.path().join(capability);
+            let launch = AgentLaunchSpec::new(python).with_args([
+                script.to_string_lossy().to_string(),
+                calls.to_string_lossy().to_string(),
+                capability.to_string(),
+            ]);
+            let config = rabbitmq_config(serde_json::json!({ "addresses": "broker:5672" }), MqAuth::None, false);
+            let admin = RabbitMqAdmin::new(config, launch).await.expect("connect fake RabbitMQ agent");
+            admin.close_client_connection(&ns, "c", None).await.expect("closing without a reason always works");
+            let results = [
+                admin.close_client_connection(&ns, "c", Some("why")).await,
+                admin.health_check("port_listener", Some(5672)).await.map(drop),
+                admin.get_quorum_status(&queue).await.map(drop),
+                admin.list_shovels(&ns).await.map(|rows| assert_eq!(rows, [serde_json::json!({"name": "s"})])),
+                admin.list_federation_links(&ns).await.map(|rows| assert_eq!(rows, [serde_json::json!({"id": "l"})])),
+                admin.move_messages(&ns, "a", "b").await.map(drop),
+            ];
+            let recorded = std::fs::read_to_string(&calls).expect("read agent calls");
+            let recorded =
+                recorded.lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<serde_json::Value>>();
+            let mut expected = vec![serde_json::json!(["mq_close_connection", {"name": "c"}])];
+            if capability == DIAGNOSTICS_CAPABILITY {
+                assert!(results.iter().all(Result::is_ok), "{results:?}");
+                expected.extend([
+                    serde_json::json!(["mq_close_connection", {"name": "c", "reason": "why"}]),
+                    serde_json::json!(["mq_health_check", {"check": "port_listener", "port": 5672}]),
+                    serde_json::json!(["mq_get_quorum_status", {"name": "q", "virtual_host": "qa"}]),
+                    serde_json::json!(["mq_list_shovels", {"virtual_host": "qa"}]),
+                    serde_json::json!(["mq_list_federation_links", {"virtual_host": "qa"}]),
+                    serde_json::json!(["mq_move_messages", {"source": "a", "destination": "b", "virtual_host": "qa"}]),
+                ]);
+            } else {
+                for result in results {
+                    assert_eq!(
+                        result.unwrap_err(),
+                        "Update the RabbitMQ driver in DBX Driver Manager to use this tool."
+                    );
+                }
+            }
+            assert_eq!(recorded, expected, "{capability}");
+        }
     }
 
     fn rabbitmq_config(extra: serde_json::Value, auth: MqAuth, tls_skip_verify: bool) -> MqAdminConfig {

@@ -249,11 +249,17 @@ Nacos, Consul, and RabbitMQ expose product-specific toolsets. The client tool li
 | `dbx_rabbitmq_delete_exchange` | Full | (`rabbitmq.topology`) Delete a RabbitMQ exchange |
 | `dbx_rabbitmq_set_policy` | Full | (`rabbitmq.topology`) Create or update a RabbitMQ policy |
 | `dbx_rabbitmq_delete_policy` | Full | (`rabbitmq.topology`) Delete a RabbitMQ policy |
+| `dbx_rabbitmq_move_messages` | Full | (`rabbitmq.topology`) Move all messages currently in one queue to another queue in the same vhost via a temporary background shovel (requires `rabbitmq_shovel` and, on recent RabbitMQ versions, an administrator user; both queues must exist and satisfy queue permission rules) |
 | `dbx_rabbitmq_get_overview` | Read | (`rabbitmq.monitoring`) Read RabbitMQ cluster overview and message rates |
 | `dbx_rabbitmq_list_nodes` | Read | (`rabbitmq.monitoring`) List RabbitMQ cluster nodes |
 | `dbx_rabbitmq_list_consumers` | Read | (`rabbitmq.monitoring`) List the consumers of one queue |
 | `dbx_rabbitmq_list_connections` | Read | (`rabbitmq.monitoring`) List client connections in a vhost (or `*` across all vhosts) |
 | `dbx_rabbitmq_list_channels` | Read | (`rabbitmq.monitoring`) List channels in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_health_check` | Read | (`rabbitmq.monitoring`) Run a broker health check (alarms by default, or local alarms, virtual hosts, quorum criticality, readiness, quorum queues without a leader, or a port listener; returns `healthy=false` with the reason on failure; takes no vhost) |
+| `dbx_rabbitmq_get_quorum_status` | Read | (`rabbitmq.monitoring`) Read Raft status of one quorum queue (`vhost` and `queue`; does not accept `*`) |
+| `dbx_rabbitmq_list_shovels` | Read | (`rabbitmq.monitoring`) List shovels and their state in a vhost (or `*` across all vhosts; requires `rabbitmq_shovel_management`; credentials in URIs are removed) |
+| `dbx_rabbitmq_list_federation_links` | Read | (`rabbitmq.monitoring`) List federation links and their state in a vhost (or `*` across all vhosts; requires `rabbitmq_federation_management`) |
+| `dbx_rabbitmq_close_connection` | Full | (`rabbitmq.monitoring`) Close one client connection, with an optional reason |
 
 Nacos uses **namespace** as its sub-scope. In the access-control tree under **Permission management**, expand a Nacos connection and choose all namespaces, selected namespaces, or no namespaces. `dbx_nacos_list_namespaces` also returns only namespaces that are visible to MCP. A Consul connection is already bound to one datacenter, so the tree does not split datacenters and currently has no KV-prefix sub-scope.
 
@@ -274,6 +280,7 @@ For RabbitMQ (`rabbitmq.topology` and `rabbitmq.monitoring`):
 - `dbx_rabbitmq_purge_queue` removes only ready messages.
 - RabbitMQ user, permission, and vhost administration is not exposed.
 - The Web / Docker MCP backend does not serve these RabbitMQ product tools.
+- `dbx_rabbitmq_health_check`, `dbx_rabbitmq_get_quorum_status`, `dbx_rabbitmq_list_shovels`, `dbx_rabbitmq_list_federation_links`, and `dbx_rabbitmq_move_messages` require a RabbitMQ driver version that supports them; older drivers return a message asking you to update in Driver Manager. `dbx_rabbitmq_close_connection` requires the newer driver only when a reason is provided.
 
 `dbx_list_connections` and `dbx://connections` include saved connection notes regardless of the sidebar display setting. Notes are visible to MCP clients that can access the connection; do not store passwords or other secrets in notes.
 

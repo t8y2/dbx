@@ -249,11 +249,17 @@ Nacos、Consul 和 RabbitMQ 按产品提供工具集。客户端工具列表会�
 | `dbx_rabbitmq_delete_exchange` | 高危 | （`rabbitmq.topology`）删除一个 RabbitMQ 交换机 |
 | `dbx_rabbitmq_set_policy` | 高危 | （`rabbitmq.topology`）创建或更新一条 RabbitMQ 策略 |
 | `dbx_rabbitmq_delete_policy` | 高危 | （`rabbitmq.topology`）删除一条 RabbitMQ 策略 |
+| `dbx_rabbitmq_move_messages` | 高危 | （`rabbitmq.topology`）通过临时 shovel 在后台将同一 vhost 中一个队列里的现有消息全部迁移到另一个队列（需要 `rabbitmq_shovel` 插件，较新的 RabbitMQ 版本还要求 administrator 用户，且两个队列都必须存在并符合队列权限规则） |
 | `dbx_rabbitmq_get_overview` | 只读 | （`rabbitmq.monitoring`）读取 RabbitMQ 集群概览与消息速率 |
 | `dbx_rabbitmq_list_nodes` | 只读 | （`rabbitmq.monitoring`）列出 RabbitMQ 集群节点 |
 | `dbx_rabbitmq_list_consumers` | 只读 | （`rabbitmq.monitoring`）列出指定队列的消费者 |
 | `dbx_rabbitmq_list_connections` | 只读 | （`rabbitmq.monitoring`）按 vhost 列出客户端连接（传 `*` 可跨全部 vhost 列举） |
 | `dbx_rabbitmq_list_channels` | 只读 | （`rabbitmq.monitoring`）按 vhost 列出通道（传 `*` 可跨全部 vhost 列举） |
+| `dbx_rabbitmq_health_check` | 只读 | （`rabbitmq.monitoring`）运行一项节点健康检查（默认检查告警，也支持本地告警、虚拟主机、quorum 关键性、就绪状态、无 leader 的 quorum 队列或端口监听；检查失败时返回 `healthy=false` 与原因；不接受 `vhost` 参数） |
+| `dbx_rabbitmq_get_quorum_status` | 只读 | （`rabbitmq.monitoring`）读取单个 quorum 队列的 Raft 状态（需指定 `vhost` 和 `queue`，不支持 `*`） |
+| `dbx_rabbitmq_list_shovels` | 只读 | （`rabbitmq.monitoring`）按 vhost 列出 shovel 及状态（传 `*` 可跨全部 vhost 列举；需要 `rabbitmq_shovel_management` 插件；URI 中的凭据会被移除） |
+| `dbx_rabbitmq_list_federation_links` | 只读 | （`rabbitmq.monitoring`）按 vhost 列出 federation 链路及状态（传 `*` 可跨全部 vhost 列举；需要 `rabbitmq_federation_management` 插件） |
+| `dbx_rabbitmq_close_connection` | 高危 | （`rabbitmq.monitoring`）关闭指定客户端连接，支持可选关闭原因 |
 
 Nacos 的子范围是 **命名空间**。在 **权限管理** 的访问控制树展开 Nacos 连接，选择“全部命名空间”“指定命名空间”或“不开放任何命名空间”；`dbx_nacos_list_namespaces` 也只返回可见命名空间。Consul 连接本身已经绑定一个 datacenter，当前不再在树中拆分 datacenter，也没有 KV 前缀子范围设置。
 
@@ -273,7 +279,8 @@ RabbitMQ（`rabbitmq.topology`、`rabbitmq.monitoring`）补充说明：
 - `null`、浮点数、数组和对象参数需要支持它们的 RabbitMQ 驱动版本；旧版本驱动会拒绝调用，并提示在驱动管理中更新；
 - 清空队列（`dbx_rabbitmq_purge_queue`）仅移除就绪（ready）消息；
 - 用户、权限和虚拟主机（vhost）管理操作不对外暴露；
-- Web / Docker MCP 后端不提供这些 RabbitMQ 产品工具。
+- Web / Docker MCP 后端不提供这些 RabbitMQ 产品工具；
+- `dbx_rabbitmq_health_check`、`dbx_rabbitmq_get_quorum_status`、`dbx_rabbitmq_list_shovels`、`dbx_rabbitmq_list_federation_links` 和 `dbx_rabbitmq_move_messages` 需要支持它们的 RabbitMQ 驱动版本；旧版本驱动会返回提示，引导用户在驱动管理中更新。`dbx_rabbitmq_close_connection` 仅在传入关闭原因时需要新版驱动。
 
 `dbx_list_connections` 和 `dbx://connections` 会返回已保存的连接备注，不受侧边栏显示开关影响。可访问该连接的 MCP 客户端也能看到备注，请勿在备注中保存密码或其他敏感信息。
 

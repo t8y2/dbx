@@ -182,11 +182,17 @@ Ask the MCP client to:
 | `dbx_rabbitmq_delete_exchange` | Delete a RabbitMQ exchange |
 | `dbx_rabbitmq_set_policy` | Create or update a RabbitMQ policy |
 | `dbx_rabbitmq_delete_policy` | Delete a RabbitMQ policy |
+| `dbx_rabbitmq_move_messages` | Move all messages currently in one RabbitMQ queue to another queue in the same vhost via a temporary background shovel |
 | `dbx_rabbitmq_get_overview` | Read RabbitMQ cluster overview and message rates |
 | `dbx_rabbitmq_list_nodes` | List RabbitMQ cluster nodes |
 | `dbx_rabbitmq_list_consumers` | List the consumers of one RabbitMQ queue |
 | `dbx_rabbitmq_list_connections` | List RabbitMQ client connections in a vhost or across all vhosts (`*`) |
 | `dbx_rabbitmq_list_channels` | List RabbitMQ channels in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_health_check` | Run a RabbitMQ broker health check (alarms, local alarms, virtual hosts, quorum criticality, readiness, quorum queues without a leader, or port listener) |
+| `dbx_rabbitmq_get_quorum_status` | Read Raft status of one RabbitMQ quorum queue |
+| `dbx_rabbitmq_list_shovels` | List RabbitMQ shovels and their state in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_list_federation_links` | List RabbitMQ federation links and their state in a vhost or across all vhosts (`*`) |
+| `dbx_rabbitmq_close_connection` | Close a RabbitMQ client connection, with an optional reason |
 | `dbx_open_table` | Open a table in the running DBX desktop application |
 | `dbx_execute_and_show` | Execute a query and display the result in the DBX desktop application |
 
@@ -615,11 +621,17 @@ MCP 配置：
 | `dbx_rabbitmq_delete_exchange` | 删除 RabbitMQ 交换机 |
 | `dbx_rabbitmq_set_policy` | 创建或更新 RabbitMQ 策略 |
 | `dbx_rabbitmq_delete_policy` | 删除 RabbitMQ 策略 |
+| `dbx_rabbitmq_move_messages` | 通过临时 shovel 在后台将同一 vhost 中一个 RabbitMQ 队列的现有消息全部迁移到另一个队列 |
 | `dbx_rabbitmq_get_overview` | 读取 RabbitMQ 集群概览与消息速率 |
 | `dbx_rabbitmq_list_nodes` | 列出 RabbitMQ 集群节点 |
 | `dbx_rabbitmq_list_consumers` | 列出指定 RabbitMQ 队列的消费者 |
 | `dbx_rabbitmq_list_connections` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 客户端连接 |
 | `dbx_rabbitmq_list_channels` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ 通道 |
+| `dbx_rabbitmq_health_check` | 运行 RabbitMQ 节点健康检查（告警、本地告警、虚拟主机、quorum 关键性、就绪状态、无 leader 的 quorum 队列或端口监听） |
+| `dbx_rabbitmq_get_quorum_status` | 读取指定 RabbitMQ quorum 队列的 Raft 状态 |
+| `dbx_rabbitmq_list_shovels` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ shovel 及状态 |
+| `dbx_rabbitmq_list_federation_links` | 列出指定或全部虚拟主机（`*`）中的 RabbitMQ federation 链路及状态 |
+| `dbx_rabbitmq_close_connection` | 关闭指定的 RabbitMQ 客户端连接（可选填写关闭原因） |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
 

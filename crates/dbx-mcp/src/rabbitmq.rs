@@ -12,6 +12,20 @@ const MAX_LIMIT: u32 = 500;
 const ALL_VHOSTS: &str = "*";
 /// AMQP sends names and routing keys as short strings.
 const MAX_NAME_BYTES: usize = 255;
+/// The reason travels in an AMQP short string next to the broker's own text.
+const MAX_REASON_BYTES: usize = 200;
+/// Queues named in one health check result.
+#[cfg(feature = "mq-admin")]
+const MAX_HEALTH_QUEUES: usize = 100;
+const HEALTH_CHECKS: &[&str] = &[
+    "alarms",
+    "local_alarms",
+    "virtual_hosts",
+    "node_is_quorum_critical",
+    "ready_to_serve_clients",
+    "quorum_queues_without_leader",
+    "port_listener",
+];
 
 /// How an operation uses the virtual host argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,9 +65,9 @@ impl VhostArg {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RabbitMqCall {
     pub vhost: VhostArg,
-    /// The queue whose sub-scope authorizes the call. `None` on a write means
-    /// the operation can affect any queue.
-    pub queue: Option<String>,
+    /// The queues whose sub-scopes authorize the call; every one of them must
+    /// allow it. Empty on a write means the operation can affect any queue.
+    pub queues: Vec<String>,
     /// Row limit for listings the broker does not page.
     pub limit: Option<usize>,
     pub args: Value,
@@ -61,11 +75,11 @@ pub struct RabbitMqCall {
 
 impl RabbitMqCall {
     fn new(vhost: VhostArg, args: Value) -> Self {
-        Self { vhost, queue: None, limit: None, args }
+        Self { vhost, queues: Vec::new(), limit: None, args }
     }
 
     fn for_queue(mut self, queue: String) -> Self {
-        self.queue = Some(queue);
+        self.queues.push(queue);
         self
     }
 
@@ -542,10 +556,107 @@ impl RabbitMqRequest for RabbitMqDeletePolicyRequest {
     }
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqHealthCheckRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Health check to run (default alarms)",
+        extend("type" = "string", "enum" = [
+            "alarms", "local_alarms", "virtual_hosts", "node_is_quorum_critical", "ready_to_serve_clients",
+            "quorum_queues_without_leader", "port_listener"
+        ])
+    )]
+    pub check: Option<String>,
+    #[schemars(
+        description = "Port as the broker itself listens on; only for port_listener, and required there",
+        extend("type" = "integer")
+    )]
+    pub port: Option<u32>,
+}
+
+impl RabbitMqRequest for RabbitMqHealthCheckRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let check = one_of("check", optional(&self.check).unwrap_or("alarms"), HEALTH_CHECKS)?;
+        let mut args = json!({ "check": check });
+        match (check, self.port) {
+            ("port_listener", Some(port @ 1..=65535)) => args["port"] = json!(port),
+            ("port_listener", _) => return Err("port must be 1..65535 for the port_listener check.".into()),
+            (_, None) => {}
+            (_, Some(_)) => return Err("port is only used by the port_listener check.".into()),
+        }
+        Ok(RabbitMqCall::new(VhostArg::None, args))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqMoveMessagesRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Queue to take the messages from")]
+    pub source_queue: String,
+    #[schemars(description = "Existing queue in the same virtual host to put them in")]
+    pub destination_queue: String,
+}
+
+impl RabbitMqRequest for RabbitMqMoveMessagesRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let source = required_name("source_queue", &self.source_queue)?;
+        let destination = required_name("destination_queue", &self.destination_queue)?;
+        if source == destination {
+            return Err("source_queue and destination_queue must be different.".into());
+        }
+        let args = json!({ "sourceQueue": source, "destinationQueue": destination });
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args).for_queue(source).for_queue(destination))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqCloseConnectionRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Client connection, as named by dbx_rabbitmq_list_connections")]
+    pub name: String,
+    #[schemars(description = "Reason shown to the client and in the broker log", extend("type" = "string"))]
+    pub reason: Option<String>,
+}
+
+impl RabbitMqRequest for RabbitMqCloseConnectionRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let mut args = json!({ "name": required_name("name", &self.name)? });
+        if let Some(reason) = optional(&self.reason) {
+            // It is sent as an HTTP header.
+            if reason.len() > MAX_REASON_BYTES || reason.chars().any(char::is_control) {
+                return Err(format!("reason must be one line of at most {MAX_REASON_BYTES} bytes."));
+            }
+            args["reason"] = json!(reason);
+        }
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
+    }
+}
+
 /// Overview fields aggregated over every queue on the broker.
 #[cfg(feature = "mq-admin")]
 const QUEUE_AGGREGATES: &[&str] =
     &["totalQueues", "totalConsumers", "messagesReady", "messagesUnacked", "publishRate", "deliverRate", "ackRate"];
+
+/// Whether every queue a shovel or federation row names is visible. AMQP 1.0
+/// addresses can name a queue in several ways, so they count as hidden.
+#[cfg(feature = "mq-admin")]
+fn names_only_visible_queues(row: &Value, visible: &dyn Fn(&str) -> bool) -> bool {
+    ["srcQueue", "destQueue", "queue", "upstreamQueue"]
+        .iter()
+        .all(|key| row[*key].is_null() || row[*key].as_str().is_some_and(visible))
+        && row["srcAddress"].is_null()
+        && row["destAddress"].is_null()
+}
 
 /// Drops rows about hidden queues, then pages or limits what is left.
 /// `queue_visible` is `None` when the policy cannot hide any queue. When it is
@@ -580,12 +691,40 @@ pub fn shape_result(
                     });
                 }
             }
+            "list_shovels" | "list_federation_links" => {
+                if let Some(rows) = value.as_array_mut() {
+                    rows.retain(|row| names_only_visible_queues(row, visible));
+                    // Broker error text can name any queue.
+                    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                        row.remove("reason");
+                        row.remove("error");
+                    }
+                }
+            }
+            "health_check" => {
+                let about_queues = value["check"].as_str().is_some_and(|check| check.contains("quorum"));
+                if let Some(details) = value["details"].as_object_mut().filter(|_| about_queues) {
+                    details.retain(|key, _| key == "queues");
+                    if let Some(queues) = details.get_mut("queues") {
+                        let rows = queues.as_array().cloned().unwrap_or_default();
+                        *queues = rows.into_iter().filter(|row| row["name"].as_str().is_some_and(visible)).collect();
+                    }
+                }
+            }
             "get_overview" => {
                 if let Some(overview) = value.as_object_mut() {
                     overview.retain(|key, _| !QUEUE_AGGREGATES.contains(&key.as_str()));
                 }
             }
             _ => {}
+        }
+    }
+    if operation == "health_check" {
+        if let Some(queues) = value.pointer_mut("/details/queues").and_then(Value::as_array_mut) {
+            if queues.len() > MAX_HEALTH_QUEUES {
+                queues.truncate(MAX_HEALTH_QUEUES);
+                value["details"]["queuesTruncated"] = json!(true);
+            }
         }
     }
     let Some(limit) = limit else { return Ok(value) };
@@ -595,7 +734,8 @@ pub fn shape_result(
     let total = items.len();
     items.truncate(limit);
     let mut page = json!({ "items": items, "truncated": total > limit });
-    if queue_visible.is_none() || operation != "list_bindings" {
+    let filtered = matches!(operation, "list_bindings" | "list_shovels" | "list_federation_links");
+    if queue_visible.is_none() || !filtered {
         page["totalCount"] = json!(total);
     }
     Ok(page)
@@ -673,6 +813,23 @@ mod tests {
             ("bindings limit", call::<RabbitMqListBindingsRequest>(json!({"limit":0}))),
             ("list limit", call::<RabbitMqListRequest>(json!({"limit":501}))),
             ("channels limit", call::<RabbitMqListChannelsRequest>(json!({"limit":0}))),
+            ("check", call::<RabbitMqHealthCheckRequest>(json!({"check":"../users"}))),
+            ("missing port", call::<RabbitMqHealthCheckRequest>(json!({"check":"port_listener"}))),
+            ("port 0", call::<RabbitMqHealthCheckRequest>(json!({"check":"port_listener", "port":0}))),
+            ("port range", call::<RabbitMqHealthCheckRequest>(json!({"check":"port_listener", "port":65536}))),
+            ("unused port", call::<RabbitMqHealthCheckRequest>(json!({"port":5672}))),
+            ("move source", call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":" ", "destination_queue":"b"}))),
+            (
+                "move destination",
+                call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":"a", "destination_queue":""})),
+            ),
+            (
+                "move to itself",
+                call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":"a", "destination_queue":" a "})),
+            ),
+            ("connection name", call::<RabbitMqCloseConnectionRequest>(json!({"name":" "}))),
+            ("reason header", call::<RabbitMqCloseConnectionRequest>(json!({"name":"c", "reason":"a\r\nX-Evil: 1"}))),
+            ("reason length", call::<RabbitMqCloseConnectionRequest>(json!({"name":"c", "reason":"x".repeat(201)}))),
         ] {
             assert!(result.is_err(), "{name} must be rejected");
         }
@@ -717,13 +874,18 @@ mod tests {
     fn only_queue_operations_carry_a_queue_scope() {
         let queue = call::<RabbitMqQueueRequest>(json!({"queue":" orders "})).unwrap();
         // The authorized name and the executed one are the same, unchanged.
-        assert_eq!((queue.queue.as_deref(), &queue.args["queue"]), (Some(" orders "), &json!(" orders ")));
+        assert_eq!((queue.queues, &queue.args["queue"]), (vec![" orders ".to_string()], &json!(" orders ")));
         let bind = call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":" q "})).unwrap();
-        assert_eq!((bind.queue.as_deref(), &bind.args["destination"]), (Some(" q "), &json!(" q ")));
+        assert_eq!((bind.queues, &bind.args["destination"]), (vec![" q ".to_string()], &json!(" q ")));
         let exchange =
             call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":"q", "destination_type":"exchange"}))
                 .unwrap();
-        assert_eq!(exchange.queue, None, "an exchange binding can reach any queue");
+        assert!(exchange.queues.is_empty(), "an exchange binding can reach any queue");
+        let moved =
+            call::<RabbitMqMoveMessagesRequest>(json!({"source_queue":" a ", "destination_queue":"b"})).unwrap();
+        assert_eq!(moved.queues, ["a", "b"]);
+        let close = call::<RabbitMqCloseConnectionRequest>(json!({"name":"c"})).unwrap();
+        assert!(close.queues.is_empty(), "a connection can use any queue");
     }
 
     #[cfg(feature = "mq-admin")]
@@ -751,6 +913,56 @@ mod tests {
         assert!(filtered.get("totalCount").is_none());
         let all = shape_result("list_bindings", bindings, None, Some(2), None).unwrap();
         assert_eq!((&all["totalCount"], &all["truncated"]), (&json!(3), &json!(true)));
+
+        let shovels = json!([
+            {"name":"open", "srcQueue":"a", "destExchange":"e", "reason":"no queue 'secret'"},
+            {"name":"from", "srcQueue":"secret", "destQueue":"a"},
+            {"name":"to", "srcQueue":"a", "destQueue":"secret"},
+            {"name":"address", "srcQueue":"a", "destAddress":"/queues/secret"},
+            {"name":"stopped", "state":"terminated"}
+        ]);
+        let filtered = shape_result("list_shovels", shovels.clone(), None, Some(9), Some(&visible)).unwrap();
+        assert_eq!(
+            filtered,
+            json!({
+                "items":[
+                    {"name":"open", "srcQueue":"a", "destExchange":"e"},
+                    {"name":"stopped", "state":"terminated"}
+                ],
+                "truncated":false
+            })
+        );
+        let all = shape_result("list_shovels", shovels.clone(), None, Some(9), None).unwrap();
+        assert_eq!((&all["items"], &all["totalCount"]), (&shovels, &json!(5)));
+        let links = json!([
+            {"id":"exchange", "exchange":"e"},
+            {"id":"local", "queue":"secret", "upstreamQueue":"a"},
+            {"id":"upstream", "queue":"a", "upstreamQueue":"secret"},
+            {"id":"open", "queue":"a", "upstreamQueue":"z", "error":"secret"}
+        ]);
+        let filtered = shape_result("list_federation_links", links, None, Some(9), Some(&visible)).unwrap();
+        assert_eq!(
+            filtered["items"],
+            json!([{"id":"exchange", "exchange":"e"}, {"id":"open", "queue":"a", "upstreamQueue":"z"}])
+        );
+
+        let health = json!({
+            "check":"node_is_quorum_critical", "healthy":false, "reason":"r",
+            "details":{"queues":[{"name":"a"}, {"name":"secret"}, "secret"], "other":"secret"}
+        });
+        assert_eq!(
+            shape_result("health_check", health.clone(), None, None, Some(&visible)).unwrap(),
+            json!({
+                "check":"node_is_quorum_critical", "healthy":false, "reason":"r", "details":{"queues":[{"name":"a"}]}
+            })
+        );
+        assert_eq!(shape_result("health_check", health, None, None, None).unwrap()["details"]["other"], "secret");
+        let port = json!({"check":"port_listener", "healthy":false, "details":{"missing":1}});
+        assert_eq!(shape_result("health_check", port.clone(), None, None, Some(&visible)).unwrap(), port);
+        let many = json!({"check":"alarms", "details":{"queues":vec![json!({"name":"a"}); MAX_HEALTH_QUEUES + 1]}});
+        let many = shape_result("health_check", many, None, None, None).unwrap();
+        assert_eq!(many["details"]["queues"].as_array().unwrap().len(), MAX_HEALTH_QUEUES);
+        assert_eq!(many["details"]["queuesTruncated"], true);
 
         let overview = json!({"totalQueues":3, "messagesReady":9, "publishRate":1.5, "totalExchanges":7});
         assert_eq!(

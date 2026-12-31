@@ -141,7 +141,13 @@ pub trait MessageQueueAdmin: Send + Sync {
         Err("Client channels are not supported by this MQ system".to_string())
     }
 
-    async fn close_client_connection(&self, _ns: &NamespaceRef, _name: &str) -> Result<(), String> {
+    /// `reason` is shown to the disconnected client.
+    async fn close_client_connection(
+        &self,
+        _ns: &NamespaceRef,
+        _name: &str,
+        _reason: Option<&str>,
+    ) -> Result<(), String> {
         Err("Closing client connections is not supported by this MQ system".to_string())
     }
 
@@ -318,6 +324,37 @@ pub trait MessageQueueAdmin: Send + Sync {
     /// Cluster node listing with resource usage.
     async fn list_nodes(&self) -> Result<Vec<MqNodeInfo>, String> {
         Err("Cluster node monitoring is not supported by this MQ system".to_string())
+    }
+
+    // ---- Diagnostics (RabbitMQ) ----
+
+    /// Run one broker health check. A failed check is a result, not an error.
+    async fn health_check(&self, _check: &str, _port: Option<u16>) -> Result<serde_json::Value, String> {
+        Err("Health checks are not supported by this MQ system".to_string())
+    }
+
+    /// Raft state of every member of a quorum queue.
+    async fn get_quorum_status(&self, _topic: &TopicRef) -> Result<serde_json::Value, String> {
+        Err("Quorum status is not supported by this MQ system".to_string())
+    }
+
+    async fn list_shovels(&self, _ns: &NamespaceRef) -> Result<Vec<serde_json::Value>, String> {
+        Err("Shovels are not supported by this MQ system".to_string())
+    }
+
+    async fn list_federation_links(&self, _ns: &NamespaceRef) -> Result<Vec<serde_json::Value>, String> {
+        Err("Federation is not supported by this MQ system".to_string())
+    }
+
+    /// Start moving the ready messages of one queue to another one in the same
+    /// namespace. The move continues in the background.
+    async fn move_messages(
+        &self,
+        _ns: &NamespaceRef,
+        _source: &str,
+        _destination: &str,
+    ) -> Result<serde_json::Value, String> {
+        Err("Moving messages is not supported by this MQ system".to_string())
     }
 
     // ---- Message production ----

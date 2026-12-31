@@ -130,7 +130,7 @@ describe("MCP tool permission selection", () => {
     expect(toggleMcpAllowedToolName(["dbx_query"], "dbx_explain_query", true)).toEqual(["dbx_query", "dbx_explain_query"]);
   });
 
-  it("exposes all 20 RabbitMQ topology and monitoring tools with settings labels", () => {
+  it("exposes all 26 RabbitMQ topology and monitoring tools with settings labels", () => {
     const expectedRabbitmqOptions = [
       ["dbx_rabbitmq_list_vhosts", "settings.mcpToolRabbitmqListVhosts"],
       ["dbx_rabbitmq_list_queues", "settings.mcpToolRabbitmqListQueues"],
@@ -147,11 +147,17 @@ describe("MCP tool permission selection", () => {
       ["dbx_rabbitmq_delete_exchange", "settings.mcpToolRabbitmqDeleteExchange"],
       ["dbx_rabbitmq_set_policy", "settings.mcpToolRabbitmqSetPolicy"],
       ["dbx_rabbitmq_delete_policy", "settings.mcpToolRabbitmqDeletePolicy"],
+      ["dbx_rabbitmq_move_messages", "settings.mcpToolRabbitmqMoveMessages"],
       ["dbx_rabbitmq_get_overview", "settings.mcpToolRabbitmqGetOverview"],
       ["dbx_rabbitmq_list_nodes", "settings.mcpToolRabbitmqListNodes"],
       ["dbx_rabbitmq_list_consumers", "settings.mcpToolRabbitmqListConsumers"],
       ["dbx_rabbitmq_list_connections", "settings.mcpToolRabbitmqListConnections"],
       ["dbx_rabbitmq_list_channels", "settings.mcpToolRabbitmqListChannels"],
+      ["dbx_rabbitmq_health_check", "settings.mcpToolRabbitmqHealthCheck"],
+      ["dbx_rabbitmq_get_quorum_status", "settings.mcpToolRabbitmqGetQuorumStatus"],
+      ["dbx_rabbitmq_list_shovels", "settings.mcpToolRabbitmqListShovels"],
+      ["dbx_rabbitmq_list_federation_links", "settings.mcpToolRabbitmqListFederationLinks"],
+      ["dbx_rabbitmq_close_connection", "settings.mcpToolRabbitmqCloseConnection"],
     ];
 
     expect(MCP_TOOL_OPTIONS.filter((tool) => tool.name.startsWith("dbx_rabbitmq_")).map((tool) => [tool.name, tool.labelKey])).toEqual(expectedRabbitmqOptions);

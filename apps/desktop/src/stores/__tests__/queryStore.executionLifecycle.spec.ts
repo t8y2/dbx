@@ -103,6 +103,26 @@ describe("query execution ownership", () => {
       return { ...ctx, execute };
     }
 
+    it("binds the unqualified Oracle ROWID returned before metadata preflight finishes", async () => {
+      const { store, id, tab } = oracle();
+      const sql = 'SELECT rowid, t.* FROM APP.TEMP_IDS_A t ORDER BY "ID_A" DESC';
+      const indexes = deferred<Awaited<ReturnType<typeof api.listIndexes>>>();
+      vi.mocked(api.listIndexes).mockReturnValue(indexes.promise);
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ROWID", "ID_A", "ID_B", "V_1"])]);
+
+      const execution = store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+      indexes.resolve([]);
+      await execution;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(api.executeMulti).toHaveBeenCalledTimes(1);
+      expect(tab.queryEditabilityReason).toBeUndefined();
+      expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+      expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
+    });
+
     it("sends one batch, keeps source ranges and rebinds each hidden locator after refresh and pagination", async () => {
       const { store, id, tab, execute } = oracle();
       await store.executeTabSql(id, batch, { sourceOffset: 0 });

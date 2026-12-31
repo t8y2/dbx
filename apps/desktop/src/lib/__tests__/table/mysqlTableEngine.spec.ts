@@ -31,7 +31,11 @@ describe("mysqlTableEngine", () => {
     const metadata = parseMysqlTableEngineMetadata(result([], []), table);
     expect(mysqlIndexByteLimit("InnoDB", metadata.currentEngine!, metadata.rowFormat!)).toBe(767);
     expect(mysqlIndexByteLimit("MyISAM", "InnoDB", "Dynamic")).toBe(1000);
-    expect(mysqlIndexByteLimit("InnoDB", "MyISAM", "Dynamic")).toBe(1000);
+    expect(mysqlIndexByteLimit("InnoDB", "MyISAM", "Dynamic")).toBe(3072);
+    expect(mysqlIndexByteLimit("InnoDB", "MyISAM", "")).toBe(767);
+    expect(mysqlIndexByteLimit("MyISAM", "InnoDB", "Compact")).toBe(1000);
+    expect(mysqlIndexByteLimit("MyISAM", "InnoDB", "")).toBe(1000);
+    expect(mysqlIndexByteLimit("", "MyISAM", "")).toBe(1000);
     expect(mysqlIndexByteLimit("InnoDB", "InnoDB", "Dynamic")).toBe(3072);
     expect(mysqlIndexByteLimit("InnoDB", "InnoDB", "")).toBe(767);
   });

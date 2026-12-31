@@ -1319,6 +1319,31 @@ fn mysql_index_prefix_checks_column_types_and_byte_limits_before_ddl() {
 }
 
 #[test]
+fn mysql_index_prefix_uses_destination_engine_when_switching() {
+    for (from, to, limit, length, allowed) in [
+        ("MyISAM", "InnoDB", Some(3072), 300, true),
+        ("MyISAM", "InnoDB", None, 300, false),
+        ("InnoDB", "MyISAM", None, 250, true),
+        ("InnoDB", "MyISAM", Some(3072), 251, false),
+    ] {
+        let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+        base.original_mysql_engine = Some(from.into());
+        base.mysql_engine = Some(to.into());
+        base.table_collation = Some("utf8mb4_general_ci".into());
+        base.columns = vec![
+            existing_pk_column("tenant_id", "INT", false, false),
+            existing_pk_column("score", "TEXT", false, false),
+        ];
+        let index = &mut base.indexes[0];
+        index.original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(length)];
+        index.key_prefix_lengths = Some(vec![None, Some(length)]);
+        index.mysql_prefix_byte_limit = limit;
+        let plan = build_table_structure_change_sql(base);
+        assert_eq!(!plan.statements.is_empty(), allowed, "{from} -> {to}, {length}: {plan:?}");
+    }
+}
+
+#[test]
 fn mysql_index_prefix_rejects_invalid_or_missing_replacements_before_destructive_ddl() {
     let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
     base.columns = vec![

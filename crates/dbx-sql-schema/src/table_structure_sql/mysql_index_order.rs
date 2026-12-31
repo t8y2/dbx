@@ -126,16 +126,15 @@ pub(super) fn prepare_mysql_index_order(
             && !options.is_gaussdb_m_mode
             && options.driver_profile.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("polardb")));
     let inherited = create_charset.or(options.table_collation.as_deref()).unwrap_or_default();
-    let engine_limit = if options
-        .original_mysql_engine
-        .iter()
-        .chain(options.mysql_engine.iter())
-        .any(|e| e.eq_ignore_ascii_case("myisam"))
-    {
-        1000
-    } else {
-        3072
-    };
+    let target_engine = options
+        .mysql_engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or(options.original_mysql_engine.as_deref())
+        .unwrap_or_default();
+    let myisam = target_engine.trim().eq_ignore_ascii_case("myisam");
+    let engine_limit = if myisam { 1000 } else { 3072 };
     let mut uses_prefixes = false;
     let mut context = None;
     for index in &mut options.indexes {
@@ -144,12 +143,7 @@ pub(super) fn prepare_mysql_index_order(
         }
         // Older callers may have no row-format metadata. An existing
         // InnoDB table can still use the smaller COMPACT/REDUNDANT limit.
-        let fallback =
-            if creating || options.original_mysql_engine.as_deref().is_some_and(|e| e.eq_ignore_ascii_case("myisam")) {
-                engine_limit
-            } else {
-                767
-            };
+        let fallback = if creating || myisam { engine_limit } else { 767 };
         let bytes = index.mysql_prefix_byte_limit.unwrap_or(fallback).min(engine_limit);
         if !creating && !has_existing_index_change_for_database(index, options.database_type) {
             if let Some(original) = &index.original {

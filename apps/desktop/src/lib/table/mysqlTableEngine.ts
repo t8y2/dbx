@@ -8,8 +8,10 @@ export interface MysqlTableEngineMetadata {
 }
 
 export function mysqlIndexByteLimit(engine: string, originalEngine: string, rowFormat: string) {
-  if (originalEngine.toLowerCase() === "innodb" && !/^(dynamic|compressed)$/i.test(rowFormat)) return 767;
-  return [engine, originalEngine].some((name) => name.toLowerCase() === "myisam") ? 1000 : 3072;
+  const target = (engine.trim() || originalEngine.trim()).toLowerCase();
+  if (target === "myisam") return 1000;
+  if (target === "innodb" && originalEngine.trim() && !/^(dynamic|compressed)$/i.test(rowFormat.trim())) return 767;
+  return 3072;
 }
 
 export interface MysqlTableEngineDraft {

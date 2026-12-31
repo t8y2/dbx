@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { libraryCredentialsReady, libraryTarget, validLibraryTarget, inspectLibraryTransfer, libraryTransferReady } from "@/lib/webdav/sqlLibraryWebDav";
-import { readWebDavAutoUploadConfig } from "@/lib/webdav/webdavAutoUploadConfig";
-import { webdavPasswordStatus, cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload, type SyncSelection, type WebDavConfig } from "@/lib/backend/api";
+import { useSqlLibraryWebDav } from "@/composables/useSqlLibraryWebDav";
 import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -1583,77 +1581,7 @@ async function handleSortAllFolderFiles(mode: SavedSqlFileSortMode) {
   }
 }
 
-const librarySyncBusy = ref(false);
-const librarySyncPlan = ref<{ upload: boolean; config: WebDavConfig; selection: SyncSelection; revision: string; localVersion: number } | null>(null);
-async function checkLibraryAccount(config: WebDavConfig) {
-  if (await libraryCredentialsReady(config, webdavPasswordStatus)) return true;
-  toast([t("sqlLibrary.webdavConfigure"), t("settings.syncRememberWebDavPassword")].join(" · "), 5000);
-  return false;
-}
-async function prepareLibrarySync(upload: boolean) {
-  if (librarySyncBusy.value || librarySyncPlan.value) return;
-  const config = readWebDavAutoUploadConfig().webDavConfig;
-  if (!config || !validLibraryTarget(config)) {
-    toast(t("sqlLibrary.webdavConfigure"), 4000);
-    return;
-  }
-  const target = libraryTarget(config);
-  const localVersion = savedSqlStore.version;
-  librarySyncBusy.value = true;
-  try {
-    if (!(await checkLibraryAccount(target))) return;
-    const { selection, revision } = await inspectLibraryTransfer(
-      upload,
-      () => webdavSyncInspect(target),
-      () => cloudSyncLocalCatalog(settingsStore.editorSettings),
-    );
-    if (!selection.savedSqlFiles?.length) {
-      toast(t("sqlLibrary.webdavEmpty"), 4000);
-      return;
-    }
-    if (localVersion !== savedSqlStore.version || !libraryTransferReady(readWebDavAutoUploadConfig().webDavConfig, target, selection, new Set())) {
-      toast(t("sqlLibrary.webdavBlocked"), 5000);
-      return;
-    }
-    librarySyncPlan.value = { upload, config: target, selection, revision, localVersion };
-  } catch {
-    toast(t("sqlLibrary.webdavFailed"), 5000);
-  } finally {
-    librarySyncBusy.value = false;
-  }
-}
-
-async function confirmLibrarySync() {
-  const plan = librarySyncPlan.value;
-  if (!plan || librarySyncBusy.value) return;
-  librarySyncPlan.value = null;
-  librarySyncBusy.value = true;
-  try {
-    const { upload, config, selection } = plan;
-    if (savedSqlStore.version !== plan.localVersion || !libraryTransferReady(readWebDavAutoUploadConfig().webDavConfig, config, selection, new Set())) {
-      toast(t("sqlLibrary.webdavBlocked"), 5000);
-      return;
-    }
-    if (!(await checkLibraryAccount(config))) return;
-    const { revision } = await inspectLibraryTransfer(
-      upload,
-      () => webdavSyncInspect(config),
-      () => cloudSyncLocalCatalog(settingsStore.editorSettings),
-    );
-    const openFiles = new Set(queryStore.tabs.filter((tab) => !upload || queryStore.isTabDirty(tab)).map((tab) => tab.savedSqlId ?? ""));
-    if (savedSqlStore.version !== plan.localVersion || revision !== plan.revision || !libraryTransferReady(readWebDavAutoUploadConfig().webDavConfig, config, selection, openFiles)) {
-      toast(t("sqlLibrary.webdavBlocked"), 5000);
-      return;
-    }
-    const result = upload ? await webdavSyncUpload(config, undefined, undefined, false, selection) : (await webdavSyncDownload(config, undefined, false, selection)).summary;
-    if (!upload) await savedSqlStore.reloadFromStorage();
-    toast(t(upload ? "settings.syncUploadSuccess" : "settings.syncDownloadSuccess", { bytes: result.bytes, path: result.remotePath }), 3000);
-  } catch {
-    toast(t("sqlLibrary.webdavFailed"), 5000);
-  } finally {
-    librarySyncBusy.value = false;
-  }
-}
+const { librarySyncBusy, librarySyncPlan, prepareLibrarySync, confirmLibrarySync } = useSqlLibraryWebDav();
 
 const contextMenuItems = computed<CtxMenuItem[]>(() => {
   const target = contextTarget.value;

@@ -137,6 +137,7 @@ import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUser
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { applyDamengSslUrlParams, damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { DAMENG_BUILTIN_DRIVER_PROFILE, DAMENG_CUSTOM_DRIVER_PROFILE, DAMENG_DEFAULT_JDBC_DRIVER_CLASS, damengCustomJdbcUrl, damengDriverModeForConfig, defaultDamengJdbcUrl, type DamengDriverMode } from "@/lib/database/damengDriverOptions";
+import { GOLDENDB_BUILTIN_DRIVER_PROFILE, GOLDENDB_CUSTOM_DRIVER_PROFILE, GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS, defaultGoldendbJdbcUrl, goldendbDriverModeForConfig, type GoldendbDriverMode } from "@/lib/database/goldendbDriverOptions";
 import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisible } from "@/lib/database/doltProfile";
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
@@ -834,7 +835,7 @@ const gaussdbCountQueryDopComputed = computed<GaussdbCountQueryDop>({
   },
 });
 
-const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss");
+const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss" || form.value.db_type === "goldendb");
 const multiHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
 const formWithCurrentEndpoints = computed(() => (showMultiHostList.value ? { ...form.value, ...serializeGaussdbHosts(multiHostEntries.value) } : form.value));
 
@@ -851,7 +852,8 @@ watch(
 
 function addMultiHostEntry() {
   const entries = multiHostEntries.value;
-  const lastPort = entries[entries.length - 1]?.port ?? 5432;
+  const fallbackPort = form.value.db_type === "goldendb" ? 3306 : 5432;
+  const lastPort = entries[entries.length - 1]?.port ?? fallbackPort;
   entries.push({ host: "", port: lastPort });
   resetTestState();
 }
@@ -3122,7 +3124,7 @@ function applyProfile(val: string, preserveConnectionFields = false) {
       form.value.port = 0;
       form.value.connection_string = undefined;
     }
-    if (profile.type === "dameng") {
+    if (profile.type === "dameng" || profile.type === "goldendb") {
       form.value.connection_string = undefined;
       form.value.jdbc_driver_class = undefined;
       form.value.jdbc_driver_paths = [];
@@ -4042,6 +4044,28 @@ function setDamengDriverMode(mode: DamengDriverMode) {
   resetTestState();
 }
 
+const goldendbDriverMode = computed(() => goldendbDriverModeForConfig(form.value));
+const isGoldendbCustomDriver = computed(() => form.value.db_type === "goldendb" && goldendbDriverMode.value === "custom");
+
+function setGoldendbDriverMode(mode: GoldendbDriverMode) {
+  if (mode === "builtin") {
+    form.value.driver_profile = GOLDENDB_BUILTIN_DRIVER_PROFILE;
+    form.value.connection_string = undefined;
+    form.value.jdbc_driver_class = undefined;
+    form.value.jdbc_driver_paths = [];
+    jdbcDriverPathsInput.value = "";
+    selectedJdbcDriverPath.value = "";
+    jdbcManualClasspathOpen.value = false;
+  } else {
+    form.value.driver_profile = GOLDENDB_CUSTOM_DRIVER_PROFILE;
+    // Do not materialize connection_string here so edits to host/port/database
+    // or a pasted cluster JDBC URL stay in sync until submit.
+    form.value.jdbc_driver_class = form.value.jdbc_driver_class?.trim() || GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS;
+    jdbcManualClasspathOpen.value = true;
+  }
+  resetTestState();
+}
+
 function isH2FileJdbcUrlLikePath(value: string): boolean {
   return /\.(mv|h2)\.db$/i.test(value.trim()) || value.includes("/") || value.includes("\\");
 }
@@ -4234,7 +4258,7 @@ function dbCategoryForOption(value: string): DbCategoryKey | undefined {
 
 const selectedDbIcon = computed(() => (isPluginConnection.value ? "plugin" : iconTypeMap[selectedType.value] || selectedProfile().icon || selectedType.value));
 function supportsNativeAgentJdbcDriverConfigType(dbType: DatabaseType): boolean {
-  return dbType === "prestosql" || dbType === "bigquery" || dbType === "dameng" || dbType === "sundb" || dbType === "gbase8c";
+  return dbType === "prestosql" || dbType === "bigquery" || dbType === "dameng" || dbType === "goldendb" || dbType === "sundb" || dbType === "gbase8c";
 }
 
 const jdbcBackedDatabaseTypes = new Set<DatabaseType>(["jdbc", "prestosql", "bigquery"]);
@@ -4249,9 +4273,10 @@ const jdbcxHighPrivilegeExtensionsAllowed = computed({
     resetTestState();
   },
 });
-const supportsNativeAgentJdbcDriverConfig = computed(() => supportsNativeAgentJdbcDriverConfigType(form.value.db_type) && (form.value.db_type !== "dameng" || isDamengCustomDriver.value));
+const supportsNativeAgentJdbcDriverConfig = computed(() => supportsNativeAgentJdbcDriverConfigType(form.value.db_type) && (form.value.db_type !== "dameng" || isDamengCustomDriver.value) && (form.value.db_type !== "goldendb" || isGoldendbCustomDriver.value));
 const nativeAgentJdbcDriverHint = computed(() => {
   if (form.value.db_type === "dameng") return t("connection.damengCustomDriverHint");
+  if (form.value.db_type === "goldendb") return t("connection.goldendbCustomDriverHint");
   if (form.value.db_type === "sundb") return t("connection.sundbCustomDriverHint");
   if (form.value.db_type === "gbase8c") return t("connection.gbase8cCustomDriverHint");
   return t("connection.jdbcPluginHint");
@@ -4927,7 +4952,7 @@ const hasRequiredConnectionTarget = computed(() => {
   // Cloud Spanner has no host to fall back on: the resource path is the target.
   if (isSpannerConnection(form.value)) return hasSpannerResourcePath(form.value);
   if (isH2FileMode.value) return !!(form.value.host.trim() || h2FilePathFromJdbcUrl(form.value.connection_string));
-  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
+  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || (isGoldendbCustomDriver.value && form.value.connection_string) || connectionUrlInput.value.trim());
 });
 const mongoAuthDatabase = computed({
   get: () => mongoUrlParam(form.value.url_params, "authSource"),
@@ -5968,6 +5993,24 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       }
     } else {
       config.driver_profile = DAMENG_BUILTIN_DRIVER_PROFILE;
+      config.connection_string = undefined;
+      config.jdbc_driver_class = undefined;
+      config.jdbc_driver_paths = [];
+    }
+  }
+  if (config.db_type === "goldendb") {
+    if (goldendbDriverModeForConfig(config) === "custom") {
+      config.driver_profile = GOLDENDB_CUSTOM_DRIVER_PROFILE;
+      // Only persist an explicitly entered JDBC URL; when left empty, GoldendbAgent
+      // builds jdbc:goldendb:// from live host/port/database/url_params so later edits stay in sync.
+      config.connection_string = config.connection_string?.trim() || undefined;
+      config.jdbc_driver_class = config.jdbc_driver_class?.trim() || GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS;
+      config.jdbc_driver_paths = parsedJdbcDriverPaths();
+      if (config.jdbc_driver_paths.length === 0) {
+        throw new Error(t("connection.goldendbCustomDriverRequired"));
+      }
+    } else {
+      config.driver_profile = GOLDENDB_BUILTIN_DRIVER_PROFILE;
       config.connection_string = undefined;
       config.jdbc_driver_class = undefined;
       config.jdbc_driver_paths = [];
@@ -10186,6 +10229,26 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
 
+                    <div v-if="form.db_type === 'goldendb'" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.driverMode") }}</Label>
+                      <div class="col-span-3 flex items-center gap-2">
+                        <Button size="sm" :variant="goldendbDriverMode === 'builtin' ? 'default' : 'outline'" @click="setGoldendbDriverMode('builtin')">
+                          {{ t("connection.goldendbBuiltinDriver") }}
+                        </Button>
+                        <Button size="sm" :variant="goldendbDriverMode === 'custom' ? 'default' : 'outline'" @click="setGoldendbDriverMode('custom')">
+                          {{ t("connection.goldendbCustomDriver") }}
+                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger as-child>
+                            <CircleHelp class="h-3.5 w-3.5 cursor-help text-muted-foreground hover:text-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent side="top" align="center" class="max-w-[320px] text-xs leading-relaxed">
+                            {{ t("connection.goldendbDriverModeHint") }}
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </div>
+
                     <template v-if="showMultiHostList">
                       <div class="grid grid-cols-4 items-start gap-4">
                         <Label :class="connectionLabelTopClass">{{ t("connection.host") }}</Label>
@@ -10217,6 +10280,11 @@ function openExternalUrl(url: string) {
                     <div v-if="isDamengCustomDriver" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.jdbcUrl") }}</Label>
                       <Input v-model="form.connection_string" class="col-span-3" :placeholder="defaultDamengJdbcUrl(form)" />
+                    </div>
+
+                    <div v-if="isGoldendbCustomDriver" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelClass">{{ t("connection.jdbcUrl") }}</Label>
+                      <Input v-model="form.connection_string" class="col-span-3" :placeholder="defaultGoldendbJdbcUrl(formWithCurrentEndpoints)" />
                     </div>
 
                     <div v-if="form.db_type === 'elasticsearch' && elasticsearchConnectionMode === 'kibana'" class="grid grid-cols-4 items-center gap-4">
@@ -10691,7 +10759,7 @@ function openExternalUrl(url: string) {
                               <FolderOpen class="h-3.5 w-3.5" />
                               {{ t("toolbar.driverManager") }}
                             </Button>
-                            <Button v-if="form.db_type !== 'dameng'" type="button" variant="outline" size="sm" @click="openExternalUrl('https://dbxio.com')">
+                            <Button v-if="form.db_type !== 'dameng' && form.db_type !== 'goldendb'" type="button" variant="outline" size="sm" @click="openExternalUrl('https://dbxio.com')">
                               <ExternalLink class="h-3.5 w-3.5" />
                               {{ t("connection.jdbcDocs") }}
                             </Button>

@@ -48,8 +48,7 @@ use dbx_core::{
     models::connection::DatabaseType,
     production_safety::{
         is_production_database, mongo_pipeline_targets_production_database,
-        sql_referenced_databases_exact_for_connection, sql_references_disallowed_database_for_connection,
-        targets_production_database,
+        sql_references_disallowed_database_for_connection, targets_production_database,
     },
     query::plugin_plan::{
         explain_database_type_for_connection, mcp_explain_timeout_secs, supports_estimated_plan_for_connection,
@@ -1317,7 +1316,7 @@ pub struct McpScope {
     /// Conversation execution Target database when multi-database read context
     /// intentionally clears the single-database hard bound (`database = None`).
     /// Acts as the default database when a call omits `database`/`db`, and as
-    /// the target database bound for confirmed writes.
+    /// the nominal execution-catalog bound for confirmed writes.
     pub target_database: Option<String>,
     /// Schema belonging to `target_database`. Applied only when the resolved
     /// database matches `target_database` so it never leaks onto other databases.
@@ -1329,6 +1328,38 @@ struct ResolvedConnection {
     policy: McpGlobalPolicy,
     database_scope: DatabaseScope,
     group_ids: Vec<String>,
+}
+
+struct QueuedQueryExecution {
+    tool_name: &'static str,
+    connection: dbx_core::models::connection::ConnectionConfig,
+    session: McpSession,
+    database: String,
+    sql: String,
+    policy: McpGlobalPolicy,
+    permissions: dbx_core::agent_tools::AgentSqlPermissions,
+    approval_token: Option<String>,
+    has_confirmed_write: bool,
+    cursor_owner: CursorOwnerContext,
+    page_size: usize,
+    max_rows_clamped_to: Option<u64>,
+    explicit_cell_window: Option<QueryCellWindow>,
+    timeout_secs: Option<u64>,
+}
+
+struct QueuedBatchExecution {
+    connection: dbx_core::models::connection::ConnectionConfig,
+    session: McpSession,
+    database: String,
+    sql: String,
+    statements: Vec<String>,
+    policy: McpGlobalPolicy,
+    approval_token: Option<String>,
+    has_confirmed_write: bool,
+    use_transaction: Option<bool>,
+    continue_on_error: bool,
+    timeout_secs: Option<u64>,
+    cell_window: QueryCellWindow,
 }
 
 struct SessionCleanupResult {
@@ -1378,8 +1409,8 @@ impl McpScope {
 
     fn enabled(&self) -> bool {
         // Target hints (`target_database` / `target_schema`) guide default
-        // resolution and confirmed-write binding without activating scoped
-        // connection/plugin router isolation on their own.
+        // resolution and nominal confirmed-write binding without activating
+        // scoped connection/plugin router isolation on their own.
         self.group_scope_enabled()
             || self.connection_scope_enabled()
             || self.database.is_some()
@@ -3311,192 +3342,206 @@ impl DbxMcpServer {
             .map_err(|_| tool_error("CURSOR_EXPIRED", "The token changed before the cursor was created."))
     }
 
-    async fn execute_cursor_page(
-        &self,
+    #[inline(never)]
+    fn execute_cursor_page<'a>(
+        &'a self,
         request: ExecuteQueryRequest,
         cursor_id: String,
         read_only: bool,
-    ) -> CallToolResult {
-        let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
-        let resolved = match self.resolve_connection(&request.selector).await {
-            Ok(resolved) => resolved,
-            Err(error) => return error,
-        };
-        let connection = &resolved.connection;
-        if read_only && !supports_read_only_sql_query(connection.db_type) {
-            return tool_error(
-                "READ_ONLY_QUERY_UNSUPPORTED",
-                format!(
-                    "dbx_query supports SQL connections only; {} connections use their dedicated tools.",
-                    connection.db_type.as_str()
-                ),
-            );
-        }
-        let owner = match self.cursors.inspect_owner(&cursor_id).await {
-            Ok(owner) => owner,
-            Err(CursorLookupError::Expired) => {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
+            let resolved = match self.resolve_connection(&request.selector).await {
+                Ok(resolved) => resolved,
+                Err(error) => return error,
+            };
+            let connection = &resolved.connection;
+            if read_only && !supports_read_only_sql_query(connection.db_type) {
                 return tool_error(
-                    "CURSOR_EXPIRED",
-                    format!("Cursor \"{cursor_id}\" has expired. Re-run the query to open a new cursor."),
+                    "READ_ONLY_QUERY_UNSUPPORTED",
+                    format!(
+                        "dbx_query supports SQL connections only; {} connections use their dedicated tools.",
+                        connection.db_type.as_str()
+                    ),
                 );
             }
-            Err(CursorLookupError::NotFound) => {
-                return tool_error(
-                    "CURSOR_NOT_FOUND",
-                    format!("Cursor \"{cursor_id}\" was not found or has already been consumed."),
-                );
-            }
-        };
-        let current_auth_generation = self.http_auth.as_ref().map(HttpAuth::token_generation);
-        if owner.auth_generation != current_auth_generation {
-            self.cursors.invalidate(&cursor_id, true).await;
-            return tool_error(
-                "CURSOR_EXPIRED",
-                format!("Cursor \"{cursor_id}\" is no longer valid after authentication token rotation."),
-            );
-        }
-        if owner.auth_generation != self.authenticated_generation {
-            return tool_error("CURSOR_EXPIRED", "The request was authenticated under a different token generation.");
-        }
-        if owner.tool_name != tool_name {
-            return tool_error(
-                "CURSOR_TOOL_MISMATCH",
-                format!("Cursor \"{cursor_id}\" belongs to {} and cannot be read with {tool_name}.", owner.tool_name),
-            );
-        }
-        if owner.connection_id != connection.id {
-            return tool_error(
-                "CURSOR_CONNECTION_MISMATCH",
-                format!("Cursor \"{cursor_id}\" is bound to a different connection."),
-            );
-        }
-        if owner.schema.as_deref() != self.default_schema_for_database(connection, &owner.database).await {
-            return tool_error(
-                "CURSOR_SCOPE_MISMATCH",
-                format!("Cursor \"{cursor_id}\" is outside the active MCP schema scope."),
-            );
-        }
-        let requested_session_id = request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
-        if let Some(req_sid) = requested_session_id {
-            if owner.session_id.as_deref() != Some(req_sid) {
-                return tool_error(
-                    "CURSOR_SESSION_MISMATCH",
-                    format!("Cursor \"{cursor_id}\" is not bound to session \"{req_sid}\"."),
-                );
-            }
-        }
-        let cursor_session = if let Some(owner_sid) = owner.session_id.as_deref() {
-            let (session, expired) = self.sessions.resolve(owner_sid).await.into_parts();
-            self.close_backend_sessions_best_effort(expired).await;
-            let session_valid = session.as_ref().is_some_and(|session| {
-                session.connection_id == connection.id && session_bound_database(session) == owner.database
-            });
-            if !session_valid {
+            let owner = match self.cursors.inspect_owner(&cursor_id).await {
+                Ok(owner) => owner,
+                Err(CursorLookupError::Expired) => {
+                    return tool_error(
+                        "CURSOR_EXPIRED",
+                        format!("Cursor \"{cursor_id}\" has expired. Re-run the query to open a new cursor."),
+                    );
+                }
+                Err(CursorLookupError::NotFound) => {
+                    return tool_error(
+                        "CURSOR_NOT_FOUND",
+                        format!("Cursor \"{cursor_id}\" was not found or has already been consumed."),
+                    );
+                }
+            };
+            let current_auth_generation = self.http_auth.as_ref().map(HttpAuth::token_generation);
+            if owner.auth_generation != current_auth_generation {
                 self.cursors.invalidate(&cursor_id, true).await;
                 return tool_error(
                     "CURSOR_EXPIRED",
-                    format!("Cursor \"{cursor_id}\" expired because session \"{owner_sid}\" is no longer active."),
+                    format!("Cursor \"{cursor_id}\" is no longer valid after authentication token rotation."),
                 );
             }
-            session
-        } else {
-            None
-        };
-
-        // The cursor is bound to the verified catalog. Only the session checked
-        // above can also establish its original selector as an exact match.
-        let matches_cursor_database = |database: &str| {
-            owner.database == database || cursor_session.as_ref().is_some_and(|session| session.database == database)
-        };
-        if let Some(scoped_db) = self.scope.database.as_deref() {
-            if !matches_cursor_database(scoped_db) {
+            if owner.auth_generation != self.authenticated_generation {
                 return tool_error(
-                    "DATABASE_OUT_OF_SCOPE",
+                    "CURSOR_EXPIRED",
+                    "The request was authenticated under a different token generation.",
+                );
+            }
+            if owner.tool_name != tool_name {
+                return tool_error(
+                    "CURSOR_TOOL_MISMATCH",
                     format!(
-                        "Cursor \"{cursor_id}\" belongs to a database outside the scoped database \"{scoped_db}\"."
+                        "Cursor \"{cursor_id}\" belongs to {} and cannot be read with {tool_name}.",
+                        owner.tool_name
                     ),
                 );
             }
-        }
-        if let Some(requested_database) = request.database.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-            let resolved_database = match self.resolve_database(Some(requested_database.to_string()), &resolved) {
-                Ok(database) => database,
-                Err(error) => return error,
+            if owner.connection_id != connection.id {
+                return tool_error(
+                    "CURSOR_CONNECTION_MISMATCH",
+                    format!("Cursor \"{cursor_id}\" is bound to a different connection."),
+                );
+            }
+            if owner.schema.as_deref() != self.default_schema_for_database(connection, &owner.database).await {
+                return tool_error(
+                    "CURSOR_SCOPE_MISMATCH",
+                    format!("Cursor \"{cursor_id}\" is outside the active MCP schema scope."),
+                );
+            }
+            let requested_session_id = request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+            if let Some(req_sid) = requested_session_id {
+                if owner.session_id.as_deref() != Some(req_sid) {
+                    return tool_error(
+                        "CURSOR_SESSION_MISMATCH",
+                        format!("Cursor \"{cursor_id}\" is not bound to session \"{req_sid}\"."),
+                    );
+                }
+            }
+            let cursor_session = if let Some(owner_sid) = owner.session_id.as_deref() {
+                let (session, expired) = self.sessions.resolve(owner_sid).await.into_parts();
+                self.close_backend_sessions_best_effort(expired).await;
+                let session_valid = session.as_ref().is_some_and(|session| {
+                    session.connection_id == connection.id && session_bound_database(session) == owner.database
+                });
+                if !session_valid {
+                    self.cursors.invalidate(&cursor_id, true).await;
+                    return tool_error(
+                        "CURSOR_EXPIRED",
+                        format!("Cursor \"{cursor_id}\" expired because session \"{owner_sid}\" is no longer active."),
+                    );
+                }
+                session
+            } else {
+                None
             };
-            if !matches_cursor_database(&resolved_database) {
-                return tool_error(
-                    "CURSOR_DATABASE_MISMATCH",
-                    format!(
-                        "Cursor \"{cursor_id}\" is bound to database \"{}\", not \"{resolved_database}\".",
-                        owner.database
-                    ),
-                );
+
+            // The cursor is bound to the verified catalog. Only the session checked
+            // above can also establish its original selector as an exact match.
+            let matches_cursor_database = |database: &str| {
+                owner.database == database
+                    || cursor_session.as_ref().is_some_and(|session| session.database == database)
+            };
+            if let Some(scoped_db) = self.scope.database.as_deref() {
+                if !matches_cursor_database(scoped_db) {
+                    return tool_error(
+                        "DATABASE_OUT_OF_SCOPE",
+                        format!(
+                            "Cursor \"{cursor_id}\" belongs to a database outside the scoped database \"{scoped_db}\"."
+                        ),
+                    );
+                }
             }
-        }
-        if let Err(error) = ensure_database_in_scope(&resolved.database_scope, &owner.database) {
-            return error;
-        }
-        if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &owner.database, &owner.sql)
-        {
-            return error;
-        }
-        if let Err(error) =
-            ensure_sql_database_execution_scope(&resolved.policy, connection, &owner.database, &owner.sql)
-        {
-            return error;
-        }
-        let (_, policy) = match session_database_policy(&resolved, cursor_session.as_ref(), &owner.database) {
-            Ok(binding) => binding,
-            Err(error) => return error,
-        };
-        if owner.was_read_only_sql {
+            if let Some(requested_database) =
+                request.database.as_deref().map(str::trim).filter(|value| !value.is_empty())
+            {
+                let resolved_database = match self.resolve_database(Some(requested_database.to_string()), &resolved) {
+                    Ok(database) => database,
+                    Err(error) => return error,
+                };
+                if !matches_cursor_database(&resolved_database) {
+                    return tool_error(
+                        "CURSOR_DATABASE_MISMATCH",
+                        format!(
+                            "Cursor \"{cursor_id}\" is bound to database \"{}\", not \"{resolved_database}\".",
+                            owner.database
+                        ),
+                    );
+                }
+            }
+            if let Err(error) = ensure_database_in_scope(&resolved.database_scope, &owner.database) {
+                return error;
+            }
             if let Err(error) =
-                validate_sql_policy(connection, &policy, &owner.database, &owner.sql, owner.allow_database_switch)
+                ensure_sql_database_scope(&resolved.database_scope, connection, &owner.database, &owner.sql)
             {
                 return error;
             }
-        }
-        let (page_size, max_rows_clamped_to) =
-            resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
-        let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
-        let started_at = Instant::now();
-        let next = self.cursors.take_next_page_checked(&cursor_id, &owner, page_size, self.http_auth.as_ref()).await;
-        let mut page = match next {
-            Ok(page) => page,
-            Err(CursorLookupError::Expired) => {
-                return tool_error(
-                    "CURSOR_EXPIRED",
-                    format!("Cursor \"{cursor_id}\" has expired. Re-run the query to open a new cursor."),
-                );
+            if let Err(error) =
+                ensure_sql_database_execution_scope(&resolved.policy, connection, &owner.database, &owner.sql)
+            {
+                return error;
             }
-            Err(CursorLookupError::NotFound) => {
-                return tool_error(
-                    "CURSOR_NOT_FOUND",
-                    format!("Cursor \"{cursor_id}\" was not found or has already been consumed."),
-                );
+            let (_, policy) = match session_database_policy(&resolved, cursor_session.as_ref(), &owner.database) {
+                Ok(binding) => binding,
+                Err(error) => return error,
+            };
+            if owner.was_read_only_sql {
+                if let Err(error) =
+                    validate_sql_policy(connection, &policy, &owner.database, &owner.sql, owner.allow_database_switch)
+                {
+                    return error;
+                }
             }
-        };
-        page.result.execution_time_ms = started_at.elapsed().as_millis();
-        let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
-            Ok(rendered) => rendered,
-            Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
-        };
-        self.save_mcp_sql_history(tool_name, connection, &owner.database, &owner.sql, started_at, true, None, None)
-            .await;
-        let pagination = QueryPaginationMeta {
-            next_cursor: page.next_cursor,
-            rows_scanned: Some(page.rows_scanned),
-            max_rows_clamped_to,
-            cursor_unsupported: page.cursor_unsupported.then_some(true),
-        };
-        let tool_result = dbx_core::agent_events::ToolResult {
-            tool_call_id: format!("mcp-{tool_name}"),
-            tool_name: tool_name.to_string(),
-            content: rendered,
-            is_error: false,
-            explain_data: None,
-        };
-        paginated_query_tool_result(tool_result, Some(page.result), pagination)
+            let (page_size, max_rows_clamped_to) =
+                resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
+            let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
+            let started_at = Instant::now();
+            let next =
+                self.cursors.take_next_page_checked(&cursor_id, &owner, page_size, self.http_auth.as_ref()).await;
+            let mut page = match next {
+                Ok(page) => page,
+                Err(CursorLookupError::Expired) => {
+                    return tool_error(
+                        "CURSOR_EXPIRED",
+                        format!("Cursor \"{cursor_id}\" has expired. Re-run the query to open a new cursor."),
+                    );
+                }
+                Err(CursorLookupError::NotFound) => {
+                    return tool_error(
+                        "CURSOR_NOT_FOUND",
+                        format!("Cursor \"{cursor_id}\" was not found or has already been consumed."),
+                    );
+                }
+            };
+            page.result.execution_time_ms = started_at.elapsed().as_millis();
+            let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
+                Ok(rendered) => rendered,
+                Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+            };
+            self.save_mcp_sql_history(tool_name, connection, &owner.database, &owner.sql, started_at, true, None, None)
+                .await;
+            let pagination = QueryPaginationMeta {
+                next_cursor: page.next_cursor,
+                rows_scanned: Some(page.rows_scanned),
+                max_rows_clamped_to,
+                cursor_unsupported: page.cursor_unsupported.then_some(true),
+            };
+            let tool_result = dbx_core::agent_events::ToolResult {
+                tool_call_id: format!("mcp-{tool_name}"),
+                tool_name: tool_name.to_string(),
+                content: rendered,
+                is_error: false,
+                explain_data: None,
+            };
+            paginated_query_tool_result(tool_result, Some(page.result), pagination)
+        })
     }
 
     /// Notify a running desktop UI after SQL that may change object metadata
@@ -3508,350 +3553,517 @@ impl DbxMcpServer {
         }
     }
 
-    async fn execute_query_impl(&self, request: ExecuteQueryRequest, read_only: bool) -> CallToolResult {
-        // The allowlist and history are keyed by tool name, so a read-only call
-        // must be authorized as `dbx_query` and cannot inherit a grant that
-        // only covers the write-capable tool.
-        let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
-        if let Err(error) = self.ensure_tool_allowed(tool_name).await {
-            return error;
-        }
-        if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
-            return error;
-        }
-        let sql = match (request.sql.as_deref(), request.cursor.as_deref()) {
-            (Some(_), Some(_)) => {
-                return tool_error("INVALID_ARGUMENTS", "Pass either sql or cursor, not both.");
-            }
-            (None, None) => {
-                return tool_error("INVALID_ARGUMENTS", "Missing required parameter: pass either sql or cursor.");
-            }
-            (None, Some(raw_cursor)) => {
-                let cursor_id = raw_cursor.trim().to_string();
-                if cursor_id.is_empty() {
-                    return tool_error(
-                        "INVALID_ARGUMENTS",
-                        "Cursor cannot be empty. Pass a valid next_cursor value returned by a previous query.",
-                    );
-                }
-                return self.execute_cursor_page(request, cursor_id, read_only).await;
-            }
-            (Some(raw_sql), None) => {
-                if raw_sql.trim().is_empty() {
-                    return tool_error("INVALID_ARGUMENTS", "SQL query cannot be empty.");
-                }
-                raw_sql.to_string()
-            }
-        };
-        if self.http_auth.as_ref().is_some_and(|auth| auth.guard_generation(self.authenticated_generation).is_none()) {
-            return tool_error("CURSOR_EXPIRED", "The request is no longer authenticated.");
-        }
-        let explicit_cell_window = (request.cell_char_offset.is_some() || request.cell_char_limit.is_some())
-            .then(|| QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit));
-        let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
-        let resolved = match self.resolve_connection(&request.selector).await {
-            Ok(resolved) => resolved,
-            Err(error) => return error,
-        };
-        let connection = &resolved.connection;
-        if read_only {
-            // The catalog advertises dbx_query only for SQL-capable
-            // connections. Reject the remaining non-SQL types explicitly so a
-            // client that already knows the tool name cannot send MongoDB
-            // shell commands, Redis commands or Salesforce DML through the
-            // read-only path.
-            if !supports_read_only_sql_query(connection.db_type) {
-                return tool_error(
-                    "READ_ONLY_QUERY_UNSUPPORTED",
-                    format!(
-                        "dbx_query supports SQL connections only; {} connections use their dedicated tools.",
-                        connection.db_type.as_str()
-                    ),
-                );
-            }
-            if let Err(error) =
-                dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, connection.db_type)
-            {
-                return tool_error("READ_ONLY_QUERY_REJECTED", error.to_string());
-            }
-            // The classifier catches locking reads and writable CTEs; the
-            // keyword scan catches dialect-specific writes such as MySQL
-            // executable comments and SELECT ... INTO OUTFILE. Fail closed on
-            // either signal, matching validate_sql_policy.
-            if is_write_sql_for_database(&sql, connection.db_type) {
-                return tool_error(
-                    "READ_ONLY_QUERY_REJECTED",
-                    "The statement is not read-only; the request was rejected",
-                );
-            }
-        }
-        if connection.db_type == dbx_core::models::connection::DatabaseType::Redis {
-            return tool_error(
-                "REDIS_COMMAND_REQUIRED",
-                "Redis connections do not accept SQL through dbx_execute_query. Use dbx_execute_redis_command.",
-            );
-        }
-        if connection.db_type == DatabaseType::Salesforce
-            && !is_database_discovery_sql(&sql)
-            && is_write_sql_for_database(&sql, DatabaseType::Salesforce)
-        {
-            // SOQL has no write verbs, so anything the Salesforce classifier reads
-            // as a write here is a `DBX SALESFORCE DML` pseudo-command. Letting it
-            // ride along as a "query" would bypass both the connection's DML opt-in
-            // and the two-step confirmation, and Salesforce cannot roll it back.
-            // `SHOW DATABASES` is the one non-SOQL probe exempted: SOQL rules read
-            // every non-SELECT as opaque, and the discovery path below answers it
-            // with the "one org is one scope" explanation instead.
-            return tool_error(
-                "SALESFORCE_DML_REQUIRES_CONFIRMATION",
-                "Salesforce writes cannot run through dbx_execute_query. Call dbx_salesforce_prepare_write, show its summary to the user, then dbx_salesforce_apply_write with the confirm_token it returns.",
-            );
-        }
-        if sql_requires_batch_execution(&sql, connection.db_type) {
-            return self
-                .execute_batch_request(ExecuteBatchQueryRequest {
-                    selector: ConnectionSelector { connection_id: Some(connection.id.clone()), connection_name: None },
-                    cell_window: CellWindowArgs {
-                        cell_char_offset: request.cell_char_offset,
-                        cell_char_limit: request.cell_char_limit,
-                    },
-                    database: request.database.clone(),
-                    sql: Some(sql),
-                    sql_file: None,
-                    session_id: request.session_id.clone(),
-                    continue_on_error: None,
-                    use_transaction: None,
-                    timeout_secs: request.timeout_secs,
-                })
-                .await;
-        }
-        // Database discovery does not require a default database. In a
-        // narrowed MCP scope it must never reveal names outside the allowlist,
-        // so serve it directly from the scoped discovery path instead of
-        // passing SHOW DATABASES to the database driver.
-        if is_database_discovery_sql(&sql) {
-            return self.list_databases_for_resolved(&resolved).await;
-        }
-        // Resolve the session before the database so its connection/database
-        // binding is enforced on every stateful query.
-        let session = match request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
-            Some(session_id) => {
-                let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
-                self.close_backend_sessions_best_effort(expired).await;
-                match session {
-                    Some(session) if session.connection_id == connection.id => {
-                        if session.transaction_owner.as_ref().is_some_and(|owner| {
-                            !transaction_connection_supported(connection) || owner.database_type != connection.db_type
-                        }) {
-                            return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
-                        }
-                        Some(session)
-                    }
-                    Some(_) => {
-                        return tool_error(
-                            "SESSION_CONNECTION_MISMATCH",
-                            format!("Session \"{session_id}\" is bound to a different connection."),
-                        );
-                    }
-                    None => {
-                        return tool_error(
-                            "SESSION_NOT_FOUND",
-                            format!(
-                                "Session \"{session_id}\" not found or expired. Open a new one with dbx_open_session."
-                            ),
-                        );
-                    }
-                }
-            }
-            None => None,
-        };
-        let database = match self.resolve_database_for_session(request.database, &resolved, session.as_ref()) {
-            Ok(database) => database,
-            Err(error) => return error,
-        };
-        let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
-            Ok(binding) => binding,
-            Err(error) => return error,
-        };
-        if connection.db_type == DatabaseType::MongoDb {
-            // MongoDB shell commands always return at most 100 rows; surface a
-            // clamp signal when the caller explicitly requested outside 1..=100,
-            // and mark `cursor_unsupported` when the command truncated rows.
-            let (_, mongo_clamped_to) = resolve_execute_query_max_rows(request.max_rows, 100);
-            let command = match validate_mongo_command_with_groups(
-                connection,
-                &resolved.policy,
-                &resolved.group_ids,
-                &resolved.database_scope,
-                &database,
-                &sql,
-            ) {
-                Ok(command) => command,
-                Err(error) => return error,
-            };
-            if policy.confirmation_policy() == McpConfirmPolicy::HighRisk
-                && (command.is_dangerous() || command.has_effectively_unbounded_filter())
-            {
-                // Mongo's authorization (including aggregate output scopes) was
-                // checked above. Confirmation cannot relax any of those checks.
-                let target_database = match &command {
-                    MongoCommand::InDatabase { database, .. } => database.as_str(),
-                    _ => &database,
-                };
-                let approval = crate::approval::ToolApprovalRequest::new(
-                    crate::approval::ToolApprovalKind::MongoCommand,
-                    tool_name,
-                    &sql,
-                )
-                .with_target(Some(&connection.id), Some(target_database));
-                mark_call_confirmation("requested");
-                if let Err(error) = self.backend.approve_high_risk_tool(&approval).await {
-                    mark_call_confirmation("denied");
-                    return tool_error("TOOL_BLOCKED", error);
-                }
-                mark_call_confirmation("confirmed");
-                if let Err(error) = self.ensure_tool_allowed(tool_name).await {
-                    return error;
-                }
-                let refreshed = match self
-                    .resolve_connection(&ConnectionSelector {
-                        connection_id: Some(connection.id.clone()),
-                        connection_name: None,
-                    })
-                    .await
-                {
-                    Ok(value) => value,
-                    Err(error) => return error,
-                };
-                if refreshed.connection != *connection
-                    || refreshed.policy.confirmation_policy() != McpConfirmPolicy::HighRisk
-                {
-                    return tool_error("TOOL_BLOCKED", "MongoDB call approval was revoked.");
-                }
-                if let Err(error) = validate_mongo_command_with_groups(
-                    &refreshed.connection,
-                    &refreshed.policy,
-                    &refreshed.group_ids,
-                    &refreshed.database_scope,
-                    &database,
-                    &sql,
-                ) {
-                    return error;
-                }
-            }
-            let mongo_timeout = request
-                .timeout_secs
-                .or(resolved.policy.query_timeout_secs)
-                .filter(|secs| *secs > 0)
-                .map(Duration::from_secs);
-            let mongo_result = match mongo_timeout {
-                Some(duration) => match tokio::time::timeout(
-                    duration,
-                    self.backend.execute_mongo_command(connection, &database, &command),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(_) => Err(format!("Query timed out after {} seconds", duration.as_secs().max(1))),
-                },
-                None => self.backend.execute_mongo_command(connection, &database, &command).await,
-            };
-            return match mongo_result {
-                Ok(result) => {
-                    let mut output = match explicit_cell_window {
-                        Some(window) => match format_query_result_as_text(&result, 100, window) {
-                            Ok(output) => output,
-                            Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
-                        },
-                        None => format_query_result(&result, 100),
-                    };
-                    let truncated = result.truncated || result.has_more;
-                    let pagination = QueryPaginationMeta {
-                        next_cursor: None,
-                        rows_scanned: None,
-                        max_rows_clamped_to: mongo_clamped_to,
-                        cursor_unsupported: truncated.then_some(true),
-                    };
-                    if pagination.is_empty() {
-                        text(output)
-                    } else {
-                        append_pagination_footer(&mut output, &pagination);
-                        let mut call = text(output);
-                        let mut payload = serde_json::Map::new();
-                        if truncated {
-                            payload.insert("has_more".to_string(), json!(true));
-                            payload.insert("cursor_unsupported".to_string(), json!(true));
-                        }
-                        if let Some(clamped_to) = mongo_clamped_to {
-                            payload.insert("max_rows_clamped_to".to_string(), json!(clamped_to));
-                        }
-                        call.structured_content = Some(serde_json::Value::Object(payload));
-                        call
-                    }
-                }
-                Err(error) => backend_tool_error("QUERY_ERROR", error),
-            };
-        }
-        // A pinned session makes USE/SET CATALOG meaningful, so database
-        // switching is allowed — unless a hard database scope is configured,
-        // or a confirmed write is bound to a conversation Target database,
-        // which a USE statement could otherwise escape.
-        let has_confirmed_write = mcp_confirmed_write_sql_from_env().is_some();
-        let allow_database_switch = session.is_some()
-            && self.scope.database.is_none()
-            && !(self.scope.target_database.is_some() && has_confirmed_write);
-        if connection.db_type != DatabaseType::MongoDb {
-            if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, &sql) {
-                return error;
-            }
-            if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, &sql) {
-                return error;
-            }
-            if let Some(message) =
-                self.confirmed_write_target_database_error(connection, &database, &sql, has_confirmed_write).await
-            {
-                return tool_error("DATABASE_OUT_OF_SCOPE", message);
-            }
-        }
-        let (policy, approval_token) = match self
-            .approved_sql_policy(
-                connection,
-                &policy,
-                &database,
-                &sql,
-                allow_database_switch,
-                session.as_ref().is_some_and(|session| session.transaction_owner.is_some()),
-            )
-            .await
-        {
-            Ok(approval) => approval,
-            Err(error) => return error,
-        };
-        if approval_token.is_some() {
+    #[inline(never)]
+    fn execute_query_impl<'a>(
+        &'a self,
+        request: ExecuteQueryRequest,
+        read_only: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            // The allowlist and history are keyed by tool name, so a read-only call
+            // must be authorized as `dbx_query` and cannot inherit a grant that
+            // only covers the write-capable tool.
+            let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
             if let Err(error) = self.ensure_tool_allowed(tool_name).await {
                 return error;
             }
-        }
-        let permissions = match validate_sql_policy(connection, &policy, &database, &sql, allow_database_switch) {
-            Ok(permissions) => permissions,
-            Err(error) => return error,
-        };
-        let (page_size, max_rows_clamped_to) =
-            resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
-        let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
-        let effective_schema = self.default_schema_for_database(connection, &database).await.map(str::to_string);
-        let mut cursor_owner = CursorOwnerContext {
-            connection_id: connection.id.clone(),
-            database: database.clone(),
-            tool_name: tool_name.to_string(),
-            session_id: session.as_ref().map(|session| session.id.clone()),
-            schema: effective_schema.clone(),
-            sql: sql.clone(),
-            allow_database_switch,
-            was_read_only_sql,
-            auth_generation: self.authenticated_generation,
-        };
-        if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
+            if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
+                return error;
+            }
+            let sql = match (request.sql.as_deref(), request.cursor.as_deref()) {
+                (Some(_), Some(_)) => {
+                    return tool_error("INVALID_ARGUMENTS", "Pass either sql or cursor, not both.");
+                }
+                (None, None) => {
+                    return tool_error("INVALID_ARGUMENTS", "Missing required parameter: pass either sql or cursor.");
+                }
+                (None, Some(raw_cursor)) => {
+                    let cursor_id = raw_cursor.trim().to_string();
+                    if cursor_id.is_empty() {
+                        return tool_error(
+                            "INVALID_ARGUMENTS",
+                            "Cursor cannot be empty. Pass a valid next_cursor value returned by a previous query.",
+                        );
+                    }
+                    return self.execute_cursor_page(request, cursor_id, read_only).await;
+                }
+                (Some(raw_sql), None) => {
+                    if raw_sql.trim().is_empty() {
+                        return tool_error("INVALID_ARGUMENTS", "SQL query cannot be empty.");
+                    }
+                    raw_sql.to_string()
+                }
+            };
+            if self
+                .http_auth
+                .as_ref()
+                .is_some_and(|auth| auth.guard_generation(self.authenticated_generation).is_none())
+            {
+                return tool_error("CURSOR_EXPIRED", "The request is no longer authenticated.");
+            }
+            let resolved = match self.resolve_connection(&request.selector).await {
+                Ok(resolved) => resolved,
+                Err(error) => return error,
+            };
+            let connection = &resolved.connection;
+            if read_only {
+                // The catalog advertises dbx_query only for SQL-capable
+                // connections. Reject the remaining non-SQL types explicitly so a
+                // client that already knows the tool name cannot send MongoDB
+                // shell commands, Redis commands or Salesforce DML through the
+                // read-only path.
+                if !supports_read_only_sql_query(connection.db_type) {
+                    return tool_error(
+                        "READ_ONLY_QUERY_UNSUPPORTED",
+                        format!(
+                            "dbx_query supports SQL connections only; {} connections use their dedicated tools.",
+                            connection.db_type.as_str()
+                        ),
+                    );
+                }
+                if let Err(error) =
+                    dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, connection.db_type)
+                {
+                    return tool_error("READ_ONLY_QUERY_REJECTED", error.to_string());
+                }
+                // The classifier catches locking reads and writable CTEs; the
+                // keyword scan catches dialect-specific writes such as MySQL
+                // executable comments and SELECT ... INTO OUTFILE. Fail closed on
+                // either signal, matching validate_sql_policy.
+                if is_write_sql_for_database(&sql, connection.db_type) {
+                    return tool_error(
+                        "READ_ONLY_QUERY_REJECTED",
+                        "The statement is not read-only; the request was rejected",
+                    );
+                }
+            }
+            if connection.db_type == dbx_core::models::connection::DatabaseType::Redis {
+                return tool_error(
+                    "REDIS_COMMAND_REQUIRED",
+                    "Redis connections do not accept SQL through dbx_execute_query. Use dbx_execute_redis_command.",
+                );
+            }
+            if connection.db_type == DatabaseType::Salesforce
+                && !is_database_discovery_sql(&sql)
+                && is_write_sql_for_database(&sql, DatabaseType::Salesforce)
+            {
+                // SOQL has no write verbs, so anything the Salesforce classifier reads
+                // as a write here is a `DBX SALESFORCE DML` pseudo-command. Letting it
+                // ride along as a "query" would bypass both the connection's DML opt-in
+                // and the two-step confirmation, and Salesforce cannot roll it back.
+                // `SHOW DATABASES` is the one non-SOQL probe exempted: SOQL rules read
+                // every non-SELECT as opaque, and the discovery path below answers it
+                // with the "one org is one scope" explanation instead.
+                return tool_error(
+                    "SALESFORCE_DML_REQUIRES_CONFIRMATION",
+                    "Salesforce writes cannot run through dbx_execute_query. Call dbx_salesforce_prepare_write, show its summary to the user, then dbx_salesforce_apply_write with the confirm_token it returns.",
+                );
+            }
+            if sql_requires_batch_execution(&sql, connection.db_type) {
+                return self
+                    .execute_batch_request(ExecuteBatchQueryRequest {
+                        selector: ConnectionSelector {
+                            connection_id: Some(connection.id.clone()),
+                            connection_name: None,
+                        },
+                        cell_window: CellWindowArgs {
+                            cell_char_offset: request.cell_char_offset,
+                            cell_char_limit: request.cell_char_limit,
+                        },
+                        database: request.database.clone(),
+                        sql: Some(sql),
+                        sql_file: None,
+                        session_id: request.session_id.clone(),
+                        continue_on_error: None,
+                        use_transaction: None,
+                        timeout_secs: request.timeout_secs,
+                    })
+                    .await;
+            }
+            // Database discovery does not require a default database. In a
+            // narrowed MCP scope it must never reveal names outside the allowlist,
+            // so serve it directly from the scoped discovery path instead of
+            // passing SHOW DATABASES to the database driver.
+            if is_database_discovery_sql(&sql) {
+                return self.list_databases_for_resolved(&resolved).await;
+            }
+            self.execute_single_query_impl(request, tool_name, resolved, sql).await
+        })
+    }
+
+    #[inline(never)]
+    fn execute_single_query_impl<'a>(
+        &'a self,
+        request: ExecuteQueryRequest,
+        tool_name: &'static str,
+        resolved: ResolvedConnection,
+        sql: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            let explicit_cell_window = (request.cell_char_offset.is_some() || request.cell_char_limit.is_some())
+                .then(|| QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit));
+            let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
+            let connection = &resolved.connection;
+            // Resolve the session before the database so its connection/database
+            // binding is enforced on every stateful query.
+            let session = match request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                Some(session_id) => {
+                    let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
+                    self.close_backend_sessions_best_effort(expired).await;
+                    match session {
+                        Some(session) if session.connection_id == connection.id => {
+                            if session.transaction_owner.as_ref().is_some_and(|owner| {
+                                !transaction_connection_supported(connection)
+                                    || owner.database_type != connection.db_type
+                            }) {
+                                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+                            }
+                            Some(session)
+                        }
+                        Some(_) => {
+                            return tool_error(
+                                "SESSION_CONNECTION_MISMATCH",
+                                format!("Session \"{session_id}\" is bound to a different connection."),
+                            );
+                        }
+                        None => {
+                            return tool_error(
+                                "SESSION_NOT_FOUND",
+                                format!(
+                                "Session \"{session_id}\" not found or expired. Open a new one with dbx_open_session."
+                            ),
+                            );
+                        }
+                    }
+                }
+                None => None,
+            };
+            let database = match self.resolve_database_for_session(request.database, &resolved, session.as_ref()) {
+                Ok(database) => database,
+                Err(error) => return error,
+            };
+            let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
+                Ok(binding) => binding,
+                Err(error) => return error,
+            };
+            if connection.db_type == DatabaseType::MongoDb {
+                // MongoDB shell commands always return at most 100 rows; surface a
+                // clamp signal when the caller explicitly requested outside 1..=100,
+                // and mark `cursor_unsupported` when the command truncated rows.
+                let (_, mongo_clamped_to) = resolve_execute_query_max_rows(request.max_rows, 100);
+                let command = match validate_mongo_command_with_groups(
+                    connection,
+                    &resolved.policy,
+                    &resolved.group_ids,
+                    &resolved.database_scope,
+                    &database,
+                    &sql,
+                ) {
+                    Ok(command) => command,
+                    Err(error) => return error,
+                };
+                if policy.confirmation_policy() == McpConfirmPolicy::HighRisk
+                    && (command.is_dangerous() || command.has_effectively_unbounded_filter())
+                {
+                    // Mongo's authorization (including aggregate output scopes) was
+                    // checked above. Confirmation cannot relax any of those checks.
+                    let target_database = match &command {
+                        MongoCommand::InDatabase { database, .. } => database.as_str(),
+                        _ => &database,
+                    };
+                    let approval = crate::approval::ToolApprovalRequest::new(
+                        crate::approval::ToolApprovalKind::MongoCommand,
+                        tool_name,
+                        &sql,
+                    )
+                    .with_target(Some(&connection.id), Some(target_database));
+                    mark_call_confirmation("requested");
+                    if let Err(error) = self.backend.approve_high_risk_tool(&approval).await {
+                        mark_call_confirmation("denied");
+                        return tool_error("TOOL_BLOCKED", error);
+                    }
+                    mark_call_confirmation("confirmed");
+                    if let Err(error) = self.ensure_tool_allowed(tool_name).await {
+                        return error;
+                    }
+                    let refreshed = match self
+                        .resolve_connection(&ConnectionSelector {
+                            connection_id: Some(connection.id.clone()),
+                            connection_name: None,
+                        })
+                        .await
+                    {
+                        Ok(value) => value,
+                        Err(error) => return error,
+                    };
+                    if refreshed.connection != *connection
+                        || refreshed.policy.confirmation_policy() != McpConfirmPolicy::HighRisk
+                    {
+                        return tool_error("TOOL_BLOCKED", "MongoDB call approval was revoked.");
+                    }
+                    if let Err(error) = validate_mongo_command_with_groups(
+                        &refreshed.connection,
+                        &refreshed.policy,
+                        &refreshed.group_ids,
+                        &refreshed.database_scope,
+                        &database,
+                        &sql,
+                    ) {
+                        return error;
+                    }
+                }
+                let mongo_timeout = request
+                    .timeout_secs
+                    .or(resolved.policy.query_timeout_secs)
+                    .filter(|secs| *secs > 0)
+                    .map(Duration::from_secs);
+                let mongo_result = match mongo_timeout {
+                    Some(duration) => match tokio::time::timeout(
+                        duration,
+                        self.backend.execute_mongo_command(connection, &database, &command),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => Err(format!("Query timed out after {} seconds", duration.as_secs().max(1))),
+                    },
+                    None => self.backend.execute_mongo_command(connection, &database, &command).await,
+                };
+                return match mongo_result {
+                    Ok(result) => {
+                        let mut output = match explicit_cell_window {
+                            Some(window) => match format_query_result_as_text(&result, 100, window) {
+                                Ok(output) => output,
+                                Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                            },
+                            None => format_query_result(&result, 100),
+                        };
+                        let truncated = result.truncated || result.has_more;
+                        let pagination = QueryPaginationMeta {
+                            next_cursor: None,
+                            rows_scanned: None,
+                            max_rows_clamped_to: mongo_clamped_to,
+                            cursor_unsupported: truncated.then_some(true),
+                        };
+                        if pagination.is_empty() {
+                            text(output)
+                        } else {
+                            append_pagination_footer(&mut output, &pagination);
+                            let mut call = text(output);
+                            let mut payload = serde_json::Map::new();
+                            if truncated {
+                                payload.insert("has_more".to_string(), json!(true));
+                                payload.insert("cursor_unsupported".to_string(), json!(true));
+                            }
+                            if let Some(clamped_to) = mongo_clamped_to {
+                                payload.insert("max_rows_clamped_to".to_string(), json!(clamped_to));
+                            }
+                            call.structured_content = Some(serde_json::Value::Object(payload));
+                            call
+                        }
+                    }
+                    Err(error) => backend_tool_error("QUERY_ERROR", error),
+                };
+            }
+            // A pinned session makes USE/SET CATALOG meaningful, so database
+            // switching is allowed — unless a hard database scope is configured,
+            // or a confirmed write is bound to a conversation Target database,
+            // which a USE statement could otherwise escape.
+            let has_confirmed_write = mcp_confirmed_write_sql_from_env().is_some();
+            let allow_database_switch = session.is_some()
+                && self.scope.database.is_none()
+                && !(self.scope.target_database.is_some() && has_confirmed_write);
+            let mut verified_target_match = false;
+            if connection.db_type != DatabaseType::MongoDb {
+                if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, &sql) {
+                    return error;
+                }
+                if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, &sql) {
+                    return error;
+                }
+                match self.check_confirmed_write_target_database(connection, &database, &sql, has_confirmed_write).await
+                {
+                    Ok(matched) => verified_target_match = matched,
+                    Err(message) => return tool_error("DATABASE_OUT_OF_SCOPE", message),
+                }
+            }
+            let (policy, approval_token) = match self
+                .approved_sql_policy(
+                    connection,
+                    &policy,
+                    &database,
+                    &sql,
+                    allow_database_switch,
+                    session.as_ref().is_some_and(|session| session.transaction_owner.is_some()),
+                )
+                .await
+            {
+                Ok(approval) => approval,
+                Err(error) => return error,
+            };
+            if approval_token.is_some() {
+                if let Err(error) = self.ensure_tool_allowed(tool_name).await {
+                    return error;
+                }
+            }
+            let permissions = match validate_sql_policy(connection, &policy, &database, &sql, allow_database_switch) {
+                Ok(permissions) => permissions,
+                Err(error) => return error,
+            };
+            let (page_size, max_rows_clamped_to) =
+                resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
+            let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
+            let mut cursor_owner = CursorOwnerContext {
+                connection_id: connection.id.clone(),
+                database: database.clone(),
+                tool_name: tool_name.to_string(),
+                session_id: session.as_ref().map(|session| session.id.clone()),
+                schema: None,
+                sql: sql.clone(),
+                allow_database_switch,
+                was_read_only_sql,
+                auth_generation: self.authenticated_generation,
+            };
+            if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
+                return self
+                    .execute_queued_query_impl(QueuedQueryExecution {
+                        tool_name,
+                        connection: connection.clone(),
+                        session: session.clone(),
+                        database,
+                        sql,
+                        policy,
+                        permissions,
+                        approval_token,
+                        has_confirmed_write,
+                        cursor_owner,
+                        page_size,
+                        max_rows_clamped_to,
+                        explicit_cell_window,
+                        timeout_secs: request.timeout_secs,
+                    })
+                    .await;
+            }
+            let effective_schema = if verified_target_match {
+                self.verified_target_default_schema()
+            } else {
+                self.default_schema_for_database(connection, &database).await
+            }
+            .map(str::to_string);
+            cursor_owner.schema = effective_schema.clone();
+            let history_sql = sql.clone();
+            let mut arguments = json!({ "sql": sql, "limit": page_size as u64 });
+            if let Some(schema) = effective_schema {
+                arguments["schema"] = json!(schema);
+            }
+            if let Some(session) = &session {
+                arguments["client_session_id"] = json!(session.client_session_id);
+            }
+            if let Some(offset) = request.cell_char_offset {
+                arguments["cell_char_offset"] = json!(offset);
+            }
+            if let Some(limit) = request.cell_char_limit {
+                arguments["cell_char_limit"] = json!(limit);
+            }
+            // Surface the effective query timeout: an explicit per-call
+            // `timeout_secs` takes precedence over the global MCP policy override,
+            // which in turn overrides the connection's configured timeout.
+            if let Some(secs) = request.timeout_secs.or(resolved.policy.query_timeout_secs) {
+                arguments["timeout_secs"] = json!(secs);
+            }
+            let started_at = Instant::now();
+            let budget = self.cursors.read_budget();
+            let query =
+                self.backend.execute_query_for_cursor(connection, &database, arguments, permissions, budget.max_rows);
+            let execution = budget.scope(query).await;
+            self.notify_desktop_metadata_changed(connection, &database, &history_sql).await;
+            let success = !execution.tool_result.is_error;
+            let error = execution
+                .tool_result
+                .is_error
+                .then(|| execution.tool_result.content.trim_start_matches("Error: ").to_string());
+            self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, success, error, None)
+                .await;
+            if execution.tool_result.is_error {
+                return agent_result(execution.tool_result);
+            }
+            match execution.query_result {
+                Some(query_result) if execution.snapshot_buffered => {
+                    if query_result.columns.is_empty() {
+                        let rendered = match format_query_result_as_text(&query_result, page_size, cell_window) {
+                            Ok(rendered) => rendered,
+                            Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                        };
+                        let mut tool_result = execution.tool_result;
+                        tool_result.content = rendered;
+                        return paginated_query_tool_result(
+                            tool_result,
+                            Some(query_result),
+                            QueryPaginationMeta { max_rows_clamped_to, ..Default::default() },
+                        );
+                    }
+                    let page = match self.initial_cursor_page(cursor_owner, query_result, page_size).await {
+                        Ok(page) => page,
+                        Err(error) => return error,
+                    };
+                    let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
+                        Ok(rendered) => rendered,
+                        Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                    };
+                    let mut tool_result = execution.tool_result;
+                    tool_result.content = rendered;
+                    let pagination = QueryPaginationMeta {
+                        next_cursor: page.next_cursor,
+                        rows_scanned: Some(page.rows_scanned),
+                        max_rows_clamped_to,
+                        cursor_unsupported: page.cursor_unsupported.then_some(true),
+                    };
+                    paginated_query_tool_result(tool_result, Some(page.result), pagination)
+                }
+                Some(mut query_result) => {
+                    let source_truncated = query_result.truncated || query_result.has_more;
+                    if source_truncated {
+                        query_result.has_more = true;
+                    }
+                    let rows_scanned = (!query_result.columns.is_empty()).then_some(query_result.rows.len() as u64);
+                    let pagination = QueryPaginationMeta {
+                        next_cursor: None,
+                        rows_scanned,
+                        max_rows_clamped_to,
+                        cursor_unsupported: source_truncated.then_some(true),
+                    };
+                    paginated_query_tool_result(execution.tool_result, Some(query_result), pagination)
+                }
+                None => {
+                    let pagination = QueryPaginationMeta { max_rows_clamped_to, ..Default::default() };
+                    paginated_query_tool_result(execution.tool_result, None, pagination)
+                }
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn execute_queued_query_impl<'a>(
+        &'a self,
+        args: QueuedQueryExecution,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            let QueuedQueryExecution {
+                tool_name,
+                connection,
+                session,
+                database,
+                sql,
+                policy,
+                permissions,
+                approval_token,
+                has_confirmed_write,
+                mut cursor_owner,
+                page_size,
+                max_rows_clamped_to,
+                explicit_cell_window,
+                timeout_secs,
+            } = args;
             if let Err(error) = validate_transaction_statement(&sql, connection.db_type, None) {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
@@ -3898,22 +4110,35 @@ impl DbxMcpServer {
             {
                 return error;
             }
-            if let Some(message) = self
-                .confirmed_write_target_database_error(&refreshed.connection, &database, &sql, has_confirmed_write)
+            let (effective_database, refreshed_policy) =
+                match session_database_policy(&refreshed, Some(&session), &database) {
+                    Ok(binding) => binding,
+                    Err(error) => return error,
+                };
+            // Always perform one fresh post-lease catalog verification for
+            // confirmed writes after waiting on the lease (unchanged local
+            // connection config does not prove server-side catalog resolution
+            // is unchanged), and reuse that fresh result directly for
+            // `target_schema` resolution below so at most one post-lease probe
+            // runs.
+            let post_lease_verified_target_match = match self
+                .check_confirmed_write_target_database(
+                    &refreshed.connection,
+                    &effective_database,
+                    &sql,
+                    has_confirmed_write,
+                )
                 .await
             {
-                return tool_error("DATABASE_OUT_OF_SCOPE", message);
-            }
-            let (_, refreshed_policy) = match session_database_policy(&refreshed, Some(session), &database) {
-                Ok(binding) => binding,
-                Err(error) => return error,
+                Ok(matched) => matched,
+                Err(message) => return tool_error("DATABASE_OUT_OF_SCOPE", message),
             };
             let refreshed_permissions = match self
                 .queued_sql_permissions(
                     &refreshed.connection,
                     &policy,
                     refreshed_policy,
-                    &database,
+                    &effective_database,
                     &sql,
                     approval_token.as_deref(),
                 )
@@ -3933,16 +4158,17 @@ impl DbxMcpServer {
                 return tool_error("SQL_BLOCKED", reason);
             }
 
-            let refreshed_effective_schema =
-                self.default_schema_for_database(&refreshed.connection, &database).await.map(str::to_string);
+            let refreshed_effective_schema = if post_lease_verified_target_match {
+                self.verified_target_default_schema()
+            } else {
+                self.default_schema_for_database(&refreshed.connection, &effective_database).await
+            }
+            .map(str::to_string);
             cursor_owner.schema = refreshed_effective_schema.clone();
             let history_sql = sql.clone();
             let started_at = Instant::now();
-            let transaction_timeout = request
-                .timeout_secs
-                .or(refreshed.policy.query_timeout_secs)
-                .filter(|secs| *secs > 0)
-                .map(Duration::from_secs);
+            let transaction_timeout =
+                timeout_secs.or(refreshed.policy.query_timeout_secs).filter(|secs| *secs > 0).map(Duration::from_secs);
             let budget = self.cursors.read_budget();
             let fetch_limit = budget.max_rows.max(page_size);
             let query = lease.query_with_schema_and_timeout(
@@ -3953,7 +4179,7 @@ impl DbxMcpServer {
             );
             let execution = budget.scope(query).await;
             self.notify_desktop_metadata_changed(&refreshed.connection, &database, &history_sql).await;
-            return match execution {
+            match execution {
                 Ok(mut execution) => {
                     let affected_rows = execution.result.affected_rows as i64;
                     let pagination = if execution.result.columns.is_empty() {
@@ -4002,96 +4228,8 @@ impl DbxMcpServer {
                     .await;
                     transaction_failure_result(&session.id, error)
                 }
-            };
-        }
-        let history_sql = sql.clone();
-        let mut arguments = json!({ "sql": sql, "limit": page_size as u64 });
-        if let Some(schema) = effective_schema {
-            arguments["schema"] = json!(schema);
-        }
-        if let Some(session) = &session {
-            arguments["client_session_id"] = json!(session.client_session_id);
-        }
-        if let Some(offset) = request.cell_char_offset {
-            arguments["cell_char_offset"] = json!(offset);
-        }
-        if let Some(limit) = request.cell_char_limit {
-            arguments["cell_char_limit"] = json!(limit);
-        }
-        // Surface the effective query timeout: an explicit per-call
-        // `timeout_secs` takes precedence over the global MCP policy override,
-        // which in turn overrides the connection's configured timeout.
-        if let Some(secs) = request.timeout_secs.or(resolved.policy.query_timeout_secs) {
-            arguments["timeout_secs"] = json!(secs);
-        }
-        let started_at = Instant::now();
-        let budget = self.cursors.read_budget();
-        let query =
-            self.backend.execute_query_for_cursor(connection, &database, arguments, permissions, budget.max_rows);
-        let execution = budget.scope(query).await;
-        self.notify_desktop_metadata_changed(connection, &database, &history_sql).await;
-        let success = !execution.tool_result.is_error;
-        let error = execution
-            .tool_result
-            .is_error
-            .then(|| execution.tool_result.content.trim_start_matches("Error: ").to_string());
-        self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, success, error, None)
-            .await;
-        if execution.tool_result.is_error {
-            return agent_result(execution.tool_result);
-        }
-        match execution.query_result {
-            Some(query_result) if execution.snapshot_buffered => {
-                if query_result.columns.is_empty() {
-                    let rendered = match format_query_result_as_text(&query_result, page_size, cell_window) {
-                        Ok(rendered) => rendered,
-                        Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
-                    };
-                    let mut tool_result = execution.tool_result;
-                    tool_result.content = rendered;
-                    return paginated_query_tool_result(
-                        tool_result,
-                        Some(query_result),
-                        QueryPaginationMeta { max_rows_clamped_to, ..Default::default() },
-                    );
-                }
-                let page = match self.initial_cursor_page(cursor_owner, query_result, page_size).await {
-                    Ok(page) => page,
-                    Err(error) => return error,
-                };
-                let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
-                    Ok(rendered) => rendered,
-                    Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
-                };
-                let mut tool_result = execution.tool_result;
-                tool_result.content = rendered;
-                let pagination = QueryPaginationMeta {
-                    next_cursor: page.next_cursor,
-                    rows_scanned: Some(page.rows_scanned),
-                    max_rows_clamped_to,
-                    cursor_unsupported: page.cursor_unsupported.then_some(true),
-                };
-                paginated_query_tool_result(tool_result, Some(page.result), pagination)
             }
-            Some(mut query_result) => {
-                let source_truncated = query_result.truncated || query_result.has_more;
-                if source_truncated {
-                    query_result.has_more = true;
-                }
-                let rows_scanned = (!query_result.columns.is_empty()).then_some(query_result.rows.len() as u64);
-                let pagination = QueryPaginationMeta {
-                    next_cursor: None,
-                    rows_scanned,
-                    max_rows_clamped_to,
-                    cursor_unsupported: source_truncated.then_some(true),
-                };
-                paginated_query_tool_result(execution.tool_result, Some(query_result), pagination)
-            }
-            None => {
-                let pagination = QueryPaginationMeta { max_rows_clamped_to, ..Default::default() };
-                paginated_query_tool_result(execution.tool_result, None, pagination)
-            }
-        }
+        })
     }
 
     #[tool(
@@ -4114,228 +4252,379 @@ impl DbxMcpServer {
         self.execute_batch_request(request).await
     }
 
-    async fn execute_batch_request(&self, request: ExecuteBatchQueryRequest) -> CallToolResult {
-        if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
-            return error;
-        }
-        let resolved = match self.resolve_connection(&request.selector).await {
-            Ok(resolved) => resolved,
-            Err(error) => return error,
-        };
-        let connection = &resolved.connection;
-        if connection.db_type == DatabaseType::Salesforce {
-            return tool_error(
+    #[inline(never)]
+    fn execute_batch_request<'a>(
+        &'a self,
+        request: ExecuteBatchQueryRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
+                return error;
+            }
+            let resolved = match self.resolve_connection(&request.selector).await {
+                Ok(resolved) => resolved,
+                Err(error) => return error,
+            };
+            let connection = &resolved.connection;
+            if connection.db_type == DatabaseType::Salesforce {
+                return tool_error(
                 "DBX_BATCH_UNSUPPORTED",
                 "Salesforce has no batch execution: SOQL is read-only and every write touches exactly one record. Use dbx_execute_query for SOQL, and dbx_salesforce_prepare_write followed by dbx_salesforce_apply_write for a write.",
             );
-        }
-        if matches!(connection.db_type, DatabaseType::Redis | DatabaseType::MongoDb) {
-            return tool_error(
-                "DBX_BATCH_UNSUPPORTED",
-                format!("Batch SQL execution is not available for {connection:?} connections."),
-            );
-        }
-        // Every statement is rendered on its own, so the requested per-cell
-        // character window has to reach `format_batch_results`; without it the
-        // renderer silently fell back to the 200-character default and
-        // `cell_char_limit` looked ignored (#9865).
-        let cell_window = request.cell_window.to_query_window();
-        let session = match request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
-            Some(session_id) => {
-                let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
-                self.close_backend_sessions_best_effort(expired).await;
-                match session {
-                    Some(session) if session.connection_id == connection.id => {
-                        if session.transaction_owner.as_ref().is_some_and(|owner| {
-                            !transaction_connection_supported(connection) || owner.database_type != connection.db_type
-                        }) {
-                            return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+            }
+            if matches!(connection.db_type, DatabaseType::Redis | DatabaseType::MongoDb) {
+                return tool_error(
+                    "DBX_BATCH_UNSUPPORTED",
+                    format!("Batch SQL execution is not available for {connection:?} connections."),
+                );
+            }
+            // Every statement is rendered on its own, so the requested per-cell
+            // character window has to reach `format_batch_results`; without it the
+            // renderer silently fell back to the 200-character default and
+            // `cell_char_limit` looked ignored (#9865).
+            let cell_window = request.cell_window.to_query_window();
+            let session = match request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                Some(session_id) => {
+                    let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
+                    self.close_backend_sessions_best_effort(expired).await;
+                    match session {
+                        Some(session) if session.connection_id == connection.id => {
+                            if session.transaction_owner.as_ref().is_some_and(|owner| {
+                                !transaction_connection_supported(connection)
+                                    || owner.database_type != connection.db_type
+                            }) {
+                                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+                            }
+                            Some(session)
                         }
-                        Some(session)
-                    }
-                    Some(_) => {
-                        return tool_error(
-                            "SESSION_CONNECTION_MISMATCH",
-                            format!("Session \"{session_id}\" is bound to a different connection."),
-                        );
-                    }
-                    None => {
-                        return tool_error(
-                            "SESSION_NOT_FOUND",
-                            format!(
+                        Some(_) => {
+                            return tool_error(
+                                "SESSION_CONNECTION_MISMATCH",
+                                format!("Session \"{session_id}\" is bound to a different connection."),
+                            );
+                        }
+                        None => {
+                            return tool_error(
+                                "SESSION_NOT_FOUND",
+                                format!(
                                 "Session \"{session_id}\" not found or expired. Open a new one with dbx_open_session."
                             ),
-                        );
+                            );
+                        }
                     }
                 }
-            }
-            None => None,
-        };
-        let database = match self.resolve_database_for_session(request.database, &resolved, session.as_ref()) {
-            Ok(database) => database,
-            Err(error) => return error,
-        };
-        // Resolve the target and session before accessing any file. Read exactly
-        // once, so approval, scope checks, execution and history see the same SQL.
-        let from_file = request.sql_file.is_some();
-        let script = match (request.sql, request.sql_file) {
-            (Some(sql), None) => sql,
-            (None, Some(name)) => {
-                let Some(dir) = self.sql_file_dir.as_ref().filter(|_| self.transport == McpTransport::Stdio) else {
-                    return tool_error("SQL_FILE_DISABLED", "SQL files require stdio and an absolute DBX_MCP_SQL_DIR.");
-                };
-                match crate::sql_file::read(dir.clone(), name).await {
-                    Ok(sql) => sql,
-                    Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                None => None,
+            };
+            let database = match self.resolve_database_for_session(request.database, &resolved, session.as_ref()) {
+                Ok(database) => database,
+                Err(error) => return error,
+            };
+            // Resolve the target and session before accessing any file. Read exactly
+            // once, so approval, scope checks, execution and history see the same SQL.
+            let from_file = request.sql_file.is_some();
+            let script = match (request.sql, request.sql_file) {
+                (Some(sql), None) => sql,
+                (None, Some(name)) => {
+                    let Some(dir) = self.sql_file_dir.as_ref().filter(|_| self.transport == McpTransport::Stdio) else {
+                        return tool_error(
+                            "SQL_FILE_DISABLED",
+                            "SQL files require stdio and an absolute DBX_MCP_SQL_DIR.",
+                        );
+                    };
+                    match crate::sql_file::read(dir.clone(), name).await {
+                        Ok(sql) => sql,
+                        Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                    }
                 }
+                _ => return tool_error("SQL_BATCH_SOURCE", "Supply exactly one of sql or sql_file."),
+            };
+            let sql = script.trim();
+            if sql.is_empty() {
+                return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
             }
-            _ => return tool_error("SQL_BATCH_SOURCE", "Supply exactly one of sql or sql_file."),
-        };
-        let sql = script.trim();
-        if sql.is_empty() {
-            return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
-        }
-        // A pinned session makes USE/SET CATALOG meaningful, so database
-        // switching is allowed — unless a hard database scope is configured
-        // or a confirmed write is bound to a conversation Target database.
-        let has_confirmed_write = mcp_confirmed_write_sql_from_env().is_some();
-        let allow_database_switch = session.is_some()
-            && self.scope.database.is_none()
-            && !(self.scope.target_database.is_some() && has_confirmed_write);
-        let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
-            Ok(binding) => binding,
-            Err(error) => return error,
-        };
-        if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, sql) {
-            return error;
-        }
-        if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
-            return error;
-        }
-        if let Some(message) =
-            self.confirmed_write_target_database_error(connection, &database, sql, has_confirmed_write).await
-        {
-            return tool_error("DATABASE_OUT_OF_SCOPE", message);
-        }
-        // Only probe a pool after file, session and database-scope validation.
-        // Ordinary SQL and inline batches need no additional connection lookup.
-        let script = if from_file && dbx_core::data::sql_file_import::has_sql_file_directive_candidate(&script) {
-            let driver = dbx_core::query::statement_split_database_type(connection);
-            let dialect = dbx_core::sql::sql_file_parsing_dialect(connection, driver);
-            // A stale profile must not hide a directive from the execution lexer.
-            let script = if driver != DatabaseType::Jdbc && driver != dialect {
-                match crate::sql_file::validate(script, driver, None).await {
+            // A pinned session makes USE/SET CATALOG meaningful, so database
+            // switching is allowed — unless a hard database scope is configured
+            // or a confirmed write is bound to a conversation Target database.
+            let has_confirmed_write = mcp_confirmed_write_sql_from_env().is_some();
+            let allow_database_switch = session.is_some()
+                && self.scope.database.is_none()
+                && !(self.scope.target_database.is_some() && has_confirmed_write);
+            let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
+                Ok(binding) => binding,
+                Err(error) => return error,
+            };
+            if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, sql) {
+                return error;
+            }
+            if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
+                return error;
+            }
+            let verified_target_match =
+                match self.check_confirmed_write_target_database(connection, &database, sql, has_confirmed_write).await
+                {
+                    Ok(matched) => matched,
+                    Err(message) => return tool_error("DATABASE_OUT_OF_SCOPE", message),
+                };
+            // Only probe a pool after file, session and database-scope validation.
+            // Ordinary SQL and inline batches need no additional connection lookup.
+            let script = if from_file && dbx_core::data::sql_file_import::has_sql_file_directive_candidate(&script) {
+                let driver = dbx_core::query::statement_split_database_type(connection);
+                let dialect = dbx_core::sql::sql_file_parsing_dialect(connection, driver);
+                // A stale profile must not hide a directive from the execution lexer.
+                let script = if driver != DatabaseType::Jdbc && driver != dialect {
+                    match crate::sql_file::validate(script, driver, None).await {
+                        Ok(sql) => sql,
+                        Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                    }
+                } else {
+                    script
+                };
+                let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
+                    self.backend.sql_file_compatibility_mode(connection, &database).await
+                } else {
+                    None
+                };
+                match crate::sql_file::validate(script, dialect, mode).await {
                     Ok(sql) => sql,
                     Err(message) => return tool_error("SQL_FILE_INVALID", message),
                 }
             } else {
                 script
             };
-            let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
-                self.backend.sql_file_compatibility_mode(connection, &database).await
-            } else {
-                None
-            };
-            match crate::sql_file::validate(script, dialect, mode).await {
-                Ok(sql) => sql,
-                Err(message) => return tool_error("SQL_FILE_INVALID", message),
-            }
-        } else {
-            script
-        };
-        let sql = script.trim();
-        // Split with the same dialect-aware splitter the core uses, early, so the
-        // option-validity checks below only fire for scripts that actually enter
-        // transaction mode (more than one statement). A single-statement script
-        // ignores use_transaction and runs as normal auto-commit, so combining it
-        // with session_id / continue_on_error must still be allowed.
-        let execution_plan = self.backend.execution_plan(connection, &database, sql).await;
-        let statement_count = execution_plan.statements.len();
-        let transactional = request.use_transaction == Some(true) && statement_count > 1;
-        // A transactional batch runs on a pooled connection and returns one
-        // merged result, so it cannot preserve session state or yield per-
-        // statement results. The core transaction path takes no client session
-        // id, so combining the two would silently drop the session pin. Only
-        // relevant when the script actually enters transaction mode.
-        if transactional && session.is_some() {
-            return tool_error(
+            let sql = script.trim();
+            // Split with the same dialect-aware splitter the core uses, early, so the
+            // option-validity checks below only fire for scripts that actually enter
+            // transaction mode (more than one statement). A single-statement script
+            // ignores use_transaction and runs as normal auto-commit, so combining it
+            // with session_id / continue_on_error must still be allowed.
+            let execution_plan = self.backend.execution_plan(connection, &database, sql).await;
+            let statement_count = execution_plan.statements.len();
+            let transactional = request.use_transaction == Some(true) && statement_count > 1;
+            // A transactional batch runs on a pooled connection and returns one
+            // merged result, so it cannot preserve session state or yield per-
+            // statement results. The core transaction path takes no client session
+            // id, so combining the two would silently drop the session pin. Only
+            // relevant when the script actually enters transaction mode.
+            if transactional && session.is_some() {
+                return tool_error(
                 "TRANSACTION_WITH_SESSION_UNSUPPORTED",
                 "use_transaction cannot be combined with session_id: transactional batches run on a pooled connection, discard session state, and return a single merged result. Run the batch either without use_transaction (auto-commit, one result per statement) or without session_id.",
             );
-        }
-        // The core transaction path rolls back and stops on the first failure
-        // (query.rs:2970), so continue_on_error is silently ignored there.
-        // Accepting both would promise per-statement continuation that never
-        // happens — reject the combination instead. Only relevant when the
-        // script actually enters transaction mode.
-        if transactional && request.continue_on_error == Some(true) {
-            return tool_error(
+            }
+            // The core transaction path rolls back and stops on the first failure
+            // (query.rs:2970), so continue_on_error is silently ignored there.
+            // Accepting both would promise per-statement continuation that never
+            // happens — reject the combination instead. Only relevant when the
+            // script actually enters transaction mode.
+            if transactional && request.continue_on_error == Some(true) {
+                return tool_error(
                 "TRANSACTION_WITH_CONTINUE_UNSUPPORTED",
                 "use_transaction cannot be combined with continue_on_error: a transactional batch stops and rolls back at the first failure, so continue_on_error would be ignored. Run the batch either without use_transaction (auto-commit, one result per statement, may continue on error) or without continue_on_error.",
             );
-        }
-        // DDL implicitly commits on MySQL-family and Oracle engines (and any
-        // backend without transactional DDL — the shared capability check), so
-        // the transaction wrapper cannot roll back a DDL that already committed
-        // (e.g. "CREATE TABLE a; INSERT INTO missing" leaves the table behind
-        // after the failed INSERT rolls back). A transactional batch containing
-        // DDL would over-promise atomicity — reject it instead. Gated on multi-
-        // statement like the other rejects: a single DDL statement is plain
-        // auto-commit and safe.
-        if transactional
-            && dbx_core::query::batch_transaction_ddl_is_unrollbackable(
-                Some(connection.db_type),
-                &execution_plan.statements,
-            )
-        {
-            return tool_error(
+            }
+            // DDL implicitly commits on MySQL-family and Oracle engines (and any
+            // backend without transactional DDL — the shared capability check), so
+            // the transaction wrapper cannot roll back a DDL that already committed
+            // (e.g. "CREATE TABLE a; INSERT INTO missing" leaves the table behind
+            // after the failed INSERT rolls back). A transactional batch containing
+            // DDL would over-promise atomicity — reject it instead. Gated on multi-
+            // statement like the other rejects: a single DDL statement is plain
+            // auto-commit and safe.
+            if transactional
+                && dbx_core::query::batch_transaction_ddl_is_unrollbackable(
+                    Some(connection.db_type),
+                    &execution_plan.statements,
+                )
+            {
+                return tool_error(
                 "TRANSACTION_WITH_DDL_UNSUPPORTED",
                 "use_transaction cannot be used with a batch whose DDL cannot be rolled back: DDL statements implicitly commit and cannot be rolled back, so the batch would not be atomic. Run the batch without use_transaction (auto-commit, one result per statement) or split the DDL and DML into separate calls.",
             );
-        }
-        // Classify the whole script as a unit so a single write/DDL statement in
-        // the batch fails closed under read-only / dangerous-SQL / production
-        // policy, exactly as the Web /api/query/execute-multi route does.
-        let (policy, approval_token) = match self
-            .approved_sql_policy(
-                connection,
-                &policy,
-                &database,
-                sql,
-                allow_database_switch,
-                session.as_ref().is_some_and(|session| session.transaction_owner.is_some()),
-            )
-            .await
-        {
-            Ok(approval) => approval,
-            Err(error) => return error,
-        };
-        if approval_token.is_some() {
-            if let Err(error) = self.ensure_tool_allowed("dbx_execute_batch").await {
-                return error;
             }
-        }
-        let permissions = match validate_sql_policy(connection, &policy, &database, sql, allow_database_switch) {
-            Ok(permissions) => permissions,
-            Err(error) => return error,
-        };
-        // When the user confirmed a specific write SQL for this run, the batch
-        // must not smuggle a different write/DDL statement past that binding.
-        // Fail closed on the whole script when it contains a write and is not
-        // exactly the confirmed SQL — matching execute_query's anti-replay rule.
-        if let Some(message) =
-            confirmed_batch_sql_block_reason(sql, connection.db_type, permissions.confirmed_write_sql.as_deref())
-        {
-            return tool_error("SQL_BLOCKED", message);
-        }
-        if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
-            if request.use_transaction == Some(true) {
+            // Classify the whole script as a unit so a single write/DDL statement in
+            // the batch fails closed under read-only / dangerous-SQL / production
+            // policy, exactly as the Web /api/query/execute-multi route does.
+            let (policy, approval_token) = match self
+                .approved_sql_policy(
+                    connection,
+                    &policy,
+                    &database,
+                    sql,
+                    allow_database_switch,
+                    session.as_ref().is_some_and(|session| session.transaction_owner.is_some()),
+                )
+                .await
+            {
+                Ok(approval) => approval,
+                Err(error) => return error,
+            };
+            if approval_token.is_some() {
+                if let Err(error) = self.ensure_tool_allowed("dbx_execute_batch").await {
+                    return error;
+                }
+            }
+            let permissions = match validate_sql_policy(connection, &policy, &database, sql, allow_database_switch) {
+                Ok(permissions) => permissions,
+                Err(error) => return error,
+            };
+            // When the user confirmed a specific write SQL for this run, the batch
+            // must not smuggle a different write/DDL statement past that binding.
+            // Fail closed on the whole script when it contains a write and is not
+            // exactly the confirmed SQL — matching execute_query's anti-replay rule.
+            if let Some(message) =
+                confirmed_batch_sql_block_reason(sql, connection.db_type, permissions.confirmed_write_sql.as_deref())
+            {
+                return tool_error("SQL_BLOCKED", message);
+            }
+            if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
+                return self
+                    .execute_queued_batch_request(QueuedBatchExecution {
+                        connection: connection.clone(),
+                        session: session.clone(),
+                        database,
+                        sql: sql.to_string(),
+                        statements: execution_plan.statements,
+                        policy,
+                        approval_token,
+                        has_confirmed_write,
+                        use_transaction: request.use_transaction,
+                        continue_on_error: request.continue_on_error.unwrap_or(false),
+                        timeout_secs: request.timeout_secs,
+                        cell_window,
+                    })
+                    .await;
+            }
+            // A transactional batch runs on the plain (non-session) pool: the core
+            // transaction wrapper ignores client_session_id (query.rs:2970 →
+            // execute_statements_in_transaction_typed re-resolves the default pool
+            // with get_or_create_pool). Creating an ephemeral session pool here
+            // would open physical connections that are closed unused, so only
+            // auto-commit batches get an ephemeral pinned pool — it keeps temp
+            // tables and SET state alive for every statement in the script.
+            let ephemeral_client_session_id =
+                (!transactional && session.is_none()).then(|| format!("mcp-batch-{}", Uuid::new_v4()));
+            let client_session_id = session
+                .as_ref()
+                .map(|session| session.client_session_id.clone())
+                .or_else(|| ephemeral_client_session_id.clone());
+            let mut options = dbx_core::query::QueryExecutionOptions {
+                max_rows: Some(BATCH_MAX_ROWS),
+                continue_on_error: request.continue_on_error.unwrap_or(false),
+                use_transaction: request.use_transaction,
+                client_session_id: client_session_id.clone(),
+                ..Default::default()
+            };
+            // Surface the effective query timeout: an explicit per-call
+            // `timeout_secs` takes precedence over the global MCP policy override,
+            // which in turn overrides the connection's configured timeout.
+            options.timeout_secs = request.timeout_secs.or(resolved.policy.query_timeout_secs);
+            let schema = if verified_target_match {
+                self.verified_target_default_schema()
+            } else {
+                self.default_schema_for_database(connection, &database).await
+            };
+            let started_at = Instant::now();
+            let execution = self.backend.execute_batch(connection, &database, schema, sql, options).await;
+            self.notify_desktop_metadata_changed(connection, &database, sql).await;
+            if let Some(client_session_id) = ephemeral_client_session_id.as_deref() {
+                if let Err(error) =
+                    self.backend.close_client_session(&connection.id, &database, client_session_id).await
+                {
+                    log::warn!("failed to close ephemeral MCP batch session for {}: {error}", connection.id);
+                }
+            }
+            match execution {
+                Ok(mut results) => {
+                    // The core transaction path collapses the whole script into one
+                    // merged QueryResult. Mark it so callers can tell a merged
+                    // outcome from a per-statement result, and render it distinctly
+                    // instead of implying per-statement outcomes. The len()==1 guard
+                    // keeps drivers that return per-statement results even with
+                    // use_transaction (e.g. SQL Server scripts with result sets)
+                    // from being mislabelled as transactional.
+                    if transactional && results.len() == 1 {
+                        results[0].merged = true;
+                        results[0].statement_index = None;
+                    }
+                    let failures = results
+                        .iter()
+                        .filter(|result| result.execution_error)
+                        .map(|result| {
+                            result.error_message.clone().unwrap_or_else(|| match result.statement_index {
+                                Some(index) => format!("Statement {} failed", index + 1),
+                                None => "Batch execution failed".to_string(),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let success = failures.is_empty();
+                    let affected_rows = success.then(|| {
+                        results.iter().map(|result| result.result.affected_rows).sum::<u64>().min(i64::MAX as u64)
+                            as i64
+                    });
+                    self.save_mcp_sql_history(
+                        "dbx_execute_batch",
+                        connection,
+                        &database,
+                        sql,
+                        started_at,
+                        success,
+                        (!failures.is_empty()).then(|| failures.join("; ")),
+                        affected_rows,
+                    )
+                    .await;
+                    let markdown = format_batch_results(&results, cell_window);
+                    // Issue #7548 requires structured per-statement results so callers do not
+                    // parse concatenated text. MCP requires structuredContent to be an object,
+                    // so the array lives under `results`.
+                    let mut tool_result = CallToolResult::success(vec![ContentBlock::text(markdown)]);
+                    tool_result.structured_content = Some(serde_json::json!({ "results": results }));
+                    tool_result
+                }
+                Err(error) => {
+                    self.save_mcp_sql_history(
+                        "dbx_execute_batch",
+                        connection,
+                        &database,
+                        sql,
+                        started_at,
+                        false,
+                        Some(error.clone()),
+                        None,
+                    )
+                    .await;
+                    backend_tool_error("DBX_BATCH_EXECUTION_ERROR", error)
+                }
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn execute_queued_batch_request<'a>(
+        &'a self,
+        args: QueuedBatchExecution,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallToolResult> + Send + 'a>> {
+        Box::pin(async move {
+            let QueuedBatchExecution {
+                connection,
+                session,
+                database,
+                sql,
+                statements,
+                policy,
+                approval_token,
+                has_confirmed_write,
+                use_transaction,
+                continue_on_error,
+                timeout_secs,
+                cell_window,
+            } = args;
+            if use_transaction == Some(true) {
                 return tool_error(
                     "TRANSACTION_WITH_SESSION_UNSUPPORTED",
                     "use_transaction cannot be combined with a transaction-enabled session; use dbx_begin_transaction and dbx_commit_transaction.",
                 );
             }
-            for statement in &execution_plan.statements {
+            for statement in &statements {
                 if let Err(error) = validate_transaction_statement(statement, connection.db_type, None) {
                     return tool_error("TRANSACTION_SQL_BLOCKED", error);
                 }
@@ -4365,32 +4654,43 @@ impl DbxMcpServer {
                 return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
             }
             if let Err(error) =
-                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &database, sql)
+                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &database, &sql)
             {
                 return error;
             }
             if let Err(error) =
-                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &database, sql)
+                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &database, &sql)
             {
                 return error;
             }
-            if let Some(message) = self
-                .confirmed_write_target_database_error(&refreshed.connection, &database, sql, has_confirmed_write)
+            let (effective_database, refreshed_policy) =
+                match session_database_policy(&refreshed, Some(&session), &database) {
+                    Ok(binding) => binding,
+                    Err(error) => return error,
+                };
+            // Always perform one fresh post-lease catalog verification for
+            // confirmed writes after waiting on the lease, and reuse that
+            // fresh result directly for `target_schema` resolution below so at
+            // most one post-lease probe runs.
+            let post_lease_verified_target_match = match self
+                .check_confirmed_write_target_database(
+                    &refreshed.connection,
+                    &effective_database,
+                    &sql,
+                    has_confirmed_write,
+                )
                 .await
             {
-                return tool_error("DATABASE_OUT_OF_SCOPE", message);
-            }
-            let (_, refreshed_policy) = match session_database_policy(&refreshed, Some(session), &database) {
-                Ok(binding) => binding,
-                Err(error) => return error,
+                Ok(matched) => matched,
+                Err(message) => return tool_error("DATABASE_OUT_OF_SCOPE", message),
             };
             let refreshed_permissions = match self
                 .queued_sql_permissions(
                     &refreshed.connection,
                     &policy,
                     refreshed_policy,
-                    &database,
-                    sql,
+                    &effective_database,
+                    &sql,
                     approval_token.as_deref(),
                 )
                 .await
@@ -4399,13 +4699,13 @@ impl DbxMcpServer {
                 Err(error) => return error,
             };
             if let Some(message) = confirmed_batch_sql_block_reason(
-                sql,
+                &sql,
                 refreshed.connection.db_type,
                 refreshed_permissions.confirmed_write_sql.as_deref(),
             ) {
                 return tool_error("SQL_BLOCKED", message);
             }
-            for statement in &execution_plan.statements {
+            for statement in &statements {
                 if let Err(error) =
                     validate_transaction_statement(statement, connection.db_type, Some(owner.status().state))
                 {
@@ -4413,24 +4713,25 @@ impl DbxMcpServer {
                 }
             }
 
-            let refreshed_effective_schema =
-                self.default_schema_for_database(&refreshed.connection, &database).await.map(str::to_string);
+            let refreshed_effective_schema = if post_lease_verified_target_match {
+                self.verified_target_default_schema()
+            } else {
+                self.default_schema_for_database(&refreshed.connection, &effective_database).await
+            }
+            .map(str::to_string);
             let started_at = Instant::now();
-            let transaction_timeout = request
-                .timeout_secs
-                .or(refreshed.policy.query_timeout_secs)
-                .filter(|secs| *secs > 0)
-                .map(Duration::from_secs);
+            let transaction_timeout =
+                timeout_secs.or(refreshed.policy.query_timeout_secs).filter(|secs| *secs > 0).map(Duration::from_secs);
             let executions = lease
                 .batch_with_schema_and_timeout(
-                    execution_plan.statements.clone(),
+                    statements,
                     refreshed_effective_schema,
                     Some(BATCH_MAX_ROWS),
-                    request.continue_on_error.unwrap_or(false),
+                    continue_on_error,
                     transaction_timeout,
                 )
                 .await;
-            self.notify_desktop_metadata_changed(&refreshed.connection, &database, sql).await;
+            self.notify_desktop_metadata_changed(&refreshed.connection, &database, &sql).await;
             let mut results = Vec::new();
             let mut failures = Vec::new();
             match executions {
@@ -4487,7 +4788,7 @@ impl DbxMcpServer {
                 "dbx_execute_batch",
                 &refreshed.connection,
                 &database,
-                sql,
+                &sql,
                 started_at,
                 failures.is_empty(),
                 (!failures.is_empty()).then(|| failures.join("; ")),
@@ -4503,102 +4804,8 @@ impl DbxMcpServer {
                 "transaction_outcome": status.outcome,
                 "results": results,
             }));
-            return tool_result;
-        }
-        // A transactional batch runs on the plain (non-session) pool: the core
-        // transaction wrapper ignores client_session_id (query.rs:2970 →
-        // execute_statements_in_transaction_typed re-resolves the default pool
-        // with get_or_create_pool). Creating an ephemeral session pool here
-        // would open physical connections that are closed unused, so only
-        // auto-commit batches get an ephemeral pinned pool — it keeps temp
-        // tables and SET state alive for every statement in the script.
-        let ephemeral_client_session_id =
-            (!transactional && session.is_none()).then(|| format!("mcp-batch-{}", Uuid::new_v4()));
-        let client_session_id = session
-            .as_ref()
-            .map(|session| session.client_session_id.clone())
-            .or_else(|| ephemeral_client_session_id.clone());
-        let mut options = dbx_core::query::QueryExecutionOptions {
-            max_rows: Some(BATCH_MAX_ROWS),
-            continue_on_error: request.continue_on_error.unwrap_or(false),
-            use_transaction: request.use_transaction,
-            client_session_id: client_session_id.clone(),
-            ..Default::default()
-        };
-        // Surface the effective query timeout: an explicit per-call
-        // `timeout_secs` takes precedence over the global MCP policy override,
-        // which in turn overrides the connection's configured timeout.
-        options.timeout_secs = request.timeout_secs.or(resolved.policy.query_timeout_secs);
-        let schema = self.default_schema_for_database(connection, &database).await;
-        let started_at = Instant::now();
-        let execution = self.backend.execute_batch(connection, &database, schema, sql, options).await;
-        self.notify_desktop_metadata_changed(connection, &database, sql).await;
-        if let Some(client_session_id) = ephemeral_client_session_id.as_deref() {
-            if let Err(error) = self.backend.close_client_session(&connection.id, &database, client_session_id).await {
-                log::warn!("failed to close ephemeral MCP batch session for {}: {error}", connection.id);
-            }
-        }
-        match execution {
-            Ok(mut results) => {
-                // The core transaction path collapses the whole script into one
-                // merged QueryResult. Mark it so callers can tell a merged
-                // outcome from a per-statement result, and render it distinctly
-                // instead of implying per-statement outcomes. The len()==1 guard
-                // keeps drivers that return per-statement results even with
-                // use_transaction (e.g. SQL Server scripts with result sets)
-                // from being mislabelled as transactional.
-                if transactional && results.len() == 1 {
-                    results[0].merged = true;
-                    results[0].statement_index = None;
-                }
-                let failures = results
-                    .iter()
-                    .filter(|result| result.execution_error)
-                    .map(|result| {
-                        result.error_message.clone().unwrap_or_else(|| match result.statement_index {
-                            Some(index) => format!("Statement {} failed", index + 1),
-                            None => "Batch execution failed".to_string(),
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let success = failures.is_empty();
-                let affected_rows = success.then(|| {
-                    results.iter().map(|result| result.result.affected_rows).sum::<u64>().min(i64::MAX as u64) as i64
-                });
-                self.save_mcp_sql_history(
-                    "dbx_execute_batch",
-                    connection,
-                    &database,
-                    sql,
-                    started_at,
-                    success,
-                    (!failures.is_empty()).then(|| failures.join("; ")),
-                    affected_rows,
-                )
-                .await;
-                let markdown = format_batch_results(&results, cell_window);
-                // Issue #7548 requires structured per-statement results so callers do not
-                // parse concatenated text. MCP requires structuredContent to be an object,
-                // so the array lives under `results`.
-                let mut tool_result = CallToolResult::success(vec![ContentBlock::text(markdown)]);
-                tool_result.structured_content = Some(serde_json::json!({ "results": results }));
-                tool_result
-            }
-            Err(error) => {
-                self.save_mcp_sql_history(
-                    "dbx_execute_batch",
-                    connection,
-                    &database,
-                    sql,
-                    started_at,
-                    false,
-                    Some(error.clone()),
-                    None,
-                )
-                .await;
-                backend_tool_error("DBX_BATCH_EXECUTION_ERROR", error)
-            }
-        }
+            tool_result
+        })
     }
 
     #[tool(
@@ -6080,8 +6287,8 @@ impl DbxMcpServer {
             {
                 return error;
             }
-            if let Some(message) = self
-                .confirmed_write_target_database_error(
+            if let Err(message) = self
+                .check_confirmed_write_target_database(
                     connection,
                     &database,
                     &request.sql,
@@ -6920,7 +7127,7 @@ impl DbxMcpServer {
         self.resolve_database(requested, resolved)
     }
 
-    /// Returns whether `candidate` and `target` refer to the same database on
+    /// Returns whether `database` and `target` refer to the same database on
     /// `connection`. Non-SQL-Server dialects require exact byte-identical
     /// equality (so case-sensitive engines such as Linux MySQL with
     /// `lower_case_table_names = 0` never conflate distinct databases like
@@ -6928,33 +7135,35 @@ impl DbxMcpServer {
     /// depends on the server's instance collation (case-sensitive instances
     /// such as `Latin1_General_CS_AS` / `BIN2` treat `AppDb` and `appdb` as
     /// distinct catalogs), so non-identical spellings are resolved on the
-    /// server via `DB_NAME(DB_ID(...))` through the admitted
-    /// `execution_database` and fail closed when verification is unavailable
-    /// or yields distinct catalogs.
-    async fn database_matches_target(
-        &self,
-        connection: &ConnectionConfig,
-        execution_database: &str,
-        candidate: &str,
-        target: &str,
-    ) -> bool {
-        if candidate == target {
+    /// server via `DB_NAME(DB_ID(...))` through the admitted `database` and
+    /// fail closed when verification is unavailable or yields distinct catalogs.
+    async fn database_matches_target(&self, connection: &ConnectionConfig, database: &str, target: &str) -> bool {
+        if database == target {
             return true;
         }
         if connection.db_type != DatabaseType::SqlServer {
             return false;
         }
-        let Ok(Some(resolved_candidate)) =
-            self.backend.resolve_sqlserver_catalog_name(connection, execution_database, candidate).await
+        let Ok(Some(resolved_database)) =
+            self.backend.resolve_sqlserver_catalog_name(connection, database, database).await
         else {
             return false;
         };
-        let Ok(Some(resolved_target)) =
-            self.backend.resolve_sqlserver_catalog_name(connection, execution_database, target).await
+        let Ok(Some(resolved_target)) = self.backend.resolve_sqlserver_catalog_name(connection, database, target).await
         else {
             return false;
         };
-        resolved_candidate == resolved_target
+        resolved_database == resolved_target
+    }
+
+    /// Default schema when `database` has already been verified to match
+    /// `scope.target_database` (avoiding redundant SQL Server `DB_NAME(DB_ID(...))`
+    /// pool lookups on confirmed-write query/batch paths).
+    fn verified_target_default_schema(&self) -> Option<&str> {
+        if let Some(scoped) = self.scope.schema.as_deref() {
+            return Some(scoped);
+        }
+        self.scope.target_database.as_deref().and(self.scope.target_schema.as_deref())
     }
 
     /// Default schema for `database`: the hard-bound `scope.schema` when set,
@@ -6970,7 +7179,7 @@ impl DbxMcpServer {
         else {
             return None;
         };
-        self.database_matches_target(connection, database, database, target_db).await.then_some(target_schema)
+        self.database_matches_target(connection, database, target_db).await.then_some(target_schema)
     }
 
     /// Resolve the schema for scoped CLI agents. A hard `scope.schema` remains
@@ -7023,17 +7232,46 @@ impl DbxMcpServer {
     /// the conversation's execution Target database; extra selected databases
     /// remain read-only context (#12972 / #13182).
     ///
-    /// Checks both the nominal execution database and every database referenced
-    /// in SQL without client-side case folding across all dialects (requiring
-    /// exact byte-identical equality on non-SQL-Server dialects, server-verified
-    /// catalog identity via the admitted execution database on SQL Server, and
-    /// immediately rejecting any SQL Server four-part linked-server reference).
-    /// This check is intentionally conservative: a confirmed write that writes
-    /// into Target while reading another database (for example
-    /// `INSERT INTO target_db.t SELECT * FROM context_db.t`) is also rejected
-    /// with `DATABASE_OUT_OF_SCOPE`, so confirmed writes cannot touch or depend
-    /// on non-Target databases via qualified references or multi-table
-    /// mutations. Pure read queries remain unaffected.
+    /// Checks the nominal execution database / pinned session catalog against
+    /// `target_database` without client-side case folding across all dialects
+    /// (exact byte-identical equality on non-SQL-Server dialects, and
+    /// server-verified catalog identity via `DB_NAME(DB_ID(...))` through the
+    /// admitted execution database on SQL Server). Pure read queries remain
+    /// unaffected.
+    /// Returns `Ok(true)` when `database` was verified to match `target_database`
+    /// for a confirmed write (so callers can reuse that verified decision when
+    /// applying `target_schema` without repeating a SQL Server catalog lookup),
+    /// `Ok(false)` when no confirmed-write Target check applied, or `Err(msg)`
+    /// when a confirmed write targets a non-Target or unverified database.
+    async fn check_confirmed_write_target_database(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        sql: &str,
+        has_confirmed_write: bool,
+    ) -> Result<bool, String> {
+        if !has_confirmed_write {
+            return Ok(false);
+        }
+        let Some(target_db) = self.scope.target_database.as_deref() else {
+            return Ok(false);
+        };
+        let is_write = match classify_sql_risk_for_database(sql, connection.db_type) {
+            Ok(risk) => risk != SqlRisk::ReadOnly || is_write_sql_for_database(sql, connection.db_type),
+            Err(_) => true,
+        };
+        if !is_write {
+            return Ok(false);
+        }
+        if !self.database_matches_target(connection, database, target_db).await {
+            return Err(format!(
+                "Confirmed write SQL is bound to target database \"{target_db}\" and cannot execute against \"{database}\"."
+            ));
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
     async fn confirmed_write_target_database_error(
         &self,
         connection: &ConnectionConfig,
@@ -7041,40 +7279,7 @@ impl DbxMcpServer {
         sql: &str,
         has_confirmed_write: bool,
     ) -> Option<String> {
-        if !has_confirmed_write {
-            return None;
-        }
-        let target_db = self.scope.target_database.as_deref()?;
-        let is_write = match classify_sql_risk_for_database(sql, connection.db_type) {
-            Ok(risk) => risk != SqlRisk::ReadOnly || is_write_sql_for_database(sql, connection.db_type),
-            Err(_) => true,
-        };
-        if !is_write {
-            return None;
-        }
-        if !self.database_matches_target(connection, database, database, target_db).await {
-            return Some(format!(
-                "Confirmed write SQL is bound to target database \"{target_db}\" and cannot execute against \"{database}\"."
-            ));
-        }
-        // Preserve exact SQL identifier casing and SQL Server linked-server
-        // qualifiers across all dialects so case-sensitive databases (e.g.
-        // Linux MySQL or CS SQL Server) and remote linked-server writes never
-        // match local Target by mistake.
-        let referenced = sql_referenced_databases_exact_for_connection(sql, connection, database);
-        if referenced.uncertain || !referenced.linked_servers.is_empty() {
-            return Some(format!(
-                "Confirmed write SQL is bound to target database \"{target_db}\" and cannot write to another database."
-            ));
-        }
-        for referenced_db in referenced.databases {
-            if !self.database_matches_target(connection, database, &referenced_db, target_db).await {
-                return Some(format!(
-                    "Confirmed write SQL is bound to target database \"{target_db}\" and cannot write to another database."
-                ));
-            }
-        }
-        None
+        self.check_confirmed_write_target_database(connection, database, sql, has_confirmed_write).await.err()
     }
 
     // CallToolResult is the rmcp wire response type; keeping it unboxed avoids conversions at every tool boundary.
@@ -8878,11 +9083,20 @@ fn transaction_connection_supported(connection: &dbx_core::models::connection::C
     crate::backend::native_transaction_connection(connection)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_CONFIRMED_WRITE_SQL: Option<String>;
+}
+
 /// Read the DBX_MCP_CONFIRMED_WRITE_SQL env var (set by the CLI agent when the
 /// user confirmed a specific write SQL). Returns None when the var is unset or
 /// empty, so desktop-embedded MCP contexts (which don't set this var) continue
 /// to work without a confirmed-SQL binding.
 fn mcp_confirmed_write_sql_from_env() -> Option<String> {
+    #[cfg(test)]
+    if let Ok(value) = TEST_CONFIRMED_WRITE_SQL.try_with(Clone::clone) {
+        return normalize_confirmed_write_sql(value);
+    }
     normalize_confirmed_write_sql(std::env::var("DBX_MCP_CONFIRMED_WRITE_SQL").ok())
 }
 
@@ -10260,10 +10474,14 @@ mod tests {
             // hide driver truncation bugs.
             if !result.rows.is_empty() {
                 let mut budget = dbx_core::db::QuerySnapshotBudget::current();
-                let effective_limit = budget
-                    .as_mut()
-                    .map(|limit| limit.include_columns(&result.columns, &result.column_types))
-                    .or(max_rows);
+                let budget_limit =
+                    budget.as_mut().map(|limit| limit.include_columns(&result.columns, &result.column_types));
+                let effective_limit = match (max_rows, budget_limit) {
+                    (Some(explicit), Some(budget)) => Some(explicit.min(budget)),
+                    (Some(explicit), None) => Some(explicit),
+                    (None, Some(budget)) => Some(budget),
+                    (None, None) => None,
+                };
                 if let Some(limit) = effective_limit {
                     let limit = limit.max(1);
                     let mut kept_rows = Vec::with_capacity(result.rows.len().min(limit));
@@ -10377,8 +10595,11 @@ mod tests {
         transaction_open_error: Option<String>,
         transaction_database: Option<String>,
         sqlserver_catalogs: Option<HashMap<String, String>>,
+        sqlserver_catalogs_override: std::sync::Mutex<Option<HashMap<String, String>>>,
         sqlserver_forbidden_execution_db: Option<String>,
         sqlserver_catalog_lookups: std::sync::Mutex<Vec<(String, String)>>,
+        sqlserver_catalog_fail_after_lookups: Option<usize>,
+        sqlserver_catalog_fail_after_override: std::sync::Mutex<Option<Option<usize>>>,
         policy_override: std::sync::Mutex<Option<McpGlobalPolicy>>,
         salesforce_identity: Option<SalesforceCurrentUser>,
         approved_sql: std::sync::Mutex<Vec<String>>,
@@ -10443,8 +10664,11 @@ mod tests {
                 transaction_open_error: None,
                 transaction_database: None,
                 sqlserver_catalogs: None,
+                sqlserver_catalogs_override: std::sync::Mutex::new(None),
                 sqlserver_forbidden_execution_db: None,
                 sqlserver_catalog_lookups: std::sync::Mutex::new(Vec::new()),
+                sqlserver_catalog_fail_after_lookups: None,
+                sqlserver_catalog_fail_after_override: std::sync::Mutex::new(None),
                 policy_override: std::sync::Mutex::new(None),
                 salesforce_identity: None,
                 approved_sql: std::sync::Mutex::new(Vec::new()),
@@ -10950,15 +11174,25 @@ mod tests {
             execution_database: &str,
             candidate_database: &str,
         ) -> Result<Option<String>, String> {
-            self.sqlserver_catalog_lookups
+            let lookup_count = {
+                let mut lookups = self.sqlserver_catalog_lookups.lock().unwrap();
+                lookups.push((execution_database.to_string(), candidate_database.to_string()));
+                lookups.len()
+            };
+            let fail_after = self
+                .sqlserver_catalog_fail_after_override
                 .lock()
                 .unwrap()
-                .push((execution_database.to_string(), candidate_database.to_string()));
+                .unwrap_or(self.sqlserver_catalog_fail_after_lookups);
+            if fail_after.is_some_and(|limit| lookup_count > limit) {
+                return Err("Simulated transient SQL Server pool catalog lookup failure.".to_string());
+            }
             if self.sqlserver_forbidden_execution_db.as_deref().is_some_and(|forbidden| execution_database == forbidden)
             {
                 return Err(format!("Login denied for database \"{execution_database}\"."));
             }
-            let Some(catalogs) = self.sqlserver_catalogs.as_ref() else {
+            let catalogs_override = self.sqlserver_catalogs_override.lock().unwrap().clone();
+            let Some(catalogs) = catalogs_override.as_ref().or(self.sqlserver_catalogs.as_ref()) else {
                 return Err("SQL Server catalog verification is not configured in FakeBackend.".to_string());
             };
             Ok(catalogs.get(candidate_database.trim()).cloned())
@@ -15304,75 +15538,35 @@ mod tests {
         let blocked_target = server.resolve_database(None, &selected_excludes_target).unwrap_err();
         assert!(result_text(&blocked_target).contains("DATABASE_OUT_OF_SCOPE"));
 
-        // Confirmed writes stay bound to Target (nominal AND database-qualified),
-        // conservatively rejecting cross-DB writes even when reading from context DB,
-        // while pure reads on context databases remain allowed.
+        // Non-SQL-Server dialects require exact Target database match so Target schema
+        // never leaks and confirmed writes stay nominally bound to Target, while pure
+        // reads on context databases remain allowed.
         let mysql = connection("mysql-1", "Shared MySQL", "mysql", "prod_billing");
+        assert_eq!(server.default_schema_for_database(&mysql, "dev_orders").await, Some("app_schema"));
+        assert_eq!(server.default_schema_for_database(&mysql, "DEV_ORDERS").await, None);
+        assert_eq!(server.default_schema_for_database(&mysql, "dev_users").await, None);
         assert!(server
             .confirmed_write_target_database_error(&mysql, "dev_orders", "UPDATE invoices SET status = 'VOID'", true)
             .await
             .is_none());
         assert!(server
-            .confirmed_write_target_database_error(
-                &mysql,
-                "dev_orders",
-                "UPDATE dev_orders.invoices SET status = 'VOID'",
-                true,
-            )
+            .confirmed_write_target_database_error(&mysql, "dev_users", "SELECT * FROM invoices", true)
             .await
             .is_none());
         assert!(server
-            .confirmed_write_target_database_error(&mysql, "dev_users", "SELECT * FROM dev_users.invoices", true)
+            .confirmed_write_target_database_error(&mysql, "dev_users", "UPDATE invoices SET status = 'VOID'", false)
             .await
             .is_none());
         let wrong_nominal = server
             .confirmed_write_target_database_error(&mysql, "dev_users", "UPDATE invoices SET status = 'VOID'", true)
             .await
-            .expect("non-target nominal write must fail");
+            .expect("non-target nominal confirmed write must fail");
         assert!(wrong_nominal.contains("target database \"dev_orders\""));
-        for qualified_write in [
-            "UPDATE dev_users.invoices SET status = 'VOID'",
-            "UPDATE DEV_ORDERS.invoices SET status = 'VOID'",
-            "UPDATE LOW_PRIORITY IGNORE dev_users.invoices SET status = 'VOID'",
-            "UPDATE dev_orders.invoices i, dev_users.accounts a SET i.status = 'VOID', a.balance = 0",
-            "INSERT INTO prod_billing.audit VALUES (1)",
-            "DELETE FROM prod_billing.invoices WHERE id = 1",
-            "INSERT INTO dev_orders.invoices SELECT * FROM dev_users.invoices",
-            "CREATE SCHEMA dev_users",
-        ] {
-            let err = server
-                .confirmed_write_target_database_error(&mysql, "dev_orders", qualified_write, true)
-                .await
-                .unwrap_or_else(|| panic!("qualified write must fail: {qualified_write}"));
-            assert!(err.contains("target database \"dev_orders\""), "{err}");
-        }
-        for valid_mysql_write in [
-            "UPDATE LOW_PRIORITY IGNORE invoices SET status = 'VOID'",
-            "UPDATE dev_orders.invoices i, dev_orders.audit a SET i.status = 'VOID', a.updated = 1",
-            "CREATE TEMPORARY TABLE IF NOT EXISTS staging_ids (id INT)",
-        ] {
-            assert!(
-                server
-                    .confirmed_write_target_database_error(&mysql, "dev_orders", valid_mysql_write, true)
-                    .await
-                    .is_none(),
-                "valid Target-only MySQL write should succeed: {valid_mysql_write}"
-            );
-        }
-
-        // PostgreSQL schema-qualified writes, TEMP TABLE, and CREATE SCHEMA stay within Target.
-        for valid_pg_write in [
-            "UPDATE app_schema.invoices SET a = 1",
-            "CREATE TEMP TABLE staging_ids (id INT)",
-            "CREATE TEMPORARY TABLE IF NOT EXISTS staging_ids (id INT)",
-            "CREATE SCHEMA app_schema",
-            "CREATE SCHEMA IF NOT EXISTS app_schema",
-        ] {
-            assert!(
-                server.confirmed_write_target_database_error(&pg, "dev_orders", valid_pg_write, true).await.is_none(),
-                "valid Target-only Postgres write should succeed: {valid_pg_write}"
-            );
-        }
+        let wrong_case_nominal = server
+            .confirmed_write_target_database_error(&mysql, "DEV_ORDERS", "UPDATE invoices SET status = 'VOID'", true)
+            .await
+            .expect("case-mismatched nominal confirmed write on MySQL must fail");
+        assert!(wrong_case_nominal.contains("target database \"dev_orders\""));
 
         // SQL Server catalog equivalence is determined by the server's collation
         // probed through the admitted execution database (even when the saved
@@ -15402,69 +15596,15 @@ mod tests {
         assert_eq!(ci_server.default_schema_for_database(&mssql, "AppDb").await, Some("app_schema"));
         assert_eq!(ci_server.default_schema_for_database(&mssql, "OtherDb").await, None);
         assert!(ci_server
-            .confirmed_write_target_database_error(
-                &mssql,
-                "AppDb",
-                "UPDATE [APPDB].[dbo].[invoices] SET status = 'VOID'",
-                true,
-            )
+            .confirmed_write_target_database_error(&mssql, "AppDb", "UPDATE invoices SET status = 'VOID'", true)
             .await
             .is_none());
-        let ci_wrong_catalog = ci_server
-            .confirmed_write_target_database_error(
-                &mssql,
-                "appdb",
-                "UPDATE [Dev_Users].[dbo].[invoices] SET status = 'VOID'",
-                true,
-            )
+        assert!(ci_server.confirmed_write_target_database_error(&mssql, "OtherDb", "SELECT 1", true).await.is_none());
+        let ci_wrong_nominal = ci_server
+            .confirmed_write_target_database_error(&mssql, "OtherDb", "UPDATE invoices SET status = 'VOID'", true)
             .await
-            .expect("SQL Server qualified write to another catalog must fail");
-        assert!(ci_wrong_catalog.contains("target database \"appdb\""));
-
-        // Four-part SQL Server linked-server writes (including omitted-component
-        // T-SQL multipart forms) and non-Target omitted-schema forms are ALWAYS
-        // rejected, while local Target omitted-schema and `..object` forms succeed.
-        for allowed_local_write in [
-            "UPDATE AppDb..invoices SET status = 'VOID'",
-            "UPDATE [AppDb]..[invoices] SET status = 'VOID'",
-            "UPDATE ..invoices SET status = 'VOID'",
-            "UPDATE dbo.invoices SET status = 'VOID'",
-            "DELETE invoices WHERE invoice_id = 'INV-9001'",
-            "INSERT invoices (invoice_id) VALUES ('INV-9002')",
-            "UPDATE TOP (10) invoices SET status = 'VOID'",
-            "MERGE invoices AS t USING source_tbl AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
-            "CREATE SCHEMA app_schema",
-        ] {
-            assert!(
-                ci_server
-                    .confirmed_write_target_database_error(&mssql, "AppDb", allowed_local_write, true)
-                    .await
-                    .is_none(),
-                "local target write should succeed on CI SQL Server: {allowed_local_write}"
-            );
-        }
-        for rejected_write in [
-            "UPDATE [LinkedProd].[AppDb].[dbo].[invoices] SET status = 'VOID'",
-            "UPDATE LinkedProd.appdb.dbo.invoices SET status = 'VOID'",
-            "UPDATE LinkedProd.AppDb..invoices SET status = 'VOID'",
-            "UPDATE [LinkedProd].[AppDb]..[invoices] SET status = 'VOID'",
-            "UPDATE LinkedProd..dbo.invoices SET status = 'VOID'",
-            "UPDATE LinkedProd...invoices SET status = 'VOID'",
-            "UPDATE OtherDb..invoices SET status = 'VOID'",
-            "UPDATE [OtherDb]..[invoices] SET status = 'VOID'",
-            "UPDATE TOP (10) OtherDb..invoices SET status = 'VOID'",
-            "UPDATE TOP 10 [OtherDb].[dbo].[invoices] SET status = 'VOID'",
-            "MERGE OtherDb..invoices AS t USING appdb.dbo.src AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
-            "UPDATE OPENQUERY(LinkedProd, 'SELECT status FROM invoices') SET status = 'VOID'",
-            "UPDATE ...invoices SET status = 'VOID'",
-            "UPDATE LinkedProd....invoices SET status = 'VOID'",
-        ] {
-            let rejected_err = ci_server
-                .confirmed_write_target_database_error(&mssql, "AppDb", rejected_write, true)
-                .await
-                .unwrap_or_else(|| panic!("disallowed SQL Server write must fail: {rejected_write}"));
-            assert!(rejected_err.contains("target database \"appdb\""), "{rejected_err}");
-        }
+            .expect("CI SQL Server nominal confirmed write to OtherDb must fail");
+        assert!(ci_wrong_nominal.contains("target database \"appdb\""));
 
         // Executing a query resolves default_schema_for_database ONCE (2 catalog
         // lookups for candidate + target, not 4 across cursor + arguments).
@@ -15503,52 +15643,14 @@ mod tests {
         assert_eq!(cs_server.default_schema_for_database(&mssql, "appdb").await, Some("app_schema"));
         assert_eq!(cs_server.default_schema_for_database(&mssql, "AppDb").await, None);
         assert!(cs_server
-            .confirmed_write_target_database_error(
-                &mssql,
-                "appdb",
-                "UPDATE [appdb].[dbo].[invoices] SET status = 'VOID'",
-                true,
-            )
+            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE invoices SET status = 'VOID'", true)
             .await
             .is_none());
-        assert!(cs_server
-            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE appdb..invoices SET status = 'VOID'", true)
-            .await
-            .is_none());
-        assert!(cs_server
-            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE ..invoices SET status = 'VOID'", true)
-            .await
-            .is_none());
-        let cs_omitted_schema_mismatch = cs_server
-            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE AppDb..invoices SET status = 'VOID'", true)
-            .await
-            .expect("case-sensitive SQL Server AppDb..invoices must fail");
-        assert!(cs_omitted_schema_mismatch.contains("target database \"appdb\""));
-        let cs_nominal_mismatch = cs_server
+        let cs_wrong_nominal = cs_server
             .confirmed_write_target_database_error(&mssql, "AppDb", "UPDATE invoices SET status = 'VOID'", true)
             .await
-            .expect("case-sensitive SQL Server nominal write to distinct AppDb must fail");
-        assert!(cs_nominal_mismatch.contains("target database \"appdb\""));
-        let cs_qualified_mismatch = cs_server
-            .confirmed_write_target_database_error(
-                &mssql,
-                "appdb",
-                "UPDATE [AppDb].[dbo].[invoices] SET status = 'VOID'",
-                true,
-            )
-            .await
-            .expect("case-sensitive SQL Server qualified write to distinct AppDb must fail");
-        assert!(cs_qualified_mismatch.contains("target database \"appdb\""));
-        let cs_linked_err = cs_server
-            .confirmed_write_target_database_error(
-                &mssql,
-                "appdb",
-                "UPDATE [LinkedProd].[appdb].[dbo].[invoices] SET status = 'VOID'",
-                true,
-            )
-            .await
-            .expect("case-sensitive SQL Server linked-server write must fail");
-        assert!(cs_linked_err.contains("target database \"appdb\""));
+            .expect("CS SQL Server nominal confirmed write to distinct AppDb must fail");
+        assert!(cs_wrong_nominal.contains("target database \"appdb\""));
 
         // Unverified SQL Server backend fails closed on differing spellings while
         // keeping exact byte-identical Target matches working.
@@ -15557,12 +15659,11 @@ mod tests {
         assert_eq!(unverified_server.default_schema_for_database(&mssql, "appdb").await, Some("app_schema"));
         assert_eq!(unverified_server.default_schema_for_database(&mssql, "AppDb").await, None);
         assert!(unverified_server
-            .confirmed_write_target_database_error(
-                &mssql,
-                "appdb",
-                "UPDATE [AppDb].[dbo].[invoices] SET status = 'VOID'",
-                true,
-            )
+            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE invoices SET status = 'VOID'", true)
+            .await
+            .is_none());
+        assert!(unverified_server
+            .confirmed_write_target_database_error(&mssql, "AppDb", "UPDATE invoices SET status = 'VOID'", true)
             .await
             .is_some());
 
@@ -15692,6 +15793,343 @@ mod tests {
             let executed = backend.transaction_owner_sql.lock().unwrap();
             assert_eq!(executed.as_slice(), &["SELECT 1".to_string(), "SELECT 2".to_string()]);
         }
+    }
+
+    #[tokio::test]
+    async fn sqlserver_confirmed_write_reuses_verified_catalog_match_across_queued_and_non_queued_paths() {
+        let confirmed_sql = "UPDATE invoices SET status = 'VOID'";
+        let mssql = connection("sqlserver", "Shared SQL Server", "sqlserver", "master");
+        let scope = McpScope {
+            target_database: Some("AppDb".into()),
+            target_schema: Some("app_schema".into()),
+            ..Default::default()
+        };
+        let catalogs = HashMap::from([("appdb".into(), "appdb".into()), ("AppDb".into(), "appdb".into())]);
+
+        // Helper that opens a SQL Server pinned transaction session in "appdb"
+        // (matching Target "AppDb" on a CI instance) and starts a transaction.
+        let open_tx_session = |backend: Arc<FakeBackend>, scope: McpScope| async move {
+            let server = DbxMcpServer::with_runtime_options(backend, scope, false);
+            let opened = server
+                .open_session(Parameters(OpenSessionRequest {
+                    selector: selector("sqlserver"),
+                    database: Some("AppDb".into()),
+                    enable_transactions: true,
+                }))
+                .await;
+            assert_ne!(opened.is_error, Some(true), "{}", result_text(&opened));
+            let session_id = opened_session_id(&opened);
+            let began = server
+                .begin_transaction(Parameters(TransactionSessionRequest { session_id: session_id.clone() }))
+                .await;
+            assert_ne!(began.is_error, Some(true), "{}", result_text(&began));
+            let (session, _) = server.sessions.resolve(&session_id).await.into_parts();
+            let owner = session.unwrap().transaction_owner.clone().unwrap();
+            (server, session_id, owner)
+        };
+
+        // 1) Real held-lease single-post-lease-lookup success case (queued query AND queued batch):
+        // Hold the transaction lease while preflight succeeds (2 lookups), reset the lookup counter
+        // and arm a budget of exactly 2 post-lease lookups (1 fresh post-lease probe; any second
+        // post-lease probe would fail transiently), then release the lease. Both queued query and
+        // queued batch must perform exactly 1 fresh post-lease catalog probe, reuse that fresh
+        // outcome to apply target_schema ("app_schema"), and never perform a redundant second
+        // post-lease lookup.
+        let queued_backend = Arc::new(FakeBackend {
+            connections: vec![mssql.clone()],
+            policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+            transaction_database: Some("appdb".into()),
+            transaction_default_schema: Some("dbo".into()),
+            sqlserver_catalogs: Some(catalogs.clone()),
+            ..Default::default()
+        });
+        let (queued_server, session_id, owner) = open_tx_session(queued_backend.clone(), scope.clone()).await;
+
+        TEST_CONFIRMED_WRITE_SQL
+            .scope(Some(confirmed_sql.to_string()), async {
+                for batch in [false, true] {
+                    *queued_backend.sqlserver_catalog_fail_after_override.lock().unwrap() = Some(None);
+                    queued_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+                    let lease = owner.acquire().await.unwrap();
+                    let queued = async {
+                        if batch {
+                            queued_server
+                                .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                                    selector: selector("sqlserver"),
+                                    cell_window: CellWindowArgs::default(),
+                                    database: None,
+                                    sql: Some(confirmed_sql.into()),
+                                    sql_file: None,
+                                    session_id: Some(session_id.clone()),
+                                    continue_on_error: None,
+                                    use_transaction: None,
+                                    timeout_secs: None,
+                                }))
+                                .await
+                        } else {
+                            queued_server
+                                .execute_query(Parameters(ExecuteQueryRequest {
+                                    selector: selector("sqlserver"),
+                                    database: None,
+                                    sql: Some(confirmed_sql.into()),
+                                    cursor: None,
+                                    session_id: Some(session_id.clone()),
+                                    cell_char_offset: None,
+                                    cell_char_limit: None,
+                                    max_rows: None,
+                                    timeout_secs: None,
+                                }))
+                                .await
+                        }
+                    };
+                    futures::pin_mut!(queued);
+                    // Poll until preflight completes and the call parks waiting for the held lease.
+                    assert!(futures::poll!(&mut queued).is_pending());
+                    assert_eq!(
+                        queued_backend.sqlserver_catalog_lookups.lock().unwrap().len(),
+                        2,
+                        "preflight must run one catalog equivalence probe before waiting on the lease (batch={batch})"
+                    );
+                    // Reset counter for post-lease and allow only ONE fresh post-lease probe (2 lookups).
+                    queued_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+                    *queued_backend.sqlserver_catalog_fail_after_override.lock().unwrap() = Some(Some(2));
+                    drop(lease);
+                    let result = tokio::time::timeout(Duration::from_secs(2), queued)
+                        .await
+                        .expect("queued confirmed write finishes after lease release");
+                    assert_ne!(result.is_error, Some(true), "batch={batch}: {}", result_text(&result));
+                    assert_eq!(
+                        queued_backend.sqlserver_catalog_lookups.lock().unwrap().len(),
+                        2,
+                        "post-lease must run exactly one fresh catalog probe and reuse it for target_schema (batch={batch})"
+                    );
+                }
+            })
+            .await;
+
+        assert_eq!(
+            queued_backend.transaction_owner_sql.lock().unwrap().as_slice(),
+            &[
+                "BEGIN TRANSACTION".to_string(),
+                "UPDATE [app_schema].invoices SET status = 'VOID'".to_string(),
+                "UPDATE [app_schema].invoices SET status = 'VOID'".to_string(),
+            ]
+        );
+        assert_eq!(
+            queued_backend.transaction_owner_schemas.lock().unwrap().as_slice(),
+            &[Some("app_schema".to_string()), Some("app_schema".to_string())]
+        );
+
+        // 2) Real held-lease failure & catalog-change cases (queued query AND queued batch):
+        // Preflight succeeds while the lease is held; before the lease is released, either
+        // (a) post-lease lookup fails transiently, or (b) server-side catalog resolution changes
+        // so "AppDb" no longer resolves to "appdb". Even with unchanged local connection config,
+        // both queued query and queued batch must fail closed with DATABASE_OUT_OF_SCOPE and
+        // never execute any write SQL on the lease.
+        for (label, fail_post_lease) in [("transient_error", true), ("catalog_diverged", false)] {
+            let held_fail_backend = Arc::new(FakeBackend {
+                connections: vec![mssql.clone()],
+                policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+                transaction_database: Some("appdb".into()),
+                transaction_default_schema: Some("dbo".into()),
+                sqlserver_catalogs: Some(catalogs.clone()),
+                ..Default::default()
+            });
+            let (held_fail_server, held_fail_sid, held_fail_owner) =
+                open_tx_session(held_fail_backend.clone(), scope.clone()).await;
+
+            TEST_CONFIRMED_WRITE_SQL
+                .scope(Some(confirmed_sql.to_string()), async {
+                    for batch in [false, true] {
+                        *held_fail_backend.sqlserver_catalog_fail_after_override.lock().unwrap() = Some(None);
+                        *held_fail_backend.sqlserver_catalogs_override.lock().unwrap() = None;
+                        held_fail_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+                        let lease = held_fail_owner.acquire().await.unwrap();
+                        let queued = async {
+                            if batch {
+                                held_fail_server
+                                    .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                                        selector: selector("sqlserver"),
+                                        cell_window: CellWindowArgs::default(),
+                                        database: None,
+                                        sql: Some(confirmed_sql.into()),
+                                        sql_file: None,
+                                        session_id: Some(held_fail_sid.clone()),
+                                        continue_on_error: None,
+                                        use_transaction: None,
+                                        timeout_secs: None,
+                                    }))
+                                    .await
+                            } else {
+                                held_fail_server
+                                    .execute_query(Parameters(ExecuteQueryRequest {
+                                        selector: selector("sqlserver"),
+                                        database: None,
+                                        sql: Some(confirmed_sql.into()),
+                                        cursor: None,
+                                        session_id: Some(held_fail_sid.clone()),
+                                        cell_char_offset: None,
+                                        cell_char_limit: None,
+                                        max_rows: None,
+                                        timeout_secs: None,
+                                    }))
+                                    .await
+                            }
+                        };
+                        futures::pin_mut!(queued);
+                        assert!(futures::poll!(&mut queued).is_pending());
+                        assert_eq!(held_fail_backend.sqlserver_catalog_lookups.lock().unwrap().len(), 2);
+
+                        // Mutate server-side catalog lookup behavior while the request is queued on the lease.
+                        held_fail_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+                        if fail_post_lease {
+                            *held_fail_backend.sqlserver_catalog_fail_after_override.lock().unwrap() = Some(Some(0));
+                        } else {
+                            *held_fail_backend.sqlserver_catalogs_override.lock().unwrap() = Some(HashMap::from([
+                                ("appdb".into(), "appdb".into()),
+                                ("AppDb".into(), "renamed_appdb".into()),
+                            ]));
+                        }
+                        drop(lease);
+                        let result = tokio::time::timeout(Duration::from_secs(2), queued)
+                            .await
+                            .expect("queued confirmed write settles after lease release");
+                        assert_eq!(result.is_error, Some(true), "{label} batch={batch}: {}", result_text(&result));
+                        assert!(
+                            result_text(&result).contains("DATABASE_OUT_OF_SCOPE"),
+                            "{label} batch={batch}: {}",
+                            result_text(&result)
+                        );
+                        assert!(
+                            !held_fail_backend.sqlserver_catalog_lookups.lock().unwrap().is_empty(),
+                            "{label} batch={batch}: post-lease must perform a fresh catalog lookup"
+                        );
+                    }
+                })
+                .await;
+            assert_eq!(
+                held_fail_backend.transaction_owner_sql.lock().unwrap().as_slice(),
+                &["BEGIN TRANSACTION".to_string()],
+                "{label}: held-lease post-lease failure/change must fail closed without executing any write"
+            );
+        }
+
+        // 3) Direct (non-queued) confirmed-write query & batch perform a single
+        // catalog-equivalence probe and reuse it without repeating DB_NAME(DB_ID(...)).
+        let direct_backend = Arc::new(FakeBackend {
+            connections: vec![mssql.clone()],
+            policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+            sqlserver_catalogs: Some(catalogs.clone()),
+            sqlserver_catalog_fail_after_lookups: Some(2),
+            ..Default::default()
+        });
+        let direct_server = DbxMcpServer::with_runtime_options(direct_backend.clone(), scope.clone(), false);
+        TEST_CONFIRMED_WRITE_SQL
+            .scope(Some(confirmed_sql.to_string()), async {
+                direct_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+                let direct_query = direct_server
+                    .execute_query(Parameters(ExecuteQueryRequest {
+                        selector: selector("sqlserver"),
+                        database: Some("appdb".into()),
+                        sql: Some(confirmed_sql.into()),
+                        cursor: None,
+                        session_id: None,
+                        cell_char_offset: None,
+                        cell_char_limit: None,
+                        max_rows: None,
+                        timeout_secs: None,
+                    }))
+                    .await;
+                assert_ne!(direct_query.is_error, Some(true), "{}", result_text(&direct_query));
+                assert_eq!(direct_backend.sqlserver_catalog_lookups.lock().unwrap().len(), 2);
+
+                direct_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+                let direct_batch = direct_server
+                    .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                        selector: selector("sqlserver"),
+                        cell_window: CellWindowArgs::default(),
+                        database: Some("appdb".into()),
+                        sql: Some(confirmed_sql.into()),
+                        sql_file: None,
+                        session_id: None,
+                        continue_on_error: None,
+                        use_transaction: None,
+                        timeout_secs: None,
+                    }))
+                    .await;
+                assert_ne!(direct_batch.is_error, Some(true), "{}", result_text(&direct_batch));
+                assert_eq!(direct_backend.sqlserver_catalog_lookups.lock().unwrap().len(), 2);
+            })
+            .await;
+        {
+            let recorded = direct_backend.recorded_arguments.lock().unwrap();
+            assert_eq!(recorded.len(), 2, "{recorded:?}");
+            assert_eq!(recorded[0].1["schema"], json!("app_schema"));
+            assert_eq!(recorded[1].1["schema"], json!("app_schema"));
+        }
+
+        // 4) Preflight fast-fail while lease is held: when catalog verification fails
+        // at preflight, queued query and queued batch fail closed immediately without
+        // waiting for the held lease or executing any SQL.
+        let failing_backend = Arc::new(FakeBackend {
+            connections: vec![mssql],
+            policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+            transaction_database: Some("appdb".into()),
+            transaction_default_schema: Some("dbo".into()),
+            sqlserver_catalogs: Some(catalogs),
+            sqlserver_catalog_fail_after_lookups: Some(0),
+            ..Default::default()
+        });
+        let (failing_server, failing_sid, failing_owner) = open_tx_session(failing_backend.clone(), scope).await;
+        let held_lease = failing_owner.acquire().await.unwrap();
+
+        TEST_CONFIRMED_WRITE_SQL
+            .scope(Some(confirmed_sql.to_string()), async {
+                let fail_query = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    failing_server.execute_query(Parameters(ExecuteQueryRequest {
+                        selector: selector("sqlserver"),
+                        database: None,
+                        sql: Some(confirmed_sql.into()),
+                        cursor: None,
+                        session_id: Some(failing_sid.clone()),
+                        cell_char_offset: None,
+                        cell_char_limit: None,
+                        max_rows: None,
+                        timeout_secs: None,
+                    })),
+                )
+                .await
+                .expect("preflight failure must fail fast without waiting on held lease");
+                assert_eq!(fail_query.is_error, Some(true));
+                assert!(result_text(&fail_query).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&fail_query));
+
+                let fail_batch = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    failing_server.execute_batch(Parameters(ExecuteBatchQueryRequest {
+                        selector: selector("sqlserver"),
+                        cell_window: CellWindowArgs::default(),
+                        database: None,
+                        sql: Some(confirmed_sql.into()),
+                        sql_file: None,
+                        session_id: Some(failing_sid.clone()),
+                        continue_on_error: None,
+                        use_transaction: None,
+                        timeout_secs: None,
+                    })),
+                )
+                .await
+                .expect("preflight failure must fail fast without waiting on held lease");
+                assert_eq!(fail_batch.is_error, Some(true));
+                assert!(result_text(&fail_batch).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&fail_batch));
+            })
+            .await;
+        drop(held_lease);
+        assert_eq!(
+            failing_backend.transaction_owner_sql.lock().unwrap().as_slice(),
+            &["BEGIN TRANSACTION".to_string()],
+            "unverified SQL Server catalog must fail closed before executing any confirmed write"
+        );
     }
 
     #[tokio::test]

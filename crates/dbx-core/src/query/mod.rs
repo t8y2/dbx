@@ -1215,13 +1215,329 @@ pub fn try_qualify_sql_for_execution_schema(
     }
 }
 
+fn sqlserver_object_name_is_schema_explicit(name: &ObjectName) -> bool {
+    name.0.len() >= 2
+        && name.0.iter().all(|part| matches!(part, ObjectNamePart::Identifier(ident) if !ident.value.is_empty()))
+}
+
+fn sqlserver_data_type_is_schema_explicit(data_type: &sqlparser::ast::DataType) -> bool {
+    match data_type {
+        sqlparser::ast::DataType::Custom(name, modifiers) => {
+            if sqlserver_object_name_is_schema_explicit(name) {
+                return true;
+            }
+            let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
+                return false;
+            };
+            let upper = ident.value.to_ascii_uppercase();
+            // `XML(my_collection)` references a schema-scoped XML schema collection.
+            if upper == "XML" {
+                return modifiers.is_empty();
+            }
+            matches!(
+                upper.as_str(),
+                "BIGINT"
+                    | "BINARY"
+                    | "BIT"
+                    | "CHAR"
+                    | "CHARACTER"
+                    | "DATE"
+                    | "DATETIME"
+                    | "DATETIME2"
+                    | "DATETIMEOFFSET"
+                    | "DEC"
+                    | "DECIMAL"
+                    | "FLOAT"
+                    | "GEOGRAPHY"
+                    | "GEOMETRY"
+                    | "HIERARCHYID"
+                    | "IMAGE"
+                    | "INT"
+                    | "INTEGER"
+                    | "JSON"
+                    | "MONEY"
+                    | "NCHAR"
+                    | "NTEXT"
+                    | "NUMERIC"
+                    | "NVARCHAR"
+                    | "REAL"
+                    | "ROWVERSION"
+                    | "SMALLDATETIME"
+                    | "SMALLINT"
+                    | "SMALLMONEY"
+                    | "SQL_VARIANT"
+                    | "SYSNAME"
+                    | "TEXT"
+                    | "TIME"
+                    | "TIMESTAMP"
+                    | "TINYINT"
+                    | "UNIQUEIDENTIFIER"
+                    | "VARBINARY"
+                    | "VARCHAR"
+                    | "VECTOR"
+            )
+        }
+        sqlparser::ast::DataType::Table(_)
+        | sqlparser::ast::DataType::NamedTable { .. }
+        | sqlparser::ast::DataType::Array(_)
+        | sqlparser::ast::DataType::Map(_, _)
+        | sqlparser::ast::DataType::Tuple(_)
+        | sqlparser::ast::DataType::Nested(_)
+        | sqlparser::ast::DataType::Struct(_, _) => false,
+        _ => true,
+    }
+}
+
+/// Parses a T-SQL multipart object name inside a metadata string literal
+/// (for example `OBJECT_ID('[app_schema].[foo.bar]')`) while respecting
+/// `[...]` (`]]`-escaped) and `"..."` (`""`-escaped) delimited identifiers,
+/// splitting ONLY on top-level unquoted `.` separators.
+///
+/// Returns the unescaped identifier segments (`1..=4` parts), or `None` on
+/// empty input, omitted components (`AppDb..invoices`, `[AppDb]..[foo.bar]`),
+/// unbalanced quotes or brackets, malformed trailing tokens (`[a]b.c`), or
+/// more than 4 parts.
+pub fn parse_sqlserver_multipart_object_name(raw: &str) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars().peekable();
+    let mut parts = Vec::with_capacity(4);
+
+    loop {
+        while chars.peek().is_some_and(|ch| ch.is_whitespace()) {
+            chars.next();
+        }
+        let Some(&first) = chars.peek() else {
+            // Trailing dot with empty final segment (e.g. `app_schema.`).
+            return None;
+        };
+        if first == '.' {
+            // Leading or consecutive dot (e.g. `..invoices`, `AppDb..invoices`).
+            return None;
+        }
+        let part = if first == '[' || first == '"' {
+            let close = if first == '[' { ']' } else { '"' };
+            chars.next();
+            let mut value = String::new();
+            let mut closed = false;
+            while let Some(ch) = chars.next() {
+                if ch == close {
+                    if chars.peek() == Some(&close) {
+                        chars.next();
+                        value.push(close);
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    value.push(ch);
+                }
+            }
+            if !closed || value.trim().is_empty() {
+                return None;
+            }
+            value
+        } else {
+            let mut value = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch == '.' {
+                    break;
+                }
+                if matches!(ch, '[' | ']' | '"' | ';') || ch.is_control() {
+                    return None;
+                }
+                value.push(ch);
+                chars.next();
+            }
+            let trimmed_part = value.trim();
+            if trimmed_part.is_empty() {
+                return None;
+            }
+            trimmed_part.to_string()
+        };
+        parts.push(part);
+        if parts.len() > 4 {
+            return None;
+        }
+        while chars.peek().is_some_and(|ch| ch.is_whitespace()) {
+            chars.next();
+        }
+        match chars.peek() {
+            None => break,
+            Some('.') => {
+                chars.next();
+            }
+            Some(_) => return None,
+        }
+    }
+
+    Some(parts)
+}
+
+/// Returns `true` iff `raw` parses cleanly into 2..=4 T-SQL identifier parts
+/// (so schema and object components are both explicitly present and non-empty),
+/// failing closed on 1-part names (including `[foo.bar]` or `"foo.bar"`),
+/// omitted components (`AppDb..invoices`, `[AppDb]..[foo.bar]`), unbalanced
+/// quotes or brackets, and malformed trailing tokens (`[a]b.c`).
+fn sqlserver_string_literal_is_schema_explicit(raw: &str) -> bool {
+    parse_sqlserver_multipart_object_name(raw).is_some_and(|parts| (2..=4).contains(&parts.len()))
+}
+
+fn sqlserver_unqualified_metadata_lookup_name(expr: &sqlparser::ast::Expr) -> Option<String> {
+    let sqlparser::ast::Expr::Function(sqlparser::ast::Function {
+        name,
+        args: sqlparser::ast::FunctionArguments::List(args),
+        ..
+    }) = expr
+    else {
+        return None;
+    };
+    let [part] = name.0.as_slice() else {
+        return None;
+    };
+    let ident = part.as_ident().filter(|ident| ident.quote_style.is_none())?;
+    let upper = ident.value.to_ascii_uppercase();
+    if !matches!(upper.as_str(), "OBJECT_ID" | "COL_LENGTH" | "TYPE_ID" | "IDENT_CURRENT" | "IDENT_SEED" | "IDENT_INCR")
+    {
+        return None;
+    }
+    let has_schema_qualified_literal = matches!(
+        args.args.first(),
+        Some(sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(
+            sqlparser::ast::Expr::Value(value),
+        ))) if matches!(
+            &value.value,
+            sqlparser::ast::Value::SingleQuotedString(name)
+                | sqlparser::ast::Value::NationalStringLiteral(name)
+                if sqlserver_string_literal_is_schema_explicit(name)
+        )
+    );
+    (!has_schema_qualified_literal).then_some(upper)
+}
+
+fn sqlserver_ddl_expr_is_schema_explicit(expr: &sqlparser::ast::Expr) -> bool {
+    struct DdlExprCheck {
+        unsupported: bool,
+    }
+    impl Visitor for DdlExprCheck {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, _query: &sqlparser::ast::Query) -> ControlFlow<Self::Break> {
+            self.unsupported = true;
+            ControlFlow::Break(())
+        }
+
+        fn post_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+            if !sqlserver_object_name_is_schema_explicit(relation) {
+                self.unsupported = true;
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &sqlparser::ast::Expr) -> ControlFlow<Self::Break> {
+            if sqlserver_unqualified_metadata_lookup_name(expr).is_some() {
+                self.unsupported = true;
+                return ControlFlow::Break(());
+            }
+            match expr {
+                sqlparser::ast::Expr::Cast { data_type, .. } if !sqlserver_data_type_is_schema_explicit(data_type) => {
+                    self.unsupported = true;
+                    ControlFlow::Break(())
+                }
+                sqlparser::ast::Expr::Convert { data_type: Some(data_type), .. }
+                    if !sqlserver_data_type_is_schema_explicit(data_type) =>
+                {
+                    self.unsupported = true;
+                    ControlFlow::Break(())
+                }
+                _ => ControlFlow::Continue(()),
+            }
+        }
+    }
+    let mut check = DdlExprCheck { unsupported: false };
+    let _ = expr.visit(&mut check);
+    !check.unsupported
+}
+
+fn sqlserver_column_option_is_schema_explicit(option: &sqlparser::ast::ColumnOption) -> bool {
+    match option {
+        sqlparser::ast::ColumnOption::Null
+        | sqlparser::ast::ColumnOption::NotNull
+        | sqlparser::ast::ColumnOption::PrimaryKey(_)
+        | sqlparser::ast::ColumnOption::Unique(_)
+        | sqlparser::ast::ColumnOption::Identity(_)
+        | sqlparser::ast::ColumnOption::Collation(_) => true,
+        sqlparser::ast::ColumnOption::ForeignKey(fk) => sqlserver_object_name_is_schema_explicit(&fk.foreign_table),
+        sqlparser::ast::ColumnOption::Check(check) => sqlserver_ddl_expr_is_schema_explicit(&check.expr),
+        sqlparser::ast::ColumnOption::Default(expr) => sqlserver_ddl_expr_is_schema_explicit(expr),
+        sqlparser::ast::ColumnOption::Generated { generation_expr, sequence_options: None, .. } => {
+            generation_expr.as_ref().is_some_and(sqlserver_ddl_expr_is_schema_explicit)
+        }
+        _ => false,
+    }
+}
+
+fn sqlserver_column_def_is_schema_explicit(column_def: &sqlparser::ast::ColumnDef) -> bool {
+    sqlserver_data_type_is_schema_explicit(&column_def.data_type)
+        && column_def.options.iter().all(|opt| sqlserver_column_option_is_schema_explicit(&opt.option))
+}
+
+fn sqlserver_table_constraint_is_schema_explicit(constraint: &sqlparser::ast::TableConstraint) -> bool {
+    match constraint {
+        sqlparser::ast::TableConstraint::PrimaryKey(_) | sqlparser::ast::TableConstraint::Unique(_) => true,
+        sqlparser::ast::TableConstraint::ForeignKey(fk) => sqlserver_object_name_is_schema_explicit(&fk.foreign_table),
+        sqlparser::ast::TableConstraint::Check(check) => sqlserver_ddl_expr_is_schema_explicit(&check.expr),
+        _ => false,
+    }
+}
+
+fn sqlserver_alter_table_operation_is_schema_explicit(operation: &sqlparser::ast::AlterTableOperation) -> bool {
+    match operation {
+        sqlparser::ast::AlterTableOperation::AddColumn { column_def, column_position: None, .. } => {
+            sqlserver_column_def_is_schema_explicit(column_def)
+        }
+        sqlparser::ast::AlterTableOperation::AddConstraint { constraint, .. } => {
+            sqlserver_table_constraint_is_schema_explicit(constraint)
+        }
+        sqlparser::ast::AlterTableOperation::DropColumn { .. }
+        | sqlparser::ast::AlterTableOperation::DropConstraint { .. }
+        | sqlparser::ast::AlterTableOperation::RenameColumn { .. }
+        | sqlparser::ast::AlterTableOperation::RenameConstraint { .. }
+        | sqlparser::ast::AlterTableOperation::ValidateConstraint { .. } => true,
+        sqlparser::ast::AlterTableOperation::AlterColumn { op, .. } => match op {
+            sqlparser::ast::AlterColumnOperation::SetNotNull
+            | sqlparser::ast::AlterColumnOperation::DropNotNull
+            | sqlparser::ast::AlterColumnOperation::DropDefault => true,
+            sqlparser::ast::AlterColumnOperation::SetDefault { value } => sqlserver_ddl_expr_is_schema_explicit(value),
+            sqlparser::ast::AlterColumnOperation::SetDataType { data_type, using, .. } => {
+                sqlserver_data_type_is_schema_explicit(data_type)
+                    && using.as_ref().is_none_or(sqlserver_ddl_expr_is_schema_explicit)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn sqlserver_non_dml_statement_is_schema_explicit(statement: &Statement) -> bool {
     let Statement::AlterTable(alter) = statement else {
         return false;
     };
-    if alter.name.0.len() < 2 {
+    if !sqlserver_object_name_is_schema_explicit(&alter.name)
+        || alter.location.is_some()
+        || alter.on_cluster.is_some()
+        || alter.table_type.is_some()
+        || alter.operations.is_empty()
+    {
         return false;
     }
+    if !alter.operations.iter().all(sqlserver_alter_table_operation_is_schema_explicit) {
+        return false;
+    }
+    // Defense in depth: verify every relation reached by sqlparser's Visitor as well.
     struct UnqualifiedRelationCheck {
         found_unqualified: bool,
     }
@@ -1229,7 +1545,7 @@ fn sqlserver_non_dml_statement_is_schema_explicit(statement: &Statement) -> bool
         type Break = ();
 
         fn post_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
-            if relation.0.len() < 2 {
+            if !sqlserver_object_name_is_schema_explicit(relation) {
                 self.found_unqualified = true;
                 return ControlFlow::Break(());
             }
@@ -1872,43 +2188,12 @@ impl StrictLexicalSchemaQualifier<'_> {
                 if self.query_depth > 0 || self.db_type != DatabaseType::SqlServer {
                     return ControlFlow::Continue(());
                 }
-                let sqlparser::ast::Expr::Function(sqlparser::ast::Function {
-                    name,
-                    args: sqlparser::ast::FunctionArguments::List(args),
-                    ..
-                }) = expr
-                else {
-                    return ControlFlow::Continue(());
-                };
-                let [part] = name.0.as_slice() else {
-                    return ControlFlow::Continue(());
-                };
-                let Some(ident) = part.as_ident().filter(|ident| ident.quote_style.is_none()) else {
-                    return ControlFlow::Continue(());
-                };
-                if !matches!(ident.value.to_ascii_uppercase().as_str(), "OBJECT_ID" | "COL_LENGTH") {
-                    return ControlFlow::Continue(());
+                if let Some(func_name) = sqlserver_unqualified_metadata_lookup_name(expr) {
+                    self.unsupported_reason =
+                        Some(format!("unqualified {func_name}() metadata lookup depends on the login default schema"));
+                    return ControlFlow::Break(());
                 }
-                match args.args.first() {
-                    Some(sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(
-                        sqlparser::ast::Expr::Value(value),
-                    ))) if matches!(
-                        &value.value,
-                        sqlparser::ast::Value::SingleQuotedString(name)
-                            | sqlparser::ast::Value::NationalStringLiteral(name)
-                            if name.contains('.')
-                    ) =>
-                    {
-                        ControlFlow::Continue(())
-                    }
-                    _ => {
-                        self.unsupported_reason = Some(format!(
-                            "unqualified {}() metadata lookup depends on the login default schema",
-                            ident.value.to_ascii_uppercase()
-                        ));
-                        ControlFlow::Break(())
-                    }
-                }
+                ControlFlow::Continue(())
             }
         }
         let mut scanner = OwnedOutermostQueryCollector {
@@ -16830,6 +17115,157 @@ done
             ),
             SqlExecutionSchemaOutcome::Unsupported { .. }
         ));
+        // Foreign key references in ALTER TABLE (column-level and table-level) are
+        // not visited by sqlparser's `post_visit_relation`; unqualified targets must
+        // fail closed while schema-qualified targets remain accepted.
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES other(id)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES app_schema.other(id)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES app_schema.other(id)".to_string()
+            )
+        );
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD CONSTRAINT fk_cid FOREIGN KEY (cid) REFERENCES other(id)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD CONSTRAINT fk_cid FOREIGN KEY (cid) REFERENCES app_schema.other(id)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "ALTER TABLE app_schema.invoices ADD CONSTRAINT fk_cid FOREIGN KEY (cid) REFERENCES app_schema.other(id)"
+                    .to_string()
+            )
+        );
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD cid INT REFERENCES [AppDb]..[other](id)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        // Unqualified user-defined types and default/check metadata lookups fail closed,
+        // while built-in SQL Server types and schema-qualified types/lookups pass.
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD code my_udt",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD code app_schema.my_udt",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "ALTER TABLE app_schema.invoices ADD code app_schema.my_udt".to_string()
+            )
+        );
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD created_at DATETIME2 DEFAULT GETDATE()",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "ALTER TABLE app_schema.invoices ADD created_at DATETIME2 DEFAULT GETDATE()".to_string()
+            )
+        );
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD obj_id INT DEFAULT OBJECT_ID('invoices')",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        assert_eq!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD obj_id INT DEFAULT OBJECT_ID('app_schema.invoices')",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Qualified(
+                "ALTER TABLE app_schema.invoices ADD obj_id INT DEFAULT OBJECT_ID('app_schema.invoices')".to_string()
+            )
+        );
+        assert!(matches!(
+            try_qualify_sql_for_execution_schema(
+                DatabaseType::SqlServer,
+                "ALTER TABLE app_schema.invoices ADD CONSTRAINT ck_ref CHECK (OBJECT_ID('other') IS NOT NULL)",
+                Some("app_schema")
+            ),
+            SqlExecutionSchemaOutcome::Unsupported { .. }
+        ));
+        // Delimiter-aware T-SQL metadata string literal parsing: dots inside `[...]`
+        // or `"..."` do not make a 1-part object name schema-explicit, and unbalanced
+        // delimiters, trailing tokens, or omitted-schema segments fail closed.
+        for unqualified_meta in [
+            "SELECT OBJECT_ID(N'[foo.bar]')",
+            "SELECT OBJECT_ID('[foo.bar]')",
+            "SELECT OBJECT_ID('\"foo.bar\"')",
+            "SELECT OBJECT_ID('[foo]]bar.baz]')",
+            "SELECT OBJECT_ID('[foo.bar')",
+            "SELECT OBJECT_ID('\"foo.bar')",
+            "SELECT OBJECT_ID('[a]b.c')",
+            "SELECT OBJECT_ID('[foo] bar')",
+            "SELECT OBJECT_ID('\"foo\" bar')",
+            "SELECT OBJECT_ID('foo[bar]')",
+            "SELECT OBJECT_ID('foo;bar')",
+            "SELECT OBJECT_ID('my table')",
+            "SELECT OBJECT_ID('[AppDb]..[foo.bar]')",
+            "SELECT OBJECT_ID('AppDb..invoices')",
+            "SELECT OBJECT_ID('app_schema.')",
+            "SELECT COL_LENGTH('[foo.bar]', 'id')",
+            "SELECT TYPE_ID('[foo.bar]')",
+            "SELECT IDENT_CURRENT('[foo.bar]')",
+            "ALTER TABLE app_schema.invoices ADD obj_id INT DEFAULT OBJECT_ID('[foo.bar]')",
+        ] {
+            assert!(
+                matches!(
+                    try_qualify_sql_for_execution_schema(DatabaseType::SqlServer, unqualified_meta, Some("app_schema")),
+                    SqlExecutionSchemaOutcome::Unsupported { .. }
+                ),
+                "expected Unsupported for unqualified T-SQL metadata literal: {unqualified_meta}"
+            );
+        }
+        for qualified_meta in [
+            "SELECT OBJECT_ID('[app_schema].[foo.bar]')",
+            "SELECT OBJECT_ID('\"app_schema\".\"foo.bar\"')",
+            "SELECT OBJECT_ID('[app]]schema].[foo.bar]')",
+            "SELECT OBJECT_ID('[AppDb].[app_schema].[foo.bar]')",
+            "SELECT OBJECT_ID('app_schema.my table')",
+            "SELECT COL_LENGTH('[app_schema].[foo.bar]', 'id')",
+            "ALTER TABLE app_schema.invoices ADD obj_id INT DEFAULT OBJECT_ID('[app_schema].[foo.bar]')",
+        ] {
+            assert_eq!(
+                try_qualify_sql_for_execution_schema(DatabaseType::SqlServer, qualified_meta, Some("app_schema")),
+                SqlExecutionSchemaOutcome::Qualified(qualified_meta.to_string()),
+                "expected Qualified for schema-explicit T-SQL metadata literal: {qualified_meta}"
+            );
+        }
         assert!(matches!(
             try_qualify_sql_for_execution_schema(
                 DatabaseType::SqlServer,

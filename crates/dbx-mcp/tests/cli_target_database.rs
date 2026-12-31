@@ -302,6 +302,18 @@ impl DbxBackend for RecordingMultiDbBackend {
         })
     }
 
+    async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
+        let database = body.get("database").and_then(Value::as_str).unwrap_or_default().to_string();
+        let sql = body.get("sql").and_then(Value::as_str).unwrap_or_default().to_string();
+        self.calls.lock().unwrap().push(RecordedCall {
+            kind: format!("bridge:{path}"),
+            database,
+            schema: None,
+            detail: sql,
+        });
+        Ok(())
+    }
+
     async fn resolve_sqlserver_catalog_name(
         &self,
         _connection: &ConnectionConfig,
@@ -393,7 +405,7 @@ where
 }
 
 #[tokio::test]
-async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_protocols() {
+async fn cli_multidb_context_preserves_target_sessions_confirmed_writes_and_protocols() {
     let dir = tempdir().expect("tempdir");
     let db_path = dir.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
@@ -594,8 +606,11 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
     .await;
     backend.take_calls();
 
-    // 3. Confirmed SQL writes on MySQL: nominal AND database-qualified writes stay bound to Target.
-    let confirmed_unqualified = "UPDATE invoices SET status = 'VOID' WHERE id = 1".to_string();
+    // 3. Confirmed SQL writes on MySQL: nominal execution catalog stays bound to
+    // Target (omitted database resolves to Target; explicit non-Target database
+    // and sessions pinned to non-Target context databases are rejected before
+    // execution), while pure reads on context databases remain allowed.
+    let confirmed_unqualified = "UPDATE invoices SET status = 'VOID' WHERE id = 1";
     let mysql_write_opts = CliAgentRunOptions {
         connection_id: "mysql-shared".into(),
         connection_name: "Shared MySQL".into(),
@@ -605,7 +620,7 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         agent_mode: true,
         allow_writes: true,
         allow_dangerous: false,
-        confirmed_write_sql: Some(confirmed_unqualified.clone()),
+        confirmed_write_sql: Some(confirmed_unqualified.to_string()),
         mcp_server_command: None,
         plugin_enabled_tools: Vec::new(),
     };
@@ -621,8 +636,18 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         assert_ne!(ok_write.is_error, Some(true), "{}", result_text(&ok_write));
         assert!(result_text(&ok_write).contains("db=dev_orders;"));
 
-        // Explicit non-target nominal database is rejected on both execute_query and execute_batch.
-        for non_target in ["dev_users", "prod_billing"] {
+        let ok_batch = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_batch").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "sql": confirmed_unqualified
+            }))))
+            .await
+            .expect("target batch write");
+        assert_ne!(ok_batch.is_error, Some(true), "{}", result_text(&ok_batch));
+        assert!(result_text(&ok_batch).contains("db=dev_orders;"));
+
+        // Explicit non-Target nominal database is rejected before execution on both query and batch.
+        for non_target in ["dev_users", "prod_billing", "DEV_ORDERS"] {
             let blocked_query = peer
                 .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
                     "connection_id": "mysql-shared",
@@ -631,7 +656,7 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
                 }))))
                 .await
                 .expect("nominal non-target write");
-            assert_eq!(blocked_query.is_error, Some(true));
+            assert_eq!(blocked_query.is_error, Some(true), "must reject nominal write on {non_target}");
             assert!(result_text(&blocked_query).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&blocked_query));
 
             let blocked_batch = peer
@@ -642,11 +667,11 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
                 }))))
                 .await
                 .expect("nominal non-target batch write");
-            assert_eq!(blocked_batch.is_error, Some(true));
+            assert_eq!(blocked_batch.is_error, Some(true), "must reject nominal batch write on {non_target}");
             assert!(result_text(&blocked_batch).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&blocked_batch));
         }
 
-        // Pure reads on context DB "dev_users" remain allowed during the same run.
+        // Pure reads on context DB "dev_users" remain allowed (both stateless and via pinned session).
         let ctx_read = peer
             .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
                 "connection_id": "mysql-shared",
@@ -657,145 +682,89 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
             .expect("context read");
         assert_ne!(ctx_read.is_error, Some(true), "{}", result_text(&ctx_read));
         assert!(result_text(&ctx_read).contains("db=dev_users;"));
-    })
-    .await;
 
-    // Database-qualified writes targeting a non-Target database (both selected context DB "dev_users"
-    // and unselected "prod_billing"), plus conservative cross-DB confirmed writes that write Target
-    // while reading another database, are rejected even when nominal database is Target "dev_orders".
-    for qualified_non_target in [
-        "UPDATE dev_users.invoices SET status = 'VOID' WHERE id = 1",
-        "INSERT INTO prod_billing.audit (id) VALUES (1)",
-        "INSERT INTO dev_orders.invoices SELECT * FROM dev_users.invoices",
-    ] {
-        let opts =
-            CliAgentRunOptions { confirmed_write_sql: Some(qualified_non_target.into()), ..mysql_write_opts.clone() };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&opts), |peer| async move {
-            let blocked_query = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "mysql-shared",
-                    "sql": qualified_non_target
-                }))))
-                .await
-                .expect("qualified non-target query");
-            assert_eq!(blocked_query.is_error, Some(true), "must reject: {qualified_non_target}");
-            assert!(result_text(&blocked_query).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&blocked_query));
-
-            let blocked_batch = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_batch").with_arguments(json_obj(json!({
-                    "connection_id": "mysql-shared",
-                    "sql": qualified_non_target
-                }))))
-                .await
-                .expect("qualified non-target batch");
-            assert_eq!(blocked_batch.is_error, Some(true), "batch must reject: {qualified_non_target}");
-            assert!(result_text(&blocked_batch).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&blocked_batch));
-        })
-        .await;
-    }
-
-    // Qualified write targeting Target itself ("dev_orders.invoices") succeeds,
-    // while differing case ("DEV_ORDERS.invoices") is rejected on MySQL (exact match).
-    let qualified_target = "UPDATE dev_orders.invoices SET status = 'VOID' WHERE id = 1";
-    let qualified_target_opts =
-        CliAgentRunOptions { confirmed_write_sql: Some(qualified_target.into()), ..mysql_write_opts.clone() };
-    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&qualified_target_opts), |peer| async move {
-        let allowed = peer
-            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+        let open_ctx = peer
+            .call_tool(CallToolRequestParams::new("dbx_open_session").with_arguments(json_obj(json!({
                 "connection_id": "mysql-shared",
-                "sql": qualified_target
+                "database": "dev_users"
             }))))
             .await
-            .expect("qualified target write");
-        assert_ne!(allowed.is_error, Some(true), "{}", result_text(&allowed));
-        assert!(result_text(&allowed).contains("db=dev_orders;"));
-    })
-    .await;
+            .expect("open context session during confirmed write");
+        assert_ne!(open_ctx.is_error, Some(true), "{}", result_text(&open_ctx));
+        let ctx_sid = extract_session_id(&open_ctx);
 
-    let qualified_upper = "UPDATE DEV_ORDERS.invoices SET status = 'VOID' WHERE id = 1";
-    let qualified_upper_opts =
-        CliAgentRunOptions { confirmed_write_sql: Some(qualified_upper.into()), ..mysql_write_opts.clone() };
-    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&qualified_upper_opts), |peer| async move {
-        let rejected = peer
+        let ctx_session_read = peer
             .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
                 "connection_id": "mysql-shared",
-                "sql": qualified_upper
+                "session_id": ctx_sid,
+                "sql": "SELECT 2"
             }))))
             .await
-            .expect("mysql uppercase db write");
-        assert_eq!(rejected.is_error, Some(true));
-        assert!(result_text(&rejected).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&rejected));
+            .expect("pinned context session read");
+        assert_ne!(ctx_session_read.is_error, Some(true), "{}", result_text(&ctx_session_read));
+        assert!(result_text(&ctx_session_read).contains("db=dev_users;"));
+
+        // Confirmed writes routed through a session pinned to a non-Target context DB
+        // must be rejected on both execute_query and execute_batch before execution.
+        let blocked_session_query = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "session_id": ctx_sid,
+                "sql": confirmed_unqualified
+            }))))
+            .await
+            .expect("pinned context session confirmed write");
+        assert_eq!(blocked_session_query.is_error, Some(true));
+        assert!(
+            result_text(&blocked_session_query).contains("DATABASE_OUT_OF_SCOPE"),
+            "{}",
+            result_text(&blocked_session_query)
+        );
+
+        let blocked_session_batch = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_batch").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "session_id": ctx_sid,
+                "sql": confirmed_unqualified
+            }))))
+            .await
+            .expect("pinned context session confirmed batch write");
+        assert_eq!(blocked_session_batch.is_error, Some(true));
+        assert!(
+            result_text(&blocked_session_batch).contains("DATABASE_OUT_OF_SCOPE"),
+            "{}",
+            result_text(&blocked_session_batch)
+        );
+
+        // Database-switching statements (USE) are blocked on pinned sessions while a
+        // confirmed write is bound to Target.
+        let open_target = peer
+            .call_tool(CallToolRequestParams::new("dbx_open_session").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "database": "dev_orders"
+            }))))
+            .await
+            .expect("open target session");
+        assert_ne!(open_target.is_error, Some(true), "{}", result_text(&open_target));
+        let target_sid = extract_session_id(&open_target);
+        let blocked_use = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "session_id": target_sid,
+                "sql": "USE dev_users"
+            }))))
+            .await
+            .expect("USE switch during confirmed write");
+        assert_eq!(blocked_use.is_error, Some(true));
+        assert!(result_text(&blocked_use).contains("SQL_BLOCKED"), "{}", result_text(&blocked_use));
     })
     .await;
-
-    // MySQL modifier / multi-table UPDATE / CREATE SCHEMA cross-DB bypasses fail closed,
-    // while valid Target-only modifier / multi-table / TEMP TABLE / Postgres CREATE SCHEMA succeed.
-    storage
-        .save_mcp_global_policy(&McpGlobalPolicy { allow_dangerous_sql: true, ..McpGlobalPolicy::default() })
-        .await
-        .expect("enable dangerous sql for DDL target checks");
-    for disallowed_mysql_sql in [
-        "UPDATE LOW_PRIORITY IGNORE dev_users.invoices SET status = 'VOID'",
-        "UPDATE dev_orders.invoices i, dev_users.accounts a SET i.status = 'VOID', a.balance = 0",
-        "CREATE SCHEMA dev_users",
-    ] {
-        let opts = CliAgentRunOptions {
-            allow_dangerous: true,
-            confirmed_write_sql: Some(disallowed_mysql_sql.into()),
-            ..mysql_write_opts.clone()
-        };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&opts), |peer| async move {
-            let rejected = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "mysql-shared",
-                    "sql": disallowed_mysql_sql
-                }))))
-                .await
-                .expect("disallowed mysql confirmed write");
-            assert_eq!(rejected.is_error, Some(true), "{disallowed_mysql_sql}: {}", result_text(&rejected));
-            assert!(result_text(&rejected).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&rejected));
-        })
-        .await;
-    }
-    for allowed_mysql_sql in [
-        "UPDATE LOW_PRIORITY IGNORE invoices SET status = 'VOID'",
-        "UPDATE dev_orders.invoices i, dev_orders.audit a SET i.status = 'VOID', a.updated = 1",
-    ] {
-        let opts =
-            CliAgentRunOptions { confirmed_write_sql: Some(allowed_mysql_sql.into()), ..mysql_write_opts.clone() };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&opts), |peer| async move {
-            let ok = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "mysql-shared",
-                    "sql": allowed_mysql_sql
-                }))))
-                .await
-                .expect("allowed mysql confirmed write");
-            assert_ne!(ok.is_error, Some(true), "{allowed_mysql_sql}: {}", result_text(&ok));
-        })
-        .await;
-    }
-    for allowed_pg_ddl in ["CREATE TEMP TABLE staging_ids (id INT)", "CREATE SCHEMA IF NOT EXISTS app_schema"] {
-        let pg_ddl_opts = CliAgentRunOptions {
-            allow_writes: true,
-            allow_dangerous: true,
-            confirmed_write_sql: Some(allowed_pg_ddl.into()),
-            ..pg_read_opts.clone()
-        };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&pg_ddl_opts), |peer| async move {
-            let ok = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "pg-shared",
-                    "sql": allowed_pg_ddl
-                }))))
-                .await
-                .expect("allowed pg DDL confirmed write");
-            assert_ne!(ok.is_error, Some(true), "{allowed_pg_ddl}: {}", result_text(&ok));
-        })
-        .await;
-    }
-    storage.save_mcp_global_policy(&McpGlobalPolicy::default()).await.expect("reset default policy");
-    backend.take_calls();
+    let mysql_calls = backend.take_calls();
+    assert_eq!(mysql_calls.len(), 4);
+    assert_eq!(mysql_calls[0].database, "dev_orders");
+    assert_eq!(mysql_calls[1].database, "dev_orders");
+    assert_eq!(mysql_calls[2].database, "dev_users");
+    assert_eq!(mysql_calls[3].database, "dev_users");
 
     // 4. Persisted DatabaseScope::Selected for SQL, Redis, and MongoDB.
     let redis_opts = CliAgentRunOptions {
@@ -900,11 +869,11 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
     })
     .await;
 
-    // 5. SQL Server collation-aware Target matching: case-insensitive vs case-sensitive instances.
+    // 5. SQL Server collation-aware Target schema matching: case-insensitive vs case-sensitive instances.
     let _ = backend.take_calls();
     storage.save_mcp_global_policy(&McpGlobalPolicy::default()).await.expect("reset default policy");
-    let mssql_write_sql = "UPDATE [APPDB].[dbo].[invoices] SET status = 'VOID' WHERE id = 1".to_string();
-    let mssql_ci_opts = CliAgentRunOptions {
+    let mssql_write_sql = "UPDATE invoices SET status = 'VOID' WHERE id = 1";
+    let mssql_opts = CliAgentRunOptions {
         connection_id: "mssql-shared".into(),
         connection_name: "Shared SQL Server".into(),
         database: "appdb".into(),
@@ -913,7 +882,7 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         agent_mode: true,
         allow_writes: true,
         allow_dangerous: false,
-        confirmed_write_sql: Some(mssql_write_sql.clone()),
+        confirmed_write_sql: Some(mssql_write_sql.to_string()),
         mcp_server_command: None,
         plugin_enabled_tools: Vec::new(),
     };
@@ -924,7 +893,7 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         ("APPDB".into(), "AppDb".into()),
         ("OtherDb".into(), "OtherDb".into()),
     ])));
-    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&mssql_ci_opts), |peer| async move {
+    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&mssql_opts), |peer| async move {
         let list_ci = peer
             .call_tool(CallToolRequestParams::new("dbx_list_tables").with_arguments(json_obj(json!({
                 "connection_id": "mssql-shared",
@@ -934,6 +903,25 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
             .expect("mssql CI list_tables");
         assert_ne!(list_ci.is_error, Some(true), "{}", result_text(&list_ci));
 
+        let list_other = peer
+            .call_tool(CallToolRequestParams::new("dbx_list_tables").with_arguments(json_obj(json!({
+                "connection_id": "mssql-shared",
+                "database": "OtherDb"
+            }))))
+            .await
+            .expect("mssql CI OtherDb list_tables");
+        assert_ne!(list_other.is_error, Some(true), "{}", result_text(&list_other));
+
+        let write_omitted = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                "connection_id": "mssql-shared",
+                "sql": mssql_write_sql
+            }))))
+            .await
+            .expect("mssql omitted-db confirmed write");
+        assert_ne!(write_omitted.is_error, Some(true), "{}", result_text(&write_omitted));
+        assert!(result_text(&write_omitted).contains("db=appdb;schema=app_schema"));
+
         let write_ci = peer
             .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
                 "connection_id": "mssql-shared",
@@ -941,118 +929,41 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
                 "sql": mssql_write_sql
             }))))
             .await
-            .expect("mssql CI qualified write");
+            .expect("mssql CI target-equivalent confirmed write");
         assert_ne!(write_ci.is_error, Some(true), "{}", result_text(&write_ci));
         assert!(result_text(&write_ci).contains("db=AppDb;schema=app_schema"));
+
+        let blocked_ci_other = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                "connection_id": "mssql-shared",
+                "database": "OtherDb",
+                "sql": mssql_write_sql
+            }))))
+            .await
+            .expect("mssql CI non-target nominal write");
+        assert_eq!(blocked_ci_other.is_error, Some(true));
+        assert!(result_text(&blocked_ci_other).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&blocked_ci_other));
     })
     .await;
     let ci_calls = backend.take_calls();
-    assert_eq!(ci_calls.len(), 2);
+    assert_eq!(ci_calls.len(), 4);
     assert_eq!(ci_calls[0].kind, "list_tables");
     assert_eq!(ci_calls[0].schema.as_deref(), Some("app_schema"));
-    assert_eq!(ci_calls[1].kind, "execute_query");
-
-    // Local omitted-schema and schema-qualified writes on Target succeed under safe-write policy.
-    for allowed_local_sql in [
-        "UPDATE AppDb..invoices SET status = 'VOID' WHERE id = 1",
-        "UPDATE [AppDb]..[invoices] SET status = 'VOID' WHERE id = 1",
-        "UPDATE dbo.invoices SET status = 'VOID' WHERE id = 1",
-    ] {
-        let local_opts =
-            CliAgentRunOptions { confirmed_write_sql: Some(allowed_local_sql.into()), ..mssql_ci_opts.clone() };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&local_opts), |peer| async move {
-            let ok = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "mssql-shared",
-                    "database": "AppDb",
-                    "sql": allowed_local_sql
-                }))))
-                .await
-                .expect("mssql local omitted-component write");
-            assert_ne!(ok.is_error, Some(true), "{allowed_local_sql}: {}", result_text(&ok));
-        })
-        .await;
-    }
-    assert_eq!(backend.take_calls().len(), 3);
-
-    // Local omitted FROM/INTO, TOP, MERGE, CREATE SCHEMA, and leading-dot `..invoices`
-    // writes pass Target database scope checks (never DATABASE_OUT_OF_SCOPE); enable
-    // allow_dangerous_sql to exercise full execution through high-risk SQL policy.
-    storage
-        .save_mcp_global_policy(&McpGlobalPolicy { allow_dangerous_sql: true, ..McpGlobalPolicy::default() })
-        .await
-        .expect("allow high-risk sql");
-    for allowed_high_risk_local_sql in [
-        "DELETE invoices WHERE invoice_id = 'INV-9001'",
-        "INSERT invoices (invoice_id) VALUES ('INV-9002')",
-        "UPDATE TOP (10) invoices SET status = 'VOID'",
-        "MERGE invoices AS t USING source_tbl AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
-        "CREATE SCHEMA app_schema",
-        "UPDATE ..invoices SET status = 'VOID' WHERE id = 1",
-    ] {
-        let local_opts = CliAgentRunOptions {
-            allow_dangerous: true,
-            confirmed_write_sql: Some(allowed_high_risk_local_sql.into()),
-            ..mssql_ci_opts.clone()
-        };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&local_opts), |peer| async move {
-            let ok = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "mssql-shared",
-                    "database": "AppDb",
-                    "sql": allowed_high_risk_local_sql
-                }))))
-                .await
-                .expect("mssql local high-risk target write");
-            assert_ne!(ok.is_error, Some(true), "{allowed_high_risk_local_sql}: {}", result_text(&ok));
-        })
-        .await;
-    }
-    assert_eq!(backend.take_calls().len(), 6);
-    storage.save_mcp_global_policy(&McpGlobalPolicy::default()).await.expect("reset default policy");
-
-    // Four-part SQL Server linked-server writes (including omitted-component
-    // T-SQL forms) and non-Target omitted-schema writes must be rejected.
-    for disallowed_sql in [
-        "UPDATE [LinkedProd].[AppDb].[dbo].[invoices] SET status = 'VOID' WHERE id = 1",
-        "UPDATE LinkedProd.appdb.dbo.invoices SET status = 'VOID' WHERE id = 1",
-        "UPDATE LinkedProd.AppDb..invoices SET status = 'VOID' WHERE id = 1",
-        "UPDATE [LinkedProd].[AppDb]..[invoices] SET status = 'VOID' WHERE id = 1",
-        "UPDATE LinkedProd..dbo.invoices SET status = 'VOID' WHERE id = 1",
-        "UPDATE LinkedProd...invoices SET status = 'VOID' WHERE id = 1",
-        "UPDATE OtherDb..invoices SET status = 'VOID' WHERE id = 1",
-        "UPDATE [OtherDb]..[invoices] SET status = 'VOID' WHERE id = 1",
-        "UPDATE TOP (10) OtherDb..invoices SET status = 'VOID'",
-        "UPDATE TOP 10 [OtherDb].[dbo].[invoices] SET status = 'VOID'",
-        "MERGE OtherDb..invoices AS t USING appdb.dbo.src AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.status = 'VOID'",
-        "UPDATE OPENQUERY(LinkedProd, 'SELECT status FROM invoices') SET status = 'VOID'",
-    ] {
-        let disallowed_opts =
-            CliAgentRunOptions { confirmed_write_sql: Some(disallowed_sql.into()), ..mssql_ci_opts.clone() };
-        with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&disallowed_opts), |peer| async move {
-            let rejected = peer
-                .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
-                    "connection_id": "mssql-shared",
-                    "database": "AppDb",
-                    "sql": disallowed_sql
-                }))))
-                .await
-                .expect("mssql disallowed multipart write");
-            assert_eq!(rejected.is_error, Some(true), "{disallowed_sql}: {}", result_text(&rejected));
-            assert!(result_text(&rejected).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&rejected));
-        })
-        .await;
-    }
-    assert!(backend.take_calls().is_empty());
+    assert_eq!(ci_calls[1].kind, "list_tables");
+    assert_eq!(ci_calls[1].schema, None);
+    assert_eq!(ci_calls[2].kind, "execute_query");
+    assert_eq!(ci_calls[2].database, "appdb");
+    assert_eq!(ci_calls[2].schema.as_deref(), Some("app_schema"));
+    assert_eq!(ci_calls[3].kind, "execute_query");
+    assert_eq!(ci_calls[3].database, "AppDb");
+    assert_eq!(ci_calls[3].schema.as_deref(), Some("app_schema"));
 
     // Case-sensitive instance (Latin1_General_CS_AS / BIN2): "appdb" and "AppDb" are DISTINCT catalogs.
-    let mssql_cs_qualified = "UPDATE [AppDb].[dbo].[invoices] SET status = 'VOID' WHERE id = 1".to_string();
-    let mssql_cs_opts = CliAgentRunOptions { confirmed_write_sql: Some(mssql_cs_qualified.clone()), ..mssql_ci_opts };
     backend.set_sqlserver_catalogs(Some(HashMap::from([
         ("appdb".into(), "appdb".into()),
         ("AppDb".into(), "AppDb".into()),
     ])));
-    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&mssql_cs_opts), |peer| async move {
+    with_mcp_client(Arc::clone(&backend), &dbx_mcp_scope_env(&mssql_opts), |peer| async move {
         // Target schema "app_schema" must NOT leak onto distinct catalog "AppDb".
         let list_cs = peer
             .call_tool(CallToolRequestParams::new("dbx_list_tables").with_arguments(json_obj(json!({
@@ -1063,41 +974,61 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
             .expect("mssql CS list_tables");
         assert_ne!(list_cs.is_error, Some(true), "{}", result_text(&list_cs));
 
-        // Nominal write to distinct catalog "AppDb" must be rejected.
-        let cs_nominal = peer
+        let query_cs_other = peer
             .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
                 "connection_id": "mssql-shared",
                 "database": "AppDb",
-                "sql": mssql_cs_qualified
+                "sql": "SELECT 1"
             }))))
             .await
-            .expect("mssql CS nominal write");
-        assert_eq!(cs_nominal.is_error, Some(true));
-        assert!(result_text(&cs_nominal).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&cs_nominal));
+            .expect("mssql CS distinct catalog read");
+        assert_ne!(query_cs_other.is_error, Some(true), "{}", result_text(&query_cs_other));
+        assert!(result_text(&query_cs_other).contains("db=AppDb;schema=;"));
 
-        // Qualified write targeting distinct catalog "[AppDb]" from nominal "appdb" must be rejected.
-        let cs_qualified = peer
+        // Confirmed write targeting distinct catalog "AppDb" is rejected before execution.
+        let blocked_cs_write = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
+                "connection_id": "mssql-shared",
+                "database": "AppDb",
+                "sql": mssql_write_sql
+            }))))
+            .await
+            .expect("mssql CS distinct catalog write");
+        assert_eq!(blocked_cs_write.is_error, Some(true));
+        assert!(result_text(&blocked_cs_write).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&blocked_cs_write));
+
+        // Exact Target catalog "appdb" still receives Target schema "app_schema" and allows confirmed write.
+        let write_cs_target = peer
             .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(json_obj(json!({
                 "connection_id": "mssql-shared",
                 "database": "appdb",
-                "sql": mssql_cs_qualified
+                "sql": mssql_write_sql
             }))))
             .await
-            .expect("mssql CS qualified write");
-        assert_eq!(cs_qualified.is_error, Some(true));
-        assert!(result_text(&cs_qualified).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&cs_qualified));
+            .expect("mssql CS target catalog confirmed write");
+        assert_ne!(write_cs_target.is_error, Some(true), "{}", result_text(&write_cs_target));
+        assert!(result_text(&write_cs_target).contains("db=appdb;schema=app_schema"));
     })
     .await;
     let cs_calls = backend.take_calls();
-    assert_eq!(cs_calls.len(), 1);
+    assert_eq!(cs_calls.len(), 3);
     assert_eq!(cs_calls[0].kind, "list_tables");
     assert_eq!(cs_calls[0].schema, None);
+    assert_eq!(cs_calls[1].schema, None);
+    assert_eq!(cs_calls[2].database, "appdb");
+    assert_eq!(cs_calls[2].schema.as_deref(), Some("app_schema"));
 
-    // 6. Standalone server with orphan DBX_MCP_TARGET_* stays unscoped and lists all connections.
-    storage.save_mcp_global_policy(&McpGlobalPolicy::default()).await.expect("reset default policy");
+    // 6. Standalone server with orphan DBX_MCP_TARGET_* stays unscoped, lists
+    // all connections, resolves omitted database on dbx_execute_and_show to Target,
+    // and enforces nominal Target binding on confirmed show-writes.
+    storage
+        .save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..McpGlobalPolicy::default() })
+        .await
+        .expect("enable writes for standalone show test");
     let orphan_env = vec![
         ("DBX_MCP_TARGET_DATABASE", "dev_orders".to_string()),
         ("DBX_MCP_TARGET_SCHEMA", "app_schema".to_string()),
+        ("DBX_MCP_CONFIRMED_WRITE_SQL", confirmed_unqualified.to_string()),
     ];
     with_mcp_client(Arc::clone(&backend), &orphan_env, |peer| async move {
         let connections = peer
@@ -1107,6 +1038,30 @@ async fn cli_multidb_context_preserves_target_sessions_qualified_writes_and_prot
         assert_ne!(connections.is_error, Some(true), "{}", result_text(&connections));
         let text = result_text(&connections);
         assert!(text.contains("pg-shared") && text.contains("mysql-shared") && text.contains("mongo-shared"), "{text}");
+
+        let show_target = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_and_show").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "sql": confirmed_unqualified
+            }))))
+            .await
+            .expect("standalone execute_and_show target write");
+        assert_ne!(show_target.is_error, Some(true), "{}", result_text(&show_target));
+
+        let show_blocked = peer
+            .call_tool(CallToolRequestParams::new("dbx_execute_and_show").with_arguments(json_obj(json!({
+                "connection_id": "mysql-shared",
+                "database": "dev_users",
+                "sql": confirmed_unqualified
+            }))))
+            .await
+            .expect("standalone execute_and_show non-target write");
+        assert_eq!(show_blocked.is_error, Some(true));
+        assert!(result_text(&show_blocked).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&show_blocked));
     })
     .await;
+    let standalone_calls = backend.take_calls();
+    assert_eq!(standalone_calls.len(), 1);
+    assert_eq!(standalone_calls[0].kind, "bridge:/execute-query");
+    assert_eq!(standalone_calls[0].database, "dev_orders");
 }

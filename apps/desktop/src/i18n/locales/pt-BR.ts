@@ -4177,6 +4177,8 @@ export default withEnglishFallback({
     importBinaryValue: "Importar do arquivo",
     binaryImportApplied: "{count} bytes importados, gravados no banco de dados após salvar as alterações.",
     binaryImportFailed: "Falha ao importar o arquivo: {message}",
+    blobTextToHex: "Texto UTF-8 em hexadecimal",
+    blobTextTooLarge: "O texto codificado excede {limit} e não foi convertido.",
     binaryImportTooLarge: "O arquivo é muito grande ({size}, limite {limit}). Não há suporte para importar arquivos grandes em uma única célula.",
     cut: "Recortado",
     uncommittedBlankRow: "Nova linha não preenchida, será ignorada ao salvar",

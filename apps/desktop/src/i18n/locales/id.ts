@@ -3452,6 +3452,8 @@ export default withEnglishFallback({
     importBinaryValue: "Impor dari File",
     binaryImportApplied: "{count} byte diimpor. Simpan perubahan untuk menuliskannya ke database.",
     binaryImportFailed: "Gagal mengimpor file: {message}",
+    blobTextToHex: "Teks UTF-8 ke heksadesimal",
+    blobTextTooLarge: "Teks setelah dikodekan melebihi {limit} dan tidak dikonversi.",
     binaryImportTooLarge: "File terlalu besar ({size}, batas {limit}). Mengimpor file besar ke satu sel tidak didukung.",
     downloadBinaryValue: "Unduh Nilai",
     downloadSaved: "Disimpan ke {path}",

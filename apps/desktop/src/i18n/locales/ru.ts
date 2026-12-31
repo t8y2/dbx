@@ -3995,6 +3995,8 @@ export default withEnglishFallback({
     importBinaryValue: "Импортировать из файла",
     binaryImportApplied: "Импортировано байт: {count}. Сохраните изменения, чтобы записать их в базу данных.",
     binaryImportFailed: "Не удалось импортировать файл: {message}",
+    blobTextToHex: "Текст UTF-8 в HEX",
+    blobTextTooLarge: "Закодированный текст превышает {limit}. Преобразование отменено.",
     binaryImportTooLarge: "Файл слишком большой ({size}, предел {limit}). Импорт больших файлов в одну ячейку не поддерживается.",
     downloadBinaryValue: "Скачать значение",
     downloadSnapshotValue: "Скачать полный снимок результата",

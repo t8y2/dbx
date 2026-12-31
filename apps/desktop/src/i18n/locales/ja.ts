@@ -4357,6 +4357,8 @@ export default withEnglishFallback({
     importBinaryValue: "ファイルからインポート",
     binaryImportApplied: "{count} バイトをインポートしました。変更を保存するとデータベースに書き込まれます。",
     binaryImportFailed: "ファイルのインポートに失敗しました: {message}",
+    blobTextToHex: "UTF-8 テキストを 16 進数に変換",
+    blobTextTooLarge: "エンコード後のテキストが {limit} を超えるため、変換しませんでした。",
     binaryImportTooLarge: "ファイルが大きすぎます（{size}、上限 {limit}）。大きなファイルの単一セルへのインポートはサポートされていません。",
     cut: "切り取りました",
     uncommittedBlankRow: "未入力の新しい行は、保存時に無視されます",

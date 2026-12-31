@@ -217,6 +217,7 @@ import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
   BinaryCellImportTooLargeError,
+  MAX_BINARY_CELL_IMPORT_BYTES,
   binaryCellBytesToHexValue,
   binaryCellDisplayText,
   binaryCellDownloadFileName,
@@ -14020,6 +14021,26 @@ function canImportDetailBinaryValue(detail: DataGridCellDetail | null): boolean 
   return !!detail?.isEditable && canImportBinaryCellFile(resolvedDatabaseType.value, detail.type);
 }
 
+const canEncodeBlobText = computed(() => {
+  const detail = activeCellDetail.value;
+  if (resolvedDatabaseType.value !== "oracle" || !detail || detail.isSourceTruncated || !canImportDetailBinaryValue(detail)) return false;
+  // 可读文本在提交时已按 UTF-8 转换，只有原值为空或二进制时才需显式转换。
+  return binaryCellUtf8Text(detail.value, detail.type, resolvedDatabaseType.value) === null;
+});
+
+function encodeBlobText() {
+  if (!canEncodeBlobText.value || !hasPendingDetailEditorDraft.value) return;
+  const text = detailEditValue.value;
+  const bytes = text.length <= MAX_BINARY_CELL_IMPORT_BYTES ? new TextEncoder().encode(text) : null;
+  if (!bytes || bytes.length > MAX_BINARY_CELL_IMPORT_BYTES) {
+    toast(t("grid.blobTextTooLarge", { limit: formatBinaryCellByteSize(MAX_BINARY_CELL_IMPORT_BYTES) }), 5000);
+    return;
+  }
+  // 只改草稿，保留值编辑器的取消、还原和提交语义。
+  detailEditValue.value = binaryCellBytesToHexValue(bytes);
+  syncEditorFromDetailEdit();
+}
+
 async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
   if (!detail || !canImportDetailBinaryValue(detail)) return;
   try {
@@ -19953,6 +19974,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <DropdownMenuItem @click="openGenerateIncrementDialog('detail')">{{ t("grid.generateIncrementId") }}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
+                  <Button v-if="canEncodeBlobText" data-blob-text-to-hex variant="outline" size="sm" class="h-6 text-xs" :disabled="!hasPendingDetailEditorDraft" @mousedown.prevent @click="encodeBlobText">
+                    {{ t("grid.blobTextToHex") }}
+                  </Button>
                   <Button v-if="activeValueEditorActions.includes('formatJson')" variant="outline" size="sm" class="h-6 text-xs" @mousedown.prevent @click="formatValueEditorJson">
                     {{ t("grid.formatJson") }}
                   </Button>

@@ -2,6 +2,10 @@
 import { createApp, h, nextTick, type App } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { createPinia } from "pinia";
+import { useQueryStore } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { buildColumnFormatterKey } from "@/lib/dataGrid/columnFormatter";
 import { formatColumnNamesForCopy } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { extractorUnavailableForDatabase } from "@/lib/dataGrid/dataGridCopyExtractor";
 import type { DatabaseType, QueryResult } from "@/types/database";
@@ -30,7 +34,7 @@ let host: HTMLDivElement;
 async function mount(items: ResultItem[], databaseType?: DatabaseType) {
   host = document.body.appendChild(document.createElement("div"));
   app = createApp({ render: () => h(ResultSetComparisonDialog, { open: true, tabId: "one", items, databaseType, connectionId: "primary", database: "sales", schema: "reporting" }) });
-  app.use(i18n).mount(host);
+  app.use(createPinia()).use(i18n).mount(host);
   await nextTick();
   return document.querySelector<HTMLButtonElement>("button[data-merge-comparison]");
 }
@@ -104,4 +108,53 @@ it.each(["neo4j", "tdengine", "mongodb"] as const)("retains unsupported SQL extr
   expect(extractorUnavailableForDatabase("sql-deletes", props.databaseType)).toBe(true);
   expect(extractorUnavailableForDatabase("where-clause", props.databaseType)).toBe(true);
   expect(extractorUnavailableForDatabase("json", props.databaseType)).toBe(false);
+});
+
+it("passes only source-specific masked values to grid details and copy, without changing either result", async () => {
+  const a = item(0, { columns: ["label", "label"], rows: [["demo-east", "public"]] });
+  const b = item(1, { columns: ["label"], rows: [["demo-west"], [null]] });
+  const button = await mount([a, b], "mysql");
+  const key = (tableName: string) => buildColumnFormatterKey({ connectionId: "primary", database: "sales", tableName, column: "code" });
+  useSettingsStore().editorSettings.columnFormatters = {
+    [key("east")]: { kind: "mask", prefix: 2, suffix: 0 },
+    [key("west")]: { kind: "mask", prefix: 0, suffix: 2 },
+  };
+  const metadata = vi.spyOn(useQueryStore(), "resolveResultMetadataForBatch").mockImplementation(async (_, result) => ({
+    queryDisplaySourceColumns: result.columns.map((_, i) => ({ sourceKey: "t", sourceColumn: i ? "name" : "code", database: "sales", schema: "sales", tableName: result === a.result ? "east" : "west" })),
+  }));
+  button!.click();
+  await vi.waitFor(() => expect(grid).toHaveBeenCalledOnce());
+  expect(metadata).toHaveBeenCalledWith("one", a.result, "display");
+  expect(grid.mock.calls[0]![0].result.rows.map((row: string[]) => row.slice(1))).toEqual([
+    ["de*******", "public"],
+    ["*******st", null],
+    [null, null],
+  ]);
+  expect(a.result.rows[0]![0]).toBe("demo-east");
+  expect(b.result.rows[0]![0]).toBe("demo-west");
+});
+
+it("never forwards raw values when masked source metadata is missing or failed", async () => {
+  const button = await mount([item(0, { rows: [["private-a"]] }), item(1, { rows: [["private-b"]] })], "mysql");
+  useSettingsStore().editorSettings.columnFormatters = { "primary::sales::::users::id": { kind: "mask", prefix: 0, suffix: 0 } };
+  vi.spyOn(useQueryStore(), "resolveResultMetadataForBatch").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("unavailable"));
+  button!.click();
+  await vi.waitFor(() => expect(grid).toHaveBeenCalledOnce());
+  expect(grid.mock.calls[0]![0].result.rows.map((row: string[]) => row[1])).toEqual(["****", "****"]);
+  expect(JSON.stringify(grid.mock.calls[0]![0].result)).not.toContain("private-");
+});
+
+it("recalculates the row budget after later columns widen every earlier row", async () => {
+  const a = item(0, { rows: Array.from({ length: 2000 }, () => [1]) });
+  const b = item(1, { columns: Array.from({ length: 498 }, (_, i) => "c" + i), rows: [[]] });
+  const button = await mount([a, b]);
+  button!.click();
+  await nextTick();
+  const result = grid.mock.calls[0]![0].result;
+  expect(result.columns.length).toBe(500);
+  expect(result.rows.length).toBe(1000);
+  expect(result.rows[0]).toHaveLength(500);
+  expect(result.truncated).toBe(true);
+  expect(document.body.textContent).toContain(i18n.global.t("tabs.compareResultsCellLimit", { count: 500000, rows: 1000 }));
+  expect(a.result.rows).toHaveLength(2000);
 });

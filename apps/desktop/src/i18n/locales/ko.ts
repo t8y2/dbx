@@ -10945,6 +10945,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "편집기 여백에서 SQL을 실행할 때 커서를 해당 구문의 시작 위치로 이동하고 편집기에 포커스를 맞춥니다(겹치는 선택 영역이 있는 경우 선택 유지).",
     showLineNumbers: "줄 번호 표시",
     showLineNumbersDescription: "SQL 편집기 여백에 줄 번호를 표시합니다",
+    showStatementEndFoldMarkers: "문장 끝 접기 화살표",
+    showStatementEndFoldMarkersDescription: "끄면 SQL 문 시작 부분에만 접기 화살표가 표시됩니다.",
     showCurrentStatementFrame: "현재 구문 프레임 표시",
     showCurrentStatementFrameDescription: "활성화하면 SQL 편집기가 현재 실행 가능한 구문 주위에 윤곽선을 그립니다. 비활성화하면 윤곽선이 숨겨집니다.",
     showInsertValueHints: "INSERT 값 컬럼 힌트 표시",

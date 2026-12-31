@@ -10604,6 +10604,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Podczas uruchamiania kodu SQL z marginesu edytora ustaw kursor na początku instrukcji i ustaw fokus na edytorze (zachowując nakładające się zaznaczenie).",
     showLineNumbers: "Pokaż numery linii",
     showLineNumbersDescription: "Wyświetlaj numery linii na marginesie edytora SQL",
+    showStatementEndFoldMarkers: "Strzałki na końcu instrukcji",
+    showStatementEndFoldMarkersDescription: "Wyłącz, aby wyświetlać strzałki zwijania tylko na początku instrukcji SQL.",
     showCurrentStatementFrame: "Pokaż ramkę bieżącej instrukcji",
     showCurrentStatementFrameDescription: "Gdy włączone, edytor SQL rysuje obramowanie wokół bieżącej wykonywalnej instrukcji; gdy wyłączone, obramowanie jest ukryte.",
     showInsertValueHints: "Pokaż podpowiedzi kolumn wartości INSERT",

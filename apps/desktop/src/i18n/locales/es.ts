@@ -11036,6 +11036,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Al ejecutar SQL desde el margen del editor, coloca el cursor al inicio de la sentencia y enfoca el editor (conservando cualquier selección superpuesta).",
     showLineNumbers: "Mostrar números de línea",
     showLineNumbersDescription: "Mostrar números de línea en el margen del editor SQL",
+    showStatementEndFoldMarkers: "Flechas de plegado al final",
+    showStatementEndFoldMarkersDescription: "Desactiva esta opción para ver las flechas de plegado solo al inicio de las sentencias SQL.",
     showCurrentStatementFrame: "Mostrar marco de la sentencia actual",
     showCurrentStatementFrameDescription: "Al activarlo, el editor SQL dibuja un contorno alrededor de la sentencia ejecutable actual; al desactivarlo, se oculta.",
     showInsertValueHints: "Mostrar pistas de columnas en VALUES de INSERT",

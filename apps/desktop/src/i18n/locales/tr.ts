@@ -9301,6 +9301,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Düzenleyici kenar çubuğundan SQL çalıştırıldığında imleci ifadenin başına konumlandırır ve düzenleyiciye odaklanır (çakışan seçimler korunur).",
     showLineNumbers: "Satır numaralarını göster",
     showLineNumbersDescription: "SQL düzenleyici kenar çubuğunda satır numaralarını göster",
+    showStatementEndFoldMarkers: "Sondaki katlama okları",
+    showStatementEndFoldMarkersDescription: "Katlama oklarını yalnızca SQL ifadelerinin başında göstermek için kapatın.",
     showCurrentStatementFrame: "Geçerli ifade çerçevesini göster",
     showCurrentStatementFrameDescription: "Etkinleştirildiğinde SQL düzenleyici, geçerli çalıştırılabilir ifadenin çevresine bir çerçeve çizer; kapatıldığında çerçeve gizlenir.",
     showInsertValueHints: "INSERT değer sütunu ipuçlarını göster",

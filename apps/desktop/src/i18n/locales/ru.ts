@@ -12400,6 +12400,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "При выполнении SQL с полосы редактора перемещать курсор в начало оператора и фокусировать редактор (сохраняя перекрывающееся выделение).",
     showLineNumbers: "Показывать номера строк",
     showLineNumbersDescription: "Показывать номера строк на полосе SQL-редактора",
+    showStatementEndFoldMarkers: "Стрелки в конце запроса",
+    showStatementEndFoldMarkersDescription: "Отключите, чтобы показывать стрелки сворачивания только в начале SQL-выражений.",
     showCurrentStatementFrame: "Показывать рамку текущего оператора",
     showCurrentStatementFrameDescription: "Если включено, SQL-редактор обводит текущий исполняемый оператор; если выключено, рамка скрыта.",
     showInsertValueHints: "Показывать подсказки столбцов в значениях INSERT",

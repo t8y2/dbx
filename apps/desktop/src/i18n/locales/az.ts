@@ -9383,6 +9383,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Redaktorun kənar zolağından SQL icra edildikdə kursoru əmrin əvvəlinə yerləşdirir və redaktoru fokuslayır (kəsişən seçim olduqda seçim qorunur).",
     showLineNumbers: "Sətir nömrələrini göstər",
     showLineNumbersDescription: "SQL redaktorunun kənar zolağında sətir nömrələrini göstər",
+    showStatementEndFoldMarkers: "Son qatlama oxları",
+    showStatementEndFoldMarkersDescription: "Söndürdükdə yalnız SQL ifadələrinin əvvəlindəki oxlar qalır.",
     showCurrentStatementFrame: "Cari əmrin çərçivəsini göstər",
     showCurrentStatementFrameDescription: "Aktiv olduqda SQL redaktoru cari icra oluna bilən əmrin ətrafında çərçivə çəkir; deaktiv olduqda çərçivə gizlədilir.",
     showInsertValueHints: "INSERT dəyərləri üçün sütun ipuclarını göstər",

@@ -10764,6 +10764,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Quando si esegue SQL dal margine dell'editor, posiziona il cursore all'inizio dell'istruzione e mette a fuoco l'editor (mantenendo un'eventuale selezione sovrapposta).",
     showLineNumbers: "Mostra numeri di riga",
     showLineNumbersDescription: "Mostra i numeri di riga nel margine dell'editor SQL",
+    showStatementEndFoldMarkers: "Frecce a fine istruzione",
+    showStatementEndFoldMarkersDescription: "Disattiva per mostrare le frecce di compressione solo all’inizio delle istruzioni SQL.",
     showCurrentStatementFrame: "Mostra cornice istruzione corrente",
     showCurrentStatementFrameDescription: "Se attivo, l'editor SQL disegna un contorno intorno all'istruzione eseguibile corrente; se disattivato, il contorno è nascosto.",
     showInsertValueHints: "Mostra suggerimenti colonne nei VALUES di INSERT",

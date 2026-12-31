@@ -12296,6 +12296,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "通过编辑器左侧执行按钮运行 SQL 时，将光标移动到该语句的起始位置并聚焦编辑器（若存在重叠选区则保留选区）。",
     showLineNumbers: "显示行号",
     showLineNumbersDescription: "在 SQL 编辑器左侧显示行号",
+    showStatementEndFoldMarkers: "显示语句末尾折叠箭头",
+    showStatementEndFoldMarkersDescription: "关闭后只保留SQL语句开头的折叠箭头，点击语句末尾的空白边栏不会触发折叠。",
     showCurrentStatementFrame: "显示当前语句外框线",
     showCurrentStatementFrameDescription: "开启后，在 SQL 编辑器中用外框线标出当前可执行语句；关闭后不显示外框线。",
     showInsertValueHints: "显示 INSERT 值列名提示",

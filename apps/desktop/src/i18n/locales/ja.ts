@@ -11138,6 +11138,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "エディターのガターからSQLを実行した際、カーソルを実行した文の先頭に移動しエディターをフォーカスします（重複する選択範囲がある場合は選択を維持）。",
     showLineNumbers: "行番号を表示",
     showLineNumbersDescription: "SQLエディターのガターに行番号を表示します",
+    showStatementEndFoldMarkers: "文末の折りたたみ矢印",
+    showStatementEndFoldMarkersDescription: "オフにすると、SQL文の先頭にのみ折りたたみ矢印を表示します。",
     showCurrentStatementFrame: "現在の文の枠線を表示",
     showCurrentStatementFrameDescription: "有効にすると、SQLエディターで現在実行可能な文を枠線で示します。無効にすると枠線を表示しません。",
     showInsertValueHints: "INSERT 値の列名ヒントを表示",

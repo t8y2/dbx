@@ -11256,6 +11256,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Lors de l’exécution de SQL depuis la gouttière de l’éditeur, placer le curseur au début de l’instruction et donner le focus à l’éditeur (en conservant toute sélection qui se chevauche).",
     showLineNumbers: "Afficher les numéros de ligne",
     showLineNumbersDescription: "Afficher les numéros de ligne dans la gouttière de l’éditeur SQL",
+    showStatementEndFoldMarkers: "Flèches de fin de pliage",
+    showStatementEndFoldMarkersDescription: "Désactivez cette option pour afficher les flèches de pliage uniquement au début des instructions SQL.",
     showCurrentStatementFrame: "Afficher le cadre de l’instruction courante",
     showCurrentStatementFrameDescription: "Si activé, l’éditeur SQL dessine un contour autour de l’instruction exécutable courante ; si désactivé, le contour est masqué.",
     showInsertValueHints: "Afficher les indications de colonnes des valeurs INSERT",

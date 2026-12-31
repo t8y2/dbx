@@ -10201,6 +10201,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Saat menjalankan SQL dari gutter editor, posisikan kursor di awal pernyataan dan fokuskan editor (mempertahankan pilihan yang tumpang tindih).",
     showLineNumbers: "Tampilkan nomor baris",
     showLineNumbersDescription: "Tampilkan nomor baris pada gutter editor SQL",
+    showStatementEndFoldMarkers: "Panah lipat di akhir",
+    showStatementEndFoldMarkersDescription: "Nonaktifkan untuk menampilkan panah lipat hanya di awal pernyataan SQL.",
     showCurrentStatementFrame: "Tampilkan bingkai pernyataan saat ini",
     showCurrentStatementFrameDescription: "Jika diaktifkan, editor SQL menggambar garis bingkai di sekitar pernyataan yang dapat dieksekusi saat ini; jika dinonaktifkan, bingkai disembunyikan.",
     showInsertValueHints: "Tampilkan petunjuk kolom nilai INSERT",

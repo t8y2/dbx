@@ -12766,6 +12766,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "เมื่อเรียกใช้ SQL จากรางของ Editor ให้วางเคอร์เซอร์ที่ต้น Statement และโฟกัส Editor (คงการเลือกที่ทับซ้อนกันไว้)",
     showLineNumbers: "แสดงหมายเลขบรรทัด",
     showLineNumbersDescription: "แสดงหมายเลขบรรทัดในรางของ SQL Editor",
+    showStatementEndFoldMarkers: "ลูกศรพับท้ายคำสั่ง",
+    showStatementEndFoldMarkersDescription: "ปิดเพื่อแสดงลูกศรพับเฉพาะที่จุดเริ่มต้นของคำสั่ง SQL",
     showCurrentStatementFrame: "แสดงกรอบ Statement ปัจจุบัน",
     showCurrentStatementFrameDescription: "เมื่อเปิดใช้ Editor จะวาดเส้นรอบ Statement ที่เรียกใช้ได้ปัจจุบัน เมื่อปิดจะซ่อนเส้นนี้",
     showInsertValueHints: "แสดงคำแนะนำคอลัมน์ค่าของ INSERT",

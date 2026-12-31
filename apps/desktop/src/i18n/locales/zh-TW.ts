@@ -9868,6 +9868,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "透過編輯器左側執行按鈕運行 SQL 時，將游標移動到該語句的起始位置並聚焦編輯器（若存在重疊選取則保留選取）。",
     showLineNumbers: "顯示行號",
     showLineNumbersDescription: "在 SQL 編輯器左側顯示行號",
+    showStatementEndFoldMarkers: "顯示陳述式末尾摺疊箭頭",
+    showStatementEndFoldMarkersDescription: "關閉後只保留SQL陳述式開頭的摺疊箭頭，點擊末尾的空白側欄不會觸發摺疊。",
     showCurrentStatementFrame: "顯示目前語句外框線",
     showCurrentStatementFrameDescription: "啟用後，在 SQL 編輯器中用外框線標出目前可執行語句；關閉後不顯示外框線。",
     showInsertValueHints: "顯示 INSERT 值欄位提示",

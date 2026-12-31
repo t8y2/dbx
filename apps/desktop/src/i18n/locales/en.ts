@@ -12344,6 +12344,8 @@ export default {
     locateCursorOnGutterExecuteDescription: "When executing SQL from the editor gutter, position the cursor at the beginning of the statement and focus the editor (preserving any overlapping selection).",
     showLineNumbers: "Show line numbers",
     showLineNumbersDescription: "Show line numbers in the SQL editor gutter",
+    showStatementEndFoldMarkers: "End fold arrows",
+    showStatementEndFoldMarkersDescription: "Turn off to keep fold arrows only at the start of SQL statements.",
     showCurrentStatementFrame: "Show current statement frame",
     showCurrentStatementFrameDescription: "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden.",
     showInsertValueHints: "Show INSERT value column hints",

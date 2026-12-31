@@ -11137,6 +11137,8 @@ export default withEnglishFallback({
     locateCursorOnGutterExecuteDescription: "Ao executar SQL pela margem do editor, posiciona o cursor no início da instrução e foca o editor (preservando seleções sobrepostas).",
     showLineNumbers: "Mostrar números de linha",
     showLineNumbersDescription: "Mostrar números de linha na margem do editor SQL",
+    showStatementEndFoldMarkers: "Setas no fim da instrução",
+    showStatementEndFoldMarkersDescription: "Desative para mostrar as setas de recolhimento apenas no início das instruções SQL.",
     showCurrentStatementFrame: "Mostrar moldura da instrução atual",
     showCurrentStatementFrameDescription: "Quando ativado, o editor SQL desenha um contorno ao redor da instrução executável atual; quando desativado, o contorno fica oculto.",
     showInsertValueHints: "Mostrar dicas de colunas em VALUES de INSERT",

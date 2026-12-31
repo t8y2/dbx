@@ -11102,6 +11102,11 @@ export default withEnglishFallback({
     options: {
       objectScopeHelp: "只比较所选对象的定义，不比较表内数据。切换“表”会一起切换其下的约束选项，横线表示部分选中。",
       tableStructureHelp: "主键标识行，外键引用其他表，唯一约束限制重复值，检查约束限制有效值，排除约束限制冲突组合。启用列顺序比较后，仅位置不同也会被标为差异。",
+      renameThresholdHelp: "数值越高，表或列越相似才会被判为重命名。",
+      compatibilityThresholdHelp: "类型兼容度低于该值时显示警告。",
+      dialectHelp: "留空时按对应连接的 SQL 方言比较类型。",
+      batchPatternsHelp: "用逗号分隔表名模式。留空则不提交批量模式。",
+      refreshMetadataHelp: "启用刷新元数据会在比较前重新读取当前结构。",
       behaviorHelp: "忽略大小写会影响名称匹配。重命名检测按相似度推断，需检查生成的 SQL。级联删除可能连带删除依赖对象。回滚脚本不能保证恢复已删除的数据。",
       objectScopeSection: "对象范围",
       tableStructureSection: "表结构",

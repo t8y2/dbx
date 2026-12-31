@@ -16,7 +16,8 @@ it("keeps keyboard help independent of selection and the pending options transac
     const states = () => Array.from(host.querySelectorAll('[role="checkbox"]'), (el) => el.getAttribute("aria-checked"));
     const before = states();
     expect(before.length).toBeGreaterThan(10);
-    for (const section of ["objectScope", "tableStructure", "behavior"]) {
+    expect(host.querySelectorAll('[aria-label="schemaDiff.options.dialectHelp"]')).toHaveLength(2);
+    for (const section of ["objectScope", "tableStructure", "behavior", "renameThreshold", "compatibilityThreshold", "dialect", "batchPatterns"]) {
       const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="schemaDiff.options.${section}Help"]`)!;
       trigger.focus();
       trigger.click();

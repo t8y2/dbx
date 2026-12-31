@@ -11147,6 +11147,11 @@ export default {
     options: {
       objectScopeHelp: "Compare definitions of selected objects, excluding row data. Toggling tables also toggles their constraint options. A dash means some are selected.",
       tableStructureHelp: "Primary keys identify rows. Foreign keys reference tables. Unique, check and exclusion constraints restrict duplicates, invalid values and conflicting combinations. Comparing column order flags differences in position alone.",
+      renameThresholdHelp: "A higher value requires greater similarity to suggest a table or column rename.",
+      compatibilityThresholdHelp: "Warn when type compatibility falls below this score.",
+      dialectHelp: "Leave blank to use the connection’s SQL dialect for type comparison.",
+      batchPatternsHelp: "Separate table name patterns with commas. Leave blank to send no batch patterns.",
+      refreshMetadataHelp: "Refresh metadata to read the current schema before comparing.",
       behaviorHelp: "Ignoring case changes name matching. Rename detection uses similarity, so review the generated SQL. CASCADE can drop dependent objects. Rollback scripts may not restore deleted data.",
       objectScopeSection: "Object scope",
       tableStructureSection: "Table structure",

@@ -146,7 +146,10 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
           <div class="mb-2 flex items-center gap-2 text-xs font-semibold">
             <Settings2 class="h-4 w-4 shrink-0 text-muted-foreground" />
             <h4>{{ t("schemaDiff.options.behaviorSection") }}</h4>
-            <HelpTooltip :label="t('schemaDiff.options.behaviorHelp')" side="right" />
+            <HelpTooltip :label="t('schemaDiff.options.behaviorHelp')" side="right">
+              <div>{{ t("schemaDiff.options.behaviorHelp") }}</div>
+              <div>{{ t("schemaDiff.options.refreshMetadataHelp") }}</div>
+            </HelpTooltip>
           </div>
           <div class="grid grid-cols-2 gap-1">
             <button v-for="item in behaviorOptions" :key="item.id" type="button" role="checkbox" :aria-checked="getAriaChecked(item)" :class="getItemRowClasses(item)" @click="toggleItem(item)">
@@ -223,7 +226,10 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
           <div class="space-y-3">
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2">
-                <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-rename-threshold">{{ t("schemaDiff.options.renameThreshold") }}</label>
+                <div class="flex items-center gap-1">
+                  <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-rename-threshold">{{ t("schemaDiff.options.renameThreshold") }}</label
+                  ><HelpTooltip :label="t('schemaDiff.options.renameThresholdHelp')" side="left" />
+                </div>
                 <span class="font-mono text-[11px]" :class="localOptions.detectRenames || localOptions.detectTableRenames ? 'text-foreground' : 'text-muted-foreground'">{{ localOptions.renameThreshold.toFixed(2) }}</span>
               </div>
               <input
@@ -239,18 +245,27 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
             </div>
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2">
-                <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-compat-threshold">{{ t("schemaDiff.options.compatibilityThreshold") }}</label>
+                <div class="flex items-center gap-1">
+                  <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-compat-threshold">{{ t("schemaDiff.options.compatibilityThreshold") }}</label
+                  ><HelpTooltip :label="t('schemaDiff.options.compatibilityThresholdHelp')" side="left" />
+                </div>
                 <span class="font-mono text-[11px] text-foreground">{{ localOptions.compatibilityThreshold.toFixed(2) }}</span>
               </div>
               <input id="schema-diff-compat-threshold" v-model.number="localOptions.compatibilityThreshold" type="range" min="0" max="1" step="0.05" class="h-1.5 w-full cursor-pointer accent-primary" />
             </div>
             <div class="grid grid-cols-2 gap-2">
               <div class="min-w-0 space-y-1">
-                <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-source-dialect">{{ t("schemaDiff.options.sourceDialect") }}</label>
+                <div class="flex items-center gap-1">
+                  <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-source-dialect">{{ t("schemaDiff.options.sourceDialect") }}</label
+                  ><HelpTooltip :label="t('schemaDiff.options.dialectHelp')" side="left" />
+                </div>
                 <input id="schema-diff-source-dialect" v-model="localOptions.sourceDialect" class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring" :placeholder="t('schemaDiff.options.dialectAuto')" />
               </div>
               <div class="min-w-0 space-y-1">
-                <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-target-dialect">{{ t("schemaDiff.options.targetDialect") }}</label>
+                <div class="flex items-center gap-1">
+                  <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-target-dialect">{{ t("schemaDiff.options.targetDialect") }}</label
+                  ><HelpTooltip :label="t('schemaDiff.options.dialectHelp')" side="left" />
+                </div>
                 <input id="schema-diff-target-dialect" v-model="localOptions.targetDialect" class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring" :placeholder="t('schemaDiff.options.dialectAuto')" />
               </div>
             </div>
@@ -258,7 +273,10 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
         </section>
 
         <section class="border-t pt-4">
-          <h4 class="mb-2.5 text-xs font-semibold">{{ t("schemaDiff.options.batchSection") }}</h4>
+          <div class="mb-2.5 flex items-center gap-2 text-xs font-semibold">
+            <label for="schema-diff-batch-patterns">{{ t("schemaDiff.options.batchSection") }}</label
+            ><HelpTooltip :label="t('schemaDiff.options.batchPatternsHelp')" side="left" />
+          </div>
           <input id="schema-diff-batch-patterns" v-model="localOptions.batchPatterns" class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring" :placeholder="t('schemaDiff.options.batchPatterns')" />
         </section>
       </div>

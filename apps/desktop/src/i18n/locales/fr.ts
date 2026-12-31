@@ -10304,6 +10304,11 @@ export default withEnglishFallback({
       objectScopeHelp: "Comparez les définitions des objets sélectionnés, sans les données des lignes. Le choix des tables détermine aussi les options de contraintes. Un tiret indique une sélection partielle.",
       tableStructureHelp:
         "Les clés primaires identifient les lignes. Les clés étrangères référencent des tables. Les contraintes d’unicité, de vérification et d’exclusion limitent respectivement les doublons, les valeurs non valides et les combinaisons incompatibles. La comparaison de l’ordre des colonnes signale aussi les simples écarts de position.",
+      renameThresholdHelp: "Une valeur élevée exige plus de similitude pour détecter un changement de nom de table ou de colonne.",
+      compatibilityThresholdHelp: "Un avertissement apparaît si la compatibilité des types passe sous ce seuil.",
+      dialectHelp: "Laissez vide pour comparer les types avec le dialecte SQL de la connexion.",
+      batchPatternsHelp: "Séparez les motifs de noms de tables par des virgules. Laissez vide pour n’en envoyer aucun.",
+      refreshMetadataHelp: "Actualisez les métadonnées pour lire le schéma actuel avant la comparaison.",
       behaviorHelp: "Ignorer la casse modifie la correspondance des noms. La détection des renommages repose sur la similarité. Vérifiez le SQL généré. CASCADE peut supprimer les objets dépendants. Les scripts d’annulation ne permettent pas toujours de restaurer les données supprimées.",
     },
   },

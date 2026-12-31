@@ -46,18 +46,21 @@ fn trimmed_non_empty(value: Option<&str>) -> Option<&str> {
 
 /// Prepends `client_dir` to an existing loader path value.
 ///
-/// Already-present entries are left alone so repeated resolution cannot grow the
-/// variable without bound.
+/// 指定目录只在首位保留一次，避免多次解析使搜索路径不断增长。
+/// 其他目录保留原有顺序。
 pub fn prepend_oracle_client_dir(current: Option<&str>, client_dir: &str) -> String {
     let client_dir = client_dir.trim();
     let separator = path_separator();
-    match trimmed_non_empty(current) {
-        Some(existing) if !existing.split(separator).any(|entry| entry.trim() == client_dir) => {
-            format!("{client_dir}{separator}{existing}")
+    let mut path = client_dir.to_string();
+    if let Some(existing) = trimmed_non_empty(current) {
+        for entry in existing.split(separator) {
+            if entry.trim() != client_dir {
+                path.push_str(separator);
+                path.push_str(entry);
+            }
         }
-        Some(existing) => existing.to_string(),
-        None => client_dir.to_string(),
     }
+    path
 }
 
 /// Builds the agent-process environment for an Oracle OCI connection.
@@ -234,6 +237,15 @@ mod tests {
             prepend_oracle_client_dir(Some("/usr/lib"), "/opt/oracle"),
             format!("/opt/oracle{separator}/usr/lib")
         );
+    }
+
+    #[test]
+    fn configured_client_wins_when_other_oracle_versions_appear_first() {
+        let separator = path_separator();
+        let inherited = ["client_12", "tools", "client_21", "client_12", "client_21"].join(separator);
+        let selected = prepend_oracle_client_dir(Some(&inherited), "client_21");
+        assert_eq!(selected, ["client_21", "client_12", "tools", "client_12"].join(separator));
+        assert_eq!(prepend_oracle_client_dir(Some(&selected), "client_21"), selected);
     }
 
     #[test]

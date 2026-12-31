@@ -3320,6 +3320,10 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
   });
 }
 
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return invoke("get_table_ddl", { connectionId, database, schema, table, intervalPartitionSnapshotOnly: true });
+}
+
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
   return schemaDiffPreparationFromWire(await invoke<SchemaDiffPreparationWire>("prepare_schema_diff", { options: schemaDiffPreparationToWire(options) }));
 }

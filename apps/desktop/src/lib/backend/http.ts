@@ -1687,6 +1687,10 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
   return get(`/api/schema/ddl?${qs({ connection_id: connectionId, database, schema, table, object_type: objectType, catalog, include_postgres_access: true, separate_indexes: separateIndexes || undefined, explicit_owner: explicitOwner })}`);
 }
 
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return get(`/api/schema/ddl?${qs({ connection_id: connectionId, database, schema, table, interval_partition_snapshot_only: true })}`);
+}
+
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
   return schemaDiffPreparationFromWire(await post<SchemaDiffPreparationWire>("/api/schema-diff/prepare", schemaDiffPreparationToWire(options)));
 }
@@ -4177,9 +4181,19 @@ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgre
     await new Promise<void>((resolve, reject) => {
       const es = new EventSource(apiUrl(`${base}/progress/${suffix}`));
       let settled = false;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      const failConnection = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(reconnectTimer);
+        es.close();
+        reject(new Error("Export SSE connection failed. The server export may still be running."));
+      };
       es.onmessage = (e) => {
         const progress: ExportProgress & { generation: string } = JSON.parse(e.data);
         if (settled || progress.exportId !== request.exportId || progress.generation !== generation) return;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
         onProgress(progress);
         if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled" || progress.status === "Unknown") {
           settled = true;
@@ -4195,9 +4209,14 @@ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgre
         }
       };
       es.onerror = () => {
-        settled = true;
-        es.close();
-        reject(new Error("Export SSE connection failed"));
+        if (settled) return;
+        // EventSource retries the same generation and the server replays its latest
+        // progress. Bound each outage without imposing a limit on the export itself.
+        if (es.readyState === EventSource.CONNECTING) {
+          reconnectTimer ??= setTimeout(failConnection, 120_000);
+        } else {
+          failConnection();
+        }
       };
     });
   } finally {

@@ -76,9 +76,10 @@ const selectedTopic = computed(() => {
     if (props.topic?.shortName === name && props.topic.namespace && !isAllVhostsNamespace(props.topic.namespace)) return props.topic;
     if (topicsLoading.value) return null;
     const matches = availableTopics.value.filter((item) => item.shortName === name);
-    if (matches.length > 1) return null;
+    if (matches.length !== 1 || !matches[0]?.namespace || isAllVhostsNamespace(matches[0].namespace)) return null;
     return matches[0];
   }
+  if (isRabbitMqCluster.value && topicsLoading.value) return null;
   return availableTopics.value.find((item) => item.shortName === name);
 });
 
@@ -120,7 +121,9 @@ async function guardWritable() {
   return confirmMqWrite(t("mqMessages.sendMessage"));
 }
 
+let topicLoadVersion = 0;
 async function loadTopics() {
+  const version = ++topicLoadVersion;
   if (props.supportsListTopics === false) return;
   if (props.fixedTopic) {
     availableTopics.value = props.topic ? [props.topic] : [];
@@ -133,8 +136,9 @@ async function loadTopics() {
   }
   if (!props.tenant || !props.namespace) return;
   topicsLoading.value = true;
+  if (isRabbitMqCluster.value) availableTopics.value = [];
   try {
-    availableTopics.value = await mqListTopics(
+    const topics = await mqListTopics(
       props.connectionId,
       {
         tenant: props.tenant,
@@ -142,13 +146,15 @@ async function loadTopics() {
       },
       { includeNonPersistent: false },
     );
+    if (version !== topicLoadVersion) return;
+    availableTopics.value = topics;
     if (props.topic && !topicName.value) {
       topicName.value = props.topic.shortName;
     }
   } catch (e: unknown) {
     console.warn("Failed to load topics:", e);
   } finally {
-    topicsLoading.value = false;
+    if (version === topicLoadVersion) topicsLoading.value = false;
   }
 }
 
@@ -255,7 +261,7 @@ function clearForm() {
 }
 
 watch(
-  () => [props.tenant, props.namespace],
+  () => [props.connectionId, props.tenant, props.namespace],
   () => {
     loadTopics();
   },

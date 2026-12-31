@@ -148,6 +148,134 @@ async fn dameng_partition_fallback_is_owner_scoped_and_errors_are_not_empty_tabl
     fixture.shutdown().await;
 }
 
+fn set_kingbase_connection_info(fixture: &AgentFixture, mode: &str, quote: &str, version: &str) {
+    let info = json!({
+        "identifierQuote": quote,
+        "compatibilityMode": mode,
+        "databaseInfo": {"productName": "KingbaseES", "productVersion": version, "compatibilityMode": mode}
+    });
+    std::fs::write(fixture.control_path("connection-info.json"), info.to_string()).unwrap();
+    let connect_info = json!({"identifierQuote": quote, "compatibilityMode": mode, "ok": true});
+    std::fs::write(fixture.control_path("connect-info.json"), connect_info.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn kingbase_connect_probes_database_info_live_without_repeating_the_quote_probe() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    let key = state.get_or_create_pool("conn", None).await.unwrap();
+    assert!(fixture.requests("connection_info").is_empty());
+    assert_eq!(fixture.pool(&key).await.compatibility_mode(), Some("mysql"));
+    let quote = state.connection_identifier_quote("conn", None).await.unwrap();
+    let info = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(info.current_database.as_deref(), Some("configured"));
+    assert_eq!(info.compatibility_mode.as_deref(), Some("mysql"));
+    assert_eq!(info.product_version.as_deref(), Some("V8"));
+    assert_eq!(quote.as_deref(), Some("`"));
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "oracle", "\"", "V9");
+    let other = state.connection_database_info("conn", Some("other")).await.unwrap().unwrap();
+    assert_eq!(other.current_database.as_deref(), Some("other"));
+    assert_eq!(other.compatibility_mode.as_deref(), Some("oracle"));
+    assert_eq!(state.connection_identifier_quote("conn", Some("other")).await.unwrap().as_deref(), Some("\""));
+    let updated = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(updated.current_database.as_deref(), Some("configured"));
+    assert_eq!(updated.product_version.as_deref(), Some("V9"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap(), quote);
+    assert_eq!(fixture.requests("connection_info").len(), 3);
+    std::fs::write(fixture.control_path("connection-info-error"), "connection").unwrap();
+    assert!(state.connection_database_info("conn", None).await.is_err());
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap(), quote);
+    std::fs::remove_file(fixture.control_path("connection-info-error")).unwrap();
+    assert_eq!(fixture.requests("connection_info").len(), 4);
+
+    assert!(state.remove_pool_by_key(&key).await);
+    let fresh = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(fresh.current_database.as_deref(), Some("configured"));
+    assert_eq!(fresh.product_version.as_deref(), Some("V9"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("\""));
+    assert_eq!(fixture.requests("connection_info").len(), 5);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_reads_the_quote_from_the_dedicated_session_result() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    let mut client = state.agent_manager.spawn_with_env(&DatabaseType::Kingbase, None, &[]).await.unwrap();
+    client.connect(json!({"database": "configured"})).await.unwrap();
+    state
+        .update_connection_pools(|pools| {
+            pools.insert("conn".into(), PoolKind::agent(client));
+        })
+        .await;
+
+    let (info, quote) = tokio::join!(
+        Box::pin(state.connection_database_info("conn", None)),
+        Box::pin(state.connection_identifier_quote("conn", None)),
+    );
+    assert_eq!(info.unwrap().unwrap().current_database.as_deref(), Some("configured"));
+    assert_eq!(quote.unwrap().as_deref(), Some("`"));
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "oracle", "\"", "V9");
+    let pool = fixture.pool("conn").await;
+    pool.lock().await.connect(json!({"database": "reopened"})).await.unwrap();
+    let fresh = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(fresh.current_database.as_deref(), Some("reopened"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("\""));
+    assert_eq!(fixture.requests("connection_info").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_supports_older_agents_without_connect_metadata() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    std::fs::remove_file(fixture.control_path("connect-info.json")).unwrap();
+
+    let key = state.get_or_create_pool("conn", None).await.unwrap();
+    assert_eq!(fixture.pool(&key).await.compatibility_mode(), Some("mysql"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("`"));
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V9");
+    let info = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(info.product_version.as_deref(), Some("V9"));
+    assert_eq!(fixture.requests("connection_info").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_retries_missing_database_info_and_quote() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    state.get_or_create_pool("conn", None).await.unwrap();
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    let info = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(info.product_name.as_deref(), Some("KingbaseES"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("`"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_does_not_cache_other_agent_types() {
+    let fixture = AgentFixture::new(DatabaseType::Hive).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    state.connection_database_info("conn", None).await.unwrap();
+    set_kingbase_connection_info(&fixture, "oracle", "\"", "V9");
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("\""));
+    assert_eq!(fixture.requests("connection_info").len(), 2);
+    fixture.shutdown().await;
+}
+
 #[tokio::test]
 async fn kingbase_schema_infos_preserve_agent_names_and_match_comments_exactly() {
     let fixture = AgentFixture::new(DatabaseType::Kingbase).await;

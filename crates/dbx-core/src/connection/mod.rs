@@ -5014,11 +5014,15 @@ impl AppState {
                         }
                     };
                     if db_config.db_type == DatabaseType::Kingbase {
-                        let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
-                        client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
-                        // database_mode is fixed for the instance. Cache it on the
-                        // live pool, never reuse the saved frontend metadata.
-                        let mode = info.and_then(|info| info.compatibility_mode);
+                        // New Kingbase agents report the mode and quote when they open the session.
+                        // Older agents still need a probe to configure SQL generation for this pool.
+                        let mode = if client.identifier_quote().is_some() {
+                            client.connected_compatibility_mode().map(str::to_owned)
+                        } else {
+                            let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
+                            client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
+                            info.and_then(|info| info.compatibility_mode)
+                        };
                         PoolKind::Agent(Arc::new(
                             db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode),
                         ))
@@ -7948,7 +7952,13 @@ impl AppState {
             }
             Some(IdentifierQuoteSource::Agent(client)) => {
                 let mut agent = client.lock().await;
+                if let Some(quote) = agent.identifier_quote().filter(|_| config.db_type == DatabaseType::Kingbase) {
+                    return Ok(Some(quote.to_owned()));
+                }
                 let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase {
+                    agent.set_identifier_quote(Some(info.identifier_quote.clone()));
+                }
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
@@ -8027,7 +8037,11 @@ impl AppState {
         match source {
             Some(ConnectionDatabaseInfoSource::Agent(client)) => {
                 let mut agent = client.lock().await;
-                Ok(agent.connection_info(Some(db::connection_timeout())).await?.database_info)
+                let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase && agent.identifier_quote().is_none() {
+                    agent.set_identifier_quote(Some(info.identifier_quote));
+                }
+                Ok(info.database_info)
             }
             Some(ConnectionDatabaseInfoSource::MongoAgent(client, database)) => {
                 let mut agent = client.lock().await;

@@ -112,6 +112,20 @@ class CacheAgentTablesTest {
     }
 
     @Test
+    void bindsFuzzyNameAndCommentPatternsAfterSchemaAndTypes() throws Exception {
+        Fixture fixture = new Fixture(List.of(table("Report", "VIEW", "A_%~'B")));
+
+        List<TableInfo> tables = fixture.agent.listTables("SQLUser", constraints(" A_%~'B ", 1, 0, "VIEW"));
+
+        assertEquals("Report", tables.get(0).getName());
+        assertTrue(fixture.sql.contains("AND (LOWER(TABLE_NAME) LIKE ? ESCAPE '~' OR LOWER(DESCRIPTION) LIKE ? ESCAPE '~')"));
+        assertFalse(fixture.sql.contains("A_%~'B"));
+        assertFalse(fixture.sql.contains("TOP"));
+        String pattern = "%a%~_%~%%~~%'%b%";
+        assertEquals(List.of("SQLUser", "VIEW", "SYSTEM VIEW", pattern, pattern), fixture.bindings);
+    }
+
+    @Test
     void supportsUnscopedAndUnpagedLists() throws Exception {
         Fixture fixture = new Fixture(List.of(table("Alpha", "TABLE", ""), table("Beta", "SYSTEM VIEW", "")));
 

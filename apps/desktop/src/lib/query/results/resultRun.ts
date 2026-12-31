@@ -124,5 +124,7 @@ export function projectResultRun(tab: QueryTab, run: QueryResultRun) {
   state.resultViewGeneration ??= uuid();
   tab.activeResultRunId = run.id;
   Object.assign(tab, state);
+  const selectedView = state.resultOutput?.selectedViewWhileRunning;
+  if (selectedView) tab.uiState = { ...tab.uiState, activeOutputView: selectedView };
   touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
 }

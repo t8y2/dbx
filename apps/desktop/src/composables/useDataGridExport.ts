@@ -4,11 +4,12 @@ import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useDataGridExtractor } from "@/composables/useDataGridExtractor";
 import { mysqlDataCharsetAllowsExport } from "@/lib/connection/mysqlDataCharset";
+import { isDorisFamilyCatalogCapable, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
-import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
+import { databaseQualifiedTableName, dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
@@ -26,6 +27,7 @@ import { useToast } from "@/composables/useToast";
 import { useExportTracker } from "@/composables/useExportTracker";
 import { clipboardCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
+import { geometryColumnIndices, spatialJsonValue } from "@/lib/dataGrid/geometryPreview";
 import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
 import { materializeSnapshotResultRows, waitForLargeValueSnapshot } from "@/lib/dataGrid/largeValueSnapshot";
 import { snapshotExportSelection, assertSnapshotXlsxCellLengths } from "@/lib/dataGrid/snapshotExport";
@@ -62,7 +64,8 @@ import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode"
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import type { CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { useQueryStore, type QueryMetadataPatch } from "@/stores/queryStore";
+import { batchResultInsertTarget } from "@/lib/query/queryResultBatchInsert";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 
@@ -131,6 +134,8 @@ export interface DataGridExportSheet {
   sql?: string;
   captureSourceValues?: () => CapturedLegacyLargeValueExport;
   readFullResult?: UseDataGridExportOptions["fullExportResult"];
+  captureSqlReader?: () => UseDataGridExportOptions["fullExportResult"];
+  resolveInsertMetadata?: () => Promise<QueryMetadataPatch | undefined>;
 }
 
 interface RowItem {
@@ -1387,10 +1392,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     });
     const projectedSpatialValues = original.spatial_values?.length ? items.map((item) => sourceIndexes.map((index) => original.spatial_values?.[item.sourceIndex ?? -1]?.[index] ?? null)) : undefined;
     const projectSql = format === "sql" ? captureSqlInsertExportData({ columns: names, columnTypes: types, rows: selected.rows as CellValue[][], spatialColumns: projectedSpatialColumns, spatialValues: projectedSpatialValues }, exportOptions.sql?.selectedColumns) : undefined;
-    const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
+    const insertTarget = format === "sql" ? sqlInsertTarget(exportOptions.sql?.insertTarget) : undefined;
     const sqlMetadata = projectSql?.([]);
     const insertOptions = sqlMetadata
-      ? { databaseType: databaseType.value, identifierQuote: options.identifierQuote?.value, schema: sqlInsertTargetSchema(insertTarget), tableName: sqlInsertTargetName(insertTarget), insertMode: exportOptions.sql?.insertMode, excludeColumns: sqlExportExcludedColumns(sqlMetadata.columns) }
+      ? { databaseType: databaseType.value, identifierQuote: options.identifierQuote?.value, schema: insertTarget?.schema, tableName: sqlInsertTargetName(insertTarget), insertMode: exportOptions.sql?.insertMode, excludeColumns: sqlExportExcludedColumns(sqlMetadata.columns) }
       : undefined;
     const connections = native && getActivePinia() ? useConnectionStore() : undefined;
     const resourceConnectionId = selected.context.connectionId;
@@ -1584,13 +1589,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const projected = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
     const prepared = projected && exportOptions.transposeTabular ? transposeTabularResult(projected, exportOptions.transposeTabular, xlsxOptions?.headerMode) : projected;
     if (prepared) prepared.rows = prepared.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value)));
-    const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
+    const insertTarget = format === "sql" ? sqlInsertTarget(sqlOptions?.insertTarget) : undefined;
     const insertOptions =
       format === "sql"
         ? {
             databaseType: databaseType.value,
             identifierQuote: options.identifierQuote?.value,
-            schema: sqlInsertTargetSchema(insertTarget),
+            schema: insertTarget?.schema,
             tableName: sqlInsertTargetName(insertTarget),
             insertMode: sqlOptions?.insertMode,
           }
@@ -1843,6 +1848,38 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const result = await resultToExport({ rowIds, columnIndexes }, undefined, true, true, "name", true);
         await api.exportQueryResultJson(outputPath, result.columns, result.rows);
         notifyExportSuccess(outputPath);
+      } catch (e: any) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
+      }
+    });
+  }
+
+  async function exportCurrentPageSpatialJson() {
+    if (databaseType.value !== "sqlserver") return;
+    await runExclusiveExport(async () => {
+      try {
+        const isCurrent = captureExportConfirmationSource();
+        const result = await resultToExport({}, undefined, false, true, "name", true);
+        if (!isCurrent()) throw new Error(t("exportProgress.connectionChanged"));
+        const seen = new Set<string>();
+        for (const name of result.columns) {
+          if (seen.has(name)) throw new Error(t("grid.duplicateColumnHint", { name }));
+          seen.add(name);
+        }
+        const spatial = new Set(geometryColumnIndices(result.columnTypes, result.spatialColumns));
+        const srids = new Map(result.spatialColumns?.map((entry) => [entry.column_index, entry.srid]));
+        const rows = result.rows.map((row, index) =>
+          Object.fromEntries(
+            result.columns.map((name, column) => {
+              if (!spatial.has(column)) return [name, row[column]];
+              // 存在逐单元格元数据时，未知 SRID 不可借用同列其他行的坐标系。
+              const srid = result.spatialValues ? result.spatialValues[index]?.[column] : srids.get(column);
+              return [name, spatialJsonValue(row[column], srid ?? null)];
+            }),
+          ),
+        );
+        const saved = await saveTextFile(JSON.stringify(rows, null, 2), exportFileName("export-page", "json", { page: true }), "JSON", "json");
+        if (saved) notifyExportSuccess(typeof saved === "string" ? saved : undefined);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
       }
@@ -2524,6 +2561,112 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     });
   }
 
+  async function exportAllResultsSql() {
+    if (!allowExport("sql") || context.value !== "results") return;
+    await runExclusiveExport(async () => {
+      try {
+        const sheets = allExportResults?.value;
+        if (!sheets || sheets.length < 2) return;
+        assertAmbiguousFullExportSheets(sheets);
+        const sourceCurrent = captureExportConfirmationSource(true);
+        const sources = sheets.map((sheet) => {
+          const { result } = sheet;
+          const readFullResult = sheet.captureSqlReader?.();
+          // 分页结果只允许使用该结果自己的只读补全入口，不能用当前标签或整段脚本代替。
+          if (result.execution_error || result.server_message) throw new Error(t("grid.exportSqlInvalidResult", { name: sheet.sheetName }));
+          if (result.sourceExecutionTarget && result.sourceExecutionTarget.connectionId !== connectionId.value) throw new Error(t("exportProgress.connectionChanged"));
+          if (sheet.captureSqlReader && !readFullResult) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          return { sheet, result, rows: result.rows, columns: [...result.columns], readFullResult };
+        });
+        const assertCurrent = () => {
+          if (!sourceCurrent() || allExportResults?.value !== sheets || sources.some(({ sheet, result, rows }) => sheet.result !== result || result.rows !== rows)) throw new Error(t("grid.exportSqlResultsChanged"));
+        };
+        const mode = await showSqlInsertModeDialog();
+        if (!mode) return;
+        assertCurrent();
+        const settings = useSettingsStore().editorSettings;
+        const fileName = exportFileName("query-results", "sql", { allResults: true });
+        const desktop = isTauriRuntime();
+        const path = desktop ? await promptExportSavePath({ defaultFileName: fileName, filters: [{ name: "SQL", extensions: ["sql"] }], preferredPath: settings.preferredExportPath }) : undefined;
+        if (desktop && !path) return;
+        // Resolve target identities before formatting any result. A cross-database file
+        // must qualify every physical target, including tables in the first result's database.
+        const prepared = [];
+        const targetNamespaces = new Set<string>();
+        const hasCatalogs = isDorisFamilyCatalogCapable(databaseType.value);
+        let hasExplicitOtherNamespace = false;
+        for (const source of sources) {
+          assertCurrent();
+          const { sheet, result, rows, readFullResult } = source;
+          const metadata = result.sourceStatementAmbiguous || (!rows.length && !readFullResult) ? undefined : await sheet.resolveInsertMetadata?.();
+          assertCurrent();
+          // The mapping comes from this result's own SQL. Large-value materialization
+          // happens before INSERT generation and does not change that mapping.
+          const target = batchResultInsertTarget({ ...result, large_value_cells: undefined }, metadata, databaseType.value);
+          const executionDatabase = result.sourceExecutionTarget?.database || undefined;
+          const executionCatalog = hasCatalogs ? normalizeDorisExternalCatalogName(result.sourceExecutionTarget?.catalog) : undefined;
+          const targetDatabase = target?.tableMeta.database || executionDatabase;
+          const targetCatalog = hasCatalogs ? normalizeDorisExternalCatalogName(target?.tableMeta.catalog ?? executionCatalog) : undefined;
+          if (target) {
+            targetNamespaces.add(JSON.stringify([targetCatalog, targetDatabase]));
+            hasExplicitOtherNamespace ||= (!!executionDatabase && targetDatabase !== executionDatabase) || targetCatalog !== executionCatalog;
+          }
+          prepared.push({ ...source, target, targetDatabase, targetCatalog });
+        }
+        const qualifyDatabases = targetNamespaces.size > 1 || hasExplicitOtherNamespace;
+        const parts: string[] = [];
+        let totalRows = 0;
+        for (const [index, { sheet, result, columns, readFullResult, target, targetDatabase, targetCatalog }] of prepared.entries()) {
+          assertCurrent();
+          const data = readFullResult ? await readBatchSheet({ sheetName: sheet.sheetName, readFullResult }, columns) : result;
+          if (data.truncated || data.has_more || data.page_has_more || data.large_value_cells?.some((cell) => !cell.value_ref)) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          if (!data.rows.length) continue;
+          totalRows += data.rows.length;
+          if (settings.exportRowLimitEnabled && totalRows > settings.exportRowLimit) throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
+          const rows = await materializeExportSnapshot(data, () => sourceCurrent() && allExportResults?.value === sheets);
+          assertCurrent();
+          const tableMeta = target?.tableMeta;
+          const qualifiedTableName = qualifyDatabases && tableMeta ? databaseQualifiedTableName({ ...tableMeta, catalog: targetCatalog, database: targetDatabase, databaseType: databaseType.value, identifierQuote: identifierQuote?.value }) : undefined;
+          if (qualifyDatabases && tableMeta && !qualifiedTableName) throw new Error(t("grid.exportSqlDatabaseTargetUnavailable", { name: sheet.sheetName }));
+          // 无唯一来源时按结果序号隔离占位表，避免将联表、聚合列误写入当前结果的表。
+          const names = columns.map((column, ordinal) => target?.mapping[ordinal] ?? column);
+          const hidden = new Set([...(result.hidden_column_indexes ?? []), ...(data.hidden_column_indexes ?? [])]);
+          const visible = sqlExportColumnChoices(names).filter((column) => !hidden.has(column.sourceIndex));
+          if (!visible.length || visible.length !== names.length - hidden.size || new Set(visible.map((column) => column.name)).size !== visible.length) throw new Error(t("grid.exportSqlInvalidResult", { name: sheet.sheetName }));
+          const types = data.column_types ?? result.column_types;
+          const projected = captureSqlInsertExportData({ columns: names, rows, columnTypes: types, spatialColumns: data.spatial_columns, spatialValues: data.spatial_values }, visible, {
+            columns: names,
+            columnTypes: types,
+            context: "results",
+            sourceColumns: undefined,
+            databaseType: databaseType.value,
+            tableMeta: target?.tableMeta,
+          })(rows);
+          const sqlText = await formatSqlInsert({
+            ...projected,
+            databaseType: databaseType.value,
+            identifierQuote: identifierQuote?.value,
+            schema: sqlInsertTargetSchema(tableMeta),
+            tableName: tableMeta?.tableName ?? `query_result_${index + 1}`,
+            qualifiedTableName,
+            insertMode: mode.insertMode,
+            excludeColumns: target ? captureSqlExportExcludedColumns(target.tableMeta)(projected.columns) : undefined,
+          });
+          if (!sqlText.trim()) throw new Error(t("grid.exportSqlInvalidResult", { name: sheet.sheetName }));
+          parts.push(sqlText);
+        }
+        assertCurrent();
+        if (!parts.length) throw new Error(t("grid.noRows"));
+        const content = parts.join("\n\n");
+        if (path) await writeExportText(path, content);
+        else await saveTextFile(content, fileName, "SQL", "sql");
+        notifyExportSuccess(path);
+      } catch (error) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
+      }
+    });
+  }
+
   async function exportAllResultsXlsx() {
     await exportResultSheetsXlsxResult(undefined, false);
   }
@@ -2615,12 +2758,12 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return captureSqlExportExcludedColumns()(columnNames);
   }
 
-  function captureSqlExportExcludedColumns() {
+  function captureSqlExportExcludedColumns(meta = tableMeta.value) {
     const mode = extractorOptionsOption?.value?.sql.primaryKeyMode ?? "include";
     if (mode === "include") return (_columnNames?: readonly string[]) => undefined;
-    const primaryKeys = [...(tableMeta.value?.primaryKeys ?? [])];
-    const excluded = mode === "exclude-all" ? primaryKeys : primaryKeys.filter((column) => isAutoGeneratedColumn(databaseType.value, column, tableMeta.value));
-    const knownColumns = tableMeta.value?.columns?.length ? tableMeta.value.columns.map((column) => column.name) : [...allColumns.value];
+    const primaryKeys = [...(meta?.primaryKeys ?? [])];
+    const excluded = mode === "exclude-all" ? primaryKeys : primaryKeys.filter((column) => isAutoGeneratedColumn(databaseType.value, column, meta));
+    const knownColumns = meta?.columns?.length ? meta.columns.map((column) => column.name) : [...allColumns.value];
     const type = databaseType.value;
     return (columnNames?: readonly string[]) => {
       const projectedExcluded = columnNames ? columnNames.filter((column) => isSqlExportPrimaryKeyExcluded(type, column, knownColumns, excluded)) : excluded;
@@ -2640,18 +2783,19 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return extras.some((extra) => !!extra) ? extras : undefined;
   }
 
-  function sqlInsertTargetMeta(): DataGridTableMeta | undefined {
-    if (context.value === "results" && hasUniqueQueryInsertTarget?.value !== true) return undefined;
-    return tableMeta.value;
+  function sqlInsertTarget(override?: SqlExportOptions["insertTarget"]): SqlExportOptions["insertTarget"] {
+    if (context.value === "results") {
+      if (hasUniqueQueryInsertTarget?.value !== true) return undefined;
+      if (override) return override;
+    }
+    const meta = tableMeta.value;
+    if (!meta?.tableName) return undefined;
+    const schema = meta.schema && !dropsSchemaQualifier(databaseType.value, options.includeDatabaseName?.value, meta.catalog) ? meta.schema : undefined;
+    return { schema, tableName: meta.tableName };
   }
 
-  function sqlInsertTargetSchema(meta: DataGridTableMeta | undefined): string | undefined {
-    if (!meta?.schema || dropsSchemaQualifier(databaseType.value, options.includeDatabaseName?.value, meta.catalog)) return undefined;
-    return meta.schema;
-  }
-
-  function sqlInsertTargetName(meta: DataGridTableMeta | undefined): string {
-    return meta?.tableName || (context.value === "results" ? "query_result" : "table_name");
+  function sqlInsertTargetName(target: SqlExportOptions["insertTarget"]): string {
+    return target?.tableName || (context.value === "results" ? "query_result" : "table_name");
   }
 
   /** 供 SQL 导出请求传递共享的主键模式和原表主键列表。 */
@@ -2992,13 +3136,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const editorSettings = { ...useSettingsStore().editorSettings };
     const xlsxFontFamily = gridXlsxFontFamily(editorSettings.tableFontFamily);
     const exportId = uuid();
-    const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
+    const insertTarget = format === "sql" ? sqlInsertTarget(sqlExportOptions?.insertTarget) : undefined;
     const buildOptions = {
       exportId,
       format,
       includeSqlSheet,
       exportTableName: insertTarget?.tableName,
-      exportSchema: insertTarget?.tableName ? sqlInsertTargetSchema(insertTarget) : undefined,
+      exportSchema: insertTarget?.schema,
       exportColumnTypes: format === "sql" || format === "xlsx" ? allColumnTypes.value?.map((type) => type ?? null) : undefined,
       exportColumnExtras: format === "sql" ? sqlExportColumnExtras(allColumns.value) : undefined,
       ...(format === "sql" && sqlExportOptions ? { insertMode: sqlExportOptions.insertMode } : {}),
@@ -3136,6 +3280,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       const selectedSqlExportOptions = (await showSqlInsertModeDialog({
         allowSplit: rowIds === undefined && columnIndexes === undefined && context.value === "table-data",
         columns: sqlExportChoices(rowIds === undefined, chosenColumns),
+        insertTarget: context.value === "results" ? sqlInsertTarget() : undefined,
         showExecutionMode: isTauriRuntime(),
         ...(rowIds === undefined && (canStreamTable || canStreamQuery) && supportsExportReadBatches(databaseType.value) ? { defaultBatchSize: exportBatchSize.value } : {}),
       })) as SqlExportOptions | SqlInsertMode | null;
@@ -3147,7 +3292,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       const insertMode = sqlExportOptions.insertMode;
       logExportStage("mode-selected", { insertMode, splitMaxMb: sqlExportOptions.splitMaxMb });
       try {
-        if (isTauriRuntime() && !isSourceCurrent()) throw new Error("Export result context changed");
+        if ((isTauriRuntime() || sqlExportOptions.insertTarget) && !isSourceCurrent()) throw new Error("Export result context changed");
         // Step 1: table-data context — existing backend table export
         logExportStage("backend-export-start");
         const handledByBackend = await exportFullTableDataViaBackend("sql", rowIds, "name", true, sqlExportOptions, false, columnIndexes);
@@ -3190,11 +3335,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         });
 
         logExportStage("sql-build-start");
-        const insertTarget = sqlInsertTargetMeta();
+        const insertTarget = sqlInsertTarget(sqlExportOptions.insertTarget);
         const content = await formatSqlInsert({
           databaseType: databaseType.value,
           identifierQuote: options.identifierQuote?.value,
-          schema: sqlInsertTargetSchema(insertTarget),
+          schema: insertTarget?.schema,
           tableName: sqlInsertTargetName(insertTarget),
           columns: exportData.columns,
           columnTypes: exportData.columnTypes,
@@ -3232,21 +3377,21 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     if (!allowExport("sql")) return;
     await runExclusiveExport(async () => {
       const chosenColumns = columnIndexes !== undefined ? columnIndexes.map((i) => columns.value[i]).filter((c): c is string => !!c) : undefined;
-      const selectedSqlExportOptions = (await showSqlInsertModeDialog({ columns: sqlExportChoices(false, chosenColumns), showExecutionMode: isTauriRuntime() })) as SqlExportOptions | SqlInsertMode | null;
+      const selectedSqlExportOptions = (await showSqlInsertModeDialog({ columns: sqlExportChoices(false, chosenColumns), insertTarget: context.value === "results" ? sqlInsertTarget() : undefined, showExecutionMode: isTauriRuntime() })) as SqlExportOptions | SqlInsertMode | null;
       if (selectedSqlExportOptions === null) return;
       const sqlExportOptions: SqlExportOptions = typeof selectedSqlExportOptions === "string" ? { insertMode: selectedSqlExportOptions } : selectedSqlExportOptions;
       const insertMode = sqlExportOptions.insertMode;
       try {
-        if (isTauriRuntime() && !isSourceCurrent()) throw new Error("Export result context changed");
+        if ((isTauriRuntime() || sqlExportOptions.insertTarget) && !isSourceCurrent()) throw new Error("Export result context changed");
         if (await exportLocalSnapshot("sql", undefined, columnIndexes, false, { sql: sqlExportOptions })) return;
         if (await exportMemoryDataFile("sql", undefined, columnIndexes, false, { sql: sqlExportOptions })) return;
         const result = await resultToExport({ columnIndexes }, undefined, false, false);
         const exportData = sqlInsertExportData(result, sqlExportOptions.selectedColumns);
-        const insertTarget = sqlInsertTargetMeta();
+        const insertTarget = sqlInsertTarget(sqlExportOptions.insertTarget);
         const content = await formatSqlInsert({
           databaseType: databaseType.value,
           identifierQuote: options.identifierQuote?.value,
-          schema: sqlInsertTargetSchema(insertTarget),
+          schema: insertTarget?.schema,
           tableName: sqlInsertTargetName(insertTarget),
           columns: exportData.columns,
           columnTypes: exportData.columnTypes,
@@ -3348,6 +3493,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportCurrentPageCsv,
     exportJson,
     exportCurrentPageJson,
+    exportCurrentPageSpatialJson,
     exportMarkdown,
     exportCurrentPageMarkdown,
     exportHtml,
@@ -3360,6 +3506,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportXlsxWithSql,
     exportCurrentPageXlsx,
     exportCurrentPageXlsxWithSql,
+    exportAllResultsSql,
     exportAllResultsXlsx,
     exportAllResultsXlsxWithSql,
     exportAllResultsMergedXlsx,

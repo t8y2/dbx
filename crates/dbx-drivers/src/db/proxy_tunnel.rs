@@ -4,7 +4,7 @@ use base64::Engine;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Instant;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
@@ -16,6 +16,7 @@ tokio::task_local! {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const NOT_CONNECTED_RETRY_DELAY: Duration = Duration::from_millis(10);
 const MAX_HTTP_RESPONSE_SIZE: usize = 8192;
 const MAX_HTTP_INTERIM_RESPONSES: usize = 5;
 
@@ -123,8 +124,12 @@ async fn proxy_forward_loop(listener: TcpListener, proxy: ProxyEndpoint, remote:
         let proxy = proxy.clone();
         let remote = remote.clone();
         tokio::spawn(async move {
-            let Ok(mut outbound) = connect_via_proxy(&proxy, &remote).await else {
-                return;
+            let mut outbound = match connect_via_proxy(&proxy, &remote).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    log::warn!("Proxy tunnel handshake failed: {error}");
+                    return;
+                }
             };
             let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
         });
@@ -139,10 +144,14 @@ async fn connect_via_proxy(proxy: &ProxyEndpoint, remote: &RemoteEndpoint) -> Re
             dbx_driver_support::dns_cache::TcpConnectError::Io(e) => format!("Failed to connect proxy: {e}"),
         })?;
 
-    match proxy.proxy_type {
-        ProxyType::Http => http_connect(stream, proxy, remote).await,
-        ProxyType::Socks5 => socks5_connect(stream, proxy, remote).await,
-    }
+    timeout(CONNECT_TIMEOUT, async {
+        match proxy.proxy_type {
+            ProxyType::Http => http_connect(stream, proxy, remote).await,
+            ProxyType::Socks5 => socks5_connect(stream, proxy, remote).await,
+        }
+    })
+    .await
+    .map_err(|_| format!("Proxy handshake timed out ({CONNECT_TIMEOUT:?})"))?
 }
 
 #[cfg(feature = "mq-admin")]
@@ -173,7 +182,7 @@ async fn http_connect(
     remote: &RemoteEndpoint,
 ) -> Result<TcpStream, String> {
     let request = build_http_connect_request(&remote.host, remote.port, &proxy.username, &proxy.password, false);
-    stream.write_all(&request).await.map_err(|e| format!("Failed to send CONNECT request: {e}"))?;
+    write_all_retry(&mut stream, &request).await.map_err(|e| format!("Failed to send CONNECT request: {e}"))?;
 
     // Read exactly through the final header so tunneled bytes already queued
     // by the proxy remain available to the database protocol.
@@ -191,10 +200,10 @@ async fn socks5_connect(
     let methods: &[u8] = if wants_auth { &[0x00, 0x02] } else { &[0x00] };
     let mut hello = vec![0x05, methods.len() as u8];
     hello.extend_from_slice(methods);
-    stream.write_all(&hello).await.map_err(|e| format!("Failed to send SOCKS greeting: {e}"))?;
+    write_all_retry(&mut stream, &hello).await.map_err(|e| format!("Failed to send SOCKS greeting: {e}"))?;
 
     let mut method = [0_u8; 2];
-    stream.read_exact(&mut method).await.map_err(|e| format!("Failed to read SOCKS greeting: {e}"))?;
+    read_exact_with_retry(&mut stream, &mut method).await.map_err(|e| format!("Failed to read SOCKS greeting: {e}"))?;
     if method[0] != 0x05 {
         return Err("Invalid SOCKS proxy version".to_string());
     }
@@ -207,10 +216,12 @@ async fn socks5_connect(
 
     let req = build_socks5_connect_request(&remote.host, remote.port)
         .map_err(|_| "Remote host is too long for SOCKS5 domain address".to_string())?;
-    stream.write_all(&req).await.map_err(|e| format!("Failed to send SOCKS connect request: {e}"))?;
+    write_all_retry(&mut stream, &req).await.map_err(|e| format!("Failed to send SOCKS connect request: {e}"))?;
 
     let mut head = [0_u8; 4];
-    stream.read_exact(&mut head).await.map_err(|e| format!("Failed to read SOCKS connect response: {e}"))?;
+    read_exact_with_retry(&mut stream, &mut head)
+        .await
+        .map_err(|e| format!("Failed to read SOCKS connect response: {e}"))?;
     if head[0] != 0x05 {
         return Err("Invalid SOCKS connect response version".to_string());
     }
@@ -221,14 +232,18 @@ async fn socks5_connect(
         0x01 => 4,
         0x03 => {
             let mut len = [0_u8; 1];
-            stream.read_exact(&mut len).await.map_err(|e| format!("Failed to read SOCKS bound address length: {e}"))?;
+            read_exact_with_retry(&mut stream, &mut len)
+                .await
+                .map_err(|e| format!("Failed to read SOCKS bound address length: {e}"))?;
             len[0] as usize
         }
         0x04 => 16,
         other => return Err(format!("Unsupported SOCKS bound address type: {other}")),
     };
     let mut discard = vec![0_u8; addr_len + 2];
-    stream.read_exact(&mut discard).await.map_err(|e| format!("Failed to read SOCKS bound address: {e}"))?;
+    read_exact_with_retry(&mut stream, &mut discard)
+        .await
+        .map_err(|e| format!("Failed to read SOCKS bound address: {e}"))?;
     Ok(stream)
 }
 
@@ -299,10 +314,12 @@ async fn socks5_authenticate(stream: &mut TcpStream, proxy: &ProxyEndpoint) -> R
     req.extend_from_slice(username);
     req.push(password.len() as u8);
     req.extend_from_slice(password);
-    stream.write_all(&req).await.map_err(|e| format!("Failed to send SOCKS authentication: {e}"))?;
+    write_all_retry(stream, &req).await.map_err(|e| format!("Failed to send SOCKS authentication: {e}"))?;
 
     let mut res = [0_u8; 2];
-    stream.read_exact(&mut res).await.map_err(|e| format!("Failed to read SOCKS authentication response: {e}"))?;
+    read_exact_with_retry(stream, &mut res)
+        .await
+        .map_err(|e| format!("Failed to read SOCKS authentication response: {e}"))?;
     if res == [0x01, 0x00] {
         Ok(())
     } else {
@@ -311,32 +328,31 @@ async fn socks5_authenticate(stream: &mut TcpStream, proxy: &ProxyEndpoint) -> R
 }
 
 // ---------------------------------------------------------------------------
-// Retry helpers for proxy endpoint testing
+// Retry helpers for proxy test and runtime handshakes
 // ---------------------------------------------------------------------------
-// These wrap tokio read/write with ENOTCONN/WouldBlock retry logic,
-// which is needed on macOS where async connect can resolve before the
-// TCP handshake is fully complete.
+// Tokio's TCP I/O waits internally on WouldBlock. The brief NotConnected
+// state seen during connection setup does not clear Tokio's socket readiness,
+// so wait before retrying under the caller's handshake timeout.
 
-async fn write_all_retry(stream: &mut TcpStream, data: &[u8]) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
+async fn write_all_retry<W: AsyncWrite + Unpin>(stream: &mut W, mut data: &[u8]) -> Result<(), String> {
     loop {
-        match stream.write_all(data).await {
+        // 短写后只重试剩余字节，避免把握手报文的前缀重复发给代理。
+        match stream.write_all_buf(&mut data).await {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotConnected || e.kind() == std::io::ErrorKind::WouldBlock => {
-                stream.writable().await.map_err(|e| format!("writable wait failed: {e}"))?;
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {
+                tokio::time::sleep(NOT_CONNECTED_RETRY_DELAY).await;
             }
             Err(e) => return Err(format!("write failed: {e}")),
         }
     }
 }
 
-async fn read_with_retry(stream: &mut TcpStream, buf: &mut [u8]) -> Result<usize, String> {
-    use tokio::io::AsyncReadExt;
+async fn read_with_retry<R: AsyncRead + Unpin>(stream: &mut R, buf: &mut [u8]) -> Result<usize, String> {
     loop {
         match stream.read(buf).await {
             Ok(n) => return Ok(n),
-            Err(e) if e.kind() == std::io::ErrorKind::NotConnected || e.kind() == std::io::ErrorKind::WouldBlock => {
-                stream.readable().await.map_err(|e| format!("readable wait failed: {e}"))?;
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {
+                tokio::time::sleep(NOT_CONNECTED_RETRY_DELAY).await;
             }
             Err(e) => return Err(format!("read failed: {e}")),
         }
@@ -372,9 +388,9 @@ fn parse_http_status_code(header: &[u8]) -> Result<u16, String> {
     let version = parts.next().unwrap_or("");
     let status = parts.next().unwrap_or("");
     if version != "HTTP/1.0" && version != "HTTP/1.1" {
-        return Err(format!("HTTP proxy CONNECT failed: {first_line}"));
+        return Err("Invalid HTTP proxy status line".to_string());
     }
-    status.parse::<u16>().map_err(|_| format!("HTTP proxy CONNECT failed: {first_line}"))
+    status.parse::<u16>().map_err(|_| "Invalid HTTP proxy status line".to_string())
 }
 
 async fn read_http_connect_response(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
@@ -400,7 +416,8 @@ async fn read_http_connect_response(stream: &mut TcpStream) -> Result<Vec<u8>, S
             return Err("Proxy response is incomplete or malformed".to_string());
         }
 
-        let n = stream.read(&mut byte).await.map_err(|e| format!("Failed to read CONNECT response: {e}"))?;
+        let n =
+            read_with_retry(stream, &mut byte).await.map_err(|e| format!("Failed to read CONNECT response: {e}"))?;
         if n == 0 {
             return Ok(response);
         }
@@ -656,6 +673,85 @@ mod tests {
     use super::*;
     use crate::models::connection::ProxyType;
 
+    #[derive(Default)]
+    struct TransientlyUnconnectedIo {
+        interrupted: bool,
+        written: Vec<u8>,
+    }
+
+    impl AsyncWrite for TransientlyUnconnectedIo {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            data: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.written.is_empty() {
+                let count = data.len().min(2);
+                self.written.extend_from_slice(&data[..count]);
+                return std::task::Poll::Ready(Ok(count));
+            }
+            if !self.interrupted {
+                self.interrupted = true;
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into()));
+            }
+            self.written.extend_from_slice(data);
+            std::task::Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncRead for TransientlyUnconnectedIo {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into()));
+            }
+            buf.put_slice(b"ok");
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn proxy_handshake_write_retries_after_waiting_and_preserves_short_write() {
+        let mut stream = TransientlyUnconnectedIo::default();
+        let started = tokio::time::Instant::now();
+
+        write_all_retry(&mut stream, b"hello").await.unwrap();
+
+        assert!(started.elapsed() >= NOT_CONNECTED_RETRY_DELAY);
+        assert_eq!(stream.written, b"hello");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn proxy_handshake_read_retries_after_waiting() {
+        let mut stream = TransientlyUnconnectedIo::default();
+        let mut response = [0; 2];
+        let started = tokio::time::Instant::now();
+
+        let count = read_with_retry(&mut stream, &mut response).await.unwrap();
+
+        assert!(started.elapsed() >= NOT_CONNECTED_RETRY_DELAY);
+        assert_eq!(count, response.len());
+        assert_eq!(&response, b"ok");
+    }
+
     #[tokio::test]
     async fn transport_proxy_registration_cancellation_preserves_published_listener() {
         let manager = ProxyTunnelManager::new();
@@ -864,6 +960,80 @@ mod tests {
                 0x00, 0x00, 0x10, 0x15, 0x38,
             ]
         );
+    }
+
+    #[test]
+    fn malformed_proxy_status_does_not_echo_response_text() {
+        for response in [b"private-marker\r\n\r\n".as_slice(), b"HTTP/1.1 bad private-marker\r\n\r\n"] {
+            let error = parse_http_connect_response(response).unwrap_err();
+            assert!(!error.contains("private-marker"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_proxy_handshake_has_a_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = ProxyEndpoint {
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let remote = RemoteEndpoint { host: "db.example.com".into(), port: 5432 };
+        let attempt = tokio::spawn(async move { connect_via_proxy(&proxy, &remote).await });
+        let (mut socket, _) = timeout(CONNECT_TIMEOUT, listener.accept()).await.unwrap().unwrap();
+        let mut greeting = [0; 3];
+        timeout(CONNECT_TIMEOUT, socket.read_exact(&mut greeting)).await.unwrap().unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+
+        tokio::time::pause();
+        tokio::time::advance(CONNECT_TIMEOUT).await;
+        let result = timeout(Duration::from_secs(1), attempt).await.unwrap().unwrap();
+        assert!(result.unwrap_err().contains("handshake timed out"));
+    }
+
+    #[tokio::test]
+    async fn runtime_socks_tunnel_forwards_payload_after_fragmented_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            socket.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            socket.write_all(&[5]).await.unwrap();
+            tokio::task::yield_now().await;
+            socket.write_all(&[0]).await.unwrap();
+
+            let expected = build_socks5_connect_request("db.example.com", 5432).unwrap();
+            let mut request = vec![0; expected.len()];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, expected);
+            socket.write_all(&[5, 0, 0, 3, 2]).await.unwrap();
+            tokio::task::yield_now().await;
+            socket.write_all(b"db\x15\x38hello").await.unwrap();
+            let mut reply = [0; 5];
+            socket.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"world");
+        });
+
+        let manager = ProxyTunnelManager::new();
+        let port = manager
+            .start_tunnel("fragmented", ProxyType::Socks5, "127.0.0.1", proxy_port, "", "", "db.example.com", 5432)
+            .await
+            .unwrap();
+        timeout(CONNECT_TIMEOUT, async {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut payload = [0; 5];
+            client.read_exact(&mut payload).await.unwrap();
+            assert_eq!(&payload, b"hello");
+            client.write_all(b"world").await.unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+        manager.stop_tunnel("fragmented").await;
     }
 
     #[tokio::test]

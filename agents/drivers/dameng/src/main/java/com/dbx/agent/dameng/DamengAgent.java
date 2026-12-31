@@ -1307,6 +1307,22 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return new CompletionAssistantResponse(candidates, incomplete, false);
     }
 
+    private static boolean completionDictionaryUnavailable(RuntimeException error, boolean columns) {
+        if (isDamengConnectionError(error) || isTimeoutError(error)) return false;
+        boolean denied = false;
+        if (error.getCause() instanceof SQLException sql) {
+            // 补全查询只读数据字典，达梦可能仅返回权限错误码而不带字典名。
+            for (Throwable cause : sql) {
+                if (!(cause instanceof SQLException candidate)) continue;
+                if (isConnectionError(candidate)) return false;
+                if (candidate.getErrorCode() == -5669) denied = true;
+            }
+            if (columns && isMissingColumnTypeFunction(sql)) return true;
+        }
+        return denied || isDamengMetadataDictionaryUnavailableError(error)
+            || (!columns && isDamengInvalidDatetimeMetadataError(error));
+    }
+
     private CompletionAssistantResponse completionAssistantTables(CompletionAssistantRequest request) {
         int limit = boundedCompletionLimit(request.getMax_results());
         boolean caseSensitive = request.getCase_sensitive();
@@ -1371,7 +1387,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 database
             );
         } catch (RuntimeException error) {
-            if (isDamengMetadataDictionaryUnavailableError(error) || isDamengInvalidDatetimeMetadataError(error)) {
+            if (completionDictionaryUnavailable(error, false)) {
                 return StandardJdbcMetadata.INSTANCE.completionAssistantSearch(
                     requireConnected(),
                     DM6_METADATA_PROFILE,
@@ -1556,7 +1572,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 database
             );
         } catch (RuntimeException error) {
-            if (isDamengMetadataDictionaryUnavailableError(error)) {
+            if (completionDictionaryUnavailable(error, true)) {
                 return StandardJdbcMetadata.INSTANCE.completionAssistantSearch(
                     requireConnected(),
                     DM6_METADATA_PROFILE,

@@ -785,11 +785,12 @@ fn acquire_exclusive_swap_lock(conn: Connection, snapshot_data_version: i64) -> 
     Ok(conn)
 }
 
-fn remove_sqlite_sidecars(db_path: &Path) -> Result<(), String> {
+fn remove_sqlite_sidecars(db_path: &Path) -> Result<(), (std::io::Error, String)> {
     for sidecar in sqlite_file_set(db_path).into_iter().skip(1) {
         if let Err(error) = std::fs::remove_file(&sidecar) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("Failed to remove old SQLite sidecar {}: {error}", sidecar.display()));
+                let reason = format!("Failed to remove old SQLite sidecar {}: {error}", sidecar.display());
+                return Err((error, reason));
             }
         }
     }
@@ -798,7 +799,7 @@ fn remove_sqlite_sidecars(db_path: &Path) -> Result<(), String> {
 
 fn discard_recovery_database(recovering_path: &Path) {
     let _ = std::fs::remove_file(recovering_path);
-    if let Err(error) = remove_sqlite_sidecars(recovering_path) {
+    if let Err((_, error)) = remove_sqlite_sidecars(recovering_path) {
         warn!("{error}");
     }
 }
@@ -844,15 +845,21 @@ fn stage_original_for_atomic_replace(db_path: &Path, staging_old: &Path) -> Resu
 /// `rename(recovered_path, db_path)` so there is neither a lock gap nor a window
 /// where `db_path` disappears from disk.
 ///
-/// On Windows, open handles cannot be renamed over, so `exclusive_conn` is
-/// released immediately before the two-step rename; any crash between renames is
-/// automatically healed on next startup by `restore_orphaned_pre_recover_if_needed`.
+/// Windows 使用原连接和 SQLite 回滚日志完成发布，在重开验证前保留原文件的副本。
 fn swap_database_file_under_lock(
     db_path: &Path,
     recovered_path: &Path,
     exclusive_conn: Connection,
-) -> Result<PathBuf, String> {
-    swap_database_file_under_lock_with_hook(db_path, recovered_path, exclusive_conn, || {})
+) -> Result<PathBuf, SwapLockFailure> {
+    #[cfg(unix)]
+    {
+        swap_database_file_under_lock_with_hook(db_path, recovered_path, exclusive_conn, || {})
+            .map_err(|reason| SwapLockFailure::Other { reason, source_modified: true })
+    }
+    #[cfg(not(unix))]
+    {
+        restore_database_in_place_with_hook(db_path, recovered_path, exclusive_conn, || {})
+    }
 }
 
 #[cfg(unix)]
@@ -867,7 +874,7 @@ where
 {
     let staging_old = staging_old_path_for(db_path);
     // 旧库已在独占事务中完成 WAL 写回。改名后同名文件可能属于新库，不能再清理。
-    remove_sqlite_sidecars(db_path)?;
+    remove_sqlite_sidecars(db_path).map_err(|(_, reason)| reason)?;
     let _source_file = stage_original_for_atomic_replace(db_path, &staging_old)
         .map_err(|error| format!("Failed to stage original database before swap: {error}"))?;
 
@@ -887,37 +894,125 @@ where
     Ok(staging_old)
 }
 
-#[cfg(not(unix))]
-fn swap_database_file_under_lock_with_hook<F>(
+#[cfg(any(not(unix), test))]
+fn stage_locked_database(conn: &mut Connection, staging: &Path) -> Result<(), String> {
+    use rusqlite::ffi;
+
+    // Windows 的锁字节区也会阻止本进程的第二个文件句柄读取。通过持锁连接的 VFS 复制原始字节，
+    // 避免大库跨越锁区时失败。独占借用期间不再进入 SQLite，也不接管或关闭它的文件句柄。
+    let mut file = std::ptr::null_mut::<ffi::sqlite3_file>();
+    let rc = unsafe {
+        ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            std::ptr::from_mut(&mut file).cast(),
+        )
+    };
+    if rc != ffi::SQLITE_OK {
+        return Err(format!("Failed to access locked SQLite file: {rc}"));
+    }
+    let methods =
+        unsafe { file.as_ref().and_then(|file| file.pMethods.as_ref()) }.ok_or("Missing SQLite file methods")?;
+    let (Some(size), Some(read)) = (methods.xFileSize, methods.xRead) else {
+        return Err("SQLite file does not support reading a staging copy".to_string());
+    };
+    let mut length = 0;
+    let rc = unsafe { size(file, &mut length) };
+    if rc != ffi::SQLITE_OK || length <= 0 {
+        return Err(format!("Failed to determine locked SQLite file size: {rc}"));
+    }
+
+    // 只有完整落盘的副本才能被下次启动识别为原库。
+    let mut output = tempfile::NamedTempFile::new_in(staging.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(|e| format!("Failed to create staging file: {e}"))?;
+    restrict_backup_file_permissions(output.path());
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut offset = 0;
+    while offset < length {
+        let count = (length - offset).min(buffer.len() as i64) as usize;
+        // 读取范围不超过文件末尾，输出缓冲区在整个调用期间保持有效。
+        let rc = unsafe { read(file, buffer.as_mut_ptr().cast(), count as i32, offset) };
+        if rc != ffi::SQLITE_OK {
+            return Err(format!("Failed to read locked SQLite file at {offset}: {rc}"));
+        }
+        output.write_all(&buffer[..count]).map_err(|e| format!("Failed to write staging file: {e}"))?;
+        offset += count as i64;
+    }
+    output.as_file().sync_all().map_err(|e| format!("Failed to flush staging file: {e}"))?;
+    output.persist_noclobber(staging).map_err(|e| format!("Failed to publish staging file: {e}"))?;
+    Ok(())
+}
+
+#[cfg(any(not(unix), test))]
+fn restore_database_in_place_with_hook<F>(
     db_path: &Path,
     recovered_path: &Path,
-    exclusive_conn: Connection,
-    before_rename: F,
-) -> Result<PathBuf, String>
+    mut exclusive_conn: Connection,
+    before_publish: F,
+) -> Result<PathBuf, SwapLockFailure>
 where
     F: FnOnce(),
 {
-    let staging_old = staging_old_path_for(db_path);
-    exclusive_conn.execute_batch("ROLLBACK;").map_err(|e| format!("Failed to release SQLite transaction: {e}"))?;
-    exclusive_conn.close().map_err(|(_, e)| format!("Failed to close damaged SQLite database: {e}"))?;
+    use rusqlite::backup::{Backup, StepResult};
 
-    // Windows 改名时需要关闭 SQLite 句柄，跨进程排他锁仍覆盖清理和两次改名。
-    remove_sqlite_sidecars(db_path)?;
-    before_rename();
-    std::fs::rename(db_path, &staging_old)
-        .map_err(|e| format!("Failed to stage damaged database {}: {e}", db_path.display()))?;
-
-    if let Err(error) = std::fs::rename(recovered_path, db_path) {
-        if let Err(rollback_err) = std::fs::rename(&staging_old, db_path) {
-            error!(
-                "Failed to roll back database rename after swap failure ({error}); original file remains at {}: {rollback_err}",
-                staging_old.display()
-            );
-        }
-        return Err(format!("Failed to activate recovered database {}: {error}", db_path.display()));
+    // 备份接口要求目标连接没有活动事务。先让已取得的排他锁延续到连接关闭，
+    // 避免旧版 DBX 或直接使用 SQLite 的客户端在快照校验和发布之间提交。
+    let failed = |reason| SwapLockFailure::Other { reason, source_modified: true };
+    let mode: String =
+        exclusive_conn.query_row("PRAGMA main.locking_mode = EXCLUSIVE", [], |row| row.get(0)).map_err(|e| {
+            let reason = format!("Cannot retain exclusive SQLite ownership: {e}");
+            if is_rusqlite_busy_error(&e) {
+                SwapLockFailure::Busy(reason)
+            } else {
+                failed(reason)
+            }
+        })?;
+    if exclusive_conn.is_autocommit() || !mode.eq_ignore_ascii_case("exclusive") {
+        return Err(SwapLockFailure::Busy("Cannot retain exclusive SQLite ownership".to_string()));
     }
 
-    sync_parent_dir(db_path);
+    exclusive_conn.execute_batch("ROLLBACK;").map_err(|e| failed(format!("Failed to end SQLite transaction: {e}")))?;
+    before_publish();
+    if let Err((_error, reason)) = remove_sqlite_sidecars(db_path) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+            // 其他连接放开主库锁后仍可能占用日志文件。只有共享冲突和锁冲突可按占用退避。
+            if matches!(
+                _error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+            ) {
+                return Err(SwapLockFailure::Busy(reason));
+            }
+        }
+        return Err(failed(reason));
+    }
+
+    // 按原始字节保留重开验证所需的副本。恢复直接写入持锁连接，由 SQLite 的回滚日志保护原库。
+    let staging_old = staging_old_path_for(db_path);
+    let rebuilt = Connection::open_with_flags(recovered_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| failed(format!("Failed to open rebuilt SQLite database: {e}")))?;
+    stage_locked_database(&mut exclusive_conn, &staging_old).map_err(failed)?;
+    {
+        let backup = Backup::new(&rebuilt, &mut exclusive_conn)
+            .map_err(|e| failed(format!("Failed to prepare SQLite restore: {e}")))?;
+        match backup.step(-1) {
+            Ok(StepResult::Done) => {}
+            Ok(StepResult::Busy | StepResult::Locked) => {
+                drop(backup);
+                if let Err(e) = std::fs::remove_file(&staging_old) {
+                    warn!("Failed to discard unused staging file {}: {e}", staging_old.display());
+                }
+                return Err(SwapLockFailure::Busy("SQLite restore could not obtain exclusive ownership".to_string()));
+            }
+            Ok(_) => return Err(failed("Incomplete SQLite restore".to_string())),
+            Err(e) => return Err(failed(format!("Failed to restore rebuilt SQLite database: {e}"))),
+        }
+    }
+    drop(rebuilt);
+    drop(exclusive_conn);
+    discard_recovery_database(recovered_path);
     restrict_db_file_permissions(db_path);
     Ok(staging_old)
 }
@@ -987,6 +1082,11 @@ fn db_path_has_data(db_path: &Path) -> Result<bool, String> {
     }
 }
 
+/// 下列两步改名说明只适用于需兼容的旧版恢复现场。
+/// On Windows, open handles cannot be renamed over, so `exclusive_conn` is
+/// released immediately before the two-step rename; any crash between renames is
+/// automatically healed on next startup by `restore_orphaned_pre_recover_if_needed`.
+///
 /// Guards against a crash or power loss between moving `dbx.db` aside to
 /// `{file_name}.pre-recover-*` and activating the rebuilt database: if `dbx.db`
 /// is missing or empty while an orphan `.pre-recover-*` file exists, restores it
@@ -999,7 +1099,9 @@ pub(super) fn restore_orphaned_pre_recover_if_needed(db_path: &Path) -> Result<b
         return Ok(false);
     };
 
-    remove_sqlite_sidecars(db_path)?;
+    // 这里兼容旧版的文件布局。
+    // Windows 改名时需要关闭 SQLite 句柄，跨进程排他锁仍覆盖清理和两次改名。
+    remove_sqlite_sidecars(db_path).map_err(|(_, reason)| reason)?;
     if db_path.is_file() {
         std::fs::remove_file(db_path).map_err(|e| format!("Failed to remove empty SQLite database: {e}"))?;
     }
@@ -1121,8 +1223,10 @@ where
                 }
             };
 
-        let exclusive_conn = match acquire_exclusive_swap_lock(source_conn, rebuild_summary.snapshot_data_version) {
-            Ok(conn) => conn,
+        let swap_result = acquire_exclusive_swap_lock(source_conn, rebuild_summary.snapshot_data_version)
+            .and_then(|conn| swap_database_file_under_lock(db_path, &recovering_path, conn));
+        let staging_old = match swap_result {
+            Ok(staging_old) => staging_old,
             Err(SwapLockFailure::ConcurrentWrite) => {
                 discard_recovery_database(&recovering_path);
                 let _ = std::fs::remove_dir_all(&backup_dir);
@@ -1179,24 +1283,6 @@ where
                     None
                 };
                 return StorageRecoveryOutcome::Aborted { reason, backup_path };
-            }
-        };
-
-        let staging_old = match swap_database_file_under_lock(db_path, &recovering_path, exclusive_conn) {
-            Ok(staging_old) => staging_old,
-            Err(reason) => {
-                discard_recovery_database(&recovering_path);
-                let _ = write_recovery_manifest(
-                    &backup_dir,
-                    &serde_json::json!({
-                        "operation": "sqlite-non-critical-table-recovery",
-                        "version": 1,
-                        "status": "aborted",
-                        "reason": reason,
-                        "timestampUtc": Utc::now().to_rfc3339(),
-                    }),
-                );
-                return StorageRecoveryOutcome::Aborted { reason, backup_path: Some(backup_dir) };
             }
         };
 
@@ -1644,6 +1730,7 @@ mod tests {
     }
 
     const INTERRUPTED: i32 = 73;
+    const WRITER_BUSY: i32 = 74;
 
     #[tokio::test]
     #[ignore = "仅由跨进程恢复测试启动"]
@@ -1663,6 +1750,16 @@ mod tests {
                 assert!(db_path.with_extension("db-wal").metadata().unwrap().len() > 32);
                 // 直接退出，不经过最后一个连接关闭时的自动检查点。
                 std::process::exit(INTERRUPTED);
+            }
+            "uncoordinated-writer" => {
+                // 模拟不使用 DBX 恢复锁的旧客户端，只遵守 SQLite 自身的锁。
+                let writer = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+                writer.busy_timeout(Duration::ZERO).unwrap();
+                match writer.execute("INSERT INTO entries VALUES (42)", []) {
+                    Ok(1) => {}
+                    Err(error) if is_rusqlite_busy_error(&error) => std::process::exit(WRITER_BUSY),
+                    result => panic!("unexpected SQLite writer result: {result:?}"),
+                }
             }
             "checkpoint" => {
                 let writer = Connection::open(db_path).unwrap();
@@ -1684,6 +1781,38 @@ mod tests {
             }
             action => panic!("unknown recovery child action: {action}"),
         }
+    }
+
+    #[test]
+    fn windows_publication_excludes_uncoordinated_writer_until_restore_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let recovered = dir.path().join("rebuilt.db");
+        for (path, value) in [(&db_path, 1), (&recovered, 2)] {
+            let conn = Connection::open(path).unwrap();
+            conn.execute_batch("CREATE TABLE entries (value INTEGER)").unwrap();
+            conn.execute("INSERT INTO entries VALUES (?)", [value]).unwrap();
+        }
+        let original = std::fs::read(&db_path).unwrap();
+        let source = open_query_only_source(&db_path).unwrap();
+        let version = source.pragma_query_value(None, "data_version", |row| row.get(0)).unwrap();
+        let exclusive = acquire_exclusive_swap_lock(source, version).unwrap_or_else(|_| panic!("source not exclusive"));
+        let mut observed = None;
+        let staged = restore_database_in_place_with_hook(&db_path, &recovered, exclusive, || {
+            observed = recovery_child(&db_path, "uncoordinated-writer").status().unwrap().code();
+        })
+        .unwrap_or_else(|_| panic!("failed to restore rebuilt database"));
+        assert_eq!(observed, Some(WRITER_BUSY), "a concurrent commit would be lost");
+        assert_eq!(std::fs::read(staged).unwrap(), original);
+        assert!(!recovered.exists());
+        assert!(recovery_child(&db_path, "uncoordinated-writer").status().unwrap().success());
+        let conn = Connection::open(db_path).unwrap();
+        let values: String = conn
+            .query_row("SELECT group_concat(value) FROM (SELECT value FROM entries ORDER BY value)", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(values, "2,42");
     }
 
     #[tokio::test]

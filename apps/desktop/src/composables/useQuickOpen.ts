@@ -2428,11 +2428,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   }
 
   async function searchProcedureSource(term: string, generation: number) {
-    const scope = databaseScope.value;
-    if (!scope?.database || !canSearchProcedureSource.value || generation !== remoteSearchGeneration) return;
+    if (!(await acquireRemoteStructureRequestSlot(generation))) return;
     const executionId = `quick-open-source-${generation}`;
-    activeRemoteExecutionIds.add(executionId);
     try {
+      const scope = databaseScope.value;
+      if (!scope?.database || !canSearchProcedureSource.value || generation !== remoteSearchGeneration) return;
+      activeRemoteExecutionIds.add(executionId);
       const sql = buildSqlServerSourceSearchSql(term, "PROCEDURE", REMOTE_SEARCH_RESULTS_PER_REQUEST);
       const result = await api.executeQuery(scope.connectionId, scope.database, sql, undefined, executionId);
       if (generation !== remoteSearchGeneration) return;
@@ -2454,6 +2455,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       if (generation === remoteSearchGeneration) procedureSourceError.value = translateBackendError(i18n.global.t, error);
     } finally {
       activeRemoteExecutionIds.delete(executionId);
+      releaseRemoteStructureRequestSlot();
       if (generation === remoteSearchGeneration) remoteSearching.value = false;
     }
   }
@@ -3130,6 +3132,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     databaseScopes,
     databaseScopeId,
     canSearchProcedureSource,
+    procedureSourceLimit: REMOTE_SEARCH_RESULTS_PER_REQUEST,
     procedureSourceMode,
     procedureSourceError,
     refreshDisplayedResults,

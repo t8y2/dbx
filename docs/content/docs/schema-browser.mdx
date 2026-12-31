@@ -60,6 +60,12 @@ These groups are local DBX navigation layouts: they do not change server metadat
 
 Pins improve navigation but do not mark production. Configure read-only and production state separately under [Production and Write Safety](/en/docs/production-safety).
 
+### Expanding large TDengine databases
+
+On TDengine 3.x, a paged sidebar with no search term or table name filter initially requests only supertables and ordinary tables. Expanding a supertable’s child list requests the children of that supertable, ordered and paged by name. This reads metadata such as table names, without fetching time-series data.
+
+To browse just the tree, find **Browse objects when activating a database** in settings and turn it off. Use the arrows to expand individual nodes. Expand the relevant supertable when you need its children.
+
 ## Search and Filtering
 
 Object-tree search can match:

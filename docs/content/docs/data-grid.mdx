@@ -51,6 +51,14 @@ Results are editable only when DBX can identify the target table and has enough 
 
 Read-only cells can still open details, copy, and export. Check the data header or cell details for the reason a result cannot be edited.
 
+### Hidden row locators in PostgreSQL previews
+
+When you open a regular table without a primary key, the SQL preview may include `tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID"`. DBX reads this temporary locator as part of the query. No column is added to the table and its schema is unchanged.
+
+- `tableoid` identifies the table that stores the row. Different partitions can have the same `ctid`.
+- `ctid` gives the location of the current row version within that table.
+- `xmin` identifies the transaction that created this row version. DBX can check it together with the other two values when locating the original row.
+
 ## Editing, Inserting, and Deleting
 
 - **Edit a cell** by double-clicking or using the detail panel for long content

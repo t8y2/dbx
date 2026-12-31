@@ -84,6 +84,15 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("showLineNumbers");
   });
 
+  it("persists the end fold marker preference independently of line numbers", () => {
+    const settings = makeSettings({ showStatementEndFoldMarkers: true, showLineNumbers: true });
+    const base = editorSettingsDraftFromSettings(settings);
+    const draft = editorSettingsDraftFromSettings(settings);
+    draft.showStatementEndFoldMarkers = false;
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ showStatementEndFoldMarkers: false });
+    expect(settings.showStatementEndFoldMarkers).toBe(true);
+  });
+
   it("includes the DDL open mode", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("ddlOpenMode");
   });

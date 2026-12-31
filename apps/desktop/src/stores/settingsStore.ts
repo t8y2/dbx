@@ -1155,6 +1155,7 @@ export interface EditorSettings {
   locateCursorOnGutterExecute: boolean;
   notifySlowQueryCompletion: boolean;
   showLineNumbers: boolean;
+  showStatementEndFoldMarkers: boolean;
   showCurrentStatementFrame: boolean;
   showInsertValueHints: boolean;
   /** Whether the query toolbar connection picker shows the full group path. */
@@ -1671,6 +1672,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   locateCursorOnGutterExecute: true,
   notifySlowQueryCompletion: false,
   showLineNumbers: true,
+  showStatementEndFoldMarkers: true,
   showCurrentStatementFrame: true,
   showInsertValueHints: true,
   showConnectionGroupPath: false,
@@ -2548,6 +2550,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     notifySlowQueryCompletion: settings.notifySlowQueryCompletion === true,
     locateCursorOnGutterExecute: typeof settings.locateCursorOnGutterExecute === "boolean" ? settings.locateCursorOnGutterExecute : DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute,
     showLineNumbers: typeof settings.showLineNumbers === "boolean" ? settings.showLineNumbers : DEFAULT_EDITOR_SETTINGS.showLineNumbers,
+    showStatementEndFoldMarkers: typeof settings.showStatementEndFoldMarkers === "boolean" ? settings.showStatementEndFoldMarkers : DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers,
     showCurrentStatementFrame: typeof settings.showCurrentStatementFrame === "boolean" ? settings.showCurrentStatementFrame : DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame,
     showInsertValueHints: typeof settings.showInsertValueHints === "boolean" ? settings.showInsertValueHints : DEFAULT_EDITOR_SETTINGS.showInsertValueHints,
     showConnectionGroupPath: typeof settings.showConnectionGroupPath === "boolean" ? settings.showConnectionGroupPath : DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath,
@@ -3637,6 +3640,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.locateCursorOnGutterExecute !== undefined) editorSettings.value.locateCursorOnGutterExecute = partial.locateCursorOnGutterExecute === true;
     if (partial.notifySlowQueryCompletion !== undefined) editorSettings.value.notifySlowQueryCompletion = partial.notifySlowQueryCompletion === true;
     if (partial.showLineNumbers !== undefined) editorSettings.value.showLineNumbers = partial.showLineNumbers === true;
+    if (partial.showStatementEndFoldMarkers !== undefined) editorSettings.value.showStatementEndFoldMarkers = partial.showStatementEndFoldMarkers === true;
     if (partial.showCurrentStatementFrame !== undefined) editorSettings.value.showCurrentStatementFrame = partial.showCurrentStatementFrame === true;
     if (partial.showInsertValueHints !== undefined) editorSettings.value.showInsertValueHints = partial.showInsertValueHints === true;
     if (partial.showConnectionGroupPath !== undefined) editorSettings.value.showConnectionGroupPath = partial.showConnectionGroupPath === true;

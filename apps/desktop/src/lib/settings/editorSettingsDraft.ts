@@ -34,6 +34,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "locateCursorOnGutterExecute",
   "notifySlowQueryCompletion",
   "showLineNumbers",
+  "showStatementEndFoldMarkers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
   "showConnectionGroupPath",

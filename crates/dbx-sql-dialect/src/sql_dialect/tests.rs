@@ -1321,11 +1321,13 @@ fn dameng_previews_only_non_key_text_lobs_across_rownum_pages() {
     };
 
     let sql = build_table_data_select_sql(options.clone());
-    assert!(sql.contains("SUBSTR(\"BODY\", 1, 65) AS \"BODY\""), "{sql}");
-    assert!(sql.contains("SUBSTR(\"DETAIL\", 1, 65) AS \"DETAIL\""), "{sql}");
     assert_eq!(sql.matches("SUBSTR(").count(), 2);
-    assert_eq!(sql.matches("LENGTHB(").count(), 2);
+    assert_eq!(sql.matches("LENGTHB(").count(), 4);
     for (column, marker) in [("BODY", "__DBX_LARGE_VALUE_BYTES_T_1"), ("DETAIL", "__DBX_LARGE_VALUE_BYTES_T_2")] {
+        let prefix = format!(
+            r#"CASE WHEN LENGTHB("{column}") = 0 THEN '' ELSE DBMS_LOB.SUBSTR("{column}", 65, 1) END AS "{column}""#
+        );
+        assert!(sql.contains(&prefix), "{sql}");
         let length_marker = format!("CONCAT('T:64:', CAST(LENGTHB(\"{column}\") AS VARCHAR(20))) AS \"{marker}\"");
         assert!(sql.contains(&length_marker), "{sql}");
         assert_eq!(sql.matches(marker).count(), 2, "{sql}");
@@ -1335,6 +1337,32 @@ fn dameng_previews_only_non_key_text_lobs_across_rownum_pages() {
     assert!(!full.contains("SUBSTR("));
     assert!(!full.contains("LENGTHB("));
     assert!(!full.contains("__DBX_LARGE_VALUE_BYTES_"));
+}
+
+#[test]
+fn dameng_bounds_multibyte_lob_prefixes_and_reads_full_values_by_key() {
+    let mut options = TableDataSelectSqlOptions {
+        database_type: Some(DatabaseType::Dameng),
+        table_name: "LOGS".to_string(),
+        primary_keys: vec!["ID".to_string()],
+        columns: ["ID", "BODY"].map(String::from).to_vec(),
+        column_types: ["INT", "CLOB"].map(String::from).to_vec(),
+        limit: Some(1),
+        ..Default::default()
+    };
+    for (budget, size) in [(512, 512), (usize::MAX, 8190)] {
+        options.large_value_preview_size = Some(budget);
+        let sql = build_table_data_select_sql(options.clone());
+        assert!(sql.contains(&format!("DBMS_LOB.SUBSTR(\"BODY\", {}, 1)", size + 1)), "{sql}");
+        assert!(sql.contains(&format!("CONCAT('T:{size}:', CAST(LENGTHB(\"BODY\") AS VARCHAR(20)))")), "{sql}");
+    }
+
+    options.large_value_preview_size = None;
+    options.where_input = Some("\"ID\" = 6".to_string());
+    assert_eq!(
+        build_table_data_select_sql(options),
+        r#"SELECT "ID", "BODY" FROM (SELECT "ID", "BODY" FROM "LOGS" WHERE ("ID" = 6)) WHERE ROWNUM <= 1"#
+    );
 }
 
 #[test]

@@ -180,6 +180,8 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
         let preview_size = match (database_type, kind) {
             (Some(DatabaseType::Oracle), LargeValuePreviewKind::Binary) => preview_size.min(1998),
             (Some(DatabaseType::Oracle), _) => preview_size.min(999),
+            // DM8 的 VARCHAR2 表达式最多 32767 字节，按每字符 4 字节为截断判断留出一个字符。
+            (Some(DatabaseType::Dameng), _) => preview_size.min(32767 / 4 - 1),
             _ => preview_size,
         };
         let prefix_size = preview_size.saturating_add(1);
@@ -226,7 +228,11 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
                 "T",
             ),
             // 达梦多取一个字符供原有预览标记判断截断，短文本无需再回表读取。
-            Some(DatabaseType::Dameng) => (format!("SUBSTR({quoted}, 1, {prefix_size}) AS {quoted}"), "T"),
+            // 普通 SUBSTR 受 CLOB_MAX_CALC_LEN 限制，DBMS_LOB.SUBSTR 对空 LOB 返回 NULL，需按字节长度区分。
+            Some(DatabaseType::Dameng) => (
+                format!("CASE WHEN LENGTHB({quoted}) = 0 THEN '' ELSE DBMS_LOB.SUBSTR({quoted}, {prefix_size}, 1) END AS {quoted}"),
+                "T",
+            ),
             Some(DatabaseType::Oracle) if kind == LargeValuePreviewKind::Binary => (
                 // RAWTOHEX yields the 0x-prefixed hex shape the client-side
                 // binary preview truncation expects.

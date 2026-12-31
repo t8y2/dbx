@@ -2137,7 +2137,16 @@ describe("MyBatis SELECT with a conditional WHERE", () => {
 
   it("does not unwrap disabled, incomplete, unsupported or multi-statement mappings", () => {
     expect(substituteSqlParameters(sql, {}, { enabledSyntaxes: [] })).toBe(sql);
-    for (const input of [sql.replace("role == 'admin'", "role.startsWith('a')"), sql.replace("</when>", ""), sql.replace("<choose>", "tenant_id = #{tenantId} AND <choose>"), sql.replace("status = 1", "<if test='x'>status = 1</if>"), sql.replace("status = 1", "status = 1; SELECT 2"), sql + sql]) {
+    for (const input of [
+      sql.replace("role == 'admin'", "role.startsWith('a')"),
+      sql.replace("</when>", ""),
+      sql.replace("<choose>", "tenant_id = #{tenantId} AND <choose>"),
+      sql.replace("status = 1", "<if test='x'>status = 1</if>"),
+      sql.replace("status = 1", "<![CDATA[status < 2]]>"),
+      sql.replace("status = 1", "label = '</otherwise>'"),
+      sql.replace("status = 1", "status = 1; SELECT 2"),
+      sql + sql,
+    ]) {
       expect(substituteSqlParameters(input, {})).toMatch(/^<select /);
       expect(extractSqlParameters(input)).not.toContain("role");
     }

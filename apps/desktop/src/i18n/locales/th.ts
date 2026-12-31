@@ -10408,6 +10408,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Data Editor",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "ไม่สามารถแปลเงื่อนไข MyBatis ได้ จึงไม่ได้เรียกใช้คำสั่ง โปรดตรวจสอบสาขา choose หรือใช้ SQL ปกติ",
     title: "Parameters ของ SQL",
     description: "กรอกค่าสำหรับ Placeholder ของ SQL Template DBX จะแทนที่ค่าก่อนเรียกใช้ SQL",
     name: "Parameter",

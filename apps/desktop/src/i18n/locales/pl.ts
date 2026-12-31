@@ -8040,6 +8040,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Edytor danych",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "Nie rozpoznano warunku MyBatis. Zapytania nie wykonano. Sprawdź gałęzie choose lub użyj zwykłego SQL.",
     title: "Aktualizacja zabezpieczeń danych",
     description: "Wypełnij wartości dla symboli zastępczych w szablonie SQL. DBX zastąpi je przed wykonaniem instrukcji.",
     name: "Parametr",

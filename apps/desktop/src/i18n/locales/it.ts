@@ -8619,6 +8619,7 @@ export default withEnglishFallback({
     confirm: "Esegui",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "Condizione MyBatis non riconosciuta. Query non eseguita. Controlla i rami choose o usa SQL semplice.",
     title: "Parametri SQL",
     description: "Compila i valori per i segnaposto del template SQL. DBX li sostituisce prima di eseguire l'SQL.",
     name: "Parametro",

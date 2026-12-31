@@ -9851,6 +9851,7 @@ export default withEnglishFallback({
     sourceDataEditor: "数据编辑器",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "无法解析此 MyBatis 条件，未执行查询。请检查 choose 分支或改用普通 SQL。",
     preserveQuotedBracedParameters: "保留单引号字符串中的模板占位符",
     title: "SQL 参数",
     description: "为 SQL 模板占位符填写参数值，DBX 会在执行前替换为 SQL 字面量。",

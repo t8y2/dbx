@@ -9014,6 +9014,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Éditeur de données",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "Condition MyBatis non reconnue. Requête non exécutée. Vérifiez les branches choose ou utilisez du SQL simple.",
     title: "Paramètres SQL",
     description: "Renseignez les valeurs des espaces réservés du modèle SQL. DBX les remplace avant d'exécuter le SQL.",
     name: "Paramètre",

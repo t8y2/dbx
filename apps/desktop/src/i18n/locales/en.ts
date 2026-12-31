@@ -9893,6 +9893,7 @@ export default {
     sourceDataEditor: "Data editor",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "Could not resolve this MyBatis condition. No query ran. Check the choose branches or use plain SQL.",
     title: "SQL Parameters",
     description: "Fill values for SQL template placeholders. DBX replaces them before executing the SQL.",
     name: "Parameter",

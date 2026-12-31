@@ -8648,6 +8648,7 @@ export default withEnglishFallback({
     sourceDataEditor: "데이터 편집기",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "MyBatis 조건을 해석할 수 없어 실행하지 않았습니다. choose 분기를 확인하거나 일반 SQL을 사용하세요.",
     title: "SQL 매개변수",
     description: "SQL 템플릿 자리표시자의 값을 입력하세요. DBX가 SQL을 실행하기 전에 대체합니다.",
     name: "매개변수",

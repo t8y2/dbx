@@ -8020,6 +8020,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Editor data",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "Kondisi MyBatis tidak dapat diproses. Kueri tidak dijalankan. Periksa cabang choose atau gunakan SQL biasa.",
     title: "Parameter SQL",
     description: "Isi nilai untuk placeholder template SQL. DBX akan menggantinya sebelum menjalankan SQL.",
     name: "Parameter",

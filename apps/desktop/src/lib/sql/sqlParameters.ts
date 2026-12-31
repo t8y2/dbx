@@ -824,6 +824,11 @@ function readMyBatisForeachAt(sql: string, start: number, databaseType?: Databas
   };
 }
 
+export function hasUnsupportedMyBatisChoice(sql: string, options: SqlParameterOptions): boolean {
+  if (!/^\s*<select(?:\s|>)/i.test(sql) || !/<choose(?:\s|>)/i.test(sql)) return false;
+  return !readMyBatisChoiceSelect(sql, options);
+}
+
 interface MyBatisChoice {
   name: string;
   notEqual: boolean;

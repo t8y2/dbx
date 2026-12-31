@@ -7246,6 +7246,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Veri düzenleyici",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "MyBatis koşulu çözümlenemedi. Sorgu çalıştırılmadı. choose dallarını kontrol edin veya düz SQL kullanın.",
     title: "SQL Parametreleri",
     description: "SQL şablonu yer tutucuları için değerleri doldurun. DBX, SQL'i çalıştırmadan önce bunları değiştirir.",
     name: "Parametre",

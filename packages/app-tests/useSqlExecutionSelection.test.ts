@@ -351,3 +351,20 @@ test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed m
     ],
   );
 });
+
+test.each(["role.startsWith('a')", "role != null and enabled"])("does not execute or drop an unsupported MyBatis predicate: %s", async (test) => {
+  const config = connection();
+  const sql = `<select id="s">SELECT * FROM users <where><choose><when test="${test}">active = 1</when><otherwise>active = 0</otherwise></choose></where></select>`;
+  const tab = { id: "source", connectionId: config.id, database: "app", title: "SQL", sql, mode: "query" };
+  const store = useQueryStore();
+  store.tabs.push(tab as any);
+  useConnectionStore().connections = [config] as any;
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView: ref("result") });
+
+  await execution.tryExecute({ fullSql: sql, selectedSql: sql, cursorPos: 0, selectionFrom: 0, selectionTo: sql.length, manualSelection: true });
+
+  assert.equal(run.mock.calls.length, 0);
+  assert.equal(execution.showSqlParameterDialog.value, false);
+  assert.equal(toastMock.mock.calls.at(-1)?.[0], "sqlParameters.unsupportedMyBatisChoice");
+});

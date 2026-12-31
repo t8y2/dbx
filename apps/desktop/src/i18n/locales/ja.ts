@@ -8969,6 +8969,7 @@ export default withEnglishFallback({
     confirm: "実行",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "MyBatis の条件を解釈できないため実行しませんでした。choose の分岐を確認するか、通常の SQL を使用してください。",
     title: "SQLパラメーター",
     description: "SQLテンプレートのプレースホルダーに値を入力します。DBXは実行前にSQLリテラルへ置換します。",
     name: "パラメーター",

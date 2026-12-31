@@ -10088,6 +10088,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Редактор данных",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "Не удалось разобрать условие MyBatis. Запрос не выполнен. Проверьте ветви choose или используйте обычный SQL.",
     title: "Параметры SQL",
     description: "Заполните значения для заполнителей шаблона SQL. DBX подставит их перед выполнением SQL.",
     name: "Параметр",

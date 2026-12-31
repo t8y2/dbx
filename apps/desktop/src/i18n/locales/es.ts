@@ -8822,6 +8822,7 @@ export default withEnglishFallback({
     confirm: "Ejecutar",
   },
   sqlParameters: {
+    unsupportedMyBatisChoice: "No se pudo interpretar la condición MyBatis. No se ejecutó la consulta. Revise las ramas de choose o use SQL sin etiquetas.",
     title: "Parámetros SQL",
     description: "Completa valores para marcadores de plantilla SQL. DBX los reemplaza antes de ejecutar el SQL.",
     name: "Parámetro",

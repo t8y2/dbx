@@ -1,0 +1,67 @@
+// @vitest-environment happy-dom
+import { createApp, h, nextTick, type App } from "vue";
+import { afterEach, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
+import type { QueryResult } from "@/types/database";
+import type { ResultItem } from "../resultSetNavigator";
+import ResultSetComparisonDialog from "../ResultSetComparisonDialog.vue";
+
+const grid = vi.hoisted(() => vi.fn());
+vi.mock("vue-virtual-scroller", () => ({ RecycleScroller: { template: "<div data-comparison-list />" } }));
+vi.mock("../ResultSetComparisonGrid.vue", () => ({ default: {} }));
+vi.mock("@/components/grid/DataGrid.vue", () => ({
+  default: {
+    props: ["result", "editable", "databaseSortEnabled", "loadAllRowsEnabled", "paginationEnabled"],
+    setup(props: Record<string, unknown>) {
+      grid(props);
+      return () => null;
+    },
+  },
+}));
+
+function item(index: number, result: Partial<QueryResult>): ResultItem {
+  return { index, n: index + 1, incomplete: !!result.has_more, label: "orders", labelTruncated: false, result: { columns: ["id"], rows: [], affected_rows: 0, execution_time_ms: 1, ...result } };
+}
+
+let app: App;
+let host: HTMLDivElement;
+async function mount(items: ResultItem[]) {
+  host = document.body.appendChild(document.createElement("div"));
+  app = createApp({ render: () => h(ResultSetComparisonDialog, { open: true, tabId: "one", items }) });
+  app.use(i18n).mount(host);
+  await nextTick();
+  return document.querySelector<HTMLButtonElement>("button[data-merge-comparison]");
+}
+afterEach(() => {
+  app.unmount();
+  host.remove();
+  grid.mockClear();
+});
+
+it("merges only on request, identifies duplicate source names and leaves the original results intact", async () => {
+  const a = item(0, { columns: ["id", "value", "private"], rows: [[1, "东", "hidden"]], hidden_column_indexes: [2], has_more: true });
+  const b = item(1, { columns: ["value", "id", "value"], rows: [["西", 2, "extra"]] });
+  const button = await mount([a, b]);
+  expect(grid).not.toHaveBeenCalled();
+  expect(button).not.toBeNull();
+  button!.click();
+  await nextTick();
+  const props = grid.mock.calls[0]![0];
+  expect(props).toMatchObject({ editable: false, databaseSortEnabled: false, loadAllRowsEnabled: false, paginationEnabled: false });
+  expect(props.result.columns).toEqual([i18n.global.t("multiDbExecute.mergedSourceColumn"), "id", "value", "value"]);
+  expect(props.result.rows).toEqual([
+    [`${i18n.global.t("tabs.resultN", { n: 1 })} · orders`, 1, "东", null],
+    [`${i18n.global.t("tabs.resultN", { n: 2 })} · orders`, 2, "西", "extra"],
+  ]);
+  expect(props.result.sourceStatement).toBeUndefined();
+  expect(a.result.rows).toEqual([[1, "东", "hidden"]]);
+  button!.click();
+  await nextTick();
+  expect(document.querySelector("[data-comparison-list]")).not.toBeNull();
+});
+
+it.each([{ execution_error: true }, { large_value_refs: ["unresolved"] }, { server_message: true }])("does not combine unavailable source values: %j", async (result) => {
+  const button = await mount([item(0, { rows: [[1]] }), item(1, result)]);
+  expect(button).toBeNull();
+  expect(grid).not.toHaveBeenCalled();
+});

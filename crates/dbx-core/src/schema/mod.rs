@@ -3398,7 +3398,9 @@ async fn list_tables_once(
             }
         }
         PoolKind::Sqlite(p) => {
-            db::sqlite::list_tables_with_system(p, schema, db_config.as_ref().is_some_and(|c| c.show_system_schemas))
+            // 只有侧栏表树可请求内部表，导出、备份和工具共用的普通表列表必须保持可恢复。
+            let include_system = page_table_roots && db_config.as_ref().is_some_and(|c| c.show_system_schemas);
+            db::sqlite::list_tables_with_system(p, schema, include_system)
                 .await
                 .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter))
         }
@@ -3925,7 +3927,7 @@ mod tests {
         OracleSynonymResolver, ReferenceKeyInfo, TableNameFilter, ORACLE_CURRENT_SCHEMA_SQL, ORACLE_SYNONYM_MAX_DEPTH,
         TABLE_COMMENT_UNSUPPORTED_ERROR, TDENGINE_COMMENT_SEARCH_TIMEOUT, TDENGINE_LIKE_PATTERN_MAX_BYTES,
     };
-    use super::{list_databases_core, list_tables_core};
+    use super::{list_databases_core, list_table_roots_page_core, list_tables_core};
     use super::{
         object_types_include_custom_types, object_types_include_relations, object_types_include_routines,
         object_types_include_sequences, object_types_only_custom_types, supports_custom_type_details,

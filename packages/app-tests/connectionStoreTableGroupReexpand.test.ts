@@ -502,3 +502,42 @@ test("SunDB shows sequences after upgrading a cached schema and loads their comm
     restoreStorage();
   }
 });
+
+test("SQLite only requests system tables from the sidebar when enabled and isolates its tree cache", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const scopes: boolean[] = [];
+  const cacheKeys: string[] = [];
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/schema/tables") {
+      const browse = url.searchParams.get("page_table_roots") === "true";
+      scopes.push(browse);
+      return jsonResponse((browse ? ["orders", "sqlite_sequence"] : ["orders"]).map((name) => ({ name, table_type: "TABLE" })));
+    }
+    const cacheKey = url.searchParams.get("cache_key");
+    if (cacheKey) cacheKeys.push(cacheKey);
+    return jsonResponse(url.pathname === "/api/schema/objects" ? [] : null);
+  }) as typeof fetch;
+  try {
+    for (const enabled of [false, true]) {
+      setActivePinia(createPinia());
+      useSettingsStore().editorSettings.sidebarObjectDisplay = "simple";
+      const store = useConnectionStore();
+      store.addEphemeralConnection({ id: "local", name: "SQLite", db_type: "sqlite", host: ":memory:", port: 0, username: "", password: "", database: "main", show_system_schemas: enabled });
+      const db: TreeNode = { id: "local:main", label: "main", type: "database", connectionId: "local", database: "main", isExpanded: true, children: [] };
+      store.treeNodes.push({ id: "local", label: "SQLite", type: "connection", connectionId: "local", isExpanded: true, children: [db] });
+      await store.loadTables("local", "main");
+      assert.equal(
+        db.children?.some((child) => child.label === "sqlite_sequence"),
+        enabled,
+      );
+    }
+    assert.deepEqual(scopes, [false, true]);
+    assert.ok(cacheKeys.some((key) => key.includes("sqlite-system-tables")));
+    assert.ok(cacheKeys.some((key) => key.includes("objects") && !key.includes("sqlite-system-tables")));
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});

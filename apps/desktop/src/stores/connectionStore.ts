@@ -2386,10 +2386,13 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function listTablesWithOptionalTableNameFilter(connectionId: string, database: string, schema: string, filter?: string, limit?: number, offset?: number, objectTypes?: DatabaseObjectTreeKind[], catalog?: string, tableNameFilter?: TableNameFilter, pageTableRoots?: boolean) {
+    // 只有侧栏浏览走表树入口，普通列表仍供导出、备份等场景读取用户表。
+    const config = getConfig(connectionId);
+    const browseRoots = pageTableRoots || (config?.db_type === "sqlite" && config.show_system_schemas === true);
     // Only append the root-paging flag when the caller opts in so every other
     // caller keeps the exact argument list its backend contract already had.
-    if (tableNameFilter) return pageTableRoots ? api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter, undefined, true) : api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter);
-    if (pageTableRoots) {
+    if (tableNameFilter) return browseRoots ? api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter, undefined, true) : api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, tableNameFilter);
+    if (browseRoots) {
       if (catalog) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, catalog, undefined, undefined, true);
       if (objectTypes) return api.listTables(connectionId, database, schema, filter, limit, offset, objectTypes, undefined, undefined, undefined, true);
       return api.listTables(connectionId, database, schema, filter, limit, offset, undefined, undefined, undefined, undefined, true);

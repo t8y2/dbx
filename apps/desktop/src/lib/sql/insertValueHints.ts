@@ -15,6 +15,8 @@ export interface InsertValuesClause {
   database?: string;
   /** Explicit column list, or null when `INSERT INTO t VALUES` has no column list. */
   columns: string[] | null;
+  /** Ranges of explicit targets in INSERT ... VALUES. */
+  targets?: TextRange[];
   /** For each VALUES row or SELECT projection list, the top-level source expressions. */
   rows: InsertValueSource[][];
   span: SqlSemanticSpan;
@@ -24,6 +26,8 @@ export interface InsertValuesClause {
 export interface InsertValueSource {
   /** Document offset where the inlay widget is inserted (before the value expression). */
   from: number;
+  /** End of a complete VALUES expression, excluding the row separator. */
+  to?: number;
   /**
    * Explicit alias of a SELECT projection item (`expr AS alias`, `expr alias`), unquoted.
    *
@@ -109,20 +113,28 @@ export function readQualifiedName(tokens: readonly SqlSemanticToken[], startInde
   return { name: parts[0]!, nextIndex: index };
 }
 
-function parseColumnList(tokens: readonly SqlSemanticToken[], openIndex: number): { columns: string[]; nextIndex: number } | null {
+function parseColumnList(tokens: readonly SqlSemanticToken[], openIndex: number): { columns: string[]; targets?: TextRange[]; nextIndex: number } | null {
   const open = tokens[openIndex];
   if (!open || open.text !== "(") return null;
   const columns: string[] = [];
+  const targets: TextRange[] = [];
+  let valid = true;
   let index = openIndex + 1;
   while (index < tokens.length) {
     const item = tokens[index];
     if (!item) break;
     if (item.text === ")" && item.depth === open.depth) {
-      return { columns, nextIndex: index + 1 };
+      return { columns, targets: valid ? targets : undefined, nextIndex: index + 1 };
     }
     // A qualified target like orders.id occupies one position in each row.
     const column = item.depth === open.depth + 1 ? readQualifiedName(tokens, index) : null;
-    if (column) columns.push(column.name);
+    if (column) {
+      columns.push(column.name);
+      targets.push({ from: item.span.start, to: tokens[column.nextIndex - 1]!.span.end });
+      if (index !== openIndex + 1 && tokens[index - 1]?.text !== ",") valid = false;
+    } else if (item.text !== "," || tokens[index - 1]?.text === "," || index === openIndex + 1) {
+      valid = false;
+    }
     index = column?.nextIndex ?? index + 1;
   }
   return { columns, nextIndex: index };
@@ -134,23 +146,30 @@ function valueStartsInRow(tokens: readonly SqlSemanticToken[], openIndex: number
   const contentDepth = open.depth + 1;
   const starts: InsertValueSource[] = [];
   let expectValue = true;
+  let valid = true;
   let index = openIndex + 1;
 
   while (index < tokens.length) {
     const item = tokens[index];
     if (!item) break;
     if (item.text === ")" && item.depth === open.depth) {
+      if (expectValue) valid = false;
+      if (valid) starts[starts.length - 1]!.to = tokens[index - 1]!.span.end;
+      else for (const source of starts) delete source.to;
       return { starts, nextIndex: index + 1 };
     }
-    if (expectValue && item.depth === contentDepth) {
+    if (item.text === "," && item.depth === contentDepth) {
+      if (expectValue) valid = false;
+      else starts[starts.length - 1]!.to = tokens[index - 1]!.span.end;
+      expectValue = true;
+    } else if (expectValue && item.depth === contentDepth) {
       starts.push({ from: item.span.start });
       expectValue = false;
     }
-    if (item.text === "," && item.depth === contentDepth) {
-      expectValue = true;
-    }
     index += 1;
   }
+  // Preserve inlay hints while typing, but don't pair an unfinished row.
+  for (const source of starts) delete source.to;
   return { starts, nextIndex: index };
 }
 
@@ -319,6 +338,7 @@ function parseInsertClause(sql: string, tokens: readonly SqlSemanticToken[], spa
 
   let index = tableInfo.nextIndex;
   let columns: string[] | null = null;
+  let targets: TextRange[] | undefined;
 
   // SQL Server table hints appear between the target table and INSERT column list.
   if (tokens[index]?.normalized === "with" && tokens[index + 1]?.text === "(") {
@@ -349,6 +369,7 @@ function parseInsertClause(sql: string, tokens: readonly SqlSemanticToken[], spa
     const columnList = parseColumnList(tokens, index);
     if (!columnList) return null;
     columns = columnList.columns;
+    targets = columnList.targets;
     index = columnList.nextIndex;
   }
 
@@ -375,17 +396,19 @@ function parseInsertClause(sql: string, tokens: readonly SqlSemanticToken[], spa
     schema: tableInfo.schema,
     database: tableInfo.database,
     columns,
+    targets: selectSource ? undefined : targets,
     rows,
     span,
   };
 }
 
-function shiftClause(clause: InsertValuesClause, offset: number): InsertValuesClause {
+export function shiftInsertClause(clause: InsertValuesClause, offset: number): InsertValuesClause {
   if (offset === 0) return clause;
   return {
     ...clause,
     span: { start: clause.span.start + offset, end: clause.span.end + offset },
-    rows: clause.rows.map((row) => row.map((source) => ({ ...source, from: source.from + offset }))),
+    targets: clause.targets?.map(({ from, to }) => ({ from: from + offset, to: to + offset })),
+    rows: clause.rows.map((row) => row.map((source) => ({ ...source, from: source.from + offset, to: source.to === undefined ? undefined : source.to + offset }))),
   };
 }
 
@@ -757,7 +780,7 @@ export function parseInsertValuesClausesInRanges(sql: string, ranges: readonly T
     if (window.to <= window.from) continue;
     const slice = sql.slice(window.from, window.to);
     for (const clause of parseInsertValuesClauses(slice)) {
-      clauses.push(shiftClause(clause, window.from));
+      clauses.push(shiftInsertClause(clause, window.from));
     }
   }
   return clauses;

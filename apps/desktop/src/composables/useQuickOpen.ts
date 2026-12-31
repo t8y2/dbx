@@ -1,6 +1,8 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import { resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog } from "@/lib/database/databaseCapabilities";
 import { databaseObjectTreeQuerySchema } from "@/lib/database/databaseFeatureSupport";
@@ -390,6 +392,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const displayedSearchQuery = ref("");
   const selectedIndex = ref(0);
   const databaseScopeId = ref("");
+  const procedureSourceMode = ref(false);
+  const procedureSourceError = ref<string | null>(null);
   const resultPageLimit = ref(QUICK_OPEN_MAX_RESULTS);
   const remoteItems = shallowRef<QuickOpenItem[]>([]);
   let resultsDisplayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -579,6 +583,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     // Apply this on both load and save to normalize previously persisted entries.
     const snapshot = { ...item };
     delete snapshot.searchScope;
+    // 最近记录只保存可重新打开的对象，不保存过程源码。
+    if (snapshot.type === "procedure" && snapshot.source === "remote") delete snapshot.description;
     return snapshot;
   }
 
@@ -707,6 +713,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   function setContentMode(enabled: boolean): void {
     if (contentMode.value === enabled) return;
+    if (enabled) procedureSourceMode.value = false;
     contentMode.value = enabled;
     selectedIndex.value = 0;
     if (!enabled) {
@@ -998,6 +1005,30 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     return searchableMetadataItems.value.filter((item) => item.type === "database" && item.connectionId === connectionId && item.database);
   });
   const databaseScope = computed(() => databaseScopes.value.find((item) => item.id === databaseScopeId.value));
+
+  const canSearchProcedureSource = computed(() => {
+    const scope = databaseScope.value;
+    if (!scope?.database || scope.catalog || !enabledSearchItemTypes.value.routine || !connectionStore.connectedIds.has(scope.connectionId)) return false;
+    const conn = connectionStore.getConfig(scope.connectionId);
+    return supportsSqlServerSourceSearch(conn?.db_type, conn?.driver_profile);
+  });
+
+  // 切换范围或断开连接后，原库的 SQL 片段不能被当成普通关键词发给其他数据库。
+  watch(
+    [canSearchProcedureSource, databaseScopeId],
+    () => {
+      procedureSourceMode.value = false;
+    },
+    { flush: "sync" },
+  );
+  watch(
+    procedureSourceMode,
+    () => {
+      searchQuery.value = "";
+      procedureSourceError.value = null;
+    },
+    { flush: "sync" },
+  );
 
   function matchesDatabaseScope(item: Pick<QuickOpenItem, "connectionId" | "database" | "catalog"> & { type?: QuickOpenItem["type"] }): boolean {
     const scope = databaseScope.value;
@@ -2396,6 +2427,39 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
   }
 
+  async function searchProcedureSource(term: string, generation: number) {
+    if (!(await acquireRemoteStructureRequestSlot(generation))) return;
+    const executionId = `quick-open-source-${generation}`;
+    try {
+      const scope = databaseScope.value;
+      if (!scope?.database || !canSearchProcedureSource.value || generation !== remoteSearchGeneration) return;
+      activeRemoteExecutionIds.add(executionId);
+      const sql = buildSqlServerSourceSearchSql(term, "PROCEDURE", REMOTE_SEARCH_RESULTS_PER_REQUEST);
+      const result = await api.executeQuery(scope.connectionId, scope.database, sql, undefined, executionId);
+      if (generation !== remoteSearchGeneration) return;
+      if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
+      remoteItems.value = mapSqlServerSourceRows(result.columns, result.rows).map((hit) => ({
+        id: JSON.stringify(["source", scope.connectionId, scope.database, hit.id]),
+        type: "procedure",
+        label: `${hit.schema}.${hit.tableName}`,
+        description: hit.preview,
+        connectionId: scope.connectionId,
+        connectionName: scope.connectionName,
+        database: scope.database,
+        schema: hit.schema,
+        objectName: hit.tableName,
+        source: "remote",
+        searchText: hit.tableName,
+      }));
+    } catch (error) {
+      if (generation === remoteSearchGeneration) procedureSourceError.value = translateBackendError(i18n.global.t, error);
+    } finally {
+      activeRemoteExecutionIds.delete(executionId);
+      releaseRemoteStructureRequestSlot();
+      if (generation === remoteSearchGeneration) remoteSearching.value = false;
+    }
+  }
+
   async function runRemoteSearch(query: string, structureQuery: string, generation: number, contexts: RemoteSearchContext[]): Promise<void> {
     const groups = contexts.map(() => [] as QuickOpenItem[]);
     const structureGroups = contexts.map(() => [] as QuickOpenItem[]);
@@ -2478,6 +2542,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     contentSearchGeneration += 1;
     cancelMetadataIndexBuilds();
     cancelActiveContentSearch();
+    procedureSourceMode.value = false;
     if (searchQuery.value !== "") searchQuery.value = "";
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     if (contentSearchTimer) clearTimeout(contentSearchTimer);
@@ -2534,6 +2599,14 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     remoteSearching.value = false;
 
     if (options.enabled?.value === false) return;
+    if (procedureSourceMode.value) {
+      procedureSourceError.value = null;
+      const term = rawQuery.trim();
+      if (!canSearchProcedureSource.value || !term) return;
+      remoteSearching.value = true;
+      remoteSearchTimer = setTimeout(() => void searchProcedureSource(term, generation), REMOTE_SEARCH_DEBOUNCE_MS);
+      return;
+    }
     const parsedQuery = parseQuickSearchQuery(rawQuery);
     const normalizedQuery = parsedQuery.text.trim() || parsedQuery.filters.comment || "";
     const structureQuery = parsedQuery.filters.comment || normalizedQuery;
@@ -2557,6 +2630,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     (query) => {
       resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
       const normalizedQuery = query.trim();
+
+      if (procedureSourceMode.value) {
+        scheduleRemoteSearch(query);
+        refreshDisplayedResults();
+        return;
+      }
 
       // Ensure external SQL files are loaded when the user starts searching
       if (normalizedQuery.length > 0 && !sqlFilesLoaded && !sqlFilesLoadingPromise) {
@@ -2685,6 +2764,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   const matchingItems = computed((): MatchedItem[] => {
     const enabledItemTypes = enabledSearchItemTypes.value;
+    if (procedureSourceMode.value) return remoteItems.value.map(toEmptyMatchedItem);
     if (!searchQuery.value.trim()) {
       // Keep empty-query snapshots lightweight: avoid cloning tens of thousands of
       // indexed objects up front; paginated slices attach MatchedItem fields on demand.
@@ -3051,6 +3131,10 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     setScopeConnectionIds: setQuickOpenScopeIds,
     databaseScopes,
     databaseScopeId,
+    canSearchProcedureSource,
+    procedureSourceLimit: REMOTE_SEARCH_RESULTS_PER_REQUEST,
+    procedureSourceMode,
+    procedureSourceError,
     refreshDisplayedResults,
     metadataIndexStatuses,
     refreshMetadataIndexStatuses,

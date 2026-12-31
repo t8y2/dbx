@@ -7532,7 +7532,8 @@ watch(activeSettingsTab, async (tab) => {
   // 离开快捷键页签会卸载录入按钮，而被移除的焦点元素不会再收到 blur：不在这里
   // 复位的话，录入态会残留到下次回到该页签（届时按钮已不在焦点上，吞不掉快捷键）。
   if (tab !== "shortcuts") applyShortcutRecording(false);
-  void resetSettingsContentScroll();
+  // 搜索定位在渲染后滚动到目标行，切换分类时不能再把它滚回顶部。
+  if (!pendingSettingsSearchResult) void resetSettingsContentScroll();
   if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
   if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();

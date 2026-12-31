@@ -180,6 +180,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { resultFilterDraftSource, resultFilterDraftSql } from "@/lib/dataGrid/resultFilterDraft";
 import { clickHouseResultFilterSource } from "@/lib/dataGrid/clickHouseResultFilterSql";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
@@ -790,6 +791,7 @@ interface DataGridProps {
   exportSql?: string;
   pageSql?: string;
   onExecuteSql?: (sql: string) => Promise<void>;
+  onEditResultFilter?: (sql: string) => void;
   onExecuteResultFilter?: (sql: string) => void;
   fullExportResult?: (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void) => Promise<QueryResult | undefined>;
   captureFullExportResult?: UseDataGridExportOptions["captureFullExportResult"];
@@ -9460,6 +9462,40 @@ async function applyContextFilter(mode: FilterMode) {
   }
 }
 
+const preparingResultFilterDraft = ref(false);
+const resultWhereSource = computed(() => {
+  if (!isResultsContext.value || !props.onEditResultFilter || !props.connectionId || !hasLocalColumnFilters.value) return undefined;
+  return resultFilterDraftSource(props.result, resolvedDatabaseType.value);
+});
+
+async function editResultWhere() {
+  const source = resultWhereSource.value;
+  const edit = props.onEditResultFilter;
+  if (!source || !edit || preparingResultFilterDraft.value || props.loading) return;
+  const operation = dataGridResultLifecycle.beginOperation();
+  const lifecycle = gridClipboardLifecycle;
+  const local = localColumnFilters.value;
+  const cells = resultClientFilters.value;
+  const version = pendingChangesVersion.value;
+  const isCurrent = () => {
+    if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return false;
+    if (props.loading || edit !== props.onEditResultFilter || source !== resultWhereSource.value) return false;
+    return local === localColumnFilters.value && cells === resultClientFilters.value && version === pendingChangesVersion.value;
+  };
+  preparingResultFilterDraft.value = true;
+  try {
+    const conditions = await localColumnFilterRuntime.resultFilterDraftConditions(cells);
+    if (!isCurrent()) return;
+    const sql = resultFilterDraftSql(source, conditions);
+    if (sql) edit(sql);
+    else toast(t("grid.resultWhereUnavailable"), 5000);
+  } catch (error) {
+    if (isCurrent()) toast(translateBackendError(t, error), 5000);
+  } finally {
+    preparingResultFilterDraft.value = false;
+  }
+}
+
 async function filterClickHouseResultOnServer() {
   const target = contextFilterTarget.value;
   const source = clickHouseFilterSource.value;
@@ -16559,8 +16595,9 @@ watch(
   },
 );
 
-const cellLookup = shallowRef<{ connectionId: string; database: string; columnName: string; value: CellValue }>();
-watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId], () => {
+const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue } }>();
+const cellLookupMasked = computed(() => !!cellLookup.value && resolvedColumnFormatters.value[cellLookup.value.columnIndex]?.kind === "mask");
+watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId, cellLookupMasked], () => {
   cellLookup.value = undefined;
 });
 
@@ -16573,22 +16610,25 @@ function contextCellLookupItem(): ContextMenuItem | null {
   if (props.context !== "table-data" || resolvedConnectionConfig.value?.db_type !== "mysql" || resolvedDatabaseType.value !== "mysql") return null;
   if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
   const type = allColumnTypes.value[cell.col];
-  const value = row.data[cell.col];
-  if (value === undefined || isBinaryCellColumnType(type) || isGeometryColumnType(type)) return null;
+  const masked = () => resolvedColumnFormatters.value[cell.col]?.kind === "mask";
+  if (masked() || row.data[cell.col] === undefined || isBinaryCellColumnType(type) || allColumnTypeVisualKinds.value[cell.col] === "spatial" || props.result.spatial_columns?.some((column) => column.column_index === cell.col)) return null;
+  const sourceTable = currentForeignKeyTableIdentity.value;
+  const sourceTab = queryStore.activeTabId;
   const columnName = props.result.columns[cell.col]!;
   const source = props.result;
   return {
     label: t("grid.cellLookup"),
     icon: ArrowUpRight,
     action: () => {
-      if (source === props.result && props.connectionId === connectionId && tableStructureDatabase.value === database) cellLookup.value = { connectionId, database, columnName, value };
+      if (source !== props.result || sourceTable !== currentForeignKeyTableIdentity.value || sourceTab !== queryStore.activeTabId || tableStructureDatabase.value !== database || masked()) return;
+      cellLookup.value = { columnIndex: cell.col, dialog: { connectionId, database, columnName, value: row.data[cell.col] } };
     },
   };
 }
 
 async function openCellLookup(tableName: string, columnName: string, whereInput: string) {
-  const source = cellLookup.value;
-  if (!source || !whereInput) return;
+  const source = cellLookup.value?.dialog;
+  if (!source || !whereInput || cellLookupMasked.value) return;
   cellLookup.value = undefined;
   try {
     await openTableTarget(
@@ -18042,6 +18082,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     {{ localFilterCount }}
                     <X class="h-3 w-3" />
                   </button>
+                  <Button v-if="resultWhereSource" variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-xs" :title="t('grid.editResultWhereHint')" :disabled="loading || preparingResultFilterDraft" @click="editResultWhere">
+                    {{ t("grid.editResultWhere") }}
+                  </Button>
                 </div>
               </template>
               <template v-if="canShowWhereSearch">
@@ -20331,7 +20374,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       />
     </div>
 
-    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
+    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup.dialog" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.dialog.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
 
     <MenuPreferencesDialog
       v-if="cellMenuPreferencesOpen"

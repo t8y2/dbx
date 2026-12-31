@@ -10340,11 +10340,7 @@ fn postgres_relation_case_insensitive_sql() -> &'static str {
        AND lower(c.relname) = lower($2) \
        AND (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN pg_catalog.pg_table_is_visible(c.oid) \
                  ELSE lower(n.nspname) = lower($1) END) \
-       AND 1 = (SELECT count(*) FROM pg_catalog.pg_class c2 \
-                JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace \
-                WHERE n2.nspname = n.nspname AND lower(c2.relname) = lower(c.relname) \
-                  AND c2.relkind IN ('r','p','f','v','m')) \
-     LIMIT 1"
+     LIMIT 2"
 }
 
 async fn resolve_relation_case_insensitive(
@@ -10354,11 +10350,9 @@ async fn resolve_relation_case_insensitive(
 ) -> Result<Option<(String, String)>, PgError> {
     let client = &EncodingClient::new(client);
     let rows = postgres_query_cached(client, postgres_relation_case_insensitive_sql(), &[&schema, &table]).await?;
-    Ok(rows.first().and_then(|row| {
-        let schema = row.try_get::<_, Option<String>>(0).ok().flatten()?;
-        let table = row.try_get::<_, Option<String>>(1).ok().flatten()?;
-        Some((schema, table))
-    }))
+    // 模式名和表名都可能只差大小写，只有整个候选集唯一时才能作为写入目标。
+    let [row] = rows.as_slice() else { return Ok(None) };
+    Ok(Some((row.try_get(0)?, row.try_get(1)?)))
 }
 
 async fn get_columns_with_tiers(
@@ -12129,7 +12123,8 @@ pub async fn list_invalid_indexes(pool: &Pool, schema: &str, table: &str) -> Res
 }
 
 fn postgres_foreign_keys_sql() -> &'static str {
-    "SELECT con.conname AS constraint_name, \
+    concat!(
+        "SELECT con.conname AS constraint_name, \
      a.attname AS column_name, \
      ref_n.nspname AS ref_schema, \
      ref_c.relname AS ref_table, \
@@ -12137,16 +12132,16 @@ fn postgres_foreign_keys_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
      JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS fk(attnum, ord) ON true \
-     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = fk.attnum AND NOT a.attisdropped \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = fk.attnum AND NOT a.attisdropped \
      JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS pk(attnum, ord) ON pk.ord = fk.ord \
      JOIN pg_catalog.pg_attribute ref_a ON ref_a.attrelid = ref_c.oid AND ref_a.attnum = pk.attnum AND NOT ref_a.attisdropped \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname, fk.ord"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname, fk.ord"
+    )
 }
 
 // Pre-9.4 sibling of `postgres_foreign_keys_sql`: WITH ORDINALITY requires
@@ -12156,7 +12151,8 @@ fn postgres_foreign_keys_sql() -> &'static str {
 // (implicit LATERAL), so bound the series by INDEX_MAX_KEYS (32, stable across
 // PostgreSQL 9–18) and cap the ordinal with a join-condition guard instead.
 fn postgres_foreign_keys_compat_sql() -> &'static str {
-    "SELECT con.conname AS constraint_name, \
+    concat!(
+        "SELECT con.conname AS constraint_name, \
      a.attname AS column_name, \
      ref_n.nspname AS ref_schema, \
      ref_c.relname AS ref_table, \
@@ -12164,15 +12160,15 @@ fn postgres_foreign_keys_compat_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
      JOIN generate_series(1, 32) AS fk(ord) ON fk.ord <= array_length(con.conkey, 1) \
-     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = (con.conkey)[fk.ord] AND NOT a.attisdropped \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = (con.conkey)[fk.ord] AND NOT a.attisdropped \
      JOIN pg_catalog.pg_attribute ref_a ON ref_a.attrelid = ref_c.oid AND ref_a.attnum = (con.confkey)[fk.ord] AND NOT ref_a.attisdropped \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname, fk.ord"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname, fk.ord"
+    )
 }
 
 async fn list_foreign_keys_with_sql(
@@ -12216,7 +12212,6 @@ pub async fn list_opengauss_foreign_keys(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ForeignKeyInfo>, String> {
-    let schema = if schema.is_empty() { "public" } else { schema };
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
     let rows = postgres_query_cached(client, opengauss_foreign_keys_sql(), &[&schema, &table])
@@ -12267,18 +12262,19 @@ pub async fn list_opengauss_foreign_keys(
 }
 
 fn opengauss_foreign_keys_sql() -> &'static str {
-    "SELECT con.conname, \
+    concat!(
+        "SELECT con.conname, \
             ref_n.nspname, ref_c.relname, \
             COALESCE(con.conkey::text, ''), COALESCE(con.confkey::text, ''), \
             con.confupdtype::text, con.confdeltype::text, \
             con.conrelid::oid, con.confrelid::oid \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname"
+    )
 }
 
 fn postgres_table_dependencies_sql() -> &'static str {
@@ -15647,6 +15643,87 @@ cat >&3"#,
     }
 
     #[tokio::test]
+    async fn postgres_foreign_keys_use_the_same_visible_relation_as_columns() {
+        let Some((_container, pool)) = start_docker_postgres().await else {
+            return;
+        };
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                r#"CREATE SCHEMA postgres;
+                   CREATE TABLE postgres.parent (tenant int, id int, PRIMARY KEY (tenant, id));
+                   CREATE TABLE postgres."Order.Line" (
+                       owner_id int, parent_id int,
+                       CONSTRAINT visible_fk FOREIGN KEY (owner_id, parent_id)
+                           REFERENCES postgres.parent (tenant, id) ON DELETE CASCADE
+                   );
+                   CREATE TABLE public.parent (id int PRIMARY KEY);
+                   CREATE TABLE public."Order.Line" (other_id int CONSTRAINT public_fk REFERENCES public.parent);"#,
+            )
+            .await
+            .unwrap();
+        drop(client);
+
+        let table = "Order.Line";
+        let columns = get_columns(&pool, "", table).await.unwrap();
+        assert_eq!(columns[0].name, "owner_id");
+        let visible = list_foreign_keys(&pool, "", table).await.unwrap();
+        let gauss = list_opengauss_foreign_keys(&pool, "", table).await.unwrap();
+        let client = pool.get().await.unwrap();
+        let compat = list_foreign_keys_with_sql(&client, postgres_foreign_keys_compat_sql(), "", table).await.unwrap();
+        drop(client);
+        for keys in [visible, compat, gauss] {
+            assert_eq!(keys.len(), 2, "{keys:?}");
+            assert_eq!(keys[0].name, "visible_fk");
+            assert_eq!(keys[0].ref_schema.as_deref(), Some("postgres"));
+            assert_eq!(keys[0].column, "owner_id");
+            assert_eq!(keys[0].ref_column, "tenant");
+            assert_eq!(keys[1].column, "parent_id");
+            assert_eq!(keys[1].ref_column, "id");
+            assert_eq!(keys[1].on_delete.as_deref(), Some("CASCADE"));
+        }
+        for keys in [
+            list_foreign_keys(&pool, "public", table).await.unwrap(),
+            list_opengauss_foreign_keys(&pool, "public", table).await.unwrap(),
+        ] {
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].name, "public_fk");
+        }
+        assert!(list_foreign_keys(&pool, "absent", table).await.unwrap().is_empty());
+        assert!(list_opengauss_foreign_keys(&pool, "absent", table).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn postgres_folded_lookup_rejects_multiple_matching_schemas() {
+        let Some((_container, pool)) = start_docker_postgres().await else {
+            return;
+        };
+        pool.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                r#"CREATE SCHEMA "Sales";
+                   CREATE SCHEMA "SALES";
+                   CREATE TABLE "Sales"."Items" (local_id int PRIMARY KEY);
+                   CREATE TABLE "SALES"."ITEMS" (other_id int PRIMARY KEY);
+                   CREATE TABLE public."Batches" (local_id int PRIMARY KEY);
+                   CREATE TABLE public."BATCHES" (other_id int PRIMARY KEY);
+                   CREATE SCHEMA postgres;
+                   CREATE TABLE postgres."Invoices" (local_id int PRIMARY KEY);
+                   CREATE TABLE public."INVOICES" (other_id int PRIMARY KEY);"#,
+            )
+            .await
+            .unwrap();
+
+        for (schema, table) in [("sales", "items"), ("public", "batches"), ("", "invoices")] {
+            let columns = get_columns(&pool, schema, table).await.unwrap();
+            assert!(columns.is_empty(), "{schema}.{table}: {columns:?}");
+        }
+        assert_eq!(get_columns(&pool, "Sales", "Items").await.unwrap()[0].name, "local_id");
+        assert_eq!(get_columns(&pool, "SALES", "ITEMS").await.unwrap()[0].name, "other_id");
+    }
+
+    #[tokio::test]
     async fn postgres_dml_returning_preserves_result_rows() {
         let Some((_container, pool)) = start_docker_postgres().await else {
             return;
@@ -16366,7 +16443,9 @@ cat >&3"#,
         assert!(sql.contains("confdeltype"));
         assert!(sql.contains("ref_n.nspname"));
         assert!(sql.contains("unnest(con.conkey) WITH ORDINALITY"));
-        assert!(sql.contains("n.nspname = $1 AND c.relname = $2"));
+        for sql in [sql, postgres_foreign_keys_compat_sql(), opengauss_foreign_keys_sql()] {
+            assert!(sql.contains(concat!("con.conrelid = ", postgres_relation_oid_lookup_sql!())), "{sql}");
+        }
         assert!(sql.contains("con.contype = 'f'"));
         assert!(sql.contains("NOT a.attisdropped"));
         assert!(sql.contains("JOIN LATERAL"));
@@ -17798,8 +17877,8 @@ cat >&3"#,
         let sql = postgres_relation_case_insensitive_sql();
 
         assert!(sql.contains("lower(c.relname) = lower($2)"), "{sql}");
-        assert!(sql.contains("AND 1 = (SELECT count(*)"), "{sql}");
-        assert!(sql.contains("n2.nspname = n.nspname"), "{sql}");
+        assert!(sql.contains("lower(n.nspname) = lower($1)"), "{sql}");
+        assert!(sql.ends_with("LIMIT 2"), "{sql}");
         assert!(sql.contains("pg_table_is_visible(c.oid)"), "{sql}");
         assert!(sql.contains("c.relkind IN ('r','p','f','v','m')"), "{sql}");
     }

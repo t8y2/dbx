@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { compactLocalTimestamp, saveTextFile } from "@/lib/export/saveTextFile";
 import { useI18n } from "vue-i18n";
 import { FocusScope } from "reka-ui";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -510,6 +511,24 @@ const failedRowListText = computed(() =>
 
 function importSummaryMessage(imported: number, failed: number): string {
   return failed > 0 ? t("tableImport.successWithFailures", { count: imported, failed }) : t("tableImport.success", { count: imported });
+}
+
+async function exportFailedRows() {
+  const current = progress.value;
+  if (!terminalStatus.value || !current?.failures?.length) return;
+  // 仅导出失败明细，保留总数和截断标记，避免将部分记录当作完整列表。
+  const report = {
+    status: current.status,
+    rowsImported: current.rowsImported,
+    rowsFailed: current.rowsFailed,
+    failuresTruncated: current.failuresTruncated === true,
+    failures: current.failures.map(({ table, row, error }) => ({ table, row, error })),
+  };
+  try {
+    await saveTextFile(JSON.stringify(report, null, 2), `import-failures-${compactLocalTimestamp()}.json`, "JSON", "json");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
 }
 
 async function copyFailedRows() {
@@ -3053,6 +3072,9 @@ watch(rawProgressPercent, (percent) => {
             <div class="flex items-center gap-2 border-b border-amber-200 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-800 dark:text-amber-200">
               <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
               <span class="flex-1">{{ t("tableImport.failedRowsTitle") }}</span>
+              <Button variant="outline" size="sm" class="h-6 px-2 text-xs" @click="exportFailedRows">
+                {{ t("grid.exportJson") }}
+              </Button>
               <Button variant="outline" size="sm" class="h-6 px-2 text-xs" data-testid="table-import-copy-failures" @click="copyFailedRows">
                 {{ t("tableImport.copyFailedRows") }}
               </Button>

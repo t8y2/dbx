@@ -29,6 +29,7 @@ import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -62,6 +63,27 @@ public final class Db2Agent extends AbstractJdbcAgent {
     @Override
     protected String buildJdbcUrl(ConnectParams params) {
         return buildUrl(params);
+    }
+
+    @Override
+    protected Properties buildConnectionProperties(ConnectParams params) {
+        Properties properties = super.buildConnectionProperties(params);
+        String url = buildJdbcUrl(params);
+        int database = url.indexOf('/', "jdbc:db2://".length());
+        int suffix = database < 0 ? -1 : url.indexOf(':', database);
+        if (suffix < 0) return properties;
+        // JCC 拒绝同时在 URL 和 Properties 中指定同一个登录属性，值不一致时保留冲突让驱动报错。
+        for (String property : url.substring(suffix + 1).split(";")) {
+            int equals = property.indexOf('=');
+            if (equals < 1) continue;
+            String key = property.substring(0, equals).trim().toLowerCase(Locale.ROOT);
+            if (!key.equals("user") && !key.equals("password")) continue;
+            String field = properties.getProperty(key);
+            if (field != null && (field.isEmpty() || field.equals(property.substring(equals + 1)))) {
+                properties.remove(key);
+            }
+        }
+        return properties;
     }
 
     @Override

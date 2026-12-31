@@ -7,8 +7,7 @@ import { Input } from "@/components/ui/input";
 import * as api from "@/lib/backend/api";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { isBinaryCellColumnType } from "@/lib/dataGrid/binaryCellDownload";
-import { isGeometryColumnType } from "@/lib/dataGrid/cellDetailPresentation";
-import { isNumericColumnType } from "@/lib/dataGrid/dataGridColumnType";
+import { isNumericColumnType, resolveDataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
 import { isNumericLiteral } from "@/lib/dataGrid/dataGridColumnFilter";
 import { buildDataGridContextFilterCondition } from "@/lib/dataGrid/dataGridSql";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
@@ -74,7 +73,7 @@ watch(table, async (name, _, onCleanup) => {
   });
   try {
     const fields = await tableReads.getColumns(props.connectionId, props.database, props.database, name);
-    if (current) columns.value = fields.filter((field) => !isBinaryCellColumnType(field.data_type) && !isGeometryColumnType(field.data_type));
+    if (current) columns.value = fields.filter((field) => !isBinaryCellColumnType(field.data_type) && resolveDataGridTypeVisualKind(field.data_type, "mysql") !== "spatial");
   } catch (e) {
     if (current) error.value = String(e);
   } finally {

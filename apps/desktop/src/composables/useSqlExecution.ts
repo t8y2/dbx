@@ -819,7 +819,7 @@ export function useSqlExecution(deps: {
     if (deps.activeTab.value?.id === executionTabId) {
       deps.activeOutputView.value = redisConsoleSelected ? "result" : statementCount > 1 ? settingsStore.editorSettings.multiStatementDefaultView : autoSummaryWhileRunning ? "summary" : "result";
     }
-    updateExecutionTabUiState(tab, { autoSwitchedToMessagesDuringExecution: false, selectedOutputWhileRunning: false });
+    updateExecutionTabUiState(tab, { autoSwitchedToMessagesDuringExecution: false, selectedOutputWhileRunning: false, outputStatementCount: statementCount });
     const connName = executionConnection?.name || "";
     const start = Date.now();
     const isRedis = executionDatabaseType === "redis";
@@ -848,12 +848,12 @@ export function useSqlExecution(deps: {
     const sqlServerMessageResultIndex = executionDatabaseType === "sqlserver" ? currentTab.results?.findIndex((result) => result.server_message === true) : undefined;
     if (sqlServerMessageResultIndex !== undefined && sqlServerMessageResultIndex >= 0) {
       if (currentTab.result === displayed.result) focusSqlServerDataResult(displayed.id, executionDatabaseType, displayed);
-      if (executionTabStillActive) {
-        deps.activeOutputView.value = currentTab.result?.server_message === true ? "messages" : "result";
+      if (executionTabStillActive && !currentTab.uiState?.selectedOutputWhileRunning) {
+        deps.activeOutputView.value = currentTab.result?.server_message === true ? defaultViewForResult(currentTab.result, sql, statementCount === 1 ? settingsStore.editorSettings.nonTabularOutput : undefined) : "result";
       }
     } else if (executionDatabaseType === "sqlserver" && currentTab.result?.server_message === true) {
-      if (executionTabStillActive) {
-        deps.activeOutputView.value = "messages";
+      if (executionTabStillActive && !currentTab.uiState?.selectedOutputWhileRunning) {
+        deps.activeOutputView.value = defaultViewForResult(currentTab.result, sql, statementCount === 1 ? settingsStore.editorSettings.nonTabularOutput : undefined);
       }
     } else if (currentTab.result && !currentTab.result.columns.length && !currentTab.results?.some((result) => result.columns.length > 0)) {
       if (executionTabStillActive && deps.activeOutputView.value !== "messages" && !currentTab.uiState?.selectedOutputWhileRunning) {
@@ -1178,6 +1178,14 @@ export function useSqlExecution(deps: {
         worker.lastExecutedSql = sql;
       } else {
         const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
+        if (!workerId) {
+          const databaseType = effectiveDatabaseTypeForConnection(connection);
+          const compatibility = databaseType === "opengauss" ? connectionStore.databaseCompatibilityMode(executionTab.connectionId, executionTab.database) : databaseType === "kingbase" ? connection.database_info?.compatibilityMode : undefined;
+          const outputStatementCount = input.connectionScript
+            ? splitConnectionScriptStatements(sql, connection, executionTab.database, connectionStore.databaseCompatibilityMode).length
+            : splitSqlStatementRanges(sql, databaseType, { ...sqlStatementParameterOptionsForCompatibility(databaseType, compatibility), syntaxDialect: input.syntaxDialect, rangeDialect: jdbcStatementRangeDialect(connection) }).length;
+          updateExecutionTabUiState(tab, { outputStatementCount, selectedOutputWhileRunning: false, autoSwitchedToMessagesDuringExecution: false });
+        }
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
           ...(input.connectionScript ? { stopOnStatementError: true, assertScriptDestination, scriptStatementOptions: connectionScriptStatementOptions(connection, executionTab.database, connectionStore.databaseCompatibilityMode) } : {}),
@@ -1239,16 +1247,17 @@ export function useSqlExecution(deps: {
       // 会让多个 worker 几乎同时改这个共享 ref，导致主视图在 result/summary 间反复
       // 跳动（闪烁/竞态）。worker 结果已由 captureMultiDbExecutionWorkerResult 记录
       // 到 source tab 的 result run 并通过 projectResultRun 投影显示，无需再切主视图。
-      if (!workerId && deps.activeTab.value?.id === tab.id) {
+      if (!workerId && deps.activeTab.value?.id === tab.id && !latest.uiState?.selectedOutputWhileRunning) {
+        const preference = latest.uiState?.outputStatementCount === 1 ? settingsStore.editorSettings.nonTabularOutput : undefined;
         // 末尾不再写死 summary：没有网格可显示时交给 defaultViewForResult，它会从结果自带的
         // 语句认出过程块，把块自己写的输出显示出来（#16539）。没有消息时结果仍是 summary。
         deps.activeOutputView.value =
           success && latest.result?.server_message === true
-            ? "messages"
+            ? defaultViewForResult(latest.result, sql, preference)
             : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length))
               ? "result"
               : latest.result
-                ? defaultViewForResult(latest.result, undefined, settingsStore.editorSettings.nonTabularOutput)
+                ? defaultViewForResult(latest.result, undefined, preference)
                 : "summary";
       }
       // A target that ran inside a manual transaction keeps its own worker and

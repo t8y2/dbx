@@ -2846,8 +2846,10 @@ export interface TabUiState {
   resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
   /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
-  selectedOutputWhileRunning?: boolean;
   autoSwitchedToMessagesDuringExecution?: boolean;
+  selectedOutputWhileRunning?: boolean;
+  /** Count the executed selection, not the full text of an editable tab. */
+  outputStatementCount?: number;
   /**
    * Execution id whose batch run already auto-switched the output view to the
    * summary. Keying the switch by run keeps it to once per execution, so a user

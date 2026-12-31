@@ -1648,13 +1648,14 @@ watch(
   },
 );
 
+const singleOutputStatement = computed(() => props.activeTab.uiState?.outputStatementCount === 1 && (props.activeTab.batchSqlExecution?.total ?? 1) === 1);
 watch(
   () => liveResultMessages.value?.length ?? 0,
   (count, previousCount) => {
     if (
       count > 0 &&
       !previousCount &&
-      settingsStore.editorSettings.nonTabularOutput !== "summary" &&
+      (!singleOutputStatement.value || settingsStore.editorSettings.nonTabularOutput !== "summary") &&
       !props.activeTab.uiState?.selectedOutputWhileRunning &&
       props.activeTab.isExecuting &&
       !props.editorOnly &&
@@ -1692,9 +1693,9 @@ watch(
       emit("update:activeOutputView", props.activeTab.id, "result");
       return;
     }
-    if (hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
+    if (!props.activeTab.uiState?.selectedOutputWhileRunning && hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
-      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, settingsStore.editorSettings.nonTabularOutput) : "summary");
+      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, singleOutputStatement.value ? settingsStore.editorSettings.nonTabularOutput : undefined) : "summary");
       return;
     }
   },

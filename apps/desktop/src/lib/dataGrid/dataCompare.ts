@@ -219,9 +219,13 @@ export function intersectCompareColumns(sourceColumns: Pick<ColumnInfo, "name">[
 
   const columns: string[] = [];
   const sourceNames: string[] = [];
+  // Reserve explicit destinations before case-insensitive matching, regardless
+  // of whether the same-named source column appears before or after the override.
+  const reserved = new Set(overrides.map(([, target]) => target.toLowerCase()));
   const matched = new Set<string>();
   for (const column of sourceColumns) {
     const lowerName = column.name.toLowerCase();
+    if (!mapping.has(column.name) && reserved.has(lowerName)) continue;
     const targetName = mapping.get(column.name) ?? targetNamesByLowerName.get(lowerName);
     if (targetName === undefined) continue;
     const targetKey = targetName.toLowerCase();

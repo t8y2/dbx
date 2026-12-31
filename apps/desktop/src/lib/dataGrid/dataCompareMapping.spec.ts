@@ -14,7 +14,15 @@ it("aligns renamed source keys with target columns without changing automatic ma
   expect(intersectCompareColumns(source, target).columns).toEqual(["KEEP"]);
 });
 it("rejects stale or ambiguous mappings before preparing sync", () => {
-  expect(() => intersectCompareColumns(source, target, [["old", "KEEP"]])).toThrow();
+  expect(() =>
+    intersectCompareColumns(source, target, [
+      ["old", "KEEP"],
+      ["id", "KEEP"],
+    ]),
+  ).toThrow();
+  for (const order of [columns("keep", "old"), columns("old", "keep")]) {
+    expect(intersectCompareColumns(order, target, [["old", "KEEP"]])).toEqual({ sourceColumns: ["old"], columns: ["KEEP"] });
+  }
   expect(() => intersectCompareColumns(source, target, [["absent", "pk"]])).toThrow();
   expect(() => intersectCompareColumns(source, target, [["old", "gone"]])).toThrow();
   expect(() => intersectCompareColumns(source, columns("PK", "pk"), [["id", "pk"]])).toThrow();

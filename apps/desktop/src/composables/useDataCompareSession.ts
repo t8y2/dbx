@@ -41,6 +41,8 @@ export interface DataCompareTableResult {
   targetTable: string;
   keyColumns: string[];
   columns: string[];
+  /** Projection used for source-side ignore diagnostics. */
+  sourceColumns?: string[];
   columnInfo: CompareColumn[];
   status: DataCompareTableStatus;
   added: number;
@@ -430,7 +432,9 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             sourceColumns: matched.sourceColumns,
           });
           keyColumns = canonicalKeyColumns;
-          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
+          const result = buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType);
+          result.sourceColumns = matched.sourceColumns;
+          results.push(result);
         } else {
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const resolvedKeys = configuredTaskKeyColumns(input, task) ?? [];

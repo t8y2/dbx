@@ -340,7 +340,7 @@ const totalIgnoredOnlyCount = computed(() => batchResults.value.reduce((sum, ite
 // from a single table stays silent, as required by multi-table compares.
 const unmatchedIgnoredColumns = computed(() => {
   if (!hasResults.value) return [];
-  const columnLists = batchResults.value.filter((item) => item.status !== "error").map((item) => item.columns);
+  const columnLists = batchResults.value.filter((item) => item.status !== "error").map((item) => item.sourceColumns ?? item.columns);
   if (columnLists.length === 0) return [];
   const names = new Set<string>(globalIgnoredColumns.value);
   for (const [table, columns] of Object.entries(ignoredColumnOverrides.value)) {

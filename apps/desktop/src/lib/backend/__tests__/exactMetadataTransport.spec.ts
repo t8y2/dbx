@@ -91,6 +91,18 @@ describe("exact metadata transports", () => {
     expect(url.searchParams.get("exact_identity")).toBe("true");
   });
 
+  test("both transports request a partition snapshot without requesting the cached definition", async () => {
+    await tauri.getOpenGaussIntervalPartitionSnapshot("conn", "db", owner, table);
+    expect(invoke.mock.calls[0]).toEqual(["get_table_ddl", { connectionId: "conn", database: "db", schema: owner, table, intervalPartitionSnapshotOnly: true }]);
+    await http.getOpenGaussIntervalPartitionSnapshot("conn", "db", owner, table);
+    const url = new URL(String(vi.mocked(fetch).mock.calls[0][0]), "http://localhost");
+    expect(url.pathname).toBe("/api/schema/ddl");
+    expect(url.searchParams.get("interval_partition_snapshot_only")).toBe("true");
+    expect(url.searchParams.get("schema")).toBe(owner);
+    expect(url.searchParams.get("table")).toBe(table);
+    expect(url.searchParams.has("include_postgres_access")).toBe(false);
+  });
+
   test.each(["native", "display"] as const)("both %s DDL transports carry explicit owner without requiring exact capability", async (mode) => {
     for (const api of [tauri, http]) {
       if (mode === "native") await api.getTableDdl("conn", owner, owner, table, undefined, undefined, false, undefined, true, owner);
@@ -99,9 +111,11 @@ describe("exact metadata transports", () => {
     const payload = invoke.mock.calls[0][1];
     expect(payload).toMatchObject({ schema: owner, explicitOwner: owner, separateIndexes: true });
     expect(payload).not.toHaveProperty("exactIdentity");
+    expect(payload).not.toHaveProperty("intervalPartitionSnapshotOnly");
     const url = new URL(String(vi.mocked(fetch).mock.calls[0][0]), "http://localhost");
     expect(url.searchParams.get("explicit_owner")).toBe(owner);
     expect(url.searchParams.get("schema")).toBe(owner);
     expect(url.searchParams.has("exact_identity")).toBe(false);
+    expect(url.searchParams.has("interval_partition_snapshot_only")).toBe(false);
   });
 });

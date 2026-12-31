@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { geometryPreviewSrid } from "@/lib/dataGrid/geometryLayerPreview";
 import { buildGeometryMapFeatureCollection, hasGeometryMapPreviewColumns } from "@/lib/dataGrid/geometryMapPreview";
 import type { PreviewActionContext } from "@/lib/dataGrid/resultPreviewRegistry";
 
@@ -193,4 +194,45 @@ describe("buildGeometryMapFeatureCollection", () => {
     };
     expect(hasGeometryMapPreviewColumns(result)).toBe(true);
   });
+});
+
+it("does not detect EPSG:0 or borrow a different geometry's projection for zero SRIDs", () => {
+  const ctx = context();
+  ctx.result.spatial_values = [
+    [3857, null],
+    [0, null],
+    [0, null],
+  ];
+  const map = buildGeometryMapFeatureCollection(ctx)!;
+  expect(map.detectedSrid).toBe(3857);
+  expect(map.features.map((feature) => feature.properties._srid)).toEqual([0, 3857, 0]);
+  expect(map.features.map((feature) => geometryPreviewSrid(feature.properties._srid, map.detectedSrid, 3857))).toEqual([4326, 3857, 4326]);
+  expect(map.features.map((feature) => geometryPreviewSrid(feature.properties._srid, map.detectedSrid, 4490))).toEqual([4490, 4490, 4490]);
+});
+
+it("falls back to WGS84 for an all-zero layer without losing its original SRID", () => {
+  const ctx = context();
+  ctx.result.spatial_values = ctx.result.rows.map(() => [0, null]);
+  const map = buildGeometryMapFeatureCollection(ctx)!;
+  expect(map.detectedSrid).toBeNull();
+  expect(map.features[0]!.properties._srid).toBe(0);
+  expect(geometryPreviewSrid(0, map.detectedSrid, 4326)).toBe(4326);
+  expect(geometryPreviewSrid(0, map.detectedSrid, 3857)).toBe(3857);
+});
+
+it("keeps projections independent for two spatial cells on the same row", () => {
+  const ctx = context();
+  ctx.result.columns = ["origin", "destination"];
+  ctx.result.column_types = ["geometry", "geography"];
+  ctx.result.rows = [["POINT (1 2)", "POINT (12957254 4852618)"]];
+  ctx.result.spatial_values = [[0, 3857]];
+  ctx.displayRowRefs = [{ id: 1, sourceIndex: 0, isNew: false }];
+  const map = buildGeometryMapFeatureCollection(ctx)!;
+  expect(map.features.map((feature) => geometryPreviewSrid(feature.properties._srid, map.detectedSrid, 3857))).toEqual([4326, 3857]);
+});
+
+it("uses the detected map projection when a feature has no SRID", () => {
+  expect(geometryPreviewSrid(null, 3857, 3857)).toBe(3857);
+  expect(geometryPreviewSrid(null, null, 4326)).toBe(4326);
+  expect(geometryPreviewSrid(null, 3857, 4490)).toBe(4490);
 });

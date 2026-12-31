@@ -1745,21 +1745,16 @@ export function splitDataType(raw: string): { baseType: string; params: string }
   return { baseType, params };
 }
 
-function splitPostgresTemporalDataType(raw: string): { baseType: string; params: string } | null {
-  // format_type() places the precision before the time-zone qualifier. Keep
-  // that qualifier in the base selector so editing only the precision cannot
-  // silently turn timestamptz into timestamp. The anchored built-in names
-  // deliberately exclude domains and schema-qualified custom types.
-  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)\s*\(([^()]*)\)(?:\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
+function parsePostgresTemporalDataType(raw: string, dbType: DatabaseType) {
+  // format_type() places precision before the qualifier. Match built-in type
+  // names only, so domains and schema-qualified custom types stay untouched.
+  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)(?:\s*\(([^()]*)\))?(?:\s+((?:WITH(?:\s+LOCAL)?|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
   if (!match) return null;
   const typeName = match[1]!;
   const qualifier = match[3]?.replace(/\s+/g, " ");
   if (qualifier && !/^(?:TIME|TIMESTAMP)$/i.test(typeName)) return null;
-  const arraySuffix = (match[4] ?? "").replace(/\s+/g, "");
-  return {
-    baseType: `${typeName}${qualifier ? ` ${qualifier}` : ""}${arraySuffix}`,
-    params: match[2]!.trim(),
-  };
+  if (qualifier?.toUpperCase() === "WITH LOCAL TIME ZONE" && (dbType !== "kingbase" || typeName.toUpperCase() !== "TIMESTAMP")) return null;
+  return { typeName, qualifier, params: match[2]?.trim(), arraySuffix: (match[4] ?? "").replace(/\s+/g, "") };
 }
 
 function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string): { baseType: string; params: string } {
@@ -1771,9 +1766,12 @@ function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string)
     const parsed = splitDuckdbScalarDataType(raw);
     if (parsed) return parsed;
   }
-  if (dbType === "postgres") {
-    const parsed = splitPostgresTemporalDataType(raw);
-    if (parsed) return parsed;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(raw, dbType);
+    if (parsed?.params !== undefined) {
+      const qualifier = parsed.qualifier ? ` ${parsed.qualifier}` : "";
+      return { baseType: `${parsed.typeName}${qualifier}${parsed.arraySuffix}`, params: parsed.params };
+    }
   }
   if (dbType === "xugu") {
     const match = raw.trim().match(/^(TIME|TIMESTAMP)\s*\(([^()]*)\)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1939,9 +1937,10 @@ function combineQualifiedTemporalType(baseType: string, params: string, dbType: 
     const match = baseType.trim().match(/^(TIMESTAMP)\s+WITHOUT\s+TIME\s+ZONE$/i);
     return match ? (params ? `${match[1]}(${params}) WITHOUT TIME ZONE` : baseType.trim()) : null;
   }
-  if (dbType === "postgres") {
-    const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE)$/i);
-    return match ? (params ? `${match[1]}(${params}) ${match[2]!.replace(/\s+/g, " ")}` : baseType.trim()) : null;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(baseType, dbType);
+    if (!parsed?.qualifier || parsed.arraySuffix || parsed.params !== undefined) return null;
+    return params ? `${parsed.typeName}(${params}) ${parsed.qualifier}` : baseType.trim();
   }
   if (dbType !== "xugu") return null;
   const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1977,7 +1976,7 @@ function isTemporalPrecisionType(dbType: DatabaseType | undefined, baseType: str
     case "vastbase":
     case "kingbase":
     case "redshift":
-      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized);
+      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized) || (dbType === "kingbase" && normalized === "timestamp with local time zone");
     case "sqlserver":
       return ["time", "datetime2", "datetimeoffset"].includes(normalized);
     case "oracle":

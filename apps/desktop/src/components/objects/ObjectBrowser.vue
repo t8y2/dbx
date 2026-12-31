@@ -301,7 +301,8 @@ import { cacheObjectBrowserRows, createObjectBrowserRowsCacheWriteToken, getCach
 import { createObjectBrowserRowsLoadGuard, type ObjectBrowserRowsLoadHandle } from "@/lib/table/objectBrowserRowsLoadGuard";
 import { metadataLoadBudgetMs, waitForMetadata } from "@/lib/metadata/metadataLoadBudget";
 import { shareObjectBrowserRead } from "@/lib/table/objectBrowserPendingReads";
-import { loadObjectDdl, type ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
+import type { ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectDdl, invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
@@ -2250,7 +2251,10 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
   tableDdlLoading.value = true;
   let loadedSuccessfully = false;
   try {
-    const { ddl } = await sidePanelGuard.wait(epoch, loadObjectDdl(request, { force }), metadataLoadBudgetMs(props.connection.query_timeout_secs));
+    const ddl = await loadDdlViewerSource(request, {
+      force,
+      waitForRead: (promise) => sidePanelGuard.wait(epoch, promise, metadataLoadBudgetMs(props.connection.query_timeout_secs)),
+    });
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
     const formatDialect = sqlFormatDialectForDbType(effectiveDatabaseType.value);
     const keepSchema = supportsDdlSchemaPreference(effectiveDatabaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName;

@@ -110,3 +110,21 @@ it("opens the parameter editor on the charset row when requested for an existing
   expect(document.querySelector("[role='dialog']")?.textContent).toContain("Edit Connection");
   expect(open.value).toBe(true);
 });
+
+it.each([
+  ["jdbc", "", true],
+  ["jdbc", "jdbc:postgresql://db.example:5440/report?sslmode=require", false],
+  ["jdbcx", "", false],
+] as const)("limits URL generation to a blank generic JDBC address (%s, %s)", async (driver_profile, connection_string, visible) => {
+  const editConfig: ConnectionConfig = { ...config, db_type: "jdbc", driver_profile, driver_label: driver_profile, connection_string, host: "", port: 0 };
+  mocks.connection.getConfig.mockReturnValue(editConfig);
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.createElement("div"));
+
+  await vi.waitFor(() => {
+    const address = document.querySelector<HTMLInputElement>(`input[placeholder="${en.connection.jdbcUrlPlaceholder}"]`);
+    expect(address?.value).toBe(connection_string);
+    expect(document.querySelector("[role='dialog']")?.textContent?.includes(en.connection.jdbcUrlBuilder)).toBe(visible);
+  });
+});

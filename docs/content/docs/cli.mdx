@@ -95,7 +95,7 @@ dbx capabilities
 dbx capabilities --json
 ```
 
-The CLI binary currently lists PostgreSQL, Redshift, MySQL, Doris, StarRocks, Manticore Search, SQLite, rqlite, KWDB, and QuestDB as direct-query types. `dbx capabilities` is authoritative for the installed version. Other types require a running DBX Desktop bridge or their Agent/external-driver infrastructure.
+The CLI binary currently lists PostgreSQL, Redshift, MySQL, Doris, StarRocks, Manticore Search, SQLite, rqlite, KWDB, QuestDB, and Redis (via `dbx redis`) as direct-query types. `dbx capabilities` is authoritative for the installed version. Other types require a running DBX Desktop bridge or their Agent/external-driver infrastructure.
 
 ## Execution Modes
 
@@ -139,9 +139,21 @@ dbx query local "select id, name from users" --format csv
 
 Errors are written to stderr and return a non-zero exit code.
 
+## Redis Commands
+
+Use `dbx redis` with all CLI options before the command name. `--db` selects a logical database within the session scope. If omitted, the session database, saved database or 0 is used, in that order. Explore keys with a narrow `SCAN` pattern and `COUNT`, then check `TYPE` and `TTL` before reading a small range.
+
+```bash
+dbx redis cache --db 1 --json SCAN 0 MATCH 'cart:*' COUNT 20
+dbx redis cache --db 1 --format text TYPE cart:42
+dbx redis cache --db 1 --json TTL cart:42
+```
+
+`--format json` or `--json` returns `command`, `db`, `value` and `truncated`. Previews share a limit of 100 items and 2048 string bytes. This does not limit server-side work. The command is read-only by default. The few writes listed in `dbx redis --help` require explicit `--allow-writes` and remain subject to DBX permissions, read-only and production protections.
+
 ## Query Controls
 
-`dbx query` executes SQL for SQL connections and accepts supported Mongo shell commands for MongoDB connections. Redis is not executed through this command; use the MCP Redis tool or the DBX workspace instead. Query mode is read-only by default.
+`dbx query` executes SQL for SQL connections and accepts supported Mongo shell commands for MongoDB connections. Query mode is read-only by default.
 
 ```bash
 dbx query local "select * from users" --limit 50 --timeout 10s --json

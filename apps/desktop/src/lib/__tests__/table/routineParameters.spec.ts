@@ -185,11 +185,11 @@ describe("GaussDB routine parameter metadata", () => {
   });
 });
 
-describe("OceanBase-Oracle and Dameng routine parameter SQL (unchanged)", () => {
-  it.each(["oceanbase-oracle", "dameng"] as const)("keeps the standalone shape for %s", (databaseType) => {
+describe("OceanBase-Oracle routine parameter SQL", () => {
+  it("keeps the standalone shape for OceanBase-Oracle", () => {
     expect(
       routineParametersQuery({
-        databaseType,
+        databaseType: "oceanbase-oracle",
         schema: "DBX_DEBUG",
         routineName: "DBX_PROBE",
       }),
@@ -410,6 +410,36 @@ describe("达梦过程参数", () => {
     apiMocks.executeQuery.mockResolvedValue(queryResult(columns, [["P_ID", "INTEGER", "IN", 1, "N"]]));
     await expect(loadRoutineParameters(target)).resolves.toMatchObject([{ name: "P_ID", dataType: "INTEGER" }]);
     expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
+  });
+
+  it("达梦优先使用明确的精度，保留零标度、字符长度单位和时间精度", async () => {
+    apiMocks.executeQuery.mockResolvedValue(
+      queryResult(
+        [...columns, "data_length", "data_precision", "data_scale"],
+        [
+          ["P_RATE", "NUMERIC", "IN/OUT", 1, "N", 16, "9", "2"],
+          ["P_ZERO", "NUMBER", "OUT", 2, "N", 5, null, 0],
+          ["P_TEXT", "VARCHAR", "OUT", 3, "N", 7, null, 7],
+          ["P_TIME", "TIMESTAMP", "OUT", 4, "N", 8, null, 3],
+        ],
+      ),
+    );
+    const parameters = await loadRoutineParameters(target);
+    expect(parameters.map((parameter) => parameter.dataType)).toEqual(["NUMERIC(9,2)", "NUMBER(5,0)", "VARCHAR(7 CHAR)", "TIMESTAMP(3)"]);
+  });
+
+  it.each([
+    [null, null, 2],
+    [0, null, 0],
+    [39, null, 2],
+    [9, 39, 2],
+    [9, null, null],
+    [9, null, ""],
+    [9, null, 10],
+    [9, null, "2); DELETE FROM T; --"],
+  ])("达梦定点出参尺寸不可信时阻止调用，长度%s，精度%s，标度%s", async (length, precision, scale) => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult([...columns, "data_length", "data_precision", "data_scale"], [["P_TOTAL", "DECIMAL", "IN/OUT", 1, "N", length, precision, scale]]));
+    await expect(loadRoutineParameters(target)).rejects.toThrow(SyntaxError);
   });
 
   it("达梦DM8集成用例使用从声明恢复参数后生成的完整调用块", async () => {

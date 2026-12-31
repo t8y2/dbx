@@ -293,17 +293,25 @@ WHERE o.type IN ('P', 'PC')
 ORDER BY p.parameter_id;`.trim();
   }
   if (options.databaseType === "oracle" || options.databaseType === "dameng" || options.databaseType === "oceanbase-oracle") {
+    // 达梦首个形参的 POSITION 为 0，按从 1 开始的 SEQUENCE 排序，避免首个双向参数被当作返回值过滤。
+    const dameng = options.databaseType === "dameng";
+    const dimensions = dameng
+      ? `,
+  DATA_LENGTH AS "data_length",
+  DATA_PRECISION AS "data_precision",
+  DATA_SCALE AS "data_scale"`
+      : "";
     return `
 SELECT
   ARGUMENT_NAME AS "name",
   DATA_TYPE AS "data_type",
   IN_OUT AS "mode",
-  POSITION AS "ordinal",
-  DEFAULTED AS "has_default"
+  ${dameng ? "SEQUENCE" : "POSITION"} AS "ordinal",
+  DEFAULTED AS "has_default"${dimensions}
 FROM ALL_ARGUMENTS
 WHERE OWNER = UPPER(${schema})
   AND OBJECT_NAME = UPPER(${name})
-  AND POSITION > 0
+  AND POSITION ${dameng ? ">=" : ">"} 0
 ORDER BY SEQUENCE;`.trim();
   }
   return null;
@@ -712,16 +720,44 @@ export function routineParametersFromResult(result: QueryResult, databaseType?: 
       : null;
   return result.rows
     .map((row, index) => {
-      const dataType = String(row[1] || "");
+      const mode = normalizeParameterMode(row[2]);
+      const dataType = databaseType === "dameng" ? damengParameterDeclarationType(row, mode) : String(row[1] || "");
       return {
         name: String(row[0] || `arg${index + 1}`),
         dataType: sqlServerMetadata ? sqlServerParameterDeclarationType(dataType, row, sqlServerMetadata) : dataType,
-        mode: normalizeParameterMode(row[2]),
+        mode,
         ordinal: Number(row[3] || index + 1),
         hasDefault: normalizeBoolean(row[4]),
       };
     })
     .filter((parameter) => parameter.mode !== "RETURN");
+}
+
+function damengArgumentDimension(value: unknown): number {
+  return /^\d+$/.test(String(value ?? "").trim()) ? Number(value) : NaN;
+}
+
+function damengParameterDeclarationType(row: unknown[], mode: RoutineParameterMode): string {
+  const type = String(row[1] || "").trim();
+  const scale = damengArgumentDimension(row[7]);
+  if (/^(DECIMAL|DEC|NUMERIC|NUMBER)$/i.test(type)) {
+    // DM8 的定点参数可能仅在 DATA_LENGTH 中记录精度，缺失的标度不能按零位小数处理。
+    const precision = positiveMetadataSize(damengArgumentDimension(row[6] ?? row[5]));
+    if (precision && precision <= 38 && scale <= precision) return jdbcRoutineParameterType({ mode, type_name: type, jdbc_type: 3, precision, scale });
+  } else if (/^(N?VARCHAR2?|N?CHAR|VARBINARY|BINARY|RAW)$/i.test(type)) {
+    const length = positiveMetadataSize(damengArgumentDimension(row[5]));
+    if (length && length <= 32767) {
+      // 达梦用标度 7 和 8 分别标识变长、定长字符串的字符长度单位。
+      if ((scale === 7 && /^VARCHAR2?$/i.test(type)) || (scale === 8 && /^CHAR$/i.test(type))) return `${type}(${length} CHAR)`;
+      return jdbcRoutineParameterType({ mode, type_name: type, jdbc_type: 12, length });
+    }
+  } else if (/^(TIME|DATETIME|TIMESTAMP)( WITH (LOCAL )?TIME ZONE)?$/i.test(type)) {
+    if (scale <= 9) return type.replace(/^\w+/, `$&(${scale})`);
+  } else {
+    return type;
+  }
+  if (mode === "INOUT" || mode === "OUT") throw new SyntaxError("Invalid Dameng output parameter dimensions");
+  return type;
 }
 
 interface SqlServerParameterMetadataIndexes {

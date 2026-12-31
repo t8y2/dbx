@@ -1463,7 +1463,7 @@ for line in sys.stdin:
         reply["result"] = {"capabilities": ["rocketmq_proxy_grpc"]}
     if method == "connect":
         reply["result"] = {"channels": {"management": {"status": "degraded" if reconnected else "ready"}}}
-    if method == "mq_create_topic":
+    if method in ("mq_create_topic", "mq_get_topic_route"):
         time.sleep(30)
     if method == "mq_delete_topic":
         sys.exit(1)
@@ -1512,6 +1512,44 @@ for line in sys.stdin:
             calls.lines().collect::<Vec<_>>(),
             ["handshake", "connect", "mq_create_topic", "handshake", "connect", "mq_list_topics", "mq_list_topics"]
         );
+    }
+
+    #[tokio::test]
+    async fn rocketmq_rechecks_proxy_capabilities_after_process_exit() {
+        let (admin, dir) = recovery_admin(true).await;
+        let topic = TopicRef { topic: "events".into(), ..Default::default() };
+        assert!(admin.capabilities().supports_delete_topic);
+        admin.delete_topic(&topic, false).await.unwrap_err();
+
+        let error = admin.delete_topic(&topic, false).await.unwrap_err();
+
+        assert!(error.contains("unsupported by the active channels"), "{error}");
+        assert!(!admin.capabilities().supports_delete_topic);
+        let calls = std::fs::read_to_string(dir.path().join("calls.txt")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["handshake", "connect", "mq_delete_topic", "handshake", "connect"]
+        );
+    }
+
+    #[tokio::test]
+    async fn rocketmq_keeps_client_after_business_error_but_replaces_abandoned_reader() {
+        let (admin, dir) = recovery_admin(false).await;
+        let topic = TopicRef { topic: "events".into(), ..Default::default() };
+        let error = admin.get_topic_internal_stats(&topic).await.unwrap_err();
+        assert!(error.contains("authorization failed"), "{error}");
+        recovered_topics(&admin).await;
+        let calls = dir.path().join("calls.txt");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().filter(|line| *line == "connect").count(), 1);
+
+        let canceled = timeout(Duration::from_millis(100), admin.get_topic_route(&topic)).await;
+        assert!(canceled.is_err());
+        admin.test_connection().await.unwrap();
+        recovered_topics(&admin).await;
+
+        let calls = std::fs::read_to_string(calls).unwrap();
+        assert_eq!(calls.lines().filter(|line| *line == "connect").count(), 2);
+        assert_eq!(calls.lines().filter(|line| *line == "test_connection").count(), 1);
     }
 
     #[tokio::test]

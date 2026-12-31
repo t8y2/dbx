@@ -63,6 +63,31 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void doesNotSendDuplicateCredentialsToJccWhenPropertiesIncludeTheLogin() throws Exception {
+        ConnectParams params = new ConnectParams();
+        params.setUsername("demo");
+        params.setPassword("form-only");
+        params.setUrl_params(":sslConnection=true;user=demo;sslKeyStorePassword=fixture;");
+        Method buildProperties = AbstractJdbcAgent.class.getDeclaredMethod("buildConnectionProperties", ConnectParams.class);
+        buildProperties.setAccessible(true);
+        Db2Agent agent = new Db2Agent();
+        Properties fromForm = (Properties) buildProperties.invoke(agent, params);
+        assertNull(fromForm.getProperty("user"));
+        assertEquals("form-only", fromForm.getProperty("password"));
+
+        params.setPassword("");
+        params.setConnection_string("jdbc:db2://[::1]:50001/SAMPLE:sslConnection=true;password=a&b=c;");
+        Properties explicit = (Properties) buildProperties.invoke(agent, params);
+        assertEquals("demo", explicit.getProperty("user"));
+        assertNull(explicit.getProperty("password"));
+
+        params.setConnection_string("");
+        params.setUrl_params("sslConnection=true;user=other;");
+        Properties conflicting = (Properties) buildProperties.invoke(agent, params);
+        assertEquals("demo", conflicting.getProperty("user"));
+    }
+
+    @Test
     void formatsDecimalResultsWithoutExponentsOrPrecisionLoss() {
         Db2Agent agent = new Db2Agent();
         assertEquals("0.0000000000", agent.resultValue(decimalResult("0E-10"), 1, Types.DECIMAL));

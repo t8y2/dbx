@@ -1017,6 +1017,8 @@ pub struct BuildExportInsertStatementsOptions {
 pub struct BuildExportSqlInsertOptions {
     #[serde(flatten)]
     pub insert: BuildExportInsertStatementsOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote_identifiers: Option<bool>,
     #[serde(default)]
     pub insert_dialect: SqlInsertDialect,
     /// 生成 INSERT 时需要排除的列名（例如导出时不带主键），忽略大小写匹配。
@@ -2144,11 +2146,29 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     exclude_columns: &[String],
     insert_dialect: SqlInsertDialect,
 ) -> Result<Vec<String>, String> {
+    build_export_inserts_with_quoting(options, exclude_columns, insert_dialect, true)
+}
+
+pub(super) fn build_export_inserts_with_quoting(
+    options: BuildExportInsertStatementsOptions,
+    exclude_columns: &[String],
+    insert_dialect: SqlInsertDialect,
+    quote_identifiers: bool,
+) -> Result<Vec<String>, String> {
     if options.columns.is_empty() || options.rows.is_empty() {
         return Ok(Vec::new());
     }
     let excluded_names: HashSet<&str> = exclude_columns.iter().map(|column| column.trim()).collect();
-    let table = export_qualified_table_name(
+    let omit_quotes = |name: &str| {
+        !quote_identifiers
+            && insert_dialect == SqlInsertDialect::Source
+            && crate::data_grid_extractors::is_optional_insert_identifier(
+                name,
+                options.database_type,
+                options.identifier_quote.as_deref(),
+            )
+    };
+    let mut table = export_qualified_table_name(
         options.database_type,
         options.schema.as_deref(),
         options.table_name.as_deref(),
@@ -2156,6 +2176,16 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         options.identifier_quote.as_deref(),
         insert_dialect,
     )?;
+    // Only the generated final component is ours. Keep the dialect's schema prefix
+    // (which may itself contain dots or quotes) and caller-supplied SQL intact.
+    if options.qualified_table_name.is_none() {
+        if let Some(name) = options.table_name.as_deref().filter(|name| omit_quotes(name)) {
+            let quoted = crate::sql_dialect::quote_table_identifier(options.database_type, name);
+            if let Some(prefix) = table.strip_suffix(&quoted) {
+                table = format!("{prefix}{name}");
+            }
+        }
+    }
     let spatial_columns =
         options.spatial_columns.iter().map(|column| (column.column_index, column.srid)).collect::<HashMap<_, _>>();
     let insert_columns = options
@@ -2242,6 +2272,8 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
                 standard_export_identifier(options.database_type, column, options.identifier_quote.as_deref())
             } else if options.database_type == Some(DatabaseType::SapHana) {
                 crate::sql_dialect::quote_saphana_insert_identifier(column)
+            } else if omit_quotes(column) {
+                column.to_string()
             } else {
                 export_data_identifier(options.database_type, column, options.identifier_quote.as_deref())
             }
@@ -2638,10 +2670,11 @@ fn is_postgres_bytea_export_column(database_type: Option<DatabaseType>, column_t
 }
 
 pub fn build_export_sql_insert(options: BuildExportSqlInsertOptions) -> Result<String, String> {
-    build_export_insert_statements_excluding_with_dialect(
+    build_export_inserts_with_quoting(
         options.insert,
         &options.exclude_columns,
         options.insert_dialect,
+        options.quote_identifiers.unwrap_or(true),
     )
     .map(|statements| statements.join("\n"))
 }
@@ -12834,6 +12867,41 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             result.expect_err("excluding every column must fail instead of writing an empty export"),
             "No insertable columns remain after excluding columns from the export."
         );
+    }
+
+    #[test]
+    fn query_insert_quote_preference_only_affects_safe_source_identifiers() {
+        let render = |payload: Value| build_export_sql_insert(serde_json::from_value(payload).unwrap()).unwrap();
+        let mut payload = json!({
+            "databaseType": "dameng", "schema": "A.B", "tableName": "USERS",
+            "columns": ["ID", "NAME", "SELECT", "CURRENT_TIMESTAMP", "Mixed", "a\"b"],
+            "rows": [[1, "O'Brien \"ID\"", null, 2, 3, 4]],
+        });
+        let legacy = render(payload.clone());
+        assert!(legacy.starts_with(r#"INSERT INTO "A.B"."USERS" ("ID", "NAME", "#));
+        payload["quoteIdentifiers"] = json!(true);
+        assert_eq!(render(payload.clone()), legacy);
+        payload["quoteIdentifiers"] = json!(false);
+        assert_eq!(
+            render(payload.clone()),
+            r#"INSERT INTO "A.B".USERS (ID, NAME, "SELECT", "CURRENT_TIMESTAMP", "Mixed", "a""b") VALUES (1, 'O''Brien "ID"', NULL, 2, 3, 4);"#
+        );
+        payload["insertDialect"] = json!("standard");
+        assert_eq!(render(payload), legacy);
+
+        for (db, table, expected) in [
+            ("postgres", "users", "users"),
+            ("postgres", "Users", "\"Users\""),
+            ("oracle", "ORDERS", "ORDERS"),
+            ("dameng", "users", "\"users\""),
+            ("sqlite", "order", "\"order\""),
+            ("sqlite", "two words", "\"two words\""),
+            ("kingbase", "users", "\"users\""),
+        ] {
+            let sql = render(json!({"databaseType":db, "quoteIdentifiers":false, "tableName":table,
+                "columns":[table], "rows":[[1]]}));
+            assert_eq!(sql, format!("INSERT INTO {expected} ({expected}) VALUES (1);"), "{db}");
+        }
     }
 
     #[test]

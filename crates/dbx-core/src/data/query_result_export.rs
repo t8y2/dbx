@@ -22,8 +22,8 @@ use crate::csv_export::{
 use crate::data_grid_sql::DataGridPrimaryKeyMode;
 pub use crate::database_export::ExportStatus;
 use crate::database_export::{
-    build_export_insert_statements_excluding, is_export_cancelled, sql_export_column_index,
-    sql_export_excluded_primary_keys, BuildExportInsertStatementsOptions, SqlExportProjection, SqlInsertMode,
+    build_export_inserts_with_quoting, is_export_cancelled, sql_export_column_index, sql_export_excluded_primary_keys,
+    BuildExportInsertStatementsOptions, SqlExportProjection, SqlInsertDialect, SqlInsertMode,
 };
 use crate::models::connection::DatabaseType;
 use crate::query::{
@@ -103,6 +103,8 @@ pub struct QueryResultExportRequest {
     pub format: String,
     #[serde(default)]
     pub insert_mode: SqlInsertMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote_identifiers: Option<bool>,
     #[serde(default)]
     pub csv_quote_mode: CsvQuoteMode,
     #[serde(default)]
@@ -645,6 +647,7 @@ struct SqlInsertWriter {
     pending_bytes: u64,
     pending_spatial_values: Vec<Vec<Option<u32>>>,
     insert_mode: SqlInsertMode,
+    quote_identifiers: bool,
     columns: Vec<String>,
     column_types: Vec<Option<String>>,
     column_extras: Vec<Option<String>>,
@@ -773,6 +776,7 @@ impl SqlInsertWriter {
             pending_bytes: 0,
             pending_spatial_values: Vec::new(),
             insert_mode: request.insert_mode,
+            quote_identifiers: request.quote_identifiers.unwrap_or(true),
             columns: Vec::new(),
             column_types: Vec::new(),
             column_extras: Vec::new(),
@@ -863,7 +867,7 @@ impl SqlInsertWriter {
         if self.pending_rows.is_empty() {
             return Ok(());
         }
-        let stmts = build_export_insert_statements_excluding(
+        let stmts = build_export_inserts_with_quoting(
             BuildExportInsertStatementsOptions {
                 database_type: Some(self.database_type),
                 identifier_quote: self.identifier_quote.clone(),
@@ -880,6 +884,8 @@ impl SqlInsertWriter {
                 preserve_original_language: false,
             },
             &self.exclude_columns,
+            SqlInsertDialect::Source,
+            self.quote_identifiers,
         )?;
         self.pending_bytes = 0;
         let file = self.file.as_mut().ok_or_else(|| "SQL export file already closed".to_string())?;
@@ -2911,6 +2917,7 @@ mod tests {
             bigint_as_text: false,
             identifier_quote: None,
             insert_mode: SqlInsertMode::Batch,
+            quote_identifiers: None,
             csv_quote_mode: Default::default(),
             csv_without_bom: false,
             null_literal: String::new(),
@@ -3129,6 +3136,7 @@ mod tests {
             bigint_as_text: false,
             identifier_quote: None,
             insert_mode: Default::default(),
+            quote_identifiers: None,
             csv_quote_mode: Default::default(),
             csv_without_bom: false,
             null_literal: String::new(),
@@ -3287,6 +3295,7 @@ mod tests {
             file_path: "out.csv".to_string(),
             format: format.to_string(),
             insert_mode: SqlInsertMode::default(),
+            quote_identifiers: None,
             include_sql_sheet: false,
             page_size: 1000,
             row_limit,
@@ -3345,6 +3354,43 @@ mod tests {
             std::fs::read_to_string(destination).expect("read SQL export"),
             "INSERT INTO \"APP_OWNER\".\"USERS\" (\"ID\") VALUES (1);\n"
         );
+    }
+
+    #[test]
+    fn sql_insert_writer_preserves_required_quotes_and_values_across_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("users.sql");
+        let mut payload = serde_json::to_value(request("sql", None, None)).unwrap();
+        assert!(payload.get("quoteIdentifiers").is_none());
+        payload["quoteIdentifiers"] = json!(false);
+        let mut req: QueryResultExportRequest = serde_json::from_value(payload).unwrap();
+        req.database_type = DatabaseType::Sqlite;
+        req.file_path = destination.to_string_lossy().into_owned();
+        req.export_table_name = Some("users".into());
+        req.insert_mode = SqlInsertMode::Single;
+        let mut writer = SqlInsertWriter::create(&req).unwrap();
+        let columns = ["id", "order", "Glob", "two words", "a\"b", "$var", "中文"];
+        writer.set_columns(columns.map(String::from).to_vec(), &[], &[], &req).unwrap();
+        for id in 1..=2 {
+            writer
+                .write_row(
+                    vec![json!(id), json!("O'Brien \"id\""), json!(null), json!(2), json!(3), json!(4), json!(5)],
+                    None,
+                )
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let sql = std::fs::read_to_string(destination).unwrap();
+        assert_eq!(sql.lines().count(), 2);
+        for (index, line) in sql.lines().enumerate() {
+            assert_eq!(
+                line,
+                format!(
+                    r#"INSERT INTO users (id, "order", "Glob", "two words", "a""b", "$var", "中文") VALUES ({}, 'O''Brien "id"', NULL, 2, 3, 4, 5);"#,
+                    index + 1
+                )
+            );
+        }
     }
 
     fn rendered_sql_insert_output(mode: SqlInsertMode) -> String {

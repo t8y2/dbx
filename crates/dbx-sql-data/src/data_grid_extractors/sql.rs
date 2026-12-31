@@ -24,7 +24,7 @@ use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::Write;
 
 #[path = "sql_identifiers.rs"]
-mod identifiers;
+pub(super) mod identifiers;
 
 impl ExtractContext<'_> {
     fn literal_info<'a>(

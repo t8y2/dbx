@@ -17,6 +17,7 @@ use delimited::{write_dsv, write_one_row};
 use document::{write_html, write_markdown, write_pretty, write_xml};
 use json::{write_json, write_json_lines};
 use raw::write_raw;
+pub use sql::identifiers::is_optional_insert_identifier;
 use sql::{
     write_sql_deletes, write_sql_deletes_inserts, write_sql_in_list, write_sql_inserts, write_sql_select,
     write_sql_updates, write_where_clause,

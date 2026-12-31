@@ -1446,6 +1446,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    impalaLdapHint: "Il driver Impala integrato non attiva LDAP con AuthMech=3. Per l’autenticazione LDAP, seleziona LDAP qui sopra.",
     autoQueryMetadata: "Carica automaticamente i metadati delle colonne per i commenti e la modifica dei risultati su questo dispositivo",
     defaultSqlSaveDirectory: "Cartella predefinita per salvare SQL",
     chooseSqlSaveDirectory: "Scegli la cartella per salvare SQL",
@@ -2500,6 +2501,10 @@ export default withEnglishFallback({
     pressToSaveSql: "Premi {mod}+S per salvare SQL",
     queryTimeoutError: "Timeout della query ({seconds}s). Verifica se la connessione al database è integra.",
     writeTimeoutDetached: "Ancora in esecuzione dopo {seconds}s. L'istruzione continua sul server e il risultato è sconosciuto: controlla i dati prima di riprovare. Non è stato annullato nulla.",
+    oracleNameInUse: "Nome già usato da un altro oggetto. Controlla lo schema e il nome.",
+    oracleMissingTable: "Tabella o vista assente o inaccessibile. Controlla schema, nome e permessi.",
+    oracleInvalidIdentifier: "Identificatore non valido. Verifica colonne, alias e maiuscole tra virgolette doppie.",
+    oracleDuplicateKey: "Vincolo di unicità violato. Cerca duplicati nella chiave primaria o nelle colonne univoche.",
     mysqlCollationConflict: "Conflitto di regole di confronto",
     mysqlCollationHint: "Le colonne o espressioni usano regole di confronto incompatibili. Controlla il set di caratteri della connessione e le regole delle colonne o specifica una regola compatibile con COLLATE in SQL.",
     viewSessionCollation: "Mostra set di caratteri e regole di confronto attuali",
@@ -7898,6 +7903,10 @@ export default withEnglishFallback({
     valueSearchPlaceholder: "il valore contiene...",
     allSearchPlaceholder: "la chiave o il valore contiene...",
     keyGrid: "Tabella chiavi e valori",
+    measurePageMemory: "Analizza memoria della pagina",
+    keyMemoryBytes: "Byte stimati",
+    keyMemoryTotal: "Circa {bytes} byte per {count} chiavi di questa pagina",
+    keyMemoryInvalid: "MEMORY USAGE ha restituito un conteggio di byte non valido.",
     keyGridHint: "Sono mostrate solo le chiavi caricate che corrispondono al filtro. Viene letto l’inizio di un massimo di 20 stringhe per pagina. Per gli altri tipi, apri i dettagli della chiave.",
     searchByKey: "Chiave",
     searchByValue: "Valore",
@@ -13816,6 +13825,7 @@ export default withEnglishFallback({
     presetSchemaDesc: "Definizione schema topic corrente",
   },
   production: {
+    wholeConnectionFilter: "Le connessioni interamente protette restano visibili. Sono inclusi tutti i database o spazi dei nomi senza verificarne l’esistenza.",
     badgeScope: "Ambito di visualizzazione PROD",
     badgeScopeConnection: "Connessione",
     badgeScopeDatabase: "Database / schema (predefinito)",

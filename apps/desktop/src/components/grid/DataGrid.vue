@@ -9531,14 +9531,42 @@ async function openContextCustomFilter() {
     mode: "equals",
     rawValue: target.requiresHydration ? "" : formatFilterRawValue(target.sourceValue),
   });
+  await showFilterRule(rule.id);
+  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+}
+
+async function showFilterRule(ruleId: string) {
   // The quick and text views only expose a raw WHERE string, so a hand-tuned
   // condition needs the rule builder; select it and open its panel.
   settingsStore.updateEditorSettings({ dataGridFilterEditorView: "conditions" });
   await nextTick();
   filterBuilderOpen.value = true;
   await nextTick();
-  filterWorkbenchRef.value?.focusRuleValue(rule.id);
-  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+  filterWorkbenchRef.value?.focusRuleValue(ruleId);
+}
+
+function headerFilterRuleItem(columnName: string): CellMenuItem | undefined {
+  if (props.context !== "table-data" || !canUseServerColumnFilter.value || !filterBuilderColumnOptions.value.includes(columnName)) return;
+  const source = props.result;
+  const scope = structuredFilterScopeKey.value;
+  const disabled = () => !canReloadWithoutDiscardingEdits.value || isApplyingWhere.value || applyingOnlyStructuredFilter.value || !!(typedWhereDraft.value && !rulesRepresentCurrentWhere());
+  return {
+    label: t("grid.filterBuilderAddRule"),
+    icon: Filter,
+    disabled,
+    action: () => {
+      if (disabled() || source !== props.result || scope !== structuredFilterScopeKey.value) return;
+      // 与打开条件面板时一致，先尝试导入手写 WHERE，避免空白占位行覆盖已有条件。
+      if (!appliedStructuredWhereInput.value) filterBuilder.importTypedWhere();
+      const empty = filterRulesPristine.value && structuredFilterRules.value[0];
+      startStructuredWhereDraft();
+      if (empty) {
+        filterBuilder.updateRule(empty.id, { columnName });
+        return showFilterRule(empty.id);
+      }
+      return showFilterRule(filterBuilder.addRule({ columnName }).id);
+    },
+  };
 }
 
 async function clearContextFilter() {
@@ -17651,6 +17679,8 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
 
   const headerColumn = contextHeaderColumn.value;
   const headerTools: CellMenuItem[] = [];
+  const filterRule = headerColumn && headerFilterRuleItem(headerColumn);
+  if (filterRule) headerTools.push(filterRule);
   if (hideColumnHeaderActions.value && headerColumnIndex !== null && headerColumn) {
     if (headerColumnSortable(headerColumnIndex)) {
       const sortItems = sortMenuItems(headerColumn, headerColumnIndex).flatMap(({ label, value, icon, checked, disabled, separatorBefore }) => [

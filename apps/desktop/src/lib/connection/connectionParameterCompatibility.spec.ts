@@ -3,7 +3,7 @@ import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon } from "./conn
 import { parseConnectionParameters, patchConnectionParameter, writeConnectionParameters } from "./connectionParameterDocument";
 import { setMysqlDataCharset } from "./mysqlDataCharset";
 import { withOracleLegacyCharset } from "./oracleLegacyCharset";
-import { applyHiveKerberosSubmitConfig, applyHiveKerberosUrlParams, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue } from "../database/hiveKerberosOptions";
+import { applyHiveKerberosSubmitConfig, applyHiveKerberosUrlParams, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, impalaSessionAuth, setImpalaLdap } from "../database/hiveKerberosOptions";
 import { setMysqlCleartextPasswordAuthEnabled } from "../database/mysqlConnectionOptions";
 
 describe("existing connection controls preserve parameter-editor documents", () => {
@@ -149,5 +149,23 @@ describe("existing connection controls preserve parameter-editor documents", () 
   });
   it("does not rewrite equivalent percent encodings for a no-op control update", () => {
     expect(patchConnectionParameter("charset=%75tf8mb4&unknown=%2f", "charset", "utf8mb4")).toBe("charset=%75tf8mb4&unknown=%2f");
+  });
+
+  it("replaces a Kerberos principal only in the Impala session and preserves other sections", () => {
+    const suffix = "?auth=none#principal=source";
+    const saved = "auth=NOSASL;AUTH=kerberos;%70rincipal=impala/test;httpPath=gate%3Bway" + suffix;
+    const switched = setImpalaLdap(saved, true);
+    expect(switched).toBe("httpPath=gate%3Bway;auth=LDAP" + suffix);
+    expect(impalaSessionAuth(switched).ldap).toBe(true);
+    const submit = applyHiveKerberosSubmitConfig({ ...hiveKerberosFormConfig(switched), urlParams: switched });
+    expect(submit.urlParams).toBe(switched);
+    expect(setImpalaLdap(switched, false)).toBe("httpPath=gate%3Bway" + suffix);
+  });
+
+  it("does not infer LDAP from JDBC options or from HiveConf and HiveVar", () => {
+    expect(impalaSessionAuth("AuthMech=3")).toEqual({ ldap: false, jdbcAuthMechOnly: true });
+    expect(impalaSessionAuth("AuthMech=3;auth=NOSASL?auth=LDAP")).toEqual({ ldap: false, jdbcAuthMechOnly: false });
+    expect(impalaSessionAuth("transportMode=http?AuthMech=3#auth=LDAP")).toEqual({ ldap: false, jdbcAuthMechOnly: false });
+    expect(impalaSessionAuth("auth=LDAP;AUTH=NOSASL")).toEqual({ ldap: false, jdbcAuthMechOnly: false });
   });
 });

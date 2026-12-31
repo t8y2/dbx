@@ -3664,7 +3664,7 @@ public final class DbxJdbcPlugin {
                     if (!types.isEmpty()) throw error;
                 }
             }
-            return filterMetadataNodes(
+            ArrayNode page = filterMetadataNodes(
                 objects,
                 filter,
                 limit,
@@ -3673,6 +3673,10 @@ public final class DbxJdbcPlugin {
                 "object_type",
                 false
             );
+            if (isOracleConnection(connection) && (types.isEmpty() || types.contains("PROCEDURE") || types.contains("FUNCTION"))) {
+                oracleAppendRoutineTimestamps(conn, owner, page);
+            }
+            return page;
         }
         if (usePrestoInformationSchemaTables(connection)) {
             return prestoListObjects(conn, database, schema, filter, limit, offset, objectTypes);
@@ -5851,6 +5855,43 @@ public final class DbxJdbcPlugin {
             } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
             }
             return result;
+        }
+    }
+
+    private static void oracleAppendRoutineTimestamps(Connection conn, String owner, ArrayNode page) throws SQLException {
+        // 只为过滤、分页后返回的独立过程和函数补时间，不改变目录可见性或列表顺序。
+        record RoutineKey(String name, String type) {}
+        Map<RoutineKey, ObjectNode> routines = new LinkedHashMap<>();
+        for (JsonNode item : page) {
+            String type = item.path("object_type").asText();
+            if ("PROCEDURE".equals(type) || "FUNCTION".equals(type)) {
+                routines.put(new RoutineKey(item.path("name").asText(), type), (ObjectNode) item);
+            }
+        }
+        // Oracle 11g 的 IN 列表至多包含 1000 项，与原生驱动保持相同的批次大小。
+        List<RoutineKey> keys = new ArrayList<>(routines.keySet());
+        for (int start = 0; start < keys.size(); start += 500) {
+            var batch = keys.subList(start, Math.min(start + 500, keys.size()));
+            String sql = "SELECT object_name, object_type, TO_CHAR(created, 'YYYY-MM-DD HH24:MI:SS'), " +
+                "TO_CHAR(last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') FROM all_objects " +
+                "WHERE owner = ? AND subobject_name IS NULL AND object_type IN ('PROCEDURE', 'FUNCTION') " +
+                "AND object_name IN (" + String.join(", ", Collections.nCopies(batch.size(), "?")) + ")";
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, owner);
+                for (int i = 0; i < batch.size(); i++) ps.setString(i + 2, batch.get(i).name());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        ObjectNode item = routines.get(new RoutineKey(rs.getString(1), rs.getString(2)));
+                        if (item == null) continue;
+                        putNullable(item, "created_at", rs.getString(3));
+                        putNullable(item, "updated_at", rs.getString(4));
+                    }
+                }
+            } catch (SQLException error) {
+                // 可选时间列或目录不可见时，保留已有的过程列表，不用其他模式的数据替代。
+                if (error.getErrorCode() == 904 || error.getErrorCode() == 942 || error.getErrorCode() == 1031) return;
+                throw error;
+            }
         }
     }
 

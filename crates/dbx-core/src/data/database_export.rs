@@ -1,6 +1,7 @@
 use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{BufRead, BufWriter, Read, Seek, Write};
@@ -1078,6 +1079,10 @@ fn format_standard_sql_literal(
     if value.is_null() {
         return "NULL".to_string();
     }
+    // bytea 的十六进制前缀在旧会话中会被当作字符串转义，沿用源方言的字节解码。
+    if is_postgres_bytea_export_column(database_type, column_type) {
+        return format_postgres_bytea_export_literal(value);
+    }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -1099,7 +1104,7 @@ fn format_standard_sql_literal(
         }
     }
 
-    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let text = value.as_str().map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed);
     if is_mysql_compatible_export_literal_target(database_type) {
         return quote_mysql_compatible_export_sql_string(&text);
     }
@@ -1122,7 +1127,7 @@ fn format_export_sql_literal_for_database(value: &Value, database_type: Option<D
     if let Some(arr) = value.as_array() {
         return format_pg_array_sql_literal(arr);
     }
-    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let text = value.as_str().map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed);
     quote_export_sql_string_for_database(&text, database_type)
 }
 
@@ -1414,15 +1419,8 @@ fn quote_mysql_compatible_export_sql_string(text: &str) -> String {
 }
 
 fn quote_backslash_escaped_export_sql_string(text: &str, sub_control: SubControlEscape) -> String {
-    format!("'{}'", escape_backslash_escaped_export_sql_string(text, sub_control))
-}
-
-fn escape_mysql_compatible_export_sql_string(text: &str) -> String {
-    escape_backslash_escaped_export_sql_string(text, SubControlEscape::BackslashZ)
-}
-
-fn escape_backslash_escaped_export_sql_string(text: &str, sub_control: SubControlEscape) -> String {
-    let mut escaped = String::with_capacity(text.len());
+    let mut escaped = String::with_capacity(text.len() + 2);
+    escaped.push('\'');
     for ch in text.chars() {
         match ch {
             // Keep control characters out of the physical script layout while
@@ -1442,6 +1440,7 @@ fn escape_backslash_escaped_export_sql_string(text: &str, sub_control: SubContro
             _ => escaped.push(ch),
         }
     }
+    escaped.push('\'');
     escaped
 }
 
@@ -1726,7 +1725,7 @@ fn format_mysql_bit_literal(value: &Value) -> String {
             if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte == b'0' || byte == b'1') {
                 return format!("b'{trimmed}'");
             }
-            format!("b'{}'", escape_mysql_compatible_export_sql_string(value))
+            format!("b{}", quote_mysql_compatible_export_sql_string(value))
         }
         other => format_export_sql_literal(other),
     }
@@ -2041,26 +2040,27 @@ fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
-    let lower = column_type.to_ascii_lowercase();
-    [
-        "int",
-        "integer",
-        "bigint",
-        "smallint",
-        "tinyint",
-        "mediumint",
-        "serial",
-        "number",
-        "numeric",
-        "decimal",
-        "dec",
-        "fixed",
-        "float",
-        "double",
-        "real",
-    ]
-    .iter()
-    .any(|part| lower.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| token == *part))
+    // 每个字段值都走类型判断；按完整词元扫描一次，避免对非数值列反复切分类型名。
+    column_type.to_ascii_lowercase().split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| {
+        matches!(
+            token,
+            "int"
+                | "integer"
+                | "bigint"
+                | "smallint"
+                | "tinyint"
+                | "mediumint"
+                | "serial"
+                | "number"
+                | "numeric"
+                | "decimal"
+                | "dec"
+                | "fixed"
+                | "float"
+                | "double"
+                | "real"
+        )
+    })
 }
 
 fn format_export_numeric_literal(value: &Value) -> Option<String> {
@@ -12376,6 +12376,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn mysql_backup_numeric_types_match_whole_tokens_and_keep_text_values_quoted() {
+        for name in ["int", "SMALLINT(6)", "unsigned BIGINT", "DeCiMaL(20, 4)", "DOUBLE PRECISION", "自定义.NUMERIC"]
+        {
+            assert!(super::is_export_numeric_type(name), "{name}");
+        }
+        for name in ["", "point", "interval", "varchar(80)", "INT4", "fixedstring", "longtext"] {
+            assert!(!super::is_export_numeric_type(name), "{name}");
+        }
+        let render = |ty, text: &str| {
+            super::format_export_sql_literal_typed(&json!(text), Some(DatabaseType::Mysql), Some(ty), false)
+        };
+        assert_eq!(render("decimal(14,4)", "12345.6700"), "12345.6700");
+        assert_eq!(render("varchar(80)", "00001234"), "'00001234'");
+        assert_eq!(render("TEXT", "中😀文\\n\n\r\t\0\x1a'"), "'中😀文\\\\n\\n\\r\\t\\0\\Z'''");
+    }
+
+    #[test]
     fn mysql_export_uses_typed_literals_for_numeric_and_blob_columns() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Mysql),
@@ -12872,6 +12889,33 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_database_export_preserves_bytea_in_standard_insert_batches() {
+        let mut output = Vec::new();
+        write_database_export_rows(
+            &mut output,
+            &[
+                vec![json!("0x00ff"), json!("0x00ff")],
+                vec![json!(r"\x00ff"), json!(r"\x00ff")],
+                vec![json!("0x"), Value::Null],
+                vec![Value::Null, json!("0x")],
+            ],
+            &["payload".into(), "note".into()],
+            &[Some("bytea".into()), Some("text".into())],
+            &[],
+            "binary_probe",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Standard,
+        )
+        .unwrap();
+        let sql = String::from_utf8(output).unwrap();
+        assert!(sql.contains(r"(decode('00ff','hex'), '0x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('00ff','hex'), '\x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('','hex'), NULL)"), "{sql}");
+        assert!(sql.contains("(NULL, '0x')"), "{sql}");
+    }
+
+    #[test]
     fn standard_sql_insert_writes_postgres_arrays_as_array_literals() {
         let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
             "databaseType": "postgres",
@@ -13095,10 +13139,21 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_standard_bytea_only_converts_complete_hex_with_known_type() {
+        let pg = Some(DatabaseType::Postgres);
+        let bytea = Some("pg_catalog.bytea");
+        assert_eq!(format_standard_sql_literal(&json!("0X00Ff"), pg, bytea), "decode('00Ff','hex')");
+        assert_eq!(format_standard_sql_literal(&json!("0xabc"), pg, bytea), "'0xabc'");
+        assert_eq!(format_standard_sql_literal(&json!("0xg1"), pg, bytea), "'0xg1'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, None), "'0x00ff'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, Some("text")), "'0x00ff'");
+    }
+
+    #[test]
     fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
         assert_eq!(
             format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
-            "'0x00ff'"
+            "decode('00ff','hex')"
         );
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
         assert_eq!(

@@ -1436,6 +1436,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    impalaLdapHint: "內建 Impala 驅動程式不會依據 AuthMech=3 啟用 LDAP。如需 LDAP 驗證，請在上方選擇 LDAP。",
     autoQueryMetadata: "在本機自動載入查詢欄位中繼資料，用於顯示備註和編輯結果",
     defaultSqlSaveDirectory: "SQL 預設儲存目錄",
     chooseSqlSaveDirectory: "選擇 SQL 儲存目錄",
@@ -2483,6 +2484,10 @@ export default withEnglishFallback({
     pressToSaveSql: "按 {mod}+S 儲存 SQL",
     queryTimeoutError: "查詢逾時 ({seconds}s)，請檢查資料庫連線是否正常",
     writeTimeoutDetached: "已超過 {seconds} 秒仍在執行。語句仍在伺服端執行，結果未知；重試前請先確認資料。未做任何中斷。",
+    oracleNameInUse: "名稱已被其他物件使用。請核對目前的綱要和物件名稱。",
+    oracleMissingTable: "找不到資料表或檢視表，或無權存取。請確認綱要、名稱和權限。",
+    oracleInvalidIdentifier: "識別碼無效。請檢查欄名、別名與雙引號內的大小寫。",
+    oracleDuplicateKey: "違反唯一條件約束。請檢查主鍵或唯一欄位是否有重複值。",
     mysqlCollationConflict: "偵測到定序衝突",
     mysqlCollationHint: "欄位或運算式的定序不相容。請檢查連線字元集和欄位定序，或在 SQL 中使用 COLLATE 明確指定相容的定序。",
     viewSessionCollation: "查看目前的字元集和定序",
@@ -6988,6 +6993,10 @@ export default withEnglishFallback({
     valueSearchPlaceholder: "值包含……",
     allSearchPlaceholder: "鍵或值包含……",
     keyGrid: "鍵值表格",
+    measurePageMemory: "分析本頁記憶體",
+    keyMemoryBytes: "估計記憶體（位元組）",
+    keyMemoryTotal: "本頁 {count} 個鍵合計約 {bytes} 位元組",
+    keyMemoryInvalid: "無法辨識 MEMORY USAGE 傳回的位元組數。",
     keyGridHint: "僅顯示已載入且符合篩選條件的鍵。每頁最多預覽 20 個字串的開頭，其他類型請在鍵詳細資料中查看。",
     searchByKey: "鍵",
     searchByValue: "值",
@@ -13786,6 +13795,7 @@ export default withEnglishFallback({
     presetSchemaDesc: "檢視主題目前 schema 定義",
   },
   production: {
+    wholeConnectionFilter: "整個連線受保護時一律列出，涵蓋該連線的所有資料庫或命名空間。此處未查詢它們是否存在。",
     badgeScope: "PROD 標記顯示範圍",
     badgeScopeConnection: "連線",
     badgeScopeDatabase: "資料庫 / 結構描述（預設）",

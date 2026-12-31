@@ -113,7 +113,7 @@ import DataGridTextFilterWorkbench from "@/components/grid/DataGridTextFilterWor
 import DataGridSortWorkbench from "@/components/grid/DataGridSortWorkbench.vue";
 import DataGridTextSortWorkbench from "@/components/grid/DataGridTextSortWorkbench.vue";
 import DataGridTableInfoPanels from "@/components/grid/DataGridTableInfoPanels.vue";
-import { isDataGridViewTable } from "@/lib/dataGrid/dataGridDropColumn";
+import { clearDroppedDataGridOrder, isDataGridViewTable } from "@/lib/dataGrid/dataGridDropColumn";
 import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterPopover.vue";
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
@@ -6829,12 +6829,10 @@ async function forgetDroppedColumnQueryState(names: string[]): Promise<boolean> 
   appliedStructuredWhereInput.value = applied.appliedWhereInput;
   appliedStructuredRules.value = applied.appliedRules;
   if (applied.appliedWhereInput !== previousAppliedWhere) cleared = true;
-  if (sortCol.value && dropped.has(dropColumnKey(sortCol.value))) {
-    clearSort();
+  const orderDropped = dataGridSqlTextReferencesAnyColumn(orderByInput.value, names, dropColumnCaseSensitive()) || dataGridSqlTextReferencesAnyColumn(appliedStructuredOrderByInput.value, names, dropColumnCaseSensitive());
+  if ((sortCol.value && dropped.has(dropColumnKey(sortCol.value))) || orderDropped) {
+    if (localSortMode.value === "database" || (sortCol.value && dropped.has(dropColumnKey(sortCol.value)))) clearSort();
     syncOrderByInputWithSort(null, null);
-    cleared = true;
-  } else if (dataGridSqlTextReferencesAnyColumn(orderByInput.value, names, dropColumnCaseSensitive())) {
-    orderByInput.value = "";
     cleared = true;
   }
   const droppedIndexes = new Set<number>();
@@ -6864,8 +6862,6 @@ async function patchOpenDataTabsAfterColumnDrop(target: DropColumnTarget, names:
     // refreshing them, otherwise refreshDataTab would execute SQL against the
     // column that was just removed.
     if (dataGridSqlTextReferencesAnyColumn(tab.whereInput, names, dropColumnCaseSensitive())) tab.whereInput = "";
-    if (dataGridSqlTextReferencesAnyColumn(tab.orderByInput, names, dropColumnCaseSensitive())) tab.orderByInput = undefined;
-    if (dataGridSqlTextReferencesAnyColumn(tab.structuredOrderByInput, names, dropColumnCaseSensitive())) tab.structuredOrderByInput = undefined;
     const cached = await removeDataGridStructuredFilterColumnsForTab(
       tab.id,
       meta.columns.map((column) => column.name),
@@ -6916,6 +6912,7 @@ async function publishColumnDrop(target: DropColumnTarget, attempted: string[], 
     console.warn("[DBX][drop-column:verify]", error);
   }
   const stillCurrent = sameDropColumnTarget(target, currentDropColumnTarget());
+  if (dropped.length) for (const tab of dataGridDropTargetTabs(queryStore.tabs, target)) clearDroppedDataGridOrder(tab, dropped, dropColumnCaseSensitive());
   const cleared = stillCurrent && dropped.length > 0 ? await forgetDroppedColumnQueryState(dropped) : false;
   await patchOpenDataTabsAfterColumnDrop(target, dropped);
   const groups: typeof connectionStore.treeNodes = [];

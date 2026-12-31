@@ -3,6 +3,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useToast } from "@/composables/useToast";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
@@ -126,6 +127,46 @@ it("restores the full structured order, extends it via Shift and exports the sam
     expect(onSort.mock.calls[2]![5]).toBe(exported.value);
     expect(onExecuteSql).not.toHaveBeenCalled();
   } finally {
+    app.unmount();
+    host.remove();
+    setActivePinia(undefined);
+  }
+});
+
+it.each([true, false])("respects complex expressions and ORDER BY visibility on Shift-click (visible=%s)", async (visible) => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom", dataGridOrderByVisible: visible });
+  const result: QueryResult = { columns: ["dept", "id"], rows: [[1, 2]], affected_rows: 0, execution_time_ms: 1 };
+  const tableMeta = { database: "db", tableName: "orders", columns: result.columns.map((name) => ({ name, data_type: "int", is_nullable: false, column_default: null, is_primary_key: name === "id", extra: null })), primaryKeys: ["id"] };
+  const onSort = vi.fn();
+  const expression = ref("");
+  const toast = useToast();
+  toast.dismissToast();
+  const host = document.body.appendChild(document.createElement("div"));
+  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { context: "table-data", databaseType: "mysql", result, tableMeta, database: "db", cacheKey: "guard-" + visible, initialOrderByInput: expression.value, onExecuteSql: vi.fn(), onSort })))
+    .use(pinia)
+    .use(i18n);
+  app.mount(host);
+  try {
+    await nextTick();
+    if (visible) {
+      expression.value = "lower(dept) ASC";
+      await nextTick();
+      expect(vi.mocked(useDataGridExport).mock.calls.at(-1)![0].orderBy.value).toBe(expression.value);
+    }
+    host.querySelector<HTMLButtonElement>(".data-grid-header-cell button[aria-haspopup=menu]")!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    await nextTick();
+    if (visible) {
+      expect(onSort).not.toHaveBeenCalled();
+      expect(toast.message.value).toBe(i18n.global.t("grid.sortBuilderComplexOrder"));
+    } else {
+      expect(onSort).toHaveBeenCalledOnce();
+      expect(onSort.mock.calls[0]!.slice(0, 3)).toEqual(["dept", 0, "asc"]);
+      expect(onSort.mock.calls[0]![5]).toBe("`dept` ASC");
+    }
+  } finally {
+    toast.dismissToast();
     app.unmount();
     host.remove();
     setActivePinia(undefined);

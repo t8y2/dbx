@@ -1,3 +1,5 @@
+import { clearDroppedDataGridOrder } from "@/lib/dataGrid/dataGridDropColumn";
+import type { QueryTab } from "@/types/database";
 import { describe, expect, it } from "vitest";
 import { clearDataGridStructuredFilterStates, loadDataGridStructuredFilterState, removeDataGridStructuredFilterColumnsForTab, saveDataGridStructuredFilterState } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import {
@@ -121,4 +123,23 @@ describe("data grid drop column", () => {
     expect(loadDataGridStructuredFilterState("tab-a", result!.scopeKey)).toEqual(result);
     expect(loadDataGridStructuredFilterState("tab-b", state.scopeKey)).toEqual(state);
   });
+});
+
+it("clears the database sort mirror with a dropped secondary key and preserves independent local sorts", () => {
+  const makeTab = () => ({ mode: "data", structuredOrderByInput: '"dept" ASC, "amount" DESC', resultSortColumn: "dept", resultSortColumnIndex: 0, resultSortMode: "database", resultSortDirection: "asc", resultSortedSql: "old" }) as QueryTab;
+  const tab = makeTab();
+  clearDroppedDataGridOrder(tab, ["other"]);
+  expect(tab.resultSortColumn).toBe("dept");
+  clearDroppedDataGridOrder(tab, ["amount"]);
+  expect(tab.structuredOrderByInput).toBeUndefined();
+  expect(tab.resultSortColumn).toBeUndefined();
+  expect(tab.resultSortDirection).toBeUndefined();
+  expect(tab.resultSortColumnIndex).toBeUndefined();
+  expect(tab.resultSortMode).toBeUndefined();
+  expect(tab.resultSortedSql).toBeUndefined();
+  const local = makeTab();
+  local.resultSortMode = "local";
+  clearDroppedDataGridOrder(local, ["amount"]);
+  expect(local.structuredOrderByInput).toBeUndefined();
+  expect(local.resultSortColumn).toBe("dept");
 });

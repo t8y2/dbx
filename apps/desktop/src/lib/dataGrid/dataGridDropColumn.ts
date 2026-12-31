@@ -1,3 +1,5 @@
+import type { QueryTab } from "@/types/database";
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 
 export interface DataGridDropColumnCandidate {
@@ -175,4 +177,19 @@ export function dataGridDropTargetTabs<T extends DataGridDropTab>(tabs: readonly
 /** A refresh of these tabs would discard unsaved rows or an open cell draft. */
 export function dataGridDropTabsHavePending(tabs: readonly DataGridDropTab[]): boolean {
   return tabs.some((tab) => (tab.pendingDataChangeCount ?? 0) > 0 || tab.hasPendingDataEditorDraft === true);
+}
+
+/** The first database sort key is mirrored in the legacy header fields. Clear
+ * the mirror before either input is erased by a grid update or metadata refresh. */
+export function clearDroppedDataGridOrder(tab: QueryTab, names: readonly string[], caseSensitive = false) {
+  if (!dataGridSqlTextReferencesAnyColumn(tab.orderByInput, names, caseSensitive) && !dataGridSqlTextReferencesAnyColumn(tab.structuredOrderByInput, names, caseSensitive)) return;
+  tab.orderByInput = undefined;
+  tab.structuredOrderByInput = undefined;
+  if (tab.resultSortMode === "local") return;
+  tab.resultSortColumn = undefined;
+  tab.resultSortColumnIndex = undefined;
+  tab.resultSortDirection = undefined;
+  tab.resultSortMode = undefined;
+  tab.resultSortedSql = undefined;
+  clearLegacySortBaseline(tab);
 }

@@ -4809,7 +4809,7 @@ pub async fn execute_query_with_max_rows_progress(
     progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
     timeout: Option<std::time::Duration>,
 ) -> Result<QueryResult, String> {
-    let returns_rows = sqlserver_batch_may_return_result_set(sql) || sqlserver_dml_output_returns_rows(sql);
+    let returns_rows = sqlserver_batch_may_return_result_set(sql);
     if !returns_rows {
         // DDL/DML expose no incremental progress, so keep the original wall-clock
         // budget: a hung write must still be bounded by the configured timeout.
@@ -5151,7 +5151,6 @@ fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
         // to leave an explicit transaction open for a later COMMIT or ROLLBACK.
         && (!contains_transaction_control || sqlserver_balanced_transaction_batch_can_use_execute(sql))
         && !sqlserver_batch_may_return_result_set(sql)
-        && !sqlserver_dml_output_returns_rows(sql)
 }
 
 fn sqlserver_batch_may_emit_info_messages(sql: &str) -> bool {
@@ -5297,29 +5296,63 @@ fn sqlserver_batch_starts_with_implicit_procedure_call(sql: &str) -> bool {
     })
 }
 
-fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqlServerBatchRows {
+    None,
+    Result,
+    Output,
+}
+
+fn sqlserver_batch_rows(sql: &str) -> SqlServerBatchRows {
     if sqlserver_batch_starts_with_implicit_procedure_call(sql) {
-        return true;
+        return SqlServerBatchRows::Result;
     }
-    crate::sql::split_sql_statements(sql).iter().any(|statement| {
-        let tokens = top_level_sqlserver_tokens(statement);
-        let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
-        // 省略分号时 DECLARE 和 INSERT 属于同一段，作为插入来源的 SELECT 不会返回结果集。
-        let declared_insert = tokens.first().is_some_and(|token| token.text == "DECLARE")
-            && tokens.iter().any(|token| token.text == "INSERT")
-            && !tokens.iter().any(|token| matches!(token.text.as_str(), "OUTPUT" | "WITH"));
-        if starts_with_dml || declared_insert {
-            return tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE"))
-                && sqlserver_dml_precedes_result_set(statement);
+    let mut rows = SqlServerBatchRows::None;
+    for statement in crate::sql::split_sql_statements(sql) {
+        let mut tokens = top_level_sqlserver_tokens(&statement);
+        // 变量名和临时表名中的关键字不参与批次分类。
+        tokens.retain(|token| !statement[..token.start].ends_with(['@', '#']));
+        let Some(first) = tokens.first() else { continue };
+        let dml =
+            tokens.iter().position(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
+        if let Some(index) =
+            dml.filter(|&index| index == 0 || matches!(first.text.as_str(), "DECLARE" | "SET" | "WITH"))
+        {
+            // 省略分号时 DECLARE 和 INSERT 属于同一段，作为插入来源的 SELECT 不会返回结果集。
+            // SQL Server may combine OUTPUT ... INTO with a second OUTPUT clause.
+            // Only an OUTPUT whose rows are not routed before the next clause reaches the client.
+            for (i, token) in tokens.iter().enumerate().skip(index + 1) {
+                if token.text == "OUTPUT"
+                    && !tokens[i + 1..]
+                        .iter()
+                        .take_while(|next| {
+                            !matches!(
+                                next.text.as_str(),
+                                "OUTPUT" | "VALUES" | "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE"
+                            )
+                        })
+                        .any(|next| next.text == "INTO")
+                {
+                    return SqlServerBatchRows::Output;
+                }
+            }
+            if (first.text == "WITH"
+                && tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE")))
+                || sqlserver_dml_precedes_result_set(&statement)
+            {
+                rows = SqlServerBatchRows::Result;
+            }
+        } else if first.text == "TABLE"
+            || tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE" | "WITH"))
+        {
+            rows = SqlServerBatchRows::Result;
         }
-        let starts_with_cte_dml = tokens.first().is_some_and(|token| token.text == "WITH")
-            && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
-        tokens.first().is_some_and(|token| token.text == "TABLE")
-            || tokens.iter().any(|token| {
-                matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE")
-                    || (token.text == "WITH" && !starts_with_cte_dml)
-            })
-    })
+    }
+    rows
+}
+
+fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
+    sqlserver_batch_rows(sql) != SqlServerBatchRows::None
 }
 
 /// T-SQL does not need a semicolon between statements, so text that starts with a write may
@@ -5362,25 +5395,7 @@ fn sqlserver_dml_precedes_result_set(sql: &str) -> bool {
 }
 
 fn sqlserver_dml_output_returns_rows(sql: &str) -> bool {
-    crate::sql::split_sql_statements(sql).iter().any(|statement| {
-        let tokens = top_level_sqlserver_tokens(statement);
-        let contains_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"])
-            || (tokens.first().is_some_and(|token| token.text == "WITH")
-                && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE")));
-        if !contains_dml {
-            return false;
-        }
-
-        tokens.iter().enumerate().any(|(output_index, token)| {
-            if token.text != "OUTPUT" || (token.start > 0 && statement.as_bytes()[token.start - 1] == b'@') {
-                return false;
-            }
-
-            // SQL Server may combine OUTPUT ... INTO with a second OUTPUT clause.
-            // Only an OUTPUT whose rows are not routed before the next clause reaches the client.
-            !tokens[output_index + 1..].iter().take_while(|next| next.text != "OUTPUT").any(|next| next.text == "INTO")
-        })
-    })
+    sqlserver_batch_rows(sql) == SqlServerBatchRows::Output
 }
 
 /// Transaction controls cannot be mixed with DBX-owned interactive transactions.
@@ -6928,6 +6943,8 @@ mod tests {
         assert_eq!(single.affected_rows, 13);
         assert_eq!(super::execute_batch(&mut client, write).await.unwrap()[0].affected_rows, 17);
 
+        // 固定查询传输方式，让两次行响应只对应实际写入，排除首次版本探测。
+        client.query_transport = super::SqlServerQueryTransport::Rpc;
         let output = "DECLARE @id INT = 1\nINSERT INTO dbo.dest OUTPUT inserted.id VALUES (@id)";
         let single = super::execute_query_with_max_rows(&mut client, output, None).await.unwrap();
         assert_eq!(single.rows, vec![vec![serde_json::json!(23)]]);

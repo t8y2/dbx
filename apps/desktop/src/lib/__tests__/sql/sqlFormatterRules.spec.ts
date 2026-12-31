@@ -260,6 +260,41 @@ describe("configurable SQL formatting rules (issue #8570)", () => {
     expect(await formatSqlText(result, "oracle", options)).toBe(result);
   });
 
+  it("applies custom rules independently to SQL Server batches around a procedure", async () => {
+    const insert = "insert into orders(id,name,qty) values (N'11',N'批次一',10);";
+    const procedure = "create procedure report as begin select 1; end;";
+    const options = rules({ insertListLayout: "vertical", keywordCase: "upper" });
+    const source = [insert, "GO", procedure, "  go 2 -- repeat", insert, "GO"].join("\n");
+    const diagnostics: string[] = [];
+    const actual = await formatSqlText(source, "sqlserver", options, (diagnostic) => diagnostics.push(diagnostic));
+    const formatted = await formatSqlText(insert, "sqlserver", options);
+    const base = await formatSqlText(procedure, "sqlserver", { ...options, customRulesEnabled: false });
+    expect(actual).toBe([formatted, "GO", base, "  go 2 -- repeat", formatted, "GO"].join("\n"));
+    expect(diagnostics).toEqual(["custom-rules-fallback"]);
+    expect(await formatSqlText(actual, "sqlserver", options)).toBe(actual);
+  });
+
+  it("keeps repeated SQL Server GO separators on standalone lines without executing their count", async () => {
+    const batch = "delete from orders where id=N'11';\ninsert into orders(id, name) values(11, N'中文');";
+    const options = rules({ insertListLayout: "vertical", keywordCase: "upper" });
+    const expected = await formatSqlText(batch, "sqlserver", options);
+    const diagnostics: string[] = [];
+    const actual = await formatSqlText(`GO\r\n${batch}\r\n  go 2\r\nGO /* next */\r\n${batch}`, "sqlserver", options, (diagnostic) => diagnostics.push(diagnostic));
+    expect(actual).toBe(`GO\r\n${expected}\r\n  go 2\r\nGO /* next */\r\n${expected}`);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("does not split GO in multiline literals, quoted identifiers or block comments", async () => {
+    const options = rules({ keywordCase: "upper" });
+    const sql = "select N'abc\nGO\ndef', [first\nGO 2\nlast], \"a\nGO\nb\" from orders /* note\nGO\n*/;";
+    const actual = await formatSqlText(`${sql}\nGO\nselect 2;`, "sqlserver", options);
+    expect(actual).toContain("N'abc\nGO\ndef'");
+    expect(actual).toContain("[first\nGO 2\nlast]");
+    expect(actual).toContain('"a\nGO\nb"');
+    expect(actual).toContain("/* note\nGO\n*/");
+    expect(actual).toContain("\nGO\nSELECT 2;");
+  });
+
   it("keeps complete PL/SQL blocks on the established base formatter and reports the fallback", async () => {
     const sql = "begin select a,b into x,y from t; x:=1; end;";
     const base = await formatSqlText(sql, "oracle", { layoutStyle: "classic" });

@@ -31,6 +31,7 @@ fn editable_column(column: &ColumnInfo, index: usize) -> EditableStructureColumn
             comment: column.comment.clone(),
             character_set: column.character_set.clone(),
             collation: column.collation.clone(),
+            ..Default::default()
         }),
         original_position: Some(index),
         marked_for_drop: false,
@@ -51,6 +52,7 @@ fn change_options(table_name: &str, columns: Vec<EditableStructureColumn>) -> Ta
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -61,6 +63,7 @@ fn change_options(table_name: &str, columns: Vec<EditableStructureColumn>) -> Ta
         identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
+        primary_key_columns: None,
         primary_key_change: None,
         oracle_foreign_key_changes: None,
         oracle_constraint_changes: None,

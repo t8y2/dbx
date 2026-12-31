@@ -223,6 +223,8 @@ export interface AiRequestInput {
    * elsewhere in DBX does not authorize the assistant.
    */
   pluginConnectionIds?: string[];
+  /** Per-run web search opt-in from the composer toggle (global settings still gate it). */
+  webSearchEnabled?: boolean;
 }
 
 export interface AiNamespaceSelection {
@@ -358,7 +360,7 @@ export async function runAgentStream(input: AiRequestInput, history: api.AiMessa
     input.confirmedDatabase,
     input.confirmedSchema,
   ] as const;
-  return api.aiAgentStream(...args, undefined, selectedDatabases, input.allowSkills === true, input.pluginConnectionIds ?? []);
+  return api.aiAgentStream(...args, undefined, selectedDatabases, input.allowSkills === true, input.pluginConnectionIds ?? [], input.webSearchEnabled === true);
 }
 
 export function buildUserPrompt(action: AiAction, context: AiContext, instruction: string, isZh: boolean): string {

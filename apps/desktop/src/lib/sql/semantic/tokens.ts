@@ -106,7 +106,20 @@ export function matchDollarQuoteTag(input: string, index: number): string | unde
 export function tokenizeSqlSemantic(
   input: string,
   dialectId = "mysql",
-  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean; parameterOptions?: SqlBracedParameterOptions },
+  options?: {
+    mysqlDashCommentRequiresWhitespace?: boolean;
+    dashCommentAt?: (input: string, index: number) => boolean;
+    bracketIdentifiers?: boolean;
+    mysqlBackslashEscape?: boolean;
+    mysqlDoubleQuoteIsString?: boolean;
+    squareBracketsAsDelimiters?: boolean;
+    fullwidthParenthesesAsDelimiters?: boolean;
+    parameterOptions?: SqlBracedParameterOptions;
+    oracleQQuotes?: boolean;
+    nestedBlockComments?: boolean;
+    hashLineComments?: boolean;
+    dollarQuoteTagAt?: typeof matchDollarQuoteTag;
+  },
 ): SqlSemanticToken[] {
   const tokens: SqlSemanticToken[] = [];
   const mysqlDashCommentRequiresWhitespace = !!options?.mysqlDashCommentRequiresWhitespace;
@@ -129,7 +142,7 @@ export function tokenizeSqlSemantic(
       continue;
     }
 
-    if (ch === "-" && next === "-" && (!mysqlDashCommentRequiresWhitespace || index + 2 >= input.length || /\s/.test(input[index + 2] ?? ""))) {
+    if (ch === "-" && next === "-" && (options?.dashCommentAt?.(input, index) ?? (!mysqlDashCommentRequiresWhitespace || index + 2 >= input.length || /\s/.test(input[index + 2] ?? "")))) {
       index += 2;
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
@@ -145,7 +158,8 @@ export function tokenizeSqlSemantic(
       }
     }
 
-    if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
+    const clickHouseComment = dialectId === "clickhouse" && ((ch === "/" && next === "/") || (ch === "#" && (next === " " || next === "!")));
+    if (clickHouseComment || (ch === "#" && options?.hashLineComments !== false && (dialectId === "mysql" || dialectId === "doris"))) {
       index += 1;
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
@@ -159,16 +173,16 @@ export function tokenizeSqlSemantic(
     }
 
     if (ch === "/" && next === "*") {
-      // PostgreSQL and SQL Server allow block comments to nest; a plain scan
-      // would stop at the inner `*/` and tokenize the rest as SQL.
-      const close = findBlockCommentEnd(input, start, dialectId === "postgres" || dialectId === "sqlserver");
+      // Flat scanning would expose directive-shaped text after the inner */.
+      const allowNesting = options?.nestedBlockComments || dialectId === "postgres" || dialectId === "clickhouse" || dialectId === "sqlserver";
+      const close = findBlockCommentEnd(input, start, allowNesting);
       index = close < 0 ? input.length : close + 2;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
       continue;
     }
 
     const oracleQuoteStart = (ch === "n" || ch === "N") && (next === "q" || next === "Q") ? index + 1 : index;
-    if (dialectId === "oracle" && (input[oracleQuoteStart] === "q" || input[oracleQuoteStart] === "Q") && input[oracleQuoteStart + 1] === "'" && input[oracleQuoteStart + 2]) {
+    if ((options?.oracleQQuotes || dialectId === "oracle") && (input[oracleQuoteStart] === "q" || input[oracleQuoteStart] === "Q") && input[oracleQuoteStart + 1] === "'" && input[oracleQuoteStart + 2]) {
       const opener = characterAt(input, oracleQuoteStart + 2);
       const closer = ({ "[": "]", "{": "}", "(": ")", "<": ">" } as Record<string, string>)[opener] ?? opener;
       const end = input.indexOf(closer + "'", oracleQuoteStart + 2 + opener.length);
@@ -194,7 +208,7 @@ export function tokenizeSqlSemantic(
     }
 
     if (ch === "$") {
-      const marker = matchDollarQuoteTag(input, start);
+      const marker = (options?.dollarQuoteTagAt ?? matchDollarQuoteTag)(input, start);
       if (marker) {
         const closing = input.indexOf(marker, start + marker.length);
         index = closing < 0 ? input.length : closing + marker.length;
@@ -224,7 +238,7 @@ export function tokenizeSqlSemantic(
       continue;
     }
 
-    if (ch === "[" && !options?.squareBracketsAsDelimiters) {
+    if (ch === "[" && options?.bracketIdentifiers !== false && !options?.squareBracketsAsDelimiters) {
       const quoted = readQuoted(input, start, "[", "]");
       index = quoted.end;
       tokens.push(token("quoted_identifier", input.slice(start, index), start, index, depth, "[", quoted.closed));

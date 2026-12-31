@@ -379,14 +379,25 @@ impl<'a> FromSql<'a> for PgSystemU32 {
     }
 }
 
-/// A `FromSql` adapter that accepts any PostgreSQL type and reads its raw
-/// bytes as a UTF-8 string. This is used as a last-resort fallback to handle
-/// custom types (enums, domains, etc.) that tokio_postgres cannot map to
+// PostgreSQL tidsend writes the block number and offset in network byte order.
+// Small tuple IDs are also valid UTF-8, but consist almost entirely of control bytes.
+fn decode_pg_tid(raw: &[u8]) -> Option<String> {
+    let &[a, b, c, d, e, f] = raw else { return None };
+    let block = u32::from_be_bytes([a, b, c, d]);
+    let offset = u16::from_be_bytes([e, f]);
+    Some(format!("({block},{offset})"))
+}
+
+/// Decode tuple IDs before treating unhandled values as UTF-8 strings.
+/// This fallback covers custom types (enums, domains, etc.) that tokio_postgres cannot map to
 /// built-in Rust types in the binary protocol.
 struct PgAnyString(String);
 
 impl<'a> FromSql<'a> for PgAnyString {
-    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        if *ty == Type::TID {
+            return decode_pg_tid(raw).map(Self).ok_or_else(|| "invalid PostgreSQL tid binary value".into());
+        }
         std::str::from_utf8(raw)
             .map(|s| PgAnyString(s.to_string()))
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Sync + Send>)
@@ -650,6 +661,11 @@ fn pg_ndim_array_element_json(element_type: Option<&Type>, bytes: &[u8]) -> serd
         if let Ok(value) = <f64 as FromSql>::from_sql(ty, bytes) {
             return pg_float_number(value);
         }
+    }
+    if *ty == Type::TID {
+        return decode_pg_tid(bytes)
+            .map(serde_json::Value::String)
+            .unwrap_or_else(|| super::binary_value_to_json(bytes));
     }
     if *ty == Type::NUMERIC {
         if let Some(text) = decode_pg_numeric_bytes(bytes) {
@@ -1452,6 +1468,42 @@ fn normalize_pg_numeric_text(value: &str) -> String {
     }
 }
 
+fn pg_bytea_text_to_json(value: &str) -> Option<serde_json::Value> {
+    if let Some(hex) = value.strip_prefix(r"\x") {
+        if !dbx_sql_core::value_literals::is_postgres_bytea_hex_payload(hex) {
+            return None;
+        }
+        let mut encoded = String::with_capacity(value.len());
+        encoded.push_str("0x");
+        encoded.extend(hex.bytes().map(|digit| digit.to_ascii_lowercase() as char));
+        return Some(serde_json::Value::String(encoded));
+    }
+
+    // PostgreSQL's escape output uses doubled backslashes and three-digit octal escapes.
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut remaining = value.as_bytes();
+    while !remaining.is_empty() {
+        remaining = match remaining {
+            [b'\\', b'\\', rest @ ..] => {
+                bytes.push(b'\\');
+                rest
+            }
+            [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', rest @ ..] => {
+                bytes.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                rest
+            }
+            [b'\\', ..] => return None,
+            [byte @ b' '..=b'~', rest @ ..] => {
+                bytes.push(*byte);
+                rest
+            }
+            _ => return None,
+        };
+    }
+
+    Some(super::binary_value_to_json(&bytes))
+}
+
 fn pg_text_fallback_value_with_spatial(
     value: &str,
     col_type: Option<PgColType>,
@@ -1471,6 +1523,9 @@ fn pg_text_fallback_value_with_spatial(
             Some(parsed) => (serde_json::Value::Bool(parsed), None, false),
             None => (serde_json::Value::String(value.to_string()), None, false),
         },
+        Some(PgColType::Bytea) => {
+            (pg_bytea_text_to_json(value).unwrap_or_else(|| serde_json::Value::String(value.to_string())), None, false)
+        }
         Some(PgColType::Numeric) => (serde_json::Value::String(normalize_pg_numeric_text(value)), None, false),
         Some(_) => (serde_json::Value::String(value.to_string()), None, false),
         None => decode_pg_text_wkb(value)
@@ -2372,6 +2427,8 @@ async fn execute_select_prepared(
     );
     let mut truncated = false;
 
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let rows_start = Instant::now();
     while let Some(row_result) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2393,6 +2450,10 @@ async fn execute_select_prepared(
             }
             values.push(value);
         }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+            truncated = true;
+            break;
+        }
         result_rows.push(values);
         spatial_values.push(row_srids);
     }
@@ -2412,6 +2473,7 @@ async fn execute_select_prepared(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -2456,6 +2518,8 @@ async fn execute_select_text(
             .filter_map(|(index, col_type)| (*col_type == PgColType::Geometry).then_some(index)),
     );
     let mut truncated = false;
+    let mut budget = super::QuerySnapshotBudget::current();
+    let mut row_limit = row_limit;
 
     while let Some(message) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2477,6 +2541,12 @@ async fn execute_select_text(
                         .map(|c| client.decode(c.name()))
                         .collect::<Result<_, _>>()
                         .map_err(pg_error_to_string)?;
+                }
+                if result_rows.is_empty() {
+                    if let Some(limit) = &mut budget {
+                        row_limit =
+                            limit.include_columns(&columns, prepared_column_types.as_deref().unwrap_or_default());
+                    }
                 }
                 if result_rows.len() >= row_limit {
                     truncated = true;
@@ -2502,6 +2572,10 @@ async fn execute_select_text(
                         }
                     }
                 }
+                if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+                    truncated = true;
+                    break;
+                }
                 result_rows.push(values);
                 spatial_values.push(row_srids);
             }
@@ -2523,6 +2597,7 @@ async fn execute_select_text(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -5992,6 +6067,7 @@ fn gauss_partition_nodes(
             is_leaf: !has_children,
             row_estimate: row.row_estimate,
             total_bytes: None,
+            tablespace: None,
             children: child_nodes,
         });
     }
@@ -6153,6 +6229,7 @@ fn build_partition_nodes(
             is_leaf: children.is_empty(),
             row_estimate,
             total_bytes,
+            tablespace: None,
             children,
         });
     }
@@ -10823,6 +10900,7 @@ pub async fn execute_query_with_max_rows(
                 column_sortables: Vec::new(),
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: affected,
@@ -11686,6 +11764,7 @@ async fn execute_query_with_max_rows_inner(
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: affected,
@@ -15155,6 +15234,50 @@ mod tests {
     }
 
     #[test]
+    fn postgres_text_fallback_decodes_bytea_and_preserves_typed_text() {
+        for (wire_value, canonical) in [
+            (r"\x41275c00FF", "0x41275c00ff"),
+            (r"A'\\\000\377", "0x41275c00ff"),
+            (r"\x", "0x"),
+            ("", "0x"),
+            ("0x41", "0x30783431"),
+        ] {
+            assert_eq!(
+                pg_text_fallback_value(wire_value, Some(PgColType::Bytea)),
+                (serde_json::json!(canonical), None)
+            );
+            assert_eq!(
+                pg_text_fallback_value(wire_value, Some(PgColType::Other)),
+                (serde_json::json!(wire_value), None)
+            );
+        }
+        for invalid in [r"\x1", r"\xGG", r"\400", r"\98", "é"] {
+            assert!(pg_bytea_text_to_json(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a PostgreSQL database"]
+    async fn postgres_text_fallback_preserves_bytea_in_mixed_rows() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect_with_local_timezone(&url, Duration::from_secs(10), "UTC")
+            .await
+            .expect("connect PostgreSQL database");
+        let client = pool.get().await.expect("checkout PostgreSQL database");
+
+        // The RECORD column forces the prepared result onto the text protocol.
+        let query = "SELECT decode('41275c00ff', 'hex'), chr(92) || 'x41275c00ff', ROW(1), NULL::bytea";
+        for output in ["hex", "escape"] {
+            client.batch_execute(&format!("SET bytea_output = '{output}'")).await.unwrap();
+            let result = execute_select_query(&client, query, Instant::now(), 1).await.unwrap();
+            assert_eq!(
+                result.rows[0],
+                serde_json::json!(["0x41275c00ff", "\\x41275c00ff", "(1)", null]).as_array().unwrap().as_slice()
+            );
+        }
+    }
+
+    #[test]
     fn postgres_text_fallback_adds_leading_zero_to_fractional_numeric() {
         // The binary decoder already emits these with a leading zero; text
         // results from TBase/GaussDB must agree (issue #15198).
@@ -16387,6 +16510,28 @@ cat >&3"#,
             }
             T::from_sql_nullable(&self.ty, Some(&self.raw)).map_err(|e| PgError::Encoding(e.to_string()))
         }
+    }
+
+    #[test]
+    fn pg_tid_uses_unsigned_block_and_offset_in_scalar_and_array_results() {
+        let value = |ty: Type, raw: Vec<u8>| {
+            let kind = classify_pg_type(ty.name());
+            pg_value_to_json_classified(&BinaryCell { ty, raw }, 0, kind)
+        };
+        assert_eq!(value(Type::TID, decode_hex("000000000001")), "(0,1)");
+        assert_eq!(value(Type::TID, decode_hex("010203040506")), "(16909060,1286)");
+        assert_eq!(value(Type::TID, vec![255; 6]), "(4294967295,65535)");
+        assert_eq!(value(Type::TID, vec![0; 6]), "(0,0)");
+        assert_eq!(value(Type::TEXT, b"abcdef".to_vec()), "abcdef");
+        assert!(PgAnyString::from_sql(&Type::TID, &[0; 5]).is_err());
+        assert!(PgAnyString::from_sql(&Type::TID, &[0; 7]).is_err());
+        assert!(Option::<PgAnyString>::from_sql_nullable(&Type::TID, None).unwrap().is_none());
+
+        let elements = [Some(decode_hex("000000010002")), None];
+        let flat = pg_array_binary(Type::TID.oid(), &elements);
+        assert_eq!(value(Type::TID_ARRAY, flat), serde_json::json!(["(1,2)", null]));
+        let nested = postgres_ndim_array_binary(&Type::TID, &[1, 2], &elements);
+        assert_eq!(value(Type::TID_ARRAY, nested), r#"{{"(1,2)",NULL}}"#);
     }
 
     #[test]
@@ -20035,6 +20180,7 @@ cat >&3"#,
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![
                 serde_json::json!("amount"),
@@ -20380,20 +20526,24 @@ cat >&3"#,
         let client = pool.get().await.expect("checkout postgres");
         assert!(!postgres_client_requires_text_results(&client).await);
 
+        let sql = "SELECT 532::numeric(18,0) AS a, decode('0102', 'hex') AS bin, 7::int4 AS protocol_marker";
+        let binary =
+            execute_select_query(&client, sql, Instant::now(), 10).await.expect("select through binary protocol");
+        assert_eq!(
+            binary.rows,
+            vec![vec![serde_json::json!("532"), serde_json::json!("0x0102"), serde_json::json!(7)]]
+        );
+
         let key = postgres_client_key(&client).await.expect("resolve connection identity");
         mark_postgres_connection_text_results(&key);
         assert!(postgres_client_requires_text_results(&client).await);
-        let result = execute_select_query(
-            &client,
-            "SELECT 532::numeric(18,0) AS a, '\\x0102'::bytea AS bin",
-            Instant::now(),
-            10,
-        )
-        .await
-        .expect("select through text protocol");
-        // The binary path renders bytea as `0x0102`; the PostgreSQL text form
-        // proves the statement was read through the simple query protocol.
-        assert_eq!(result.rows, vec![vec![serde_json::json!("532"), serde_json::json!("\\x0102")]]);
+        let text = execute_select_query(&client, sql, Instant::now(), 10).await.expect("select through text protocol");
+
+        // bytea is canonical in both paths. The int4 distinguishes text rows from binary decoding.
+        assert_eq!(
+            text.rows,
+            vec![vec![serde_json::json!("532"), serde_json::json!("0x0102"), serde_json::json!("7")]]
+        );
     }
 
     #[tokio::test]

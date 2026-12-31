@@ -158,7 +158,7 @@ jobs:
         run: cargo check -p dbx-mcp -p dbx-cli --no-default-features
 
       - name: Install nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-nextest@0.9.137
 
@@ -681,7 +681,12 @@ jobs:
             # Native macOS/Windows builds read the OS keychain key that DBX
             # Desktop provisions during the data security upgrade, so the MCP
             # works against desktop-migrated profiles without env overrides.
-            cargo build --release -p dbx-mcp --features os-keyring --target "${{ matrix.target }}"
+            features=os-keyring
+            # 仅在独立 Windows MCP 构建中让 Nacos 使用 Schannel 校验企业证书，避免特性合并影响 CLI 和 Web。
+            if [[ "${{ runner.os }}" == "Windows" ]]; then
+              features+=,reqwest/native-tls
+            fi
+            cargo build --release -p dbx-mcp --features "$features" --target "${{ matrix.target }}"
           fi
 
       - uses: actions/setup-node@v7

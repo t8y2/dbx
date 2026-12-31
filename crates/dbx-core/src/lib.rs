@@ -23,6 +23,7 @@ pub use ai::excel_attachment;
 pub use ai::plugin_tools;
 pub use ai::skill_tools;
 pub use ai::tool_approval;
+pub use ai::web_search;
 pub use dbx_drivers::agent_catalog;
 pub use dbx_drivers::agent_connection;
 pub use dbx_drivers::agent_manager;

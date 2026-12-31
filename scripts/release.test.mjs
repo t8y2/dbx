@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { parse } from "yaml";
 import { isDesktopVersionOnlyCargoLockChange } from "./release-lock.mjs";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -72,6 +73,25 @@ test("rollback dry-run prints all affected channels without invoking GitHub", ()
   assert.match(result.stdout, /sync-cnb-release-assets\.yml/);
   assert.match(result.stdout, /rollback-docker-latest\.yml/);
   assert.match(result.stdout, /does not downgrade clients/);
+});
+
+test("R2 uploads and maintenance never inherit the runner's AWS region", () => {
+  const workflows = join(repoRoot, ".github/workflows");
+  const missing = [];
+  for (const file of readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+    const source = readFileSync(join(workflows, file), "utf8");
+    if (!source.includes("R2_ACCESS_KEY_ID")) continue;
+    const workflow = parse(source);
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        const env = { ...workflow.env, ...job.env, ...step.env };
+        if (env.AWS_ACCESS_KEY_ID?.includes("R2_ACCESS_KEY_ID") && env.AWS_REGION !== "auto") {
+          missing.push(`${file} / ${name} / ${step.name}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
 });
 
 test("app release workflows preserve beta tags and stable package URLs", () => {
@@ -220,6 +240,23 @@ test("rollback rejects prerelease tag syntax", () => {
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /only supports stable vX\.Y\.Z app releases/);
+});
+
+test("only standalone Windows MCP packages enable native TLS alongside the OS keyring", () => {
+  const { jobs } = parse(readFileSync(packagesWorkflow, "utf8"));
+  const job = jobs["publish-mcp-platforms"];
+  const build = job.steps.find((step) => step.name === "Build Rust MCP binary");
+  for (const { target } of job.strategy.matrix.include) {
+    const os = target.includes("windows") ? "Windows" : target.includes("darwin") ? "macOS" : "Linux";
+    const script = build.run.replaceAll("${{ runner.os }}", os).replaceAll("${{ matrix.target }}", target);
+    // 只记录各发布目标传给 Cargo 的参数，不执行构建。
+    const result = spawnSync("bash", ["-c", `cargo() { echo "$@"; }\n${script}`], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /-p dbx-mcp --features os-keyring\b/, target);
+    assert.equal(result.stdout.includes("reqwest/native-tls"), os === "Windows", target);
+  }
+  const cli = jobs["publish-cli-platforms"].steps.find((step) => step.name === "Build Rust CLI binary");
+  assert.doesNotMatch(cli.run, /reqwest\/native-tls/);
 });
 
 test("launcher packages bypass filtered publishing for provenance", () => {

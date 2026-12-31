@@ -2048,6 +2048,8 @@ func (s *server) informationSchemaColumns(schema, table string, primary map[stri
 			continue
 		}
 		switch {
+		case s.mode.mysqlCompat && !s.infoExtraUnsupported && isUndefinedColumn(err, "extra"):
+			s.infoExtraUnsupported = true
 		case includeColumnType && isUndefinedColumn(err, "column_type"):
 			includeColumnType = false
 			s.infoColumnTypeUnsupported = true
@@ -2070,6 +2072,15 @@ func (s *server) queryInformationSchemaColumns(schema, table string, primary map
 		expression = "pg_get_expr"
 	}
 	identityExpression, generatedExpression := s.catalogColumnGenerationExpressions()
+	if s.mode.mysqlCompat && !s.infoExtraUnsupported {
+		// Only the MySQL view's explicit EXTRA flag identifies AUTO_INCREMENT.
+		// A nextval default or an unknown attidentity code alone is ambiguous.
+		identity := "CAST(a.attidentity AS varchar(32))"
+		if s.catalogIdentityUnsupported {
+			identity = "NULL"
+		}
+		identityExpression = "CASE WHEN UPPER(TRIM(c.extra)) = 'AUTO_INCREMENT' THEN 'auto_increment' ELSE " + identity + " END AS attidentity"
+	}
 	generationExpression := "NULL"
 	if !s.catalogGeneratedUnsupported {
 		generationExpression = fmt.Sprintf("CASE WHEN a.attgenerated <> '' THEN %s(ad.adbin, ad.adrelid) END", expression)
@@ -2122,7 +2133,10 @@ func (s *server) queryInformationSchemaColumns(schema, table string, primary map
 			}
 		}
 		column := columnInfo{Name: name, DataType: resolvedInformationSchemaDataType(dataType, fullDataType.String), ResolvedSchema: stringPtr(schema), FullDataType: fullDataType.String, IsNullable: strings.EqualFold(nullable, "YES"), ColumnDefault: nullStringPtr(defaultValue), IsPrimaryKey: primary[strings.ToLower(name)], Comment: nullStringPtr(comment), NumericPrecision: nullIntPtr(precision), NumericScale: nullIntPtr(scale), CharacterMaximumLength: nullIntPtr(length)}
-		if err := applyColumnGenerationMetadata(&column, identity.String, generated.String, generationValue); err != nil {
+		if s.mode.mysqlCompat && identity.String == "auto_increment" && generated.String == "" {
+			column.Extra = stringPtr("AUTO_INCREMENT")
+			column.ColumnDefault = nil
+		} else if err := applyColumnGenerationMetadata(&column, identity.String, generated.String, generationValue); err != nil {
 			return nil, err
 		}
 		result = append(result, column)

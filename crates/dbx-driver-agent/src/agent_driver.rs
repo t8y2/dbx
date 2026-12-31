@@ -50,14 +50,13 @@ const PL_DEBUG_REQUEST_SENDING: u8 = 1;
 const PL_DEBUG_REQUEST_ABANDONED: u8 = 2;
 const PL_DEBUG_MAX_IN_FLIGHT: usize = 8;
 
-struct PlDebugRequestGuard {
+struct RuntimeRequestGuard {
     id: u64,
     pending: Arc<Mutex<HashMap<u64, PendingAgentResponse>>>,
     dispatch: Arc<AtomicU8>,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 }
 
-impl PlDebugRequestGuard {
+impl RuntimeRequestGuard {
     fn abandon(&self) -> AgentOperationOutcome {
         match self.dispatch.swap(PL_DEBUG_REQUEST_ABANDONED, Ordering::AcqRel) {
             PL_DEBUG_REQUEST_QUEUED => AgentOperationOutcome::NotStarted,
@@ -66,7 +65,7 @@ impl PlDebugRequestGuard {
     }
 }
 
-impl Drop for PlDebugRequestGuard {
+impl Drop for RuntimeRequestGuard {
     fn drop(&mut self) {
         self.abandon();
         if let Ok(mut pending) = self.pending.lock() {
@@ -88,7 +87,7 @@ pub struct AgentRuntimeClient {
     child_reaped: Arc<AtomicBool>,
     process_exit_confirmed: AtomicBool,
     startup_exit: Option<StartupChildExit>,
-    stdin: Arc<Mutex<BufWriter<ChildStdin>>>,
+    stdin: Arc<tokio::sync::Mutex<BufWriter<ChildStdin>>>,
     pending: Arc<Mutex<HashMap<u64, PendingAgentResponse>>>,
     stderr_tail: Arc<Mutex<StderrTail>>,
     next_id: AtomicU64,
@@ -97,6 +96,8 @@ pub struct AgentRuntimeClient {
     handshake: AgentHandshake,
     pl_debug_in_flight: Arc<tokio::sync::Semaphore>,
 }
+
+mod ordinary_routine;
 
 pub(crate) enum AgentRuntimeStartupError {
     Startup(String),
@@ -178,7 +179,7 @@ impl AgentRuntimeClient {
             child_reaped: Arc::new(AtomicBool::new(false)),
             process_exit_confirmed: AtomicBool::new(false),
             startup_exit,
-            stdin: Arc::new(Mutex::new(stdin)),
+            stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             stderr_tail,
             next_id: AtomicU64::new(0),
@@ -341,86 +342,94 @@ impl AgentRuntimeClient {
             .lock()
             .map_err(|_| AgentCallError::Transport { message: "Agent pending response lock poisoned".to_string() })?
             .insert(id, sender);
-        let pl_request = permit.map(|permit| PlDebugRequestGuard {
+        let request = RuntimeRequestGuard {
             id,
             pending: self.pending.clone(),
             dispatch: Arc::new(AtomicU8::new(PL_DEBUG_REQUEST_QUEUED)),
-            permit,
-        });
-        let write_task = if let Some(request) = &pl_request {
-            let stdin = self.stdin.clone();
+        };
+        let deadline = timeout_duration.map(|duration| started + duration);
+        let stage = agent_error_stage(method);
+        let write = {
             let dispatch = request.dispatch.clone();
-            let permit = request.permit.clone();
             let token = cancel_token.clone();
-            let deadline = timeout_duration.map(|duration| started + duration);
-            let stage = agent_error_stage(method);
-            Some(tokio::task::spawn_blocking(move || {
-                // A timed-out write still owns its capacity until the actual writer
-                // returns. Queued requests may not start sending after abandonment.
-                let _permit = permit;
-                let mut writer = stdin
-                    .lock()
-                    .map_err(|_| AgentCallError::Transport { message: "Agent stdin lock poisoned".to_string() })?;
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    return Err(AgentCallError::Timeout {
-                        stage,
-                        operation_outcome: AgentOperationOutcome::NotStarted,
-                    });
-                }
-                if token.as_ref().is_some_and(CancellationToken::is_cancelled)
-                    || dispatch
-                        .compare_exchange(
-                            PL_DEBUG_REQUEST_QUEUED,
-                            PL_DEBUG_REQUEST_SENDING,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_err()
-                {
-                    return Err(AgentCallError::Canceled {
-                        stage,
-                        operation_outcome: AgentOperationOutcome::NotStarted,
-                    });
-                }
-                write_runtime_request(&mut writer, &request_line)
-                    .map_err(|message| AgentCallError::Transport { message })
-            }))
-        } else {
-            let write_result = self
-                .stdin
-                .lock()
-                .map_err(|_| "Agent stdin lock poisoned".to_string())
-                .and_then(|mut writer| write_runtime_request(&mut writer, &request_line));
-            if let Err(err) = write_result {
-                self.pending.lock().expect("agent pending response lock poisoned").remove(&id);
-                return Err(AgentCallError::Transport { message: err });
+            let permit = permit.clone();
+            async move {
+                let mut writer = self.stdin.clone().lock_owned().await;
+                tokio::task::spawn_blocking(move || {
+                    // A write in progress owns the pipe and its admission permit
+                    // until the frame is flushed, even if the response waiter leaves.
+                    let _permit = permit;
+                    if policy == RuntimeCallPolicy::PlDebug
+                        && deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                    {
+                        return Err(AgentCallError::Timeout {
+                            stage,
+                            operation_outcome: AgentOperationOutcome::NotStarted,
+                        });
+                    }
+                    if token.as_ref().is_some_and(CancellationToken::is_cancelled)
+                        || dispatch
+                            .compare_exchange(
+                                PL_DEBUG_REQUEST_QUEUED,
+                                PL_DEBUG_REQUEST_SENDING,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_err()
+                    {
+                        return Err(AgentCallError::Canceled {
+                            stage,
+                            operation_outcome: AgentOperationOutcome::NotStarted,
+                        });
+                    }
+                    write_runtime_request(&mut writer, &request_line)
+                        .map_err(|message| AgentCallError::Transport { message })
+                })
+                .await
+                .map_err(|error| AgentCallError::Transport { message: format!("Agent write task failed: {error}") })?
             }
-            None
         };
 
         let receive = async {
-            if let Some(write_task) = write_task {
-                write_task.await.map_err(|error| AgentCallError::Transport {
-                    message: format!("Agent write task failed: {error}"),
-                })??;
-            }
             receiver
                 .await
                 .map_err(|_| AgentCallError::Transport { message: "Agent response channel closed".to_string() })?
                 .map_err(|message| AgentCallError::Transport { message })
         };
-        let timeout_duration = if policy == RuntimeCallPolicy::PlDebug {
+        // A cleanup request must reach the Agent even if another session is
+        // writing a large frame. Its acknowledgment budget starts after flush.
+        let cancel_session = method == AgentMethod::CancelSession.as_str();
+        let receive = async {
+            write.await?;
+            if cancel_session {
+                if let Some(duration) = timeout_duration {
+                    return tokio::time::timeout(duration, receive).await.map_err(|_| AgentCallError::Timeout {
+                        stage,
+                        operation_outcome: AgentOperationOutcome::Unknown,
+                    })?;
+                }
+            }
+            receive.await
+        };
+        let wait_duration = if cancel_session {
+            None
+        } else if policy == RuntimeCallPolicy::PlDebug {
             timeout_duration.map(|duration| duration.saturating_sub(started.elapsed()))
         } else {
             timeout_duration
         };
-        let wait_outcome =
-            || pl_request.as_ref().map(PlDebugRequestGuard::abandon).unwrap_or_else(|| agent_operation_outcome(method));
-        let response = match (timeout_duration, cancel_token) {
+        let wait_outcome = || {
+            let outcome = request.abandon();
+            let sent = outcome != AgentOperationOutcome::NotStarted;
+            let classified =
+                if !sent || policy == RuntimeCallPolicy::PlDebug { outcome } else { agent_operation_outcome(method) };
+            (classified, sent)
+        };
+        let response = match (wait_duration, cancel_token) {
             (Some(duration), Some(token)) => tokio::select! {
                 _ = token.cancelled() => {
-                    let operation_outcome = wait_outcome();
-                    self.cancel_session_request_for_method(method, &params, policy).await;
+                    let (operation_outcome, sent) = wait_outcome();
+                    self.cancel_session_request_for_method(method, &params, policy, sent).await;
                     Err(AgentCallError::Canceled {
                         stage: agent_error_stage(method),
                         operation_outcome,
@@ -429,8 +438,8 @@ impl AgentRuntimeClient {
                 result = tokio::time::timeout(duration, receive) => match result {
                     Ok(result) => result,
                     Err(_) => {
-                        let operation_outcome = wait_outcome();
-                        self.cancel_session_request_for_method(method, &params, policy).await;
+                        let (operation_outcome, sent) = wait_outcome();
+                        self.cancel_session_request_for_method(method, &params, policy, sent).await;
                         Err(AgentCallError::Timeout {
                             stage: agent_error_stage(method),
                             operation_outcome,
@@ -441,15 +450,15 @@ impl AgentRuntimeClient {
             (Some(duration), None) => match tokio::time::timeout(duration, receive).await {
                 Ok(result) => result,
                 Err(_) => {
-                    let operation_outcome = wait_outcome();
-                    self.cancel_session_request_for_method(method, &params, policy).await;
+                    let (operation_outcome, sent) = wait_outcome();
+                    self.cancel_session_request_for_method(method, &params, policy, sent).await;
                     Err(AgentCallError::Timeout { stage: agent_error_stage(method), operation_outcome })
                 }
             },
             (None, Some(token)) => tokio::select! {
                 _ = token.cancelled() => {
-                    let operation_outcome = wait_outcome();
-                    self.cancel_session_request_for_method(method, &params, policy).await;
+                    let (operation_outcome, sent) = wait_outcome();
+                    self.cancel_session_request_for_method(method, &params, policy, sent).await;
                     Err(AgentCallError::Canceled {
                         stage: agent_error_stage(method),
                         operation_outcome,
@@ -459,9 +468,6 @@ impl AgentRuntimeClient {
             },
             (None, None) => receive.await,
         };
-        if response.is_err() {
-            self.pending.lock().expect("agent pending response lock poisoned").remove(&id);
-        }
         let response = response?;
         if policy == RuntimeCallPolicy::PlDebug && method.starts_with("pl_debug_") {
             if let Some(error) = response.get("error") {
@@ -479,8 +485,14 @@ impl AgentRuntimeClient {
         )
     }
 
-    async fn cancel_session_request_for_method(&self, method: &str, params: &Value, policy: RuntimeCallPolicy) {
-        if policy == RuntimeCallPolicy::CancelSession && method != AgentMethod::CancelSession.as_str() {
+    async fn cancel_session_request_for_method(
+        &self,
+        method: &str,
+        params: &Value,
+        policy: RuntimeCallPolicy,
+        sent: bool,
+    ) {
+        if sent && policy == RuntimeCallPolicy::CancelSession && method != AgentMethod::CancelSession.as_str() {
             self.cancel_session_request(params).await;
         }
     }
@@ -1256,6 +1268,7 @@ pub struct AgentDriverClient {
     shared_runtime: Option<Arc<AgentRuntimeClient>>,
     agent_session_id: Option<String>,
     cached_query: Option<CachedAgentQuery>,
+    connected_compatibility_mode: Option<String>,
     /// Driver-reported identifier quoting, captured once after connect.
     /// Keeping this on the client avoids a connection-info RPC on every query.
     identifier_quote: Option<String>,
@@ -1267,6 +1280,7 @@ pub struct AgentDriverClient {
 /// shared Agent runtime after the pool has been removed from routing.
 pub struct PooledAgentClient {
     client: tokio::sync::Mutex<AgentDriverClient>,
+    _tunnel_listener: Option<tokio_util::sync::DropGuard>,
     shared_runtime: Option<Arc<AgentRuntimeClient>>,
     agent_session_id: Option<String>,
     identifier_quote: Option<String>,
@@ -1280,11 +1294,18 @@ impl PooledAgentClient {
         let identifier_quote = client.identifier_quote.clone();
         Self {
             client: tokio::sync::Mutex::new(client),
+            _tunnel_listener: None,
             shared_runtime,
             agent_session_id,
             identifier_quote,
             compatibility_mode: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_tunnel_listener(mut self, listener: Option<tokio_util::sync::DropGuard>) -> Self {
+        self._tunnel_listener = listener;
+        self
     }
 
     pub fn with_compatibility_mode(mut self, mode: Option<String>) -> Self {
@@ -1516,6 +1537,8 @@ pub enum AgentCapability {
     ZooKeeperEndpointRoutes,
     ExactMetadataIdentityV1,
     BlobBindStatementsV1,
+    PlRoutineInspectV1,
+    PlRoutineExecuteV2,
     Connect,
     TestConnection,
     Metadata,
@@ -1629,7 +1652,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 38] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1662,6 +1685,8 @@ impl AgentCapability {
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
         Self::QueryPageBytesV1,
+        Self::PlRoutineInspectV1,
+        Self::PlRoutineExecuteV2,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1673,6 +1698,8 @@ impl AgentCapability {
             Self::ZooKeeperEndpointRoutes => "zookeeper_endpoint_routes",
             Self::ExactMetadataIdentityV1 => "exact_metadata_identity_v1",
             Self::BlobBindStatementsV1 => "blob_bind_statements_v1",
+            Self::PlRoutineInspectV1 => "pl_routine_inspect_v1",
+            Self::PlRoutineExecuteV2 => "pl_routine_execute_v2",
             Self::NativeJobLegacyV1 => "native_job_legacy_v1",
             Self::NativeJobSessionV1 => "native_job_session_v1",
             Self::NativeJobLegacyObV1 => "native_job_legacy_ob_v1",
@@ -1732,6 +1759,9 @@ pub enum AgentMethod {
     GetObjectSource,
     GetColumns,
     GetCustomTypeDetails,
+    PlRoutineInspect,
+    PlRoutineExecute,
+    PlRoutineCancel,
     PlDebugInspect,
     ListIndexes,
     ListForeignKeys,
@@ -1840,6 +1870,9 @@ impl AgentMethod {
             Self::GetTableDdl => "get_table_ddl",
             Self::GetColumns => "get_columns",
             Self::GetCustomTypeDetails => "get_type_details",
+            Self::PlRoutineInspect => "pl_routine_inspect",
+            Self::PlRoutineExecute => "pl_routine_execute",
+            Self::PlRoutineCancel => "pl_routine_cancel",
             Self::PlDebugInspect => "pl_debug_inspect",
             Self::ListIndexes => "list_indexes",
             Self::ListForeignKeys => "list_foreign_keys",
@@ -2468,6 +2501,7 @@ impl AgentDriverClient {
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         })
@@ -2485,6 +2519,7 @@ impl AgentDriverClient {
             shared_runtime: Some(runtime),
             agent_session_id: Some(agent_session_id),
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         }
@@ -2556,6 +2591,10 @@ impl AgentDriverClient {
         timeout_duration: Option<Duration>,
         cancel_token: Option<CancellationToken>,
     ) -> Result<T, AgentCallError> {
+        if matches!(method, "connect" | "open_session" | "disconnect" | "close_session" | "shutdown") {
+            self.identifier_quote = None;
+            self.connected_compatibility_mode = None;
+        }
         validate_zookeeper_route_capability(self.handshake.as_ref(), method, &params)?;
         if let Some(runtime) = &self.shared_runtime {
             let agent_session_id = self.agent_session_id.clone();
@@ -2876,6 +2915,12 @@ impl AgentDriverClient {
 
     pub(crate) fn apply_connect_result(&mut self, result: &Value) {
         self.session_exact_metadata_identity = result.get("exactMetadataIdentity").and_then(Value::as_bool);
+        self.set_identifier_quote(result.get("identifierQuote").and_then(Value::as_str).map(str::to_owned));
+        self.connected_compatibility_mode = result
+            .get("compatibilityMode")
+            .and_then(Value::as_str)
+            .filter(|mode| !mode.trim().is_empty())
+            .map(str::to_owned);
     }
 
     pub async fn open_session(&mut self, agent_session_id: &str, mut params: Value) -> Result<Value, String> {
@@ -2921,6 +2966,15 @@ impl AgentDriverClient {
 
     pub async fn connection_info(&mut self, timeout_duration: Option<Duration>) -> Result<AgentConnectionInfo, String> {
         self.call_method_with_timeout(AgentMethod::ConnectionInfo, serde_json::json!({}), timeout_duration).await
+    }
+
+    /// Identifier quoting is fixed when the agent opens the session.
+    pub fn identifier_quote(&self) -> Option<&str> {
+        self.identifier_quote.as_deref()
+    }
+
+    pub fn connected_compatibility_mode(&self) -> Option<&str> {
+        self.connected_compatibility_mode.as_deref()
     }
 
     pub fn set_identifier_quote(&mut self, identifier_quote: Option<String>) {
@@ -4057,6 +4111,18 @@ impl AgentDriverClient {
                 || self.session_exact_metadata_identity != Some(false))
     }
 
+    pub async fn inspect_pl_routine(&mut self, target: Value) -> Result<Value, String> {
+        if !self.supports_capability(AgentCapability::PlRoutineInspectV1) {
+            return Err("This agent does not support ordinary routine signature inspection".into());
+        }
+        self.call_with_timeout(
+            "pl_routine_inspect",
+            serde_json::json!({ "target": target }),
+            Some(Duration::from_secs(30)),
+        )
+        .await
+    }
+
     /// Send a shutdown message to the agent and wait for the process to exit.
     pub async fn shutdown(&mut self) {
         if self.shared_runtime.is_some() {
@@ -4169,6 +4235,8 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
         AgentCapability::ZooKeeperEndpointRoutes
             | AgentCapability::ExactMetadataIdentityV1
             | AgentCapability::BlobBindStatementsV1
+            | AgentCapability::PlRoutineInspectV1
+            | AgentCapability::PlRoutineExecuteV2
             | AgentCapability::Kv
             | AgentCapability::KvTtl
             | AgentCapability::KvCas
@@ -4852,6 +4920,7 @@ impl AgentDriverClient {
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         }
@@ -4954,6 +5023,7 @@ mod tests {
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         };
@@ -6070,6 +6140,7 @@ for line in sys.stdin:
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         };
@@ -7798,7 +7869,9 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
         assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
-        assert_eq!(AgentCapability::ALL.len(), 36);
+        assert_eq!(AgentCapability::PlRoutineInspectV1.as_str(), "pl_routine_inspect_v1");
+        assert_eq!(AgentCapability::PlRoutineExecuteV2.as_str(), "pl_routine_execute_v2");
+        assert_eq!(AgentCapability::ALL.len(), 38);
     }
 
     #[test]
@@ -8176,6 +8249,21 @@ for line in sys.stdin:
         assert!(handshake.supports(AgentCapability::Metadata));
         assert!(!handshake.supports(AgentCapability::Query));
         assert!(!handshake.supports(AgentCapability::Kv));
+    }
+
+    #[test]
+    fn ordinary_routine_inspection_requires_explicit_support() {
+        let capability = AgentCapability::PlRoutineInspectV1;
+        let mut handshake = AgentHandshake {
+            protocol_version: 2,
+            agent_protocol_version: 2,
+            capabilities: vec!["metadata".into()],
+            pl_debug: None,
+        };
+        assert!(!agent_supports_capability(None, capability));
+        assert!(!agent_supports_capability(Some(&handshake), capability));
+        handshake.capabilities.push("pl_routine_inspect_v1".into());
+        assert!(agent_supports_capability(Some(&handshake), capability));
     }
 
     #[test]

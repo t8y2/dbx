@@ -2143,7 +2143,7 @@ public final class DbxJdbcPlugin {
             if (cleanupTransferred) throw error;
             try {
                 statement.close();
-            } catch (Exception ignored) {
+            } catch (Exception | LinkageError ignored) {
             }
             restorePagedQueryTransaction(conn, restoreAutoCommit);
             throw error;
@@ -2201,11 +2201,11 @@ public final class DbxJdbcPlugin {
         }
         try {
             connection.rollback();
-        } catch (SQLException ignored) {
+        } catch (SQLException | RuntimeException | LinkageError ignored) {
         }
         try {
             connection.setAutoCommit(true);
-        } catch (SQLException ignored) {
+        } catch (SQLException | RuntimeException | LinkageError ignored) {
         }
     }
 
@@ -2334,14 +2334,10 @@ public final class DbxJdbcPlugin {
         if (session == null) {
             return false;
         }
-        if (session.pendingRow != null) releaseRowValues(session.pendingRow);
-        try {
-            session.resultSet.close();
-        } catch (Exception ignored) {
-        }
-        try {
-            session.statement.close();
-        } catch (Exception ignored) {
+        LinkageError closeError = closeQuerySessionResources(session);
+        if (closeError != null) {
+            restorePagedQueryTransaction(session.connection, session.restoreAutoCommit);
+            throw closeError;
         }
         commitPagedQueryTransaction(session.connection, session.restoreAutoCommit);
         return true;
@@ -2357,16 +2353,30 @@ public final class DbxJdbcPlugin {
         if (session == null) {
             return;
         }
+        closeQuerySessionResources(session);
+        restorePagedQueryTransaction(session.connection, session.restoreAutoCommit);
+    }
+
+    private static LinkageError closeQuerySessionResources(QuerySession session) {
         if (session.pendingRow != null) releaseRowValues(session.pendingRow);
+        LinkageError closeError = null;
         try {
             session.resultSet.close();
+        } catch (LinkageError error) {
+            closeError = error;
         } catch (Exception ignored) {
         }
         try {
             session.statement.close();
+        } catch (LinkageError error) {
+            if (closeError == null) {
+                closeError = error;
+            } else if (closeError != error) {
+                closeError.addSuppressed(error);
+            }
         } catch (Exception ignored) {
         }
-        restorePagedQueryTransaction(session.connection, session.restoreAutoCommit);
+        return closeError;
     }
 
     private static void closeAllQuerySessions() {

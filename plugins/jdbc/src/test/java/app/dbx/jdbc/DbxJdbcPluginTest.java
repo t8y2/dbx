@@ -856,8 +856,23 @@ final class DbxJdbcPluginTest {
 
     @Test
     void executeQueryPageRollsBackWhenPagingFailsMidStream() throws Exception {
+        assertFailedPageCleanup(true, false, "connection closed mid-stream");
+    }
+
+    @Test
+    void executeQueryPagePreservesReadErrorWhenCursorCloseHasLinkageError() throws Exception {
+        assertFailedPageCleanup(true, true, "connection closed mid-stream");
+    }
+
+    @Test
+    void executeQueryPageRollsBackWhenDrainedCursorCloseHasLinkageError() throws Exception {
+        assertFailedPageCleanup(false, true, "cursor close unavailable");
+    }
+
+    private static void assertFailedPageCleanup(boolean readFails, boolean closeFails, String message) throws Exception {
         List<String> calls = new ArrayList<>();
-        Driver driver = testDriver("jdbc:postgresql:dbx-midstream-fail", failingCursorPostgresConnection(calls));
+        Driver driver = testDriver("jdbc:postgresql:dbx-midstream-fail",
+            pagingFailurePostgresConnection(calls, readFails, closeFails));
         DriverManager.registerDriver(driver);
         String connection = """
             { "connection_string": "jdbc:postgresql:dbx-midstream-fail" }
@@ -872,7 +887,8 @@ final class DbxJdbcPluginTest {
                 }
                 """.formatted(connection));
 
-            assertTrue(response.has("error"), response.toString());
+            assertTrue(response.path("error").path("message").asText().contains(message), response.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "setAutoCommit:true"), calls.toString());
             assertEquals(1, java.util.Collections.frequency(calls, "rollback"), calls.toString());
             assertEquals(1, java.util.Collections.frequency(calls, "statement.close"), calls.toString());
             assertEquals(1, java.util.Collections.frequency(calls, "resultSet.close"), calls.toString());
@@ -5614,12 +5630,7 @@ final class DbxJdbcPluginTest {
         );
     }
 
-    /**
-     * PostgreSQL connection mock whose cursor dies mid-stream: the first
-     * {@code next()} succeeds, the second throws, simulating a connection
-     * dropped while a paged session is still open.
-     */
-    private static Connection failingCursorPostgresConnection(List<String> calls) {
+    private static Connection pagingFailurePostgresConnection(List<String> calls, boolean readFails, boolean closeFails) {
         return (Connection) Proxy.newProxyInstance(
             DbxJdbcPluginTest.class.getClassLoader(),
             new Class<?>[] { Connection.class },
@@ -5659,11 +5670,16 @@ final class DbxJdbcPluginTest {
                                                 case "next" -> {
                                                     nextCalls++;
                                                     if (nextCalls == 1) yield true;
-                                                    throw new SQLException("connection closed mid-stream");
+                                                    if (readFails) throw new SQLException("connection closed mid-stream");
+                                                    yield false;
                                                 }
                                                 case "getMetaData" -> columnMeta(Types.INTEGER);
                                                 case "getObject" -> 1;
-                                                case "close" -> { calls.add("resultSet.close"); yield null; }
+                                                case "close" -> {
+                                                    calls.add("resultSet.close");
+                                                    if (closeFails) throw new AbstractMethodError("cursor close unavailable");
+                                                    yield null;
+                                                }
                                                 default -> defaultValue(method.getReturnType());
                                             };
                                         }

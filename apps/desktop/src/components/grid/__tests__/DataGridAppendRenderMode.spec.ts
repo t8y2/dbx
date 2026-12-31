@@ -39,5 +39,12 @@ it("restores both scroll offsets when a prefix append switches the DOM grid to c
   expect(canvas).not.toBe(initial);
   expect(canvas.scrollTop).toBe(707);
   expect(canvas.scrollLeft).toBe(84);
+  result.value = { columns: ["other"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+  await nextTick();
+  await nextTick();
+  const replacement = host.querySelector<HTMLElement>(".data-grid-scroller")!;
+  expect(replacement.classList.contains("canvas-grid-scroller")).toBe(false);
+  expect(replacement.scrollTop).toBe(0);
+  expect(replacement.scrollLeft).toBe(0);
   expect(settings.dataGridRenderMode).toBe("dom");
 });

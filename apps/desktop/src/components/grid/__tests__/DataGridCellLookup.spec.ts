@@ -15,7 +15,7 @@ import DataGrid from "../DataGrid.vue";
 const openTableTarget = vi.hoisted(() => vi.fn());
 vi.mock("@/composables/useNavigationTargets", () => ({ useNavigationTargets: () => ({ openTableTarget }) }));
 
-async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-data" | "results" = "table-data") {
+async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-data" | "results" = "table-data", masked = false) {
   openTableTarget.mockReset();
   vi.spyOn(api, "listIndexes").mockResolvedValue([]);
   vi.spyOn(api, "listPlugins").mockResolvedValue([]);
@@ -52,12 +52,21 @@ async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-dat
     vi.restoreAllMocks();
   });
   await nextTick();
-  const state = (grid.value!.$ as unknown as { setupState: { onCellContext: (id: number, row: number, col: number, visible: number) => void; onGridContextMenuOpen: () => void; onGridContextMenuClose: () => void; gridContextMenuItems: CellMenuItem[] } }).setupState;
+  const state = (
+    grid.value!.$ as unknown as {
+      setupState: { onCellContext: (id: number, row: number, col: number, visible: number) => void; onGridContextMenuOpen: () => void; onGridContextMenuClose: () => void; gridContextMenuItems: CellMenuItem[]; formatterKeyForColumn: (index: number) => string; statisticsColumnIndexes: number[] };
+    }
+  ).setupState;
+  function mask() {
+    useSettingsStore(pinia).editorSettings.columnFormatters[state.formatterKeyForColumn(0)] = { kind: "mask", prefix: 1, suffix: 1 };
+    expect(state.statisticsColumnIndexes).toEqual([]);
+  }
+  if (masked) mask();
   state.onCellContext(1, 1, 0, 0);
   state.onGridContextMenuOpen();
   const item = state.gridContextMenuItems.find((entry) => entry.cellMenuActionId === "cellLookup");
   state.onGridContextMenuClose();
-  return { item, tables, columns, condition, result, database };
+  return { item, tables, columns, condition, result, database, mask };
 }
 
 async function click(selector: string) {
@@ -166,5 +175,32 @@ it("leaves lookup disabled on denied metadata access", async () => {
   await click("[data-lookup-table]");
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Access denied"));
   expect(document.querySelector<HTMLButtonElement>("[data-lookup-confirm]")!.disabled).toBe(true);
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("does not expose a masked column in the lookup menu", async () => {
+  const { item, tables } = await mountGrid("synthetic-customer-204", "VARCHAR", "table-data", true);
+  expect(item).toBeUndefined();
+  expect(tables).not.toHaveBeenCalled();
+});
+
+it.each(["menu", "dialog", "pending"])("invalidates the %s when a column is masked", async (phase) => {
+  const { item, mask, condition, tables } = await mountGrid("synthetic-customer-204");
+  const pending = Promise.withResolvers<string>();
+  condition.mockReturnValueOnce(pending.promise);
+  if (phase === "menu") mask();
+  item!.action!();
+  if (phase !== "menu") {
+    await click("[data-lookup-table]");
+    await click("[data-lookup-column]");
+    if (phase === "pending") await click("[data-lookup-confirm]");
+    mask();
+  }
+  await nextTick();
+  pending.resolve("late predicate");
+  await pending.promise;
+  await nextTick();
+  if (phase === "menu") expect(tables).not.toHaveBeenCalled();
+  expect(document.querySelector("[data-lookup-confirm]")).toBeNull();
   expect(openTableTarget).not.toHaveBeenCalled();
 });

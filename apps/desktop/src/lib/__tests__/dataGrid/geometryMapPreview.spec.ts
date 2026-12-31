@@ -229,5 +229,10 @@ it("keeps projections independent for two spatial cells on the same row", () => 
   ctx.displayRowRefs = [{ id: 1, sourceIndex: 0, isNew: false }];
   const map = buildGeometryMapFeatureCollection(ctx)!;
   expect(map.features.map((feature) => geometryPreviewSrid(feature.properties._srid, map.detectedSrid, 3857))).toEqual([4326, 3857]);
-  expect(geometryPreviewSrid(null, 3857, 3857)).toBe(4326);
+});
+
+it("uses the detected map projection when a feature has no SRID", () => {
+  expect(geometryPreviewSrid(null, 3857, 3857)).toBe(3857);
+  expect(geometryPreviewSrid(null, null, 4326)).toBe(4326);
+  expect(geometryPreviewSrid(null, 3857, 4490)).toBe(4490);
 });

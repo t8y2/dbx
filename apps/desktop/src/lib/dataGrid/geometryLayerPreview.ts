@@ -12,7 +12,7 @@ export interface GeometryLayerRenderSummary {
 export function geometryPreviewSrid(featureSrid: unknown, detectedSrid: number | null, selectedSrid: number): number {
   if (selectedSrid !== (detectedSrid ?? 4326)) return selectedSrid;
   // 0 是源数据中的有效标记，但没有对应的 EPSG 投影。预览只对当前要素使用默认坐标系。
-  if (featureSrid === 0 || featureSrid === null) return 4326;
+  if (featureSrid === 0) return 4326;
   return typeof featureSrid === "number" ? featureSrid : selectedSrid;
 }
 

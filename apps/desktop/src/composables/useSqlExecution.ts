@@ -1532,6 +1532,7 @@ export function useSqlExecution(deps: {
     onResultChangesConfirm,
     confirmReplaceResultGroupChanges,
     pendingDangerSql,
+    pendingDangerKind,
     showDangerDialog,
     suppressDangerConfirm,
     tryExecute,

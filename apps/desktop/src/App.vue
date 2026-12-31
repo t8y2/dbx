@@ -1357,6 +1357,7 @@ function promptActiveConnectionSelection(tabId?: string) {
 
 const {
   dangerSql,
+  pendingDangerKind,
   dangerDialogMode,
   dangerBlockedOperations,
   showResultChangesDialog,
@@ -6852,6 +6853,7 @@ onUnmounted(() => {
           :connection-initial-tab="connectionDialogInitialTab"
           :show-danger-dialog="showDangerDialog"
           :danger-sql="dangerSql"
+          :danger-kind="pendingDangerKind"
           :danger-dialog-mode="dangerDialogMode"
           :danger-blocked-operations="dangerBlockedOperations"
           :suppress-danger-confirm="suppressDangerConfirm"

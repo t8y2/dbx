@@ -8,7 +8,7 @@ import AppDialogs from "../AppDialogs.vue";
 
 vi.mock("@/components/ssh/SshHostKeyPromptDialog.vue", () => ({ __esModule: true, default: () => null }));
 
-async function openDangerPrompt(mode: "confirm" | "ddl-blocked" = "confirm") {
+async function openDangerPrompt(mode: "confirm" | "ddl-blocked" = "confirm", kind: "sql" | "redis" = "sql") {
   const open = ref(true);
   const confirm = vi.fn();
   const app = createApp({
@@ -16,8 +16,9 @@ async function openDangerPrompt(mode: "confirm" | "ddl-blocked" = "confirm") {
       h(AppDialogs, {
         showConnectionDialog: false,
         showDangerDialog: open.value,
-        activeDatabaseType: "postgres",
-        dangerSql: mode === "confirm" ? "UPDATE orders SET status = 1 WHERE 1 = 1" : "CREATE TABLE items(id int)",
+        activeDatabaseType: kind === "redis" ? "postgres" : "redis",
+        dangerKind: kind,
+        dangerSql: kind === "redis" ? "FLUSHDB" : mode === "confirm" ? "UPDATE orders SET status = 1 WHERE 1 = 1" : "CREATE TABLE items(id int)",
         dangerDialogMode: mode,
         suppressDangerConfirm: false,
         showSqlParameterDialog: false,
@@ -56,6 +57,12 @@ describe("SQL editor danger confirmation", () => {
     await nextTick();
     expect(open.value).toBe(false);
     expect(confirm).toHaveBeenCalledTimes(action === "confirm" ? 1 : 0);
+  });
+
+  it("preserves outside dismissal for Redis even with a PostgreSQL tab active", async () => {
+    const { open, confirm } = await openDangerPrompt("confirm", "redis");
+    expect(open.value).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("keeps the blocked DDL notice dismissible without confirming", async () => {

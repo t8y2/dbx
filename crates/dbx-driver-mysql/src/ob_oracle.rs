@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use mysql_async::prelude::*;
 
 use crate::types::{
-    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectInfo, ObjectSourceKind, TableInfo, TriggerInfo,
+    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectInfo, ObjectSourceKind, PartitionInfo, SubpartitionInfo,
+    TableInfo, TriggerInfo,
 };
 
 const CURRENT_SCHEMA_EXPRESSION: &str = "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')";
@@ -373,6 +374,124 @@ pub async fn list_triggers(pool: &mysql_async::Pool, schema: &str, table: &str) 
         .collect())
 }
 
+fn quote_oracle_literal(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn oracle_owner_sql(schema: &str) -> String {
+    if schema.trim().is_empty() {
+        CURRENT_SCHEMA_EXPRESSION.to_string()
+    } else {
+        quote_oracle_literal(schema)
+    }
+}
+
+fn quote_oracle_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn list_partition_keys_sql(schema: &str, table: &str, subpartition: bool) -> String {
+    let view = if subpartition { "ALL_SUBPART_KEY_COLUMNS" } else { "ALL_PART_KEY_COLUMNS" };
+    format!(
+        "SELECT COLUMN_NAME FROM {view} \
+         WHERE OWNER = {s} AND NAME = {t} AND OBJECT_TYPE = 'TABLE' \
+         ORDER BY COLUMN_POSITION",
+        s = oracle_owner_sql(schema),
+        t = quote_oracle_literal(table),
+    )
+}
+
+fn list_partitions_sql(schema: &str, table: &str, subpartition: bool) -> String {
+    let (prefix, view, order_prefix) = if subpartition {
+        ("SUBPARTITION", "ALL_TAB_SUBPARTITIONS", "p.PARTITION_NAME, ")
+    } else {
+        ("PARTITION", "ALL_TAB_PARTITIONS", "")
+    };
+    format!(
+        "SELECT p.{prefix}_NAME AS NAME, p.{prefix}_POSITION AS POSITION, p.HIGH_VALUE, \
+         t.{prefix}ING_TYPE AS PARTITION_TYPE, p.NUM_ROWS \
+         FROM {view} p \
+         JOIN ALL_PART_TABLES t ON t.OWNER = p.TABLE_OWNER AND t.TABLE_NAME = p.TABLE_NAME \
+         WHERE p.TABLE_OWNER = {s} AND p.TABLE_NAME = {t} \
+         ORDER BY {order_prefix}p.{prefix}_POSITION",
+        s = oracle_owner_sql(schema),
+        t = quote_oracle_literal(table),
+    )
+}
+
+fn partition_info_from_row(row: &mysql_async::Row, partition_key: &str) -> PartitionInfo {
+    let estimated_rows = row_get::<i64, _>(row, 4)
+        .and_then(|v| u64::try_from(v).ok())
+        .or_else(|| row_get::<u64, _>(row, 4))
+        .or_else(|| get_opt_str(row, 4).and_then(|s| s.trim().parse::<u64>().ok()));
+    PartitionInfo {
+        name: get_str(row, 0),
+        position: get_opt_i32(row, 1).unwrap_or(0),
+        value: get_opt_str(row, 2).unwrap_or_default(),
+        partition_type: get_str(row, 3),
+        partition_key: partition_key.to_string(),
+        estimated_rows,
+        online: None,
+        auto_partition_type: None,
+        auto_partition_span: None,
+    }
+}
+
+pub async fn list_partitions(
+    pool: &mysql_async::Pool,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<PartitionInfo>, String> {
+    let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
+    let keys_sql = list_partition_keys_sql(schema, table, false);
+    let key_rows: Vec<mysql_async::Row> = conn
+        .query_iter(&keys_sql)
+        .await
+        .map_err(|e| e.to_string())?
+        .collect_and_drop()
+        .await
+        .map_err(|e| e.to_string())?;
+    let partition_key =
+        key_rows.iter().map(|row| quote_oracle_identifier(&get_str(row, 0))).collect::<Vec<_>>().join(", ");
+
+    let sql = list_partitions_sql(schema, table, false);
+    let rows: Vec<mysql_async::Row> =
+        conn.query_iter(&sql).await.map_err(|e| e.to_string())?.collect_and_drop().await.map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|row| partition_info_from_row(row, &partition_key)).collect())
+}
+
+pub async fn list_subpartitions(
+    pool: &mysql_async::Pool,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<SubpartitionInfo>, String> {
+    let mut conn = pool.get_conn().await.map_err(|e| e.to_string())?;
+    let keys_sql = list_partition_keys_sql(schema, table, true);
+    let key_rows: Vec<mysql_async::Row> = conn
+        .query_iter(&keys_sql)
+        .await
+        .map_err(|e| e.to_string())?
+        .collect_and_drop()
+        .await
+        .map_err(|e| e.to_string())?;
+    let partition_key =
+        key_rows.iter().map(|row| quote_oracle_identifier(&get_str(row, 0))).collect::<Vec<_>>().join(", ");
+
+    let sql = list_partitions_sql(schema, table, true);
+    let rows: Vec<mysql_async::Row> =
+        conn.query_iter(&sql).await.map_err(|e| e.to_string())?.collect_and_drop().await.map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|row| SubpartitionInfo {
+            name: get_str(row, 0),
+            position: get_opt_i32(row, 1).unwrap_or(0),
+            value: get_opt_str(row, 2).unwrap_or_default(),
+            partition_type: get_str(row, 3),
+            partition_key: partition_key.clone(),
+        })
+        .collect())
+}
+
 pub fn all_source_type(kind: &ObjectSourceKind) -> Option<&'static str> {
     match kind {
         ObjectSourceKind::Procedure => Some("PROCEDURE"),
@@ -654,5 +773,51 @@ mod tests {
         let commented = "--注释\nPACKAGE BODY pkg IS BEGIN NULL; END;";
         assert_eq!(editable_oracle_source(commented), format!("CREATE OR REPLACE {commented}"));
         assert_eq!(editable_oracle_source(""), "");
+    }
+
+    #[test]
+    fn ob_oracle_partition_sql_uses_dictionary_views_and_escapes_literals() {
+        let keys_sql = list_partition_keys_sql("APP'S", "ORD'S", false);
+        assert!(keys_sql.contains("ALL_PART_KEY_COLUMNS"));
+        assert!(keys_sql.contains("OWNER = 'APP''S'"));
+        assert!(keys_sql.contains("NAME = 'ORD''S'"));
+        assert!(keys_sql.contains("OBJECT_TYPE = 'TABLE'"));
+        assert!(keys_sql.contains("ORDER BY COLUMN_POSITION"));
+
+        let subkeys_sql = list_partition_keys_sql("", "ORDERS", true);
+        assert!(subkeys_sql.contains("ALL_SUBPART_KEY_COLUMNS"));
+        assert!(subkeys_sql.contains(CURRENT_SCHEMA_EXPRESSION));
+
+        let part_sql = list_partitions_sql("HR", "ORDERS", false);
+        assert!(part_sql.contains("FROM ALL_TAB_PARTITIONS p"));
+        assert!(part_sql.contains("JOIN ALL_PART_TABLES t"));
+        assert!(part_sql.contains("ORDER BY p.PARTITION_POSITION"));
+
+        let subpart_sql = list_partitions_sql("HR", "ORDERS", true);
+        assert!(subpart_sql.contains("FROM ALL_TAB_SUBPARTITIONS p"));
+        assert!(subpart_sql.contains("ORDER BY p.PARTITION_NAME, p.SUBPARTITION_POSITION"));
+    }
+
+    #[test]
+    fn ob_oracle_partition_row_decodes_bounds_and_estimated_rows() {
+        use mysql_async::{consts::ColumnType, Column, Value};
+        let values = vec![
+            Value::from("P2025"),
+            Value::Int(1),
+            Value::from("TO_DATE(' 2026-01-01 00:00:00', 'SYYYY-MM-DD HH24:MI:SS')"),
+            Value::from("RANGE"),
+            Value::Int(420),
+        ];
+        let columns = (0..values.len())
+            .map(|index| Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_name(format!("c{index}").as_bytes()))
+            .collect::<Vec<_>>();
+        let row = mysql_common::row::new_row(values, columns.into());
+        let info = partition_info_from_row(&row, "\"CREATED_AT\"");
+        assert_eq!(info.name, "P2025");
+        assert_eq!(info.position, 1);
+        assert_eq!(info.value, "TO_DATE(' 2026-01-01 00:00:00', 'SYYYY-MM-DD HH24:MI:SS')");
+        assert_eq!(info.partition_type, "RANGE");
+        assert_eq!(info.partition_key, "\"CREATED_AT\"");
+        assert_eq!(info.estimated_rows, Some(420));
     }
 }

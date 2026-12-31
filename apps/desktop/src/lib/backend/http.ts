@@ -2525,7 +2525,8 @@ export async function analyzeEditableQueryEditability(sql: string): Promise<Quer
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return post("/api/query/prepare-data-grid-save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return post("/api/query/prepare-data-grid-save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -2722,6 +2723,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const res = await fetch(apiUrl("/api/ai/agent-stream"), {
     method: "POST",
@@ -2744,6 +2746,7 @@ export async function aiAgentStream(
       // exposed to it (there is no request field on that route either).
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     }),
     signal,
   });
@@ -2793,6 +2796,18 @@ export async function aiAgentStream(
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
   return post("/api/ai/config", { config });
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return get("/api/ai/web-search-config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return get("/api/ai/web-search-status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return post("/api/ai/web-search-config", { config });
 }
 
 export async function saveAiProviderConfig(provider: string, config: AiConfig): Promise<void> {
@@ -4162,9 +4177,19 @@ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgre
     await new Promise<void>((resolve, reject) => {
       const es = new EventSource(apiUrl(`${base}/progress/${suffix}`));
       let settled = false;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      const failConnection = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(reconnectTimer);
+        es.close();
+        reject(new Error("Export SSE connection failed. The server export may still be running."));
+      };
       es.onmessage = (e) => {
         const progress: ExportProgress & { generation: string } = JSON.parse(e.data);
         if (settled || progress.exportId !== request.exportId || progress.generation !== generation) return;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
         onProgress(progress);
         if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled" || progress.status === "Unknown") {
           settled = true;
@@ -4180,9 +4205,14 @@ export async function exportDatabaseSql(request: DatabaseExportRequest, onProgre
         }
       };
       es.onerror = () => {
-        settled = true;
-        es.close();
-        reject(new Error("Export SSE connection failed"));
+        if (settled) return;
+        // EventSource retries the same generation and the server replays its latest
+        // progress. Bound each outage without imposing a limit on the export itself.
+        if (es.readyState === EventSource.CONNECTING) {
+          reconnectTimer ??= setTimeout(failConnection, 120_000);
+        } else {
+          failConnection();
+        }
       };
     });
   } finally {

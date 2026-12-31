@@ -5,6 +5,9 @@ import com.dbx.agent.JdbcAgentProfile;
 import com.dbx.agent.JdbcExecutor;
 import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.ObjectSource;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.StringWriter;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -28,6 +31,8 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
           AND TYPE = ?
         ORDER BY LINE
         """.stripIndent().trim();
+
+    private static final String VIEW_DDL_SQL = "SELECT DBMS_METADATA.GET_DDL('VIEW', ?, ?) FROM DUAL";
 
     public static final JdbcAgentProfile YASHANDB_PROFILE = new JdbcAgentProfile(
         "com.yashandb.jdbc.Driver",
@@ -124,35 +129,55 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
 
     @Override
     public ObjectSource getObjectSource(String schema, String name, String objectType) {
-        String normalizedObjectType = normalizeObjectSourceType(objectType);
-        return unchecked(() -> {
-            StringBuilder source = new StringBuilder();
-            try (PreparedStatement statement = requireConnection().prepareStatement(OBJECT_SOURCE_SQL)) {
-                statement.setString(1, schema);
-                statement.setString(2, name);
-                statement.setString(3, normalizedObjectType);
-                try (ResultSet resultSet = statement.executeQuery()) {
-                    while (resultSet.next()) {
-                        String line = resultSet.getString(1);
-                        if (line != null) {
-                            source.append(line);
-                        }
+        String normalizedType = objectType == null ? "" : objectType.trim().toUpperCase(Locale.ROOT);
+        String source = switch (normalizedType) {
+            case "VIEW" -> unchecked(() -> readViewDdl(schema, name));
+            case "FUNCTION", "PROCEDURE" -> unchecked(() -> readRoutineSource(schema, name, normalizedType));
+            default -> throw new IllegalArgumentException("Unsupported object type: " + objectType);
+        };
+        return new ObjectSource(name, normalizedType, schema, source, false);
+    }
+
+    private String readViewDdl(String schema, String name) throws SQLException {
+        String owner = schema == null || schema.isEmpty() ? null : schema;
+        // Read the server-generated CLOB to preserve the view's column list and clauses.
+        try (PreparedStatement statement = requireConnection().prepareStatement(VIEW_DDL_SQL)) {
+            statement.setString(1, name);
+            statement.setString(2, owner);
+            try (ResultSet rows = statement.executeQuery();
+                 Reader reader = rows.next() ? rows.getCharacterStream(1) : null) {
+                StringWriter source = new StringWriter();
+                if (reader != null) {
+                    reader.transferTo(source);
+                }
+                String ddl = source.toString();
+                if (ddl.isBlank()) {
+                    String qualifiedName = owner == null ? name : owner + "." + name;
+                    throw new SQLException("DBMS_METADATA.GET_DDL returned no DDL for view " + qualifiedName);
+                }
+                return ddl;
+            } catch (IOException error) {
+                throw new SQLException("Failed to read view DDL from DBMS_METADATA.GET_DDL", error);
+            }
+        }
+    }
+
+    private String readRoutineSource(String schema, String name, String objectType) throws SQLException {
+        StringBuilder source = new StringBuilder();
+        try (PreparedStatement statement = requireConnection().prepareStatement(OBJECT_SOURCE_SQL)) {
+            statement.setString(1, schema);
+            statement.setString(2, name);
+            statement.setString(3, objectType);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    String line = resultSet.getString(1);
+                    if (line != null) {
+                        source.append(line);
                     }
                 }
             }
-            return new ObjectSource(name, normalizedObjectType, schema, source.toString(), false);
-        });
-    }
-
-    static String normalizeObjectSourceType(String objectType) {
-        if (objectType == null) {
-            throw new IllegalArgumentException("Unsupported object type: null");
         }
-        String normalized = objectType.trim().toUpperCase(Locale.ROOT);
-        if (!"FUNCTION".equals(normalized) && !"PROCEDURE".equals(normalized)) {
-            throw new IllegalArgumentException("Unsupported object type: " + objectType);
-        }
-        return normalized;
+        return source.toString();
     }
 
     public static void main(String[] args) {

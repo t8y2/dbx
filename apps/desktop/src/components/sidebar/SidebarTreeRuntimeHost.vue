@@ -3818,6 +3818,7 @@ async function openTablespaces(node: TreeNode) {
   try {
     await connectionStore.ensureConnected(connectionId);
     if (!isCurrentNavigationRequest(requestId) || sql !== tablespaceQuery(databaseTypeForNode(node), node)) return;
+    connectionStore.activeConnectionId = connectionId;
     const title = `${t("contextMenu.viewTablespaces")} - ${label}`;
     const tabId = queryStore.createTab(connectionId, database, title, "query", schema, sql, catalog, { forceNew: true, sourceView: true });
     await queryStore.executeTabSql(tabId, sql);

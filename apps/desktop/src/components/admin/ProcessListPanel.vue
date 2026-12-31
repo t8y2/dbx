@@ -16,6 +16,7 @@ import { uuid } from "@/lib/common/utils";
 import { clampInterval, createProcessListLoadCoordinator, DEFAULT_REFRESH_SECONDS, processListExecutionError, processListSessionCount } from "@/lib/database/mysqlProcessList";
 import { matchesActiveProcess, resolveProcessListDriverForConnection, type ProcessRow } from "@/lib/database/processListDrivers";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { processListSelectionAfterClick } from "@/lib/database/processListSelection";
 import { oracleMajorVersion } from "@/lib/database/oracleSessionManagement";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
@@ -59,12 +60,13 @@ const versionProbeWarning = ref("");
 const search = ref(restoredUiState.search ?? "");
 const activityEngine = computed(() => {
   const { db_type, driver_profile } = props.connection;
-  if (driver_profile && driver_profile !== db_type) return null;
-  return db_type === "mysql" || db_type === "postgres" ? db_type : null;
+  if (isNativePostgresProfile(db_type, driver_profile)) return "postgres";
+  return db_type === "mysql" && (!driver_profile || driver_profile === "mysql") ? "mysql" : null;
 });
 const activeOnly = ref(false);
 const minSeconds = ref(0);
 const locksOnly = ref(false);
+const activeFilterEngine = computed(() => (activeOnly.value ? activityEngine.value : null));
 const restoredSortKey = columns.value.some((column) => column.key === restoredUiState.sortKey) ? restoredUiState.sortKey : undefined;
 const sortKey = ref<string>(restoredSortKey ?? driver.value?.defaultSortKey ?? "time");
 const sortDir = ref<"asc" | "desc">(restoredUiState.sortDir === "asc" ? "asc" : "desc");
@@ -166,7 +168,7 @@ async function copyPreview() {
 
 const filteredRows = computed(() => {
   const query = search.value.trim().toLowerCase();
-  const engine = activeOnly.value ? activityEngine.value : null;
+  const engine = activeFilterEngine.value;
   const base = rows.value.filter((row) => {
     if (engine && (isOwnSession(row) || !matchesActiveProcess(row, engine, Math.max(0, minSeconds.value), locksOnly.value))) return false;
     return !query || Object.values(row).some((value) => value !== null && value !== undefined && String(value).toLowerCase().includes(query));
@@ -902,7 +904,7 @@ onBeforeUnmount(() => {
           </tr>
           <tr v-if="!loading && filteredRows.length === 0 && !loadError">
             <td :colspan="columns.length + 1 + (selectionSupported ? 1 : 0)" class="px-3 py-10 text-center text-muted-foreground">
-              {{ search ? t("grid.noSearchResults") : t(transactionMode ? "processList.transactionEmpty" : "processList.empty") }}
+              {{ search || (activeFilterEngine && rows.length) ? t("grid.noSearchResults") : t(transactionMode ? "processList.transactionEmpty" : "processList.empty") }}
             </td>
           </tr>
         </tbody>

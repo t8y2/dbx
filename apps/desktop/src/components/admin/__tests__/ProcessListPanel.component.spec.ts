@@ -57,6 +57,10 @@ it("filters the current snapshot locally and removes hidden sessions from bulk s
   threshold.dispatchEvent(new Event("input"));
   await nextTick();
   expect(visible()).toEqual([expect.stringContaining("SLEEP")]);
+  threshold.value = "10";
+  threshold.dispatchEvent(new Event("input"));
+  await nextTick();
+  expect(visible()).toEqual([expect.stringContaining(i18n.global.t("grid.noSearchResults"))]);
   threshold.value = "4";
   threshold.dispatchEvent(new Event("input"));
   host.querySelector<HTMLInputElement>("[data-lock-wait]")!.click();
@@ -80,4 +84,11 @@ it("keeps keyword matching, resets on connection changes and skips other profile
   connection.value = { ...connection.value, driver_profile: "tidb" };
   await nextTick();
   expect(host.querySelector("[data-active-sql]")).toBeNull();
+});
+
+it("shows active SQL filters for the native PolarDB PostgreSQL profile", async () => {
+  const { host, connection } = await mountPanel();
+  connection.value = { ...connection.value, id: "polardb", db_type: "postgres", driver_profile: "polardb-postgres" };
+  await nextTick();
+  expect(host.querySelector("[data-active-sql]")).not.toBeNull();
 });

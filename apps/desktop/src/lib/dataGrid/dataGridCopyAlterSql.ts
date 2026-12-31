@@ -35,6 +35,8 @@ export interface BuiltDataGridAlterSql {
   warnings: string[];
 }
 
+const ALTER_PREVIEW_PREFIX = "ddl-alter-preview:";
+
 /**
  * Resolves the table columns targeted by a column-header "Copy as SQL ALTER" action.
  *
@@ -107,30 +109,22 @@ export function resolveDataGridAlterTargetColumns(options: ResolveDataGridAlterT
 export function buildDataGridCopyAlterSqlOptions(options: BuildDataGridCopyAlterSqlOptionsInput): BuildSingleColumnAlterSqlOptions[] {
   return createColumnDrafts([...options.columns], options.databaseType).map((draft, index) => {
     const columnInfo = options.columns[index]!;
-    return {
+    const preview = {
       databaseType: options.databaseType,
       driverProfile: options.driverProfile,
       ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
       schema: options.schema,
       tableName: options.tableName,
-      // Use the same ADD preview contract as the structure editor. The
-      // original snapshot carries generated expressions and type details.
-      column:
-        options.operation === "add"
-          ? { ...draft, id: `ddl-preview:${draft.id}` }
-          : {
-              ...draft,
-              // Force a diff against every column attribute so the dialect SQL builder emits a full ALTER statement.
-              original: {
-                ...columnInfo,
-                data_type: "",
-                is_nullable: !columnInfo.is_nullable,
-                column_default: null,
-                comment: null,
-                extra: null,
-              },
-            },
     };
+    // As with ADD, keep the actual metadata when the builder must distinguish
+    // an existing AUTO_INCREMENT (possibly on a unique key) from a new one.
+    if (options.operation === "add") return { ...preview, column: { ...draft, id: `ddl-preview:${draft.id}` } };
+    if (options.databaseType === "kingbase" && columnInfo.extra?.trim().toLowerCase() === "auto_increment") {
+      return { ...preview, column: { ...draft, id: ALTER_PREVIEW_PREFIX + draft.id } };
+    }
+    // Force a diff against every column attribute so the dialect SQL builder emits a full ALTER statement.
+    const original = { ...columnInfo, data_type: "", is_nullable: !columnInfo.is_nullable, column_default: null, comment: null, extra: null };
+    return { ...preview, column: { ...draft, original } };
   });
 }
 
@@ -141,7 +135,7 @@ export async function buildDataGridMultiColumnAlterSql(options: BuildDataGridMul
 
   const requests = buildDataGridCopyAlterSqlOptions(options);
   const results = await Promise.all(requests.map((request) => options.buildSingleColumnAlterSql(request)));
-  if (options.operation === "add" && results.some((result) => !result.statements.some((statement) => statement.trim()))) {
+  if (results.some((result, index) => (options.operation === "add" || requests[index]!.column.id.startsWith(ALTER_PREVIEW_PREFIX)) && !result.statements.some((statement) => statement.trim()))) {
     throw new Error(results.flatMap((result) => result.warnings).join("\n") || options.emptySqlErrorMessage);
   }
   const statements = results.flatMap((result) => result.statements).filter((statement) => statement.trim().length > 0);

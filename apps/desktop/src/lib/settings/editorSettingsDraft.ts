@@ -116,6 +116,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "multiStatementDefaultView",
   "defaultExplainView",
   "dataGridAutoTransposeSingleRow",
+  "dataGridAutoLoadTableText",
   "dataGridCellDetailButtonVisible",
   "dataGridCellDetailDialogDefault",
   "dataGridSqlPreviewDialogDefault",

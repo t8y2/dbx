@@ -155,6 +155,10 @@ pub(crate) fn archive_declares_main_class(archive: &mut zip::ZipArchive<File>, m
         return false;
     };
     let entry = format!("{}.class", main_class.trim().replace('.', "/"));
+    // 达梦原厂 JDBC 包的入口只打印命令行用法，不提供 DBX 的 RPC 握手。打包后的 Agent 也包含该类，只检查启动入口。
+    if matches!(entry.as_str(), "dm/jdbc/driver/DmDriver.class" | "dm6/jdbc/driver/DmDriver.class") {
+        return false;
+    }
     if archive.by_name(&entry).is_ok() {
         return true;
     }
@@ -1228,7 +1232,24 @@ impl AgentManager {
     }
 
     pub fn is_jre_installed(&self, jre_key: &str) -> bool {
-        std::fs::metadata(self.jre_java_path(jre_key)).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        // 离线复制可能丢失执行位，版本相同也需要通过现有安装流程修复运行时。
+        matches!(self.managed_java_path(jre_key), Ok(Some(_)))
+    }
+
+    fn managed_java_path(&self, jre_key: &str) -> Result<Option<PathBuf>, String> {
+        let java = self.jre_java_path(jre_key);
+        let Ok(metadata) = java.metadata() else {
+            return Ok(None);
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Ok(None);
+        }
+        if !is_executable_metadata(&metadata) {
+            return Err(format!(
+                "Managed JRE {jre_key} has no execute permission. Please reinstall it from the Driver Manager."
+            ));
+        }
+        Ok(Some(java))
     }
 
     pub fn is_driver_installed(&self, db_type: &str) -> bool {
@@ -1463,14 +1484,25 @@ impl AgentManager {
     }
 
     pub fn resolve_java_runtime(&self, state: &AgentState, jre_key: &str) -> Result<PathBuf, String> {
+        self.resolve_java_runtime_with_managed_fallback(state, jre_key)?.ok_or_else(|| {
+            format!("JRE {jre_key} runtime is not installed. Please install it from the Driver Manager.")
+        })
+    }
+
+    /// Returns `None` when the requested managed runtime is missing so a plugin
+    /// wrapper can select its fallback Java. A present runtime without execute
+    /// permission is reported in the same way as for an agent launch.
+    pub fn resolve_java_runtime_with_managed_fallback(
+        &self,
+        state: &AgentState,
+        jre_key: &str,
+    ) -> Result<Option<PathBuf>, String> {
         let java = match state.java_runtime.mode {
             JavaRuntimeMode::Managed => {
-                if !self.is_jre_installed(jre_key) {
-                    return Err(format!(
-                        "JRE {jre_key} runtime is not installed. Please install it from the Driver Manager."
-                    ));
-                }
-                self.jre_java_path(jre_key)
+                let Some(java) = self.managed_java_path(jre_key)? else {
+                    return Ok(None);
+                };
+                java
             }
             JavaRuntimeMode::System => {
                 let java_home = std::env::var_os(JAVA_HOME_ENV);
@@ -1490,7 +1522,7 @@ impl AgentManager {
             }
         };
         ensure_supported_java_runtime(&java)?;
-        Ok(java)
+        Ok(Some(java))
     }
 
     /// The JDBC plugin wrapper falls back to JAVA_HOME / PATH when the managed
@@ -1907,14 +1939,18 @@ fn system_java_missing_error(java_home: Option<&OsStr>, path_var: Option<&OsStr>
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
+    path.metadata().is_ok_and(|metadata| is_executable_metadata(&metadata))
+}
+
+fn is_executable_metadata(metadata: &std::fs::Metadata) -> bool {
+    if !metadata.is_file() {
         return false;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        path.metadata().map(|meta| meta.permissions().mode() & 0o111 != 0).unwrap_or(false)
+        metadata.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {

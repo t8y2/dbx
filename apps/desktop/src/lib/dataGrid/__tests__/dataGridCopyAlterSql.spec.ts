@@ -222,6 +222,15 @@ describe("dataGridCopyAlterSql", () => {
       expect([idCol, nameCol]).toEqual(snapshotBefore);
     });
 
+    it.each([false, true])("retains existing Kingbase AUTO_INCREMENT metadata for ALTER previews (primary=%s)", (primary) => {
+      const column = makeColumn("order_id", { data_type: "bigint", is_nullable: false, is_primary_key: primary, extra: "AUTO_INCREMENT" });
+      const [request] = buildDataGridCopyAlterSqlOptions({ columns: [column], databaseType: "kingbase", identifierQuote: "`", tableName: "orders" });
+      expect(request?.column.extra.autoIncrement).toBe(true);
+      expect(request?.column.original?.extra).toBe(column.extra);
+      expect(request?.column.original?.is_primary_key).toBe(primary);
+      expect(request?.column.id).toBe("ddl-alter-preview:existing:order_id");
+    });
+
     it("forwards identifierQuote when provided and omits it when undefined", () => {
       const col = makeColumn("name");
       const withQuote = buildDataGridCopyAlterSqlOptions({
@@ -244,6 +253,19 @@ describe("dataGridCopyAlterSql", () => {
   });
 
   describe("buildDataGridMultiColumnAlterSql", () => {
+    it("does not copy a partial Kingbase ALTER if an existing AUTO_INCREMENT column cannot be verified", async () => {
+      const columns = [makeColumn("status"), makeColumn("order_id", { data_type: "bigint", is_nullable: false, extra: "auto_increment" })];
+      await expect(
+        buildDataGridMultiColumnAlterSql({
+          columns,
+          databaseType: "kingbase",
+          tableName: "orders",
+          buildSingleColumnAlterSql: async ({ column }) => (column.name === "order_id" ? { statements: [], warnings: ["Requires verified MySQL mode"] } : { statements: ["ALTER TABLE orders ALTER COLUMN status TYPE varchar(64);"], warnings: [] }),
+          emptySqlErrorMessage: "No ALTER SQL available",
+        }),
+      ).rejects.toThrow("Requires verified MySQL mode");
+    });
+
     it("generates and joins ALTER statements for multiple columns in column order and aggregates warnings", async () => {
       const idCol = makeColumn("id", { data_type: "bigint", is_nullable: false });
       const nameCol = makeColumn("name", { data_type: "varchar(64)", comment: "Display name" });

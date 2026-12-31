@@ -68,6 +68,19 @@ describe("connectionStore: passive reconnect backoff", () => {
     expect(connectDb).toHaveBeenCalledTimes(1);
   }, 20_000);
 
+  it("keeps completion reads passive after a failed connection, while respecting an explicit disconnect", async () => {
+    const { store, connectDb } = await setup();
+    await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("ORA-12541");
+    await expect(store.listCompletionSchemas("conn-a", "app")).rejects.toThrow("ORA-12541");
+    expect(connectDb).toHaveBeenCalledOnce();
+    store.userClosedConnectionIds.add("conn-a");
+    const { CONNECTION_CLOSED_BY_USER_MESSAGE } = await import("@/stores/connection/connectionLifecycle");
+    await expect(store.listCompletionSchemas("conn-a", "app")).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    expect(connectDb).toHaveBeenCalledOnce();
+    await expect(store.ensureConnected("conn-a")).resolves.toBeUndefined();
+    expect(connectDb).toHaveBeenCalledTimes(2);
+  });
+
   it("never blocks a user-triggered ensureConnected", async () => {
     const { store, connectDb } = await setup();
     await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("ORA-12541");
@@ -242,12 +255,13 @@ describe("connectionStore: passive reconnect backoff", () => {
         .mockResolvedValue("conn-a");
 
       const pending = mode === "explicit" ? store.connect(mysql) : store.ensureConnected("conn-a", { passive: true });
+      const cancelled = expect(pending).rejects.toThrow("cancelled");
       await vi.waitFor(() => expect(connectDb).toHaveBeenCalledTimes(1));
       await store.updateConnection({ ...mysql, password: "updated" });
       await store.ensureConnected("conn-a", { passive: true });
       expect(connectDb.mock.calls[1][0].password).toBe("updated");
       rejectOld(new Error("ERROR 1045 (28000): Access denied for user"));
-      await expect(pending).rejects.toThrow("cancelled");
+      await cancelled;
       expect(store.connectionErrors["conn-a"]).toBeUndefined();
       expect(store.connectedIds.has("conn-a")).toBe(true);
       store.connectedIds.delete("conn-a");

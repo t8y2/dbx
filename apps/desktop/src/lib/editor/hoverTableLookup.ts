@@ -1,4 +1,4 @@
-import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
+import { isDorisFamilyCatalogCapable, isSchemaAware, isSingleDatabase, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { matchTable, splitQualifiedIdentifier } from "@/lib/sql/sqlNavigation";
 import type { DatabaseType } from "@/types/database";
 
@@ -27,6 +27,8 @@ export interface HoverTableLookupTarget {
   database: string;
   schema?: string;
   catalog?: string;
+  /** True when the SQL explicitly named a catalog (even if normalized to undefined for an internal catalog). */
+  catalogFromQualifier?: boolean;
   tableName: string;
   /** Schema/database came from SQL qualifier or semantic model — do not global-search. */
   schemaFromQualifier: boolean;
@@ -50,18 +52,39 @@ export interface HoverTableLookupTarget {
  */
 export function resolveHoverTableLookupTarget(input: ResolveHoverTableLookupTargetInput): HoverTableLookupTarget {
   const tableName = input.tableName;
+  const usesDatabaseQualifier = !!input.databaseType && !isSchemaAware(input.databaseType) && !isSingleDatabase(input.databaseType);
+  const catalogCapable = isDorisFamilyCatalogCapable(input.databaseType);
   let database = input.semanticDatabase ?? input.database;
   let schema = input.semanticSchema;
+  let catalog = input.catalog;
+  let catalogFromQualifier = false;
   let schemaFromQualifier = !!input.semanticSchema;
+
+  if (catalogCapable && input.semanticDatabase && input.semanticSchema) {
+    catalog = normalizeDorisExternalCatalogName(input.semanticDatabase);
+    catalogFromQualifier = true;
+    database = input.semanticSchema;
+    schema = undefined;
+  } else if (usesDatabaseQualifier && !input.semanticDatabase && input.semanticSchema) {
+    database = input.semanticSchema;
+    schema = undefined;
+  }
 
   if (!schemaFromQualifier && input.identifierParts.length >= 2) {
     const parts = input.identifierParts;
     if (parts.length >= 3) {
-      database = parts[parts.length - 3]!;
-      schema = parts[parts.length - 2];
+      if (catalogCapable) {
+        catalog = normalizeDorisExternalCatalogName(parts[parts.length - 3]!);
+        catalogFromQualifier = true;
+        database = parts[parts.length - 2]!;
+        schema = undefined;
+      } else {
+        database = parts[parts.length - 3]!;
+        schema = parts[parts.length - 2];
+      }
       schemaFromQualifier = true;
     } else {
-      if (input.databaseType && !isSchemaAware(input.databaseType) && !isSingleDatabase(input.databaseType)) {
+      if (usesDatabaseQualifier) {
         database = parts[0]!;
         schema = undefined;
       } else {
@@ -82,7 +105,8 @@ export function resolveHoverTableLookupTarget(input: ResolveHoverTableLookupTarg
   return {
     database,
     schema: preferGlobalFirst ? undefined : schema,
-    catalog: input.catalog,
+    catalog,
+    ...(catalogFromQualifier ? { catalogFromQualifier: true } : {}),
     tableName,
     schemaFromQualifier,
     allowGlobalFallback,

@@ -1,7 +1,7 @@
 import { canShareMysqlTableRead } from "@/lib/table/mysqlTableOpen";
 import * as api from "@/lib/backend/api";
 import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { canPreviewOracleTable, createTablePreview, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewNativeTable, createTablePreview, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, canReuseActiveMongoTab, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import { isNoSnapshotErrorResult, isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/lib/table/tableSelectSql";
@@ -251,7 +251,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const sharedMysqlRead = canShareMysqlTableRead(config, effectiveDbType, targetTab, targetTableType, sortMode, whereInput, savedOrderBy);
     if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
       try {
-        const preview = sharedMysqlRead || canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
+        const preview = sharedMysqlRead || canPreviewNativeTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
         const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady, batchMysqlMetadata: sharedMysqlRead && !config.mysql_connection_limit });
         const ready = preview ? await Promise.race([loading, preview.ready]) : await loading;
         if ("metadata" in ready) eagerMetadata = ready;

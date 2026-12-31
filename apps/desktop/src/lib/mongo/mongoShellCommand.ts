@@ -1241,12 +1241,16 @@ export function mongoDocumentsToQueryResult(documents: unknown[], executionTimeM
   }
   const columns = Array.from(columnNames);
 
-  const rows = documents.map((doc) => {
-    if (isRecord(doc)) return columns.map((column) => toCellValue(doc[column], documentGridValues));
-    return columns.map((column) => (column === "value" ? toCellValue(doc, documentGridValues) : null));
+  const canonicalDocuments = copyDocuments?.length === documents.length ? copyDocuments : undefined;
+  const rows = documents.map((doc, index) => {
+    const typed = canonicalDocuments?.[index];
+    if (isRecord(doc)) {
+      const typedDoc = isRecord(typed) ? typed : undefined;
+      return columns.map((column) => toCellValue(doc[column], documentGridValues, typedDoc?.[column]));
+    }
+    return columns.map((column) => (column === "value" ? toCellValue(doc, documentGridValues, typed) : null));
   });
 
-  const canonicalDocuments = copyDocuments?.length === documents.length ? copyDocuments : undefined;
   // Query cells keep their existing text for editing and export. Only canonical
   // BSON dates provide evidence that the column should use date display settings.
   const dateColumnTypes = documentGridValues && canonicalDocuments ? mongoDocumentGridColumnTypes(canonicalDocuments.filter(isRecord), columns, "datesOnly") : [];
@@ -2152,12 +2156,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function toCellValue(value: unknown, documentGridValues = false): string | number | boolean | null {
+function toCellValue(value: unknown, documentGridValues = false, typedValue?: unknown): string | number | boolean | null {
   if (value === undefined || value === null) return null;
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "number" || typeof value === "boolean") return value;
   // Typed scalar ids keep their compact grid display; arrays and subdocuments take the
   // document-grid encoding so display, editing and clipboard share the collection grid's
   // representation instead of dumping the internal JSON encoding into the cell.
   if (isMongoExtendedJsonId(value)) return mongoDocumentIdForGrid(value);
-  return documentGridValues ? (mongoDocumentGridValue(value) as string) : mongoDocumentIdForGrid(value);
+  return documentGridValues ? (mongoDocumentGridValue(value, typedValue) as string) : mongoDocumentIdForGrid(value);
 }

@@ -164,8 +164,10 @@ public final class CacheAgent extends ConfiguredJdbcAgent {
             try (ResultSet result = statement.executeQuery()) {
                 int skipped = 0;
                 while (tables.size() < limit && result.next()) {
-                    String name = result.getString("TABLE_NAME");
-                    String comment = result.getString("DESCRIPTION");
+                    // Caché 的 NLS 大小写规则可能与 Locale.ROOT 不同，表名和备注只在本地匹配。
+                    // 投影顺序固定，按序号读取可省去 Caché JDBC 每个字段的同步列名查找。
+                    String name = result.getString(1);
+                    String comment = result.getString(3);
                     if (!constraints.nameOrCommentMatches(name, comment)) {
                         continue;
                     }
@@ -173,7 +175,7 @@ public final class CacheAgent extends ConfiguredJdbcAgent {
                         skipped++;
                         continue;
                     }
-                    String tableType = result.getString("TABLE_TYPE");
+                    String tableType = result.getString(2);
                     tables.add(new TableInfo(name, "BASE TABLE".equalsIgnoreCase(tableType) ? "TABLE" : tableType, comment));
                 }
             }

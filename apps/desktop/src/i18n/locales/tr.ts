@@ -2137,6 +2137,16 @@ export default withEnglishFallback({
       defaultName: "Kod bloğu",
       invalidSelection: "Lütfen başlangıç ve bitiş konumları değişmez değerlerin ve yorumların dışında olan satırları seçin; mevcut bir kod bloğunun yalnızca tek tarafındaki sınırı aşmaktan kaçının.",
     },
+    clipboardCompare: {
+      apply: "Düzenleyiciye uygula",
+      reset: "Sıfırla",
+      ignoreWhitespace: "Boşluk farklarını yoksay",
+      stale: "Açılır pencere açıkken düzenleyici içeriği değişti. Uygulamadan önce güncel düzenleyici içeriğini yeniden yüklemek için lütfen “Yenile”ye tıklayın.",
+      readOnly: "Düzenleyici salt okunur durumda; değişiklik sonucu uygulanamıyor.",
+      readOnlyHint: "Düzenleyici salt okunur",
+      resize: "İki tarafın genişliğini ayarlamak için sürükleyin",
+      applyFailed: "Değişiklikler düzenleyiciye uygulanamadı.",
+    },
   },
   tabs: {
     sql: "SQL",

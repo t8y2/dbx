@@ -2433,6 +2433,16 @@ export default withEnglishFallback({
       defaultName: "Blok kodu",
       invalidSelection: "Wybierz wiersze, których pozycja początkowa i końcowa znajdują się poza literałami i komentarzami; unikaj przekraczania tylko jednej granicy istniejącego bloku kodu.",
     },
+    clipboardCompare: {
+      apply: "Zastosuj do edytora",
+      reset: "Resetuj",
+      ignoreWhitespace: "Ignoruj różnice w białych znakach",
+      stale: "Zawartość edytora zmieniła się podczas otwarcia okna. Kliknij „Odśwież”, aby ponownie załadować bieżącą zawartość edytora, a następnie zastosuj zmiany.",
+      readOnly: "Edytor jest w trybie tylko do odczytu; nie można zastosować zmian.",
+      readOnlyHint: "Edytor tylko do odczytu",
+      resize: "Przeciągnij, aby zmienić szerokość obu stron",
+      applyFailed: "Nie można zastosować zmian do edytora.",
+    },
   },
   tabs: {
     sql: "SQL",

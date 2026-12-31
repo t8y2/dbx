@@ -2400,6 +2400,16 @@ export default withEnglishFallback({
       defaultName: "Blok kode",
       invalidSelection: "Pilih baris yang posisi awal dan akhirnya berada di luar literal dan komentar, serta hindari hanya melintasi satu batas sisi blok kode yang sudah ada.",
     },
+    clipboardCompare: {
+      apply: "Terapkan ke editor",
+      reset: "Atur ulang",
+      ignoreWhitespace: "Abaikan perbedaan spasi",
+      stale: "Konten editor berubah saat dialog terbuka. Klik “Segarkan” untuk memuat ulang konten editor saat ini sebelum menerapkan.",
+      readOnly: "Editor dalam status hanya baca, sehingga perubahan tidak dapat diterapkan.",
+      readOnlyHint: "Editor hanya baca",
+      resize: "Seret untuk menyesuaikan lebar kedua sisi",
+      applyFailed: "Tidak dapat menerapkan perubahan ke editor.",
+    },
   },
   tabs: {
     sql: "SQL",

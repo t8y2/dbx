@@ -2140,6 +2140,16 @@ export default withEnglishFallback({
       defaultName: "Kod bloku",
       invalidSelection: "Başlanğıc və son mövqeləri literal və şərhlərdən kənarda olan sətirləri seçin; mövcud kod blokunun yalnız bir tərəfindəki sərhədi keçməkdən çəkinin.",
     },
+    clipboardCompare: {
+      apply: "Redaktora tətbiq et",
+      reset: "Sıfırla",
+      ignoreWhitespace: "Boşluq fərqlərini nəzərə alma",
+      stale: "Dialoq açıq olduğu müddətdə redaktorun məzmunu dəyişdi. Tətbiq etməzdən əvvəl cari redaktor məzmununu yenidən yükləmək üçün “Yenilə” düyməsini klikləyin.",
+      readOnly: "Redaktor yalnız oxunaqlı vəziyyətdədir, dəyişikliklərin nəticəsini tətbiq etmək mümkün deyil.",
+      readOnlyHint: "Redaktor yalnız oxunaqlıdır",
+      resize: "İki tərəfin enini tənzimləmək üçün sürükləyin",
+      applyFailed: "Dəyişiklikləri redaktora tətbiq etmək mümkün deyil.",
+    },
   },
   tabs: {
     sql: "SQL",

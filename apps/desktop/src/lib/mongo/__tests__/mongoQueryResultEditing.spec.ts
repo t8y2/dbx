@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview, type MongoQueryResultGridChanges } from "@/lib/mongo/mongoQueryResultEditing";
-import type { MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
+import { mongoDocumentsToQueryResult } from "@/lib/mongo/mongoShellCommand";
+import { mongoDocumentGridDisplayText, mongoDocumentGridEditorText, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 
 const COLUMNS = ["_id", "name", "score"];
 
@@ -88,4 +89,18 @@ describe("MongoDB query result grid mutations", () => {
 
     expect(buildMongoQueryResultOperations(idOnly, target())).toEqual([]);
   });
+});
+
+it("mongoDocumentsToQueryResult pairs typed dates by row without changing bare strings or exports", () => {
+  const iso = "2026-07-24T00:00:00Z";
+  const text = `ISODate("${iso}")`;
+  const documents = [{ when: text }, { when: text }];
+  const typed = [{ when: text }, { when: { $date: iso } }];
+  const result = mongoDocumentsToQueryResult(documents, 1, 2, typed);
+  expect(result.rows[0]?.[0]).toBe(text);
+  expect(mongoDocumentGridDisplayText(result.rows[1]?.[0])).toBe(iso);
+  expect(mongoDocumentGridEditorText(result.rows[1]?.[0])).toBe(text);
+  expect(result.mongo_copy_documents).toEqual(typed);
+  expect(mongoDocumentsToQueryResult(documents, 1, 2, typed.slice(1)).rows).toEqual([[text], [text]]);
+  expect(mongoDocumentsToQueryResult(documents, 1, 2, typed, true, { documentGridValues: false }).rows).toEqual([[text], [text]]);
 });

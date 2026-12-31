@@ -4927,7 +4927,8 @@ mod agent_registry_install_tests {
 
         assert!(!manager.is_jre_installed(DEFAULT_JRE_KEY));
         assert!(jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
-        assert!(manager.resolve_java_runtime(&manager.load_state(), DEFAULT_JRE_KEY).is_err());
+        let error = manager.resolve_java_runtime(&manager.load_state(), DEFAULT_JRE_KEY).unwrap_err();
+        assert!(error.contains("execute permission"), "{error}");
         assert_eq!(std::fs::metadata(&java).unwrap().permissions().mode() & 0o777, 0o644);
 
         mark_executable(&java).unwrap();
@@ -5210,6 +5211,35 @@ mod agent_registry_install_tests {
         assert_eq!(std::fs::read(&driver_path).unwrap(), old_driver_bytes);
         assert_eq!(manager.load_state().installed_drivers["mongodb"].version, "1.0.0");
         assert!(cache_path.exists(), "ready fast path must not consume a pending driver download");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ensure_dameng_runtime_repairs_missing_execute_bits_without_replacing_the_driver() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _test_guard = ENSURE_AGENT_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        let driver = manager.driver_jar_path("dameng");
+        std::fs::create_dir_all(driver.parent().unwrap()).unwrap();
+        let original = test_agent_jar();
+        std::fs::write(&driver, &original).unwrap();
+        record_driver(&manager, "dameng");
+        install_jre(&manager);
+        let java = manager.jre_java_path(DEFAULT_JRE_KEY);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let url = "https://example.com/dbx-jre.tar.gz";
+        let archive = build_jre_archive(&manager, DEFAULT_JRE_KEY);
+        write_cached_jre_download(&manager, DEFAULT_JRE_KEY, "21.0.0", url, None, None, &archive);
+        cache_test_registry(registry_with_jre(DEFAULT_JRE_KEY, "21.0.0", url, archive.len() as u64)).await;
+
+        ensure_agent_driver_ready_from(&manager, "dameng", DownloadSource::Cnb).await.unwrap();
+
+        assert_ne!(std::fs::metadata(java).unwrap().permissions().mode() & 0o111, 0);
+        assert_eq!(std::fs::read(driver).unwrap(), original);
+        assert_eq!(manager.load_state().installed_drivers["dameng"].version, "1.0.0");
     }
 
     #[tokio::test]

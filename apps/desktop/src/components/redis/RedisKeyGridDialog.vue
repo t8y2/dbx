@@ -8,7 +8,7 @@ import { redisExecuteCommand, redisKeyMetadataBatch, type RedisKeyInfo, type Red
 import { quoteRedisKeyRaw } from "@/lib/redis/redisCommandPreview";
 import { redisBlobDisplayPreview } from "@/lib/redis/redisValuePresentation";
 
-const props = defineProps<{ connectionId: string; db: number; keys: readonly RedisKeyInfo[]; cluster?: boolean }>();
+const props = defineProps<{ connectionId: string; db: number; keys: readonly RedisKeyInfo[]; cluster?: boolean; readOnly?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
 const pageSize = 20;
@@ -20,6 +20,7 @@ const loading = ref(false);
 const error = ref("");
 const refresh = ref(0);
 
+const canMeasure = computed(() => !props.cluster && !props.readOnly);
 const measuring = ref(false);
 const memory = shallowRef<Map<string, number> | null>(null);
 const memoryTotal = computed(() => Array.from(memory.value?.values() ?? []).reduce((total, bytes) => total + bytes, 0));
@@ -32,7 +33,7 @@ function cancelMeasurement() {
 }
 
 async function measurePage() {
-  if (props.cluster || loading.value || measuring.value) return;
+  if (!canMeasure.value || loading.value || measuring.value) return;
   const run = ++measurement;
   const usage = new Map<string, number>();
   measuring.value = true;
@@ -54,6 +55,8 @@ async function measurePage() {
     if (measurement === run) measuring.value = false;
   }
 }
+
+watch(() => props.readOnly, cancelMeasurement);
 
 watch(pageCount, (count) => {
   if (page.value >= count) page.value = count - 1;
@@ -111,7 +114,7 @@ const rows = computed(() => {
         <DialogTitle>{{ t("redis.keyGrid") }}</DialogTitle>
         <DialogDescription>{{ t("redis.keyGridHint") }}</DialogDescription>
       </DialogHeader>
-      <div v-if="!cluster" class="flex flex-wrap items-center gap-2 text-xs">
+      <div v-if="canMeasure" class="flex flex-wrap items-center gap-2 text-xs">
         <Button variant="outline" size="sm" :disabled="loading || !pageKeys.length" @click="measuring ? cancelMeasurement() : measurePage()">{{ measuring ? t("common.cancel") : t("redis.measurePageMemory") }}</Button>
         <span v-if="memory" role="status" class="text-muted-foreground">{{ t("redis.keyMemoryTotal", { count: memory.size, bytes: memoryTotal.toLocaleString() }) }}</span>
       </div>

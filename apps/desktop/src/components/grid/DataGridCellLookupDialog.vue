@@ -6,12 +6,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import * as api from "@/lib/backend/api";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
-import { isBinaryCellColumnType } from "@/lib/dataGrid/binaryCellDownload";
+import { isBinaryCellColumnType, isBinaryColumnFormat, isBinaryFormattableColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { isNumericColumnType, resolveDataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
 import { isNumericLiteral } from "@/lib/dataGrid/dataGridColumnFilter";
 import { buildDataGridContextFilterCondition } from "@/lib/dataGrid/dataGridSql";
 import { limitDataGridCellDisplay, type CellValue } from "@/lib/dataGrid/cellValue";
-import { applyColumnFormatter, columnFormatterKeys } from "@/lib/dataGrid/columnFormatter";
+import { applyColumnFormatter, columnFormatterKeys, resolveColumnFormatter, withNumberGrouping } from "@/lib/dataGrid/columnFormatter";
 import { TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
 import { uuid } from "@/lib/common/utils";
 import { queryResultFailure } from "@/lib/query/queryResultError";
@@ -107,12 +107,21 @@ onBeforeUnmount(() => {
 });
 
 // 目标表不一定有物理外键，按用户实际选择的库表和查询返回的列名解析显示规则。
-const previewFormatters = computed(() =>
-  preview.value?.columns.map((resultColumn) => {
+const previewFormatters = computed(() => {
+  const page = preview.value;
+  if (!page) return [];
+  const types = new Map(columns.value.map((field) => [field.name, field.data_type]));
+  const { columnFormatters, customColumnFormatters, globalDateTimeDisplayFormat, globalNumberGrouping } = settings.editorSettings;
+  return page.columns.map((resultColumn, index) => {
     const keys = columnFormatterKeys({ connectionId: props.connectionId, database: props.database, databaseType: "mysql", tableMeta: { tableName: table.value, database: props.database }, resultColumn });
-    return keys.map((key) => settings.editorSettings.columnFormatters[key]).find(Boolean);
-  }),
-);
+    const saved = keys.map((key) => columnFormatters[key]).find(Boolean);
+    const columnType = page.column_types?.[index] || types.get(resultColumn);
+    const usable = saved && (!isBinaryColumnFormat(saved.kind) || isBinaryFormattableColumnType(columnType)) ? saved : undefined;
+    const configured = resolveColumnFormatter(usable, customColumnFormatters, { pattern: globalDateTimeDisplayFormat, columnType });
+    // 外键显示保留原键值，不因预览再查询第三张表。
+    return withNumberGrouping(configured, resolveDataGridTypeVisualKind(columnType, "mysql"), globalNumberGrouping);
+  });
+});
 
 async function lookup(inPlace: boolean) {
   const field = column.value;
@@ -211,7 +220,7 @@ async function lookup(inPlace: boolean) {
           </thead>
           <tbody>
             <tr v-for="(row, n) in preview.rows" :key="n" class="border-b last:border-b-0">
-              <td v-for="(value, i) in row" :key="i" class="max-w-60 select-text truncate px-2 py-1.5 font-mono" :class="{ 'italic text-muted-foreground': value === null }">{{ value === null ? "NULL" : limitDataGridCellDisplay(applyColumnFormatter(value, previewFormatters?.[i])) }}</td>
+              <td v-for="(value, i) in row" :key="i" class="max-w-60 select-text truncate px-2 py-1.5 font-mono" :class="{ 'italic text-muted-foreground': value === null }">{{ value === null ? "NULL" : limitDataGridCellDisplay(applyColumnFormatter(value, previewFormatters[i])) }}</td>
             </tr>
           </tbody>
         </table>

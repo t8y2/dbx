@@ -26,3 +26,17 @@ it("preserves default ports, IPv6 authorities, and legacy query strings", () => 
   expect(parseConnectionUrl("jdbc:db2://example.invalid/APP?currentSchema=DEMO")).toMatchObject({ database: "APP", urlParams: "currentSchema=DEMO" });
   expect(buildConnectionUrlCopy({ ...config, url_params: "" }, "jdbcUrl")).toBe(prefix.slice(0, -1));
 });
+
+it("keeps credential values literal when explicitly included and refuses ambiguous separators", () => {
+  const userConfig = { ...config, username: "reader", password: "a&b=%25+#" };
+  const url = buildConnectionUrlCopy(userConfig, "jdbcUrlWithCredentials")!;
+  expect(parseConnectionUrl(url)).toMatchObject({ username: userConfig.username, password: userConfig.password, urlParams: properties });
+  expect(buildConnectionUrlCopy(userConfig, "jdbcUrl")).toBe(prefix + properties);
+  expect(buildConnectionUrlCopy({ ...userConfig, password: "a;b" }, "jdbcUrlWithCredentials")).toBeNull();
+});
+
+it("never folds a literal colon or slash inside a certificate location into the database", () => {
+  const raw = "sslConnection=true;sslTrustStoreLocation=/tmp/sample:db.p12;currentSchema=REPORT;";
+  expect(parseConnectionUrl(prefix + raw)).toMatchObject({ database: "SAMPLE", urlParams: raw });
+  expect(parseConnectionUrl(prefix + "user=demo;password=test;")).toMatchObject({ username: "demo", password: "test", urlParams: "" });
+});

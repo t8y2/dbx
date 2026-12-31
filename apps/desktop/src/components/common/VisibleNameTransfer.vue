@@ -115,7 +115,7 @@ function move(side: Side, names: readonly string[]) {
         <div class="h-56 p-1">
           <RecycleScroller v-if="filtered[side].length" class="h-full" :items="filtered[side]" :item-size="32" :key-field="(name: string) => name" :buffer="320" :skip-hover="true">
             <template #default="{ item: name, active }">
-              <label v-if="active" class="flex h-8 min-w-0 items-center gap-2 rounded-sm px-2 hover:bg-accent" :data-visible-transfer-row="name" @dblclick.prevent="(side === 'available' || selection.has(name)) && move(side, [name])">
+              <label v-if="active" :key="name" class="flex h-8 min-w-0 items-center gap-2 rounded-sm px-2 hover:bg-accent" :data-visible-transfer-row="name" @dblclick.prevent="(side === 'available' || selection.has(name)) && move(side, [name])">
                 <input
                   type="checkbox"
                   class="h-3.5 w-3.5 shrink-0 accent-primary"

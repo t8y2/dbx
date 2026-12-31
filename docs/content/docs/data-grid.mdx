@@ -51,6 +51,14 @@ Results are editable only when DBX can identify the target table and has enough 
 
 Read-only cells can still open details, copy, and export. Check the data header or cell details for the reason a result cannot be edited.
 
+### Hidden row locators in PostgreSQL previews
+
+When you open a regular table without a primary key, the SQL preview may include `tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID"`. DBX reads this temporary locator as part of the query. No column is added to the table and its schema is unchanged.
+
+- `tableoid` identifies the table that stores the row. Different partitions can have the same `ctid`.
+- `ctid` gives the location of the current row version within that table.
+- `xmin` identifies the transaction that created this row version. DBX can check it together with the other two values when locating the original row.
+
 ## Editing, Inserting, and Deleting
 
 - **Edit a cell** by double-clicking or using the detail panel for long content
@@ -88,6 +96,12 @@ Review these details before saving:
 When production protection is active, saving still enters the shared production-write confirmation flow. See [Production and Write Safety](/en/docs/production-safety).
 
 <Callout type="warn">SQL preview is a final review point, not a change-approval system. Important production changes still need least-privilege accounts, backups, and team processes.</Callout>
+
+### When a PostgreSQL locator is stale
+
+If another session updates a row after you open the table, the old `ctid` and `xmin` may no longer identify it. The original predicate in the save preview can then match no rows. Keep a copy of your edits, reload the row, and compare the current database values before deciding whether to resubmit.
+
+Avoid using `__DBX_ROWID` as a lasting business identifier or removing the locator predicate to retry a write. Use a stable primary key when you need to refer to the same record across queries or sessions.
 
 ## Cell Details and Complex Value Preview
 

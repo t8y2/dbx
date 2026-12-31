@@ -230,7 +230,9 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
                 format!("'0x' || RAWTOHEX(DBMS_LOB.SUBSTR({quoted}, {prefix_size}, 1)) AS {quoted}"),
                 "B",
             ),
-            Some(DatabaseType::Oracle) => (format!("DBMS_LOB.SUBSTR({quoted}, {prefix_size}, 1) AS {quoted}"), "T"),
+            // Keep the text alias but distinguish Oracle LOB length units from
+            // byte lengths reported by other text preview implementations.
+            Some(DatabaseType::Oracle) => (format!("DBMS_LOB.SUBSTR({quoted}, {prefix_size}, 1) AS {quoted}"), "O"),
             _ => return None,
         };
         let marker = if database_type == Some(DatabaseType::Mysql) {

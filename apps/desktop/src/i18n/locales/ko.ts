@@ -7148,6 +7148,8 @@ export default withEnglishFallback({
     densityCompact: "좁게",
     densityStandard: "표준",
     densityComfortable: "넓게",
+    dataPreview: "데이터 미리 보기",
+    dataPreviewHint: "{table}의 처음 {count}개 행을 읽기 전용으로 표시합니다. 적용 전 구조 변경 사항은 제외됩니다.",
     columns: "컬럼",
     indexes: "인덱스",
     foreignKeys: "외래 키",

@@ -8054,6 +8054,8 @@ export default {
     densityCompact: "Compact",
     densityStandard: "Standard",
     densityComfortable: "Comfortable",
+    dataPreview: "Data preview",
+    dataPreviewHint: "Read-only preview of the first {count} rows of {table}, excluding pending schema changes.",
     columns: "Columns",
     indexes: "Indexes",
     foreignKeys: "Foreign Keys",

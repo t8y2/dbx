@@ -5636,6 +5636,8 @@ export default withEnglishFallback({
     densityCompact: "Sıkışık",
     densityStandard: "Standart",
     densityComfortable: "Ferah",
+    dataPreview: "Veri önizleme",
+    dataPreviewHint: "{table} tablosunun ilk {count} satırı salt okunur olarak gösterilir. Bekleyen yapı değişiklikleri dahil değildir.",
     columns: "Sütunlar",
     indexes: "Dizinler",
     foreignKeys: "Yabancı Anahtarlar",

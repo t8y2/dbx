@@ -8019,6 +8019,8 @@ export default withEnglishFallback({
     densityCompact: "紧凑",
     densityStandard: "标准",
     densityComfortable: "宽松",
+    dataPreview: "数据预览",
+    dataPreviewHint: "只读预览 {table} 的前 {count} 行，不含未提交的结构变更。",
     columns: "字段",
     indexes: "索引",
     foreignKeys: "外键",

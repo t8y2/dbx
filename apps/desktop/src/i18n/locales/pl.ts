@@ -6353,6 +6353,8 @@ export default withEnglishFallback({
     densityCompact: "Kompaktowy",
     densityStandard: "Standardowy",
     densityComfortable: "Wygodny",
+    dataPreview: "Podgląd danych",
+    dataPreviewHint: "Pierwsze {count} wierszy tabeli {table} tylko do odczytu, bez oczekujących zmian struktury.",
     columns: "Kolumny",
     indexes: "Indeksy",
     foreignKeys: "Klucze obce",

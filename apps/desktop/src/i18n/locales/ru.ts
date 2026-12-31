@@ -7636,6 +7636,8 @@ export default withEnglishFallback({
     densityCompact: "Компактная",
     densityStandard: "Стандартная",
     densityComfortable: "Просторная",
+    dataPreview: "Данные",
+    dataPreviewHint: "Первые {count} строк таблицы {table} только для чтения, без неприменённых изменений структуры.",
     columns: "Столбцы",
     indexes: "Индексы",
     foreignKeys: "Внешние ключи",

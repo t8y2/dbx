@@ -75,3 +75,19 @@ it.each([{ tablesOnly: true }, { includeOpenTabs: true }])("leaves other recent 
   expect(list.querySelector('input[type="checkbox"]')).toBeNull();
   expect(list.querySelector("[data-closed-database]")).toBeNull();
 });
+
+it("navigates from the focused grouping checkbox without changing the group mode", async () => {
+  const { list, store, reopen } = await mountRecent();
+  const toggle = list.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  toggle.focus();
+  toggle.click();
+  await nextTick();
+  expect(document.activeElement).toBe(toggle);
+  for (const key of ["ArrowDown", "Enter"]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    toggle.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(toggle.checked).toBe(true);
+  expect(reopen).toHaveBeenCalledExactlyOnceWith(store.closedTabsHistory[0]);
+});

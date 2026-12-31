@@ -159,7 +159,7 @@ function handleKeyDown(event: KeyboardEvent): void {
       <div class="flex items-center gap-3">
         <Input ref="inputRef" v-model="search" class="min-w-0 flex-1" :placeholder="searchLabel" :aria-label="searchLabel" @keydown="handleKeyDown" />
         <label v-if="closedOnly" class="flex shrink-0 items-center gap-1.5 text-xs">
-          <input v-model="groupByDatabase" type="checkbox" class="accent-primary" />
+          <input v-model="groupByDatabase" type="checkbox" class="accent-primary" @keydown="handleKeyDown" />
           {{ t("settings.tabGroupDatabase") }}
         </label>
       </div>

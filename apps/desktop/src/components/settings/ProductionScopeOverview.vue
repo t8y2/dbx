@@ -22,7 +22,7 @@ const scopes = computed(() => {
 });
 const visible = computed(() => {
   const term = search.value.trim().toLowerCase();
-  return term ? scopes.value.filter((row) => row.path.toLowerCase().includes(term) || row.names.some((name) => name.toLowerCase().includes(term))) : scopes.value;
+  return term ? scopes.value.filter((row) => row.whole || row.path.toLowerCase().includes(term) || row.names.some((name) => name.toLowerCase().includes(term))) : scopes.value;
 });
 </script>
 
@@ -33,6 +33,7 @@ const visible = computed(() => {
       <Input v-if="scopes.length" v-model="search" class="h-7 w-52 text-xs" :placeholder="t('history.scope.search')" :aria-label="t('history.scope.search')" />
     </div>
     <p class="text-xs text-muted-foreground">{{ t("production.explanation") }}</p>
+    <p v-if="search.trim() && visible.some((row) => row.whole)" class="text-xs text-muted-foreground" role="note">{{ t("production.wholeConnectionFilter") }}</p>
     <ul v-if="visible.length" class="max-h-48 divide-y overflow-y-auto rounded-md border bg-background text-xs">
       <li v-for="row in visible" :key="row.id" class="grid grid-cols-2 gap-3 break-words px-3 py-2">
         <span class="font-medium">{{ row.path }}</span>

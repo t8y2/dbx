@@ -7947,6 +7947,7 @@ export default withEnglishFallback({
     confirm: "Jalankan",
   },
   production: {
+    wholeConnectionFilter: "Koneksi yang dilindungi penuh selalu ditampilkan. Semua basis data atau ruang nama dilindungi tanpa memeriksa keberadaannya.",
     badgeScope: "Cakupan tampilan PROD",
     badgeScopeConnection: "Koneksi",
     badgeScopeDatabase: "Basis data / skema (default)",

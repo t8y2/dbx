@@ -7173,6 +7173,7 @@ export default withEnglishFallback({
     confirm: "Çalıştır",
   },
   production: {
+    wholeConnectionFilter: "Tam korumalı bağlantılar her zaman görünür. Tüm veritabanları veya ad alanları, varlıkları sorgulanmadan koruma kapsamındadır.",
     badgeScope: "PROD gösterim kapsamı",
     badgeScopeConnection: "Bağlantı",
     badgeScopeDatabase: "Veritabanı / şema (varsayılan)",

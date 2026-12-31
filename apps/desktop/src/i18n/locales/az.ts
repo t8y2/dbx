@@ -7276,6 +7276,7 @@ export default withEnglishFallback({
     confirm: "İcra et",
   },
   production: {
+    wholeConnectionFilter: "Tam qorunan bağlantılar həmişə göstərilir. Bütün verilənlər bazaları və ad sahələri qorunur, mövcudluqları yoxlanılmır.",
     badgeScope: "PROD nişanının göstərilmə əhatəsi",
     badgeScopeConnection: "Bağlantı",
     badgeScopeDatabase: "Verilənlər bazası / sxem (standart)",

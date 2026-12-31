@@ -14289,6 +14289,7 @@ export default withEnglishFallback({
     presetSchemaDesc: "Definición del schema actual del tema",
   },
   production: {
+    wholeConnectionFilter: "Las conexiones protegidas por completo siempre se muestran. Cubren todas sus bases de datos o espacios de nombres sin comprobar su existencia.",
     badgeScope: "Alcance visual de PROD",
     badgeScopeConnection: "Conexión",
     badgeScopeDatabase: "Base de datos / esquema (predeterminado)",

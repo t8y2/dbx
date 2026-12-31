@@ -10343,6 +10343,7 @@ export default withEnglishFallback({
     confirm: "เรียกใช้",
   },
   production: {
+    wholeConnectionFilter: "แสดงการเชื่อมต่อที่ป้องกันทั้งหมดเสมอ ครอบคลุมทุกฐานข้อมูลหรือเนมสเปซโดยไม่ตรวจสอบการมีอยู่",
     title: "Environment Production",
     connection: "การเชื่อมต่อ Production",
     enable: "เปิดใช้มาตรการป้องกัน Production",

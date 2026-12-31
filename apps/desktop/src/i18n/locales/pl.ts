@@ -7975,6 +7975,7 @@ export default withEnglishFallback({
     confirm: "Wykonaj",
   },
   production: {
+    wholeConnectionFilter: "W pełni chronione połączenia są zawsze widoczne. Ochrona obejmuje wszystkie bazy lub przestrzenie nazw bez sprawdzania ich istnienia.",
     title: "Aktualizacja zabezpieczeń danych",
     connection: "Połączenie produkcyjne",
     enable: "Włącz zabezpieczenia produkcyjne",

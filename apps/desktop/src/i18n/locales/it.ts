@@ -10203,6 +10203,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Standard (240px)",
     tabMaxWidthWide: "Ampio (320px)",
     iconTheme: "Stile icona e logo",
+    mainWindowTitle: "Titolo della finestra principale (lasciare vuoto per usare DBX)",
     iconThemeDefault: "Predefinito",
     iconThemeDefaultDescription: "Utilizza l'icona colorata dell'app DBX.",
     iconThemeBlack: "Nero",
@@ -12015,7 +12016,6 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "In DuckDB, espandi i riferimenti $name tramite dichiarazioni di variabili inline.",
     dataGridAutoLoadTableText: "Carica automaticamente il testo completo della pagina corrente",
     dataGridAutoLoadTableTextDescription: "Quando si sfogliano i dati della tabella, carica automaticamente il contenuto completo del testo lungo della pagina corrente. Con pagine grandi, i tempi di caricamento e l'utilizzo di memoria potrebbero aumentare.",
-    mainWindowTitle: "Titolo della finestra principale (lasciare vuoto per usare DBX)",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

@@ -77,7 +77,7 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     host = document.createElement("div");
     document.body.append(host);
     app = createApp(EditorToolbar, {
-      activeTab: { id: "tab-1", title: "SQL", connectionId: "conn-1", database: "db", sql: "SELECT :size;", mode: "query", isExecuting: false, isCancelling: false, isExplaining: false },
+      activeTab: { id: "tab-1", title: "SQL", connectionId: "conn-1", database: "db", sql: "@set tenant = 42;\nSELECT @tenant, :size;", mode: "query", isExecuting: false, isCancelling: false, isExplaining: false },
       activeConnection: connectionStore.getConfig("conn-1"),
       hasExecutableSql: true,
       executableSqlMayContainDml: false,
@@ -101,6 +101,8 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await nextTick();
     const form = input.closest("form")!;
+    expect(form.querySelectorAll("input[data-form-type=other]")).toHaveLength(1);
+    expect(form.querySelector("pre")?.textContent).toContain("SELECT 42,");
     expect(form.querySelector("pre")?.textContent).toContain("round_trip");
     expect(form.querySelector("button[type=submit]")?.textContent).toBe("common.save");
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));

@@ -69,6 +69,7 @@ import { objectSourceExportFileName, resolveObjectSourceTabTarget } from "@/lib/
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
+import { sqlVariableExpander } from "@/lib/sql/sqlVariables";
 import { extractSqlParameterDescriptors } from "@/lib/sql/sqlParameters";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -612,7 +613,7 @@ function currentParameterDraft() {
   const settings = settingsStore.editorSettings;
   const enabledSyntaxes = enabledSqlParameterSyntaxes(resolveSqlVariableSyntaxToggles(settings.sqlVariableSyntaxOverrides, type, settings.sqlVariableSubstitutionEnabled, compatibilityMode));
   const databaseType = kingbaseSqlDatabaseType(connection) ?? type;
-  const sql = tab.sql;
+  const sql = sqlVariableExpander(settings, connection?.db_type, databaseType)(tab.sql);
   const parameters = extractSqlParameterDescriptors(sql, { databaseType, compatibilityMode, enabledSyntaxes });
   return { sql, parameters, databaseType, enabledSyntaxes };
 }

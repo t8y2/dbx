@@ -164,6 +164,58 @@ async fn live_mysql_browser_selects_the_database_for_mysql_ads_metadata() {
 }
 
 #[tokio::test]
+#[ignore = "requires a MySQL ADMIN-only default connection and DBX_LIVE_MYSQL_DATABASE with a nonempty orders table"]
+async fn live_mysql_browser_remembers_an_admin_only_pool_without_a_version() {
+    use dbx_core::query::{execute_multi_core_with_options, QueryExecutionOptions};
+    use dbx_core::schema::{get_columns_core, list_databases_core, list_tables_core, metadata_batch};
+
+    let database = std::env::var("DBX_LIVE_MYSQL_DATABASE").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = AppState::new(storage);
+    let id = "admin-only";
+    let mut config = live_mysql_config(id, "");
+    config.database = None;
+    config.database_info = None;
+    config.read_only = true;
+    state.configs.write().await.insert(id.into(), config);
+
+    let databases = Box::pin(list_databases_core(&state, id)).await.unwrap();
+    assert!(databases.iter().any(|db| db.name == database));
+    let tables = Box::pin(list_tables_core(&state, id, &database, "", None, None, None, None, None)).await.unwrap();
+    assert!(tables.iter().any(|table| table.name == "orders"));
+    let columns = Box::pin(get_columns_core(&state, id, &database, "", "orders")).await.unwrap();
+    assert!(columns.iter().any(|column| column.name == "id"));
+
+    let request = metadata_batch::Request {
+        connection_id: id.into(),
+        database: database.clone(),
+        tables: vec![metadata_batch::Table { schema: database.clone(), name: "orders".into() }],
+        columns_and_indexes_only: true,
+    };
+    let metadata = Box::pin(metadata_batch::load(&state, request)).await.unwrap();
+    assert!(metadata[0].columns.iter().any(|column| column.name == "id"));
+    assert!(!metadata[0].indexes.is_empty());
+
+    let page = Box::pin(execute_multi_core_with_options(
+        &state,
+        id,
+        &database,
+        "SELECT * FROM `orders` LIMIT 1",
+        None,
+        None,
+        QueryExecutionOptions { max_result_bytes: Some(1024 * 1024), ..Default::default() },
+    ))
+    .await
+    .unwrap();
+    assert_eq!(page[0].rows.len(), 1);
+    assert_eq!(page[0].columns[0], "id");
+    assert!(state.configs.read().await[id].database_info.is_none());
+    assert!(state.connection_pools_snapshot().await.contains_key(&format!("{id}:{database}")));
+    state.remove_connection_pools(id).await;
+}
+
+#[tokio::test]
 #[ignore = "requires DBX_LIVE_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE pointing at a writable MySQL 8 server"]
 async fn live_mysql_object_statistics_refresh_after_writes() {
     let database = std::env::var("DBX_LIVE_MYSQL_DATABASE").expect("DBX_LIVE_MYSQL_DATABASE");

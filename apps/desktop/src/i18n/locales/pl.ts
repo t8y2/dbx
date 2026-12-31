@@ -9947,7 +9947,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Prawo",
     webLogoPositionHidden: "Ukryte",
     windowControlsStyle: "Styl przycisków okna",
-    windowControlsStyleDescription: "Wybierz styl przycisków minimalizacji, maksymalizacji i zamykania w prawym górnym rogu.",
+    windowControlsStyleDescription: "Wybierz styl przycisków minimalizacji, maksymalizacji i zamykania.",
     windowControlsStyleNative: "Domyślny systemowy",
     windowControlsStyleTrafficLights: "Światła drogowe",
     exclusiveRightSidebarPanels: "Pokazuj tylko jeden prawy panel boczny naraz",

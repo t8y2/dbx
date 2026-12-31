@@ -10521,7 +10521,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "右側",
     webLogoPositionHidden: "非表示",
     windowControlsStyle: "ウィンドウ操作ボタンのスタイル",
-    windowControlsStyleDescription: "右上の最小化・最大化・閉じるボタンの表示スタイルを選択します。",
+    windowControlsStyleDescription: "最小化・最大化・閉じるボタンの表示スタイルを選択します。",
     windowControlsStyleNative: "システム既定",
     windowControlsStyleTrafficLights: "信号機スタイル",
     exclusiveRightSidebarPanels: "右サイドバーのパネルを一度に1つだけ表示",

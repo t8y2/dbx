@@ -8775,7 +8775,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Sağ",
     webLogoPositionHidden: "Gizli",
     windowControlsStyle: "Pəncərə idarəetmə düymələri üslubu",
-    windowControlsStyleDescription: "Yuxarı sağ küncdəki kiçilt, böyüt və bağla düymələrinin üslubunu seçin.",
+    windowControlsStyleDescription: "Kiçilt, böyüt və bağla düymələrinin üslubunu seçin.",
     windowControlsStyleNative: "Sistem standartı",
     windowControlsStyleTrafficLights: "İşıqfor",
     exclusiveRightSidebarPanels: "Sağ yan paneldə eyni anda bir panel göstər",

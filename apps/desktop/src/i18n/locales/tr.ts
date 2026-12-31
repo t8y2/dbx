@@ -8661,7 +8661,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Sağ",
     webLogoPositionHidden: "Gizli",
     windowControlsStyle: "Pencere kontrol düğmeleri stili",
-    windowControlsStyleDescription: "Sağ üst köşedeki simge durumuna küçült, büyüt ve kapat düğmelerinin stilini seçin.",
+    windowControlsStyleDescription: "Simge durumuna küçült, büyüt ve kapat düğmelerinin stilini seçin.",
     windowControlsStyleNative: "Sistem varsayılanı",
     windowControlsStyleTrafficLights: "Trafik ışıkları",
     exclusiveRightSidebarPanels: "Aynı anda tek bir sağ kenar paneli göster",

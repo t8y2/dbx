@@ -45,6 +45,7 @@ import ExportProgressPopover from "@/components/export/ExportProgressPopover.vue
 import ToolbarUpdateIcon from "@/components/layout/ToolbarUpdateIcon.vue";
 import PluginShortcutToolbar from "@/components/plugins/PluginShortcutToolbar.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
+import { useWindowButtonLayout } from "@/composables/useWindowButtonLayout";
 import { MAC_TRAFFIC_LIGHT_X, macTrafficLightInsetPaddingForScale, shouldReserveMacTrafficLightInset, useWindowControls } from "@/composables/useWindowControls";
 import { useToast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -148,6 +149,7 @@ watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
+const windowButtonLayout = useWindowButtonLayout();
 const useWindowsToolbarDrag = isDesktop && isWindows();
 const nativeToolbarDragRegion = useWindowsToolbarDrag ? undefined : "";
 const workspaceWindowLabels = computed(() => [...new Set([props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)])].filter((label): label is string => !!label));
@@ -993,6 +995,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     @lostpointercapture="clearToolbarDrag"
     @dblclick="onToolbarDblClick"
   >
+    <WindowControls v-if="showControls && windowButtonLayout.left.length" :buttons="windowButtonLayout.left" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
     <a
       v-if="!isDesktop && webLogoPosition === 'left'"
       href="https://dbxio.com"
@@ -1366,7 +1369,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </Tooltip></template
     >
 
-    <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+    <WindowControls v-if="showControls && windowButtonLayout.right.length" :buttons="windowButtonLayout.right" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>

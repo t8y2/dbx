@@ -64,7 +64,7 @@ const rows = computed(() => {
     })
     .filter((row) => {
       if (!needle) return true;
-      const fields = [row.title, row.connection, row.scope, row.preview, closedOnly.value && row.entry.tab.catalog];
+      const fields = [row.title, row.connection, row.scope, row.preview, closedOnly.value ? row.entry.tab.catalog : undefined];
       return props.tablesOnly ? fields.some((value) => value && matchesIdentifierSearch(value, needle)) : fields.some((value) => value?.toLocaleLowerCase().includes(needle));
     });
   if (!closedOnly.value || !groupByDatabase.value) return matches;

@@ -158,3 +158,30 @@ it("recalculates the row budget after later columns widen every earlier row", as
   expect(document.body.textContent).toContain(i18n.global.t("tabs.compareResultsCellLimit", { count: 500000, rows: 1000 }));
   expect(a.result.rows).toHaveLength(2000);
 });
+
+it("does not render pending or stale raw data while the mask changes", async () => {
+  const button = await mount([item(0, { rows: [["sample-east"]] }), item(1, { rows: [["sample-west"]] })], "mysql");
+  const settings = useSettingsStore();
+  const key = buildColumnFormatterKey({ connectionId: "primary", database: "sales", tableName: "users", column: "id" });
+  settings.editorSettings.columnFormatters = { [key]: { kind: "mask", prefix: 1, suffix: 0 } };
+  const lookup = Promise.withResolvers<undefined>();
+  const metadata = vi
+    .spyOn(useQueryStore(), "resolveResultMetadataForBatch")
+    .mockImplementationOnce(() => lookup.promise)
+    .mockResolvedValue({ queryDisplaySourceColumns: [{ sourceKey: "u", sourceColumn: "id", tableName: "users" }] });
+  button!.click();
+  await nextTick();
+  expect(grid).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="status"]')).toBeTruthy();
+  button!.click();
+  await nextTick();
+  lookup.resolve(undefined);
+  await lookup.promise;
+  await nextTick();
+  expect(grid).not.toHaveBeenCalled();
+  settings.editorSettings.columnFormatters = { [key]: { kind: "mask", prefix: 0, suffix: 1 } };
+  button!.click();
+  await vi.waitFor(() => expect(grid).toHaveBeenCalledOnce());
+  expect(metadata).toHaveBeenCalledTimes(3);
+  expect(grid.mock.calls[0]![0].result.rows[0][1]).toBe("**********t");
+});

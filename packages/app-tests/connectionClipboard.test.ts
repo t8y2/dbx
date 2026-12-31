@@ -267,3 +267,29 @@ test("saves the copied group and configs in layout order and stops on a failed s
     await vi.waitFor(() => assert.deepEqual(layouts.at(-1), JSON.parse(JSON.stringify(store.sidebarLayout))));
   });
 });
+
+test("a failed first save removes only the empty clone and preserves concurrent subgroup edits", async () => {
+  for (const addChild of [false, true]) {
+    const layout: SidebarLayout = {
+      groups: [{ id: "src", name: "Service", collapsed: false }],
+      order: [{ type: "group", id: "src", children: [{ type: "connection", id: "a" }] }],
+    };
+    await withConnectionStore([conn("a", "A")], layout, async (store) => {
+      const request = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        if (String(input) !== "/api/connection/save") return request(input, init);
+        const clone = store.sidebarLayout.groups.find((group) => group.id !== "src")!;
+        if (addChild) store.createConnectionGroup("New subgroup", clone.id);
+        return new Response("save failed", { status: 500 });
+      };
+      await assert.rejects(store.cloneConnectionGroup("src"));
+      assert.deepEqual(store.connectionIdsInGroups(["src"]), ["a"]);
+      assert.equal(store.connections.length, 1);
+      assert.deepEqual(
+        store.sidebarLayout.groups.map((group) => group.name),
+        addChild ? ["Service", "Service (Copy)", "New subgroup"] : ["Service"],
+      );
+      if (addChild) assert.equal(store.parentGroupIdForSidebarEntry(store.sidebarLayout.groups[2].id), store.sidebarLayout.groups[1].id);
+    });
+  }
+});

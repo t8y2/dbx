@@ -68,7 +68,7 @@ describe("native dump table selection", () => {
     expect(sidebarDumpSource(table, [table, second], ["t2", "t"])).toEqual({ connectionId: "a", database: "SALES", tables: ["SALES.ORDERS", "SALES.ITEMS"] });
     expect(sidebarDumpSource(table, [table, second], ["t2"])).toEqual({ connectionId: "a", database: "SALES", tables: ["SALES.ORDERS"] });
   });
-  it.each([{ schema: "ARCHIVE" }, { connectionId: "b" }, { database: "other" }, { catalog: "other" }, { type: "view" as const }, { label: "A,B" }, { label: "A.B" }, { label: "A\nB" }])("rejects ambiguous selections %o", (change) => {
+  it.each([{ schema: "ARCHIVE" }, { connectionId: "b" }, { database: "other" }, { catalog: "other" }, { type: "view" as const }, { label: "MixedCase" }, { label: "A,B" }, { label: "A.B" }, { label: "A\nB" }])("rejects ambiguous selections %o", (change) => {
     expect(sidebarDumpSource(table, [table, { ...second, ...change }], ["t", "t2"])).toBeUndefined();
   });
   it("does not turn an incomplete multi-selection into a single-table job", () => {

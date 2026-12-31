@@ -466,45 +466,6 @@ describe("connectionStore completion persistence", () => {
     expect(restarted.lookupLocalCompletionTables(config.id, "app", "use").map((table) => table.name)).toEqual(["users"]);
   });
 
-  it.each(["database", "connection", "DDL"])("reloads tables and columns after %s invalidation but reuses snapshots after reconnect", async (scope) => {
-    const { store, config } = await storeWithConnection();
-    const { id } = config;
-    const service = store.schemaIntrospection;
-    const prefix = introspectionCachePrefix(id, "app");
-    const sibling = introspectionCachePrefix(id, "app2") + "snapshot";
-    const unrelated = introspectionCachePrefix(id + "-other", "app") + "snapshot";
-    persisted.set(sibling, {});
-    persisted.set(unrelated, {});
-    listTables.mockResolvedValue([{ name: "users", table_type: "BASE TABLE" }]);
-    backend.executeQuery.mockResolvedValue({ rows: [["users", "old_name", "text", "YES", 1]] });
-    await service.warm(id, "app");
-    await vi.waitFor(() => expect([...persisted.keys()].some((key) => key.startsWith(prefix))).toBe(true));
-
-    store.connectedIds.delete(id);
-    store.invalidateCompletionCache(id, undefined, { preservePersisted: true });
-    store.connectedIds.add(id);
-    await service.warm(id, "app");
-    expect(service.lookup(id, "app")?.columns.get("users")?.[0]?.name).toBe("old_name");
-    expect(listTables).toHaveBeenCalledOnce();
-
-    listTables.mockResolvedValue([
-      { name: "users", table_type: "BASE TABLE" },
-      { name: "orders", table_type: "BASE TABLE" },
-    ]);
-    backend.executeQuery.mockResolvedValue({ rows: [["users", "new_name", "text", "YES", 1]] });
-    if (scope === "DDL") {
-      await refreshMetadataAfterSqlExecution(store, id, "app", "ALTER TABLE users RENAME COLUMN old_name TO new_name", undefined, { refreshTree: false, databaseType: "mysql" });
-    } else {
-      store.invalidateCompletionCache(id, scope === "database" ? "app" : undefined);
-    }
-    await service.warm(id, "app");
-    expect(service.lookup(id, "app")?.tables.map((table) => table.name)).toEqual(["users", "orders"]);
-    expect(service.lookup(id, "app")?.columns.get("users")?.[0]?.name).toBe("new_name");
-    await vi.waitFor(() => expect([...persisted.entries()].find(([key]) => key.startsWith(prefix))?.[1]).toMatchObject({ columns: [{ name: "new_name" }] }));
-    expect(persisted.has(sibling)).toBe(scope !== "connection");
-    expect(persisted.has(unrelated)).toBe(true);
-  });
-
   it("deletes persisted metadata on a real invalidation but keeps it across disconnect", async () => {
     const { store, config, fingerprint } = await storeWithConnection();
     persisted.set(completionTablesCacheKey(config.id, "app"), { version: 1, capturedAt: Date.now(), connectionFingerprint: fingerprint, complete: true, tables: [{ name: "users" }] });
@@ -645,5 +606,44 @@ describe("connectionStore completion persistence", () => {
     await vi.waitFor(() => expect(mongoListIndexSpecs).toHaveBeenCalledTimes(1));
     await store.listMongoCompletionIndexes(config.id, "app", "users");
     await vi.waitFor(() => expect(mongoListIndexSpecs).toHaveBeenCalledTimes(2), { timeout: 250 });
+  });
+
+  it.each(["database", "connection", "DDL"])("reloads tables and columns after %s invalidation but reuses snapshots after reconnect", async (scope) => {
+    const { store, config } = await storeWithConnection();
+    const { id } = config;
+    const service = store.schemaIntrospection;
+    const prefix = introspectionCachePrefix(id, "app");
+    const sibling = introspectionCachePrefix(id, "app2") + "snapshot";
+    const unrelated = introspectionCachePrefix(id + "-other", "app") + "snapshot";
+    persisted.set(sibling, {});
+    persisted.set(unrelated, {});
+    listTables.mockResolvedValue([{ name: "users", table_type: "BASE TABLE" }]);
+    backend.executeQuery.mockResolvedValue({ rows: [["users", "old_name", "text", "YES", 1]] });
+    await service.warm(id, "app");
+    await vi.waitFor(() => expect([...persisted.keys()].some((key) => key.startsWith(prefix))).toBe(true));
+
+    store.connectedIds.delete(id);
+    store.invalidateCompletionCache(id, undefined, { preservePersisted: true });
+    store.connectedIds.add(id);
+    await service.warm(id, "app");
+    expect(service.lookup(id, "app")?.columns.get("users")?.[0]?.name).toBe("old_name");
+    expect(listTables).toHaveBeenCalledOnce();
+
+    listTables.mockResolvedValue([
+      { name: "users", table_type: "BASE TABLE" },
+      { name: "orders", table_type: "BASE TABLE" },
+    ]);
+    backend.executeQuery.mockResolvedValue({ rows: [["users", "new_name", "text", "YES", 1]] });
+    if (scope === "DDL") {
+      await refreshMetadataAfterSqlExecution(store, id, "app", "ALTER TABLE users RENAME COLUMN old_name TO new_name", undefined, { refreshTree: false, databaseType: "mysql" });
+    } else {
+      store.invalidateCompletionCache(id, scope === "database" ? "app" : undefined);
+    }
+    await service.warm(id, "app");
+    expect(service.lookup(id, "app")?.tables.map((table) => table.name)).toEqual(["users", "orders"]);
+    expect(service.lookup(id, "app")?.columns.get("users")?.[0]?.name).toBe("new_name");
+    await vi.waitFor(() => expect([...persisted.entries()].find(([key]) => key.startsWith(prefix))?.[1]).toMatchObject({ columns: [{ name: "new_name" }] }));
+    expect(persisted.has(sibling)).toBe(scope !== "connection");
+    expect(persisted.has(unrelated)).toBe(true);
   });
 });

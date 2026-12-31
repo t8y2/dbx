@@ -3064,7 +3064,7 @@ export default withEnglishFallback({
     batchCopyUnsupportedResult: "{name}：无法确认安全的单表 INSERT 映射，或存在未加载的完整单元格值。本次未复制。",
     batchResultsChanged: "生成期间结果已变更，本次未复制，请重新选择结果集。",
     compareSelectedResults: "对比所选结果",
-    compareSelectAtLeastTwo: "请至少选择 2 个结果集进行对比",
+    compareSelectAtLeastTwo: "请至少选择 2 个可对比的结果集进行对比",
     compareResultsTitle: "结果集对比",
     compareResultsLoadedOnly: "仅显示已加载的行。",
     batchResultActions: "批量操作",

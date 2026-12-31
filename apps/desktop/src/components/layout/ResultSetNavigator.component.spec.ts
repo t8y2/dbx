@@ -146,7 +146,7 @@ it("groups footer actions, drops duplicate select-all/clear and explains why com
     expect(footer.querySelector('input[type="checkbox"]')).toBeNull();
 
     const compareButton = footerButtons.find((button) => button.textContent?.trim() === "对比所选结果")!;
-    // The disabled button is pointer-events-none, so the hover reason must sit on its wrapper.
+    // The disabled button is pointer-events-none, so the tooltip hangs off a hoverable wrapper.
     const compareWrapper = compareButton.parentElement!;
     expect(compareWrapper.tagName).toBe("SPAN");
     expect(compareButton.disabled).toBe(false);
@@ -155,11 +155,13 @@ it("groups footer actions, drops duplicate select-all/clear and explains why com
     checks[3]!.click();
     await nextTick();
     expect(compareButton.disabled).toBe(true);
-    expect(compareWrapper.title).toBe("请至少选择 2 个结果集进行对比");
+    vi.spyOn(compareWrapper, "matches").mockImplementation((selector) => selector === ":hover");
+    compareWrapper.parentElement!.dispatchEvent(new MouseEvent("mouseenter"));
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("请至少选择 2 个可对比的结果集"));
     checks[2]!.click();
     await nextTick();
     expect(compareButton.disabled).toBe(false);
-    expect(compareWrapper.title).toBe("");
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')).toBeNull());
     compareButton.click();
     expect(onCompare).toHaveBeenCalledWith([items[0], items[1]]);
     await vi.waitFor(() => expect(document.querySelector('[data-slot="popover-content"]')).toBeNull());

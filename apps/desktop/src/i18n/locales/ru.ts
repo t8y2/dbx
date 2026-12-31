@@ -2919,7 +2919,7 @@ export default withEnglishFallback({
     recentTableClosed: "Недавно закрытые",
     recentTabsTitle: "Недавние вкладки",
     compareSelectedResults: "Сравнить выбранные результаты",
-    compareSelectAtLeastTwo: "Выберите как минимум 2 набора результатов для сравнения",
+    compareSelectAtLeastTwo: "Выберите как минимум 2 сопоставимых набора результатов для сравнения",
     compareResultsTitle: "Сравнение наборов результатов",
     compareResultsLoadedOnly: "Отображаются только загруженные строки.",
   },

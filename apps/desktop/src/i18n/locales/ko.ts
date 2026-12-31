@@ -2830,7 +2830,7 @@ export default withEnglishFallback({
     recentTableClosed: "최근에 닫음",
     recentTabsTitle: "최근 탭",
     compareSelectedResults: "선택한 결과 비교",
-    compareSelectAtLeastTwo: "비교하려면 결과 세트를 2개 이상 선택하세요",
+    compareSelectAtLeastTwo: "비교하려면 비교 가능한 결과 세트를 2개 이상 선택하세요",
     compareResultsTitle: "결과 집합 비교",
     compareResultsLoadedOnly: "로드된 행만 표시합니다.",
   },

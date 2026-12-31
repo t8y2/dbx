@@ -314,13 +314,15 @@ watch(
           </DropdownMenu>
           <div class="flex items-center gap-1.5">
             <!-- The shared Button is pointer-events-none while disabled, so the reason tooltip
-                 must live on a wrapper that still receives hover. -->
-            <span v-if="canCompare" class="inline-flex" :title="compareDisabledReason">
-              <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="busy || selectedSheets.length < 2" @click="compareSelected">
-                <Columns2 class="size-3.5" />
-                {{ t("tabs.compareSelectedResults") }}
-              </Button>
-            </span>
+                 hangs off a wrapper span that still receives hover. -->
+            <LightTooltip v-if="canCompare" :text="compareDisabledReason ?? ''" :disabled="!compareDisabledReason" :delay="150" :close-delay="0" nowrap>
+              <span class="inline-flex">
+                <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="busy || selectedSheets.length < 2" @click="compareSelected">
+                  <Columns2 class="size-3.5" />
+                  {{ t("tabs.compareSelectedResults") }}
+                </Button>
+              </span>
+            </LightTooltip>
             <Button size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="!canExportXlsx || busy || selectedSheets.length === 0" @click="emitBatch('exportXlsx')">
               <Download class="size-3.5" />
               {{ t("tabs.exportSelectedResultsXlsx") }}

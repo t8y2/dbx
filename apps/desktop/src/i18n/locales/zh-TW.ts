@@ -2817,7 +2817,7 @@ export default withEnglishFallback({
     batchCopyUnsupportedResult: "{name}：無法確認安全的單表 INSERT 對應，或尚未載入完整的儲存格值。未複製任何內容。",
     batchResultsChanged: "產生期間結果已變更。未複製任何內容；請重新選取結果。",
     compareSelectedResults: "比較選取的結果",
-    compareSelectAtLeastTwo: "請至少選擇 2 個結果集進行對比",
+    compareSelectAtLeastTwo: "請至少選擇 2 個可對比的結果集進行對比",
     compareResultsTitle: "結果集比較",
     compareResultsLoadedOnly: "僅顯示已載入的資料列。",
     batchResultActions: "批次操作",

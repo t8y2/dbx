@@ -2909,7 +2909,7 @@ export default withEnglishFallback({
     recentTableClosed: "Chiusa di recente",
     recentTabsTitle: "Schede recenti",
     compareSelectedResults: "Confronta risultati selezionati",
-    compareSelectAtLeastTwo: "Seleziona almeno 2 set di risultati da confrontare",
+    compareSelectAtLeastTwo: "Seleziona almeno 2 set di risultati confrontabili da confrontare",
     compareResultsTitle: "Confronto set di risultati",
     compareResultsLoadedOnly: "Mostra solo le righe caricate.",
   },

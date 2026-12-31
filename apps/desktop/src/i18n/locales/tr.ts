@@ -2250,7 +2250,7 @@ export default withEnglishFallback({
     settingsSaveFailed: "Sekme ayarları kaydedilemedi: {message}",
     recentTabsTitle: "Son Sekmeler",
     compareSelectedResults: "Seçili sonuçları karşılaştır",
-    compareSelectAtLeastTwo: "Karşılaştırmak için en az 2 sonuç kümesi seçin",
+    compareSelectAtLeastTwo: "Karşılaştırmak için en az 2 karşılaştırılabilir sonuç kümesi seçin",
     copyResultSql: "Kopyala",
     compareResultsTitle: "Sonuç Kümesi Karşılaştırması",
     compareResultsLoadedOnly: "Yalnızca yüklenen satırlar gösterilir.",

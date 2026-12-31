@@ -3183,7 +3183,7 @@ export default withEnglishFallback({
     recentTableClosed: "最近閉じた",
     recentTabsTitle: "最近のタブ",
     compareSelectedResults: "選択した結果を比較",
-    compareSelectAtLeastTwo: "比較するには 2 つ以上の結果セットを選択してください",
+    compareSelectAtLeastTwo: "比較するには、比較可能な結果セットを 2 つ以上選択してください",
     compareResultsTitle: "結果セットの比較",
     compareResultsLoadedOnly: "読み込み済みの行のみを表示します。",
   },

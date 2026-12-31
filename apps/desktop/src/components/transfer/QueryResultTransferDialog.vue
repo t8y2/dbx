@@ -460,35 +460,37 @@ async function transfer() {
       }
       batch.length = 0;
     };
-    if (!target.createTable && target.config.db_type === "mysql" && target.databaseType === "mysql" && fullResult.rows.length > TABLE_DATA_EXPORT_PAGE_SIZE && isTauriRuntime() && !target.config.transport_layers?.some((layer) => layer.type === "http_tunnel")) {
-      checkCancelled();
-      writeSession = await api.beginManualTransaction(target.config.id, target.database);
-      await writeBatch(writeSession, statements);
-    }
-
+    const canStream = !target.createTable && target.config.db_type === "mysql" && target.databaseType === "mysql" && isTauriRuntime() && !target.config.transport_layers?.some((layer) => layer.type === "http_tunnel");
+    const maxBatchBytes = 512 * 1024;
+    let totalBytes = 0;
     const encoder = new TextEncoder();
     const inserts: string[] = [];
     const buildInserts = (values: string[]) => (target.config.driver_profile === "sqlserver-legacy" ? values.flatMap((value) => queryResultTransferInsertSql(table, columns, [value], target.databaseType)) : queryResultTransferInsertSql(table, columns, values, target.databaseType, overrideIdentity));
     for (let offset = 0; offset < fullResult.rows.length; offset += 200) {
       checkCancelled();
       const rows = fullResult.rows.slice(offset, offset + 200);
-      const values = rows.map((row) => {
+      // Split large batches down to a single row before rejecting oversized values.
+      let batch: string[] = [];
+      let bytes = 0;
+      for (const row of rows) {
         if (row.length !== fullResult.columns.length) throw new Error(t("grid.exportDatabaseIncomplete"));
         const literals = writableIndexes.map(({ column, index }, columnIndex) => {
           const literal = queryResultTransferSqlLiteral(row[index], target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
           if (literal === undefined) throw new Error(t("grid.exportDatabaseValueUnsupported", { column }));
           return literal;
         });
-        return `(${literals.join(", ")})`;
-      });
-      // Split large batches down to a single row before rejecting oversized values.
-      let batch: string[] = [];
-      let bytes = 0;
-      for (const value of values) {
+        const value = `(${literals.join(", ")})`;
         const length = encoder.encode(value).length;
-        if (length > 512 * 1024) throw new Error(t("grid.exportDatabaseBatchTooLarge"));
-        if (bytes + length > 512 * 1024) {
+        if (length > maxBatchBytes) throw new Error(t("grid.exportDatabaseBatchTooLarge"));
+        totalBytes += length;
+        if (canStream && !writeSession && (fullResult.rows.length > TABLE_DATA_EXPORT_PAGE_SIZE || totalBytes > maxBatchBytes)) {
+          checkCancelled();
+          writeSession = await api.beginManualTransaction(target.config.id, target.database);
+          await writeBatch(writeSession, statements);
+        }
+        if (bytes + length > maxBatchBytes) {
           inserts.push(...buildInserts(batch));
+          if (writeSession) await writeBatch(writeSession, inserts);
           batch = [];
           bytes = 0;
         }

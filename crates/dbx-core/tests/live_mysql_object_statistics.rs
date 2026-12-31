@@ -107,6 +107,55 @@ async fn live_mysql_browser_reuses_the_connection_pool_across_databases() {
 }
 
 #[tokio::test]
+#[ignore = "需要 DBX_LIVE_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE 指向可读取的 MySQL 8 测试库"]
+async fn live_mysql_browser_selects_the_database_for_mysql_ads_metadata() {
+    use dbx_core::connection::PoolKind;
+    use dbx_core::models::connection::DatabaseConnectionInfo;
+    use dbx_core::schema::{list_databases_core, list_objects_core_with_loading_options};
+    use mysql_async::prelude::Queryable;
+
+    let database = std::env::var("DBX_LIVE_MYSQL_DATABASE").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = AppState::new(storage);
+    let id = "ads-browser";
+    let mut config = live_mysql_config(id, &database);
+    config.read_only = true;
+    config.database_info =
+        Some(DatabaseConnectionInfo { product_version: Some("5.1.31-mysql-ads".into()), ..Default::default() });
+    state.configs.write().await.insert(id.into(), config);
+    list_databases_core(&state, id).await.unwrap();
+
+    let types = ["TABLE".to_string()];
+    list_objects_core_with_loading_options(
+        &state,
+        id,
+        &database,
+        "",
+        None,
+        None,
+        None,
+        Some(&types),
+        None,
+        &Default::default(),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    let pools = state.connection_pools_snapshot().await;
+    assert!(pools.contains_key(id));
+    let Some(PoolKind::Mysql(pool, _)) = pools.get(&format!("{id}:{database}")) else {
+        panic!("mysql-ads 的表列表需要使用目标库连接");
+    };
+    let mut conn = pool.get_conn().await.unwrap();
+    let current: Option<String> = conn.query_first("SELECT DATABASE()").await.unwrap().unwrap();
+    assert_eq!(current.as_deref(), Some(database.as_str()));
+    drop(conn);
+    state.remove_connection_pools(id).await;
+}
+
+#[tokio::test]
 #[ignore = "requires DBX_LIVE_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE pointing at a writable MySQL 8 server"]
 async fn live_mysql_object_statistics_refresh_after_writes() {
     let database = std::env::var("DBX_LIVE_MYSQL_DATABASE").expect("DBX_LIVE_MYSQL_DATABASE");

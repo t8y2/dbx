@@ -579,7 +579,11 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         }
         try {
           console.info("[DBX][reloadData:build-sql:start]", { traceId, elapsed: elapsed() });
-          const nextSql = await buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset });
+          const nextSql = await buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset }).catch((error) => {
+            // A refused condition is an error of the page, like one the server refuses.
+            if (stillCurrent()) queryStore.setErrorResult(tab.id, error);
+            throw error;
+          });
           console.info("[DBX][reloadData:build-sql:done]", { traceId, elapsed: elapsed() });
           if (!stillCurrent() || connectionStore.metadataGenerationFor(tab.connectionId, tab.database) !== connectionGeneration || (intent === "cached-refresh" && !canReuseRefreshMetadata(tab))) {
             stopPreparing();
@@ -928,7 +932,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       // 把排序写回 tab；这里再写 headerOrderBy 会让同一排序同时存在于两个字段，
       // 刷新/页签恢复合并时重复（#16782/#16758）。只有未携带排序状态的旧调用才回退。
       if (effectiveOrderBy === undefined) tab.orderByInput = headerOrderBy;
-      const sql = await buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset });
+      const sql = await buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset }).catch((error) => {
+        queryStore.setErrorResult(tab.id, error);
+        throw error;
+      });
       queryStore.updateSql(tab.id, sql);
       const sortOptions = {
         pagination,

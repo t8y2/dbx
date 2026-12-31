@@ -9736,7 +9736,7 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
     emit("update:sortMode", first ? "database" : undefined);
     return true;
   } catch (e: any) {
-    queryControlError.value = String(e?.message || e);
+    queryControlError.value = translateBackendError(t, e);
     return false;
   } finally {
     isApplyingWhere.value = false;
@@ -9823,7 +9823,7 @@ async function applyWhereFilter() {
     markConditionInputsApplied();
     await props.onExecuteSql(sql);
   } catch (e: any) {
-    queryControlError.value = String(e?.message || e);
+    queryControlError.value = translateBackendError(t, e);
   } finally {
     isApplyingWhere.value = false;
   }
@@ -12899,7 +12899,7 @@ async function previewConditionalBulkEditMatchCount() {
     conditionalBulkEditMatchCount.value = count;
   } catch (error: any) {
     if (requestId !== conditionalBulkEditMatchCountRequestId) return;
-    conditionalBulkEditMatchCountError.value = t("grid.conditionalBulkEditPreviewCountFailed", { message: error?.message || String(error) });
+    conditionalBulkEditMatchCountError.value = t("grid.conditionalBulkEditPreviewCountFailed", { message: translateBackendError(t, error) });
   } finally {
     if (requestId === conditionalBulkEditMatchCountRequestId) conditionalBulkEditMatchCountLoading.value = false;
   }
@@ -12936,7 +12936,7 @@ async function applyBulkEditValue() {
       bulkEditDialogOpen.value = false;
       conditionalBulkEditConfirmOpen.value = true;
     } catch (error: any) {
-      toast(t("grid.conditionalBulkEditPrepareFailed", { message: error?.message || String(error) }), 5000);
+      toast(t("grid.conditionalBulkEditPrepareFailed", { message: translateBackendError(t, error) }), 5000);
     }
     return;
   }

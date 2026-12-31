@@ -1,4 +1,6 @@
 import { onUnmounted, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
+import i18n from "@/i18n";
+import { translateBackendError } from "@/i18n/backend-errors";
 import * as api from "@/lib/backend/api";
 import { buildDataGridColumnDistinctValuesSql } from "@/lib/dataGrid/dataGridSql";
 import { dataGridLocalFilterKey, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
@@ -196,7 +198,7 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
       if (activeRequestId !== requestId) return;
       distinctOptions.value = [];
       limited.value = false;
-      error.value = String(loadError?.message || loadError);
+      error.value = translateBackendError(i18n.global.t, loadError);
     } finally {
       if (activeRequestId === requestId) loading.value = false;
     }

@@ -17,18 +17,23 @@ import com.dbx.agent.ObjectSource;
 import com.dbx.agent.QueryResult;
 import com.dbx.agent.TableInfo;
 import com.dbx.agent.TriggerInfo;
+import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.HashSet;
 
 public final class GoldendbAgent extends AbstractJdbcAgent {
+    private volatile GoldendbDriverLoader.LoadedDriver externalDriver;
+
     @Override
     protected String driverClass() {
         return "com.mysql.cj.jdbc.Driver";
@@ -37,6 +42,45 @@ public final class GoldendbAgent extends AbstractJdbcAgent {
     @Override
     protected String buildJdbcUrl(ConnectParams params) {
         return buildUrl(params);
+    }
+
+    @Override
+    protected Driver connectionMetadataDriver(String jdbcUrl) throws Exception {
+        GoldendbDriverLoader.LoadedDriver loaded = externalDriver;
+        return loaded == null ? super.connectionMetadataDriver(jdbcUrl) : loaded.driver();
+    }
+
+    @Override
+    protected void loadDriver(ConnectParams params) throws Exception {
+        if (params.getJdbc_driver_paths() == null || params.getJdbc_driver_paths().isEmpty()) {
+            externalDriver = null;
+            super.loadDriver(params);
+            return;
+        }
+        externalDriver = GoldendbDriverLoader.loadExternal(
+            params.getJdbc_driver_paths(),
+            params.getJdbc_driver_class()
+        );
+    }
+
+    @Override
+    protected String loadedDriverIdentity() {
+        GoldendbDriverLoader.LoadedDriver loaded = externalDriver;
+        return loaded == null ? null : loaded.identity();
+    }
+
+    @Override
+    protected Connection openConnection(ConnectParams params) throws Exception {
+        GoldendbDriverLoader.LoadedDriver loaded = externalDriver;
+        if (loaded == null) {
+            return super.openConnection(params);
+        }
+        String url = buildUrl(params);
+        Connection opened = loaded.driver().connect(url, buildConnectionProperties(params));
+        if (opened == null) {
+            throw new SQLException("Selected GoldenDB JDBC driver does not accept URL: " + url);
+        }
+        return opened;
     }
 
     /**
@@ -485,9 +529,87 @@ public final class GoldendbAgent extends AbstractJdbcAgent {
         });
     }
 
-    private static String buildUrl(ConnectParams params) {
-        return "jdbc:mysql://" + params.getHost() + ":" + params.getPort() + "/" + params.getDatabase()
-            + "?useSSL=false&allowPublicKeyRetrieval=true";
+    static String buildUrl(ConnectParams params) {
+        String connectionString = params.getConnection_string() == null ? "" : params.getConnection_string().trim();
+        if (!connectionString.isEmpty()
+            && !connectionString.regionMatches(true, 0, "goldendb://", 0, "goldendb://".length())) {
+            return connectionString;
+        }
+        String authority = formatAuthority(params.getHost(), params.getPort());
+        String database = params.getDatabase() == null ? "" : params.getDatabase().trim();
+        String baseUrl = "jdbc:mysql://" + authority + "/" + database;
+        return appendDefaultAndCustomParams(baseUrl, params.getUrl_params());
+    }
+
+    private static String formatAuthority(String rawHost, int defaultPort) {
+        String host = rawHost == null ? "" : rawHost.trim();
+        int port = defaultPort > 0 ? defaultPort : 3306;
+        if (!host.contains(",")) {
+            return formatSingleEndpoint(host.isEmpty() ? "127.0.0.1" : host, port);
+        }
+        String[] parts = host.split(",");
+        List<String> endpoints = new ArrayList<>();
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                endpoints.add(formatSingleEndpoint(trimmed, port));
+            }
+        }
+        return endpoints.isEmpty() ? "127.0.0.1:" + port : String.join(",", endpoints);
+    }
+
+    private static String formatSingleEndpoint(String endpoint, int defaultPort) {
+        if (endpoint.startsWith("[")) {
+            int closingBracket = endpoint.indexOf(']');
+            if (closingBracket > 0 && closingBracket + 1 < endpoint.length() && endpoint.charAt(closingBracket + 1) == ':') {
+                return endpoint;
+            }
+            return endpoint + ":" + defaultPort;
+        }
+        int firstColon = endpoint.indexOf(':');
+        int lastColon = endpoint.lastIndexOf(':');
+        if (firstColon > 0 && firstColon == lastColon) {
+            return endpoint;
+        }
+        if (firstColon != lastColon) {
+            return "[" + endpoint + "]:" + defaultPort;
+        }
+        return endpoint + ":" + defaultPort;
+    }
+
+    private static String appendDefaultAndCustomParams(String baseUrl, String rawUrlParams) {
+        String cleaned = rawUrlParams == null ? "" : rawUrlParams.trim();
+        while (cleaned.startsWith("?") || cleaned.startsWith("&")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        boolean hasUseSsl = false;
+        boolean hasAllowPublicKeyRetrieval = false;
+        List<String> customParts = new ArrayList<>();
+        if (!cleaned.isEmpty()) {
+            for (String part : cleaned.split("&")) {
+                String trimmed = part.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                int eq = trimmed.indexOf('=');
+                String key = (eq >= 0 ? trimmed.substring(0, eq) : trimmed).trim();
+                if (key.equalsIgnoreCase("useSSL")) {
+                    hasUseSsl = true;
+                } else if (key.equalsIgnoreCase("allowPublicKeyRetrieval")) {
+                    hasAllowPublicKeyRetrieval = true;
+                }
+                customParts.add(trimmed);
+            }
+        }
+        List<String> allParts = new ArrayList<>();
+        if (!hasUseSsl) {
+            allParts.add("useSSL=false");
+        }
+        if (!hasAllowPublicKeyRetrieval) {
+            allParts.add("allowPublicKeyRetrieval=true");
+        }
+        allParts.addAll(customParts);
+        return baseUrl + "?" + String.join("&", allParts);
     }
 
     private static boolean isUnconstrained(MetadataListConstraints constraints) {
@@ -567,6 +689,11 @@ public final class GoldendbAgent extends AbstractJdbcAgent {
     }
 
     public static void main(String[] args) {
-        new MultiSessionJsonRpcServer(GoldendbAgent::new).run();
+        MultiSessionJsonRpcServer server = new MultiSessionJsonRpcServer(GoldendbAgent::new);
+        // GoldenDB official JDBC drivers log connection and cluster events
+        // (including background blacklist/failover threads) directly to System.out.
+        // Redirect System.out to System.err after the server captures protocol stdout.
+        System.setOut(System.err);
+        server.run();
     }
 }

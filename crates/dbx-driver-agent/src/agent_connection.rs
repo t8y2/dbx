@@ -128,7 +128,7 @@ pub fn agent_connect_params_with_role(
         sap_hana_jdbc_connection_string(config, host, port, database)
     } else if matches!(config.db_type, DatabaseType::Trino | DatabaseType::PrestoSql) {
         trino_like_jdbc_connection_string(config, host, port, database)?
-    } else if config.db_type == DatabaseType::Transwarp {
+    } else if matches!(config.db_type, DatabaseType::Transwarp | DatabaseType::Goldendb) {
         match config.connection_string.as_deref().filter(|value| !value.trim().is_empty()) {
             Some(url) if host != config.host || port != config.port => {
                 crate::models::connection::rewrite_jdbc_url_host(url, host, port)?

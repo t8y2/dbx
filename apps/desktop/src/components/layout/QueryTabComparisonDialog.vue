@@ -4,6 +4,8 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { compareLoadedRows, comparableQueryColumns } from "@/lib/query/queryTabComparison";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { resultSqlForGrid } from "@/lib/tabs/tabPresentation";
 import { resolveColumnFormatter } from "@/lib/dataGrid/columnFormatter";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -27,7 +29,8 @@ function resultInfo(tab: QueryTab) {
   const target = queries.activeResultExecutionTarget(tab.id);
   const connection = connections.getConfig(target?.connectionId ?? run?.connectionId ?? tab.connectionId);
   if (!connection) return undefined;
-  return { tab, result, connectionId: connection.id, label: [connection.name, target?.database ?? tab.database, tab.title].filter(Boolean).join(" / ") };
+  const scope = { connectionId: connection.id, database: target?.database ?? tab.database, schema: target?.schema ?? tab.schema, databaseType: effectiveDatabaseTypeForConnection(connection) };
+  return { tab, result, scope, label: [connection.name, scope.database, tab.title].filter(Boolean).join(" / ") };
 }
 
 const left = computed(() => resultInfo(props.tab));
@@ -40,20 +43,13 @@ const options = computed(() =>
 const right = computed(() => options.value.find((info) => info.tab.id === targetId.value));
 
 function fields(info: NonNullable<ReturnType<typeof resultInfo>>) {
-  const { tab, result, connectionId } = info;
+  const { tab, result, scope } = info;
   const config = settings.editorSettings;
-  const masks = Object.entries(config.columnFormatters).filter(([key, value]) => key.startsWith(connectionId + "::") && resolveColumnFormatter(value, config.customColumnFormatters)?.kind === "mask");
-  const masked = new Set<number>();
-  if (masks.length) {
-    // 同一连接已有掩码时，无法确认物理来源的表达式也不参与比较，避免通过相等性推断原值。
-    result.columns.forEach((_, index) => {
-      const source = tab.queryDisplaySourceColumns?.[index];
-      const table = source?.tableName ?? tab.tableMeta?.tableName;
-      const column = source?.sourceColumn ?? tab.querySourceColumns?.[index];
-      if (!table || !column || masks.some(([key]) => key.endsWith("::" + table + "::" + column))) masked.add(index);
-    });
+  const masks = new Set<string>();
+  for (const [key, value] of Object.entries(config.columnFormatters)) {
+    if (key.startsWith(scope.connectionId + "::") && resolveColumnFormatter(value, config.customColumnFormatters)?.kind === "mask") masks.add(key);
   }
-  return comparableQueryColumns(result, tab.querySourceColumns, masked);
+  return comparableQueryColumns(result, tab, { ...scope, sql: resultSqlForGrid(tab) }, masks);
 }
 
 const columns = computed(() => {

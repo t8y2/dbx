@@ -1,10 +1,16 @@
+import { columnFormatterKeys } from "@/lib/dataGrid/columnFormatter";
+import { dataGridColumnLayoutScopeKey, loadDataGridColumnLayout, type DataGridColumnLayoutScope } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
-import type { QueryResult } from "@/types/database";
+import { isHiddenGridColumn } from "@/lib/table/tableEditing";
+import type { QueryResult, QueryTab } from "@/types/database";
 
-export function comparableQueryColumns(result: QueryResult, sources: readonly (string | undefined)[] | undefined, masked: ReadonlySet<number>) {
+export function comparableQueryColumns(result: QueryResult, tab: Pick<QueryTab, "querySourceColumns" | "queryDisplaySourceColumns" | "tableMeta">, scope: Pick<DataGridColumnLayoutScope, "database" | "schema" | "databaseType" | "sql"> & { connectionId: string }, masks: ReadonlySet<string>) {
   const hidden = new Set(result.hidden_column_indexes);
-  const hiddenKeys = new Set(result.local_hidden_column_keys);
-  const keys = uniqueDataGridColumnOrderKeys(result.columns, sources);
+  const keys = uniqueDataGridColumnOrderKeys(result.columns, tab.querySourceColumns);
+  const layout = { ...scope, context: "results", columns: result.columns, sourceColumns: tab.querySourceColumns, tableName: tab.tableMeta?.tableName, tableSchema: tab.tableMeta?.schema };
+  // 比较只读取当前布局，旧版布局和结果快照依次作为回退，不触发布局迁移。
+  const stored = loadDataGridColumnLayout(dataGridColumnLayoutScopeKey(layout), keys) ?? loadDataGridColumnLayout(dataGridColumnLayoutScopeKey(layout, true), keys);
+  const hiddenKeys = new Set(stored?.hiddenKeys ?? result.local_hidden_column_keys);
   for (const cells of [result.large_value_cells, result.spatial_columns, result.raw_blob_cells, result.raw_key_cells]) {
     for (const cell of cells ?? []) hidden.add(cell.column_index);
   }
@@ -16,7 +22,16 @@ export function comparableQueryColumns(result: QueryResult, sources: readonly (s
       return;
     }
     seen.add(name);
-    if (!hidden.has(index) && !masked.has(index) && !hiddenKeys.has(keys[index]!) && name.trim()) positions.set(name, index);
+    if (hidden.has(index) || hiddenKeys.has(keys[index]!) || !name.trim() || isHiddenGridColumn(scope.databaseType, name, tab.tableMeta?.primaryKeys ?? [], tab.tableMeta?.tableType)) return;
+    if (masks.size) {
+      // 有脱敏规则时不比较来源不明的表达式。单表查询还须识别按别名保存的旧规则。
+      const displaySource = tab.queryDisplaySourceColumns?.[index];
+      const sourceColumn = tab.querySourceColumns?.[index];
+      if (!displaySource?.sourceColumn && !sourceColumn) return;
+      const candidates = columnFormatterKeys({ ...scope, resultColumn: name, sourceColumn, displaySource, tableMeta: tab.tableMeta });
+      if (!candidates.length || candidates.some((key) => masks.has(key))) return;
+    }
+    positions.set(name, index);
   });
   return positions;
 }

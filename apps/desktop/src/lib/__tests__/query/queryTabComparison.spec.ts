@@ -57,7 +57,7 @@ describe("compareLoadedRows", () => {
     page.hidden_column_indexes = [3];
     page.local_hidden_column_keys = ["name\u00000"];
     page.large_value_cells = [{ row_index: 0, column_index: 5, original_bytes: 100 }];
-    expect([...comparableQueryColumns(page, undefined, new Set([4]))]).toEqual([["visible", 6]]);
+    expect([...comparableQueryColumns(page, { querySourceColumns: page.columns, tableMeta: { tableName: "orders", columns: [], primaryKeys: [] } }, { connectionId: "c" }, new Set(["c::::::orders::secret"]))]).toEqual([["visible", 6]]);
   });
 });
 
@@ -76,7 +76,7 @@ it("does not choose a duplicate label when one copy is hidden or rely on a lossy
   page.spatial_columns = [{ column_index: 2, srid: 0 }];
   page.raw_blob_cells = [{ column_index: 3, row_index: 0, hex: "00" }];
   page.raw_key_cells = [{ column_index: 4, row_index: 0, value: "original" }];
-  expect([...comparableQueryColumns(page, undefined, new Set())]).toEqual([["visible", 5]]);
+  expect([...comparableQueryColumns(page, {}, { connectionId: "c" }, new Set())]).toEqual([["visible", 5]]);
 });
 
 it("honors alias masks even when only the original field is in the single-table mapping", () => {

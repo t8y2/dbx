@@ -11475,7 +11475,7 @@ export const useQueryStore = defineStore("query", () => {
             if (result.has_more === true && !nextSessionId) throw new Error("Result session ended before table export completed");
           }
           if (columns.length === 0) columns = result.columns;
-          rows.push(...result.rows);
+          for (const row of result.rows) rows.push(row);
           executionTimeMs += result.execution_time_ms ?? 0;
           onProgress?.({ rowsExported: rows.length, totalRows });
           sessionId = nextSessionId;
@@ -11769,7 +11769,7 @@ export const useQueryStore = defineStore("query", () => {
         incomplete = incomplete || (result.truncated === true && !reachedConfiguredFileExportLimit);
         if (columns.length === 0) columns = result.columns;
         if (columnTypes.length === 0 && result.column_types?.length) columnTypes = result.column_types;
-        rows.push(...result.rows);
+        for (const row of result.rows) rows.push(row);
         executionTimeMs += result.execution_time_ms ?? 0;
         onProgress?.({ rowsExported: rows.length, totalRows });
         const shouldFetchNextPage = plan.useAgentResultSession ? result.has_more === true : result.rows.length >= plan.pageLimit || ((probeRowLimit || capture?.batch) && result.has_more === true);

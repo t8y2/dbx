@@ -479,7 +479,7 @@ async function transfer() {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     if (target.databaseType === "sqlserver" && identityColumns.length && inserts.length) statements.push(withSqlServerIdentityInsert(table, inserts));
-    else statements.push(...inserts);
+    else for (const insert of inserts) statements.push(insert);
     if (pgIdentity && identityColumns.length && fullResult.rows.length) {
       for (const { column } of identityColumns) {
         statements.push(postgresTransferSequenceSyncSql(table, column));

@@ -417,7 +417,7 @@ import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExport
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { canReadClipboardText, clipboardLineEndings, copyToClipboard, eventTargetAllowsNativeClipboard, isPlainClipboardShortcut, readTextFromClipboard } from "@/lib/common/clipboard";
-import { clipboardFilterDraft } from "@/lib/dataGrid/clipboardFilterDraft";
+import { supportedClipboardFilterDraft } from "@/lib/dataGrid/clipboardFilterDraft";
 import { claimDataGridPaste, claimDataGridSelectAll, clearDataGridClipboardCopy, parseDataGridClipboard, parseDataGridClipboardInBatches, planDataGridPaste } from "@/lib/dataGrid/dataGridClipboard";
 import { parseInsertStatementPaste, parseInsertStatementPasteInBatches } from "@/lib/dataGrid/dataGridInsertPaste";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
@@ -9487,6 +9487,10 @@ const clipboardFilterColumn = computed(() => {
 });
 let clipboardFilterRequest = 0;
 async function filterFromClipboard() {
+  if (!canReadClipboardText()) {
+    toast(t("settings.shortcutFilterFromClipboard") + " · " + t("common.disabled"));
+    return;
+  }
   const columnName = clipboardFilterColumn.value;
   if (!canUseWhereSearch.value || !columnName || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) {
     toast(t("grid.clipboardFilterSelect"));
@@ -9507,9 +9511,10 @@ async function filterFromClipboard() {
     return;
   }
   if (!isCurrent()) return;
-  const patch = clipboardFilterDraft(text);
+  const { draft: patch, error } = supportedClipboardFilterDraft(text, resolvedDatabaseType.value);
   if (!patch) {
-    toast(t("grid.clipboardFilterEmpty"));
+    const label = error === "in" ? t("grid.filterBuilderIn") : t("settings.shortcutFilterFromClipboard");
+    toast(error === "empty" ? t("grid.clipboardFilterEmpty") : label + " · " + t("common.disabled"));
     return;
   }
   const existing = filterRulesPristine.value ? rules[0] : undefined;
@@ -17963,7 +17968,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 <div class="flex shrink-0 items-center border-r px-1">
                   <Tooltip>
                     <TooltipTrigger as-child>
-                      <Button type="button" variant="ghost" size="icon" class="h-5 w-5" :disabled="!canUseWhereSearch" :title="t('settings.shortcutFilterFromClipboard')" :aria-label="t('settings.shortcutFilterFromClipboard')" @click="filterFromClipboard"><ClipboardPaste class="h-3 w-3" /></Button>
+                      <Button type="button" variant="ghost" size="icon" class="h-5 w-5" :disabled="!canUseWhereSearch || !canReadClipboardText()" :title="t('settings.shortcutFilterFromClipboard')" :aria-label="t('settings.shortcutFilterFromClipboard')" @click="filterFromClipboard"
+                        ><ClipboardPaste class="h-3 w-3"
+                      /></Button>
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{{ t("settings.shortcutFilterFromClipboard") }}</TooltipContent>
                   </Tooltip>

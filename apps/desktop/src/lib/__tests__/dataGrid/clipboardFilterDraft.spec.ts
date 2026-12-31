@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { clipboardFilterDraft } from "@/lib/dataGrid/clipboardFilterDraft";
+import { clipboardFilterDraft, supportedClipboardFilterDraft } from "@/lib/dataGrid/clipboardFilterDraft";
 import { parseFilterValues, parseFilterValue } from "@/lib/dataGrid/dataGridColumnFilter";
 import { normalizeShortcutSettings } from "@/lib/editor/shortcutRegistry";
 it("keeps single-column values quoted as data", () => {
@@ -18,4 +18,14 @@ it("rejects invalid and oversized payloads rather than truncating them", () => {
 it("registers a configurable grid action without claiming paste", () => {
   expect(normalizeShortcutSettings().filterFromClipboard).toBe("");
   expect(normalizeShortcutSettings({ filterFromClipboard: "Mod+Shift+Y" }).filterFromClipboard).toBe("Mod+Shift+Y");
+});
+
+it("checks backend capabilities before changing a filter draft", () => {
+  for (const database of ["influxdb", "cassandra", "jdbc"] as const) {
+    expect(supportedClipboardFilterDraft("a\nb", database)).toEqual({ error: "in" });
+    expect(supportedClipboardFilterDraft("a", database).draft?.mode).toBe("equals");
+  }
+  expect(supportedClipboardFilterDraft("a", "victoriametrics")).toEqual({ error: "equals" });
+  expect(supportedClipboardFilterDraft("a\nb", "mysql").draft?.mode).toBe("in");
+  expect(supportedClipboardFilterDraft("", "mysql")).toEqual({ error: "empty" });
 });

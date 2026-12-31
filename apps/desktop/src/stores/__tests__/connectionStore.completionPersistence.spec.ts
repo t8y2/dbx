@@ -462,6 +462,26 @@ describe("connectionStore completion persistence", () => {
     expect(restarted.lookupLocalCompletionTables(config.id, "app", "use").map((table) => table.name)).toEqual(["users"]);
   });
 
+  it.each([false, true])("keeps the freshly saved table snapshot when a disk read finishes last (older snapshot: %s)", async (hasOldSnapshot) => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    let finishRead!: (payload: unknown) => void;
+    loadSchemaCache.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+
+    const pending = store.loadPersistedCompletionTables(config.id, "app");
+    await vi.waitFor(() => expect(loadSchemaCache).toHaveBeenCalledTimes(1));
+    store.savePersistedCompletionTables(config.id, "app", undefined, undefined, [{ name: "new_table", type: "table" }], true);
+    finishRead(hasOldSnapshot ? { version: 1, capturedAt: Date.now(), connectionFingerprint: fingerprint, complete: true, tables: [{ name: "old_table" }] } : null);
+
+    await expect(pending).resolves.toMatchObject({ tables: [{ name: "new_table" }] });
+    await expect(store.loadPersistedCompletionTables(config.id, "app")).resolves.toMatchObject({ tables: [{ name: "new_table" }] });
+    expect(store.lookupLocalCompletionTables(config.id, "app", "old")).toEqual([]);
+  });
+
   it("deletes persisted metadata on a real invalidation but keeps it across disconnect", async () => {
     const { store, config, fingerprint } = await storeWithConnection();
     persisted.set(completionTablesCacheKey(config.id, "app"), { version: 1, capturedAt: Date.now(), connectionFingerprint: fingerprint, complete: true, tables: [{ name: "users" }] });

@@ -777,6 +777,7 @@ onUnmounted(stopPolling);
             :subscribed-topics="showReceivedTopics ? [] : subscribedTopics"
             :saved-topics="showReceivedTopics ? [] : savedTopics"
             :filter="visibleTopicSearch"
+            :expand-matches="showReceivedTopics"
             @select="handleTopicClick"
             @toggle-enabled="handleToggleEnabled"
             @edit="editSubscription"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MqttSavedTopic, MqttTopicNode } from "@/types/mqtt";
 import { ChevronRight, ChevronDown, Pencil, Power, Trash2 } from "@lucide/vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 interface Props {
@@ -11,6 +11,7 @@ interface Props {
   subscribedTopics: [string, string][];
   savedTopics: MqttSavedTopic[];
   filter?: string;
+  expandMatches?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -22,7 +23,14 @@ const emit = defineEmits<{
   delete: [config: MqttSavedTopic];
 }>();
 
+// 搜索时临时展开命中路径，清空后保留平时的手动折叠状态。
 const expanded = ref(props.depth < 2);
+const searchExpanded = ref(true);
+const searching = computed(() => props.expandMatches && props.filter?.trim());
+const open = computed(() => (searching.value ? searchExpanded.value : expanded.value));
+watch(searching, () => {
+  searchExpanded.value = true;
+});
 const savedConfig = computed(() => props.savedTopics.find((config) => config.topic === props.node.fullPath));
 const active = computed(() => props.subscribedTopics.some(([topic]) => topic === props.node.fullPath));
 const visible = computed(() => {
@@ -39,7 +47,8 @@ const visible = computed(() => {
 });
 
 function toggle() {
-  expanded.value = !expanded.value;
+  if (searching.value) searchExpanded.value = !searchExpanded.value;
+  else expanded.value = !expanded.value;
 }
 </script>
 
@@ -51,7 +60,7 @@ function toggle() {
       :style="{ paddingLeft: `${depth * 14 + 4}px` }"
     >
       <button v-if="node.children?.length" type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted" @click.stop="toggle">
-        <ChevronRight v-if="!expanded" class="h-3.5 w-3.5" />
+        <ChevronRight v-if="!open" class="h-3.5 w-3.5" />
         <ChevronDown v-else class="h-3.5 w-3.5" />
       </button>
       <span v-else class="w-5 shrink-0" />
@@ -82,7 +91,7 @@ function toggle() {
     </div>
 
     <TopicTreeNode
-      v-if="expanded"
+      v-if="open"
       v-for="child in node.children"
       :key="child.fullPath"
       :node="child"
@@ -91,6 +100,7 @@ function toggle() {
       :subscribed-topics="subscribedTopics"
       :saved-topics="savedTopics"
       :filter="filter"
+      :expand-matches="expandMatches"
       @select="emit('select', $event)"
       @toggle-enabled="emit('toggleEnabled', $event)"
       @edit="emit('edit', $event)"

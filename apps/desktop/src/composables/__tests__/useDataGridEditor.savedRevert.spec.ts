@@ -3,8 +3,9 @@ import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { computed, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
+import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, snapshotEditingCell, useDataGridEditor, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
 import { clearAllDataGridSavedRevertHistory } from "@/lib/dataGrid/dataGridSavedRevertHistory";
+import { mysqlInlineBinaryText, encodeMysqlBinaryText } from "@/lib/dataGrid/binaryCellDownload";
 import i18n from "@/i18n";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
@@ -190,6 +191,32 @@ afterEach(() => {
   clearAllDataGridSavedRevertHistory();
   clearDataGridPendingSnapshotsForTab("tab-saved-revert");
   clearDataGridPendingSnapshotsForTab("tab-other");
+});
+
+it.each(["", "0x41", "A\nB"])("keeps a pending binary text draft %j with its exact bytes across remounts", (input) => {
+  const config = {
+    tabId: "tab-binary-rebuild",
+    columns: [
+      { name: "id", data_type: "BIGINT", is_nullable: false, is_primary_key: true },
+      { name: "payload", data_type: "VARBINARY(64)", is_nullable: true, is_primary_key: false },
+    ],
+    rows: [[1, "0x410A42"]],
+  };
+  const { editor } = createTestEditor(config);
+  editor.startEdit(0, 1);
+  const mode = mysqlInlineBinaryText("0x410A42", "VARBINARY(64)", "mysql", "A\nB")!;
+  editor.editingCell.value!.binaryText = { ...mode, input };
+  editor.editValue.value = encodeMysqlBinaryText(mode, input);
+  expect(structuredClone(snapshotEditingCell(editor.editingCell.value!)).binaryText?.input).toBe(input);
+  editor.savePendingSnapshot(true);
+  const { editor: restored } = createTestEditor(config);
+  expect(restored.editingCell.value?.binaryText?.input).toBe(input);
+  expect(restored.editingCell.value?.binaryText?.expanded).toBe(true);
+  expect(encodeMysqlBinaryText(restored.editingCell.value!.binaryText!, "A\nB")).toBe("0x410A42");
+  expect(restored.editValue.value).toBe(encodeMysqlBinaryText(mode, input));
+  restored.commitEdit();
+  expect(restored.editingCell.value).toBeNull();
+  expect(restored.dirtyRows.value.get(0)?.get(1)).toBe(input === "A\nB" ? undefined : encodeMysqlBinaryText(mode, input));
 });
 
 describe("useDataGridEditor saved-change revert (#15818)", () => {

@@ -218,6 +218,7 @@ import {
   BINARY_COLUMN_FORMATS,
   BinaryCellImportTooLargeError,
   mysqlInlineBinaryText,
+  encodeMysqlBinaryText,
   binaryCellBytesToHexValue,
   binaryCellDisplayText,
   binaryCellDownloadFileName,
@@ -6030,6 +6031,8 @@ function canEditCellItem(item: RowItem | undefined, columnIndex: number): boolea
 }
 
 function cellUsesExpandedEditor(rowId: number | undefined, columnIndex: number): boolean {
+  const active = editingCell.value;
+  if (active?.binaryText?.expanded && active.rowId === rowId && active.col === columnIndex) return true;
   return !!expandedCellEditor.value && expandedCellEditor.value.rowId === rowId && expandedCellEditor.value.col === columnIndex;
 }
 
@@ -6043,9 +6046,9 @@ async function startCellEdit(rowId: number, columnIndex: number, expanded: boole
   if (!started) return false;
   cellEditUsesSelectionStyle.value = initialValue !== undefined;
   editValue.value = initialValue ?? (item ? inlineCellEditorText(item.data[columnIndex] ?? null, columnIndex) : editValue.value);
-  if (item && initialValue === undefined && !inlineBulkEditActive.value && resolvedDatabaseType.value === "mysql" && binaryDisplayColumns.value[columnIndex]) {
-    const mode = mysqlInlineBinaryText(editValue.value, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex));
-    if (mode) binaryTextDraft.value = { mode, input: mode.text };
+  if (item && editingCell.value && initialValue === undefined && !inlineBulkEditActive.value && resolvedDatabaseType.value === "mysql" && binaryDisplayColumns.value[columnIndex]) {
+    const mode = mysqlInlineBinaryText(editValue.value, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex), expanded);
+    if (mode) editingCell.value.binaryText = mode;
   }
   return true;
 }
@@ -6198,14 +6201,9 @@ function isIoTDBTimestampColumn(columnIndex: number): boolean {
 
 // Only the text control is decoded. All commit paths (including blur and
 // Ctrl+S) still see the canonical bytes and typed 0x prefixes are literal.
-const binaryTextDraft = ref<{ mode: NonNullable<ReturnType<typeof mysqlInlineBinaryText>>; input: string } | null>(null);
-watch(
-  editingCell,
-  () => {
-    binaryTextDraft.value = null;
-  },
-  { flush: "sync" },
-);
+// The grid saves the active cell with its pending edit snapshot on tab switches.
+// Keep the display mode and text on that same cell, including empty drafts.
+const binaryTextDraft = computed(() => editingCell.value?.binaryText);
 const textControlValue = computed({
   get: () => binaryTextDraft.value?.input ?? editValue.value,
   set: (value: string) => {
@@ -6214,8 +6212,8 @@ const textControlValue = computed({
       editValue.value = value;
       return;
     }
-    draft.input = value;
-    editValue.value = draft.mode.encode(value);
+    if (editingCell.value) editingCell.value.binaryText = { ...draft, input: value };
+    editValue.value = encodeMysqlBinaryText(draft, value);
   },
 });
 function inlineCellEditorText(value: CellValue, columnIndex: number): string {

@@ -4349,9 +4349,17 @@ pub async fn import_agent_driver(am: &AgentManager, db_type: &str, source_path: 
         return Err(format!("File not found: {}", source_path.display()));
     }
 
+    let is_jar = source_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar"));
+    // 在停止现有驱动前提示误选的达梦 JDBC 包。复制后仍校验暂存文件，避免源文件在导入过程中被替换。
+    if is_jar && db_type == "dameng" && !is_valid_agent_jar(source_path) {
+        return Err(
+            "The JAR is damaged or is not a DBX Dameng Agent. Download the Agent again. For a vendor JDBC JAR, use JDBC Drivers."
+                .to_string(),
+        );
+    }
     stop_driver_processes_before_replacement(am, db_type).await?;
 
-    if source_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar")) {
+    if is_jar {
         install_local_agent(am, db_type, source_path.to_path_buf())?;
         std::fs::remove_file(am.driver_native_path(db_type)).ok();
         return Ok(());
@@ -7228,6 +7236,59 @@ mod agent_jar_validation_tests {
         }
         archive.finish().unwrap();
         path
+    }
+
+    #[tokio::test]
+    async fn manual_dameng_import_rejects_executable_jdbc_driver_without_replacing_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        let installed = manager.driver_jar_path("dameng");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, b"existing-agent").unwrap();
+        let source = write_jar(
+            "dameng-jdbc",
+            "Manifest-Version: 1.0\r\nMain-Class: dm.jdbc.driver.DmDriver\r\n",
+            &["dm/jdbc/driver/DmDriver.class"],
+        );
+
+        let result = import_agent_driver(&manager, "dameng", &source).await;
+        std::fs::remove_file(source).unwrap();
+
+        let error = result.unwrap_err();
+        assert!(error.contains("JDBC") && error.contains("Dameng Agent"), "{error}");
+        assert_eq!(std::fs::read(installed).unwrap(), b"existing-agent");
+        assert!(!manager.load_state().installed_drivers.contains_key("dameng"));
+    }
+
+    #[tokio::test]
+    async fn manual_dameng_import_explains_damaged_agent_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().join("agents"));
+        let source = dir.path().join("agent.jar");
+        std::fs::write(&source, b"broken archive").unwrap();
+
+        let error = import_agent_driver(&manager, "dameng", &source).await.unwrap_err();
+
+        assert!(error.contains("damaged") && error.contains("Download the Agent again"), "{error}");
+        assert!(!manager.driver_jar_path("dameng").exists());
+    }
+
+    #[test]
+    fn checks_the_dameng_entry_point_instead_of_bundled_jdbc_classes() {
+        let agent = write_jar(
+            "dameng-agent",
+            "Manifest-Version: 1.0\nMain-Class: com.dbx.agent.dameng.DamengAgent\n",
+            &["com/dbx/agent/dameng/DamengAgent.class", "dm/jdbc/driver/DmDriver.class"],
+        );
+        let driver = write_jar(
+            "dameng-legacy",
+            "Manifest-Version: 1.0\r\nMain-Class: dm6/jdbc/driver/Dm\r\n Driver\r\n",
+            &["dm6/jdbc/driver/DmDriver.class"],
+        );
+        assert!(is_valid_agent_jar(&agent));
+        assert!(!is_valid_agent_jar(&driver));
+        std::fs::remove_file(agent).unwrap();
+        std::fs::remove_file(driver).unwrap();
     }
 
     #[test]

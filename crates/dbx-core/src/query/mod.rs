@@ -2058,7 +2058,7 @@ async fn discard_agent_pool_after_decision(
     }
 }
 
-fn query_pool_error_action(db_type: Option<DatabaseType>, sql: &str, err: &str) -> PoolErrorAction {
+pub(crate) fn query_pool_error_action(db_type: Option<DatabaseType>, sql: &str, err: &str) -> PoolErrorAction {
     match pool_error_action(db_type, err) {
         // A connection error does not prove that the database did not receive
         // a write. Only replay statements already accepted by the read-only
@@ -5334,11 +5334,25 @@ trait MysqlBatchStatementExecutor {
         false
     }
 
+    fn can_pipeline_non_result_statements(&self) -> bool {
+        true
+    }
+
     fn on_non_result_batch_fewer_results(&mut self) {}
+
+    fn on_non_result_batch_protocol_desync(&mut self) {}
 
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String>;
 
     async fn execute_non_result_batch(
+        &mut self,
+        statements: &[String],
+        on_result: &mut (dyn FnMut(usize, &db::QueryResult) + Send),
+    ) -> db::mysql::MySqlNonResultBatchOutcome {
+        self.execute_non_result_batch_sequentially(statements, on_result).await
+    }
+
+    async fn execute_non_result_batch_sequentially(
         &mut self,
         statements: &[String],
         on_result: &mut (dyn FnMut(usize, &db::QueryResult) + Send),
@@ -5356,6 +5370,7 @@ trait MysqlBatchStatementExecutor {
                         results,
                         error: Some("A non-result MySQL batch statement returned multiple results.".to_string()),
                         fewer_results_than_expected: false,
+                        protocol_desync: false,
                     };
                 }
                 Err(error) => {
@@ -5363,16 +5378,23 @@ trait MysqlBatchStatementExecutor {
                         results,
                         error: Some(error),
                         fewer_results_than_expected: false,
+                        protocol_desync: false,
                     };
                 }
             }
         }
-        db::mysql::MySqlNonResultBatchOutcome { results, error: None, fewer_results_than_expected: false }
+        db::mysql::MySqlNonResultBatchOutcome {
+            results,
+            error: None,
+            fewer_results_than_expected: false,
+            protocol_desync: false,
+        }
     }
 }
 
 struct MysqlBatchConnection<'a> {
     pool: &'a db::mysql::MySqlPool,
+    protocol_desync: bool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
     conn: &'a mut mysql_async::Conn,
     cancel_token: Option<CancellationToken>,
@@ -5407,7 +5429,16 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         self.table_data_preview
     }
 
+    fn can_pipeline_non_result_statements(&self) -> bool {
+        self.pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+    }
+
     fn on_non_result_batch_fewer_results(&mut self) {
+        self.pool.record_multi_statement_batch_support(false);
+    }
+
+    fn on_non_result_batch_protocol_desync(&mut self) {
+        self.protocol_desync = true;
         self.pool.record_multi_statement_batch_support(false);
     }
 
@@ -5440,7 +5471,6 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         statements: &[String],
         on_result: &mut (dyn FnMut(usize, &db::QueryResult) + Send),
     ) -> db::mysql::MySqlNonResultBatchOutcome {
-        let sql = mysql_non_result_batch_sql(statements);
         // A pipelined batch is one wire round trip, so the whole batch shares a
         // budget: if any statement in it is a write or schema change, none of them
         // may be cancelled by the read deadline.
@@ -5455,8 +5485,14 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 results: Vec::new(),
                 error: Some(error),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             };
         }
+        // Session setup can yield while another pool disables batching.
+        if !self.can_pipeline_non_result_statements() {
+            return self.execute_non_result_batch_sequentially(statements, on_result).await;
+        }
+        let sql = mysql_non_result_batch_sql(statements);
         let mut completed_results = Vec::with_capacity(statements.len());
         let mut record_result = |statement_index: usize, result: &db::QueryResult| {
             completed_results.push(result.clone());
@@ -5474,6 +5510,7 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 results: completed_results,
                 error: Some(error),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             },
         }
     }
@@ -5613,7 +5650,9 @@ where
             return (results, None);
         }
 
-        let batch_end = if let Some(max_bytes) = pipeline_non_result_max_bytes {
+        let batch_end = if let Some(max_bytes) =
+            pipeline_non_result_max_bytes.filter(|_| executor.can_pipeline_non_result_statements())
+        {
             mysql_non_result_batch_end(statements, statement_index, mysql_dialect, max_bytes)
         } else {
             statement_index + 1
@@ -5624,15 +5663,22 @@ where
             };
             let outcome =
                 executor.execute_non_result_batch(&statements[statement_index..batch_end], &mut report_result).await;
-            if outcome.fewer_results_than_expected {
+            if outcome.protocol_desync {
+                executor.on_non_result_batch_protocol_desync();
+            } else if outcome.fewer_results_than_expected {
                 executor.on_non_result_batch_fewer_results();
             }
             let completed = outcome.results.len();
             for (offset, result) in outcome.results.into_iter().enumerate() {
                 results.push(ExecuteMultiResult::success_with_index(result, statement_index + offset));
             }
-            if let Some(error) = outcome.error {
-                let action = if outcome.fewer_results_than_expected {
+            let error = outcome
+                .error
+                .or_else(|| outcome.protocol_desync.then(|| "The MySQL batch response was out of sync".to_string()));
+            if let Some(error) = error {
+                let action = if outcome.protocol_desync {
+                    PoolErrorAction::Discard
+                } else if outcome.fewer_results_than_expected {
                     PoolErrorAction::Keep
                 } else {
                     mysql_batch_pool_error_action(db_type, &error)
@@ -5991,7 +6037,7 @@ async fn execute_multi_mysql(
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
                 || (err == QUERY_CANCELED && !pool.shared_across_tabs())
             {
-                state.remove_pool_by_key(pool_key).await;
+                state.remove_mysql_pool_if_current(pool_key, pool).await;
             }
             return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(err))]);
         }
@@ -6039,10 +6085,22 @@ async fn execute_multi_mysql(
                         pool.record_multi_statement_batch_support(false);
                         false
                     }
+                    Ok(db::mysql::MySqlMultiStatementProbe::ProtocolDesync) => {
+                        log::info!(
+                            "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe hit packets out of sync",
+                            trace_id
+                        );
+                        pool.record_multi_statement_batch_support(false);
+                        let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+                        state.remove_mysql_pool_if_current(pool_key, pool).await;
+                        return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(
+                            "MySQL server/proxy returned packets out of sync during the multi-statement capability probe. Multi-statement batching has been disabled for this connection; retry the batch to execute statements sequentially.".to_string(),
+                        ))]);
+                    }
                     Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
                     Err(error) => {
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                        state.remove_pool_by_key(pool_key).await;
+                        state.remove_mysql_pool_if_current(pool_key, pool).await;
                         return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(error))]);
                     }
                 }
@@ -6063,6 +6121,7 @@ async fn execute_multi_mysql(
 
     let mut executor = MysqlBatchConnection {
         pool,
+        protocol_desync: false,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -6092,7 +6151,18 @@ async fn execute_multi_mysql(
     )
     .await;
     let statements_ms = statements_started_at.elapsed().as_millis();
+    let protocol_desync = executor.protocol_desync;
     drop(executor);
+
+    if protocol_desync {
+        // The last status may describe an earlier statement. Close the connection
+        // immediately, without issuing a transaction status probe or ROLLBACK.
+        db::mysql::disconnect_conn_best_effort(conn).await;
+        state.remove_mysql_pool_if_current(pool_key, pool).await;
+        let statement_error =
+            results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
+        return Err(mysql_session_lost_message(statement_error, "the MySQL batch response was out of sync"));
+    }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
     // (to preserve session state like temporary tables), so an open transaction
@@ -6160,7 +6230,7 @@ async fn execute_multi_mysql(
                 // the connection instead of returning it to the session pool.
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                state.remove_pool_by_key(pool_key).await;
+                state.remove_mysql_pool_if_current(pool_key, pool).await;
                 let statement_error =
                     results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
                 return Err(mysql_session_lost_message(statement_error, &error));
@@ -6180,7 +6250,7 @@ async fn execute_multi_mysql(
     );
 
     if matches!(error_action, Some(PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)) {
-        state.remove_pool_by_key(pool_key).await;
+        state.remove_mysql_pool_if_current(pool_key, pool).await;
     }
 
     Ok(results)
@@ -12393,11 +12463,16 @@ for line in sys.stdin:
         batches: Vec<Vec<String>>,
         statements: Vec<String>,
         fewer_results_downgrades: usize,
+        protocol_desync_downgrades: usize,
     }
 
     impl MysqlBatchStatementExecutor for FakePipelinedMysqlBatchExecutor {
         fn on_non_result_batch_fewer_results(&mut self) {
             self.fewer_results_downgrades += 1;
+        }
+
+        fn on_non_result_batch_protocol_desync(&mut self) {
+            self.protocol_desync_downgrades += 1;
         }
 
         async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
@@ -13041,6 +13116,7 @@ for line in sys.stdin:
                 results: vec![empty_query_result(2), empty_query_result(3)],
                 error: None,
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::from([
                 mysql_batch_result(empty_query_result(1)),
@@ -13068,6 +13144,7 @@ for line in sys.stdin:
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -13113,11 +13190,13 @@ for line in sys.stdin:
                 results: vec![empty_query_result(1)],
                 error: Some("Duplicate entry".to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -13165,11 +13244,13 @@ for line in sys.stdin:
                 results: Vec::new(),
                 error: Some(QUERY_CANCELED.to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
 
         let (results, error_action) = execute_mysql_batch_statements(
@@ -13204,11 +13285,13 @@ for line in sys.stdin:
                 results: vec![empty_query_result(1)],
                 error: Some(real_error),
                 fewer_results_than_expected: true,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
 
         let (results, error_action) = execute_mysql_batch_statements(
@@ -13235,6 +13318,48 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mysql_pipelined_batch_protocol_desync_preserves_the_first_error() {
+        let statements = (1..=3).map(|i| format!("INSERT INTO users(id) VALUES ({i})")).collect::<Vec<_>>();
+        let statement_error = "MySQL batch statement 2 unexpectedly returned rows";
+        let mut executor = FakePipelinedMysqlBatchExecutor {
+            batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
+                results: vec![empty_query_result(1)],
+                error: Some(statement_error.to_string()),
+                fewer_results_than_expected: false,
+                protocol_desync: true,
+            }]),
+            statement_outcomes: std::collections::VecDeque::new(),
+            batches: Vec::new(),
+            statements: Vec::new(),
+            fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
+        };
+
+        let (results, error_action) = execute_mysql_batch_statements(
+            &mut executor,
+            &statements,
+            Some(DatabaseType::Mysql),
+            db::mysql::MySqlQueryDialect::default(),
+            None,
+            false,
+            Some(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES),
+            None,
+        )
+        .await;
+
+        assert_eq!(executor.protocol_desync_downgrades, 1);
+        assert_eq!(executor.fewer_results_downgrades, 0);
+        assert!(executor.statements.is_empty(), "remaining DML statements must not be replayed automatically");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(!results[0].execution_error);
+        assert_eq!(results[1].statement_index, Some(1));
+        assert!(results[1].execution_error);
+        assert_eq!(results[1].result.rows, vec![vec![serde_json::json!(statement_error)]]);
+        assert_eq!(error_action, Some(PoolErrorAction::Discard));
+    }
+
+    #[tokio::test]
     async fn mysql_pipelined_batch_does_not_add_a_failure_after_every_statement_completed() {
         let statements =
             vec!["INSERT INTO users(id) VALUES (1)".to_string(), "INSERT INTO users(id) VALUES (2)".to_string()];
@@ -13243,11 +13368,13 @@ for line in sys.stdin:
                 results: vec![empty_query_result(1), empty_query_result(1)],
                 error: Some(QUERY_CANCELED.to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
             fewer_results_downgrades: 0,
+            protocol_desync_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {

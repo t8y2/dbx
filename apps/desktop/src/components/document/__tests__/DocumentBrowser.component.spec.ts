@@ -205,3 +205,19 @@ it("distinguishes browser date literals from BSON strings using the matching typ
   expect(note).toBe(text);
   expect(mongoDocumentGridDisplayText(note)).toBeUndefined();
 });
+
+it("pairs appended grid rows with their own date metadata rather than the first chunk", async () => {
+  const text = 'ISODate("2026-01-01T00:00:00.000Z")';
+  const first = Array.from({ length: 200 }, (_, index) => ({ _id: String(index), at: text }));
+  const last = { _id: "200", at: text };
+  const find = vi
+    .spyOn(api, "documentFindDocuments")
+    .mockResolvedValueOnce({ documents: first, extended_documents: first, total: 201 })
+    .mockResolvedValueOnce({ documents: [last], extended_documents: [{ ...last, at: { $date: { $numberLong: "1767225600000" } } }], total: 201 });
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { gridResult: { rows: string[][] } } };
+  await vi.waitFor(() => expect(setupState.gridResult.rows).toHaveLength(201));
+  expect(find.mock.calls[1]?.slice(3, 5)).toEqual([200, 200]);
+  expect(setupState.gridResult.rows[0]?.[1]).toBe(text);
+  expect(mongoDocumentGridDisplayText(setupState.gridResult.rows[200]?.[1])).toBe("2026-01-01T00:00:00.000Z");
+});

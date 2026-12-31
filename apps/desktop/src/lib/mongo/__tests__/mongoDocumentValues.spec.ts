@@ -212,3 +212,16 @@ describe("MongoDB grid scalar display", () => {
     expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $date: { $numberLong: "9223372036854775807" } }))).toContain("9223372036854775807");
   });
 });
+
+it("keeps typed dates through insert and update while round-tripping literal text in the grid namespace", () => {
+  const iso = "2026-09-24T02:00:00.000Z";
+  const date = { $date: iso };
+  const text = `ISODate("${iso}")`;
+  const cell = mongoDocumentGridValue(text, date) as string;
+  expect(buildMongoInsertDocument([cell], ["at"])).toEqual({ at: date });
+  expect(buildMongoUpdateDocument(new Map([[0, cell]]), ["at"], { at: date })).toEqual({ $set: { at: date } });
+  expect(mongoDocumentGridValue(text)).toBe(text);
+  const literal = mongoDocumentGridValue(cell, cell) as string;
+  expect(mongoDocumentGridExternalValue(literal)).toBe(cell);
+  expect(buildMongoInsertDocument([literal], ["note"])).toEqual({ note: cell });
+});

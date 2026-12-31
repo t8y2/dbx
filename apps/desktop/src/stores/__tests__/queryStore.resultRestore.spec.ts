@@ -93,6 +93,27 @@ it("clears a uniform result group without restoring its evicted pages", async ()
   for (const key of ["a", "b", "c"]) expect(cache.deleteTabResultSnapshot).toHaveBeenCalledWith(key);
 });
 
+it("releases only the closed group's cursors and leaves the sibling editor alone", async () => {
+  const { store, id, tab } = setup();
+  const close = vi.spyOn(api, "closeQuerySession").mockResolvedValue(true);
+  const sibling = store.getExecutionTab(store.createTab("c", "db"))!;
+  sibling.resultRuns = [run("other", 4)];
+  tab.resultSessionId = "shared";
+  tab.resultRuns![0]!.resultSessionId = "shared";
+  tab.resultRuns![1]!.resultSessionId = "private";
+  tab.resultRuns![2]!.resultSessionId = "shared";
+  store.toggleResultRunPinned(id, "a");
+
+  expect(await store.closeAllResultRuns(id, "c")).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledWith("c", "db", "private", id);
+  expect(tab.resultSessionId).toBe("shared");
+  expect(await store.closeAllResultRuns(id, "a")).toBe(true);
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenLastCalledWith("c", "db", "shared", id);
+  expect(sibling.resultRuns?.[0]?.result?.rows).toEqual([[4]]);
+});
+
 it("restores a pinned survivor before closing the ordinary results", async () => {
   const { store, id, tab, slow } = setup();
   store.toggleResultRunPinned(id, "b");

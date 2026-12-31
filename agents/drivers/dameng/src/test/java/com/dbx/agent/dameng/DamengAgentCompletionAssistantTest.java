@@ -295,6 +295,52 @@ class DamengAgentCompletionAssistantTest {
     }
 
     @Test
+    void tableCompletionHandlesPermissionCodeWithoutDictionaryName() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("APP", "ORDERS", "TABLE", "orders"),
+            tableRow("OTHER", "ORDERLINES", "TABLE", "other")
+        ), List.of(), List.of("APP", "OTHER"), new SQLException("权限不足", "28000", -5669)));
+
+        CompletionAssistantResponse response = invokeRpc(agent, """
+            {"schema":"APP","object_kinds":["table"],"mask":"ORD","match_mode":"prefix","max_results":5}
+            """);
+
+        Assertions.assertEquals(List.of("ORDERS"), response.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        Assertions.assertEquals("APP", response.getCandidates().getFirst().getSchema());
+    }
+
+    @Test
+    void columnCompletionUsesJdbcWhenTypeFunctionOrDictionaryAccessIsUnavailable() {
+        for (SQLException failure : List.of(
+            new SQLException("无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207),
+            new SQLException("权限不足", "28000", -5669)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(), List.of(
+                columnRow("OTHER", "ORDERS", 1, "ORDER_OTHER", "INT", null, null, 4, null, null, null),
+                columnRow("APP", "CUSTOMERS", 1, "ORDER_COUNT", "INT", null, null, 4, null, null, null),
+                columnRow("APP", "ORDERS", 1, "ID", "INT", null, null, 4, null, null, null),
+                columnRow("APP", "ORDERS", 2, "ORDERNO", "INT", null, null, 4, null, null, "订单号"),
+                columnRow("APP", "ORDERS", 3, "ORDERDATE", "DATE", null, null, 8, null, null, null)
+            ), List.of("APP", "OTHER"), failure));
+
+            CompletionAssistantResponse response = invokeRpc(agent, """
+                {"parent_schema":"APP","parent_name":"ORDERS","object_kinds":["column"],
+                 "mask":"ORD","match_mode":"prefix","max_results":1}
+                """);
+
+            Assertions.assertTrue(response.getIncomplete());
+            Assertions.assertEquals(1, response.getCandidates().size());
+            CompletionAssistantCandidate item = response.getCandidates().getFirst();
+            Assertions.assertEquals("ORDERNO", item.getName());
+            Assertions.assertEquals("APP", item.getParent_schema());
+            Assertions.assertEquals("ORDERS", item.getParent_name());
+            Assertions.assertEquals("订单号", item.getComment());
+        }
+    }
+
+    @Test
     void dictionaryUnavailableAndLegacyModeDegradeToJdbcMetadata() throws Exception {
         DamengAgent permissionDeniedAgent = new DamengAgent();
         SQLException denied = new SQLException("没有表或视图[ALL_OBJECTS]的查询权限", "42501", -5669);

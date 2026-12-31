@@ -293,3 +293,40 @@ test("a failed first save removes only the empty clone and preserves concurrent 
     });
   }
 });
+
+test("deleting a clone with its connections waits for the in-flight save", async () => {
+  const layout: SidebarLayout = {
+    groups: [{ id: "src", name: "Service", collapsed: false }],
+    order: [{ type: "group", id: "src", children: [{ type: "connection", id: "a" }] }],
+  };
+  await withConnectionStore([conn("a", "A")], layout, async (store) => {
+    const request = globalThis.fetch;
+    const saveStarted = Promise.withResolvers<void>();
+    const finishSave = Promise.withResolvers<void>();
+    let firstSave = true;
+    globalThis.fetch = async (input, init) => {
+      if (firstSave && String(input) === "/api/connection/save") {
+        firstSave = false;
+        saveStarted.resolve();
+        await finishSave.promise;
+      }
+      return request(input, init);
+    };
+
+    const cloning = store.cloneConnectionGroup("src");
+    await saveStarted.promise;
+    const clone = store.sidebarLayout.groups.find((group) => group.id !== "src")!;
+    const deletion = store.deleteConnectionGroups([clone.id], true);
+    finishSave.resolve();
+    await cloning;
+    assert.equal((await deletion).length, 1);
+    assert.deepEqual(
+      store.connections.map((connection) => connection.id),
+      ["a"],
+    );
+    assert.deepEqual(
+      store.sidebarLayout.groups.map((group) => group.id),
+      ["src"],
+    );
+  });
+});

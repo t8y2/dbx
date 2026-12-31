@@ -4281,6 +4281,16 @@ export const useConnectionStore = defineStore("connection", () => {
     return { ...withoutSshLocalPorts(config), id: uuid(), name: `${config.name} (Copy)` };
   }
 
+  // Cloning publishes a group before its connections finish saving. Deletions
+  // must read the final layout and connection list when deciding what to remove.
+  let connectionGroupMutationChain: Promise<unknown> = Promise.resolve();
+
+  function enqueueConnectionGroupMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    const pending = connectionGroupMutationChain.then(mutation);
+    connectionGroupMutationChain = pending.catch(() => undefined);
+    return pending;
+  }
+
   async function cloneConnectionGroup(groupId: string) {
     const source = sidebarLayout.value;
     const group = source.groups.find((item) => item.id === groupId);
@@ -9609,7 +9619,7 @@ export const useConnectionStore = defineStore("connection", () => {
     addConnection,
     copyConnectionsToTreeClipboard,
     pasteConnectionClipboard,
-    cloneConnectionGroup,
+    cloneConnectionGroup: (groupId: string) => enqueueConnectionGroupMutation(() => cloneConnectionGroup(groupId)),
     addEphemeralConnection,
     updateConnection,
     syncMqttSavedTopics,
@@ -9829,10 +9839,11 @@ export const useConnectionStore = defineStore("connection", () => {
       updateLayoutAndRebuild({ ...layout, groups: layout.groups.map((group) => (group.id === groupId ? { ...group, color: color || undefined } : group)) });
     },
     async deleteConnectionGroup(groupId: string) {
-      await removeConnectionGroups([groupId]);
+      await enqueueConnectionGroupMutation(() => removeConnectionGroups([groupId]));
     },
-    async deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
-      return await removeConnectionGroups(groupIds, deleteConnections);
+    deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
+      const targets = [...groupIds];
+      return enqueueConnectionGroupMutation(() => removeConnectionGroups(targets, deleteConnections));
     },
     connectionIdsInGroups(groupIds: Iterable<string>) {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);

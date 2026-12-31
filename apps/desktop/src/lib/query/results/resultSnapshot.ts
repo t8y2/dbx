@@ -63,6 +63,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
     graph_data: result.graph_data ? clonePlain(result.graph_data) : undefined,
     hidden_column_indexes: result.hidden_column_indexes?.slice(),
+    oracleRowIdProjection: result.oracleRowIdProjection ? { ...result.oracleRowIdProjection } : undefined,
     local_hidden_column_keys: result.local_hidden_column_keys?.slice(),
     local_sort: result.local_sort ? { ...result.local_sort, order: result.local_sort.order.slice() } : undefined,
     column_sortables: result.column_sortables?.slice(),

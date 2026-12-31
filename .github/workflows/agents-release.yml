@@ -1505,7 +1505,7 @@ jobs:
         include:
           - jre-key: "21"
             java-version: "21"
-            modules: "java.base,java.sql,java.sql.rowset,java.naming,java.management,java.desktop,java.security.jgss,java.security.sasl,jdk.security.auth,jdk.security.jgss,jdk.charsets,jdk.unsupported,java.scripting,java.compiler,jdk.crypto.ec"
+            modules: "java.base,java.sql,java.sql.rowset,java.naming,java.management,java.desktop,java.security.jgss,java.security.sasl,jdk.security.auth,jdk.security.jgss,jdk.charsets,jdk.unsupported,java.scripting,java.compiler,jdk.crypto.ec,jdk.management,java.rmi,java.net.http,jdk.net,jdk.naming.dns"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -1824,7 +1824,7 @@ jobs:
           {
             "jres": {
               "21": {
-                "version": "21.0.12+kerberos.ec.2",
+                "version": "21.0.12+kerberos.ec.3",
                 "platforms": {
           ${JRE21_PLATFORMS}
                 }

@@ -3,6 +3,12 @@ import { COLUMN_NAME_COPY_SEPARATOR_VALUES, loadColumnNameCopySeparator, type Co
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
 
+import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
+
+export function isDraggableSchemaName(schema: unknown): schema is string {
+  return typeof schema === "string" && !!schema.trim() && !isXuguSyntheticScope(schema);
+}
+
 /** 智能引号使用反引号的方言族。 */
 const SMART_QUOTE_BACKTICK_TYPES = new Set<DatabaseType>(["mysql", "hive", "argo", "transwarp", "kyuubi", "impala", "spark", "databricks", "databend", "tdengine", "access", "doris", "starrocks", "goldendb"]);
 /** 智能引号使用双引号的方言族（SQL Server 方括号除外）。 */
@@ -56,7 +62,7 @@ export interface QueryEditorTableReferencePayload {
   columnName?: string;
   /** 多个结果列一起拖入时按选择顺序排列；单列沿用 columnName。 */
   columnNames?: string[];
-  referenceType?: "database" | "table" | "column";
+  referenceType?: "database" | "schema" | "table" | "column";
   databaseType?: DatabaseType;
   driverProfile?: string;
   columnNameSeparator?: ColumnNameCopySeparator;
@@ -117,12 +123,25 @@ export function createTableReferencePayload(options: {
   schema?: string;
   tableName?: string;
   columnName?: string;
-  referenceType?: "database" | "table" | "column";
+  referenceType?: "database" | "schema" | "table" | "column";
   databaseType?: DatabaseType;
   driverProfile?: string;
 }): QueryEditorTableReferencePayload | null {
   if (!options.connectionId || options.database == null) return null;
   const referenceType = options.referenceType ?? (options.columnName ? "column" : "table");
+  if (referenceType === "schema") {
+    const schema = options.schema;
+    if (!isDraggableSchemaName(schema)) return null;
+    const payload: QueryEditorTableReferencePayload = {
+      kind: "dbx-table-reference",
+      connectionId: options.connectionId,
+      database: options.database,
+      schema,
+      referenceType: "schema",
+    };
+    applyOptionalReferenceMeta(payload, { ...options, schema });
+    return payload;
+  }
   if (referenceType !== "database" && !options.tableName) return null;
   const payload: QueryEditorTableReferencePayload = {
     kind: "dbx-table-reference",
@@ -206,6 +225,20 @@ export function parseTableReferencePayload(value: string | undefined | null): Qu
         connectionId: parsed.connectionId,
         database: parsed.database,
         referenceType: "database",
+      };
+      if (parsed.databaseType) payload.databaseType = parsed.databaseType;
+      if (typeof parsed.driverProfile === "string" && parsed.driverProfile) payload.driverProfile = parsed.driverProfile;
+      return payload;
+    }
+    if (parsed.referenceType === "schema") {
+      const schema = parsed.schema;
+      if (!isDraggableSchemaName(schema)) return null;
+      const payload: QueryEditorTableReferencePayload = {
+        kind: "dbx-table-reference",
+        connectionId: parsed.connectionId,
+        database: parsed.database,
+        schema,
+        referenceType: "schema",
       };
       if (parsed.databaseType) payload.databaseType = parsed.databaseType;
       if (typeof parsed.driverProfile === "string" && parsed.driverProfile) payload.driverProfile = parsed.driverProfile;
@@ -305,6 +338,9 @@ export function tableReferenceInsertText(payload: QueryEditorTableReferencePaylo
   const databaseType = payload.databaseType ?? fallbackDatabaseType;
   if (payload.referenceType === "database") {
     return quoteTableIdentifier(databaseType, payload.database);
+  }
+  if (payload.referenceType === "schema") {
+    return quoteTableIdentifier(databaseType, payload.schema || payload.database);
   }
   const columnNames = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
   if (payload.referenceType === "column" && columnNames.length > 0) {

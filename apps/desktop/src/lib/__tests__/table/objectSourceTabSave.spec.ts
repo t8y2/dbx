@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/backend/api";
+import { serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
@@ -115,7 +116,7 @@ describe("App object source tab Save handler", () => {
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
   });
 
-  it("does not mark a newer draft clean when the approved original finishes", async () => {
+  it("does not dispatch a source version edited while confirmation is open", async () => {
     const draft = openDraft("EditedWhileConfirming");
     const pending = draft.save();
     const safety = useProductionSafetyStore();
@@ -123,11 +124,41 @@ describe("App object source tab Save handler", () => {
     const newer = draft.sql.replace("RETURN 2", "RETURN 3");
     draft.queryStore.updateSql(draft.tab.id, newer);
     safety.confirm();
-    await expect(pending).resolves.toBe(true);
-    expect(api.executeOracleRoutineOperation).toHaveBeenCalledExactlyOnceWith("approval-EditedWhileConfirming", draft.sql);
+    await expect(pending).resolves.toBe(false);
+    expect(api.executeOracleRoutineOperation).not.toHaveBeenCalled();
     expect(draft.tab.sql).toBe(newer);
     expect(draft.tab.originalSql).toBe(draft.original);
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+  });
+
+  it.each(["newer text", "original text"])("keeps %s open when the approved version finishes compiling", async (draftChange) => {
+    const draft = openDraft("EditedDuringCompile");
+    const newer = draftChange === "original text" ? draft.original : draft.sql.replace("RETURN 2", "RETURN 3");
+    let finish!: () => void;
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]));
+        }),
+    );
+    draft.queryStore.closeTabsByIds([draft.tab.id]);
+    expect(draft.queryStore.closeConfirmDirtyTabIds).toEqual([draft.tab.id]);
+    draft.queryStore.suspendCloseConfirm();
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await vi.waitFor(() => expect(api.executeOracleRoutineOperation).toHaveBeenCalledOnce());
+    draft.queryStore.updateSql(draft.tab.id, newer);
+    finish();
+    await expect(pending).resolves.toBe(false);
+    expect(draft.tab.sql).toBe(newer);
+    expect(draft.tab.originalSql).toBe(draft.sql);
+    expect(serializeOpenTabs([draft.tab])[0]).toMatchObject({ sql: newer, originalSql: draft.sql });
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.queryStore.closeConfirmDirtyTabIds).toEqual([draft.tab.id]);
+    expect(draft.queryStore.resumeCloseConfirm()).toBe(true);
+    expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaved", 2000);
   });
 
   it.each(["FUNCTION", "PACKAGE", "PACKAGE_BODY"] as const)("INVALID %s readback retains the actual dirty tab and compiler location", async (kind) => {
@@ -145,8 +176,36 @@ describe("App object source tab Save handler", () => {
     await expect(pending).resolves.toBe(false);
     expect(draft.tab.sql).toBe(draft.sql);
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
-    expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
+    expect(draft.tab.objectSourceCompileErrors?.messages).toMatchObject([{ line: 3, position: 12, text: "missing identifier", unlocated: true }]);
+    expect(draft.tab.uiState?.activeOutputView).toBe("messages");
+    expect(draft.toast).not.toHaveBeenCalled();
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
+  });
+
+  it.each(["matching", "changed", "unconfirmed", "readback-failed"])("checks the exact write before revealing a %s diagnostic", async (scenario) => {
+    const draft = openDraft("CompilerPosition");
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      const result = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      result.acknowledged = scenario !== "unconfirmed";
+      result.readback!.definitionMatches = scenario !== "changed";
+      result.readback!.state = scenario === "readback-failed" ? "readback-failed" : "invalid";
+      result.readback!.compilerMessages = [{ attribute: "ERROR", line: 1, position: 1, text: "PLS-00201" }];
+      return result;
+    });
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(pending).resolves.toBe(false);
+    if (scenario === "matching") {
+      expect(draft.tab.editorRevealRequest).toMatchObject({ line: 1, column: draft.sql.indexOf("FUNCTION") + 1 });
+      expect(draft.tab.uiState?.activeOutputView).toBe("messages");
+      expect(draft.toast).not.toHaveBeenCalled();
+    } else {
+      expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+      expect(draft.tab.editorRevealRequest).toBeUndefined();
+      expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("PLS-00201"), 5000);
+    }
   });
 
   it("does not attach compiler locations to source edited after the save started", async () => {

@@ -6,11 +6,31 @@ import { queryResultMessages } from "./queryResultMessages";
  * Message-only results (e.g. PostgreSQL `DO $$ RAISE NOTICE $$`) open the
  * messages view; routine DML like a MySQL INSERT also carries an INFO message
  * ("Records: N ...") but keeps the established summary view.
+ *
+ * A procedural block that writes rows reports affected rows too, so the
+ * statement decides: `DBMS_OUTPUT` / `RAISE NOTICE` lines were written by the
+ * code the user ran and still open the messages view (issue #16539).
+ * `statementSql` overrides the statement recorded on the result itself.
  */
-export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message">): "messages" | "summary" {
+export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message" | "sourceStatement">, statementSql?: string): "messages" | "summary" {
   if (result.server_message === true && queryResultMessages(result).length > 0) return "messages";
-  const messageOnly = result.columns.length === 0 && result.rows.length === 0 && result.affected_rows === 0 && (result.messages?.length ?? 0) > 0;
-  return messageOnly ? "messages" : "summary";
+  if (result.columns.length > 0 || result.rows.length > 0 || (result.messages?.length ?? 0) === 0) return "summary";
+  if (result.affected_rows === 0) return "messages";
+  return statementIsProceduralBlock(statementSql ?? result.sourceStatement) ? "messages" : "summary";
+}
+
+/**
+ * A block of code the user ran, which wrote its own messages. Recognised by
+ * listing the block forms rather than by excluding known DML, so a row-changing
+ * statement that is not a block (`WITH ... UPDATE`, `LOAD DATA`, and whatever a
+ * dialect adds next) keeps the summary view instead of being read as output.
+ */
+const PROCEDURAL_BLOCK_KEYWORDS = new Set(["begin", "declare", "do", "call", "exec", "execute"]);
+
+function statementIsProceduralBlock(sql: string | undefined): boolean {
+  if (sql === undefined) return false;
+  const keyword = leadingSqlKeyword(sql);
+  return keyword !== null && PROCEDURAL_BLOCK_KEYWORDS.has(keyword);
 }
 
 /**

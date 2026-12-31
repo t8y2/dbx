@@ -280,7 +280,10 @@ pub async fn complete_app_close(
     window: Window,
     action: String,
     quit_request_id: Option<String>,
-) -> Result<(), String> {
+    disconnect_connection_ids: Option<Vec<String>>,
+) -> Result<Option<crate::workspace_session::QuitDisconnectPlan>, String> {
+    use crate::workspace_session::QuitStep;
+
     match action.as_str() {
         "quit" => {
             let labels = crate::workspace_session::quit_window_labels(&app);
@@ -288,10 +291,15 @@ pub async fn complete_app_close(
                 window.label(),
                 quit_request_id.as_deref(),
                 &labels,
+                disconnect_connection_ids.unwrap_or_default(),
             )?;
-            if let Some((id, label)) = next {
-                crate::workspace_session::send_quit_request(&app, &id, &label);
-                return Ok(());
+            match next {
+                QuitStep::Ask(id, label) => {
+                    crate::workspace_session::send_quit_request(&app, &id, &label);
+                    return Ok(None);
+                }
+                QuitStep::Disconnect(plan) => return Ok(Some(plan)),
+                QuitStep::Exit => {}
             }
             if let Some(state) = app.try_state::<CloseBehaviorState>() {
                 state.allow_next_exit();
@@ -316,7 +324,7 @@ pub async fn complete_app_close(
         }
         _ => return Err(format!("unsupported close action: {action}")),
     }
-    Ok(())
+    Ok(None)
 }
 
 #[tauri::command]
@@ -333,8 +341,7 @@ pub fn mark_frontend_ready(app: AppHandle, window: Window) -> Result<(), String>
     let state =
         app.try_state::<CloseBehaviorState>().ok_or_else(|| "close behavior state is unavailable".to_string())?;
     state.set_frontend_ready(true);
-    let main_window_visible = app.get_webview_window("main").is_some_and(|window| window.is_visible().unwrap_or(false));
-    clear_startup_probe_after_frontend_ready(main_window_visible);
+    clear_startup_probe_after_frontend_ready(&app);
     if let Some(id) = app.state::<crate::workspace_session::WorkspaceSessionState>().pending_for(window.label()) {
         crate::workspace_session::send_quit_request(&app, &id, window.label());
     }

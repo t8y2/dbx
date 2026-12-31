@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 import * as api from "@/lib/backend/api";
 
@@ -37,7 +37,8 @@ export const useReadOnlyUnlockStore = defineStore("readOnlyUnlock", () => {
   const queue: QueuedUnlockRequest[] = [];
   let resolvePending: ((confirmed: boolean) => void) | undefined;
   let ticker: ReturnType<typeof setInterval> | undefined;
-  let unlockInFlight = false;
+  let disposed = false;
+  let confirming: QueuedUnlockRequest["resolve"] | undefined;
 
   function touchNow() {
     nowMs.value = Date.now();
@@ -77,6 +78,7 @@ export const useReadOnlyUnlockStore = defineStore("readOnlyUnlock", () => {
   }
 
   function rememberWindow(connectionId: string, remaining: number) {
+    if (disposed) return;
     windows.value = applyRemaining(windows.value, connectionId, remaining);
     touchNow();
     if (Object.keys(windows.value).length) startTicker();
@@ -90,13 +92,15 @@ export const useReadOnlyUnlockStore = defineStore("readOnlyUnlock", () => {
   }
 
   async function requestUnlock(request: ReadOnlyUnlockRequest): Promise<boolean> {
+    if (disposed) return false;
     if (isUnlocked(request.connectionId)) return true;
     try {
       const remaining = await refreshFromBackend(request.connectionId);
-      if (remaining > 0) return true;
+      if (remaining > 0) return !disposed;
     } catch {
       // Backend remains the execution gate; continue to the confirm dialog.
     }
+    if (disposed) return false;
     return new Promise<boolean>((resolve) => {
       if (pending.value) {
         queue.push({ request, resolve });
@@ -117,25 +121,31 @@ export const useReadOnlyUnlockStore = defineStore("readOnlyUnlock", () => {
     pending.value = undefined;
     resolve?.(confirmed);
 
-    const next = queue.shift();
-    if (next) {
-      if (confirmed && isUnlocked(next.request.connectionId)) next.resolve(true);
-      else beginRequest(next.request, next.resolve);
+    while (queue.length) {
+      const next = queue.shift()!;
+      if (!confirmed || !isUnlocked(next.request.connectionId)) {
+        beginRequest(next.request, next.resolve);
+        break;
+      }
+      next.resolve(true);
     }
   }
 
   async function confirm(durationSecs: WriteUnlockDurationSecs) {
     const request = pending.value;
-    if (!request || unlockInFlight) return;
-    unlockInFlight = true;
+    // A cancellation may advance the dialog while the backend is still responding.
+    const owner = resolvePending;
+    if (!request || !owner || confirming === owner) return;
+    confirming = owner;
     try {
       const remaining = await api.unlockConnectionWrites(request.connectionId, durationSecs);
+      if (owner !== resolvePending) return;
       rememberWindow(request.connectionId, remaining);
       settle(true);
     } catch {
       // Keep the dialog open so the user can retry or cancel.
     } finally {
-      unlockInFlight = false;
+      if (confirming === owner) confirming = undefined;
     }
   }
 
@@ -149,15 +159,28 @@ export const useReadOnlyUnlockStore = defineStore("readOnlyUnlock", () => {
   }
 
   if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", () => {
+    const refreshVisible = () => {
       touchNow();
       pruneExpired();
       if (document.visibilityState !== "visible") return;
       for (const connectionId of Object.keys(windows.value)) {
-        void refreshFromBackend(connectionId);
+        void refreshFromBackend(connectionId).catch(() => {
+          // A failed background refresh must not extend the local countdown.
+        });
       }
-    });
+    };
+    document.addEventListener("visibilitychange", refreshVisible);
+    onScopeDispose(() => document.removeEventListener("visibilitychange", refreshVisible));
   }
+
+  onScopeDispose(() => {
+    disposed = true;
+    stopTicker();
+    resolvePending?.(false);
+    resolvePending = undefined;
+    pending.value = undefined;
+    for (const item of queue.splice(0)) item.resolve(false);
+  });
 
   const unlockedConnectionIds = computed(() => Object.keys(windows.value).filter((id) => isUnlocked(id)));
 

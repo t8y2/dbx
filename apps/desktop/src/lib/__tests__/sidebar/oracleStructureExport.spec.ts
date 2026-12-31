@@ -158,12 +158,37 @@ COMMENT ON COLUMN "A"."SN" IS 'a  b';`;
     const columns = preview.split("\n").filter((line) => /VARCHAR2|NUMBER/.test(line));
     expect(columns).toHaveLength(3);
     expect(new Set(columns.map((line) => line.search(/VARCHAR2|NUMBER/))).size).toBe(1);
-    expect(preview).toContain(ddl.slice(ddl.indexOf("CONSTRAINT")));
+    expect(preview).toContain('CONSTRAINT "PK_A" PRIMARY KEY ("ID")\n   );\nCREATE INDEX "APP"."IX" ON "APP"."A" ("SN");\nCOMMENT ON COLUMN "APP"."A"."SN" IS \'a  b\';');
     await runtime.copyStructurePreview();
     expect(copyToClipboard).toHaveBeenCalledWith(preview);
-    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, compactDdlSql: true };
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlSchema: false };
+    await nextTick();
+    expect(structurePreviewSql.value).toContain(ddl.slice(ddl.indexOf("CONSTRAINT")));
+    expect(structurePreviewSql.value).toBe(preview.replaceAll('"APP".', ""));
+    await runtime.copyStructurePreview();
+    expect(copyToClipboard).toHaveBeenLastCalledWith(structurePreviewSql.value);
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, compactDdlSql: true, includeDdlSchema: true };
     await nextTick();
     expect(structurePreviewSql.value).toBe(compact);
+    expect(getTableDdl).toHaveBeenCalledOnce();
+  } finally {
+    dispose();
+  }
+});
+
+it("toggles PostgreSQL schema qualification on cached sidebar DDL without an Oracle reload", async () => {
+  const { runtime, dispose } = createPreview("postgres");
+  getTableDdl.mockResolvedValueOnce("CREATE TABLE A(id INT);\nCREATE INDEX ix ON A(id);");
+  try {
+    await runtime.exportStructure();
+    const qualified = 'CREATE TABLE "APP".A(id INT);\nCREATE INDEX ix ON "APP".A(id);\n';
+    expect(structurePreviewSql.value).toBe(qualified);
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlSchema: false };
+    await nextTick();
+    expect(structurePreviewSql.value).toBe("CREATE TABLE A(id INT);\nCREATE INDEX ix ON A(id);\n");
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlSchema: true };
+    await nextTick();
+    expect(structurePreviewSql.value).toBe(qualified);
     expect(getTableDdl).toHaveBeenCalledOnce();
   } finally {
     dispose();

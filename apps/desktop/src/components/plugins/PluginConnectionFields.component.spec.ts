@@ -54,6 +54,17 @@ it("splits a complete URL into declared fields in one edit and does not reapply 
   expect(toast).not.toHaveBeenCalled();
 });
 
+it("splits a textarea URL only once on paste followed immediately by blur", async () => {
+  const { paste, input, config, update } = mount([{ ...host, type: "textarea" }, port, scheme]);
+  expect(paste("https://console.example:8443/admin")).toBe(true);
+  input.dispatchEvent(new Event("blur"));
+  await nextTick();
+  expect(input.value).toBe("console.example");
+  expect(config()).toMatchObject({ host: "console.example", port: 8443, external_config: { scheme: "HTTPS" } });
+  expect(update).toHaveBeenCalledOnce();
+  expect(toast).toHaveBeenCalledOnce();
+});
+
 it("handles a manually entered IPv6 URL on blur and honors provider key and option spelling", async () => {
   const { input, values } = mount([host, port, { key: "endpoint_protocol", label: "Protocol", type: "text" }, { ...path, key: "base_path" }]);
   input.value = "HTTP://[2001:db8::1]:8443/a%20b///";

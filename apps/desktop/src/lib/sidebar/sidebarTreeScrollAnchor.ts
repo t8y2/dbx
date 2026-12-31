@@ -72,6 +72,7 @@ export function resolveSidebarTreeRestoredScrollTop(
     virtual: boolean;
     scroller: HTMLElement;
     rowHeight: number;
+    getRowOffset?: (index: number) => number;
     getNodeIndex: (nodeId: string) => number | undefined;
   },
 ): number {
@@ -80,7 +81,7 @@ export function resolveSidebarTreeRestoredScrollTop(
     if (options.virtual) {
       const index = options.getNodeIndex(anchor.nodeId);
       if (index != null && index >= 0) {
-        return Math.max(0, Math.round(index * options.rowHeight - anchor.viewportOffset));
+        return Math.max(0, Math.round((options.getRowOffset?.(index) ?? index * options.rowHeight) - anchor.viewportOffset));
       }
     } else {
       const row = findRowByNodeId(options.scroller, anchor.nodeId);

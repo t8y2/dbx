@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QueryResult } from "@/types/database";
 import { buildObjectBrowserRows } from "@/lib/table/objectBrowserRows";
-import { mysqlTableEngineDraft, mysqlTableEngineSqlOption, mysqlTableEngineSql, mysqlTableEngineChangeSql, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import { mysqlTableEngineDraft, mysqlTableEngineSqlOption, mysqlTableEngineSqlOptions, mysqlTableEngineSql, mysqlTableEngineChangeSql, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 
 function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
   return { columns, rows, affected_rows: 0, execution_time_ms: 1 };
@@ -49,6 +49,24 @@ describe("mysqlTableEngine", () => {
     expect(mysqlTableEngineSqlOption({ value: "innodb", originalValue: "InnoDB" }, false, true)).toBeUndefined();
     expect(mysqlTableEngineSqlOption({ value: "MyISAM", originalValue: "InnoDB" }, false, true)).toBe("MyISAM");
     expect(mysqlTableEngineSqlOption({ value: "MyISAM", originalValue: "InnoDB" }, false, false)).toBeUndefined();
+  });
+
+  it("passes the persisted engine only while engine metadata is valid", () => {
+    // Unchanged existing MyISAM: no target engine, persisted engine still sent.
+    expect(mysqlTableEngineSqlOptions({ value: "MyISAM", originalValue: "MyISAM" }, false, true)).toEqual({
+      mysqlEngine: undefined,
+      originalMysqlEngine: "MyISAM",
+    });
+    // MyISAM -> InnoDB: target and persisted engine are both reported.
+    expect(mysqlTableEngineSqlOptions({ value: "InnoDB", originalValue: "MyISAM" }, false, true)).toEqual({
+      mysqlEngine: "InnoDB",
+      originalMysqlEngine: "MyISAM",
+    });
+    // Stale metadata after a failed refresh must not reach the SQL builder.
+    expect(mysqlTableEngineSqlOptions({ value: "InnoDB", originalValue: "MyISAM" }, false, false)).toEqual({});
+    expect(mysqlTableEngineSqlOptions({ value: "InnoDB", originalValue: "InnoDB" }, true, true)).toEqual({
+      mysqlEngine: "InnoDB",
+    });
   });
 
   it("is limited to native MySQL connections", () => {

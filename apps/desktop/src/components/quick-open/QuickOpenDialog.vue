@@ -109,6 +109,10 @@ const {
   setScopeConnectionIds,
   databaseScopes,
   databaseScopeId,
+  canSearchProcedureSource,
+  procedureSourceLimit,
+  procedureSourceMode,
+  procedureSourceError,
   refreshDisplayedResults,
   metadataIndexStatuses,
   refreshMetadataIndexStatuses,
@@ -176,6 +180,7 @@ function selectCategoryFromBar(category: string): void {
 
 function selectCategory(category: SearchCategory): void {
   if (!canLeavePreview()) return;
+  if (procedureSourceMode.value && category !== "objects" && category !== "all") procedureSourceMode.value = false;
   refreshDisplayedResults();
   activeCategory.value = category;
   if (category === "content") {
@@ -228,10 +233,20 @@ function canLeavePreview(): boolean {
 function setContentMode(value: boolean, category?: SearchCategory): void {
   if (!canLeavePreview()) return;
   if (value && enabledSearchItemTypes.value.content === false) return;
+  procedureSourceMode.value = false;
   activeCategory.value = category ?? (value ? "content" : "all");
   setSearchContentMode(value);
 }
 const inputRef = ref<InstanceType<typeof Input> | null>(null);
+
+function toggleProcedureSource() {
+  if (!canLeavePreview()) return;
+  procedureSourceMode.value = !procedureSourceMode.value;
+  activeCategory.value = procedureSourceMode.value ? "objects" : "all";
+  refreshDisplayedResults();
+  inputRef.value?.$el.focus();
+}
+
 const listRef = ref<HTMLElement | null>(null);
 const settingsStore = useSettingsStore();
 const globalSearchShortcut = computed(() => formatShortcutDisplay(settingsStore.editorSettings.shortcuts.globalSearch || "Mod+Shift+F"));
@@ -256,8 +271,8 @@ const indexableConnections = computed(() => scopeConnections.value.filter((conne
 const searchRoots = ref<string[]>([]);
 const extensionsInput = ref("");
 const savedExtensions = ref("");
-const parsedSearchQuery = computed(() => parseQuickSearchQuery(searchQuery.value));
-const displayedParsedSearchQuery = computed(() => parseQuickSearchQuery(displayedSearchQuery.value));
+const parsedSearchQuery = computed(() => parseQuickSearchQuery(procedureSourceMode.value ? "" : searchQuery.value));
+const displayedParsedSearchQuery = computed(() => parseQuickSearchQuery(procedureSourceMode.value ? "" : displayedSearchQuery.value));
 const activeSearchFilters = computed(() => Object.entries(parsedSearchQuery.value.filters).filter(([, value]) => Boolean(value)) as Array<[string, string]>);
 
 // Connection scope: empty selection = all connections.
@@ -876,7 +891,7 @@ watch(selectedIndex, async () => {
               v-model="searchQuery"
               :disabled="previewEditing"
               type="text"
-              :placeholder="contentMode ? t('quickOpen.contentPlaceholder') : t('quickOpen.placeholder')"
+              :placeholder="procedureSourceMode ? t('quickOpen.procedureSource') : contentMode ? t('quickOpen.contentPlaceholder') : t('quickOpen.placeholder')"
               class="flex-1 border-0 bg-transparent p-0 placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none"
               @compositionstart="startSearchComposition"
               @compositionend="endSearchComposition"
@@ -887,7 +902,13 @@ watch(selectedIndex, async () => {
             <div class="flex items-center gap-1 shrink-0">
               <!-- Object/file ⇄ file content mode toggle -->
               <div class="flex items-center rounded-md bg-muted p-0.5 text-muted-foreground">
-                <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50" :class="contentMode ? 'hover:bg-muted-foreground/10' : 'bg-background text-foreground shadow-sm'" :title="t('quickOpen.modeObjects')" @click="setContentMode(false)">
+                <button
+                  :disabled="previewEditing"
+                  class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50"
+                  :class="contentMode || procedureSourceMode ? 'hover:bg-muted-foreground/10' : 'bg-background text-foreground shadow-sm'"
+                  :title="t('quickOpen.modeObjects')"
+                  @click="setContentMode(false)"
+                >
                   <FileCode class="h-4 w-4" />
                 </button>
                 <button
@@ -900,6 +921,16 @@ watch(selectedIndex, async () => {
                 >
                   <Search class="h-4 w-4" />
                 </button>
+                <button
+                  v-if="!contentMode && canSearchProcedureSource"
+                  :disabled="previewEditing"
+                  class="h-7 rounded px-2 text-xs disabled:opacity-50"
+                  :class="procedureSourceMode ? 'bg-background text-foreground shadow-sm' : 'hover:bg-muted-foreground/10'"
+                  :aria-pressed="procedureSourceMode"
+                  @click="toggleProcedureSource"
+                >
+                  {{ t("quickOpen.procedureSource") }}
+                </button>
               </div>
               <!-- Search settings -->
               <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50" :title="t('quickOpen.searchSettings')" @click="openSearchSettings">
@@ -907,7 +938,8 @@ watch(selectedIndex, async () => {
               </button>
             </div>
           </div>
-          <div v-if="!contentMode && (activeSearchFilters.length > 0 || !searchQuery.trim())" class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-2 text-xs">
+          <p v-if="procedureSourceMode" class="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground">{{ t("quickOpen.procedureSourceHint", { count: procedureSourceLimit }) }}</p>
+          <div v-else-if="!contentMode && (activeSearchFilters.length > 0 || !searchQuery.trim())" class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-2 text-xs">
             <span v-if="activeSearchFilters.length > 0" class="mr-1 text-muted-foreground">{{ t("quickOpen.filterLabel") }}</span>
             <span v-for="[key, value] in activeSearchFilters" :key="key" class="rounded-full bg-muted px-2 py-0.5 text-foreground"> {{ key }}:{{ value }} </span>
             <span v-if="activeSearchFilters.length === 0" class="text-muted-foreground">{{ t("quickOpen.syntaxHint") }}</span>
@@ -920,7 +952,7 @@ watch(selectedIndex, async () => {
           <div class="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[190px_minmax(0,1fr)] lg:grid-cols-[190px_minmax(0,1fr)_290px] lg:overflow-hidden">
             <GlobalSearchScopeRail
               :content-mode="contentMode"
-              :show-quick-filters="showQuickFilters"
+              :show-quick-filters="showQuickFilters && !procedureSourceMode"
               :preview-editing="previewEditing"
               :scope-selection="scopeSelection"
               :scope-all-value="SCOPE_ALL_VALUE"
@@ -932,8 +964,9 @@ watch(selectedIndex, async () => {
               @token="appendSearchToken"
             />
             <div ref="listRef" class="min-h-0">
+              <p v-if="procedureSourceError" class="break-words p-4 text-sm text-destructive" role="alert">{{ procedureSourceError }}</p>
               <GlobalSearchHome
-                v-if="isHomeView"
+                v-else-if="isHomeView"
                 :items="displayItems"
                 :selected-id="selectedDisplayItem?.id"
                 :show-content-search="enabledSearchItemTypes.content !== false"

@@ -18,6 +18,7 @@ docker run -d \
   -p 4224:4224 \
   -e DBX_PASSWORD='change-this-password' \
   -v dbx-data:/app/data \
+  -v dbx-backups:/app/backups \
   --restart unless-stopped \
   t8y2/dbx:latest
 ```
@@ -39,11 +40,15 @@ services:
       - "4224:4224"
     volumes:
       - dbx-data:/app/data
+      - dbx-backups:/app/backups
     restart: unless-stopped
 
 volumes:
   dbx-data:
+  dbx-backups:
 ```
+
+**Before updating an existing deployment**, keep the current `/app/data` mount. If `/app/backups` is not mounted, copy its contents from the old container to the host and verify the copy before running the command below. Adding the backup mount recreates the container and can delete backups stored only in its writable layer. After the update, copy the saved files into the new backup volume and verify that they are accessible.
 
 Start or update the service:
 
@@ -57,6 +62,7 @@ docker compose up -d --pull always
 | --- | --- | --- |
 | `DBX_PASSWORD` | Not set | Access password for the DBX Web login page. Set a strong value for server deployments. |
 | `DBX_DISABLE_PASSWORD` | `false` | Disables login protection when set to `true`. Do not use this on an untrusted network. |
+| `DBX_BACKUP_ROOT` | `/app/backups` | Root directory for database backups inside the container. |
 | `DBX_DATA_DIR` | `/app/data` | Directory containing the DBX database, plugins, drivers, and other persistent data. |
 | `DBX_SECRET_KEY_FILE` | Not set | Optional external key file. Takes precedence over the managed data-directory key. |
 | `DBX_SECRET_KEY` | Not set | Optional key supplied by a secret manager. Used when no key file is configured. |
@@ -68,6 +74,8 @@ docker compose up -d --pull always
 | `DBX_WEB_MCP_ALLOWED_ORIGINS` | Not set | Comma-separated browser Origins allowed to call native MCP. Optional for non-browser MCP clients. |
 
 Persist `/app/data` with a named volume or bind mount. DBX creates `/app/data/.dbx/secret.key` on the first sensitive write or data migration. Back up this file together with `/app/data/dbx.db`; losing it makes existing encrypted credentials unreadable. A key stored in the same volume does not protect against disclosure of the entire volume.
+
+For database backups, persist `/app/backups` separately. To access the files on the host, replace `dbx-backups:/app/backups` with `./dbx-backups:/app/backups`. In **Settings → Database Backup**, enter `/app/backups` or an existing writable subdirectory inside it.
 
 For production, an external Docker Secret can replace the managed key:
 
@@ -81,6 +89,11 @@ services:
       - dbx_secret_key
     volumes:
       - dbx-data:/app/data
+      - dbx-backups:/app/backups
+
+volumes:
+  dbx-data:
+  dbx-backups:
 
 secrets:
   dbx_secret_key:

@@ -1,3 +1,5 @@
+import { runSidebarConnectionBatch } from "./sidebarConnectionBatch";
+
 export interface SidebarConnectionDisconnectFailure {
   connectionId: string;
   error: unknown;
@@ -34,7 +36,7 @@ export function sidebarDisconnectToast(result: SidebarConnectionDisconnectResult
 }
 
 export async function disconnectSidebarConnections(connectionIds: readonly string[], disconnect: (connectionId: string) => Promise<unknown>): Promise<SidebarConnectionDisconnectResult> {
-  const results = await Promise.allSettled(connectionIds.map((connectionId) => disconnect(connectionId)));
+  const results = await runSidebarConnectionBatch(connectionIds, disconnect, "contextMenu.closeConnection");
   const failures: SidebarConnectionDisconnectFailure[] = [];
   results.forEach((result, index) => {
     if (result.status === "rejected") failures.push({ connectionId: connectionIds[index], error: result.reason });

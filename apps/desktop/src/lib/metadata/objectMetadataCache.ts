@@ -4,7 +4,7 @@ import { ActiveCacheReadTracker } from "./activeCacheReadTracker";
 import { metadataLoadBudgetMs, waitForMetadata } from "./metadataLoadBudget";
 import type { MetadataCacheInvalidation } from "./metadataResultCache";
 import type { ObjectDdlRequest } from "./objectDdlCache";
-import { toObjectCacheInvalidationError, type ObjectCacheInvalidationOptions } from "./objectCacheInvalidationError";
+import { objectCacheInvalidationPrefix, toObjectCacheInvalidationError, type ObjectCacheInvalidationOptions } from "./objectCacheInvalidationError";
 import { getMetadataRuntimeCache, invalidateMetadataRuntimeCachePrefix, recordMetadataCacheL2Hit, recordMetadataCacheRemoteMiss, setMetadataRuntimeCache } from "./metadataRuntimeCache";
 
 const OBJECT_METADATA_CACHE_PREFIX = "object-meta:v1";
@@ -55,19 +55,6 @@ function cacheSegment(value: string | undefined): string {
 function facetKey(request: ObjectMetadataRequest, facet: ObjectMetadataFacet): string {
   const contract = facet === "triggers" && request.oracleTriggerContract === 1 ? ":oracle-trigger-exact-v1" : "";
   return `${[OBJECT_METADATA_CACHE_PREFIX, cacheSegment(request.connectionId), cacheSegment(request.database), cacheSegment(request.schema), cacheSegment(request.tableName), cacheSegment(request.catalog), cacheSegment(request.objectType ?? "TABLE"), ...(request.exactIdentity ? ["exact-v1"] : []), facet].join(":")}${contract}:`;
-}
-
-function invalidationPrefix(match: MetadataCacheInvalidation): string {
-  const parts = [OBJECT_METADATA_CACHE_PREFIX];
-  if (!match.connectionId) return `${OBJECT_METADATA_CACHE_PREFIX}:`;
-  parts.push(cacheSegment(match.connectionId));
-  if (!match.database) return `${parts.join(":")}:`;
-  parts.push(cacheSegment(match.database));
-  if (!match.schema) return `${parts.join(":")}:`;
-  parts.push(cacheSegment(match.schema));
-  if (!match.tableName) return `${parts.join(":")}:`;
-  parts.push(cacheSegment(match.tableName));
-  return `${parts.join(":")}:`;
 }
 
 function decodeEnvelope<T>(payload: unknown): { hit: true; value: T } | undefined {
@@ -230,7 +217,7 @@ async function loadObjectMetadataFacetInternal<T>(request: ObjectMetadataRequest
 
 export async function invalidateObjectMetadataCache(match: MetadataCacheInvalidation, options?: ObjectCacheInvalidationOptions): Promise<void> {
   invalidatePendingTableReads(match);
-  const prefix = invalidationPrefix(match);
+  const prefix = objectCacheInvalidationPrefix(OBJECT_METADATA_CACHE_PREFIX, match, options);
   return invalidateFacetPrefix(prefix, options);
 }
 

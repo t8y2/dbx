@@ -3,6 +3,7 @@ import { getSqlCompletionContext } from "@/lib/sql/sqlCompletion";
 import {
   buildSqlServerUseDatabaseCompletionItems,
   mergeSqlCompletionQualifierNames,
+  resolveSqlCompletionCatalogDatabaseLookupTarget,
   resolveSqlCompletionRoutineLookupTarget,
   resolveSqlCompletionSchemaLookupDatabase,
   resolveSqlCompletionScope,
@@ -546,6 +547,157 @@ describe("sqlCompletionLookupTarget", () => {
       database: "BarDB",
       schema: "sales",
       mask: sql.endsWith("fn_") ? "fn_" : "proc_",
+    });
+  });
+
+  describe("StarRocks and Doris multi-catalog qualifiers", () => {
+    const knownCatalogs = [
+      { name: "default_catalog", catalog_type: "Internal" },
+      { name: "hive_catalog", catalog_type: "Hive" },
+      { name: "analytics", catalog_type: "Iceberg" },
+    ];
+
+    it("routes a known external catalog qualifier to catalog database lookup", () => {
+      const sql = "SELECT * FROM local_t a JOIN HIVE_CATALOG.ods";
+      const completionContext = getSqlCompletionContext(sql, sql.length, { databaseType: "starrocks" });
+
+      expect(
+        resolveSqlCompletionCatalogDatabaseLookupTarget({
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          knownCurrentCatalogDatabases: ["app_db", "analytics"],
+          completionContext,
+        }),
+      ).toEqual({
+        catalog: "hive_catalog",
+        externalCatalog: "hive_catalog",
+        alsoMatchesCurrentCatalogDatabase: false,
+      });
+    });
+
+    it("normalizes default_catalog to the internal catalog for database lookup", () => {
+      const sql = "SELECT * FROM default_catalog.";
+      const completionContext = getSqlCompletionContext(sql, sql.length, { databaseType: "starrocks" });
+
+      expect(
+        resolveSqlCompletionCatalogDatabaseLookupTarget({
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          knownCurrentCatalogDatabases: ["ods_db"],
+          completionContext,
+        }),
+      ).toEqual({
+        catalog: "default_catalog",
+        externalCatalog: undefined,
+        alsoMatchesCurrentCatalogDatabase: false,
+      });
+    });
+
+    it("flags a qualifier that matches both a catalog and a current-catalog database", () => {
+      const sql = "SELECT * FROM analytics.";
+      const completionContext = getSqlCompletionContext(sql, sql.length, { databaseType: "starrocks" });
+
+      expect(
+        resolveSqlCompletionCatalogDatabaseLookupTarget({
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          knownCurrentCatalogDatabases: ["analytics"],
+          completionContext,
+        }),
+      ).toEqual({
+        catalog: "analytics",
+        externalCatalog: "analytics",
+        alsoMatchesCurrentCatalogDatabase: true,
+      });
+    });
+
+    it("does not treat a plain database or 2-part catalog.database qualifier as catalog database lookup", () => {
+      const dbSql = "SELECT * FROM app_db.";
+      expect(
+        resolveSqlCompletionCatalogDatabaseLookupTarget({
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          knownCurrentCatalogDatabases: ["app_db"],
+          completionContext: getSqlCompletionContext(dbSql, dbSql.length, { databaseType: "starrocks" }),
+        }),
+      ).toBeUndefined();
+
+      const twoPartSql = "SELECT * FROM hive_catalog.ods_db.";
+      expect(
+        resolveSqlCompletionCatalogDatabaseLookupTarget({
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          knownCurrentCatalogDatabases: ["app_db"],
+          completionContext: getSqlCompletionContext(twoPartSql, twoPartSql.length, { databaseType: "starrocks" }),
+        }),
+      ).toBeUndefined();
+    });
+
+    it("routes 2-part catalog.database table completion to the explicit catalog and database", () => {
+      const sql = "SELECT * FROM local_t a JOIN HIVE_CATALOG.ODS_DB.us";
+      const completionContext = getSqlCompletionContext(sql, sql.length, { databaseType: "starrocks" });
+
+      expect(
+        resolveSqlCompletionTableLookupTarget({
+          databaseType: "starrocks",
+          currentDatabase: "app_db",
+          supportsDatabaseQualifier: true,
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          knownCatalogDatabases: ["ods_db"],
+          completionContext,
+        }),
+      ).toEqual({
+        database: "ods_db",
+        catalog: "hive_catalog",
+        hasExplicitCatalog: true,
+        filter: "us",
+        qualifierDatabase: "ods_db",
+      });
+    });
+
+    it("resolves default_catalog.db. to internal catalog even from an external catalog tab", () => {
+      const sql = "SELECT * FROM default_catalog.app_db.ord";
+      const completionContext = getSqlCompletionContext(sql, sql.length, { databaseType: "starrocks" });
+
+      expect(
+        resolveSqlCompletionTableLookupTarget({
+          databaseType: "starrocks",
+          currentDatabase: "ods_db",
+          currentCatalog: "hive_catalog",
+          supportsDatabaseQualifier: true,
+          supportsCatalogDatabaseQualifier: true,
+          knownCatalogs,
+          completionContext,
+        }),
+      ).toEqual({
+        database: "app_db",
+        catalog: undefined,
+        hasExplicitCatalog: true,
+        filter: "ord",
+        qualifierDatabase: "app_db",
+      });
+    });
+
+    it("preserves backtick-quoted external catalog and database identifiers", () => {
+      const sql = "SELECT * FROM `hive-prod`.`ods.db`.ev";
+      const completionContext = getSqlCompletionContext(sql, sql.length, { databaseType: "starrocks" });
+
+      expect(
+        resolveSqlCompletionTableLookupTarget({
+          databaseType: "starrocks",
+          currentDatabase: "app_db",
+          supportsDatabaseQualifier: true,
+          supportsCatalogDatabaseQualifier: true,
+          completionContext,
+        }),
+      ).toEqual({
+        database: "ods.db",
+        catalog: "hive-prod",
+        hasExplicitCatalog: true,
+        filter: "ev",
+        qualifierDatabase: "ods.db",
+      });
     });
   });
 });

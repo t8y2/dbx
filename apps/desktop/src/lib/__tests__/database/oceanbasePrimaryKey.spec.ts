@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/backend/api";
-import { executeOceanbasePrimaryKeyPlan, readOceanbasePrimaryKeySnapshot, prepareOraclePrimaryKeyChange } from "@/lib/database/oceanbasePrimaryKey";
+import { canQuickDropExistingPrimaryKey, executeOceanbasePrimaryKeyPlan, findExistingPrimaryKeyConstraint, readOceanbasePrimaryKeySnapshot, prepareOraclePrimaryKeyChange } from "@/lib/database/oceanbasePrimaryKey";
 
 vi.mock("@/lib/backend/api", () => ({ executeQuery: vi.fn(), getColumns: vi.fn(), listConstraints: vi.fn(), listIndexes: vi.fn() }));
 
@@ -72,6 +72,26 @@ beforeEach(() => {
                         : undefined;
     if (!selected) throw new Error(`Unexpected query: ${sql}`);
     return { columns: [], rows: selected, affected_rows: 0, execution_time_ms: 0, truncated };
+  });
+});
+
+describe("OceanBase/Oracle primary key quick drop helpers", () => {
+  it("enables quick drop only when existing primary key editing is supported and an active persisted PK column exists", () => {
+    expect(canQuickDropExistingPrimaryKey(true, [{ original: { is_primary_key: true }, markedForDrop: false }])).toBe(true);
+    expect(canQuickDropExistingPrimaryKey(false, [{ original: { is_primary_key: true }, markedForDrop: false }])).toBe(false);
+    expect(canQuickDropExistingPrimaryKey(true, [{ original: { is_primary_key: true }, markedForDrop: true }])).toBe(false);
+    expect(canQuickDropExistingPrimaryKey(true, [{ original: { is_primary_key: false }, markedForDrop: false }])).toBe(false);
+    expect(canQuickDropExistingPrimaryKey(true, [{ original: null, markedForDrop: false }])).toBe(false);
+  });
+
+  it("finds the PRIMARY KEY constraint from table constraints", () => {
+    const constraints = [
+      { name: "CHK_POS", constraint_type: "CHECK" },
+      { name: "PK_ORDERS", constraint_type: "PRIMARY KEY" },
+      { name: "UQ_CODE", constraint_type: "UNIQUE" },
+    ];
+    expect(findExistingPrimaryKeyConstraint(constraints)).toEqual({ name: "PK_ORDERS", constraint_type: "PRIMARY KEY" });
+    expect(findExistingPrimaryKeyConstraint([{ name: "CHK_POS", constraint_type: "CHECK" }])).toBeUndefined();
   });
 });
 

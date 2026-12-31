@@ -122,6 +122,19 @@ export function resolveNacosConsoleUrl(config: Pick<NacosAdminConfig, "implement
 }
 
 /**
+ * Clears the default `/nacos` Admin/V2 context path when switching a Nacos 3
+ * connection to the Console API plane, which is served at `/` by default,
+ * while preserving custom reverse-proxy prefixes.
+ */
+export function resolveNacosContextPathForApiPlaneSwitch(currentContextPath: string, nextPlane: NacosApiPlane): string {
+  const trimmed = currentContextPath.trim();
+  if (nextPlane === "console" && /^\/?nacos\/?$/i.test(trimmed)) {
+    return "";
+  }
+  return currentContextPath;
+}
+
+/**
  * Splits a pasted browser/API URL into the persisted origin and API context.
  * We only strip documented Nacos 3 UI routes; every other prefix remains an
  * explicit context path so reverse proxies are not silently broken.

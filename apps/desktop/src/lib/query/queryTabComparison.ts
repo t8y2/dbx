@@ -5,14 +5,18 @@ export function comparableQueryColumns(result: QueryResult, sources: readonly (s
   const hidden = new Set(result.hidden_column_indexes);
   const hiddenKeys = new Set(result.local_hidden_column_keys);
   const keys = uniqueDataGridColumnOrderKeys(result.columns, sources);
-  for (const cell of result.large_value_cells ?? []) hidden.add(cell.column_index);
+  for (const cells of [result.large_value_cells, result.spatial_columns, result.raw_blob_cells, result.raw_key_cells]) {
+    for (const cell of cells ?? []) hidden.add(cell.column_index);
+  }
   const positions = new Map<string, number>();
   const seen = new Set<string>();
   result.columns.forEach((name, index) => {
-    if (hidden.has(index) || masked.has(index) || hiddenKeys.has(keys[index]!) || !name.trim()) return;
-    if (seen.has(name)) positions.delete(name);
-    else positions.set(name, index);
+    if (seen.has(name)) {
+      positions.delete(name);
+      return;
+    }
     seen.add(name);
+    if (!hidden.has(index) && !masked.has(index) && !hiddenKeys.has(keys[index]!) && name.trim()) positions.set(name, index);
   });
   return positions;
 }

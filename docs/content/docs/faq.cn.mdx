@@ -81,6 +81,19 @@ DBX 启动时会在终端输出窗口的创建方式：`[WINDOW] Linux main wind
 
 如果默认的不透明窗口仍有问题，请在反馈中提供 DBX 版本、安装方式、KDE/Plasma 版本、Wayland/X11 会话类型、显卡及驱动信息，以及系统 WebKitGTK 版本。
 
+## PostgreSQL 外部表报错时，怎样判断问题出在哪个库？
+
+如果对象树双击能读到数据，但 SQL 标签出现 `relation does not exist`（`42P01`），或从 SQL 打开的结构页提示找不到表，先按[查询编辑器中的步骤](/cn/docs/query-editor)核对当前数据库。之后在同一标签检查本地对象类型，把 `ext.orders` 换成实际的 Schema 和表名。
+
+```sql
+SELECT c.relkind FROM pg_catalog.pg_class c
+WHERE c.oid = to_regclass('ext.orders');
+```
+
+- 无结果时，检查 `IMPORT FOREIGN SCHEMA` 的目标库和目标 Schema。若执行过 `ALTER FOREIGN TABLE ... RENAME TO`，请用新名称查询。确认后从目标库重新打开结构页。
+- 返回 `f` 表示本地外部表存在。此检查不会访问远端。若读取数据仍失败，请保留完整错误，检查外部服务器、用户映射、远端对象名称和读取权限。
+- 返回其他值时，当前库解析到了同名的其他对象。先确认目标再执行后续 SQL。
+
 ## PostgreSQL / openGauss 中文乱码
 
 如果数据库声明为 `LATIN1`，但历史文本实际保存的是 GB18030 字节，可以在 **编辑连接 → 连接 → URL 参数** 中填写：

@@ -80,6 +80,8 @@ Selected files form one execution task and run in list order. MySQL-compatible p
 
 This supports split initialization and restore scripts, but makes ordering significant. Do not batch unrelated scripts when session state could leak between them.
 
+Before restoring a [MySQL database export](/en/docs/database-export), check `SELECT @@SESSION.sql_mode` in the session running the script. Check earlier scripts for mode changes too. With `NO_BACKSLASH_ESCAPES` enabled, MySQL stores the `\n` in `'A\nB'` as two characters. Verify a sample row in a test database before importing the full file.
+
 ## Statement Splitting and Import Helpers
 
 DBX reads files as a stream and uses database-aware splitting instead of breaking at every semicolon:

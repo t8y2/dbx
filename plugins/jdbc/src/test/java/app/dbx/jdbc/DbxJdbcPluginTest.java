@@ -4125,6 +4125,49 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void kingbaseDispatchPreservesSchemaWhitespace() throws Exception {
+        String connection = "{\"connection_string\":\"jdbc:kingbase8://db/quoted_schema\"}";
+        try (Connection db = DriverManager.getConnection("jdbc:h2:mem:", "sa", "");
+             Statement statement = db.createStatement()) {
+            statement.execute("CREATE SCHEMA \" Mixed Case \"");
+            statement.execute("CREATE SCHEMA \"Mixed Case\"");
+            statement.execute("CREATE VIEW \" Mixed Case \".V AS SELECT 11 AS N");
+            statement.execute("CREATE VIEW \"Mixed Case\".V AS SELECT 22 AS N");
+            statement.execute("CREATE VIEW PUBLIC.V AS SELECT 33 AS N");
+            Driver driver = testDriver("jdbc:kingbase8:", db);
+            DriverManager.registerDriver(driver);
+            try {
+                String params = """
+                    {"connection":%s,"schema":"%s","name":"V","object_type":"VIEW"}
+                    """;
+                JsonNode explicit = request("getObjectSource", params.formatted(connection, " Mixed Case "));
+                assertFalse(explicit.has("error"), explicit.toString());
+                assertEquals(" Mixed Case ", explicit.path("result").path("schema").asText());
+                assertTrue(explicit.path("result").path("source").asText().contains("11"), explicit.toString());
+
+                JsonNode blank = request("get_object_source", params.formatted(connection, "   "));
+                assertFalse(blank.has("error"), blank.toString());
+                assertEquals("PUBLIC", blank.path("result").path("schema").asText());
+                assertTrue(blank.path("result").path("source").asText().contains("33"), blank.toString());
+
+                JsonNode query = request("executeQuery", """
+                    {"connection":%s,"schema":" Mixed Case ","sql":"SELECT N FROM V"}
+                    """.formatted(connection));
+                assertFalse(query.has("error"), query.toString());
+                assertEquals(11, query.path("result").path("rows").path(0).path(0).asInt());
+
+                JsonNode current = request("executeQuery", """
+                    {"connection":%s,"sql":"SELECT current_schema()","maxRows":1}
+                    """.formatted(connection));
+                assertFalse(current.has("error"), current.toString());
+                assertEquals(" Mixed Case ", current.path("result").path("rows").path(0).path(0).asText());
+            } finally {
+                closeAndDeregister(connection, driver);
+            }
+        }
+    }
+
+    @Test
     void kingbaseEffectiveSchemaPreservesConnectionSchemaCase() throws Exception {
         Method method = DbxJdbcPlugin.class.getDeclaredMethod("kingbaseEffectiveSchema", Connection.class, String.class);
         method.setAccessible(true);
@@ -5417,6 +5460,7 @@ final class DbxJdbcPluginTest {
             DbxJdbcPluginTest.class.getClassLoader(),
             new Class<?>[] { Connection.class },
             (proxy, method, args) -> switch (method.getName()) {
+                case "getAutoCommit" -> true;
                 case "createStatement" -> kingbaseCatalogProbeStatement(sql, compatibilityMode);
                 case "prepareStatement" -> {
                     sql.add(String.valueOf(args[0]));
@@ -5434,6 +5478,7 @@ final class DbxJdbcPluginTest {
             DbxJdbcPluginTest.class.getClassLoader(),
             new Class<?>[] { Connection.class },
             (proxy, method, args) -> switch (method.getName()) {
+                case "getAutoCommit" -> true;
                 case "createStatement" -> kingbaseCatalogProbeStatement(sql, false);
                 case "prepareStatement" -> {
                     String preparedSql = String.valueOf(args[0]);
@@ -5457,6 +5502,7 @@ final class DbxJdbcPluginTest {
             DbxJdbcPluginTest.class.getClassLoader(),
             new Class<?>[] { Connection.class },
             (proxy, method, args) -> switch (method.getName()) {
+                case "getAutoCommit" -> true;
                 case "createStatement" -> kingbasePostgresCatalogProbeStatement(sql);
                 case "prepareStatement" -> {
                     sql.add(String.valueOf(args[0]));
@@ -5485,9 +5531,6 @@ final class DbxJdbcPluginTest {
                             new String[] { "setting" },
                             new Object[][] { { compatibilityMode ? "mysql" : "oracle" } }
                         );
-                    }
-                    if (query.contains("LOWER(name) = 'sql_mode'")) {
-                        yield rowsResultSet(new String[] { "exists" }, new Object[0][]);
                     }
                     throw new SQLException("Unexpected Kingbase catalog probe: " + query);
                 }

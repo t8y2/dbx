@@ -9690,9 +9690,18 @@ async fn list_objects_once(
             if crate::connection::sql_database_type(&config) == DatabaseType::Kingbase
                 && object_types_include_sequences(object_types)
             {
-                let sequences =
-                    agent_pg_sequence_objects(pool_handle.as_ref().ok_or("Pool not found")?, database, schema, timeout)
-                        .await;
+                // A sequence-only request has no other source of results. For mixed
+                // requests keep the relations already returned by the plugin.
+                let sequences_only =
+                    object_types.is_some_and(|types| types.iter().all(|t| t.eq_ignore_ascii_case("SEQUENCE")));
+                let sequences = agent_pg_sequence_objects(
+                    pool_handle.as_ref().ok_or("Pool not found")?,
+                    database,
+                    schema,
+                    timeout,
+                    sequences_only,
+                )
+                .await?;
                 objects = with_agent_pg_sequence_objects(objects, &sequences);
             }
             return Ok(unpaged_object_list(objects));
@@ -9744,8 +9753,9 @@ async fn list_objects_once(
                     database,
                     schema,
                     timeout_duration,
+                    false,
                 )
-                .await
+                .await?
             } else {
                 Vec::new()
             };
@@ -12736,14 +12746,9 @@ pub async fn list_sequences_core(
         if db_config.as_ref().is_some_and(is_agent_pg_sequence_config) {
             let pool_handle = state.pool_handle(&pool_key).await;
             if let Some(client @ (PoolKind::Agent(_) | PoolKind::ExternalDriver { .. })) = pool_handle.as_ref() {
-                return agent_pg_sequences::list_sequences(
-                    client,
-                    database,
-                    schema,
-                    with_last_values,
-                    agent_metadata_timeout(db_config.as_ref()),
-                )
-                .await;
+                let timeout = agent_metadata_timeout(db_config.as_ref());
+                let schema = agent_pg_sequences::effective_schema(client, database, schema, timeout).await?;
+                return agent_pg_sequences::list_sequences(client, database, &schema, with_last_values, timeout).await;
             }
         }
         let pool = clone_metadata_pool(state, &pool_key).await.ok_or("Pool not found")?;
@@ -13632,9 +13637,15 @@ async fn agent_pg_sequence_objects(
     database: &str,
     schema: &str,
     timeout_duration: Option<Duration>,
-) -> Vec<db::ObjectInfo> {
-    match agent_pg_sequences::list_sequences(client, database, schema, false, timeout_duration).await {
-        Ok(sequences) => sequences
+    require_sequences: bool,
+) -> Result<Vec<db::ObjectInfo>, String> {
+    let read = async {
+        let schema = agent_pg_sequences::effective_schema(client, database, schema, timeout_duration).await?;
+        let sequences = agent_pg_sequences::list_sequences(client, database, &schema, false, timeout_duration).await?;
+        Ok::<_, String>((schema, sequences))
+    };
+    match read.await {
+        Ok((schema, sequences)) => Ok(sequences
             .into_iter()
             .map(|sequence| db::ObjectInfo {
                 name: sequence.name,
@@ -13652,7 +13663,8 @@ async fn agent_pg_sequence_objects(
                 trigger: None,
                 xugu_type_members_expandable: None,
             })
-            .collect(),
+            .collect()),
+        Err(error) if require_sequences => Err(error),
         Err(error) => {
             log::warn!(
                 "[schema][agent:list_objects:sequences-failed] database={} schema={} error={}",
@@ -13660,7 +13672,7 @@ async fn agent_pg_sequence_objects(
                 schema,
                 error
             );
-            Vec::new()
+            Ok(Vec::new())
         }
     }
 }
@@ -15753,15 +15765,11 @@ async fn get_object_source_once(
             && db_config.as_ref().is_some_and(is_agent_pg_sequence_config)
         {
             if let Some(pool @ (PoolKind::Agent(_) | PoolKind::ExternalDriver { .. })) = pool_handle.as_ref() {
-                let source = agent_pg_sequences::sequence_source(
-                    pool,
-                    database,
-                    schema,
-                    name,
-                    agent_metadata_timeout(db_config.as_ref()),
-                )
-                .await?
-                .ok_or_else(|| format!("Sequence not found: {name}"))?;
+                let timeout = agent_metadata_timeout(db_config.as_ref());
+                let schema = agent_pg_sequences::effective_schema(pool, database, schema, timeout).await?;
+                let source = agent_pg_sequences::sequence_source(pool, database, &schema, name, timeout)
+                    .await?
+                    .ok_or_else(|| format!("Sequence not found: {name}"))?;
                 return Ok(db::ObjectSource {
                     name: name.to_string(),
                     object_type,

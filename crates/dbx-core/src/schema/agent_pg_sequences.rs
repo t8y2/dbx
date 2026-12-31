@@ -78,6 +78,32 @@ async fn query_result(
     client.execute_query_with_timeout(params, timeout_duration).await
 }
 
+/// Match the JDBC plugin's kingbaseEffectiveSchema: an explicit identifier
+/// is exact (including case and spaces); a blank one means the live schema.
+/// Resolve once for the whole metadata read, before any catalog fallback.
+pub(super) async fn effective_schema<'a>(
+    pool: &PoolKind,
+    database: &str,
+    schema: &'a str,
+    timeout: Option<Duration>,
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    use std::borrow::Cow;
+    if !schema.trim().is_empty()
+        || !matches!(pool, PoolKind::ExternalDriver { config, .. }
+            if crate::connection::sql_database_type(config) == crate::models::connection::DatabaseType::Kingbase)
+    {
+        return Ok(Cow::Borrowed(schema));
+    }
+    // Do not turn a failed read (including a timeout) into a lookup in a
+    // different schema. PUBLIC is only the default for an absent value.
+    let result = query_result(pool, database, "SELECT current_schema()", 1, timeout).await?;
+    match result.rows.first().and_then(|row| row.first()) {
+        Some(serde_json::Value::String(current)) if !current.trim().is_empty() => Ok(Cow::Owned(current.clone())),
+        Some(serde_json::Value::String(_) | serde_json::Value::Null) => Ok(Cow::Borrowed("PUBLIC")),
+        _ => Err("Invalid JDBC current_schema() result".into()),
+    }
+}
+
 async fn query_result_with_catalog_fallback(
     client: &PoolKind,
     database: &str,
@@ -113,11 +139,12 @@ pub(super) async fn relation_comment(
     table: &str,
     timeout_duration: Option<Duration>,
 ) -> Result<Option<String>, String> {
+    let schema = effective_schema(pool, database, schema, timeout_duration).await?;
     let result = query_result_with_catalog_fallback(
         pool,
         database,
-        relation_comment_sql(schema, table, PgCatalog::Sys),
-        relation_comment_sql(schema, table, PgCatalog::Pg),
+        relation_comment_sql(&schema, table, PgCatalog::Sys),
+        relation_comment_sql(&schema, table, PgCatalog::Pg),
         1,
         timeout_duration,
     )

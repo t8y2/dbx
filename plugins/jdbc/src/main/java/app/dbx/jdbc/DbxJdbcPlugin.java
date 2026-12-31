@@ -30,6 +30,7 @@ import java.sql.ParameterMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.sql.Savepoint;
 import java.sql.SQLException;
 import java.sql.SQLClientInfoException;
 import java.sql.SQLFeatureNotSupportedException;
@@ -60,6 +61,7 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -911,7 +913,7 @@ public final class DbxJdbcPlugin {
                 connection,
                 connectionState().nativeJobSession == null ? requireText(params, "sql") : NativeJobSession.sql(params),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 positiveInt(params, "maxRows", MAX_ROWS),
                 nonNegativeInt(params, "fetchSize", 0),
                 nonNegativeInt(params, "rowOffset", 0),
@@ -920,13 +922,13 @@ public final class DbxJdbcPlugin {
             case "beginManualTransaction", "begin_manual_transaction" -> beginManualTransaction(
                 connection,
                 database,
-                optionalText(params, "schema")
+                requestSchema(params, connection, false)
             );
             case "executeInManualTransaction", "execute_in_manual_transaction" -> executeInManualTransaction(
                 connection,
                 requireText(params, "sql"),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 positiveInt(params, "maxRows", MAX_ROWS),
                 nonNegativeInt(params, "fetchSize", 0),
                 nonNegativeInt(params, "rowOffset", 0),
@@ -938,7 +940,7 @@ public final class DbxJdbcPlugin {
                 connection,
                 requireText(params, "sql"),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 positiveInt(params, "pageSize", 100),
                 positiveInt(params, "maxRows", MAX_ROWS),
                 nonNegativeInt(params, "fetchSize", 0),
@@ -954,7 +956,7 @@ public final class DbxJdbcPlugin {
             case "listTables" -> listTables(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 optionalText(params, "filter"),
                 nonNegativeInt(params, "limit", 0),
                 nonNegativeInt(params, "offset", 0),
@@ -972,7 +974,7 @@ public final class DbxJdbcPlugin {
             ) : listObjects(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 optionalText(params, "filter"),
                 nonNegativeInt(params, "limit", 0),
                 nonNegativeInt(params, "offset", 0),
@@ -983,7 +985,7 @@ public final class DbxJdbcPlugin {
             case "listIndexes", "list_indexes" -> listIndexes(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 metadataText(params, "table", exactIdentity), exactIdentity
             );
             case "listDataTypes", "list_data_types" -> listDataTypes(connection, database);
@@ -997,7 +999,7 @@ public final class DbxJdbcPlugin {
             ) : getObjectSource(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 exactIdentity ? metadataText(params, "name", true) : requireText(params, "name"),
                 requireText(params, "object_type"), exactIdentity,
                 params.path("include_source_origin").asBoolean(false)
@@ -1005,14 +1007,14 @@ public final class DbxJdbcPlugin {
             case "getColumns" -> getColumns(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 metadataText(params, "table", exactIdentity), exactIdentity
             );
             case "getExplainInfo" -> getExplainInfo(
                 connection,
                 requireText(params, "sql"),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 nonNegativeInt(params, "timeoutSecs", -1),
                 optionalText(params, "mode")
             );
@@ -1176,8 +1178,7 @@ public final class DbxJdbcPlugin {
                 && !isKingbaseUrl(metadata.getURL())) return;
             // A failed optional probe must never abort a user's transaction.
             if (!connection.getAutoCommit()) return;
-            String value = kingbaseModeSetting(connection, "SHOW database_mode");
-            if (value == null) value = kingbaseCatalogModeSetting(connection);
+            String value = kingbaseDatabaseMode(connection);
             if (value == null) return;
             String mode = value.trim().toLowerCase(Locale.ROOT);
             switch (mode) {
@@ -4611,49 +4612,85 @@ public final class DbxJdbcPlugin {
         INFORMATION_SCHEMA
     }
 
-    private static KingbaseTableCatalogMode kingbaseTableCatalogMode(Connection conn) {
+    private static KingbaseTableCatalogMode kingbaseTableCatalogMode(Connection conn) throws SQLException {
         if (!kingbaseCatalogExists(conn, "sys_catalog.sys_namespace")) {
             return kingbaseCatalogExists(conn, "pg_catalog.pg_namespace")
                 ? KingbaseTableCatalogMode.POSTGRES_CATALOG
                 : KingbaseTableCatalogMode.INFORMATION_SCHEMA;
         }
-        return kingbaseMysqlCompatibilityMode(conn)
+        return "mysql".equalsIgnoreCase(kingbaseDatabaseMode(conn))
             ? KingbaseTableCatalogMode.INFORMATION_SCHEMA
             : KingbaseTableCatalogMode.SYS_CATALOG;
     }
 
-    private static String kingbaseModeSetting(Connection conn, String sql) {
-        try (Statement statement = conn.createStatement()) {
-            statement.setQueryTimeout(5);
-            try (ResultSet rows = statement.executeQuery(sql)) {
-                if (!rows.next()) return null;
-                String value = rows.getString(1);
-                // An ambiguous result must not select an unrelated dialect.
-                return rows.next() ? "" : value;
+    // A failed catalog lookup can abort a Kingbase transaction. Isolate only
+    // the probe, and never try another query if restoring the savepoint fails.
+    private static <T> T kingbaseProbe(Connection conn, SqlSupplier<T> query, Predicate<SQLException> optional)
+        throws SQLException {
+        Savepoint guard = null;
+        if (!conn.getAutoCommit()) {
+            guard = conn.setSavepoint();
+            if (guard == null) throw new SQLException("Metadata probe requires a savepoint inside a transaction");
+        }
+        T result;
+        try {
+            result = query.get();
+        } catch (SQLException | RuntimeException | AbstractMethodError error) {
+            if (guard != null) {
+                try {
+                    conn.rollback(guard);
+                    conn.releaseSavepoint(guard);
+                } catch (SQLException cleanup) {
+                    error.addSuppressed(cleanup);
+                    throw error;
+                }
             }
-        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
-            return null;
+            if (error instanceof SQLException sql && optional.test(sql)) return null;
+            if ((error instanceof UnsupportedOperationException || error instanceof AbstractMethodError)
+                && optional.test(new SQLFeatureNotSupportedException(error))) return null;
+            throw error;
         }
+        if (guard != null) conn.releaseSavepoint(guard);
+        return result;
     }
 
-    private static String kingbaseCatalogModeSetting(Connection conn) {
-        String mode = kingbaseModeSetting(conn, "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'");
-        if (mode != null) return mode;
-        // Before database_mode, only MySQL compatibility exposes sql_mode.
-        return kingbaseModeSetting(conn, "SELECT 'mysql' FROM sys_catalog.sys_settings WHERE LOWER(name) = 'sql_mode'");
+    private static boolean optionalKingbaseDiscovery(SQLException e) {
+        String state = e.getSQLState();
+        return !(e instanceof SQLTimeoutException || "57014".equals(state)
+            || (state != null && (state.startsWith("08") || state.startsWith("25") || state.startsWith("40"))));
     }
 
-    private static boolean kingbaseMysqlCompatibilityMode(Connection conn) {
-        return "mysql".equalsIgnoreCase(kingbaseCatalogModeSetting(conn));
-    }
-
-    private static boolean kingbaseCatalogExists(Connection conn, String catalog) {
-        try (Statement statement = conn.createStatement();
-             ResultSet ignored = statement.executeQuery("SELECT 1 FROM " + catalog + " WHERE 1 = 0")) {
-            return true;
-        } catch (Exception ignored) {
-            return false;
+    private static String kingbaseDatabaseMode(Connection conn) throws SQLException {
+        // Match the native driver's probe order. sql_mode may be present
+        // even in Oracle or PostgreSQL mode and is not a database mode.
+        for (String sql : List.of(
+            "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'",
+            "SELECT setting FROM pg_catalog.pg_settings WHERE LOWER(name) = 'database_mode'",
+            "SHOW database_mode"
+        )) {
+            String mode = kingbaseProbe(conn, () -> {
+                try (Statement statement = conn.createStatement()) {
+                    statement.setQueryTimeout(5);
+                    try (ResultSet rows = statement.executeQuery(sql)) {
+                        if (!rows.next()) return null;
+                        String value = emptyToNull(rows.getString(1));
+                        // Ambiguous results, like unknown modes, must stop probing.
+                        return rows.next() ? "" : value;
+                    }
+                }
+            }, DbxJdbcPlugin::optionalKingbaseDiscovery);
+            if (mode != null) return mode.trim();
         }
+        return null;
+    }
+
+    private static boolean kingbaseCatalogExists(Connection conn, String catalog) throws SQLException {
+        return Boolean.TRUE.equals(kingbaseProbe(conn, () -> {
+            try (Statement statement = conn.createStatement();
+                 ResultSet ignored = statement.executeQuery("SELECT 1 FROM " + catalog + " WHERE 1 = 0")) {
+                return true;
+            }
+        }, DbxJdbcPlugin::optionalKingbaseDiscovery));
     }
 
     private static String kingbaseCompatibilityTablesSql() {
@@ -4745,37 +4782,67 @@ public final class DbxJdbcPlugin {
             """;
     }
 
-    static String kingbaseViewSource(Connection conn, String schema, String name, boolean materialized)
-        throws SQLException {
-        List<String> queries = new ArrayList<>();
-        if (!materialized) {
-            queries.add("SELECT view_definition FROM information_schema.views WHERE table_schema = ? AND table_name = ?");
-        }
-        String kind = materialized ? "m" : "v";
-        // Some releases expose sys_catalog but only the pg_get_viewdef function.
-        for (String prefix : List.of("sys", "pg")) {
-            String catalog = prefix + "_catalog." + prefix;
-            String lookup = "(c.oid) FROM " + catalog + "_class c JOIN " + catalog
-                + "_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relname = ? AND c.relkind = '" + kind + "'";
-            if (prefix.equals("sys")) queries.add("SELECT sys_get_viewdef" + lookup);
-            queries.add("SELECT pg_get_viewdef" + lookup);
-        }
-        SQLException unavailable = new SQLException("View definition unavailable");
-        for (String sql : queries) {
+    private static boolean kingbasePrefersPgCatalog(Connection conn) throws SQLException {
+        if (conn.getAutoCommit()) return false;
+        // Check visibility on this connection before trying an absent
+        // sys_catalog in a manual transaction. Some drivers hide system schemas.
+        return Boolean.TRUE.equals(kingbaseProbe(conn, () -> {
+            boolean pg = false;
+            DatabaseMetaData metadata = conn.getMetaData();
+            if (metadata == null) return false;
+            try (ResultSet schemas = metadata.getSchemas()) {
+                if (schemas == null) return false;
+                while (schemas.next()) {
+                    String schema = schemas.getString("TABLE_SCHEM");
+                    if ("sys_catalog".equalsIgnoreCase(schema)) return false;
+                    if ("pg_catalog".equalsIgnoreCase(schema)) pg = true;
+                }
+            }
+            return pg;
+        }, DbxJdbcPlugin::optionalKingbaseDiscovery));
+    }
+
+    private static String kingbaseViewDefinition(Connection conn, String sql, String schema, String name,
+        SQLException unavailable) throws SQLException {
+        return kingbaseProbe(conn, () -> {
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, schema);
                 ps.setString(2, name);
                 try (ResultSet rows = ps.executeQuery()) {
-                    String definition = rows.next() ? rows.getString(1) : null;
-                    if (definition != null && !definition.isBlank()) return definition;
+                    return rows.next() ? emptyToNull(rows.getString(1)) : null;
                 }
-            } catch (SQLException e) {
-                // Never retry a cancelled query or probe inside an aborted transaction.
-                String code = e.getSQLState();
-                if (!conn.getAutoCommit() || !("42883".equals(code) || "42P01".equals(code)
-                    || "3F000".equals(code) || "42703".equals(code))) throw e;
-                unavailable.addSuppressed(e);
             }
+        }, error -> {
+            String code = error.getSQLState();
+            if (!("42883".equals(code) || "42P01".equals(code)
+                || "3F000".equals(code) || "42703".equals(code))) return false;
+            unavailable.addSuppressed(error);
+            return true;
+        });
+    }
+
+    static String kingbaseViewSource(Connection conn, String schema, String name, boolean materialized)
+        throws SQLException {
+        SQLException unavailable = new SQLException("View definition unavailable");
+        if (!materialized) {
+            String definition = kingbaseViewDefinition(conn,
+                "SELECT view_definition FROM information_schema.views WHERE table_schema = ? AND table_name = ?",
+                schema, name, unavailable);
+            if (definition != null) return definition;
+        }
+        String kind = materialized ? "m" : "v";
+        List<String> prefixes = kingbasePrefersPgCatalog(conn) ? List.of("pg", "sys") : List.of("sys", "pg");
+        for (String prefix : prefixes) {
+            String catalog = prefix + "_catalog." + prefix;
+            String lookup = "(c.oid) FROM " + catalog + "_class c JOIN " + catalog
+                + "_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relname = ? AND c.relkind = '" + kind + "'";
+            // Some releases expose sys_catalog but only the pg_get_viewdef function.
+            if (prefix.equals("sys")) {
+                String definition = kingbaseViewDefinition(conn, "SELECT sys_get_viewdef" + lookup, schema, name, unavailable);
+                if (definition != null) return definition;
+            }
+            String definition = kingbaseViewDefinition(conn, "SELECT pg_get_viewdef" + lookup, schema, name, unavailable);
+            if (definition != null) return definition;
         }
         throw unavailable;
     }
@@ -7303,6 +7370,14 @@ public final class DbxJdbcPlugin {
             throw new IllegalArgumentException(field + " is required.");
         }
         return value;
+    }
+
+    private static String requestSchema(JsonNode params, JsonNode connection, boolean exactIdentity) {
+        // Quoted Kingbase schemas can differ only by leading/trailing spaces.
+        if (!exactIdentity && isKingbaseUrl(optionalText(connection, "connection_string"))) {
+            return emptyToNull(params.path("schema").asText(null));
+        }
+        return metadataText(params, "schema", exactIdentity);
     }
 
     private static String metadataText(JsonNode node, String field, boolean exactIdentity) {

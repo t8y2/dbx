@@ -25,14 +25,18 @@ for line in sys.stdin:
         result = [{'name': 'orders', 'object_type': 'TABLE', 'schema': 'APP'}]
     elif request['method'] == 'executeQuery':
         sql = params['sql']
-        if 'obj_description' in sql:
+        with pathlib.Path(__file__).with_name('metadata.jsonl').open('a') as log:
+            log.write(json.dumps(params) + '\n')
+        if sql == 'SELECT current_schema()':
+            rows = [[json.loads(pathlib.Path(__file__).with_name('schema.json').read_text())]]
+        elif 'obj_description' in sql:
             rows = [['Orders summary']]
         elif 'sequence_last_value' in sql:
             rows = [['id_seq', '23']]
         elif 'create sequence' in sql:
             rows = [['create sequence id_seq;']]
         else:
-            assert 'sys_catalog.sys_sequence' in sql and "n.nspname = 'APP'" in sql
+            assert 'sys_catalog.sys_sequence' in sql
             rows = [['id_seq', 'bigint', '1', '1', '1000', '1', 'NO']]
         result = {'columns': ['col%d' % i for i in range(len(rows[0]))], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 0}
     elif request['method'] == 'listTables':
@@ -146,10 +150,9 @@ async fn jdbc_table_filters_keep_plugin_paging_for_empty_filters() {
     state.shutdown(Duration::from_secs(1)).await;
 }
 
-#[tokio::test]
-async fn kingbase_jdbc_uses_the_live_pool_for_metadata_quotes_and_script_mode() {
-    use crate::models::connection::{DatabaseConnectionInfo, DatabaseType};
-    let (_dir, state) = jdbc_state().await;
+async fn kingbase_jdbc_state() -> (tempfile::TempDir, AppState) {
+    use crate::models::connection::DatabaseConnectionInfo;
+    let (dir, state) = jdbc_state().await;
     let id = "jdbc-tables";
     let mut config = state.configs.read().await[id].clone();
     config.connection_string = Some("jdbc:kingbase8://127.0.0.1:54321/demo".into());
@@ -165,6 +168,90 @@ async fn kingbase_jdbc_uses_the_live_pool_for_metadata_quotes_and_script_mode() 
         })
         .await;
 
+    (dir, state)
+}
+
+#[tokio::test]
+async fn kingbase_jdbc_resolves_blank_sequence_and_comment_schemas_on_the_selected_connection() {
+    let (dir, state) = kingbase_jdbc_state().await;
+    let id = "jdbc-tables";
+    let current = "App's Data";
+    std::fs::write(dir.path().join("schema.json"), serde_json::to_string(current).unwrap()).unwrap();
+    let objects =
+        super::list_objects_core(&state, id, "demo", "", Some("id_"), None, None, Some(&["SEQUENCE".into()]), None)
+            .await
+            .unwrap();
+    assert_eq!(objects[0].schema.as_deref(), Some(current));
+    let sequences = super::list_sequences_core(&state, id, "demo", "   ", true).await.unwrap();
+    assert_eq!(sequences[0].last_value.as_deref(), Some("23"));
+    let source = super::get_object_source_core(
+        &state,
+        id,
+        "demo",
+        "",
+        "id_seq",
+        crate::db::ObjectSourceKind::Sequence,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(source.schema.as_deref(), Some(current));
+    assert_eq!(
+        super::get_table_comment_core(&state, id, "demo", "", "summary").await.unwrap().as_deref(),
+        Some("Orders summary")
+    );
+    let calls = std::fs::read_to_string(dir.path().join("metadata.jsonl")).unwrap();
+    let mut probes = 0;
+    let mut reads = 0;
+    for line in calls.lines() {
+        let params: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(params["database"], "demo");
+        let sql = params["sql"].as_str().unwrap();
+        if sql == "SELECT current_schema()" {
+            probes += 1;
+        } else {
+            assert!(sql.contains("n.nspname = 'App''s Data'"), "{sql}");
+            reads += 1;
+        }
+    }
+    // Reading last values reuses the same resolved schema as the listing.
+    assert_eq!((probes, reads), (4, 5));
+    state.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn kingbase_jdbc_preserves_explicit_schema_and_defaults_only_for_a_missing_current_schema() {
+    let (dir, state) = kingbase_jdbc_state().await;
+    let id = "jdbc-tables";
+    super::list_sequences_core(&state, id, "demo", " Mixed Case ", false).await.unwrap();
+    for missing in ["null", r#""   ""#] {
+        std::fs::write(dir.path().join("schema.json"), missing).unwrap();
+        super::list_sequences_core(&state, id, "demo", "", false).await.unwrap();
+    }
+    let calls = std::fs::read_to_string(dir.path().join("metadata.jsonl")).unwrap();
+    assert_eq!(calls.matches("current_schema()").count(), 2);
+    assert!(calls.contains("n.nspname = ' Mixed Case '"));
+    assert_eq!(calls.matches("n.nspname = 'PUBLIC'").count(), 2);
+    std::fs::write(dir.path().join("schema.json"), "42").unwrap();
+    assert!(super::list_sequences_core(&state, id, "demo", "", false).await.is_err());
+    let error = super::list_objects_core(&state, id, "demo", "", None, None, None, Some(&["sequence".into()]), None)
+        .await
+        .unwrap_err();
+    assert!(error.contains("Invalid JDBC current_schema() result"), "{error}");
+    let mixed = super::list_objects_core(&state, id, "demo", "", None, None, None, None, None).await.unwrap();
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].name, "orders");
+    let calls = std::fs::read_to_string(dir.path().join("metadata.jsonl")).unwrap();
+    assert_eq!(calls.matches("n.nspname = 'PUBLIC'").count(), 2);
+    state.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn kingbase_jdbc_uses_the_live_pool_for_metadata_quotes_and_script_mode() {
+    use crate::models::connection::DatabaseType;
+    let (dir, state) = kingbase_jdbc_state().await;
+    let id = "jdbc-tables";
     let objects =
         super::list_objects_core(&state, id, "demo", "APP", Some("id_"), None, None, Some(&["SEQUENCE".into()]), None)
             .await
@@ -190,6 +277,9 @@ async fn kingbase_jdbc_uses_the_live_pool_for_metadata_quotes_and_script_mode() 
         super::get_table_comment_core(&state, id, "demo", "APP", "summary").await.unwrap().as_deref(),
         Some("Orders summary")
     );
+    let calls = std::fs::read_to_string(dir.path().join("metadata.jsonl")).unwrap();
+    assert!(!calls.contains("current_schema()"));
+    assert!(calls.lines().all(|line| line.contains("n.nspname = 'APP'")));
     let dialect = crate::transfer::get_db_type(&state, id).await.unwrap();
     assert_eq!(dialect, DatabaseType::Kingbase);
     assert_eq!(

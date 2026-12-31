@@ -49,9 +49,16 @@ class OceanbaseMetadataTest {
                         assertEquals("SHOW VARIABLES LIKE 'ob_compatibility_mode'", args[0]);
                     } else {
                         String sql = (String) args[0];
-                        assertTrue(sql.equals("SHOW database_mode") || sql.contains("sys_catalog.sys_settings"));
-                        if ("legacy".equals(url) && sql.equals("SHOW database_mode")) throw new SQLException("unknown setting");
-                        if ("oldest".equals(url) && !sql.contains("'sql_mode'")) throw new SQLException("unknown setting");
+                        String expected = switch (statements.get()) {
+                            case 1 -> "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'";
+                            case 2 -> "SELECT setting FROM pg_catalog.pg_settings WHERE LOWER(name) = 'database_mode'";
+                            case 3 -> "SHOW database_mode";
+                            default -> throw new AssertionError("Unexpected mode probe: " + sql);
+                        };
+                        assertEquals(expected, sql);
+                        if ("pg-only".equals(url) && statements.get() == 1) throw new SQLException("missing sys_settings", "42P01");
+                        if ("show-only".equals(url) && statements.get() < 3) throw new SQLException("catalog unavailable");
+                        if ("cancelled".equals(url)) throw new SQLException("cancelled", "57014");
                     }
                     if (fail) throw new SQLException("isolated metadata unavailable");
                     yield rows;
@@ -106,21 +113,28 @@ class OceanbaseMetadataTest {
             assertEquals(mode.toLowerCase(java.util.Locale.ROOT), info.path("compatibilityMode").asText());
             assertEquals(1, calls.get());
         }
-        assertFalse(metadata("KingbaseES", new String[][]{{"future"}}, false, new AtomicInteger()).has("compatibilityMode"));
-        assertFalse(metadata("KingbaseES", new String[][]{{"pg"}, {"mysql"}}, false, new AtomicInteger()).has("compatibilityMode"));
+        AtomicInteger calls = new AtomicInteger();
+        assertFalse(metadata("KingbaseES", new String[][]{{"future"}}, false, calls).has("compatibilityMode"));
+        assertEquals(1, calls.getAndSet(0));
+        assertFalse(metadata("KingbaseES", new String[][]{{"pg"}, {"mysql"}}, false, calls).has("compatibilityMode"));
+        assertEquals(1, calls.get());
         assertEquals("KingbaseES", metadata("KingbaseES", new String[0][], true, new AtomicInteger()).path("productName").asText());
     }
 
     @Test
-    void kingbaseFallsBackToCatalogSettingsOnlyWhenNeeded() throws Exception {
+    void kingbaseUsesOnlyExplicitModesInNativeProbeOrder() throws Exception {
         AtomicInteger calls = new AtomicInteger();
-        JsonNode legacy = metadata("KingbaseES", "legacy", true, new String[][]{{"Oracle"}}, false, calls);
+        JsonNode legacy = metadata("KingbaseES", "pg-only", true, new String[][]{{"Oracle"}}, false, calls);
         assertEquals("oracle", legacy.path("compatibilityMode").asText());
         assertEquals(2, calls.getAndSet(0));
-        JsonNode oldest = metadata("KingbaseES", "oldest", true, new String[][]{{"mysql"}}, false, calls);
+        JsonNode oldest = metadata("KingbaseES", "show-only", true, new String[][]{{"mysql"}}, false, calls);
         assertEquals("mysql", oldest.path("compatibilityMode").asText());
         assertEquals(3, calls.getAndSet(0));
-        assertFalse(metadata("KingbaseES", "oldest", true, new String[0][], true, calls).has("compatibilityMode"));
+        assertFalse(metadata("KingbaseES", "show-only", true, new String[0][], true, calls).has("compatibilityMode"));
+        assertEquals(3, calls.getAndSet(0));
+        assertFalse(metadata("KingbaseES", "cancelled", true, new String[0][], false, calls).has("compatibilityMode"));
+        assertEquals(1, calls.getAndSet(0));
+        assertFalse(metadata("KingbaseES", new String[0][], false, calls).has("compatibilityMode"));
         assertEquals(3, calls.get());
     }
 

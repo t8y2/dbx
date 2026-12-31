@@ -145,14 +145,33 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     const index = runs.findIndex((run) => run.id === keepId);
     if (index < 0) return false;
     const targets = runs.filter((_, i) => (i < index ? side !== "right" : i > index && side !== "left"));
+    return closeResultTargets(tab, keepId, targets);
+  }
+
+  async function closeAllResultRuns(id: string, runId: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    const runs = tab?.resultRuns;
+    const clicked = runs?.find((run) => run.id === runId);
+    if (!tab || tab.mode !== "query" || tab.isExecuting || !runs || !clicked) return false;
+
+    // 与编辑器标签一致，批量关闭仅作用于右键所在的固定或未固定组。
+    const pinned = Boolean(clicked.pinned);
+    const survivors = runs.filter((run) => Boolean(run.pinned) !== pinned);
+    if (!survivors.length) return clearQueryResults(id);
+    const keep = survivors.find((run) => run.id === tab.activeResultRunId) ?? survivors.find(resultRunHasPayload) ?? survivors[0]!;
+    const targets = runs.filter((run) => Boolean(run.pinned) === pinned);
+    return closeResultTargets(tab, keep.id, targets, () => !tab.isExecuting && Boolean(keep.pinned) !== pinned && targets.every((run) => Boolean(run.pinned) === pinned));
+  }
+
+  async function closeResultTargets(tab: QueryTab, keepId: string, targets: QueryResultRun[], guard?: () => boolean) {
     if (!targets.length) return false;
     // Capture the exact owners before disk I/O. A missing snapshot or a
     // superseding choice must never cause a destructive fallback.
-    const action = selection.begin(tab);
+    const action = selection.begin(tab, guard);
     if (!(await action.select(keepId, false))) return false;
     for (const run of targets) {
       if (!action.current() || tab.activeResultRunId !== keepId) return false;
-      if (tab.resultRuns?.includes(run)) await removeResultRun(id, run.id);
+      if (tab.resultRuns?.includes(run)) await removeResultRun(tab.id, run.id);
     }
     if (!action.current() || tab.activeResultRunId !== keepId) return false;
     evictInactiveResultRunPayloads(tab);
@@ -747,6 +766,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     toggleResultRunPinned,
     renameResultRun,
     unpinAllResultRuns,
+    closeAllResultRuns,
     closeOtherResultRuns,
     closeResultRunsToLeft,
     closeResultRunsToRight,

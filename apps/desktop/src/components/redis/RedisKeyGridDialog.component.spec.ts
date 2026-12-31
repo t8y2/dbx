@@ -80,3 +80,19 @@ it("does not offer per-node measurements for a cluster", async () => {
   expect(analyze()).toBeUndefined();
   expect(command).not.toHaveBeenCalled();
 });
+
+it("keeps measurements on one page and requires a new click after paging", async () => {
+  await mount(Array.from({ length: 21 }, (_, i) => "sample:" + i));
+  command.mockResolvedValue({ value: 8 });
+  analyze().click();
+  await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(20));
+  await nextTick();
+  const next = document.querySelector<HTMLButtonElement>(`button[aria-label="${zh.settings.shortcutGoToNextPage}"]`)!;
+  next.click();
+  await vi.waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(1));
+  expect(document.querySelector('th[aria-sort="descending"]')).toBeNull();
+  expect(command).toHaveBeenCalledTimes(20);
+  analyze().click();
+  await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(21));
+  expect(command).toHaveBeenLastCalledWith("local", 3, "MEMORY USAGE sample:20", false);
+});

@@ -33,6 +33,11 @@ export function sampleResultColumns(result: QueryResult, indexes: number[]) {
 // Build only the selected field's histogram. Match the raw loaded values, not
 // their (possibly rounded) display strings or the database's collation.
 export function describeResultColumn(rows: QueryResult["rows"], count: number, index: number, type: string | undefined, kind: DataGridTypeVisualKind) {
+  const { frequencies, ...statistics } = measureResultColumn(rows, count, index, type, kind);
+  return { ...statistics, top: [...frequencies].sort((a, b) => b[1] - a[1]).slice(0, 10) };
+}
+
+export function measureResultColumn(rows: QueryResult["rows"], count: number, index: number, type?: string, kind?: DataGridTypeVisualKind) {
   const frequencies = new Map<ResultValue, number>();
   const numeric = kind === "integer" || kind === "numeric";
   let min: ResultValue | undefined;
@@ -63,6 +68,6 @@ export function describeResultColumn(rows: QueryResult["rows"], count: number, i
     min,
     max,
     averageLength: kind === "string" && filled ? length / filled : undefined,
-    top: [...frequencies].sort((a, b) => b[1] - a[1]).slice(0, 10),
+    frequencies,
   };
 }

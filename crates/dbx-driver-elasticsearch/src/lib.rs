@@ -3654,6 +3654,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_path_prefix_routes_probe_indices_aliases_and_search_together() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (line, body) in [
+                ("GET /es/_cluster/health ", "{}"),
+                ("GET /es/_cat/indices?format=json&h=index ", r#"[{"index":"orders"}]"#),
+                ("GET /es/_alias ", r#"{"orders":{"aliases":{"orders-write":{}}}}"#),
+                ("POST /es/orders/_search ", r#"{"hits":{"hits":[]}}"#),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                assert!(request.starts_with(line), "{}", request.lines().next().unwrap());
+                write_json_http_response(&mut socket, 200, body).await;
+            }
+        });
+
+        let mut client = EsClient::from_config(
+            &format!("http://{addr}/"),
+            None,
+            None,
+            false,
+            Some("?verify=true&pathPrefix=%2Fes%2F"),
+            Some(&json!({"connectivityCheckPath": "GET /_cluster/health"})),
+            Duration::from_secs(2),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::test_connection(&mut client, Duration::from_secs(2)).await.unwrap();
+        let entries = super::list_indices_with_aliases(&client).await.unwrap();
+        assert_eq!(entries, vec![entry("orders", &["orders-write"])]);
+        super::execute_rest_query(&client, "POST /orders/_search\n{}").await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn list_indices_lists_aliases_from_existing_alias_endpoint() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

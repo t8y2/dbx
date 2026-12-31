@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -37,6 +39,8 @@ type tableStructure struct {
 	focus     int // the draft whose name takes the keyboard next
 	lists     lists
 	scrolls   [structureIndexes + 1]*ui.ScrollState
+	drag      ui.DragState
+	dropAfter bool    // the dragged column goes below the row it is over
 	folded    bool    // the statements are out of the way
 	planWidth float32 // the room their lines have
 }
@@ -62,6 +66,8 @@ type structureInfo struct {
 	Types       []dataType         `json:"types"`
 	Partitioned bool               `json:"partitioned"`
 	Foreign     bool               `json:"foreign"`
+	// Mysql is for the core alone, and is there for a table of MySQL.
+	Mysql json.RawMessage `json:"mysql,omitempty"`
 }
 
 type dataType struct {
@@ -87,12 +93,18 @@ type columnDraft struct {
 	Collation    string          `json:"collation"`
 
 	number          int
-	length          string // the length in DataType, as it is typed
-	seed, increment string // of the identity, as they are typed
+	length          string   // the length in DataType, as it is typed
+	values          []string // those of an enum, which DataType has as well
+	hit, grip       gfx.ID   // the row and what it is dragged by
+	seed, increment string   // of the identity, as they are typed
 }
 
+// columnExtra has the identity of PostgreSQL, and what follows it of MySQL.
 type columnExtra struct {
-	Identity *columnIdentity `json:"identity,omitempty"`
+	Identity      *columnIdentity `json:"identity,omitempty"`
+	AutoIncrement bool            `json:"autoIncrement"`
+	OnUpdate      bool            `json:"onUpdateCurrentTimestamp"`
+	Generated     json.RawMessage `json:"generated,omitempty"`
 }
 
 type columnIdentity struct {
@@ -129,8 +141,11 @@ type changePlan struct {
 
 // changesStructure reports whether the structure of the table can be changed here.
 func (t *tablePage) changesStructure() bool {
-	return t.tab.databaseType() == "postgres" && t.object.Kind == "TABLE"
+	kind := t.tab.databaseType()
+	return (kind == "postgres" || kind == "mysql") && t.object.Kind == "TABLE"
 }
+
+func (s *tableStructure) mysql() bool { return s.page.tab.databaseType() == "mysql" }
 
 // openStructure shows the tab that changes the table, and opens it when there is none.
 func (t *tablePage) openStructure() {
@@ -207,7 +222,8 @@ func (s *tableStructure) draft() string {
 		OriginalComment string             `json:"originalComment"`
 		Partitioned     bool               `json:"partitioned"`
 		Foreign         bool               `json:"foreign"`
-	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign})
+		Mysql           json.RawMessage    `json:"mysql,omitempty"`
+	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql})
 	return string(draft)
 }
 
@@ -312,7 +328,7 @@ func (w *workspace) tableChanged(object objectRequest) {
 		kind nodeKind
 		name string
 	}{{databaseNode, object.Database}, {schemaNode, object.Schema}, {groupNode, groupLabels[object.Kind]}, {objectNode, object.Name}} {
-		if node != nil {
+		if node != nil && step.name != "" { // MySQL has no schemas
 			node = node.find(step.kind, step.name)
 		}
 	}
@@ -389,7 +405,15 @@ func (c *columnDraft) setType(s *tableStructure, name string) {
 	if known := s.typeNamed(name); known != nil && known.Length != nil {
 		length = *known.Length
 	}
-	c.DataType = joinType(name, length)
+	if c.DataType = joinType(name, length); strings.EqualFold(name, "enum") {
+		if len(c.values) == 0 {
+			c.values = []string{""}
+		}
+		c.DataType = enumType(c.values)
+	}
+	if s.mysql() && !mysqlText.MatchString(c.DataType) {
+		c.CharacterSet, c.Collation = "", ""
+	}
 	c.readLength(s)
 }
 
@@ -403,10 +427,79 @@ func (c *columnDraft) readLength(s *tableStructure) {
 	if c.length = length; !s.takesLength(base) {
 		c.length = ""
 	}
+	if c.isEnum() {
+		c.values = enumValues(length)
+	}
+}
+
+// mysqlText are the types that have a character set.
+var mysqlText = regexp.MustCompile(`(?i)^(?:char|varchar|(?:tiny|medium|long)?text|enum|set)\b`)
+
+func (c *columnDraft) isEnum() bool {
+	return len(c.DataType) > 5 && strings.EqualFold(c.DataType[:5], "enum(")
+}
+
+// enumType is the type of an enum with values, as MySQL writes it.
+func enumType(values []string) string {
+	literals := make([]string, len(values))
+	for i, value := range values {
+		literals[i] = "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(value) + "'"
+	}
+	return "enum(" + strings.Join(literals, ",") + ")"
+}
+
+// enumValues reads the values that enumType wrote.
+func enumValues(list string) []string {
+	var values []string
+	for list != "" {
+		list = strings.TrimLeft(list, ", ")
+		if !strings.HasPrefix(list, "'") {
+			break
+		}
+		value, i := []byte{}, 1
+		for ; i < len(list); i++ {
+			if list[i] == '\'' && !strings.HasPrefix(list[i+1:], "'") {
+				break
+			}
+			if c := list[i]; c == '\'' || c == '\\' {
+				i++ // the next one is what it stands for
+			}
+			if i < len(list) {
+				value = append(value, list[i])
+			}
+		}
+		values, list = append(values, string(value)), list[min(i+1, len(list)):]
+	}
+	return values
+}
+
+// moveColumn puts the column that was dragged by source at the row it was let go over.
+func (s *tableStructure) moveColumn(source, target gfx.ID) {
+	from := slices.IndexFunc(s.columns, func(c *columnDraft) bool { return c.grip == source })
+	to := slices.IndexFunc(s.columns, func(c *columnDraft) bool { return c.hit == target })
+	if from < 0 || to < 0 {
+		return
+	}
+	if s.dropAfter {
+		to++
+	}
+	if to > from {
+		to--
+	}
+	// A column that goes away has no place another could come after.
+	for _, c := range s.columns[min(from, to) : max(from, to)+1] {
+		if c.Dropped {
+			return
+		}
+	}
+	c := s.columns[from]
+	s.columns = slices.Insert(slices.Delete(s.columns, from, from+1), to, c)
+	s.chosen = c.number
 }
 
 // splitType takes the length or precision out of a type. PostgreSQL writes the precision
-// of a time before "with time zone", which is a part of the type.
+// of a time before "with time zone", which is a part of the type, and MySQL that of a
+// number before "unsigned".
 func splitType(name string) (base, length string) {
 	name = strings.TrimSpace(name)
 	open, end := strings.IndexByte(name, '('), strings.LastIndexByte(name, ')')
@@ -429,9 +522,10 @@ func joinType(base, length string) string {
 		return base
 	}
 	name, after := base, ""
-	for _, word := range []string{" with time zone", " without time zone"} {
+	for _, word := range []string{" with time zone", " without time zone", " unsigned zerofill", " unsigned", " zerofill"} {
 		if found, ok := strings.CutSuffix(base, word); ok {
 			name, after = found, word
+			break
 		}
 	}
 	return name + "(" + length + ")" + after

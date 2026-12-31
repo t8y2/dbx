@@ -2,7 +2,7 @@
 //! `TableStructureEditor.vue`, and the statements that turn it into what was drafted.
 //!
 //! `dbx-core` makes the statements. How a column becomes a draft follows
-//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL only.
+//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL and MySQL.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -25,6 +25,7 @@ use serde_json::json;
 
 use crate::history::record_structure;
 use crate::session::{Session, Target, configured};
+use crate::table_structure_mysql::{self as mysql, MysqlTable};
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
 #[derive(Serialize)]
@@ -39,6 +40,9 @@ pub(crate) struct Structure {
     /// The table is a parent of partitions, or nobody could tell.
     partitioned: bool,
     foreign: bool,
+    /// Comes back with the drafts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mysql: Option<MysqlTable>,
 }
 
 /// A type a column can have.
@@ -62,6 +66,8 @@ pub(crate) struct Draft {
     original_comment: String,
     partitioned: bool,
     foreign: bool,
+    #[serde(default)]
+    mysql: Option<MysqlTable>,
 }
 
 #[derive(Deserialize)]
@@ -77,8 +83,9 @@ impl Session {
         let ObjectRequest { target, name, .. } = request;
         self.run(move |state| async move {
             let config = configured(&state, &target.connection_id).await?;
-            if config.db_type != DatabaseType::Postgres {
-                return Err("Editing the structure of a table is only available for PostgreSQL".into());
+            let database_type = config.db_type;
+            if !matches!(database_type, DatabaseType::Postgres | DatabaseType::Mysql) {
+                return Err("Editing the structure of a table is only available for PostgreSQL and MySQL".into());
             }
             let schema = query_schema_of(&config, &target);
             let (id, database) = (&target.connection_id, &target.database);
@@ -89,17 +96,28 @@ impl Session {
             let owner = get_table_owner_core(&state, id, database, &schema, &name).await.ok().flatten();
             // Without its own list the server still takes the types everyone has.
             let types = list_data_types_core(&state, id, database).await.unwrap_or_default();
-            let status = table_partition_status_core(&state, id, database, &schema, &name).await.ok();
-            Ok(Structure {
-                columns: columns.into_iter().enumerate().map(column_draft).collect::<Result<_, _>>()?,
+            let mut structure = Structure {
+                columns: Vec::with_capacity(columns.len()),
                 indexes: indexes.into_iter().map(index_draft).collect::<Result<_, _>>()?,
                 foreign_keys: foreign_key_drafts(foreign_keys)?,
                 comment: comment.unwrap_or_default(),
                 owner,
-                types: data_types(types),
-                partitioned: status.as_ref().is_none_or(|status| status.is_partitioned_parent),
-                foreign: status.is_some_and(|status| status.is_foreign),
-            })
+                types: data_types(database_type, types),
+                partitioned: false,
+                foreign: false,
+                mysql: None,
+            };
+            for (position, column) in columns.into_iter().enumerate() {
+                structure.columns.push(column_draft(database_type, position, column)?);
+            }
+            if database_type == DatabaseType::Mysql {
+                structure.mysql = Some(MysqlTable::read(&state, &target, &schema, &name).await);
+            } else {
+                let status = table_partition_status_core(&state, id, database, &schema, &name).await.ok();
+                structure.partitioned = status.as_ref().is_none_or(|status| status.is_partitioned_parent);
+                structure.foreign = status.is_some_and(|status| status.is_foreign);
+            }
+            Ok(structure)
         })
     }
 
@@ -108,7 +126,11 @@ impl Session {
         self.run(move |state| async move {
             let target = &draft.object.target;
             let config = configured(&state, &target.connection_id).await?;
-            let mut columns = draft.columns;
+            let (mut columns, mut indexes) = (draft.columns, draft.indexes);
+            if let Some(table) = &draft.mysql {
+                table.keep_directions(&mut indexes);
+                columns.iter_mut().for_each(mysql::leave_computed);
+            }
             for column in &mut columns {
                 // A name that was typed ends where its last letter does.
                 if column.original.as_ref().is_none_or(|original| original.name != column.name) {
@@ -117,7 +139,7 @@ impl Session {
             }
             let kept = |column: &&EditableStructureColumn| column.is_primary_key && !column.marked_for_drop;
             let keys: Vec<_> = columns.iter().filter(kept).map(|column| column.name.clone()).collect();
-            let original_key = draft.indexes.iter().find(|index| index.is_primary).map(|index| index.columns.clone());
+            let original_key = indexes.iter().find(|index| index.is_primary).map(|index| index.columns.clone());
             let keys = key_order(&columns, keys, original_key);
             let options: TableStructureSqlOptions = serde_json::from_value(json!({
                 "databaseType": config.db_type,
@@ -125,10 +147,11 @@ impl Session {
                 "schema": statement_schema(&config, target),
                 "tableName": draft.object.name,
                 "columns": columns,
-                "indexes": draft.indexes,
+                "indexes": indexes,
                 "foreignKeys": draft.foreign_keys,
                 "tableComment": draft.comment,
                 "originalTableComment": draft.original_comment,
+                "tableCollation": draft.mysql.and_then(|table| table.collation),
                 "partitioned": draft.partitioned,
                 "foreignTable": draft.foreign,
                 "primaryKeyColumns": Some(keys).filter(|keys| !keys.is_empty()),
@@ -210,9 +233,19 @@ fn key_order(columns: &[EditableStructureColumn], keys: Vec<String>, original: O
     ordered
 }
 
-fn column_draft((position, mut column): (usize, ColumnInfo)) -> Result<EditableStructureColumn, String> {
-    column.column_default =
-        column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
+fn column_draft(
+    database_type: DatabaseType,
+    position: usize,
+    mut column: ColumnInfo,
+) -> Result<EditableStructureColumn, String> {
+    let extra = if database_type == DatabaseType::Mysql {
+        mysql::as_drafted(&mut column);
+        mysql::column_extra(column.extra.as_deref())
+    } else {
+        column.column_default =
+            column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
+        ColumnExtra { identity: identity(column.extra.as_deref()), ..Default::default() }
+    };
     Ok(EditableStructureColumn {
         id: format!("existing:{}", column.name),
         name: column.name.clone(),
@@ -221,11 +254,11 @@ fn column_draft((position, mut column): (usize, ColumnInfo)) -> Result<EditableS
         default_value: column.column_default.clone().unwrap_or_default(),
         comment: column.comment.clone().unwrap_or_default(),
         is_primary_key: column.is_primary_key,
-        extra: Some(ColumnExtra { identity: identity(column.extra.as_deref()), ..Default::default() }),
+        extra: Some(extra),
         original: Some(converted(&column)?),
         original_position: Some(position),
         marked_for_drop: false,
-        character_set: String::new(),
+        character_set: column.character_set.unwrap_or_default(),
         collation: column.collation.unwrap_or_default(),
     })
 }
@@ -432,7 +465,11 @@ const WITHOUT_LENGTH: &[&str] = &[
 ];
 
 /// The types of the server, and those everyone has after them.
-fn data_types(listed: Vec<String>) -> Vec<DataType> {
+fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType> {
+    if database_type == DatabaseType::Mysql {
+        let draft = |name: &&str| DataType { name: name.to_string(), length: mysql::starting_length(name) };
+        return mysql::TYPES.iter().map(draft).collect();
+    }
     let arrays = COMMON_TYPES.iter().filter(|name| !name.ends_with("serial")).map(|name| format!("{name}[]"));
     let common = COMMON_TYPES.iter().map(|name| name.to_string());
     let mut seen = HashSet::new();
@@ -481,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_type_is_listed_once_and_knows_its_length() {
-        let types = data_types(vec!["integer".into(), "Mood".into()]);
+        let types = data_types(DatabaseType::Postgres, vec!["integer".into(), "Mood".into()]);
         let length = |name: &str| types.iter().find(|entry| entry.name == name).map(|entry| entry.length);
         assert_eq!(types.iter().filter(|entry| entry.name == "integer").count(), 1);
         assert_eq!(length("integer"), Some(None));

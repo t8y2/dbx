@@ -70,6 +70,28 @@ var Info = gfx.Icon{
 	},
 }
 
+// list-chevrons-up-down is a compiled vector icon.
+var ListChevronsUpDown = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(3.0, 5.0),
+		gfx.LineTo(11.0, 5.0),
+		gfx.MoveTo(3.0, 12.0),
+		gfx.LineTo(11.0, 12.0),
+		gfx.MoveTo(3.0, 19.0),
+		gfx.LineTo(11.0, 19.0),
+		gfx.MoveTo(15.0, 8.0),
+		gfx.LineTo(18.0, 5.0),
+		gfx.LineTo(21.0, 8.0),
+		gfx.MoveTo(15.0, 16.0),
+		gfx.LineTo(18.0, 19.0),
+		gfx.LineTo(21.0, 16.0),
+	},
+}
+
 // pencil-ruler is a compiled vector icon.
 var PencilRuler = gfx.Icon{
 	ViewBox: 24.0,

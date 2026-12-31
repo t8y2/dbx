@@ -101,6 +101,12 @@ var postgresNames = map[string]string{
 	"boolean": "bool", "double precision": "float8", "real": "float4", "bit varying": "varbit",
 }
 
+// headingNames are the names a heading shortens to in any database.
+var headingNames = map[string]string{
+	"integer": "int", "smallint": "int2", "character varying": "varchar", "character": "char",
+	"boolean": "bool", "double precision": "double", "real": "float4",
+}
+
 var (
 	zonedType    = regexp.MustCompile(`(?i)^(timestamp|time)(\(\s*\d+\s*\))?\s+(with|without)\s+time\s+zone$`)
 	modifiedType = regexp.MustCompile(`^(.*?)(\([^)]*\))?$`)
@@ -113,6 +119,11 @@ func postgresTypeName(typeName string) string {
 	if element, ok := strings.CutSuffix(typeName, "[]"); ok {
 		return postgresTypeName(element) + "[]"
 	}
+	return shortTypeName(typeName, postgresNames)
+}
+
+// shortTypeName is a type by its name in names, and without "time zone" spelled out.
+func shortTypeName(typeName string, names map[string]string) string {
 	if zoned := zonedType.FindStringSubmatch(typeName); zoned != nil {
 		name := strings.ToLower(zoned[1])
 		if strings.EqualFold(zoned[3], "with") {
@@ -121,7 +132,7 @@ func postgresTypeName(typeName string) string {
 		return name + strings.ReplaceAll(zoned[2], " ", "")
 	}
 	parts := modifiedType.FindStringSubmatch(typeName)
-	if short, ok := postgresNames[strings.ToLower(strings.TrimSpace(parts[1]))]; ok {
+	if short, ok := names[strings.ToLower(strings.TrimSpace(parts[1]))]; ok {
 		return short + parts[2]
 	}
 	return typeName
@@ -142,6 +153,16 @@ func (column tableColumn) typeLabel(databaseType string) string {
 		return name + "(" + strconv.Itoa(column.Precision) + "," + strconv.Itoa(column.Scale) + ")"
 	}
 	return name
+}
+
+// headingLabel is the type as it stands in the heading of a column, which long names
+// and the values of an enum would widen.
+func (column tableColumn) headingLabel(databaseType string) string {
+	label := column.typeLabel(databaseType)
+	if strings.HasPrefix(strings.ToLower(label), "enum(") {
+		return "enum"
+	}
+	return shortTypeName(label, headingNames)
 }
 
 var generatedColumn = regexp.MustCompile(`^computed(?: |$)|^as\s*\(|\b(?:virtual|stored|persistent)\s+generated\b`)

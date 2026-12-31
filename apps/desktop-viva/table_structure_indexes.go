@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -13,8 +14,11 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-// indexTypes are the access methods of PostgreSQL.
-var indexTypes = []string{"BTREE", "HASH", "GIST", "SPGIST", "GIN", "BRIN"}
+// The access methods of PostgreSQL, and the kinds of indexes of MySQL.
+var (
+	indexTypes      = []string{"BTREE", "HASH", "GIST", "SPGIST", "GIN", "BRIN"}
+	mysqlIndexTypes = []string{"BTREE", "HASH", "FULLTEXT", "SPATIAL", "RTREE"}
+)
 
 const (
 	indexName = iota
@@ -77,7 +81,18 @@ func (s *tableStructure) nameIndex(index *indexDraft) {
 			taken = append(taken, strings.ToLower(strings.TrimSpace(other.Name)))
 		}
 	}
-	index.Name = freeIndexName(s.page.object.Name, index.Columns[0], taken)
+	if s.mysql() {
+		index.Name = freeMysqlIndexName(index, taken)
+	} else {
+		index.Name = freeIndexName(s.page.object.Name, index.Columns[0], taken)
+	}
+}
+
+// kindChanged names a new index of MySQL again, whose name begins with its kind.
+func (s *tableStructure) kindChanged(index *indexDraft) {
+	if s.mysql() && index.Original == nil && !index.named {
+		s.nameIndex(index)
+	}
 }
 
 const longestIndexName = 63
@@ -106,6 +121,51 @@ func freeIndexName(table, column string, taken []string) string {
 	return name
 }
 
+const longestMysqlName = 64
+
+var notInMysqlName = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+// freeMysqlIndexName is a name for an index of MySQL, where only those of the same table
+// must differ: the kind of the index and its first column, as the web client has it.
+func freeMysqlIndexName(index *indexDraft, taken []string) string {
+	kind := "idx"
+	switch {
+	case index.Type == "FULLTEXT":
+		kind = "ft"
+	case index.Type == "SPATIAL":
+		kind = "sp"
+	case index.Unique:
+		kind = "uk"
+	}
+	column := strings.ToLower(strings.Trim(notInMysqlName.ReplaceAllString(index.Columns[0], "_"), "_"))
+	if column == "" {
+		column = "column_" + nameHash(index.Columns[0])
+	}
+	whole := []rune(kind + "_" + column)
+	fitted := func(longest int) string {
+		if len(whole) <= longest {
+			return string(whole)
+		}
+		hash := "_" + nameHash(string(whole))
+		return strings.TrimRight(string(whole[:longest-len(hash)]), "_") + hash
+	}
+	name := fitted(longestMysqlName)
+	for i := 2; slices.Contains(taken, strings.ToLower(name)); i++ {
+		end := "_" + strconv.Itoa(i)
+		name = fitted(longestMysqlName-len(end)) + end
+	}
+	return name
+}
+
+// nameHash tells names apart that were cut at the same place.
+func nameHash(name string) string {
+	hash := uint32(2166136261)
+	for _, unit := range utf16.Encode([]rune(name)) {
+		hash = (hash ^ uint32(unit)) * 16777619
+	}
+	return fmt.Sprintf("%08x", hash)
+}
+
 func (s *tableStructure) declareIndexes() {
 	search := strings.ToLower(strings.TrimSpace(s.search.Text()))
 	shown := s.indexes
@@ -121,6 +181,10 @@ func (s *tableStructure) declareIndexes() {
 
 func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) {
 	enabled := !index.Dropped && !index.Primary && !s.saving
+	types, whole := indexTypes, enabled // whole is with all that an index of PostgreSQL has
+	if s.mysql() {
+		types, whole = mysqlIndexTypes, false
+	}
 	name := func(part string) string { return part + strconv.Itoa(index.number) }
 	color := keyInks[index.key()]
 	s.structureRow(index.number, noKey, index.Dropped).Children(func() {
@@ -152,23 +216,28 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			}
 			s.declarePicker(name("columns"), "Columns", index.Columns, func(column string) { s.toggleColumn(index, column) })
 		})
-		cell(indexUnique).Justify(ui.Center).Children(func() { structureCheck(&index.Unique, "Unique", enabled) })
+		cell(indexUnique).Justify(ui.Center).Children(func() {
+			if structureCheck(&index.Unique, "Unique", enabled) {
+				s.kindChanged(index)
+			}
+		})
 		cell(indexType).PadX(4).Children(func() {
 			kind := index.Type
 			if kind == "" {
 				kind = "BTREE"
 			}
 			s.structureChoice(name("type"), "Type", kind, "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
-				for i, option := range indexTypes {
+				for i, option := range types {
 					ui.KeyInt(i)
 					if s.lists.listItem(option, ink, option == kind) {
 						index.Type = option
+						s.kindChanged(index)
 					}
 				}
 			})
 		})
 		cell(indexIncluded).Children(func() {
-			if !enabled {
+			if !whole {
 				structureText(strings.Join(index.Included, ", "))
 				return
 			}
@@ -180,9 +249,13 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 				}
 			})
 		})
-		cell(indexFilter).Children(func() { structureField(&index.Filter, "Filter", "", enabled).Mono() })
+		cell(indexFilter).Children(func() { structureField(&index.Filter, "Filter", "", whole).Mono() })
 		cell(indexComment).Children(func() { structureField(&index.Comment, "Comment", "", enabled) })
 		cell(indexConcurrent).Justify(ui.Center).Children(func() {
+			if s.mysql() {
+				structureText("—")
+				return
+			}
 			structureCheck(&index.Concurrently, "Concurrent", enabled && index.Original == nil && !s.was.Partitioned)
 		})
 		cell(indexActions).Children(func() {

@@ -54,6 +54,9 @@ func (tab *queryTab) icon() (gfx.Icon, gfx.Color) {
 		return tab.source.icon()
 	}
 	if tab.kind() == dataKind {
+		if object, known := objectIcons[tab.table.object.Kind]; known {
+			return *object.icon, object.color
+		}
 		return kindIcon(dataKind), tableIconColor
 	}
 	return kindIcon(tab.kind()), queryIconColor

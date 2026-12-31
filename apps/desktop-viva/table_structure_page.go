@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,11 +87,12 @@ func (s *tableStructure) declareHeading() {
 	if connection := s.page.tab.workspace.connection(object.ConnectionID); connection != nil {
 		path[0] = connection.Name
 	}
+	path = slices.DeleteFunc(path, func(part string) bool { return part == "" }) // MySQL has no schemas
 	ui.Row().FillWidth().Height(36).Shrink(0).PadX(6).Gap(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Items(ui.Center).Children(func() {
 		ui.Icon(lucide.Database).Size(14, 14).Color(mutedInk)
 		ui.Text(strings.Join(path, " / ")).FontSize(11).Weight(gfx.WeightMedium).Ellipsis().Basis(0).Grow(1)
 		ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
-			ui.Text("PostgreSQL").FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(map[bool]string{false: "PostgreSQL", true: "MySQL"}[s.mysql()]).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		enabled := !s.loading && !s.saving
 		refresh := ui.ButtonBase("Refresh Structure").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!enabled)
@@ -150,6 +152,9 @@ func (s *tableStructure) declareBar() {
 	ui.Row().FillWidth().Height(42).Shrink(0).PadX(8).Gap(6).Items(ui.Center).Children(func() {
 		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
 			for _, tab := range structureTabOrder {
+				if tab == structureConstraints && s.mysql() {
+					continue
+				}
 				about := structureTabs[tab]
 				color := ink.WithAlpha(0.6)
 				button := ui.ButtonBase(about.label).FillHeight().PadX(7).Radius(5).Focus(focusLook())

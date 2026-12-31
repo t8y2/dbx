@@ -423,7 +423,7 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 		column.Hint = "Column  " + name
 		if i < len(set.table) && set.table[i] != nil {
 			from := set.table[i]
-			column.Subtitle, column.Note = from.typeLabel(view.databaseType), from.Comment
+			column.Subtitle, column.Note = from.headingLabel(view.databaseType), from.Comment
 			if resultType == "" {
 				column.Right = isNumeric(from.DataType)
 			}

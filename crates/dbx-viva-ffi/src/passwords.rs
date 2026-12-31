@@ -19,7 +19,7 @@ use crate::session::{Session, configured};
 const CANCELLED: &str = "Connection attempt cancelled";
 
 /// Methods that open a connection the user is looking at.
-const OPENING: [&str; 24] = [
+const OPENING: &[&str] = &[
     "query.run",
     "query.count",
     "tree.databases",
@@ -31,6 +31,8 @@ const OPENING: [&str; 24] = [
     "table.overview",
     "table.structure",
     "table.values",
+    "table.distinct",
+    "table.alter",
     "explain.run",
     "export.tables",
     "import.preview",
@@ -48,12 +50,12 @@ const OPENING: [&str; 24] = [
 
 /// Methods that start a task which opens one. The task tells its errors when this call is
 /// long over, so the connection is opened before it starts.
-const STARTING: [&str; 6] =
-    ["export.run", "export.table", "export.databases", "import.run", "sqlFile.run", "transfer.run"];
+const STARTING: &[&str] =
+    &["export.run", "export.table", "export.databases", "import.run", "sqlFile.run", "transfer.run"];
 
 /// Methods that would open one on their own, to complete what is typed. A method that
 /// opens one is passive too when its caller is, which sets `passive`.
-const PASSIVE: [&str; 4] = ["editor.objects", "editor.columns", "quick.tables", "quick.columns"];
+const PASSIVE: &[&str] = &["editor.objects", "editor.columns", "quick.tables", "quick.columns"];
 
 #[derive(Default)]
 pub(crate) struct Passwords {

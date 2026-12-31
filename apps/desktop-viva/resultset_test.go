@@ -58,6 +58,15 @@ func TestTypes(t *testing.T) {
 			t.Errorf("%s is shown as %s, want %s", name, got, want)
 		}
 	}
+	status := tableColumn{DataType: "enum('new','paid')"}
+	if status.typeLabel("mysql") != status.DataType || status.headingLabel("mysql") != "enum" {
+		t.Error("the values of an enum belong in the list of the columns, not in the heading")
+	}
+	for name, want := range map[string]string{"INTEGER": "int", "real": "float4", "decimal(10,2)": "decimal(10,2)", "varchar(40)": "varchar(40)", "DATETIME": "DATETIME"} {
+		if got := (tableColumn{DataType: name}).headingLabel("sqlite"); got != want {
+			t.Errorf("the heading shows %s as %s, want %s", name, got, want)
+		}
+	}
 	for name, want := range map[string]bool{
 		"generated always as (lower(name)) stored": true, "generated always as identity": false, "STORED GENERATED": true, "": false,
 	} {

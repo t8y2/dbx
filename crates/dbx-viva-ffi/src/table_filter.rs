@@ -5,14 +5,19 @@
 //! `DataGrid.vue` does; change both sides together.
 
 use dbx_core::data_grid_sql::{
-    DataGridContextFilterConditionOptions, DataGridContextFilterMode as Mode, build_data_grid_context_filter_condition,
+    DataGridColumnDistinctValuesSqlOptions, DataGridContextFilterConditionOptions, DataGridContextFilterMode as Mode,
+    build_data_grid_column_distinct_values_sql, build_data_grid_context_filter_condition,
 };
 use dbx_core::models::connection::DatabaseType;
+use dbx_core::query::QueryExecutionOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::session::{Session, Target, configured};
-use crate::table::{Table, column_details};
+use crate::table::{Table, column_details, run};
+
+/// How many values of a column are offered.
+const DISTINCT_VALUES: usize = 1000;
 
 #[derive(Deserialize)]
 pub(crate) struct FilterRequest {
@@ -43,7 +48,69 @@ pub(crate) struct Filter {
     count: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DistinctRequest {
+    #[serde(flatten)]
+    target: Target,
+    table: Table,
+    column: String,
+    /// Only the values with this in them.
+    search: String,
+    /// The list the values are for, as it was typed.
+    typed: String,
+    /// The values are those on screen, and only what is chosen is asked for.
+    on_page: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Distinct {
+    /// Each value and how many rows have it.
+    values: Vec<Vec<Value>>,
+    /// There may be more.
+    limited: bool,
+    /// What is in the list already.
+    chosen: Vec<Value>,
+}
+
 impl Session {
+    /// The values a column has, those of the most rows first.
+    pub(crate) fn distinct_values(&self, request: DistinctRequest) -> Result<Distinct, String> {
+        self.run(move |state| async move {
+            let DistinctRequest { target, table, column, search, typed, on_page } = request;
+            let config = configured(&state, &target.connection_id).await?;
+            let details = column_details(&table, &column);
+            let data_type = details.as_ref().map(|column| column.data_type.to_lowercase()).unwrap_or_default();
+            let chosen = list(&typed, &data_type, config.db_type);
+            if on_page {
+                return Ok(Distinct { values: Vec::new(), limited: false, chosen });
+            }
+            let sql = build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+                database_type: Some(config.db_type),
+                driver_profile: config.driver_profile.clone(),
+                identifier_quote: None,
+                catalog: None,
+                database: Some(table.database),
+                schema: table.schema,
+                table_name: table.table_name,
+                column_name: column,
+                column_info: details,
+                where_input: None,
+                search_value: Some(search.trim().to_string()).filter(|search| !search.is_empty()),
+                limit: Some(DISTINCT_VALUES),
+                include_counts: true,
+                exclude_nulls: false,
+            });
+            let options = QueryExecutionOptions {
+                max_rows: Some(DISTINCT_VALUES),
+                fetch_size: Some(DISTINCT_VALUES),
+                ..Default::default()
+            };
+            let values = run(&state, &target, &sql, options).await?.rows;
+            Ok(Distinct { limited: values.len() >= DISTINCT_VALUES, values, chosen })
+        })
+    }
+
     pub(crate) fn table_filter(&self, request: FilterRequest) -> Result<Filter, String> {
         self.run(move |state| async move {
             let database_type = configured(&state, &request.target.connection_id).await?.db_type;
@@ -292,6 +359,23 @@ mod tests {
         ] {
             let rule = Rule { column: column.into(), mode, value: value.into(), end: end.into(), or: false };
             assert_eq!(condition(DatabaseType::Postgres, &table, &rule).as_deref(), Some(text));
+        }
+        let table: Table =
+            serde_json::from_value(serde_json::json!({ "database": "d", "tableName": "t", "primaryKeys": [],
+            "columns": [column("note", "text"), column("total", "decimal(10,2)"), column("gift", "tinyint(1)"),
+                column("status", "enum('new','paid')"), column("raw", "varbinary(40)")] }))
+            .unwrap();
+        for (column, mode, value, text) in [
+            ("note", Mode::Like, r"o'w\x", r"`note` LIKE '%o''w\\x%' ESCAPE '~'"),
+            ("note", Mode::LikePattern, "no%_", "`note` LIKE 'no%_'"),
+            ("total", Mode::BeginsWith, "6", "`total` LIKE '6%' ESCAPE '~'"),
+            ("gift", Mode::Equals, "1", "`gift` = 1"),
+            ("gift", Mode::Equals, "true", "`gift` = 'true'"),
+            ("status", Mode::In, "new, paid", "`status` IN ('new', 'paid')"),
+            ("raw", Mode::Equals, "0x00ff10", "`raw` = 0x00ff10"),
+        ] {
+            let rule = Rule { column: column.into(), mode, value: value.into(), end: String::new(), or: false };
+            assert_eq!(condition(DatabaseType::Mysql, &table, &rule).as_deref(), Some(text));
         }
     }
 }

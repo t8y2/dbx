@@ -43,3 +43,42 @@ func TestSortBuilderKeepsWhatWasTyped(t *testing.T) {
 		}
 	}
 }
+
+func TestTheGroupsOfRules(t *testing.T) {
+	b := &filterBuilder{group: 1}
+	first := b.add()
+	b.showGroup(2, false)
+	second := b.add()
+	b.showGroup(1, false)
+	if b.group != 1 || len(b.rules) != 1 || b.rules[0] != first || !slices.Equal(b.groups(), []int{1, 2}) {
+		t.Fatalf("group %d has %d rules, of %v", b.group, len(b.rules), b.groups())
+	}
+	b.showGroup(2, true)
+	if len(b.rules) != 2 || b.rules[1] != second || len(b.others) != 0 {
+		t.Errorf("after the first was dropped there are %d rules and %d more groups", len(b.rules), len(b.others))
+	}
+}
+
+func TestAValueBecomesTheTextOfARule(t *testing.T) {
+	text := func(text string) value { return value{kind: textValue, text: text} }
+	for _, test := range []struct {
+		value  value
+		listed bool
+		want   string
+	}{
+		{text("it's"), false, "it's"},
+		{text("it's"), true, "'it''s'"},
+		{text(" a"), false, "' a'"},
+		{text("'a'"), false, "'''a'''"},
+		{value{kind: numberValue, text: "5"}, true, "5"},
+		{value{}, true, "null"},
+	} {
+		if got := ruleText(test.value, test.listed); got != test.want {
+			t.Errorf("%q becomes %s, want %s", test.value.text, got, test.want)
+		}
+	}
+	chosen := ruleValues{chosen: []value{text("5")}}
+	if chosen.at(value{kind: numberValue, text: "5"}) != 0 || chosen.at(text("6")) != -1 {
+		t.Error("a number that was typed is not found among the values")
+	}
+}

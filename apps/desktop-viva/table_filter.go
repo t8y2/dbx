@@ -20,7 +20,12 @@ type filterBuilder struct {
 	rules []*filterRule
 	lists lists
 	made  int // numbers the rules
-	focus int // the rule whose value takes the keyboard next
+	// group is the number of the group rules are of. The others are kept aside, and are not
+	// in the condition.
+	group  int
+	others []filterGroup
+	values ruleValues
+	focus  int // the rule whose value takes the keyboard next
 
 	typed   string // what WHERE was before the rules
 	written string // what the rules made of it
@@ -29,6 +34,11 @@ type filterBuilder struct {
 	asking  bool
 	// waiting applies the rules once WHERE has the last of them.
 	waiting bool
+}
+
+type filterGroup struct {
+	number int
+	rules  []*filterRule
 }
 
 type filterRule struct {
@@ -73,7 +83,8 @@ func (b *filterBuilder) add() *filterRule {
 
 // begin opens the builder. The rules are kept while WHERE is what they made of it.
 func (b *filterBuilder) begin() {
-	b.open = true
+	b.open, b.values.builder = true, b
+	b.group = max(b.group, 1)
 	if where := b.table.where.text(); where != b.written || len(b.rules) == 0 {
 		b.rules, b.typed, b.count = nil, where, 0
 		rule := b.add()
@@ -153,8 +164,36 @@ func (b *filterBuilder) write() {
 // clear drops the rules and the whole condition with them.
 func (b *filterBuilder) clear() {
 	b.open, b.rules, b.typed, b.written, b.count, b.asked = false, nil, "", "", 0, ""
+	b.group, b.others = 1, nil
 	b.table.where.set("")
 	b.table.apply()
+}
+
+// showGroup has the rules of another group in place of these, which are kept unless they
+// are to be dropped.
+func (b *filterBuilder) showGroup(number int, drop bool) {
+	if !drop {
+		b.others = append(b.others, filterGroup{b.group, b.rules})
+	}
+	b.group, b.rules = number, nil
+	if at := slices.IndexFunc(b.others, func(group filterGroup) bool { return group.number == number }); at >= 0 {
+		b.rules = b.others[at].rules
+		b.others = slices.Delete(b.others, at, at+1)
+	}
+	if len(b.rules) == 0 {
+		b.add()
+	}
+	slices.SortFunc(b.others, func(a, b filterGroup) int { return a.number - b.number })
+}
+
+// groups are the numbers of all groups.
+func (b *filterBuilder) groups() []int {
+	numbers := []int{b.group}
+	for _, group := range b.others {
+		numbers = append(numbers, group.number)
+	}
+	slices.Sort(numbers)
+	return numbers
 }
 
 // only turns the other rules off and applies this one.
@@ -211,6 +250,7 @@ func builderButton(label string, icon gfx.Icon, count int) ui.Box {
 
 func (b *filterBuilder) declare() {
 	builderHeading("Filter", "Clear Filter", b.clear)
+	b.declareGroups()
 	var removed *filterRule
 	for i, rule := range b.rules {
 		ui.KeyInt(rule.number)
@@ -253,6 +293,42 @@ func (b *filterBuilder) declare() {
 	}
 }
 
+// declareGroups chooses the group of rules.
+func (b *filterBuilder) declareGroups() {
+	numbers, title := b.groups(), func(number int) string { return "Group " + strconv.Itoa(number) }
+	ui.Row().FillWidth().PadX(8).Gap(6).Items(ui.Center).Children(func() {
+		b.lists.choice("group", "Filter group", title(b.group), "", 96, len(numbers) > 1, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
+			for _, number := range numbers {
+				ui.KeyInt(number)
+				if b.lists.listItem(title(number), ink, number == b.group) && number != b.group {
+					ui.After(func() { b.showGroup(number, false) })
+				}
+			}
+		})
+		if builderIcon("Add filter group", lucide.Plus, true).Clicked() {
+			ui.After(func() { b.showGroup(numbers[len(numbers)-1]+1, false) })
+		}
+		if len(b.others) > 0 && builderIcon("Delete filter group", lucide.Trash2, true).Clicked() {
+			ui.After(func() { b.showGroup(b.others[0].number, true) })
+		}
+		used := slices.ContainsFunc(b.rules, func(rule *filterRule) bool { return rule.Column != "" })
+		off := !slices.ContainsFunc(b.rules, func(rule *filterRule) bool { return !rule.off })
+		label, icon := "Disable this group's rules", lucide.EyeOff
+		if off {
+			label, icon = "Enable this group's rules", lucide.Eye
+		}
+		all := builderCommand(label, &icon).Disabled(!used)
+		if !used {
+			all.Opacity(0.5)
+		}
+		if all.Clicked() {
+			for _, rule := range b.rules {
+				rule.off = !off
+			}
+		}
+	})
+}
+
 // declareRule reports that the rule is to be removed.
 func (b *filterBuilder) declareRule(rule *filterRule) (removed bool) {
 	name := func(part string) string { return part + strconv.Itoa(rule.number) }
@@ -272,12 +348,13 @@ func (b *filterBuilder) declareRule(rule *filterRule) (removed bool) {
 			})
 		})
 		below := rule.takesList() || rule.takesRange()
-		ui.Row().Basis(0).Grow(1).MinWidth(builderValueWidth).Children(func() {
+		ui.Row().Basis(0).Grow(1).MinWidth(builderValueWidth).Gap(6).Children(func() {
 			switch {
 			case rule.takesNothing():
 				ui.Text("No value needed").FontSize(12).Color(mutedInk).PadX(4)
 			case !below:
 				b.declareValue(rule, &rule.Value, "Value", true)
+				b.offer(name("values"), rule, &rule.Value)
 			}
 		})
 		ui.Row().Gap(2).Children(func() {
@@ -298,13 +375,25 @@ func (b *filterBuilder) declareRule(rule *filterRule) (removed bool) {
 	case rule.takesRange():
 		ui.Row().FillWidth().Gap(6).Children(func() {
 			b.declareValue(rule, &rule.Value, "Start value", true)
+			b.offer(name("values"), rule, &rule.Value)
 			b.declareValue(rule, &rule.End, "End value", false)
+			b.offer(name("ends"), rule, &rule.End)
 		})
 	case rule.takesList():
-		area := ui.TextArea(&rule.Value, "Values", "Values (comma or newline separated)").FillWidth().Height(52).FontSize(12).Disabled(!enabled)
-		b.takeFocus(area, rule)
+		ui.Row().FillWidth().Gap(6).Children(func() {
+			area := ui.TextArea(&rule.Value, "Values", "Values (comma or newline separated)").Basis(0).Grow(1).Height(52).FontSize(12).Disabled(!enabled)
+			b.takeFocus(area, rule)
+			b.offer(name("values"), rule, &rule.Value)
+		})
 	}
 	return removed
+}
+
+// offer puts the button for the values of the column beside a value.
+func (b *filterBuilder) offer(name string, rule *filterRule, text *string) {
+	if rule.Column != "" {
+		b.values.declareButton(name, rule, text)
+	}
 }
 
 func (b *filterBuilder) declareValue(rule *filterRule, text *string, label string, first bool) {
@@ -352,15 +441,20 @@ func builderFooter(add, reset, apply string, ready bool) (added, cleared, applie
 		added = builderCommand(add, &lucide.Plus).Clicked()
 		ui.Spacer()
 		cleared = builderCommand(reset, nil).Clicked()
-		fill := primaryInk
-		if !ready {
-			fill.Alpha *= 0.5
-		}
-		button := ui.ButtonBase(apply).Height(builderControl).Shrink(0).PadX(12).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!ready)
-		button.Children(func() { ui.Text(apply).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary) })
-		applied = button.Clicked()
+		applied = builderApply(apply, ready).Clicked()
 	})
 	return added, cleared, applied
+}
+
+// builderApply is the black button that takes over what was chosen.
+func builderApply(label string, ready bool) ui.Box {
+	fill := primaryInk
+	if !ready {
+		fill.Alpha *= 0.5
+	}
+	return ui.ButtonBase(label).Height(builderControl).Shrink(0).PadX(12).Radius(6).Items(ui.Center).Background(fill).Focus(focusLook()).Disabled(!ready).Children(func() {
+		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+	})
 }
 
 func builderIcon(label string, icon gfx.Icon, enabled bool) ui.Box {

@@ -44,11 +44,11 @@ const PREVIEW_BYTES_PER_CHARACTER: usize = 6;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Table {
-    database: String,
+    pub(crate) database: String,
     /// The schema that qualifies the table in a statement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    schema: Option<String>,
-    table_name: String,
+    pub(crate) schema: Option<String>,
+    pub(crate) table_name: String,
     #[serde(default)]
     table_type: Option<String>,
     /// The columns that tell its rows apart.
@@ -303,7 +303,7 @@ fn only_reads(sql: &str, database_type: DatabaseType) -> Result<(), String> {
     Ok(())
 }
 
-async fn run(
+pub(crate) async fn run(
     state: &dbx_core::connection::AppState,
     target: &Target,
     sql: &str,
@@ -510,7 +510,12 @@ mod tests {
         assert!(page("1=1; DELETE FROM x", "").is_err());
         assert!(page("1=1) ; DELETE FROM x; --", "").is_err());
         assert!(page("id = 1", "id; DELETE FROM x --").is_err());
+        let mysql = |sql| only_reads(sql, DatabaseType::Mysql);
+        assert!(mysql("SELECT * FROM `t` WHERE (a = 'it\\'s; b') ORDER BY a").is_ok());
+        assert!(mysql("SELECT * FROM `t` WHERE (1=1) ORDER BY 1 INTO OUTFILE '/tmp/x'").is_err());
+        assert!(mysql("SELECT * FROM `t` WHERE (1=1) /*!50000 ; DELETE FROM t */").is_err());
     }
+
     #[test]
     fn an_export_reads_every_row() {
         let options = TableDataSelectSqlOptions {

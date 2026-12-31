@@ -141,6 +141,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "table.planChange" => with(params, |draft| session.plan_table_change(draft)),
         "table.alter" => with(params, |request| session.alter_table(request)),
         "table.filter" => with(params, |request| session.table_filter(request)),
+        "table.distinct" => with(params, |request| session.distinct_values(request)),
         "table.values" => with(params, |request| session.table_values(request)),
         _ => Err(format!("Unknown DBX method: {method}")),
     }

@@ -33,6 +33,7 @@ mod statements;
 mod table;
 mod table_filter;
 mod table_structure;
+mod table_structure_mysql;
 mod tasks;
 mod timeouts;
 mod transfer;

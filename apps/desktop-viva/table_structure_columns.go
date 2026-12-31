@@ -32,7 +32,7 @@ var _ = themed(func(pick shades) {
 
 func structureInk(dataType string) gfx.Color {
 	kind := typeKindOf(dataType)
-	if kind == stringType && strings.HasPrefix(strings.ToLower(dataType), "character") {
+	if name := strings.ToLower(dataType); kind == stringType && (strings.HasPrefix(name, "character") || strings.HasPrefix(name, "enum")) {
 		kind = unknownType // as the web client has it
 	}
 	return structureInks[kind]
@@ -69,6 +69,9 @@ func (s *tableStructure) declareColumns() {
 	if slices.ContainsFunc(shown, func(c *columnDraft) bool { return c.Extra.Identity != nil }) {
 		columns[draftExtended].width = 252 // the start and the step are beside the choice
 	}
+	if s.mysql() {
+		columns[draftActions].width, columns[draftLength].width, columns[draftExtended].width = 92, 94, 240
+	}
 	s.declareTable(columns, 41, len(shown), func(i int, cell func(int) ui.Box) {
 		s.declareColumn(shown[i], cell)
 	})
@@ -77,7 +80,11 @@ func (s *tableStructure) declareColumns() {
 func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 	key, enabled := s.keyOf(c), !c.Dropped && !s.saving
 	name := func(part string) string { return part + strconv.Itoa(c.number) }
-	s.structureRow(c.number, key, c.Dropped).Children(func() {
+	row, movable := s.structureRow(c.number, key, c.Dropped), s.mysql() && s.search.Text() == ""
+	if movable {
+		s.declareDrop(row, c)
+	}
+	row.Children(func() {
 		place := cell(draftPlace).Hit(ui.ID(), "Select column").PadX(0).Justify(ui.Center).Gap(2)
 		place.Children(func() {
 			ui.Text(strconv.Itoa(s.columnAt(c.number) + 1)).FontSize(11).Color(mutedInk)
@@ -89,6 +96,9 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			s.chosen = c.number
 		}
 		cell(draftActions).Gap(2).Children(func() {
+			if s.mysql() {
+				s.declareGrip(c, movable && enabled)
+			}
 			if structureIcon("Copy Column", lucide.Copy, enabled).Clicked() {
 				ui.After(func() { s.copyColumn(c) })
 			}
@@ -115,6 +125,10 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 		})
 		cell(draftType).Children(func() { s.declareType(c, name("type"), enabled) })
 		cell(draftLength).Children(func() {
+			if c.isEnum() {
+				s.declareEnum(c, name("values"), enabled)
+				return
+			}
 			base, _ := splitType(c.DataType)
 			field := structureField(&c.length, "Length", "", enabled && s.takesLength(base))
 			if s.follow(field, c); field.Changed() {
@@ -133,7 +147,13 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 		})
 		cell(draftDefault).Gap(4).Children(func() { s.declareDefault(c, name("default"), enabled) })
 		cell(draftComment).Gap(4).Children(func() { s.declareComments(c, name("comment"), enabled) })
-		cell(draftExtended).Gap(4).Children(func() { s.declareIdentity(c, name("identity"), enabled) })
+		cell(draftExtended).Gap(4).Children(func() {
+			if s.mysql() {
+				declareMysqlExtra(c, enabled)
+			} else {
+				s.declareIdentity(c, name("identity"), enabled)
+			}
+		})
 	})
 }
 
@@ -195,15 +215,21 @@ var defaultPresets = [][2]string{
 	{"now()", "timestamp"}, {"gen_random_uuid()", "uuid"},
 }
 
+var mysqlPresets = append(slices.Clone(defaultPresets[:6]), [2]string{"CURRENT_TIME", "time"})
+
 func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled bool) {
 	field := structureField(&c.Default, "Default", "", enabled)
 	if c.Default != "" && !strings.EqualFold(strings.TrimSpace(c.Default), "null") {
 		field.Color(faint(structureInk(c.DataType), enabled))
 	}
 	s.follow(field, c)
+	presets := defaultPresets
+	if s.mysql() {
+		presets = mysqlPresets
+	}
 	button := structureIcon("Default value presets", lucide.ChevronDown, enabled)
 	s.lists.declareList(button, name, ui.PopoverSpec{Width: 190, Align: ui.End, Padding: 4}, func() {
-		for i, preset := range defaultPresets {
+		for i, preset := range presets {
 			ui.KeyInt(i)
 			color := mutedInk
 			if preset[1] != "" {
@@ -259,4 +285,81 @@ func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bo
 			}
 		})
 	}
+}
+
+// declareMysqlExtra is what MySQL can fill a column with by itself. A computed column has
+// neither, and keeps how it is computed.
+func declareMysqlExtra(c *columnDraft, enabled bool) {
+	if len(c.Extra.Generated) > 0 {
+		structureText("Virtual")
+		return
+	}
+	for _, option := range []struct {
+		on    *bool
+		label string
+	}{{&c.Extra.AutoIncrement, "Auto Increment"}, {&c.Extra.OnUpdate, "Auto Update Time"}} {
+		structureCheck(option.on, option.label, enabled)
+		ui.Text(option.label).FontSize(11).Color(faint(ink, enabled)).Shrink(0).MarginRight(4)
+	}
+}
+
+func (s *tableStructure) declareEnum(c *columnDraft, name string, enabled bool) {
+	s.structureChoice(name, "Enum values", strconv.Itoa(len(c.values))+" values", "", 1, ink, enabled, ui.PopoverSpec{Width: 320, Align: ui.Start, Padding: 12}, func() {
+		ui.Row().FillWidth().Items(ui.Center).Children(func() {
+			ui.Text("Enum values").FontSize(14).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+			if s.rowCommand("Add value", lucide.Plus).Border(1, hairline).Clicked() {
+				c.values = append(c.values, "")
+			}
+		})
+		removed := -1
+		ui.Scroll().FillWidth().MaxHeight(256).MarginTop(8).Children(func() {
+			ui.Column().FillWidth().Gap(6).Children(func() {
+				for i := range c.values {
+					ui.KeyInt(i)
+					ui.Row().FillWidth().Gap(6).Children(func() {
+						structureField(&c.values[i], "Value", "Value (empty is allowed)", true).Border(1, hairline)
+						if structureIcon("Remove enum value", lucide.Trash2, len(c.values) > 1).Clicked() {
+							removed = i
+						}
+					})
+				}
+			})
+		})
+		if removed >= 0 {
+			c.values = slices.Delete(c.values, removed, removed+1)
+			ui.Canvas().RequestFrame()
+		}
+		c.DataType = enumType(c.values)
+	})
+}
+
+// declareGrip is what a row is dragged by.
+func (s *tableStructure) declareGrip(c *columnDraft, enabled bool) {
+	c.grip = ui.ID()
+	grip := ui.Row().Size(structureControl, structureControl).Shrink(0).Radius(6).Center().Hit(c.grip, "Drag to reorder column").Tooltip("Drag to reorder column")
+	if enabled {
+		grip.Hover(ui.Look{}.Background(accent)).DragSource(&s.drag)
+	}
+	grip.Children(func() { ui.Icon(lucide.ListChevronsUpDown).Size(14, 14).Color(faint(ink, enabled)) })
+}
+
+// declareDrop lets a dragged row go above or below another.
+func (s *tableStructure) declareDrop(row ui.Box, c *columnDraft) {
+	c.hit = ui.ID()
+	row.Hit(c.hit, "").DropTarget(&s.drag, nil, s.moveColumn)
+	if s.drag.Dragging() && s.drag.Source() == c.grip {
+		row.Opacity(0.4)
+		return
+	}
+	if !s.drag.Dragging() || s.drag.Target() != c.hit {
+		return
+	}
+	row.Draw(func(d *ui.DrawContext) {
+		s.dropAfter = s.drag.At().Y >= d.Rect.Y+d.Rect.Height/2
+		edge := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 2}
+		if s.dropAfter {
+			edge.Y += d.Rect.Height - 2
+		}
+		d.Canvas.Fill(edge, ring)
+	})
 }

@@ -4798,6 +4798,8 @@ export default withEnglishFallback({
     categoryCommands: "คำสั่ง",
     switchCategory: "เปลี่ยนหมวดหมู่",
     openAction: "เปิด",
+    procedureSource: "ซอร์สโค้ดโพรซีเยอร์",
+    procedureSourceHint: "ป้อนส่วนของ SQL เพื่อค้นหาในคำจำกัดความของโพรซีเยอร์ที่อ่านได้ในฐานข้อมูลนี้ แสดงสูงสุด {count} รายการ",
     scopePanel: "ขอบเขตการค้นหา",
     currentConnections: "การเชื่อมต่อปัจจุบัน",
     noConnections: "ไม่มีการเชื่อมต่อ",

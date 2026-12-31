@@ -3654,6 +3654,8 @@ export default withEnglishFallback({
     categoryCommands: "Əmrlər",
     switchCategory: "Kateqoriyanı dəyiş",
     openAction: "Aç",
+    procedureSource: "Prosedur kodu",
+    procedureSourceHint: "Bu bazada oxuna bilən prosedur təriflərində axtarış üçün SQL fraqmenti daxil edin. Ən çox {count} nəticə göstərilir.",
     scopePanel: "Axtarış əhatəsi",
     currentConnections: "Cari bağlantılar",
     noConnections: "Bağlantı yoxdur",

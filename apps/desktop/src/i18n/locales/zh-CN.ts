@@ -4785,6 +4785,8 @@ export default withEnglishFallback({
     categoryCommands: "命令",
     switchCategory: "切换类别",
     openAction: "打开",
+    procedureSource: "存储过程源码",
+    procedureSourceHint: "输入 SQL 片段，在当前库可读取的存储过程定义中查找，最多显示 {count} 项。",
     scopePanel: "搜索范围",
     currentConnections: "当前连接",
     noConnections: "暂无连接",

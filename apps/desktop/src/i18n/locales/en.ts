@@ -4863,6 +4863,8 @@ export default {
     categoryCommands: "Commands",
     switchCategory: "Switch category",
     openAction: "Open",
+    procedureSource: "Procedure source",
+    procedureSourceHint: "Enter a SQL fragment to search readable procedure definitions in this database. Up to {count} matches.",
     scopePanel: "Search scope",
     currentConnections: "Current connections",
     noConnections: "No connections",

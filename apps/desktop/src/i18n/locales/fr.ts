@@ -4580,6 +4580,8 @@ export default withEnglishFallback({
     schema: "Schéma",
     scope: "Portée de la recherche",
     scopeAll: "Toutes les connexions",
+    procedureSource: "Code des procédures",
+    procedureSourceHint: "Saisissez un extrait SQL pour rechercher dans les définitions des procédures accessibles de cette base. {count} résultats maximum.",
     scopePanel: "Portée de la recherche",
     secondaryActionHint: "{shortcut} {action}",
     secondaryOpenData: "Ouvrir les données de la table",

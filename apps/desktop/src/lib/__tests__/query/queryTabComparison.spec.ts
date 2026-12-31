@@ -68,3 +68,12 @@ it("rejects missing cells, non-finite values, unsafe integers and oversized resu
   }
   expect(compareLoadedRows(a, a, indexes, indexes)).toEqual({ matched: 1, leftOnly: 0, rightOnly: 0 });
 });
+
+it("does not choose a duplicate label when one copy is hidden or rely on a lossy display value", () => {
+  const page = result(["id", "id", "shape", "bytes", "value", "visible"], []);
+  page.hidden_column_indexes = [0];
+  page.spatial_columns = [{ column_index: 2, srid: 0 }];
+  page.raw_blob_cells = [{ column_index: 3, row_index: 0, hex: "00" }];
+  page.raw_key_cells = [{ column_index: 4, row_index: 0, value: "original" }];
+  expect([...comparableQueryColumns(page, undefined, new Set())]).toEqual([["visible", 5]]);
+});

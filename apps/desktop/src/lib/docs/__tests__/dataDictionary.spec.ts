@@ -414,6 +414,20 @@ describe("mixed-script cell runs", () => {
 });
 
 describe("PostgreSQL udt type labels", () => {
+  it("uses the shared GaussDB varchar alias in exports and preserves other PostgreSQL spellings", () => {
+    const orders = table({
+      name: "orders",
+      columns: [column({ name: "id", data_type: "bigint" }), column({ name: "name", data_type: "character varying(64)", character_maximum_length: 64 })],
+    });
+    const mapped = displayDictionaryTables([orders], "gaussdb");
+    expect(mapped[0]!.columns.map((item) => item.data_type)).toEqual(["bigint", "varchar(64)"]);
+    expect(orders.columns[1]!.data_type).toBe("character varying(64)");
+    const pdf = pdfText(buildDataDictionaryPdf(mapped, labels, applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" })));
+    expect(textAt(pdf, "bigint")).toBeGreaterThan(-1);
+    expect(textAt(pdf, "character varying")).toBe(-1);
+    expect(pdf).toContain("varchar");
+  });
+
   it("maps format_type spellings for PostgreSQL without mutating the source tables", () => {
     const orders = table({
       name: "orders",

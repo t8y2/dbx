@@ -164,6 +164,12 @@ Services such as RabbitMQ may expose separate business and management ports. A c
 
 DBX parses many common DSNs and URLs, but parameters vary by version and cloud vendor. After a successful connection test, still verify the actual database, schema, SSL, and privilege scope.
 
+### MySQL proxies that do not answer connection resets
+
+If proxy logs confirm that login and queries succeed but `COM_RESET_CONNECTION` or `COM_CHANGE_USER` is rejected or receives no reply, add `reset_connection=false` to **URL parameters** for the native MySQL connection. Save and reconnect. This pool skips the reset probe and automatic resets when connections return to the pool. Remove the parameter and reconnect to restore the default probe.
+
+Use this option only for a proxy known to lack reset support. Reused connections can retain session variables and temporary tables. Sharing a pool across tabs under a connection limit requires resets and is incompatible with this option.
+
 ### PolarDB Connection Mode
 
 Choose **PolarDB** when creating a connection, then select **MySQL** or **PostgreSQL** under **Connection Mode**. The default is MySQL (port `3306`, user `root`). Search for `PolarDB PG` and open PolarDB to start in PostgreSQL mode (port `5432`, user `postgres`).

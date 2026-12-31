@@ -26,7 +26,7 @@ use crate::agent_connection::{
     pick_legacy_postgres_like_database, should_retry_mongo_with_legacy_driver, trino_like_jdbc_connection_string,
     with_zookeeper_endpoint_routes, zookeeper_connection_endpoints, zookeeper_endpoint_address, AgentSessionRole,
 };
-use crate::agent_manager::{AgentManager, JavaRuntimeMode, DEFAULT_JRE_KEY};
+use crate::agent_manager::{AgentManager, DEFAULT_JRE_KEY};
 use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
 use crate::agent_runtime::{SharedConnectionOpenError, SharedConnectionOpenErrorKind};
 use crate::database_capabilities;
@@ -3137,8 +3137,7 @@ impl AppState {
             return Ok(PluginRuntimeEnv::default());
         }
         let state = self.agent_manager.load_state();
-        if state.java_runtime.mode == JavaRuntimeMode::Managed && !self.agent_manager.is_jre_installed(DEFAULT_JRE_KEY)
-        {
+        let Some(java) = self.agent_manager.resolve_java_runtime_with_managed_fallback(&state, DEFAULT_JRE_KEY)? else {
             // The wrapper falls back to JAVA_HOME / PATH. Do NOT gate this on a
             // version check here: the runtime env is built before the plugin
             // executable is known, and non-Java plugin drivers (including the
@@ -3146,8 +3145,7 @@ impl AppState {
             // Java-21 plugin dying under an older JVM is explained reactively
             // via the stderr UnsupportedClassVersionError hint.
             return Ok(PluginRuntimeEnv::default());
-        }
-        let java = self.agent_manager.resolve_java_runtime(&state, DEFAULT_JRE_KEY)?;
+        };
         Ok(PluginRuntimeEnv::default().with_var("DBX_JAVA_BIN", java.to_string_lossy().to_string()))
     }
 
@@ -13961,6 +13959,30 @@ sleep 30
             Err(error) => assert!(error.starts_with("Agent requires Java 21"), "unexpected error: {error}"),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn jdbc_plugin_env_reports_missing_execute_permission_on_managed_java() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            dir.path().join("plugins"),
+            dir.path().join("agents"),
+            "0.0.0-test",
+        );
+        let java = state.agent_manager.jre_java_path(DEFAULT_JRE_KEY);
+        touch_executable(&java);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let Err(error) = state.external_driver_runtime_env("jdbc") else {
+            panic!("expected the managed Java permission error");
+        };
+        assert!(error.contains("has no execute permission"), "{error}");
+        assert!(error.contains("Driver Manager"), "{error}");
     }
 
     #[tokio::test]

@@ -801,6 +801,34 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
+  if (dialect === "sqlserver" && normalizedSettings.customRulesEnabled && /\bgo\b/i.test(sql)) {
+    const { sqlServerGoSeparatorRanges } = await import("@/lib/sql/semantic/diagnostics");
+    const separators = sqlServerGoSeparatorRanges(sql);
+    if (separators.length) {
+      // GO 是客户端批次边界。保留独立行、执行次数与尾注，过程块只影响自身批次的自定义布局。
+      const parts: string[] = [];
+      let cursor = 0;
+      let fallback = false;
+      const formatBatch = (batch: string) =>
+        formatSqlBatch(batch, dialect, normalizedSettings, () => {
+          fallback = true;
+        });
+      for (const separator of separators) {
+        const batch = sql.slice(cursor, separator.from);
+        if (batch.trim()) {
+          parts.push(await formatBatch(batch.trimEnd()), batch.endsWith("\r\n") ? "\r\n" : "\n");
+        } else {
+          parts.push(batch);
+        }
+        parts.push(sql.slice(separator.from, separator.to));
+        cursor = separator.to;
+      }
+      const tail = sql.slice(cursor);
+      parts.push(tail.trim() ? await formatBatch(tail) : tail);
+      if (fallback) onDiagnostic?.("custom-rules-fallback");
+      return parts.join("");
+    }
+  }
   if (dialect === "oracle" || dialect === "dameng") {
     return formatOracleRoutineScript(sql, dialect, normalizedSettings, onDiagnostic);
   }

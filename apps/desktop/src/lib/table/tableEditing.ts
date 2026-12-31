@@ -290,6 +290,26 @@ export function isSalesforceExistingRowReadonlyColumn(databaseType: DatabaseType
   return parseSalesforceColumnExtra(findColumnInfoByName(columns, column)?.extra)?.updateable === false;
 }
 
+/**
+ * Whether a column is a database-computed / generated column whose values are
+ * derived by the engine and cannot be written directly in INSERT/UPDATE.
+ * Identity columns (`GENERATED ... AS IDENTITY`) are writable on insert/override
+ * and therefore excluded here.
+ */
+export function isComputedOrGeneratedColumnInfo(column: Pick<ColumnInfo, "extra"> | undefined): boolean {
+  const extra = (column?.extra ?? "").trim().toLowerCase();
+  if (!extra) return false;
+  if (extra === "computed" || extra.startsWith("computed ")) return true;
+  if (/^as\s*\(/.test(extra)) return true;
+  if (/\b(?:virtual|stored|persistent)\s+generated\b/.test(extra)) return true;
+  if (extra.includes("generated always as") && !extra.includes("identity")) return true;
+  return false;
+}
+
+export function isComputedOrGeneratedReadonlyColumn(column: string, columns: ColumnInfo[] = []): boolean {
+  return isComputedOrGeneratedColumnInfo(findColumnInfoByName(columns, column));
+}
+
 /** New Salesforce rows: fields describe reports as `createable: false` (Id, CreatedDate, …) cannot be set on insert. */
 export function isSalesforceNewRowReadonlyColumn(databaseType: DatabaseType | undefined, column: string, columns: ColumnInfo[] = []): boolean {
   if (databaseType !== "salesforce") return false;

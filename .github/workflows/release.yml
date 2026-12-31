@@ -1265,6 +1265,8 @@ jobs:
     needs: publish
     if: startsWith(inputs.release_tag || github.ref_name, 'v') && contains(inputs.release_tag || github.ref_name, '-beta.')
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: auto
     steps:
       - uses: actions/checkout@v7
         with:

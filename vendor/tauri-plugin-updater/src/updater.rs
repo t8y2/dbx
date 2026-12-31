@@ -802,9 +802,14 @@ impl Update {
                 |p| OsString::from(format!("{p}\\System32\\msiexec.exe")),
             ),
         };
-        let file = encode_wide(file);
-
         let parameters = installer_args.join(OsStr::new(" "));
+        let parameters = if matches!(updater_type, WindowsUpdaterType::Nsis { .. }) {
+            // An old registry key may be absent or point to another installation.
+            crate::nsis::update_parameters(parameters, self.extract_path.as_os_str(), &file)?
+        } else {
+            parameters
+        };
+        let file = encode_wide(file);
         let parameters = encode_wide(parameters);
 
         let launch_result = unsafe {
@@ -1127,7 +1132,33 @@ impl Update {
     }
 }
 
-/// MacOS
+/// Replace a macOS bundle on the same volume, keeping the old bundle on failure.
+#[cfg(target_os = "macos")]
+fn try_replace_macos_app(app_path: &Path, update_path: &Path, backup_dir: tempfile::TempDir) -> std::io::Result<bool> {
+    use std::{fs, io};
+
+    let backup_path = backup_dir.path().join("current_app");
+    match fs::rename(app_path, &backup_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    if let Err(install_error) = fs::rename(update_path, app_path) {
+        if let Err(restore_error) = fs::rename(&backup_path, app_path) {
+            let retained_backup = backup_dir.keep().join("current_app");
+            return Err(io::Error::new(
+                install_error.kind(),
+                format!(
+                    "Failed to install the update: {install_error}. Failed to restore the previous app: {restore_error}. The previous app is available at {}",
+                    retained_backup.display()
+                ),
+            ));
+        }
+        return Err(install_error);
+    }
+    Ok(true)
+}
+
 #[cfg(target_os = "macos")]
 impl Update {
     /// ### Expected structure:
@@ -1137,19 +1168,55 @@ impl Update {
     /// │          └── ...
     /// └── ...
     fn install_inner(&self, bytes: &[u8]) -> Result<()> {
-        crate::macos::install(&self.extract_path, bytes, |apple_script| {
+        let app_parent = self.extract_path.parent().ok_or(Error::FailedToDetermineExtractPath)?;
+        // Both renames need to stay on the installed app's volume.
+        let tmp_backup_dir = match tempfile::Builder::new().prefix(".tauri_current_app").tempdir_in(app_parent) {
+            Ok(dir) => Some(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => None,
+            Err(error) => return Err(error.into()),
+        };
+        let mut extract_builder = tempfile::Builder::new();
+        extract_builder.prefix(".tauri_updated_app");
+        let tmp_extract_dir = if tmp_backup_dir.is_some() {
+            extract_builder.tempdir_in(app_parent)?
+        } else {
+            extract_builder.tempdir()?
+        };
+
+        // Validate the same bundle before entering either replacement path.
+        let staged_app = crate::macos::unpack(tmp_extract_dir.path(), bytes)?;
+
+        let installed = match tmp_backup_dir {
+            Some(backup_dir) => try_replace_macos_app(&self.extract_path, &staged_app, backup_dir)?,
+            None => false,
+        };
+
+        if !installed {
+            log::debug!("app installation needs admin privileges");
+            const REPLACE_BUNDLE: &str = r#"
+                on replaceBundle(oldApp, newApp, replaceCommand)
+                    do shell script "/bin/sh -c " & quoted form of replaceCommand & " dbx-updater " & quoted form of oldApp & " " & quoted form of newApp with administrator privileges
+                end replaceBundle
+            "#;
+            let args = [
+                osakit::Value::String(self.extract_path.to_string_lossy().into_owned()),
+                osakit::Value::String(staged_app.to_string_lossy().into_owned()),
+                osakit::Value::String(include_str!("replace_macos_app.sh").to_owned()),
+            ];
+
             let (tx, rx) = std::sync::mpsc::channel();
             (self.run_on_main_thread)(Box::new(move || {
-                let mut script = osakit::Script::new_from_source(osakit::Language::AppleScript, &apple_script);
+                let mut script = osakit::Script::new_from_source(osakit::Language::AppleScript, REPLACE_BUNDLE);
                 let result = script
                     .compile()
-                    .map_err(std::io::Error::other)
-                    .and_then(|_| script.execute().map(|_| ()).map_err(std::io::Error::other));
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| script.execute_function("replaceBundle", args).map_err(|error| error.to_string()));
                 let _ = tx.send(result);
             }))?;
-            rx.recv().map_err(std::io::Error::other)??;
-            Ok(())
-        })?;
+            rx.recv()
+                .map_err(|error| std::io::Error::other(format!("Failed to receive the macOS update result: {error}")))?
+                .map_err(|error| std::io::Error::other(format!("Failed to install the macOS update: {error}")))?;
+        }
 
         let _ = std::process::Command::new("touch").arg(&self.extract_path).status();
 

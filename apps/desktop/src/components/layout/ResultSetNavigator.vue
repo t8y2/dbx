@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronDown, Copy, Download, FileCode2, Search } from "@lucide/vue";
+import { ChevronDown, Columns2, Copy, Download, FileCode2, Search } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
@@ -17,6 +17,7 @@ const props = withDefaults(
     active: boolean;
     busy?: boolean;
     canExportXlsx?: boolean;
+    canCompare?: boolean;
     displayMode?: "tabs" | "list";
     hasSiblingRunTabs?: boolean;
     connectionColor?: string;
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   copySql: [items: ResultItem[]];
   copyQuerySql: [items: ResultItem[]];
   exportXlsx: [items: ResultItem[], allRows: boolean];
+  compare: [items: ResultItem[]];
 }>();
 const { t } = useI18n();
 const scroller = ref<HTMLElement | null>(null);
@@ -133,6 +135,12 @@ function toggleBatchItem(item: ResultItem) {
   if (next.has(item.index)) next.delete(item.index);
   else next.add(item.index);
   selectedIndexes.value = next;
+}
+
+function compareSelected() {
+  if (!props.canCompare || selectedSheets.value.length < 2) return;
+  batchOpen.value = false;
+  emit("compare", selectedSheets.value);
 }
 
 function emitBatch(action: "copySql" | "copyQuerySql" | "exportXlsx") {
@@ -280,6 +288,10 @@ watch(
         </div>
         <p v-else class="px-3.5 py-2 text-[11px] text-muted-foreground">{{ t("tabs.batchLoadedRowsOnly") }}</p>
         <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-t px-3 py-2.5">
+          <Button v-if="canCompare" variant="outline" size="sm" class="h-7 gap-1 px-2 text-xs" :disabled="busy || selectedSheets.length < 2" @click="compareSelected">
+            <Columns2 class="size-3.5" />
+            {{ t("tabs.compareSelectedResults") }}
+          </Button>
           <Button variant="ghost" size="sm" class="h-7 px-1 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(true)">{{ t("tabs.selectAllResults") }}</Button>
           <Button variant="ghost" size="sm" class="h-7 px-1 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(false)">{{ t("tabs.clearResultSelection") }}</Button>
           <span class="flex-1" />

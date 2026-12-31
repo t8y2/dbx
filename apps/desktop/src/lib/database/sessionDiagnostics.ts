@@ -14,6 +14,8 @@ export interface DiagnosticSection<T> {
   reason?: DiagnosticReason;
   error?: string;
   incomplete?: boolean;
+  /** Target changes must not keep showing invalidated data as the current sample. */
+  discardData?: boolean;
 }
 export interface DiagnosticSql {
   text: string;
@@ -39,6 +41,8 @@ export interface SessionDiagnosticsSnapshot {
   engine: DiagnosticEngine;
   identity: Record<string, string>;
   stale: boolean;
+  sqlChanged: boolean;
+  sessionChanged: boolean;
   startedAt?: string;
   finishedAt?: string;
   interrupted?: "cancelled" | "timeout";
@@ -61,7 +65,7 @@ export function diagnosticSection<T>(source: string, data: T, incomplete = false
 }
 
 export function diagnosticUnavailable<T>(source: string, reason: DiagnosticReason): DiagnosticSection<T> {
-  return { state: reason === "not_collected" ? "empty" : "unavailable", source, reason, sampledAt: new Date().toISOString() };
+  return { state: reason === "not_collected" ? "empty" : "unavailable", source, reason, sampledAt: new Date().toISOString(), ...(reason === "target_changed" ? { discardData: true } : {}) };
 }
 
 export function diagnosticFailure<T>(source: string, error: unknown): DiagnosticSection<T> {
@@ -97,7 +101,7 @@ export const DIAGNOSTIC_SECTIONS = ["sql", "plan", "metrics", "waits", "longOper
 
 export function emptySessionDiagnostics(engine: DiagnosticEngine): SessionDiagnosticsSnapshot {
   const loading = { state: "loading" as const, source: "", sampledAt: "" };
-  return { engine, identity: {}, stale: false, sql: { ...loading }, plan: { ...loading }, metrics: { ...loading }, waits: { ...loading }, longOperations: { ...loading }, requestChoices: [], planChoices: [] };
+  return { engine, identity: {}, stale: false, sqlChanged: false, sessionChanged: false, sql: { ...loading }, plan: { ...loading }, metrics: { ...loading }, waits: { ...loading }, longOperations: { ...loading }, requestChoices: [], planChoices: [] };
 }
 
 export function mergeSessionDiagnostics(previous: SessionDiagnosticsSnapshot, patch: Partial<SessionDiagnosticsSnapshot>): SessionDiagnosticsSnapshot {
@@ -106,9 +110,11 @@ export function mergeSessionDiagnostics(previous: SessionDiagnosticsSnapshot, pa
     const update = patch[section];
     if (!update) continue;
     const old = previous[section];
-    if (update.data === undefined && old.data !== undefined) {
-      Object.assign(next, { [section]: { ...update, data: old.data, dataSampledAt: old.dataSampledAt ?? old.sampledAt } });
-    } else if (update.data !== undefined) Object.assign(next, { [section]: { ...update, dataSampledAt: update.dataSampledAt ?? update.sampledAt } });
+    const { discardData, ...nextSection } = update;
+    if (nextSection.data === undefined && old.data !== undefined && !discardData) {
+      Object.assign(next, { [section]: { ...nextSection, data: old.data, dataSampledAt: old.dataSampledAt ?? old.sampledAt } });
+    } else if (nextSection.data !== undefined) Object.assign(next, { [section]: { ...nextSection, dataSampledAt: nextSection.dataSampledAt ?? nextSection.sampledAt } });
+    else Object.assign(next, { [section]: nextSection });
   }
   return next;
 }

@@ -29,8 +29,10 @@ export interface TableMetadata {
 
 export type TablePreviewMetadata = Pick<TableMetadata, "columns" | "primaryKeys">;
 
-export function canPreviewOracleTable(config: { db_type: string; driver_profile?: string | null } | undefined, effectiveType: string | undefined, tableType: string, sortMode: string, where?: string, orderBy?: string): boolean {
-  return config?.db_type === "oracle" && effectiveType === "oracle" && (!config.driver_profile || config.driver_profile === "oracle") && tableType === "TABLE" && sortMode === "none" && !where && !orderBy;
+export function canPreviewNativeTable(config: { db_type: string; driver_profile?: string | null } | undefined, effectiveType: string | undefined, tableType: string, sortMode: string, where?: string, orderBy?: string): boolean {
+  if (!config || (config.db_type !== "oracle" && config.db_type !== "postgres") || config.db_type !== effectiveType) return false;
+  if (config.driver_profile && config.driver_profile !== config.db_type) return false;
+  return tableType === "TABLE" && sortMode === "none" && !where && !orderBy;
 }
 
 /** Only a physical key reported by the columns is sufficient to build the
@@ -62,6 +64,8 @@ export interface TableMetadataRequest {
   exactIdentity?: boolean;
   traceLogger?: MetadataLoadTraceLogger;
   onColumnsReady?: (columns: ColumnInfo[]) => void;
+  /** Only for stateless first pages where both facets are needed. */
+  batchMysqlMetadata?: boolean;
 }
 
 export interface TableMetadataLoadResult {
@@ -225,6 +229,42 @@ export function getCachedTableColumns(request: Pick<TableMetadataRequest, "conne
   return { columns: hit.value.columns, tableType: hit.value.tableType, cacheStatus: hit.stale ? "stale" : "hit", ageMs: hit.ageMs, cachedAt: hit.cachedAt };
 }
 
+// A single checkout is enough for both reads on cold native MySQL opens.
+// Keep the two facet coordinators in charge of cache lifetime and invalidation.
+type TableShape = { columns: ColumnInfo[]; indexes: IndexInfo[] };
+type TableShapeLoader = () => Promise<TableShape | undefined>;
+
+function mysqlTableShapeLoader(request: TableMetadataRequest): TableShapeLoader | undefined {
+  if (
+    request.databaseType !== "mysql" ||
+    request.driverProfile !== "mysql" ||
+    request.tableType !== "TABLE" ||
+    !request.batchMysqlMetadata ||
+    request.force ||
+    request.exactIdentity ||
+    request.currentSchema ||
+    request.catalog ||
+    !request.database ||
+    (request.schema && request.schema !== request.database)
+  )
+    return;
+  const indexes = tableIndexesLoads.get(metadataScopeKey(tableMetadataScope(request)));
+  if (getCachedTableColumns(request) || (indexes && indexes.expiresAt > Date.now())) return;
+  const table = { schema: request.schema ?? "", name: request.tableName };
+  const read = async () => {
+    try {
+      const entries = await api.getTableMetadataBatch({ connectionId: request.connectionId, database: request.database, tables: [table], columnsAndIndexesOnly: true });
+      const entry = entries?.find((item) => item.table.name === table.name && item.table.schema === table.schema);
+      if (Array.isArray(entry?.columns) && entry.columns.length && Array.isArray(entry.indexes)) return entry;
+    } catch {
+      // Older backends and partial metadata failures use independent reads.
+    }
+    return undefined;
+  };
+  let pending: ReturnType<typeof read> | undefined;
+  return () => (pending ??= read());
+}
+
 /**
  * Load only the column metadata for a table, with the same TTL cache, in-flight
  * deduplication and invalidation contract as full table metadata.
@@ -240,7 +280,7 @@ export function getCachedTableColumns(request: Pick<TableMetadataRequest, "conne
  *   `listIndexes`), deduplicated for concurrent callers via the shared columns
  *   coordinator.
  */
-export async function loadTableColumns(request: TableMetadataRequest): Promise<TableColumnsLoadResult> {
+export async function loadTableColumns(request: TableMetadataRequest, shape?: TableShapeLoader): Promise<TableColumnsLoadResult> {
   const scope = tableMetadataScope(request);
   const trace = createMetadataLoadTrace(scope);
   if (!request.force) {
@@ -279,13 +319,15 @@ export async function loadTableColumns(request: TableMetadataRequest): Promise<T
         // it runs, so a stale read must never enter the new shared request set.
         const stale = invalidationStampAtStart !== (tableColumnsInvalidationStamps.get(scopeKey) ?? 0);
         if (request.force && !stale) invalidatePendingTableReads(request, "columns");
-        const source = stale ? api : tableReads;
-        // Display-only loader: columns only, never index discovery.
-        const columns = request.exactIdentity
-          ? await source.getColumns(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog, undefined, undefined, true)
-          : request.currentSchema
-            ? await source.getColumns(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog, undefined, request.currentSchema)
-            : await source.getColumns(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog);
+        const shared = !stale && shape ? await shape() : undefined;
+        const source = stale || invalidationStampAtStart !== (tableColumnsInvalidationStamps.get(scopeKey) ?? 0) ? api : tableReads;
+        const columns =
+          shared?.columns ??
+          (request.exactIdentity
+            ? await source.getColumns(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog, undefined, undefined, true)
+            : request.currentSchema
+              ? await source.getColumns(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog, undefined, request.currentSchema)
+              : await source.getColumns(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog));
         const resolvedTarget = columns.find((column) => column.resolved_table);
         const resolvedSchema = (request.databaseType === "vastbase" || request.databaseType === "kingbase") && !request.schema ? columns.find((column) => column.resolved_schema)?.resolved_schema : request.schema;
         return {
@@ -334,7 +376,7 @@ function readIndexes(request: TableMetadataRequest, source: Pick<typeof api, "li
   return request.exactIdentity ? source.listIndexes(request.connectionId, request.database, request.schema ?? "", request.tableName, request.catalog, true) : source.listIndexes(request.connectionId, request.database, request.schema || request.currentSchema || "", request.tableName, request.catalog);
 }
 
-export async function loadTableIndexes(request: TableMetadataRequest): Promise<IndexInfo[]> {
+export async function loadTableIndexes(request: TableMetadataRequest, shape?: TableShapeLoader): Promise<IndexInfo[]> {
   const scope = tableMetadataScope(request);
   const scopeKey = metadataScopeKey(scope);
   const cached = tableIndexesLoads.get(scopeKey);
@@ -346,7 +388,7 @@ export async function loadTableIndexes(request: TableMetadataRequest): Promise<I
     tableIndexesLoads.delete(oldestKey);
   }
   if (request.force) invalidatePendingTableReads(request, "indexes");
-  const promise = readIndexes(request, tableReads);
+  const promise: Promise<IndexInfo[]> = shape ? shape().then((value) => value?.indexes ?? readIndexes(request, tableIndexesLoads.get(scopeKey) === entry ? tableReads : api)) : readIndexes(request, tableReads);
   const entry = { parts: metadataScopeParts(scope), promise, expiresAt: Date.now() + TABLE_METADATA_CACHE_TTL_MS };
   tableIndexesLoads.set(scopeKey, entry);
   void promise.catch(() => {
@@ -403,7 +445,9 @@ async function withPostgresRelationMetadata(request: TableMetadataRequest, metad
   try {
     const schema = metadata.schema || request.schema || request.currentSchema;
     const sql = postgresRelationProbeSql(schema, metadata.tableName);
-    const run = () => api.executeQuery(request.connectionId, request.database, sql, schema, undefined, { maxRows: 1, pageSize: 1 });
+    // The catalog predicate already scopes the relation. Passing a schema
+    // here can trigger a redundant SET search_path rejected by gateways.
+    const run = () => api.executeQuery(request.connectionId, request.database, sql, undefined, undefined, { maxRows: 1, pageSize: 1 });
     const result = read ? await read(run) : await run();
     const row = !result?.execution_error ? result?.rows[0] : undefined;
     if (!row) return metadata;
@@ -464,7 +508,8 @@ export async function loadTableMetadata(request: TableMetadataRequest): Promise<
     // follows — otherwise a follower could dedupe against a stale column load
     // that invalidation was too early to clear. Concurrent display-only column
     // requests dedupe against this same coordinator entry.
-    const columnsPromise = loadTableColumns(request).then((result) => {
+    const shape = mysqlTableShapeLoader(request);
+    const columnsPromise = loadTableColumns(request, shape).then((result) => {
       request.onColumnsReady?.(result.columns);
       return result;
     });
@@ -481,7 +526,7 @@ export async function loadTableMetadata(request: TableMetadataRequest): Promise<
           return [];
         };
         // Synonym discovery may finish after the initiating table was invalidated.
-        const indexesFor = (target: TableMetadataRequest) => (invalidationStampAtStart === (tableMetadataInvalidationStamps.get(scopeKey) ?? 0) ? loadTableIndexes(target) : readIndexes(target, api));
+        const indexesFor = (target: TableMetadataRequest) => (invalidationStampAtStart === (tableMetadataInvalidationStamps.get(scopeKey) ?? 0) ? loadTableIndexes(target, target === request ? shape : undefined) : readIndexes(target, api));
         const indexesPromise = resolveReportedSchema || resolveSynonymTarget ? undefined : indexesFor(request).catch(() => undefined);
         const columnsResult = await columnsPromise;
         const columns = columnsResult.columns;

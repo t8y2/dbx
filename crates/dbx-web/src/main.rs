@@ -1484,6 +1484,11 @@ async fn serve() -> Result<(), String> {
         .route("/saved-sql/folders/{id}", delete(routes::saved_sql::delete_saved_sql_folder))
         // AI
         .route("/ai/config", post(routes::ai::save_ai_config).get(routes::ai::load_ai_config))
+        .route(
+            "/ai/web-search-config",
+            post(routes::ai::save_web_search_config).get(routes::ai::load_web_search_config),
+        )
+        .route("/ai/web-search-status", get(routes::ai::load_web_search_status))
         .route("/ai/provider-config", post(routes::ai::save_ai_provider_config))
         .route("/ai/provider-configs", get(routes::ai::load_ai_provider_configs))
         .route("/ai/chat-selection", post(routes::ai::save_ai_chat_selection).get(routes::ai::load_ai_chat_selection))
@@ -1547,6 +1552,7 @@ async fn serve() -> Result<(), String> {
             "/export/query-result/progress/{exportId}",
             get(routes::query_result_export::query_result_export_progress),
         )
+        .route("/export/query-result/status/{exportId}", get(routes::query_result_export::query_result_export_status))
         .route(
             "/export/query-result/download/{exportId}",
             get(routes::query_result_export::query_result_export_download)
@@ -1684,6 +1690,7 @@ async fn serve() -> Result<(), String> {
         .route("/cloud-sync/snippet/forget-passphrase", post(routes::cloud_sync::forget_snippet_saved_passphrase))
         .route("/cloud-sync/snippet/settings", post(routes::cloud_sync::snippet_sync_settings))
         .route("/cloud-sync/snippet/save-id", post(routes::cloud_sync::save_snippet_sync_id))
+        .route("/cloud-sync/snippet/initialize-id", post(routes::cloud_sync::initialize_snippet_sync_id))
         .route("/cloud-sync/snippet/retry-legacy-cleanup", post(routes::cloud_sync::retry_snippet_legacy_cleanup))
         .route("/cloud-sync/snippet/upload", post(routes::cloud_sync::snippet_sync_upload))
         .route("/cloud-sync/snippet/inspect", post(routes::cloud_sync::snippet_sync_inspect))

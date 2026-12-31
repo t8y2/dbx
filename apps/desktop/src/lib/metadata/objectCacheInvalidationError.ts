@@ -1,3 +1,5 @@
+import type { MetadataCacheInvalidation } from "./metadataResultCache";
+
 /**
  * Error marker for strict object-cache invalidation failures.
  *
@@ -10,6 +12,19 @@
 export interface ObjectCacheInvalidationOptions {
   /** Propagate persistence deletion failures instead of swallowing them. */
   strict?: boolean;
+  /** Keep explicit empty database/schema segments when targeting a single table. */
+  exactTable?: boolean;
+}
+
+/** Both DDL and metadata keys share the same connection/database/schema/table segments. */
+export function objectCacheInvalidationPrefix(namespace: string, match: MetadataCacheInvalidation, options?: ObjectCacheInvalidationOptions): string {
+  const parts = [namespace];
+  const exact = options?.exactTable && match.tableName && match.database != null && match.schema != null;
+  for (const segment of [match.connectionId, match.database, match.schema, match.tableName]) {
+    if (segment == null || (!segment && !exact)) break;
+    parts.push(encodeURIComponent(segment));
+  }
+  return `${parts.join(":")}:`;
 }
 
 const OBJECT_CACHE_INVALIDATION_ERROR_NAME = "ObjectCacheInvalidationError";

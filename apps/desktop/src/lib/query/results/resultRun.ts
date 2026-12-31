@@ -68,7 +68,8 @@ export function mergeCachedRunMetadata(tab: QueryTab, runs: QueryResultRun[]): Q
 }
 
 export function nextResultRunSequence(tab: QueryTab): number {
-  return (tab.resultRuns ?? []).reduce((max, run) => Math.max(max, run.sequence), tab.pendingResultRun?.sequence ?? 0) + 1;
+  const pending = (tab.parallelResultRuns ?? []).reduce((max, run) => Math.max(max, run.sequence), tab.pendingResultRun?.sequence ?? 0);
+  return (tab.resultRuns ?? []).reduce((max, run) => Math.max(max, run.sequence), pending) + 1;
 }
 
 // Background workers can finish after a foreground tab reserves its position.

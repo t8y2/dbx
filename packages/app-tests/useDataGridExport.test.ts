@@ -108,9 +108,13 @@ function buildExportHarness(
     selectedRowIds?: Set<number>;
     resolveSourceValues?: Parameters<typeof useDataGridExport>[0]["resolveSourceValues"];
     spatialValues?: QueryResult["spatial_values"];
+    spatialColumns?: QueryResult["spatial_columns"];
+    sourceIndexes?: number[];
+    visibleColumnIndexes?: number[];
     allExportResults?: Array<{ sheetName: string; result: QueryResult; sql?: string }>;
     completeLocalResult?: QueryResult;
     tableMeta?: DataGridTableMeta;
+    uniqueQueryTarget?: boolean;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
     compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
@@ -130,7 +134,7 @@ function buildExportHarness(
     [1, "Ada"],
     [2, "Lin"],
   ];
-  const rowItems = exportRows.map((data, index) => ({ id: index + 1, sourceIndex: index, data, isNew: false, isDeleted: false, isDirtyCol: data.map(() => false), status: "" }));
+  const rowItems = exportRows.map((data, index) => ({ id: index + 1, sourceIndex: options.sourceIndexes?.[index] ?? index, data, isNew: false, isDeleted: false, isDirtyCol: data.map(() => false), status: "" }));
   const contextCell = options.contextCell ?? ref(null);
   const exportProgressDialog = ref(false);
   const exportProgressState = ref({
@@ -142,34 +146,38 @@ function buildExportHarness(
     status: "",
     errorMessage: null as string | null,
     filePath: null as string | null,
+    webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   });
   const exportCancelHandler = ref<(() => Promise<void>) | null>(null);
   const fullExportResult = vi.fn(async () => {
     throw new Error("fullExportResult should not be called for streaming CSV/XLSX query exports");
   });
-  const queryResultExportRequest = vi.fn(async (options: { exportId: string; filePath: string; format: "csv" | "xlsx" | "txt" | "sql"; includeSqlSheet?: boolean; exportTableName?: string; exportColumnTypes?: Array<string | null | undefined>; insertMode?: "batch" | "single" }) => ({
-    exportId: options.exportId,
-    connectionId: "conn-1",
-    database: "db",
-    schema: "public",
-    sql: "SELECT * FROM users",
-    queryBaseSql: "SELECT * FROM users",
-    databaseType: "postgres" as const,
-    useAgentCursor: false,
-    filePath: options.filePath,
-    format: options.format,
-    includeSqlSheet: options.includeSqlSheet,
-    exportTableName: options.exportTableName,
-    exportColumnTypes: options.exportColumnTypes,
-    ...(options.insertMode ? { insertMode: options.insertMode } : {}),
-    pageSize: 1000,
-    rowLimit: 100000,
-    totalRows: 2,
-    timeoutSecs: 30,
-    keysetOptimizationEnabled: true,
-    clientSessionId: "tab-1:export",
-    executionId: "exec-1",
-  }));
+  const queryResultExportRequest = vi.fn(
+    async (options: { exportId: string; filePath: string; format: "csv" | "xlsx" | "txt" | "sql"; includeSqlSheet?: boolean; exportTableName?: string; exportSchema?: string; exportColumnTypes?: Array<string | null | undefined>; insertMode?: "batch" | "single" }) => ({
+      exportId: options.exportId,
+      connectionId: "conn-1",
+      database: "db",
+      schema: "public",
+      sql: "SELECT * FROM users",
+      queryBaseSql: "SELECT * FROM users",
+      databaseType: "postgres" as const,
+      useAgentCursor: false,
+      filePath: options.filePath,
+      format: options.format,
+      includeSqlSheet: options.includeSqlSheet,
+      exportTableName: options.exportTableName,
+      exportSchema: options.exportSchema,
+      exportColumnTypes: options.exportColumnTypes,
+      ...(options.insertMode ? { insertMode: options.insertMode } : {}),
+      pageSize: 1000,
+      rowLimit: 100000,
+      totalRows: 2,
+      timeoutSecs: 30,
+      keysetOptimizationEnabled: true,
+      clientSessionId: "tab-1:export",
+      executionId: "exec-1",
+    }),
+  );
 
   const composable = useDataGridExport({
     columns: computed(() => exportColumns),
@@ -178,6 +186,7 @@ function buildExportHarness(
     exportSql: computed(() => options.exportSql ?? "SELECT * FROM users ORDER BY id DESC"),
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
+    hasUniqueQueryInsertTarget: computed(() => options.uniqueQueryTarget === true),
     databaseType: computed(() => options.databaseType ?? "postgres"),
     compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
@@ -200,6 +209,8 @@ function buildExportHarness(
     selectedRowIds: ref(options.selectedRowIds ?? new Set<number>()),
     hasRowSelection: computed(() => !!options.selectedRowIds?.size),
     spatialValues: computed(() => options.spatialValues),
+    spatialColumns: computed(() => options.spatialColumns),
+    visibleColumnIndexes: options.visibleColumnIndexes && computed(() => options.visibleColumnIndexes!),
     resolveSourceValues: options.resolveSourceValues,
     fullExportResult,
     queryResultExportRequest,
@@ -413,6 +424,59 @@ test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () =>
   });
 });
 
+test("SQL Server spatial JSON preserves row order, repeated geometries, cell SRIDs and plain text after projection", async () => {
+  const capture = installTextDownloadCapture();
+  const rows = [
+    ["POINT (1 2)", "POINT (3 4)", "POINT (1 2)"],
+    ["POINT (1 2)", null, "POINT (1 2)"],
+    ["POINT (1 2)", "LINESTRING (0 1, 2 3)", null],
+  ];
+  const { composable, fullExportResult, queryResultExportRequest } = buildExportHarness({
+    databaseType: "sqlserver",
+    columns: ["geom", "area", "note"],
+    columnTypes: ["geometry", "geography", "nvarchar"],
+    rows,
+    visibleColumnIndexes: [2, 1, 3],
+    sourceIndexes: [3, 0, 2],
+    spatialColumns: [
+      { column_index: 2, srid: 3857 },
+      { column_index: 1, srid: 4326 },
+    ],
+    spatialValues: [
+      [null, null, 0, null],
+      [null, 4326, 4326, null],
+      [null, 4326, null, null],
+      [null, 4269, 3857, null],
+    ],
+  });
+  try {
+    await composable.exportCurrentPageSpatialJson();
+    assert.deepEqual(JSON.parse((await capture.content())!), [
+      { geom: { type: "Point", coordinates: [1, 2], srid: 3857 }, area: { type: "Point", coordinates: [3, 4], srid: 4269 }, note: "POINT (1 2)" },
+      { geom: { type: "Point", coordinates: [1, 2], srid: 0 }, area: null, note: "POINT (1 2)" },
+      {
+        geom: { type: "Point", coordinates: [1, 2], srid: null },
+        area: {
+          type: "LineString",
+          coordinates: [
+            [0, 1],
+            [2, 3],
+          ],
+          srid: 4326,
+        },
+        note: null,
+      },
+    ]);
+    await composable.exportCurrentPageJson();
+    assert.deepEqual(apiMock.exportQueryResultJson.mock.calls[0][2], rows);
+    assert.equal(rows[0][0], "POINT (1 2)");
+    assert.equal(fullExportResult.mock.calls.length, 0);
+    assert.equal(queryResultExportRequest.mock.calls.length, 0);
+  } finally {
+    capture.restore();
+  }
+});
+
 test("file export marks the request as file output without changing copy requests", async () => {
   const capture = installTextDownloadCapture();
   const resolveSourceValues = vi.fn(async () => new Map([[3, new Map([[1, "complete text"]])]]));
@@ -502,6 +566,12 @@ test("default data grid export file names use sanitized base names and compact l
 });
 
 test("full query result CSV export streams through the backend without loading all rows", async () => {
+  const generation = "e21bdd3a-12f6-4dc6-8555-76fedbe7e30b";
+  apiMock.startQueryResultExport.mockImplementationOnce(async (request, onProgress) => {
+    const progress = { exportId: request.exportId, tableName: "", rowsExported: 2, totalRows: 2, status: "Done", webQueryResultDownloadGeneration: generation };
+    onProgress(progress);
+    return progress;
+  });
   useSettingsStore().updateEditorSettings({ globalDateTimeExportFormat: "YYYY/M/D HH:mm:ss", csvQuoteMode: "necessary" });
   const { composable, fullExportResult, queryResultExportRequest, exportProgressDialog, exportProgressState } = buildExportHarness();
 
@@ -516,6 +586,10 @@ test("full query result CSV export streams through the backend without loading a
   assert.equal(exportProgressDialog.value, true);
   assert.equal(exportProgressState.value.status, "Done");
   assert.equal(exportProgressState.value.filePath, apiMock.startQueryResultExport.mock.calls[0][0].filePath);
+  assert.deepEqual(exportProgressState.value.webQueryResultDownload, {
+    exportId: apiMock.startQueryResultExport.mock.calls[0][0].exportId,
+    generation,
+  });
 });
 
 test("MongoDB full query result CSV export uses the full-result fallback", async () => {
@@ -1660,4 +1734,81 @@ test("postgres SQL export choices keep regular tsvector columns and omit generat
     dialogArg.columns.map((column: { name: string }) => column.name),
     ["id", "title", "search_vector"],
   );
+});
+
+test("SQL Server spatial JSON uses column metadata only without per-cell SRIDs and resolves deferred values", async () => {
+  const capture = installTextDownloadCapture();
+  const resolveSourceValues = vi.fn(async () => new Map([[1, new Map([[0, "POINT (5 6)"]])]]));
+  const { composable } = buildExportHarness({
+    databaseType: "sqlserver",
+    columns: ["point"],
+    columnTypes: ["GEOGRAPHY"],
+    spatialColumns: [{ column_index: 0, srid: 4326 }],
+    rows: [["POINT (5 ..."]],
+    resolveSourceValues,
+  });
+  try {
+    await composable.exportCurrentPageSpatialJson();
+    assert.deepEqual(JSON.parse((await capture.content())!), [{ point: { type: "Point", coordinates: [5, 6], srid: 4326 } }]);
+    assert.equal(resolveSourceValues.mock.calls.length, 1);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("spatial JSON does not overwrite duplicate field names or leak into other dialects", async () => {
+  const capture = installTextDownloadCapture();
+  try {
+    const duplicate = buildExportHarness({ databaseType: "sqlserver", columns: ["id", "id"], columnTypes: ["geometry", "int"], rows: [["POINT (1 2)", 3]] });
+    await duplicate.composable.exportCurrentPageSpatialJson();
+    assert.match(toastMock.mock.calls.at(-1)?.[0], /grid.duplicateColumnHint/);
+    const ordinary = buildExportHarness({ databaseType: "postgres", columns: ["point"], columnTypes: ["geometry"], rows: [["POINT (1 2)"]] });
+    await ordinary.composable.exportCurrentPageSpatialJson();
+    assert.equal(await capture.content(), undefined);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("query INSERT target names never redirect the source SQL or change the next export", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/query-target.sql");
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "batch", insertTarget: { schema: "archive", tableName: "people" } });
+  const { composable } = buildExportHarness({ tableMeta: { tableName: "users", schema: "public", primaryKeys: ["id"] }, uniqueQueryTarget: true });
+  await composable.exportSql();
+  assert.deepEqual(sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0].insertTarget, { schema: "public", tableName: "users" });
+  const request = apiMock.startQueryResultExport.mock.calls[0][0];
+  assert.equal(request.exportTableName, "people");
+  assert.equal(request.exportSchema, "archive");
+  assert.equal(request.schema, "public");
+  assert.equal(request.sql, "SELECT * FROM users");
+  await composable.exportSql();
+  assert.equal(apiMock.startQueryResultExport.mock.calls[1][0].exportTableName, "users");
+  assert.equal(apiMock.startQueryResultExport.mock.calls[1][0].exportSchema, "public");
+});
+
+test.each(["all", "page"])("local %s SQL exports use the selected INSERT target and preserve source data", async (scope) => {
+  const download = installTextDownloadCapture();
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "single", insertTarget: { schema: "archive", tableName: "people" } });
+  apiMock.buildExportSqlInsert.mockResolvedValueOnce("INSERT INTO archive.people (id) VALUES (1);");
+  try {
+    const completeLocalResult: QueryResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, has_more: false };
+    const { composable } = buildExportHarness({ columns: ["id"], rows: [[1]], completeLocalResult, uniqueQueryTarget: true, tableMeta: { tableName: "users", schema: "public", primaryKeys: ["id"] } });
+    await (scope === "all" ? composable.exportSql() : composable.exportCurrentPageSql());
+    const request = apiMock.buildExportSqlInsert.mock.calls[0][0];
+    assert.equal(request.tableName, "people");
+    assert.equal(request.schema, "archive");
+    assert.deepEqual(request.rows, [[1]]);
+    assert.equal(request.batchSize, 1);
+  } finally {
+    download.restore();
+  }
+});
+
+test("does not offer a target override for results without a unique source", async () => {
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce(null);
+  const { composable } = buildExportHarness({ tableMeta: { tableName: "users", schema: "public", primaryKeys: ["id"] } });
+  await composable.exportSql();
+  assert.equal(sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0].insertTarget, undefined);
+  assert.equal(apiMock.startQueryResultExport.mock.calls.length, 0);
 });

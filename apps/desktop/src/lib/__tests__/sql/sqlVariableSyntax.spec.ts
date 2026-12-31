@@ -105,6 +105,11 @@ describe("defaultSqlVariableSyntaxToggles", () => {
     expect(defaultSqlVariableSyntaxToggles("neo4j").named).toBe(false);
     expect(defaultSqlVariableSyntaxToggles("nebula").named).toBe(false);
   });
+
+  it("defaults dollar $name expansion to true only for DuckDB", () => {
+    expect(defaultSqlVariableSyntaxToggles("duckdb").dollar).toBe(true);
+    expect(defaultSqlVariableSyntaxToggles("postgres").dollar).toBe(false);
+  });
 });
 
 describe("resolveSqlVariableSyntaxToggles", () => {
@@ -150,6 +155,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: true,
       sqlserver: false,
       substitution: false,
+      dollar: false,
       atSet: false,
     });
   });
@@ -170,6 +176,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: false,
       sqlserver: false,
       substitution: false,
+      dollar: false,
       atSet: false,
     });
     expect(resolveSqlVariableSyntaxToggles(undefined, "oracle", false)).toEqual({
@@ -180,6 +187,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: false,
       sqlserver: false,
       substitution: false,
+      dollar: false,
       atSet: false,
     });
   });
@@ -197,6 +205,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: true,
       sqlserver: true,
       substitution: false,
+      dollar: false,
       atSet: false,
     });
     expect(overrides).toEqual({ mysql: { shell: false, atSet: false } });
@@ -218,12 +227,12 @@ describe("enabledSqlParameterSyntaxes", () => {
   });
 
   it("filters out disabled placeholder syntaxes", () => {
-    expect(enabledSqlParameterSyntaxes({ positional: false, named: true, shell: false, bracketedShell: true, mybatis: true, sqlserver: false, substitution: true, atSet: true })).toEqual(["named", "bracketed-shell", "mybatis", "substitution"]);
+    expect(enabledSqlParameterSyntaxes({ positional: false, named: true, shell: false, bracketedShell: true, mybatis: true, sqlserver: false, substitution: true, dollar: true, atSet: true })).toEqual(["named", "bracketed-shell", "mybatis", "substitution"]);
   });
 
   it("ignores the atSet toggle entirely", () => {
-    expect(enabledSqlParameterSyntaxes({ positional: true, named: true, shell: true, bracketedShell: true, mybatis: true, sqlserver: true, substitution: true, atSet: false })).toEqual(["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver", "substitution"]);
-    expect(enabledSqlParameterSyntaxes({ positional: false, named: false, shell: false, bracketedShell: false, mybatis: false, sqlserver: false, substitution: false, atSet: true })).toEqual([]);
+    expect(enabledSqlParameterSyntaxes({ positional: true, named: true, shell: true, bracketedShell: true, mybatis: true, sqlserver: true, substitution: true, dollar: true, atSet: false })).toEqual(["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver", "substitution"]);
+    expect(enabledSqlParameterSyntaxes({ positional: false, named: false, shell: false, bracketedShell: false, mybatis: false, sqlserver: false, substitution: false, dollar: false, atSet: true })).toEqual([]);
   });
 });
 
@@ -238,7 +247,7 @@ describe("normalizeSqlVariableSyntaxOverrides", () => {
   it("keeps only syntaxes that deviate from defaults", () => {
     expect(
       normalizeSqlVariableSyntaxOverrides({
-        mysql: { positional: true, shell: false, bracketedShell: false, substitution: false, atSet: false },
+        mysql: { positional: true, shell: false, bracketedShell: false, substitution: false, dollar: false, atSet: false },
         postgres: { substitution: true },
         oracle: { substitution: false, shell: true },
       }),

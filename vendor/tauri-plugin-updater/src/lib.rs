@@ -23,6 +23,8 @@ use tauri::{
 mod commands;
 mod config;
 mod error;
+#[cfg(any(windows, test))]
+mod nsis;
 mod updater;
 
 #[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "zip")))]

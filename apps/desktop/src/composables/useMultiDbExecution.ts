@@ -1,11 +1,14 @@
 import { computed, reactive, ref, type ComputedRef, type Ref } from "vue";
 import type { MultiDbExecutionTarget, MultiDbExecutionItemStatus, MultiDbTargetExecutionResult, MultiDbManualTransaction } from "@/types/sqlExecution";
+import type { SqlConnectionStep } from "@/lib/sql/sqlConnectionDirectives";
 import type { QueryResult } from "@/types/database";
 
 export interface MultiDbExecutionItem {
   id: string;
   target: Readonly<MultiDbExecutionTarget>;
   status: MultiDbExecutionItemStatus;
+  section?: Readonly<SqlConnectionStep>;
+  affectedRows?: number;
   errorMessage?: string;
   startedAt?: number;
   completedAt?: number;
@@ -23,6 +26,7 @@ export interface MultiDbExecutionBatch {
   items: MultiDbExecutionItem[];
   status: "running" | "cancelling" | "completed" | "cancelled";
   cancelRequested: boolean;
+  stopOnError?: boolean;
   context: MultiDbExecutionContext;
   mode: "serial" | "parallel";
   startedAt: number;
@@ -46,6 +50,7 @@ export interface MultiDbExecutionContext {
   readonly sourceOffset?: number;
   readonly syntaxDialect?: "mysql" | "postgres" | "sqlserver" | "oracle" | "clickhouse" | "soql";
   readonly manualTransaction?: boolean;
+  readonly connectionScript?: boolean;
 }
 
 export type MultiDbExecutionContextOverrides = Pick<MultiDbExecutionContext, "sourceOffset" | "syntaxDialect" | "manualTransaction">;
@@ -154,15 +159,18 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
       const result = await adapter.executeTarget({
         target: item.target,
         sourceTabId: current.sourceTabId,
-        sql: current.sql,
-        scopeId: current.id,
-        context: current.context,
+        sql: item.section?.sql ?? current.sql,
+        // A confirmation can be remembered within a fan-out of identical SQL.
+        // Different sections must never reuse that approval, even on the same DB.
+        scopeId: item.section ? item.id : current.id,
+        context: item.section ? Object.freeze({ ...current.context, connectionScript: true, sql: item.section.sql, targets: Object.freeze([item.target]), sourceOffset: item.section.offset }) : current.context,
         isCancellationRequested: () => current.cancelRequested,
       });
       item.status = current.cancelRequested && result.status === "failed" ? "cancelled" : result.status;
       item.errorMessage = result.errorMessage;
       item.durationMs = result.durationMs;
       item.result = result.result;
+      item.affectedRows = result.affectedRows;
       item.transaction = result.transaction;
     } catch (error) {
       // One target is intentionally isolated from the queue. Adapter errors
@@ -182,6 +190,10 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
       for (const item of items) {
         await executeItem(current, item);
         if (current.cancelRequested) break;
+        if (current.stopOnError && item.status !== "success" && item.status !== "pending_commit") {
+          markPendingNotExecuted();
+          break;
+        }
       }
     }
 
@@ -203,7 +215,8 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
     }
   }
 
-  async function start(sql: string, targets: readonly MultiDbExecutionTarget[], context: MultiDbExecutionContextOverrides = {}, mode: MultiDbExecutionMode = "serial"): Promise<MultiDbExecutionBatch | undefined> {
+  async function start(sql: string, targets: readonly MultiDbExecutionTarget[], context: MultiDbExecutionContextOverrides = {}, mode: MultiDbExecutionMode = "serial", script?: { steps: readonly SqlConnectionStep[]; stopOnError: boolean }): Promise<MultiDbExecutionBatch | undefined> {
+    if (script) targets = script.steps.map((step) => step.target);
     if (disposed || activeRun || isRunning.value || hasTransactions.value || !sql.trim() || targets.length === 0) return undefined;
     const sourceId = sourceTabId();
     const id = executionId();
@@ -216,10 +229,12 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
         id: `${index}-${executionId()}`,
         target: Object.freeze({ ...target }),
         status: "pending",
+        ...(script ? { section: Object.freeze({ ...script.steps[index]!, target }) } : {}),
       })),
       status: "running",
       cancelRequested: false,
-      mode,
+      mode: script ? "serial" : mode,
+      stopOnError: script?.stopOnError,
       context: Object.freeze({
         batchId: id,
         sourceTabId: sourceId,
@@ -237,7 +252,7 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
   async function retry(itemId: string): Promise<void> {
     const current = batch.value;
     const item = current?.items.find((candidate) => candidate.id === itemId);
-    if (disposed || activeRun || isRunning.value || !current || !item || item.transaction || item.settling || !["failed", "cancelled", "not_executed", "skipped", "rolled_back"].includes(item.status)) return;
+    if (disposed || activeRun || isRunning.value || !current || !item || item.section || item.transaction || item.settling || !["failed", "cancelled", "not_executed", "skipped", "rolled_back"].includes(item.status)) return;
     current.status = "running";
     current.cancelRequested = false;
     current.completedAt = undefined;
@@ -254,8 +269,10 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
     if (!current || current.status !== "running") return;
     current.cancelRequested = true;
     current.status = "cancelling";
+    const activeItem = current.items.find((item) => item.status === "running");
+    const scopeId = activeItem?.section ? activeItem.id : current.id;
     try {
-      await adapter.cancelPending?.(current.id);
+      await adapter.cancelPending?.(scopeId);
     } catch {
       // Cancellation is best-effort. Continue to the active target even when
       // a confirmation store has already settled concurrently.
@@ -263,7 +280,7 @@ export function useMultiDbExecution(adapter: MultiDbExecutionAdapter, options: M
     const running = current.items.find((item) => item.status === "running");
     if (running && adapter.cancelTarget) {
       try {
-        await adapter.cancelTarget(current.sourceTabId, current.id);
+        await adapter.cancelTarget(current.sourceTabId, scopeId);
       } catch {
         // The target execution will settle the batch when its request returns.
       }

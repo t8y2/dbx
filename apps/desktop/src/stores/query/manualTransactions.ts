@@ -1,4 +1,6 @@
 import * as api from "@/lib/backend/api";
+import type { PlRoutineTransactionEndReason } from "@/lib/backend/pl-routine";
+import { useRoutineExecutionStore } from "@/stores/routineExecutionStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { translateBackendError } from "@/i18n/backend-errors";
 import type { Ref } from "vue";
@@ -28,6 +30,13 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     manualTransactionTargetEpochs.set(tab, manualTransactionTargetEpoch(tab) + 1);
   }
 
+  function pendingManualTransactionStart(id: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab) return undefined;
+    const pending = pendingManualTransactionStarts.get(tab);
+    return pending?.epoch === manualTransactionTargetEpoch(tab) ? pending : undefined;
+  }
+
   const pendingSqlServerTransactionEnds = new WeakMap<QueryTab, Promise<void>>();
 
   function isSqlServerTransactionTab(tab: QueryTab): boolean {
@@ -46,7 +55,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
 
   async function ensureManualTransactionSession(id: string, database: string, schema?: string, catalog?: string): Promise<string> {
     const tab = tabs.value.find((item) => item.id === id);
-    if (!tab || tab.mode !== "query" || tab.autoCommit !== false || !tab.connectionId) {
+    if (!tab || (tab.mode !== "query" && tab.mode !== "pl-routine") || tab.autoCommit !== false || !tab.connectionId) {
       throw new Error("Manual transaction mode is no longer active for this query tab");
     }
     const epoch = manualTransactionTargetEpoch(tab);
@@ -65,6 +74,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     if (pending?.epoch === epoch) return pending.promise;
 
     const connectionId = tab.connectionId;
+    const mode = tab.mode;
     const originalDatabase = tab.database;
     const originalCatalog = tab.catalog;
     const originalSchema = tab.schema;
@@ -75,15 +85,25 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
         tab.txnIndependentConnectionExplained = true;
       }
     }
-    const start = api
-      .beginManualTransaction(connectionId, database, schema, catalog)
+    const beginning = mode === "pl-routine" ? api.beginManualTransaction(connectionId, database, schema, catalog, id) : api.beginManualTransaction(connectionId, database, schema, catalog);
+    const start = beginning
       .then(async (sessionId) => {
-        if (tabs.value.find((item) => item.id === id) !== tab || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== epoch || tab.connectionId !== connectionId || tab.database !== originalDatabase || tab.catalog !== originalCatalog || tab.schema !== originalSchema) {
+        if (
+          tabs.value.find((item) => item.id === id) !== tab ||
+          tab.mode !== mode ||
+          tab.autoCommit !== false ||
+          manualTransactionTargetEpoch(tab) !== epoch ||
+          tab.connectionId !== connectionId ||
+          tab.database !== originalDatabase ||
+          tab.catalog !== originalCatalog ||
+          tab.schema !== originalSchema
+        ) {
           await api.rollbackManualTransaction(sessionId);
           throw new Error("Query tab changed while the manual transaction was starting");
         }
         tab.txnSessionId = sessionId;
-        if (sqlserver) tab.txnStatus = "active";
+        if (sqlserver || mode === "pl-routine") tab.txnStatus = "active";
+        if (mode === "pl-routine") tab.txnNotice = undefined;
         return sessionId;
       })
       .catch((error) => {
@@ -212,11 +232,62 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     clearAutoCommitOpenTransaction(tab);
   }
 
-  const pendingManualTransactionCommits = new WeakMap<QueryTab, { sessionId: string; promise: Promise<void> }>();
+  const pendingManualTransactionFinishes = new WeakMap<QueryTab, { sessionId: string; promise: Promise<void> }>();
+
+  function isManualTransactionFinishing(id: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    return tab !== undefined && pendingManualTransactionFinishes.has(tab);
+  }
+
+  function finishTrackedManualTransaction(tab: QueryTab, sessionId: string, commit: boolean): Promise<void> {
+    const pending = pendingManualTransactionFinishes.get(tab);
+    if (pending?.sessionId === sessionId) return pending.promise;
+    const routine = tab.mode === "pl-routine";
+    const routineStore = routine && !commit ? useRoutineExecutionStore() : undefined;
+    const originalWorkspace = routineStore?.workspaces[tab.id];
+    const originalExecutionId = originalWorkspace?.executionId;
+    let resolveFinish!: () => void;
+    let rejectFinish!: (error: unknown) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      resolveFinish = resolve;
+      rejectFinish = reject;
+    });
+    const entry = { sessionId, promise };
+    pendingManualTransactionFinishes.set(tab, entry);
+    void (async () => {
+      let keepSession = false;
+      try {
+        if (commit) {
+          await api.commitManualTransaction(sessionId);
+          if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
+        } else {
+          await api.rollbackManualTransaction(sessionId);
+          if (routineStore && originalExecutionId && routineStore.workspaces[tab.id] === originalWorkspace && tab.txnSessionId === sessionId && tabs.value.includes(tab)) {
+            routineStore.acknowledgeTransactionRollback(tab.id, originalExecutionId, sessionId);
+          }
+        }
+      } catch (error) {
+        if (routine) {
+          const backend = normalizeBackendError(error);
+          const knownEnded = backend?.code === "DBX-TXN-1001" || backend?.transactionOutcome === "rolled_back" || backend?.transactionOutcome === "committed";
+          const busy = backend?.operationOutcome === "not_started" && (backend.code === "DBX-TXN-1003" || backend.code === "DBX-TXN-1008");
+          keepSession = !knownEnded;
+          if (keepSession && !busy && tab.txnSessionId === sessionId) tab.txnStatus = "unknown";
+        }
+        throw error;
+      } finally {
+        // A mode or target switch may have started a replacement transaction.
+        if (!keepSession && tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
+        if (pendingManualTransactionFinishes.get(tab) === entry) pendingManualTransactionFinishes.delete(tab);
+      }
+    })().then(resolveFinish, rejectFinish);
+    return promise;
+  }
 
   async function commitTransaction(id: string) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    if (tab.mode === "pl-routine" && tab.txnSessionId && tab.txnStatus === "unknown") return;
     if (!tab.txnSessionId) {
       // Auto-commit tab (`Tx:A`) that keeps explicit user transactions: the
       // transaction lives on the tab's own connection, so COMMIT is an ordinary
@@ -254,28 +325,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
       pendingSqlServerTransactionEnds.set(tab, ending);
       return ending;
     }
-    const sessionId = tab.txnSessionId;
-    const pending = pendingManualTransactionCommits.get(tab);
-    if (pending?.sessionId === sessionId) return pending.promise;
-    let resolveCommit!: () => void;
-    let rejectCommit!: (error: unknown) => void;
-    const committing = new Promise<void>((resolve, reject) => {
-      resolveCommit = resolve;
-      rejectCommit = reject;
-    });
-    const entry = { sessionId, promise: committing };
-    pendingManualTransactionCommits.set(tab, entry);
-    void (async () => {
-      try {
-        await api.commitManualTransaction(sessionId);
-        if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
-      } finally {
-        // A mode or target switch may have started a replacement transaction.
-        if (tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
-        if (pendingManualTransactionCommits.get(tab) === entry) pendingManualTransactionCommits.delete(tab);
-      }
-    })().then(resolveCommit, rejectCommit);
-    return committing;
+    return finishTrackedManualTransaction(tab, tab.txnSessionId, true);
   }
 
   async function rollbackTransaction(id: string) {
@@ -324,16 +374,29 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
       return ending;
     }
     const sessionId = tab.txnSessionId;
+    if (tab.mode === "pl-routine") return finishTrackedManualTransaction(tab, sessionId, false);
     // Remove the old session before the backend responds: a target switch may
     // start a new transaction while this rollback is still in flight.
     clearManualTransactionSession(tab);
     await api.rollbackManualTransaction(sessionId);
   }
 
+  function noteDiscardedRoutineTransaction(id: string, sessionId: string, reason?: PlRoutineTransactionEndReason) {
+    const tab = tabs.value.find((item) => item.mode === "pl-routine" && item.id === id);
+    if (!tab || tab.txnSessionId !== sessionId) return;
+    clearManualTransactionSession(tab);
+    const expiredOrClosed = reason === "expired_or_closed";
+    tab.txnStatus = expiredOrClosed ? "lost" : "unknown";
+    tab.txnNotice = expiredOrClosed ? undefined : i18n.global.t("routineExecution.unknown");
+  }
+
   function pendingTransactionEnd(tab: QueryTab): Promise<void> | undefined {
-    return pendingManualTransactionCommits.get(tab)?.promise ?? pendingSqlServerTransactionEnds.get(tab);
+    return pendingManualTransactionFinishes.get(tab)?.promise ?? pendingSqlServerTransactionEnds.get(tab);
   }
   return {
+    isManualTransactionFinishing,
+    pendingManualTransactionStart,
+    noteDiscardedRoutineTransaction,
     manualTransactionTargetEpoch,
     invalidateManualTransactionTarget,
     ensureManualTransactionSession,

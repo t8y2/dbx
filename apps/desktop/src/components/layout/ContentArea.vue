@@ -1032,12 +1032,19 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
 }
-function executeResultFilterInNewTab(sql: string) {
+// 固定结果集对应的执行目标，异步生成条件期间切换连接时可识别过期草稿。
+const createResultFilterTab = computed(() => {
   const connectionId = activeResultConnectionId.value;
-  if (!connectionId) return;
+  if (!connectionId) return undefined;
   const catalog = activeResultExecutionTarget.value?.catalog ?? props.activeTab.catalog;
-  const tabId = queryStore.createTab(connectionId, activeResultDatabase.value, t("grid.filterValueOnServer"), "query", activeResultSchema.value, sql, catalog, { forceNew: true });
-  emit("executeSql", tabId, sql);
+  const database = activeResultDatabase.value;
+  const schema = activeResultSchema.value;
+  return (sql: string, title = t("grid.editResultWhere")) => queryStore.createTab(connectionId, database, title, "query", schema, sql, catalog, { forceNew: true });
+});
+
+function executeResultFilterInNewTab(sql: string) {
+  const tabId = createResultFilterTab.value?.(sql, t("grid.filterValueOnServer"));
+  if (tabId) emit("executeSql", tabId, sql);
 }
 
 function openQueryResultTransfer() {
@@ -3690,6 +3697,7 @@ defineExpose({
                 :full-export-result="fetchGridResultForExport"
                 :capture-full-export-result="captureGridResultForExport"
                 :capture-query-result-export-request="hasNeo4jNodes ? undefined : (queued: boolean) => queryStore.captureQueryResultExportRequest(activeTab.id, queued)"
+                :on-edit-result-filter="createResultFilterTab"
                 :on-execute-result-filter="executeResultFilterInNewTab"
                 :transfer-query-result="openQueryResultTransfer"
                 :query-result-export-request="

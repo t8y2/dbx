@@ -49,9 +49,57 @@ it.each(["dameng", "oracle"] as const)("submits only selected %s tables for expo
       }
       start.click();
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
-      expect(send.mock.calls[0]![0]).toMatchObject({ connectionId: "c1", kind: mode, schemas: [], tables, ...(oracle ? { mode: "table" } : {}) });
+      expect(send.mock.calls[0]![0]).toMatchObject({ connectionId: "c1", kind: mode, schemas: [], tables, ...(oracle ? { mode: "table" } : { remapSchema: null }) });
     } finally {
       app.unmount();
     }
+  }
+});
+
+it.each([
+  { selection: ["SALES.ORDERS"], source: "SALES", destination: "ARCHIVE", readOnly: true },
+  { selection: undefined, source: "OLD_SALES", destination: "ARCHIVE", readOnly: false },
+])("uses the effective Dameng remap for confirmation and import ($source)", async ({ selection, source, destination, readOnly }) => {
+  send.mockReset().mockResolvedValue(null);
+  let confirm = () => {};
+  guard.mockReset().mockImplementation(
+    () =>
+      new Promise<boolean>((resolve) => {
+        confirm = () => resolve(true);
+      }),
+  );
+  const app = createApp({ render: () => h(DamengDumpDialog, { open: true, connectionId: "c1", database: "SALES", mode: "import", selectedTables: selection }) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.createElement("div"));
+  try {
+    const fill = (placeholder: string, value: string) => {
+      const input = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+    };
+    await vi.waitFor(() => expect(document.querySelector(`input[placeholder="${en.damengDump.remapFromPlaceholder}"]`)).toBeTruthy());
+    const sourceInput = document.querySelector<HTMLInputElement>(`input[placeholder="${en.damengDump.remapFromPlaceholder}"]`)!;
+    expect(sourceInput.readOnly).toBe(readOnly);
+    if (readOnly) expect(sourceInput.value).toBe(source);
+    else fill(en.damengDump.remapFromPlaceholder, source);
+    fill(en.damengDump.filePlaceholder, "/tmp/sales.dmp");
+    fill(en.damengDump.remapToPlaceholder, destination);
+
+    const start = await vi.waitFor(() => {
+      const button = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.damengDump.startImport);
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    start.click();
+
+    await vi.waitFor(() => expect(guard).toHaveBeenCalledWith(expect.objectContaining({ database: destination, reviewText: expect.stringContaining(`REMAP_SCHEMA=${source}:${destination}`) })));
+    expect(send).not.toHaveBeenCalled();
+    fill(en.damengDump.remapToPlaceholder, "PENDING_EDIT");
+    confirm();
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(send.mock.calls[0]![0]).toMatchObject({ schemas: selection ? [] : ["SALES"], tables: selection ?? [], remapSchema: [source, destination] });
+  } finally {
+    app.unmount();
   }
 });

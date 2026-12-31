@@ -99,7 +99,8 @@ import {
   Circle,
 } from "@lucide/vue";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
-import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { isCancelledConnectionAttempt } from "@/lib/connection/connectionAttemptCancellation";
 import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "@/lib/history/tableMutationHistory";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -1107,7 +1108,7 @@ async function toggle(requestId = beginNavigationRequest()) {
     } catch (e: any) {
       if (!isCurrentNavigationRequest(requestId)) return;
       const errMsg = e?.message || String(e);
-      if (errMsg.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+      if (isCancelledConnectionAttempt(errMsg)) return;
       toastConnectFailed(node.connectionId, e);
       openDriverStoreForInstallError(errMsg, node);
     }
@@ -1121,7 +1122,7 @@ async function toggle(requestId = beginNavigationRequest()) {
     } catch (e: any) {
       if (!isCurrentNavigationRequest(requestId)) return;
       const errMsg = e?.message || String(e);
-      if (errMsg.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+      if (isCancelledConnectionAttempt(errMsg)) return;
       toastConnectFailed(node.connectionId, e);
       openDriverStoreForInstallError(errMsg, node);
     }
@@ -1270,7 +1271,7 @@ async function toggle(requestId = beginNavigationRequest()) {
         collapseSubtreeDescendants(node);
       }
       const errMsg = e?.message || String(e);
-      if (errMsg.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+      if (isCancelledConnectionAttempt(errMsg)) return;
       toastConnectFailed(node.connectionId, e);
       openDriverStoreForInstallError(errMsg);
     }
@@ -1465,7 +1466,7 @@ async function toggle(requestId = beginNavigationRequest()) {
     if (!isCurrentNavigationRequest(requestId)) return;
     if (!wasExpanded) node.isExpanded = false;
     const errMsg = e?.message || String(e);
-    if (errMsg.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+    if (isCancelledConnectionAttempt(errMsg)) return;
     toastConnectFailed(node.connectionId, e);
     openDriverStoreForInstallError(errMsg);
   }
@@ -1562,6 +1563,7 @@ function openDriverStoreForInstallError(errMsg: string, node: TreeNode = activeN
 // 错误区的同名入口一致）。非超时错误保持原有纯提示行为，不带动作。
 function toastConnectFailed(connectionId: string | undefined, error: unknown) {
   const rawMessage = (error as { message?: string } | undefined)?.message || String(error);
+  if (isCancelledConnectionAttempt(rawMessage)) return;
   const action = connectionId && isConnectionTimeoutErrorMessage(rawMessage, normalizeBackendError(error) ?? undefined) ? { label: t("editor.changeConnectionTimeout"), onClick: () => emit("open-connection-settings", connectionId) } : undefined;
   const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
   toast(t("connection.connectFailed", { message: appendConnectionErrorHints(config, translateBackendError(t, error), t) }), 5000, action);
@@ -2594,7 +2596,7 @@ async function openDatabaseJobAdmin() {
     connectionStore.activeConnectionId = node.connectionId;
     queryStore.openDatabaseJobAdmin(node.connectionId);
   } catch (error) {
-    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(node.connectionId), translateBackendError(t, error), t) }), 5000);
+    toastConnectFailed(node.connectionId, error);
   }
 }
 

@@ -38,7 +38,7 @@ const AUTOMATIC_RECONNECT_BACKOFF_MS = [15_000, 60_000, 300_000] as const;
 
 type BeforeConnectHandler = (config: ConnectionConfig) => Promise<void>;
 
-/** Thrown when a no-save-password connection is connected without a typed password. */
+/** Thrown when a password is required but the caller disabled prompting. */
 export const CONNECTION_PASSWORD_REQUIRED_MESSAGE = "Password is required for this connection";
 /**
  * Thrown by passive wake-ups (callers passing `skipIfClosedByUser`) when the user
@@ -559,7 +559,7 @@ export function createConnectionLifecycle({
       connectionId: config.id,
       connectionName: config.name,
     });
-    if (!result) throw new Error(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+    if (!result) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
     return { config: { ...config, password: result.password }, rememberPassword: result.rememberPassword };
   }
 

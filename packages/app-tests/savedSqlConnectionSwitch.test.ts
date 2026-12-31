@@ -79,9 +79,7 @@ async function setupSwitch(databaseType: ConnectionConfig["db_type"] = "mysql") 
     "rememberExternalSqlFileTarget",
     "schemaAfterConnectionSwitch",
     "api",
-    "toast",
-    "t",
-    "connectFailureMessage",
+    "toastConnectFailed",
     `${switchSource}\nreturn changeActiveConnection;`,
   )(
     (id: string) => queryStore.tabs.find((candidate) => candidate.id === id),
@@ -94,8 +92,6 @@ async function setupSwitch(databaseType: ConnectionConfig["db_type"] = "mysql") 
     schemaAfterConnectionSwitch,
     apiMock,
     toastMock,
-    (key: string) => key,
-    (error: Error) => error.message,
   ) as (id: string, connectionId: string) => Promise<void>;
   return { savedSqlStore, original, queryStore, tab, tabId, connectionStore, ensureConnected, getDatabaseOptions, changeActiveConnection, rememberExternalSqlFileTarget, connectionRequiredTabId };
 }

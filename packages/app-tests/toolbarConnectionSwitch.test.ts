@@ -43,9 +43,7 @@ function setupSwitch(dbType: ConnectionConfig["db_type"] = "mysql", database?: s
     "schemaAfterConnectionSwitch",
     "connectionRequiredTabId",
     "api",
-    "toast",
-    "t",
-    "connectFailureMessage",
+    "toastConnectFailed",
     js + "\nreturn changeActiveConnection;",
   )(
     findTab,
@@ -58,8 +56,6 @@ function setupSwitch(dbType: ConnectionConfig["db_type"] = "mysql", database?: s
     { value: null },
     api,
     toast,
-    (key: string) => key,
-    (error: Error) => error.message,
   ) as (id: string, targetId: string) => Promise<void>;
 
   return { tab, queryStore, toast, switchConnection: () => switchConnection(tabId, "target") };

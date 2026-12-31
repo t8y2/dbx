@@ -821,6 +821,11 @@ export const useConnectionStore = defineStore("connection", () => {
     recordSidebarSearchConnectionFailure,
   });
 
+  function needsPasswordForMetadata(connectionId: string): boolean {
+    const config = getConfig(connectionId);
+    return !!config && !connectedIds.value.has(connectionId) && connectionNeedsPasswordPrompt(config);
+  }
+
   const {
     invalidateCompletionCache,
     loadPersistedCompletionTables,
@@ -875,9 +880,11 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateMetadataCaches,
     getConfig,
     connectedIds,
+    // Preserve the closed-connection error for diagnostics after a manual disconnect.
+    shouldUseLocalMetadataOnly: (id) => !isConnectionClosedByUser(id) && needsPasswordForMetadata(id),
     // Diagnostics and queued completion reads may run after a user disconnect.
     // Check again when the request actually starts, even if the tab is still open.
-    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true, skipIfClosedByUser: true }),
+    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true, skipIfClosedByUser: true, allowPasswordPrompt: false }),
     treeNodes,
     findConnectionNode,
     setDatabaseCompatibilityModesFromDatabases,
@@ -9541,6 +9548,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
     connectingIds,
     isConnectionClosedByUser,
+    shouldDeferMetadataPrefetch: (id: string) => isConnectionClosedByUser(id) || needsPasswordForMetadata(id),
     userClosedConnectionIds,
     connectionErrors,
     setConnectionError,

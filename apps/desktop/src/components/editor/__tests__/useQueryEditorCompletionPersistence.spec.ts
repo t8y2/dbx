@@ -24,6 +24,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const props = reactive<QueryEditorProps>({ modelValue: "SELECT id FROM users", databaseType: "postgres", dialect: "postgres", connectionId: "connection", database: "demo", schema: "public", ...overrides });
   const store = {
     getConfig: vi.fn(() => undefined),
+    shouldDeferMetadataPrefetch: vi.fn(() => false),
     completionCacheRevision: vi.fn(() => 0),
     isConnectionClosedByUser: vi.fn(() => false),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
@@ -126,6 +127,25 @@ describe("QueryEditor completion persistence", () => {
 
     expect(metadata.cachedTables.map((table) => table.name)).toEqual(expect.arrayContaining(["CACHED_TABLE", "REMOTE_TABLE"]));
     expect(store.savePersistedCompletionTables).toHaveBeenCalledWith("connection", "shop", undefined, undefined, [expect.objectContaining({ name: "REMOTE_TABLE" })], true);
+  });
+
+  it("uses disk only while login is deferred and never saves a partial local list as a fresh snapshot", async () => {
+    const { metadata, store } = createHarness();
+    store.shouldDeferMetadataPrefetch.mockReturnValue(true);
+    store.loadPersistedCompletionTables.mockResolvedValue({ version: 1, capturedAt: Date.now(), connectionFingerprint: "db", complete: false, tables: [{ name: "users" }] });
+    store.listCompletionTables.mockResolvedValue([{ name: "orders" }]);
+
+    await metadata.prefetchCompletionTables();
+    expect(metadata.cachedTables.map((table) => table.name)).toEqual(["users"]);
+    expect(store.refreshCompletionSchemas).not.toHaveBeenCalled();
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+    expect(store.savePersistedCompletionTables).not.toHaveBeenCalled();
+
+    store.shouldDeferMetadataPrefetch.mockReturnValue(false);
+    await metadata.prefetchCompletionTables();
+    expect(store.refreshCompletionSchemas).toHaveBeenCalledOnce();
+    expect(store.listCompletionTables).toHaveBeenCalledOnce();
+    expect(store.savePersistedCompletionTables).toHaveBeenCalledWith("connection", "demo", "public", undefined, [expect.objectContaining({ name: "orders" })], true);
   });
 
   it("marks a full prefetch page as an incomplete table snapshot", async () => {

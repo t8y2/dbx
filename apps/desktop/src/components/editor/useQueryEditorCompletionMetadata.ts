@@ -411,6 +411,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   function requestInsertValueHintTableColumns(table: string, schema?: string, database?: string) {
     if (!props.connectionId || props.database == null) return;
     if (!supportsInsertValueHints(props.databaseType) || connectionStore.isConnectionClosedByUser(props.connectionId)) return;
+    if (props.databaseType === "sqlserver" && connectionStore.shouldDeferMetadataPrefetch(props.connectionId)) return;
     const cacheKey = insertHintCacheKey({ name: table, schema, database });
     const hasCachedColumns = props.databaseType === "sqlserver" ? cache.value.cachedInsertValueHintColumnsByTable.has(cacheKey) : cache.value.cachedColumnsByTable.has(cacheKey);
     if (hasCachedColumns || pendingInsertValueHintColumnLoads.has(cacheKey)) return;
@@ -677,7 +678,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     try {
       const name = props.databaseType === "postgres" ? postgresCompletionTableName(table) : table.name;
       const foreignKeys = await connectionStore.listCompletionForeignKeys(props.connectionId, target.database, name, target.schema, target.catalog);
-      if (generation === completionCacheGeneration && !cache.value.invalidated.value) cache.value.cachedForeignKeysByTable.set(cacheKey, foreignKeys);
+      if (generation === completionCacheGeneration && !cache.value.invalidated.value && !connectionStore.shouldDeferMetadataPrefetch(props.connectionId)) cache.value.cachedForeignKeysByTable.set(cacheKey, foreignKeys);
     } catch (e) {
       console.warn(`[DBX] Failed to load foreign keys for ${cacheKey}:`, e);
     }
@@ -747,22 +748,26 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const { connectionId, database, schema, catalog } = props;
     const requestRevision = connectionStore.completionCacheRevision(connectionId, database);
     const live = () => owner.users > 0 && !owner.invalidated.value && requestRevision === connectionStore.completionCacheRevision(connectionId, database);
+    const loadSnapshot = async () => {
+      const persisted = await connectionStore.loadPersistedCompletionTables(connectionId, database, schema, catalog).catch(() => null);
+      if (!live() || !persisted?.tables.length) return;
+      const scopedTables = persisted.tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+      owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
+    };
+    // A disk read must not occupy the remote prefetch slot. A login can finish
+    // while it is pending, and the connected watcher must still start a refresh.
+    if (connectionStore.shouldDeferMetadataPrefetch(connectionId)) return loadSnapshot();
     const load = async () => {
       void connectionStore.refreshCompletionSchemas(connectionId, database).catch(() => {});
-      const persistedPromise = typeof connectionStore.loadPersistedCompletionTables === "function" ? connectionStore.loadPersistedCompletionTables(connectionId, database, schema, catalog).catch(() => null) : Promise.resolve(null);
+      const snapshot = loadSnapshot();
       const tablesPromise = connectionStore.listCompletionTables(connectionId, database, "", COMPLETION_TABLE_PREFETCH_LIMIT, database ? schema : undefined, false, schema, catalog, { activateConnection: false }).catch(() => [] as SqlCompletionTable[]);
-      const persisted = await persistedPromise;
-      if (!live()) return;
-      if (persisted?.tables.length) {
-        const scopedTables = persisted.tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
-        owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
-      }
+      await snapshot;
       const tables = await tablesPromise;
-      if (!live() || !tables.length) return;
+      if (!live() || !tables.length || connectionStore.shouldDeferMetadataPrefetch(connectionId)) return;
       owner.warmed = true;
       const scopedTables = tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
       owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
-      if (typeof connectionStore.savePersistedCompletionTables === "function") connectionStore.savePersistedCompletionTables(connectionId, database, schema, catalog, scopedTables, tables.length < COMPLETION_TABLE_PREFETCH_LIMIT);
+      connectionStore.savePersistedCompletionTables(connectionId, database, schema, catalog, scopedTables, tables.length < COMPLETION_TABLE_PREFETCH_LIMIT);
     };
     owner.prefetch = load()
       .catch(() => {})

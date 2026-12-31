@@ -14,6 +14,7 @@ function completion(nodes: TreeNode[]) {
     connectedIds: shallowRef(new Set<string>()),
     invalidateMetadataCaches: vi.fn(),
     ensureConnected: vi.fn(),
+    shouldUseLocalMetadataOnly: () => false,
     findConnectionNode: vi.fn(),
     setDatabaseCompatibilityModesFromDatabases: vi.fn(),
     isSchemaAwareDatabase: () => true,

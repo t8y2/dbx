@@ -29,6 +29,9 @@ function mockStore() {
   return {
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     getConfig: vi.fn(() => ({ username: "alice", db_type: "postgres" })),
+    shouldDeferMetadataPrefetch: vi.fn(() => false),
+    loadPersistedCompletionTables: vi.fn(async () => null),
+    savePersistedCompletionTables: vi.fn(),
     completionCacheRevision: vi.fn(() => 0),
     isConnectionClosedByUser: vi.fn(() => false),
     refreshCompletionSchemas: vi.fn(async () => ["public"]),
@@ -180,7 +183,7 @@ describe("editor metadata shared within a connection", () => {
     expect(b.metadata.cachedTables[0].name).toBe("orders");
   });
 
-  it("skips SQL Server insert hints while the connection is closed by the user", () => {
+  it("skips SQL Server insert hints after a manual close or while waiting for a password", () => {
     const store = mockStore();
     const { metadata } = editor(store, { databaseType: "sqlserver", schema: "dbo" });
     const columns = vi.spyOn(api, "getSqlServerColumnMetadata").mockResolvedValue([]);
@@ -188,6 +191,10 @@ describe("editor metadata shared within a connection", () => {
     metadata.requestInsertValueHintTableColumns("orders");
     expect(columns).not.toHaveBeenCalled();
     store.isConnectionClosedByUser.mockReturnValue(false);
+    store.shouldDeferMetadataPrefetch.mockReturnValue(true);
+    metadata.requestInsertValueHintTableColumns("orders");
+    expect(columns).not.toHaveBeenCalled();
+    store.shouldDeferMetadataPrefetch.mockReturnValue(false);
     metadata.requestInsertValueHintTableColumns("orders");
     expect(columns).toHaveBeenCalledOnce();
   });

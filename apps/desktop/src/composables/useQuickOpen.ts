@@ -22,6 +22,7 @@ import {
   type PersistedQuickOpenResultType,
   type QuickOpenMetadataCache,
 } from "@/lib/quickOpen/quickOpenMetadataCache";
+import { isCancelledConnectionAttempt } from "@/lib/connection/connectionAttemptCancellation";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import * as api from "@/lib/backend/api";
@@ -1951,9 +1952,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
           ...metadataIndexStatuses.value,
           [connectionId]: { connectionId, state: "building", itemCount: previousStatus?.itemCount ?? 0, capturedAt: previousStatus?.capturedAt, progress: { scannedTables: 0, totalTables: 0, collectedItems: 0 } },
         };
-        if (typeof connectionStore.invalidateCompletionCache === "function") connectionStore.invalidateCompletionCache(connectionId);
         await connectionStore.ensureConnected(connectionId, { activate: false, passive: true });
         assertCurrent();
+        if (typeof connectionStore.invalidateCompletionCache === "function") connectionStore.invalidateCompletionCache(connectionId);
         const buildResult = await loadAllMetadataIndexObjects(connection, assertCurrent, {
           maxItems,
           includeColumns,
@@ -2006,8 +2007,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         };
         return true;
       } catch (error) {
-        if (error instanceof MetadataIndexBuildCancelled || metadataIndexBuildGenerations.get(connectionId) !== buildGeneration) {
-          if (!metadataIndexBuildingConnections.has(connectionId) && metadataIndexStatuses.value[connectionId]?.state === "building") {
+        if (error instanceof MetadataIndexBuildCancelled || isCancelledConnectionAttempt(error) || isCancelled()) {
+          if ((!isCancelled() || !metadataIndexBuildingConnections.has(connectionId)) && metadataIndexStatuses.value[connectionId]?.state === "building") {
             metadataIndexStatuses.value = {
               ...metadataIndexStatuses.value,
               [connectionId]: previousStatus ?? { connectionId, state: "not-built", itemCount: 0 },

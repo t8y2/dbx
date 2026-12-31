@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { isCancelledConnectionAttempt } from "@/lib/connection/connectionAttemptCancellation";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
 import type { ConnectionConfig } from "@/types/database";
@@ -7,7 +8,7 @@ import { appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, h
 
 const XUGU_TABLE_CHILD_METADATA_AGENT_VERSION = "0.1.23";
 export const SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE = "Connection attempt was superseded by a newer attempt";
-export const CONNECTION_ATTEMPT_CANCELLED_MESSAGE = "Connection attempt was cancelled";
+export { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, isCancelledConnectionAttempt } from "@/lib/connection/connectionAttemptCancellation";
 
 export function connectionErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -16,10 +17,6 @@ export function connectionErrorMessage(error: unknown): string {
 
 export function isSupersededConnectionAttempt(error: unknown): boolean {
   return connectionErrorMessage(error).includes(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
-}
-
-export function isCancelledConnectionAttempt(error: unknown): boolean {
-  return connectionErrorMessage(error).includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
 }
 
 // Connection revisions invalidate tree reads. Error revisions are independent so

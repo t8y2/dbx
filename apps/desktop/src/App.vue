@@ -449,6 +449,7 @@ if (isDesktop && isMacOS() && windowContext.kind === "main") {
     async () => (await import("@tauri-apps/api/core")).invoke<boolean>("macos_system_dark_mode"),
     () => settingsStore.desktopSettings.icon_theme,
     (icon_theme) => settingsStore.updateDesktopSettings({ icon_theme }),
+    async (refresh) => (await import("@tauri-apps/api/event")).listen("dbx:macos-appearance-changed", refresh),
   );
 }
 let updateWindowReady = false;

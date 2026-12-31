@@ -2413,6 +2413,8 @@ pub fn run() {
         }
     });
 
+    #[cfg(target_os = "macos")]
+    let mut appearance_observer = None;
     builder
         .manage(data_dir_resolution)
         .manage(CloseBehaviorState::new())
@@ -3841,8 +3843,19 @@ pub fn run() {
             append_startup_probe(format!("tauri application build failed: {error}"));
             panic!("error while building tauri application: {error}");
         })
-        .run(|app_handle, event| {
+        .run(move |app_handle, event| {
             startup_recovery::record_run_event();
+            #[cfg(target_os = "macos")]
+            match &event {
+                RunEvent::Ready => {
+                    let app = app_handle.clone();
+                    appearance_observer = Some(commands::app_settings::observe_system_appearance(move || {
+                        let _ = app.emit("dbx:macos-appearance-changed", ());
+                    }));
+                }
+                RunEvent::Exit => drop(appearance_observer.take()),
+                _ => {}
+            }
             #[cfg(target_os = "linux")]
             if matches!(&event, RunEvent::Exit) {
                 commands::linux_clipboard::store_clipboard_on_exit();

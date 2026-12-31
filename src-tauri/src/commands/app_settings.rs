@@ -144,6 +144,34 @@ pub struct DriverStoreMigrationResult {
     pub migrated_agents: bool,
 }
 
+// A distributed notification tracks system changes even if the application
+// forces an independent appearance. Retain the registration on the main loop.
+#[cfg(target_os = "macos")]
+pub fn observe_system_appearance(on_change: impl Fn() + Send + Sync + 'static) -> impl Drop {
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
+    use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSString};
+    struct Observer(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+    impl Drop for Observer {
+        fn drop(&mut self) {
+            // SAFETY: this is the token returned by the same distributed center.
+            unsafe { NSDistributedNotificationCenter::defaultCenter().removeObserver(self.0.as_ref()) }
+        }
+    }
+    let name = NSString::from_str("AppleInterfaceThemeChangedNotification");
+    let notify = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| on_change());
+    // SAFETY: no object or queue is supplied. The callback is Send + Sync,
+    // retains no notification data, and only signals a fresh preference read.
+    Observer(unsafe {
+        NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            None,
+            &notify,
+        )
+    })
+}
+
 // A forced NSApplication appearance also overrides the WebView media query.
 #[cfg(target_os = "macos")]
 #[tauri::command]

@@ -180,50 +180,45 @@ async fn live_mysql_browser_remembers_an_admin_only_pool_without_a_version() {
     config.read_only = true;
     state.configs.write().await.insert(id.into(), config);
 
-    let databases = Box::pin(list_databases_core(&state, id)).await.unwrap();
-    assert!(databases.iter().any(|db| db.name == database));
-    let tables = Box::pin(list_tables_core(&state, id, &database, "", None, None, None, None, None)).await.unwrap();
-    assert!(tables.iter().any(|table| table.name == "orders"));
-    let columns = Box::pin(get_columns_core(&state, id, &database, "", "orders")).await.unwrap();
-    assert!(columns.iter().any(|column| column.name == "id"));
-
-    let prefetch = || {
-        metadata_batch::load(
-            &state,
-            metadata_batch::Request {
-                connection_id: id.into(),
-                database: database.clone(),
-                tables: vec![metadata_batch::Table { schema: database.clone(), name: "orders".into() }],
-                columns_and_indexes_only: true,
-            },
-        )
-    };
-    let metadata = Box::pin(prefetch()).await.unwrap();
-    assert!(metadata[0].columns.iter().any(|column| column.name == "id"));
-    assert!(!metadata[0].indexes.is_empty());
-
     // 从已保存的表标签恢复时，预取可能是新连接收到的第一个元数据请求。
-    state.remove_connection_pools(id).await;
-    let first = Box::pin(prefetch()).await.unwrap();
-    assert!(first[0].columns.iter().any(|column| column.name == "id"));
-    assert!(!first[0].indexes.is_empty());
+    for prefetch_first in [false, true] {
+        if !prefetch_first {
+            let databases = Box::pin(list_databases_core(&state, id)).await.unwrap();
+            assert!(databases.iter().any(|db| db.name == database));
+            let tables =
+                Box::pin(list_tables_core(&state, id, &database, "", None, None, None, None, None)).await.unwrap();
+            assert!(tables.iter().any(|table| table.name == "orders"));
+            let columns = Box::pin(get_columns_core(&state, id, &database, "", "orders")).await.unwrap();
+            assert!(columns.iter().any(|column| column.name == "id"));
+        }
 
-    let page = Box::pin(execute_multi_core_with_options(
-        &state,
-        id,
-        &database,
-        "SELECT * FROM `orders` LIMIT 1",
-        None,
-        None,
-        QueryExecutionOptions { max_result_bytes: Some(1024 * 1024), ..Default::default() },
-    ))
-    .await
-    .unwrap();
-    assert_eq!(page[0].rows.len(), 1);
-    assert_eq!(page[0].columns[0], "id");
-    assert!(state.configs.read().await[id].database_info.is_none());
-    assert!(state.connection_pools_snapshot().await.contains_key(&format!("{id}:{database}")));
-    state.remove_connection_pools(id).await;
+        let request = metadata_batch::Request {
+            connection_id: id.into(),
+            database: database.clone(),
+            tables: vec![metadata_batch::Table { schema: database.clone(), name: "orders".into() }],
+            columns_and_indexes_only: true,
+        };
+        let metadata = Box::pin(metadata_batch::load(&state, request)).await.unwrap();
+        assert!(metadata[0].columns.iter().any(|column| column.name == "id"));
+        assert!(!metadata[0].indexes.is_empty());
+
+        let page = Box::pin(execute_multi_core_with_options(
+            &state,
+            id,
+            &database,
+            "SELECT * FROM `orders` LIMIT 1",
+            None,
+            None,
+            QueryExecutionOptions { max_result_bytes: Some(1024 * 1024), ..Default::default() },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(page[0].rows.len(), 1);
+        assert_eq!(page[0].columns[0], "id");
+        assert!(state.configs.read().await[id].database_info.is_none());
+        assert!(state.connection_pools_snapshot().await.contains_key(&format!("{id}:{database}")));
+        state.remove_connection_pools(id).await;
+    }
 }
 
 #[tokio::test]

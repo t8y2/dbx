@@ -2126,4 +2126,20 @@ describe("MyBatis SELECT with a conditional WHERE", () => {
     expect(substituteSqlParameters(sql, { role: { ...role, value: "user" }, deptId })).toBe("SELECT id, name FROM users WHERE department_id = 0");
     expect(substituteSqlParameters(sql, { role: { ...role, value: "user" }, deptId: { kind: "null", value: "" } })).toBe("SELECT id, name FROM users WHERE status = 1");
   });
+
+  it("keeps bound quotes literal and treats typed null differently from empty text", () => {
+    const role = { kind: "string" as const, value: "staff" };
+    const quoted = { kind: "string" as const, value: "O'Reilly" };
+    expect(substituteSqlParameters(sql, { role, deptId: quoted })).toBe("SELECT id, name FROM users WHERE department_id = 'O''Reilly'");
+    expect(substituteSqlParameters(sql, { role, deptId: { kind: "string", value: "" } })).toBe("SELECT id, name FROM users WHERE department_id = ''");
+    expect(substituteSqlParameters(sql, { role })).toBe("SELECT id, name FROM users WHERE status = 1");
+  });
+
+  it("does not unwrap disabled, incomplete, unsupported or multi-statement mappings", () => {
+    expect(substituteSqlParameters(sql, {}, { enabledSyntaxes: [] })).toBe(sql);
+    for (const input of [sql.replace("role == 'admin'", "role.startsWith('a')"), sql.replace("</when>", ""), sql.replace("<choose>", "tenant_id = #{tenantId} AND <choose>"), sql.replace("status = 1", "<if test='x'>status = 1</if>"), sql.replace("status = 1", "status = 1; SELECT 2"), sql + sql]) {
+      expect(substituteSqlParameters(input, {})).toMatch(/^<select /);
+      expect(extractSqlParameters(input)).not.toContain("role");
+    }
+  });
 });

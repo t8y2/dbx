@@ -100,7 +100,7 @@ it("compares only the distinct rows touched by Ctrl-clicks in different columns"
     execution_time_ms: 0,
   };
   const host = document.body.appendChild(document.createElement("div"));
-  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { context: "results", result })));
+  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { context: "results", connectionId: "conn", database: "db", schema: "public", tableMeta: { tableName: "users", columns: [], primaryKeys: [] }, result })));
   app.use(pinia);
   app.use(i18n);
   app.mount(host);
@@ -117,6 +117,8 @@ it("compares only the distinct rows touched by Ctrl-clicks in different columns"
     menu!.click();
     await vi.waitFor(() => expect(document.querySelector("[data-grid-row-comparison]")).not.toBeNull(), { timeout: 5000 });
     expect(Array.from(document.querySelectorAll("[data-grid-row-comparison] td"), (el) => el.textContent)).toEqual(["1", "3", '"Rome"', '"Paris"']);
+    useSettingsStore().updateEditorSettings({ columnFormatters: { "conn::db::public::users::city": { kind: "mask", prefix: 0, suffix: 0 } } });
+    await vi.waitFor(() => expect(document.querySelector("[data-grid-row-comparison]")).toBeNull());
   } finally {
     app.unmount();
     host.remove();

@@ -392,6 +392,14 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
   const credentials = jdbcCredentialParams(config, withCredentials, propertyStyle ? (value) => quoteJdbcProperty(value, propertyStyle) : config.db_type === "oracle" ? oracleJdbcCredentialValue : encodeURIComponent);
 
   switch (config.db_type) {
+    case "db2": {
+      const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
+      const raw = rawParams.replace(/^[?:&;]+/, "").replace(/;+$/, "");
+      const literalCredentials = credentials.map((part) => decodeURIComponent(part));
+      if (literalCredentials.some((part) => /[;\r\n]/.test(part))) return null;
+      const props = joinNonEmpty(";", [raw, ...literalCredentials]);
+      return `jdbc:db2://${formatHostForUrl(host)}${portPart}/${encodeURIComponent(database)}${props ? `:${props};` : ""}`;
+    }
     case "sqlserver": {
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
       const params = normalizeJdbcProperties(rawParams, "sqlserver");

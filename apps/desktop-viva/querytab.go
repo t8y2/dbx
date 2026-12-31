@@ -18,7 +18,8 @@ type queryTab struct {
 	results resultPane
 	busy    bool
 	runs    int        // tells the reply of the last run from one it replaced
-	output  bool       // the results are shown under the editor
+	output  bool       // there are results under the editor
+	hidden  bool       // and the user has put them away
 	table   *tablePage // the table the tab is on, which has no editor then
 }
 
@@ -71,6 +72,9 @@ func (tab *queryTab) declare() {
 		return
 	}
 	tab.editor.declare(tab)
+	if tab.output && tab.hidden {
+		tab.declareShowResults()
+	}
 }
 
 // load reads what a table shows. A query runs only when it is asked to.
@@ -147,7 +151,7 @@ func (tab *queryTab) sqlChanged() bool {
 
 // draftedRows is how many rows of the results have changes that are not in the
 // database.
-func (tab *queryTab) draftedRows() int { return tab.results.pending() }
+func (tab *queryTab) draftedRows() int { return tab.results.allPending() }
 
 // saveDrafts writes the changes of the results to the database and reports whether all
 // of them are there. The tab has to be on screen: a production database asks first, and
@@ -161,7 +165,7 @@ func (tab *queryTab) saveDrafts(done func(saved bool)) {
 }
 
 func (tab *queryTab) discardDrafts() {
-	tab.results.discard()
+	tab.results.discardAll()
 	if tab.table != nil && tab.table.structure != nil {
 		tab.table.structure.plan = changePlan{}
 	}
@@ -186,8 +190,10 @@ func (tab *queryTab) clearResults() bool {
 	if !tab.output || tab.busy || tab.table != nil || tab.draftedRows() > 0 {
 		return false
 	}
+	keeping := tab.results.keeper.on
 	tab.output, tab.results = false, resultPane{}
 	tab.results.init(tab)
+	tab.results.keeper.on = keeping
 	return true
 }
 
@@ -198,13 +204,14 @@ func (tab *queryTab) execute(sql string) { tab.run(tab.at, sql, false) }
 // run is execute on a database of its own, for running a script again: the same of its
 // results is shown then.
 func (tab *queryTab) run(at target, sql string, again bool) {
-	if tab.results.holds(func() { tab.run(at, sql, again) }) {
+	fresh := !again && tab.results.makeRoom()
+	if !fresh && tab.results.holds(func() { tab.run(at, sql, again) }) {
 		return
 	}
 	w := tab.workspace
 	tab.runs++
 	run := tab.runs
-	tab.busy, tab.output = true, true
+	tab.busy, tab.output, tab.hidden = true, true, false
 	tab.results.running()
 	finish := func(apply func()) func() {
 		return func() {
@@ -214,20 +221,31 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 		}
 	}
 	size := tab.results.size
+	record := &recording{}
+	if again && tab.results.timer.on {
+		record = nil // a refresh by itself is no news
+	}
 	w.background.run(func() func() {
-		reply, err := w.core.query(at, sql, size)
+		reply, err := w.core.query(at, sql, size, record)
 		if err == nil && w.resultFile != "" {
 			err = os.WriteFile(w.resultFile, reply.Query, 0o600)
 		}
 		shown := finish(func() {
+			if fresh {
+				tab.results.startRun()
+			}
 			if err != nil {
 				tab.busy = false
+				tab.results.script = sql
 				tab.results.fail(err)
+				tab.results.keepRun()
 				tab.editor.ran(sql, err)
 				return
 			}
 			shown := tab.results.shown
+			tab.results.imported = false
 			tab.results.show(at, sql, reply)
+			tab.results.keepRun()
 			if again {
 				tab.results.showAgain(shown)
 			}

@@ -38,6 +38,7 @@ var (
 	runTint, runHover          ui.Color
 	amberInk, amberStrong      ui.Color
 	wrapInk, saveInk, openInk  ui.Color
+	cyanInk                    ui.Color
 	popupBorder, popupSelected ui.Color
 	popupDetail, popupMatch    ui.Color
 	frameLine                  = ui.RGBA(34, 197, 94, 0.75)
@@ -77,6 +78,7 @@ var _ = themed(func(pick shades) {
 	amberInk, amberStrong = pick(ui.RGB(217, 119, 6), ui.RGB(252, 211, 77)), pick(ui.RGB(180, 83, 9), ui.RGB(252, 211, 77))
 	wrapInk = pick(ui.RGB(3, 105, 161), ui.RGB(125, 211, 252))
 	saveInk, openInk = pick(ui.RGB(37, 99, 235), ui.RGB(147, 197, 253)), pick(ui.RGB(2, 132, 199), ui.RGB(125, 211, 252))
+	cyanInk = pick(ui.RGB(0, 146, 184), ui.RGB(83, 234, 253))
 	popupBorder = pick(ui.RGB(183, 183, 183), ui.RGBA(158, 158, 163, 0.41))
 	popupSelected = pick(ui.RGB(219, 219, 219), ui.RGB(51, 51, 54))
 	popupDetail = pick(ui.RGB(76, 76, 76), mutedInk)

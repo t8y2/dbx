@@ -11,20 +11,17 @@ const (
 	tableData paneView = iota
 	runSummary
 	runMessages
+	explainPlan
+	resultChart
 )
 
 // resultPane is everything under the editor: the bars around the grid, the grid of the
 // result that is shown, and what the query did besides.
 type resultPane struct {
-	tab     *queryTab
-	view    paneView
-	results []*statementResult
-	shown   int
-	// script is what gave the results, and ranAt where it ran.
-	script string
-	ranAt  target
-	// err is why the query as a whole failed.
-	err string
+	tab  *queryTab
+	view paneView
+	runOutput
+	keeper keeper
 	// loading is a page being read or drafts being saved.
 	loading, saving bool
 	size            int // rows on a page
@@ -44,6 +41,26 @@ type resultPane struct {
 	changes   changeDialog
 	record    recordDialog
 	details   ui.TextSelectionState
+	plan      planPane
+	chart     chartPane
+	timer     refreshTimer
+	width     float32 // of the bars, as painted last
+	compact   bool    // there is no room for the labels of some buttons
+	fields    fieldDialog
+	batch     batchActions
+	archiving bool // the results go to a file
+}
+
+// runOutput is what one run of the editor's SQL gave.
+type runOutput struct {
+	results []*statementResult
+	shown   int
+	// script is what gave the results, and ranAt where it ran.
+	script string
+	ranAt  target
+	// err is why the query as a whole failed.
+	err      string
+	imported bool // it came from a file
 }
 
 // statementResult is what one statement did, with the grid of its rows.
@@ -63,6 +80,7 @@ type statementResult struct {
 
 func (p *resultPane) init(tab *queryTab) {
 	p.tab, p.size = tab, tab.pageSize()
+	p.keeper.on = prefs.KeepResults && tab.table == nil
 }
 
 // current is the result on screen, or nil.
@@ -74,9 +92,9 @@ func (p *resultPane) current() *statementResult {
 }
 
 // pending is how many rows of the results have changes that are not in the database.
-func (p *resultPane) pending() int {
+func (output *runOutput) pending() int {
 	count := 0
-	for _, result := range p.results {
+	for _, result := range output.results {
 		count += result.grid.set.pending()
 	}
 	return count
@@ -99,8 +117,8 @@ func (p *resultPane) holds(proceed func()) bool {
 	return true
 }
 
-func (p *resultPane) discard() {
-	for _, result := range p.results {
+func (output *runOutput) discard() {
+	for _, result := range output.results {
 		result.grid.set.discard()
 	}
 }
@@ -159,7 +177,7 @@ func (p *resultPane) chooseView() {
 
 func (p *resultPane) newResult(at target, run statementRun, alone bool) *statementResult {
 	r := &statementResult{statementRun: run, at: at, alone: alone, page: resultPage{Size: p.size}}
-	r.grid.pane = p
+	r.grid.pane, r.grid.at = p, at
 	if connection := p.tab.workspace.connection(at.ConnectionID); connection != nil {
 		r.grid.databaseType = connection.DatabaseType
 	}
@@ -193,6 +211,8 @@ func (p *resultPane) describe(source resultSource, err error) {
 	if current := p.current(); current != nil && err == nil {
 		current.source = &source
 		current.grid.describe(source)
+		// A save reads the rows again, which would run the statement again.
+		current.grid.set.editable = current.grid.set.editable && !current.Writes
 	}
 }
 
@@ -227,11 +247,18 @@ func (p *resultPane) declare(*queryTab) {
 	p.declareExportRun()
 	p.changes.declare()
 	p.record.declare(p)
+	p.fields.declare(p)
+	p.batch.declareComparison()
+	p.keeper.declareName()
 }
 
 func (p *resultPane) declareView() {
 	current := p.current()
 	switch {
+	case p.view == explainPlan:
+		p.declarePlan()
+	case p.view == resultChart && p.chart.follow(current):
+		p.declareChart(current)
 	case p.loading && current == nil:
 		ui.Row().Fill().Gap(8).Items(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Spinner().Size(16, 16).Color(mutedInk)

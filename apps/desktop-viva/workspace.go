@@ -156,6 +156,11 @@ func (w *workspace) view() {
 	w.followSystemLook()
 	w.declareShortcuts()
 	ui.Column().Fill().Background(paper).Children(func() {
+		if tab := w.fullResults(); tab != nil {
+			ui.KeyInt(tab.id)
+			ui.Column().Fill().Children(func() { tab.results.declare(tab) })
+			return
+		}
 		w.declareToolbar()
 		ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
 			if !w.panes.layout.SidebarHidden {
@@ -199,8 +204,11 @@ func (w *workspace) declareContent() {
 		w.declareWelcome()
 		return
 	}
-	w.followPointer(w.outputTab())
 	tab := w.outputTab()
+	if tab != nil && tab.hidden {
+		tab = nil
+	}
+	w.followPointer(tab)
 	output := tab != nil
 	box := ui.Column().FillWidth()
 	if output {

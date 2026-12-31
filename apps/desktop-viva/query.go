@@ -12,6 +12,9 @@ type statementRun struct {
 	// and CountSQL counts its rows; empty for a result that has no pages.
 	ExecutedSQL string `json:"executedSql"`
 	CountSQL    string `json:"countSql"`
+	// Writes is set for a statement that may have changed something. Nothing but Refresh,
+	// which asks first, runs it again.
+	Writes bool `json:"writes"`
 	// Query is its QueryResult, null when a statement before it failed.
 	Query json.RawMessage `json:"query"`
 	Error string          `json:"error"`
@@ -47,9 +50,9 @@ type databaseSort struct {
 
 // query runs sql and reads the first page of each of its results. The error of a
 // single statement is returned; one among several is kept with it.
-// It goes into the history.
-func (core *coreSession) query(at target, sql string, pageSize int) (queryPageReply, error) {
-	return core.runQuery(at, sql, resultPage{Size: pageSize}, &recording{})
+// record is set for a query that goes into the history.
+func (core *coreSession) query(at target, sql string, pageSize int, record *recording) (queryPageReply, error) {
+	return core.runQuery(at, sql, resultPage{Size: pageSize}, record)
 }
 
 func (core *coreSession) readPage(at target, sql string, page resultPage) (queryPageReply, error) {

@@ -20,6 +20,7 @@ type headerMenus struct {
 	sorting bool // the menu of the sort button is open
 	more    bool // that of the other one is
 	filter  valueFilter
+	format  formatDialog
 }
 
 const (
@@ -41,6 +42,9 @@ func (view *resultGrid) headerButtons(column int) []datagrid.HeaderButton {
 	if place := view.set.column(column); len(view.set.view.values[place]) > 0 || view.set.view.conditions[place] != nil {
 		more.On, more.Icon = true, &lucide.Funnel
 	}
+	if view.formatted(view.set.column(column)) {
+		return []datagrid.HeaderButton{{Icon: &formattedBadge, Label: "Formatted display is active"}, sort, more}
+	}
 	return []datagrid.HeaderButton{sort, more}
 }
 
@@ -48,6 +52,11 @@ func (view *resultGrid) headerButtons(column int) []datagrid.HeaderButton {
 func (view *resultGrid) pressHeading(column, button int, at gfx.Rect) {
 	h := &view.header
 	h.column, h.at = view.set.column(column), at
+	if view.formatted(h.column) {
+		if button--; button < 0 {
+			h.format.begin(view, h.column)
+		}
+	}
 	h.sorting, h.more, h.filter.open = button == sortButton, button == moreButton, false
 }
 
@@ -65,16 +74,25 @@ func (h *headerMenus) declare(view *resultGrid) {
 	ui.MenuAt(&h.more, h.at, func(menu *ui.MenuItems) {
 		smallMenu(menu)
 		menu.Align(ui.End)
+		if view.formatKeys(h.column) != nil {
+			if menu.Item("Column formatter").Icon(lucide.CodeXml).Clicked() {
+				h.format.begin(view, h.column)
+			}
+		}
 		if menu.Item("Local value filter").Icon(lucide.Funnel).Clicked() {
 			h.filter.begin(view, h.column)
 		}
 		menu.Separator()
-		if menu.Item("Clear").Icon(lucide.Eraser).Disabled(len(view.set.view.values[h.column]) == 0 && view.set.view.conditions[h.column] == nil).Clicked() {
+		if menu.Item("Clear").Icon(lucide.Eraser).Disabled(!view.formatted(h.column) && len(view.set.view.values[h.column]) == 0 && view.set.view.conditions[h.column] == nil).Clicked() {
+			if view.formatted(h.column) {
+				view.clearFormat(h.column)
+			}
 			view.filterValues(h.column, nil)
 			view.filterBy(h.column, nil)
 		}
 	})
 	h.filter.declare(view, h.column, h.at)
+	h.format.declare(view, h.at)
 }
 
 // sortItems are the ways to sort by a column.

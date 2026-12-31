@@ -44,6 +44,11 @@ type preferences struct {
 	ColumnTypes     bool `json:"showColumnTypesInHeader"`
 	IndexIndicators bool `json:"showIndexIndicatorsInHeader"`
 	StripedRows     bool `json:"dataGridStripedRows"`
+	FreezeFirst     bool `json:"dataGridFreezeFirstColumn"`
+	PinOnClick      bool `json:"pinResultTabOnClick"`
+	KeepResults     bool `json:"defaultAutoKeepResults"`
+	// PlanView is the view of an explain plan that is shown first.
+	PlanView string `json:"defaultExplainView"`
 
 	ConnectionNotes bool `json:"sidebarShowConnectionNotes"`
 	GroupCounts     bool `json:"sidebarShowGroupConnectionCounts"`
@@ -63,7 +68,7 @@ var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, TablePageSize: 100, PageSize: 100,
-	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true,
+	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, PlanView: string(planCanvas),
 }
 
 // The least and most of the settings that are numbers.
@@ -84,6 +89,11 @@ func (p preferences) normal() preferences {
 	}
 	if p.SavedTarget != currentTarget {
 		p.SavedTarget = savedTarget
+	}
+	switch planView(p.PlanView) {
+	case planCanvas, planTree, planSummary, planRaw, planTable:
+	default:
+		p.PlanView = string(planCanvas)
 	}
 	p.BlockDDL = p.BlockDDL && p.ConfirmDangerous
 	p.Formatter, p.Variables = p.Formatter.sparse(), p.Variables.sparseVariables()
@@ -180,6 +190,9 @@ func (w *workspace) loadPreferences() {
 	w.report(err)
 	w.settings.stored = stored
 	readPreferences(stored.Editor).use()
+	if json.Unmarshal(stored.Editor, &formats) != nil {
+		formats = columnFormats{}
+	}
 }
 
 // usePreferences puts settings to work in the open tabs too. Do it between paints.

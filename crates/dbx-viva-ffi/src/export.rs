@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::query::QueryRequest;
+use crate::safety::writes;
 use crate::session::{Session, Target};
 
 /// NULL in tab-separated text, as the web client writes it. Its CSV of a query leaves
@@ -97,6 +98,8 @@ impl Session {
         let stage = StagedExportTarget::new(&request.path)?;
         let rows = if request.rows.is_some() {
             write_rows(request, stage.path(), self)?
+        } else if writes(&request.sql, self.database_type(&request.target.connection_id)?) {
+            return Err("This statement changes data. It does not run again for an export.".into());
         } else if matches!(request.format, Format::Markdown | Format::Html) {
             // These are laid out as a whole, so the core has no writer that streams them.
             let run = self.query(QueryRequest::whole(request.target.clone(), request.sql.clone()))?;

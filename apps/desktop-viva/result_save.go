@@ -49,6 +49,11 @@ func (p *resultPane) saveAll(done func(saved bool)) {
 		})
 		return
 	}
+	if run := p.drafted(); run != nil {
+		p.bring(run)
+		p.saveAll(done)
+		return
+	}
 	done(true)
 }
 

@@ -30,7 +30,7 @@ func TestLayoutFromAnotherVersionIsBroughtIntoRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := file.load()
-	want := layout{SidebarWidth: sidebarMax, ResultShare: resultMin, TabSort: manualOrder, TabGrouping: noGrouping}
+	want := layout{SidebarWidth: sidebarMax, ResultShare: resultMin, TabSort: manualOrder, TabGrouping: noGrouping, Chart: chartLooks{Unit: autoUnit}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("read %+v, %v, want %+v", got, err, want)
 	}

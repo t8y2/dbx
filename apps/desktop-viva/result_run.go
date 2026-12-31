@@ -23,8 +23,16 @@ func (p *resultPane) load(work func() func()) {
 // query asks first.
 func (p *resultPane) read(page resultPage) { p.readThen(page, nil) }
 
-// readThen calls then once the page is read, or has failed to be.
+// readThen calls then once the page is read, or has failed to be. A statement that
+// writes does not run again for it.
 func (p *resultPane) readThen(page resultPage, then func()) {
+	if result := p.current(); result != nil && !result.Writes {
+		p.runAgain(page, then)
+	}
+}
+
+// runAgain runs the statement of the result on screen for a page of it.
+func (p *resultPane) runAgain(page resultPage, then func()) {
 	result := p.current()
 	if result == nil || p.loading || p.saving {
 		return
@@ -73,24 +81,30 @@ func (p *resultPane) refresh() {
 		return
 	}
 	// What is read again may have written: a script, or a DELETE with RETURNING.
-	if len(p.results) > 1 {
+	if len(p.results) > 1 || p.imported {
 		at, script := p.ranAt, p.script
-		gate.ask(p.tab, at, script, func() { p.tab.run(at, script, true) })
+		gate.askAgain(p.tab, at, script, func() { p.tab.run(at, script, true) })
 		return
 	}
-	gate.ask(p.tab, result.at, result.SQL, func() {
+	gate.askAgain(p.tab, result.at, result.SQL, func() {
 		if p.current() == result {
-			p.readAgain(result, nil)
+			p.runAgain(p.firstPage(result), nil)
 		}
 	})
+}
+
+func (p *resultPane) firstPage(result *statementResult) resultPage {
+	page := result.page
+	page.Offset, page.Size = 0, p.size
+	return page
 }
 
 // readAgain reads a result from its first page, and then calls then. The rows of a table
 // stay on the page they are on, as in the web client.
 func (p *resultPane) readAgain(result *statementResult, then func()) {
-	page := result.page
-	if p.tab.table == nil || result.loaded || page.Size != p.size {
-		page.Offset, page.Size = 0, p.size
+	page := p.firstPage(result)
+	if p.tab.table != nil && !result.loaded && result.page.Size == p.size {
+		page = result.page
 	}
 	p.readThen(page, then)
 }
@@ -238,7 +252,7 @@ const loadedAtOnce = 100_000
 // canLoadAll reports whether the rows that are not here can be read. It reads all of
 // them again, which would drop changes.
 func (r *statementResult) canLoadAll() bool {
-	return len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
+	return !r.Writes && len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
 }
 
 // loadAll reads every row of the result in place of a page, up to the limit when nobody

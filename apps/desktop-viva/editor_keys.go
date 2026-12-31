@@ -49,6 +49,7 @@ var editorShortcuts = map[shortcut]func(*sqlEditor){
 	{control | shift, 0, "u"}:          (*sqlEditor).toggleCase,
 	{control, gfx.KeyUp, ""}:           func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
 	{control, gfx.KeyDown, ""}:         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
+	{control, 0, "e"}:                  (*sqlEditor).explain,
 	{control | shift, 0, "f"}:          (*sqlEditor).format,
 	{control, 0, "s"}:                  (*sqlEditor).save,
 	{control, 0, "f"}:                  (*sqlEditor).openFind,

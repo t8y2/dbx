@@ -106,15 +106,20 @@ func (core *coreSession) cancelExport(id string) error {
 // always the page and all of it.
 func (view *resultGrid) scopes() []exportScope {
 	selection := &view.grid.Selection
+	var scopes []exportScope
 	switch {
 	case len(selection.Columns()) > 0:
-		return []exportScope{selectedColumns, currentPage, allResults}
+		scopes = append(scopes, selectedColumns)
 	case len(selection.Rows()) > 0:
-		return []exportScope{selectedRows, currentPage, allResults}
+		scopes = append(scopes, selectedRows)
 	case len(selection.Area()) > 0:
-		return []exportScope{selectedCells, currentPage, allResults}
+		scopes = append(scopes, selectedCells)
 	}
-	return []exportScope{currentPage, allResults}
+	scopes = append(scopes, currentPage)
+	if r := view.pane.current(); r.Writes && !r.whole() {
+		return scopes // the rows that are not here are out of reach
+	}
+	return append(scopes, allResults)
 }
 
 // whole reports whether every row of the result has been read.
@@ -200,7 +205,7 @@ func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob
 	}
 	return exportJob{
 		result: r, format: format, scope: scope, label: label, columns: r.exportColumns(scope),
-		again: scope == allResults && !r.whole(),
+		again: scope == allResults && !r.whole() && !r.Writes,
 	}
 }
 
@@ -308,21 +313,26 @@ type exports struct {
 	count   int
 }
 
+// askForFile lets the user name a file to write to, and is false when there is none.
+func (w *workspace) askForFile(options app.SaveFileOptions) (path string, ok bool) {
+	path, err := app.SaveFile(options)
+	if err != nil && !errors.Is(err, app.ErrCanceled) {
+		w.toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
+	}
+	return path, err == nil
+}
+
 // saveExport asks for a file and writes to it. Rows that are in memory are written at
 // once; running the statement again shows how far it is.
 func (p *resultPane) saveExport(job exportJob, options exportRequest) {
-	path, err := app.SaveFile(app.SaveFileOptions{
+	path, ok := p.tab.workspace.askForFile(app.SaveFileOptions{
 		SuggestedName: job.fileName(time.Now()), DefaultExtension: job.format.extension,
 		Filters: []app.FileFilter{{Name: job.format.kind, Pattern: "*." + job.format.extension}},
 	})
-	if errors.Is(err, app.ErrCanceled) {
+	if !ok {
 		return
 	}
 	toaster := &p.tab.workspace.toaster
-	if err != nil {
-		toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
-		return
-	}
 	request, core := job.request(path, options), p.tab.workspace.core
 	p.exports.count++
 	request.ID = fmt.Sprintf("viva-export-%d-%d", p.tab.id, p.exports.count)
@@ -415,7 +425,7 @@ func (p *resultPane) declareExports(r *statementResult) {
 				})
 			}
 		})
-		if !r.whole() {
+		if !r.whole() && !r.Writes {
 			ui.Wrap("All results re-executes the SQL query because only the current page is loaded. Load all rows or increase the page size to export directly from memory.").
 				FontSize(12).LineHeight(19).Color(mutedInk).MarginSides(0, 8, 8, 8)
 		}

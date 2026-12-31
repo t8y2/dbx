@@ -69,6 +69,17 @@ func (e *sqlEditor) declareBar() {
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
+		if e.tab.results.plan.loading {
+			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: "Stop explain", color: danger, background: danger.WithAlpha(0.1)}).clicked() {
+				e.tab.stopPlan()
+			}
+		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: "Explain plan (Ctrl + E)",
+			color: planInk, disabled: busy || empty}).clicked() {
+			e.explain()
+		}
+		if name := analyzes(e.tab.databaseType()); name != "" {
+			e.declareAnalyze(name, busy)
+		}
 		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: "Toggle line comment (Ctrl + /)",
 			color: mutedInk, hover: muted, disabled: busy || empty}).clicked() {
 			e.toggleComment()
@@ -117,6 +128,9 @@ func (e *sqlEditor) declareBar() {
 		}
 		if (toolButton{icon: &EditorFolderOpen, label: "Open SQL file", tip: "Open SQL file", color: openInk}).clicked() {
 			e.open()
+		}
+		if (toolButton{icon: &lucide.Download, label: "Import Result Archive", tip: "Import Result Archive", color: cyanInk}).clicked() {
+			ui.After(e.tab.workspace.openArchive)
 		}
 		ui.Spacer()
 		ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab) })

@@ -76,7 +76,11 @@ func (view *resultGrid) move(from, to int) {
 		return
 	}
 	column := order[from]
-	order = slices.Insert(slices.Delete(order, from, from+1), to, column)
+	view.reorder(slices.Insert(slices.Delete(order, from, from+1), to, column))
+}
+
+// reorder arranges all columns; the hidden ones stay hidden.
+func (view *resultGrid) reorder(order []int) {
 	shown := view.shownColumns()
 	view.order = order
 	view.arrangeColumns(slices.DeleteFunc(slices.Clone(order), func(place int) bool { return !slices.Contains(shown, place) }))

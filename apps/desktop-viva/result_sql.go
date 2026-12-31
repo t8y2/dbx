@@ -25,22 +25,26 @@ type sqlView struct {
 }
 
 func (v *sqlView) declare(label, sql string, dialect *dialect) ui.Box {
-	if v.document == nil || v.sql != sql {
-		v.fill(sql)
-	}
 	v.highlight.update(dialect, sql)
-	snapshot := &v.view.Snapshot
-	if snapshot.Style == nil {
+	return v.show(label, sql, components.CodeEditorSnapshot{
+		FontSize: 12, TabWidth: 4, Wrap: true, Style: &codeStyle, HighlightLine: v.highlight.line,
+		ScrollbarID: codeeditor.Shown,
+	})
+}
+
+// show shows text of any language with the settings that are given.
+func (v *sqlView) show(label, text string, snapshot components.CodeEditorSnapshot) ui.Box {
+	if v.document == nil || v.sql != text {
+		v.fill(text)
+	}
+	if v.view.Snapshot.Style == nil {
 		v.input.OnEvent = v.textEvent
 		v.view.Text = func(window.TextInputContext) *window.TextInput {
 			v.input.State = app.TextStateOf(v.document)
 			return &v.input
 		}
 		// A ReadOnly editor gets no text service, and with it no selection.
-		*snapshot = components.CodeEditorSnapshot{
-			FontSize: 12, TabWidth: 4, Wrap: true, Style: &codeStyle, HighlightLine: v.highlight.line,
-			ScrollbarID: codeeditor.Shown,
-		}
+		v.view.Snapshot = snapshot
 	}
 	return codeeditor.View(label, &v.view)
 }

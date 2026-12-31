@@ -192,6 +192,11 @@ func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 		view.inFull(numbersTo(set.rows()), func() { view.pane.record.openColumn(view, place) })
 	}
 	menu.Separator()
+	if view.formatKeys(place) != nil && menu.Item("Column formatter").Icon(lucide.CodeXml).Clicked() {
+		view.header.at = view.grid.HeadingRect(column)
+		view.header.at.Height = 28 // below the title, as from its button
+		view.header.format.begin(view, place)
+	}
 	menu.Sub("Highlight", func(menu *ui.MenuItems) { smallMenu(menu); view.highlightItems(menu, places) }).Icon(lucide.Highlighter)
 	menu.Separator()
 	if menu.Item("Hide This Column").Disabled(set.width() < 2).Clicked() {
@@ -207,6 +212,7 @@ func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 	if len(view.widths) > 0 && menu.Item("Clear remembered column widths").Icon(lucide.RotateCcw).Clicked() {
 		view.widths, view.measured = nil, false
 	}
+	view.freezeItems(menu, column, places)
 	menu.Separator()
 	view.changeItems(menu, false)
 	if menu.Item("Clear Selection").Icon(lucide.SquareDashed).Clicked() {

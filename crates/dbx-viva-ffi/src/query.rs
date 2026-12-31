@@ -18,6 +18,7 @@ use dbx_core::sql_error_position::encode_marker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::safety::writes;
 use crate::session::{Session, Target};
 
 /// The most rows of a statement that cannot be read page by page, the web client's
@@ -81,6 +82,8 @@ pub(crate) struct StatementRun {
     executed_sql: String,
     /// Counts the rows of the whole result; missing when it has no pages.
     count_sql: Option<String>,
+    /// It may have changed something, so it must not run again unless the user says so.
+    writes: bool,
     /// Missing for a statement after one that failed.
     pub(crate) query: Option<QueryResult>,
     pub(crate) error: Option<String>,
@@ -129,8 +132,13 @@ impl Session {
         let statements = if split.len() > 1 { split } else { vec![request.sql] };
         let mut runs = Vec::with_capacity(statements.len());
         for statement in statements {
+            let writes = writes(&statement, database_type);
+            if writes && (request.offset > 0 || request.sort.is_some()) {
+                return Err("This statement changes data. It does not run again for another page.".into());
+            }
             let (executed_sql, count_sql) = match request.page_size {
-                Some(limit) => {
+                // The next page would run the statement again, so it gives all of its rows.
+                Some(limit) if !writes => {
                     let sorted = request.sort.as_ref().map(|sort| sort.apply(&statement, database_type)).transpose()?;
                     let plan = page_plan(&statement, sorted, database_type, limit, request.offset);
                     if let Some(error) = plan.pagination_error {
@@ -138,9 +146,9 @@ impl Session {
                     }
                     (plan.sql_to_execute, plan.count_sql)
                 }
-                None => (statement.clone(), None),
+                _ => (statement.clone(), None),
             };
-            runs.push(StatementRun { sql: statement, executed_sql, count_sql, query: None, error: None });
+            runs.push(StatementRun { sql: statement, executed_sql, count_sql, writes, query: None, error: None });
         }
 
         let single = runs.len() == 1;

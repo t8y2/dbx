@@ -30,6 +30,14 @@ func (d *resultDialog) confirmDiscard(proceed func()) {
 	}
 }
 
+// confirmClose asks before results with unsaved changes are taken away.
+func (d *resultDialog) confirmClose(proceed func()) {
+	*d = resultDialog{
+		open: true, title: "Unsaved result changes", action: "Discard", proceed: proceed,
+		message: "Closing this result will discard its unsaved changes.",
+	}
+}
+
 func (d *resultDialog) confirmProduction(statements []string, proceed, refuse func()) {
 	*d = resultDialog{
 		open: true, danger: true, title: "Confirm production write", action: "Execute in production", proceed: proceed, refuse: refuse,

@@ -48,8 +48,9 @@ var _ = themed(func(pick shades) {
 		SelectedRow: pick(gfx.RGB(200, 222, 255), gfx.RGB(30, 64, 100)),
 		Reached:     pick(gfx.RGB(200, 222, 255), gfx.RGB(30, 64, 100)),
 		Marker:      pick(gfx.RGB(77, 129, 240), gfx.RGB(96, 165, 250)),
-		Thumb:       pick(gfx.RGB(181, 181, 181), gfx.RGB(78, 78, 81)),
-		Face:        gridFace, Bars: components.ScrollBarStyle{Size: 10, Inset: 3},
+		FrozenEdge:  gfx.RGB(100, 116, 139), FrozenHeader: pick(gfx.RGB(220, 225, 232), gfx.RGB(32, 32, 34)),
+		Thumb: pick(gfx.RGB(181, 181, 181), gfx.RGB(78, 78, 81)),
+		Face:  gridFace, Bars: components.ScrollBarStyle{Size: 10, Inset: 3},
 	}
 	editedFill = pick(gfx.RGBA(240, 177, 0, 0.1), gfx.RGB(94, 75, 26))
 	editedSelected = pick(gfx.RGB(225, 219, 204), gfx.RGB(76, 66, 38))
@@ -96,6 +97,7 @@ type resultGrid struct {
 	// offset is how many rows of the result come before its first here.
 	offset int
 	pane   *resultPane
+	plain  bool // to look at only: it has no context menu
 	// copied is the last copy: a paste of the same text takes its values.
 	copied struct {
 		text string
@@ -105,7 +107,11 @@ type resultGrid struct {
 	marks  highlights
 	turned transposed
 	// order is every column of the result as the user has arranged them.
-	order []int
+	order  []int
+	frozen frozenColumns
+	at     target // where the result came from
+	// formats show the values of the result's columns in another way, or are nil.
+	formats []valueFormat
 	// summed keeps the statistics of a selection while it stays.
 	summed struct {
 		statistics
@@ -119,7 +125,7 @@ type resultGrid struct {
 func (view *resultGrid) show(result queryResult) {
 	view.set = resultSet{result: result}
 	view.grid = datagrid.State{}
-	view.widths, view.measured, view.order = nil, false, nil
+	view.widths, view.measured, view.order, view.frozen = nil, false, nil, frozenColumns{}
 	view.marks, view.turned = highlights{}, transposed{}
 }
 
@@ -170,6 +176,10 @@ func (view *resultGrid) declare() ui.Box {
 		Label: "Query results", Columns: view.columns, Rows: set.rows(), Style: style,
 		Text: view.text, Look: view.look, RowLook: view.rowLook, Copy: view.copy,
 		Resize: view.resize, Fit: view.fit, PressButton: view.pressHeading, Menu: view.menu,
+		Frozen: view.frozenCount(), Move: view.dragColumn,
+	}
+	if view.plain {
+		spec.Menu = nil
 	}
 	if set.editable {
 		spec.Editable, spec.EditText, spec.Commit = set.canEdit, set.editText, set.commit
@@ -318,6 +328,11 @@ func (view *resultGrid) text(cell datagrid.Cell) string {
 			return text
 		}
 	}
+	if place := view.set.column(cell.Column); place < len(view.formats) && view.formats[place] != nil {
+		if text, ok := view.formats[place](v); ok {
+			return text
+		}
+	}
 	switch {
 	case v.kind == boolValue:
 		return strings.ToUpper(v.text)
@@ -391,6 +406,10 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 	set := &view.set
 	columns := make([]datagrid.Column, set.width())
 	view.columns = columns
+	view.formats = make([]valueFormat, len(set.result.Columns))
+	for i := range view.formats {
+		view.formats[i] = view.savedFormat(i).compile()
+	}
 	for shown := range columns {
 		column, i := &columns[shown], set.column(shown)
 		name := set.result.Columns[i]

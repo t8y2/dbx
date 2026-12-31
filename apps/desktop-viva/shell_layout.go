@@ -46,6 +46,8 @@ type layout struct {
 	LibraryFolders string `json:"libraryFolders"`
 
 	TableInfoWidth float32 `json:"tableInfoWidth"`
+
+	Chart chartLooks `json:"chart"`
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.
@@ -65,6 +67,9 @@ func (l layout) withDefaults() layout {
 		l.TabGrouping = noGrouping
 	}
 	l.TabMaxWidth = max(l.TabMaxWidth, 0)
+	if l.Chart.Unit == "" {
+		l.Chart.Unit = autoUnit
+	}
 	return l
 }
 
@@ -116,6 +121,8 @@ type panes struct {
 	sidebar, result ui.SplitterState
 	results         gfx.Rect // where the results are shown
 	resizing        bool
+	// full is the tab whose results fill the window.
+	full *queryTab
 }
 
 func (p *panes) restore(l layout) {

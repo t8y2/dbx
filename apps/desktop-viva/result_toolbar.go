@@ -14,7 +14,11 @@ import (
 // declareTabs is the first bar: a tab for the result of each statement.
 func (p *resultPane) declareTabs() {
 	ui.Row().FillWidth().Height(43).Shrink(0).PadTop(3).PadX(12).Gap(4).Items(ui.Center).Background(barFill).Children(func() {
+		p.declareRuns()
 		for i, result := range p.results {
+			if len(p.keeper.runs) > 0 && len(p.results) == 1 {
+				break // the tab of the run says it
+			}
 			if len(result.result.Columns) == 0 && result.Error == "" {
 				continue // the summary has it
 			}
@@ -22,7 +26,7 @@ func (p *resultPane) declareTabs() {
 			label := result.title(i)
 			tab := ui.ButtonBase(label).Height(22).PadX(8).Radius(6).Items(ui.Center)
 			text := ink
-			if i == p.shown {
+			if i == p.shown && p.view != explainPlan && p.view != resultChart {
 				tab, text = tab.Background(primaryInk), onPrimary
 			} else {
 				tab = tab.Hover(ui.Look{}.Background(accent))
@@ -33,10 +37,14 @@ func (p *resultPane) declareTabs() {
 				p.view = tableData
 			}
 		}
+		if len(p.keeper.runs) == 0 {
+			ui.Spacer() // the tabs of the runs take the room otherwise
+		}
+		p.declareBatch()
 		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
-			ui.Spacer()
 			p.declareColumnButtons(&current.grid)
 		}
+		p.declareWindowButtons()
 	})
 }
 
@@ -45,20 +53,36 @@ var tableRead = regexp.MustCompile(`(?i)\bfrom\s+((?:"[^"]+"|[\w$]+)(?:\s*\.\s*(
 
 // title names the result of the statement at index: the table it reads, or its number.
 func (r *statementResult) title(index int) string {
-	if table := tableRead.FindStringSubmatch(r.SQL); table != nil {
-		return strings.ReplaceAll(table[1], `"`, "")
+	if table := tableReadBy(r.SQL); table != "" {
+		return table
 	}
 	return "Result " + strconv.Itoa(index+1)
+}
+
+// tableReadBy is the first table that sql reads, or "".
+func tableReadBy(sql string) string {
+	if table := tableRead.FindStringSubmatch(sql); table != nil {
+		return strings.ReplaceAll(table[1], `"`, "")
+	}
+	return ""
 }
 
 // declareToolbar is the second bar: what of the query is shown, which rows, and what
 // can be done with them.
 func (p *resultPane) declareToolbar() {
 	current := p.current()
-	ui.Row().FillWidth().Height(32).Shrink(0).Items(ui.Center).Background(barFill).Children(func() {
+	p.compact = p.width > 0 && p.width < p.roomForLabels()
+	bar := ui.Row().FillWidth().Height(32).Shrink(0).Items(ui.Center).Background(barFill).Draw(func(d *ui.DrawContext) {
+		if p.width != d.Rect.Width {
+			p.width = d.Rect.Width
+			d.Canvas.RequestFrame()
+		}
+	})
+	bar.Children(func() {
 		ui.Row().FillHeight().PadX(8).Gap(2).Items(ui.Center).Children(func() {
 			p.viewButton(tableData, "Table Data", nil, 0, p.err != "" || current != nil && (current.hasRows() || current.Error != ""))
 			p.viewButton(runSummary, "Summary", &lucide.ListChecks, 0, len(p.results) > 0)
+			p.viewButton(resultChart, "Chart", &lucide.ChartColumn, 0, p.chart.follow(current))
 			messages := 0
 			for _, result := range p.results {
 				messages += len(result.result.Messages)
@@ -66,6 +90,8 @@ func (p *resultPane) declareToolbar() {
 			p.viewButton(runMessages, "Messages", &lucide.MessageSquareText, messages, messages > 0)
 		})
 		if p.view != tableData || current == nil || !current.hasRows() {
+			ui.Spacer()
+			ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
 			return
 		}
 		set := &current.grid.set
@@ -76,13 +102,56 @@ func (p *resultPane) declareToolbar() {
 		}
 		current.grid.declareConditions()
 		ui.Spacer()
+		ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
+		ui.Row().Width(1).FillHeight().Background(hairline)
 		ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(func() { p.declareActions(current) })
 	})
 	rule()
 }
 
+// declareOutputs is what else there is of the statement, at the right side of the bar.
+func (p *resultPane) declareOutputs() {
+	if current := p.current(); p.view == tableData && current != nil && current.hasRows() && len(current.result.Rows) > 0 {
+		if p.outputButton("Field statistics", lucide.ChartColumn, ink).Clicked() {
+			current.grid.finish()
+			p.fields.show(&current.result)
+		}
+	}
+	p.viewButton(explainPlan, "Explain Plan", &lucide.GitBranch, 0, p.plan.has())
+	if len(p.results) > 0 {
+		if p.outputButton("Save Results", lucide.Archive, faint(mutedInk, !p.archiving)).Disabled(p.archiving).Clicked() {
+			ui.After(p.saveArchive)
+		}
+	}
+}
+
+// roomForLabels is how wide the bar has to be to name all of its buttons.
+func (p *resultPane) roomForLabels() float32 {
+	current := p.current()
+	if p.view != tableData || current == nil || !current.grid.set.editable {
+		return 900
+	}
+	if current.grid.set.pending() > 0 {
+		return 1490 // for Preview SQL and the count
+	}
+	return 1400
+}
+
+// outputButton is a button of the bar that has only its icon when there is little room.
+func (p *resultPane) outputButton(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
+	if !p.compact {
+		return resultButton(label, icon, tint)
+	}
+	return ui.ButtonBase(label).Size(24, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).
+		Children(func() { ui.Icon(icon).Size(14, 14).Color(tint) })
+}
+
 func (p *resultPane) viewButton(view paneView, label string, icon *gfx.Icon, count int, enabled bool) {
-	button := ui.ButtonBase(label).Height(20).PadX(8).Gap(6).Radius(6).Items(ui.Center).Disabled(!enabled)
+	button := ui.ButtonBase(label).Height(20).PadX(8).Gap(6).Shrink(0).Radius(6).Items(ui.Center).Disabled(!enabled)
+	named := icon == nil || !p.compact
+	if !named {
+		button.PadX(5).Tooltip(label)
+	}
 	text := ink
 	if p.view == view {
 		button = button.Background(accent)
@@ -96,8 +165,10 @@ func (p *resultPane) viewButton(view paneView, label string, icon *gfx.Icon, cou
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(text)
 		}
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(text)
-		if count > 0 {
+		if named {
+			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(text)
+		}
+		if named && count > 0 {
 			ui.Text(strconv.Itoa(count)).FontSize(10).Color(mutedInk)
 		}
 	})
@@ -111,7 +182,7 @@ var rowStatuses = []rowStatus{allRows, changedRows, editedRows, newRows, deleted
 func declareRowFilter(set *resultSet) {
 	state := &set.view.choosing
 	label := set.view.status.String()
-	trigger := ui.ButtonBase("Filter rows").Height(20).Gap(6).Items(ui.Center).Children(func() {
+	trigger := ui.ButtonBase("Filter rows").Height(20).Shrink(0).Gap(6).Items(ui.Center).Children(func() {
 		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink.WithAlpha(0.7))
 		ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk)
 	})
@@ -142,6 +213,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 	if resultButton("Refresh", lucide.RefreshCcw, faint(ink, idle)).Disabled(!idle).Tooltip("Refresh (Ctrl+R)").Clicked() {
 		p.refresh()
 	}
+	p.declareTimer()
 	if !set.editable {
 		return
 	}

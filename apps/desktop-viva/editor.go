@@ -35,6 +35,7 @@ type sqlEditor struct {
 	outcome     outcome
 	target      targetBar
 	parameters  parameterDialog
+	analyze     bool // a plan runs the statement and measures it
 	safety      safetyGate
 	path        string // the file the script is saved to
 	formatting  scriptCall

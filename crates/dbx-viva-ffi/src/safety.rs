@@ -3,12 +3,15 @@
 //! It follows `continueExecute` in useSqlExecution.ts, with the classification of
 //! dbx-core. dbx-core itself only refuses writes on a read-only connection.
 
+use std::sync::LazyLock;
+
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::production_safety::targets_production_database;
 use dbx_core::query::unlock_connection_writes_core;
 use dbx_core::query_execution_sql::{SearchEngineQueryRisk, classify_search_engine_query_risk, strip_sql_comments};
 use dbx_core::sql::split_sql_statements_for_database;
 use dbx_core::sql_risk::{SqlRisk, classify_sql_risk_for_database};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,6 +25,9 @@ pub(crate) struct Script {
     #[serde(flatten)]
     target: Target,
     sql: String,
+    /// The SQL ran before. Then every write is asked about, also one that adds rows.
+    #[serde(default)]
+    again: bool,
 }
 
 #[derive(Deserialize)]
@@ -43,10 +49,34 @@ pub(crate) struct Questions {
     dangerous: bool,
 }
 
+/// The end of a SELECT that locks the rows it reads.
+static LOCKING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bfor\s+(no\s+key\s+update|key\s+share|update|share)(\s+of\s+[\w.,\s]+?)?(\s+nowait|\s+skip\s+locked)?[\s;]*$").unwrap()
+});
+
+/// EXPLAIN with its options, up to the statement it explains.
+static EXPLAIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*explain\b(\s*\([^)]*\)|\s+(analy[sz]e|verbose|extended|format\s*=\s*\w+)\b)*").unwrap()
+});
+static ANALYZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\banaly[sz]e\b").unwrap());
+
+/// Whether running a statement once more could change something once more. A lock of the
+/// rows it reads, which dbx-core takes for a write, does not count.
+pub(crate) fn writes(sql: &str, database_type: DatabaseType) -> bool {
+    let code = strip_sql_comments(sql);
+    // dbx-core knows EXPLAIN ANALYZE DELETE, but not EXPLAIN (ANALYZE) DELETE.
+    if let Some(options) = EXPLAIN.find(&code) {
+        return ANALYZE.is_match(options.as_str()) && writes(&code[options.end()..], database_type);
+    }
+    let changes = |sql: &str| !matches!(classify_sql_risk_for_database(sql, database_type), Ok(SqlRisk::ReadOnly));
+    changes(sql) && changes(&LOCKING.replace(sql.trim_end(), ""))
+}
+
 fn questions(connection: &ConnectionConfig, database: &str, sql: &str, settings: &Value, unlocked: bool) -> Questions {
     let database_type = connection.db_type;
     let confirms = settings[CONFIRM].as_bool().unwrap_or(true);
-    let mutation = !matches!(classify_sql_risk_for_database(sql, database_type), Ok(SqlRisk::ReadOnly));
+    let mutation = !matches!(classify_sql_risk_for_database(sql, database_type), Ok(SqlRisk::ReadOnly))
+        || split_sql_statements_for_database(sql, database_type).iter().any(|sql| writes(sql, database_type));
     Questions {
         blocked: if confirms && settings[BLOCK_DDL] == true { ddl(sql, database_type) } else { Vec::new() },
         // DuckDB cannot unlock such a connection; it refuses the write itself.
@@ -70,8 +100,10 @@ fn ddl(sql: &str, database_type: DatabaseType) -> Vec<String> {
     found
 }
 
-/// Whether the web client asks about sql: about every UPDATE and DELETE, also one of a
-/// single row. `is_dangerous_sql_for_database` is the laxer rule for agents.
+/// Whether to ask about sql: as the web client about every UPDATE and DELETE, also one of
+/// a single row. `is_dangerous_sql_for_database` is the laxer rule for agents. The web
+/// client looks at the first word only and lets EXPLAIN ANALYZE DELETE and a DELETE in
+/// a WITH clause pass; they change data as well and are asked about here.
 fn is_dangerous(sql: &str, database_type: DatabaseType) -> bool {
     if let Some(risk) = classify_search_engine_query_risk(sql, database_type) {
         return risk == SearchEngineQueryRisk::Dangerous;
@@ -85,9 +117,11 @@ fn is_dangerous(sql: &str, database_type: DatabaseType) -> bool {
     // The web client's split also looks into the body of a function. It takes a comment
     // mark in a string for a comment, so the statements as they run are checked too.
     strip_sql_comments(sql).split(';').any(changes)
-        || split_sql_statements_for_database(sql, database_type)
-            .iter()
-            .any(|statement| changes(&strip_sql_comments(statement)))
+        || split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
+            let code = strip_sql_comments(statement);
+            changes(&code)
+                || matches!(first_word(&code).as_str(), "WITH" | "EXPLAIN") && writes(statement, database_type)
+        })
 }
 
 fn first_word(sql: &str) -> String {
@@ -101,7 +135,11 @@ impl Session {
             let connection = configured(&state, &connection_id).await?;
             let settings = state.storage.load_editor_settings().await?.unwrap_or_default();
             let unlocked = state.write_unlock_windows.is_active(&connection_id).await;
-            Ok(questions(&connection, &database, &script.sql, &settings, unlocked))
+            let mut questions = questions(&connection, &database, &script.sql, &settings, unlocked);
+            if script.again && settings[CONFIRM].as_bool().unwrap_or(true) {
+                questions.dangerous |= writes(&script.sql, connection.db_type);
+            }
+            Ok(questions)
         })
     }
 
@@ -142,8 +180,33 @@ mod tests {
             ("/* a */ delete from t", true),
             ("SELECT 1;\n-- b\nDROP TABLE t;", true),
             ("SELECT '--'; TRUNCATE t", true),
+            ("EXPLAIN DELETE FROM t", false),
+            ("EXPLAIN (ANALYZE) DELETE FROM t", true),
+            ("WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", true),
         ] {
             assert_eq!(asked(json!({}), sql).dangerous, dangerous, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_statement_that_writes_is_not_repeated() {
+        for (sql, expected) in [
+            ("SELECT * FROM t", false),
+            ("WITH a AS (SELECT 1) SELECT * FROM a", false),
+            ("SELECT * FROM t WHERE a = 'for update'", false),
+            ("SELECT * FROM t FOR UPDATE OF t SKIP LOCKED;", false),
+            ("EXPLAIN DELETE FROM t", false),
+            ("EXPLAIN ANALYZE DELETE FROM t", true),
+            ("/* a */ EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM t", true),
+            ("EXPLAIN (FORMAT JSON) DELETE FROM t", false),
+            ("EXPLAIN (ANALYZE) SELECT * FROM t", false),
+            ("DELETE FROM t RETURNING *", true),
+            ("DELETE FROM t RETURNING * -- for update", true),
+            ("INSERT INTO t VALUES (1) RETURNING *", true),
+            ("WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", true),
+            ("SELECT nextval('s')", true),
+        ] {
+            assert_eq!(writes(sql, DatabaseType::Postgres), expected, "{sql}");
         }
     }
 
@@ -153,6 +216,7 @@ mod tests {
             (json!({"is_production": true}), "SELECT 1", false),
             (json!({"is_production": true}), "INSERT INTO t VALUES (1)", true),
             (json!({"is_production": true}), "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", true),
+            (json!({"is_production": true}), "SELECT 1; EXPLAIN (ANALYZE) DELETE FROM t", true),
             (json!({"production_databases": ["shop"]}), "CREATE TABLE t (id int)", true),
             (json!({"production_databases": ["other"]}), "INSERT INTO t VALUES (1)", false),
             (json!({}), "INSERT INTO t VALUES (1)", false),

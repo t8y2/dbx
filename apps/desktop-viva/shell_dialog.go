@@ -24,8 +24,9 @@ type dialog struct {
 	focus gfx.ID
 }
 
-// declare shows the dialog over the page, without the band when footer is nil. It reports how the user left it: with Escape
-// or a press beside it, or with the close button.
+// declare shows the dialog over the page. It reports how the user left it: with Escape
+// or a press beside it, or with the close button. footer is nil for a dialog without
+// buttons.
 func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	iconInk, titleInk := warning, ink
 	switch {
@@ -40,6 +41,9 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	dismissID := ui.ID()
 	ui.Part("close")
 	closeID := ui.ID()
+	if d.focus.IsZero() { // the keyboard has to be somewhere in the dialog
+		d.focus = closeID
+	}
 	box := ui.Dialog(ui.DialogSpec{
 		Title: d.title, Bare: true, Width: d.width, Scope: scope, DismissID: dismissID, CloseID: closeID, InitialFocusID: d.focus,
 		Backdrop: scrim, Height: d.height,

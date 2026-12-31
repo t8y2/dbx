@@ -44,6 +44,37 @@ func TestHiddenAndMovedColumnsKeepTheirChanges(t *testing.T) {
 	}
 }
 
+func TestFrozenColumnsComeFirstAndGoBack(t *testing.T) {
+	view := gridOf(t) // id, name, age, ...
+	last := len(view.set.result.Columns) - 1
+	expect := func(what string, frozen int, first ...int) {
+		t.Helper()
+		if got := view.shownColumns()[:len(first)]; view.frozenCount() != frozen || !slices.Equal(got, first) {
+			t.Fatalf("%s: %d columns of %v are frozen", what, view.frozenCount(), got)
+		}
+	}
+	view.freezeMore([]int{2})
+	expect("freezing age", 1, 2, 0, 1)
+	view.freezeMore([]int{1, 2})
+	expect("freezing name too", 2, 2, 1, 0)
+	view.unfreeze([]int{2})
+	expect("letting age go", 1, 1, 0)
+	if got := view.shownColumns()[last]; got != 2 {
+		t.Fatalf("the last column is %d", got)
+	}
+	view.unfreeze([]int{1})
+	expect("letting the last one go", 0, 0, 1, 2)
+
+	view.dragColumn(0, 1)
+	view.freezeFirst([]int{2}, view.columnsBut([]int{2}))
+	view.freezeFirst(nil, nil)
+	expect("unfreezing keeps the order of before", 0, 1, 0, 2)
+
+	prefs.FreezeFirst = true
+	defer func() { prefs.FreezeFirst = false }()
+	expect("the setting", 1, 1)
+}
+
 func TestGoToColumnFindsLettersInOrder(t *testing.T) {
 	view := &resultGrid{set: resultSet{result: queryResult{Columns: []string{"profile", "power", "id"}}}}
 	if got := view.found("po"); !slices.Equal(got, []int{1, 0}) {

@@ -76,9 +76,10 @@ type resultSource struct {
 // resultTable is the table of a result. DBX core takes it back as it gave it to
 // write to the table, with more than is read here.
 type resultTable struct {
-	Schema  string        `json:"schema"`
-	Name    string        `json:"tableName"`
-	Columns []tableColumn `json:"columns"`
+	Database string        `json:"database"`
+	Schema   string        `json:"schema"`
+	Name     string        `json:"tableName"`
+	Columns  []tableColumn `json:"columns"`
 	// PrimaryKeys are the columns that tell the rows apart.
 	PrimaryKeys []string `json:"primaryKeys"`
 	raw         json.RawMessage

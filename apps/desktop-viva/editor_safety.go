@@ -22,12 +22,14 @@ type runQuestions struct {
 	Dangerous  bool     `json:"dangerous"`
 }
 
-func (core *coreSession) questions(at target, sql string) (runQuestions, error) {
+// questions asks about SQL; again is for SQL that ran before.
+func (core *coreSession) questions(at target, sql string, again bool) (runQuestions, error) {
 	var questions runQuestions
 	err := core.call("editor.questions", struct {
 		target
-		SQL string `json:"sql"`
-	}{at, sql}, &questions)
+		SQL   string `json:"sql"`
+		Again bool   `json:"again"`
+	}{at, sql, again}, &questions)
 	return questions, err
 }
 
@@ -55,6 +57,7 @@ type safetyGate struct {
 	tab       *queryTab
 	at        target // where the answers are for
 	sql       string
+	again     bool   // it ran before
 	source    string // where the SQL is from, in words
 	questions runQuestions
 	shown     safetyQuestion
@@ -68,15 +71,26 @@ type safetyGate struct {
 }
 
 // ask calls proceed once the user has agreed to everything there is to agree to before
-// sql runs on at. Whatever runs a statement of the user, also again, goes through here.
+// sql runs on at. Whatever runs a statement of the user goes through here, or through
+// askAgain.
 func (g *safetyGate) ask(tab *queryTab, at target, sql string, proceed func()) {
-	*g = safetyGate{asking: true, tab: tab, at: at, sql: sql, source: "SQL editor", proceed: proceed}
+	g.begin(tab, at, sql, false, proceed)
+}
+
+// askAgain is ask for SQL that ran before. The user did not write it for this, so it asks
+// about every write, also one the editor runs without a question.
+func (g *safetyGate) askAgain(tab *queryTab, at target, sql string, proceed func()) {
+	g.begin(tab, at, sql, true, proceed)
+}
+
+func (g *safetyGate) begin(tab *queryTab, at target, sql string, again bool, proceed func()) {
+	*g = safetyGate{asking: true, tab: tab, at: at, sql: sql, again: again, source: "SQL editor", proceed: proceed}
 	if tab.table != nil {
 		g.source = "Structure editor"
 	}
 	w := tab.workspace
 	w.background.run(func() func() {
-		questions, err := w.core.questions(at, sql)
+		questions, err := w.core.questions(at, sql, again)
 		return func() {
 			switch {
 			case err != nil:
@@ -105,7 +119,7 @@ func (g *safetyGate) next() {
 		g.shown = dangerQuestion
 	default:
 		g.asking = false
-		g.tab.editor.focus = true
+		g.tab.editor.focus = !g.again || g.tab.editor.focus
 		g.proceed()
 	}
 }
@@ -220,7 +234,7 @@ func (g *safetyGate) declare() {
 			w.settings.section = editorSettings
 			ui.After(w.openSettings)
 		} else {
-			g.tab.editor.focus = true
+			g.tab.editor.focus = !g.again || g.tab.editor.focus
 		}
 	}
 }

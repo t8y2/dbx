@@ -32,6 +32,12 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | What a table is made of, beside its rows | `table_info*.go`, `table_ddl.go` | `table.overview`, `tree.*` |
 | Changing a table | `table_structure*.go` | `table.structure`, `table.planChange`, `table.alter` in `table_structure.rs` |
 | Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |
+| Explain plan | `result_plan.go`, `result_plan_*.go` | `explain.*` in `explain.rs` |
+| Chart of a result | `result_chart.go`, `result_chart_data.go`; drawn by Viva's `ui/plot` | |
+| Saved results (`.dbxresults`, as the web client writes them) | `result_archive.go`, `result_msgpack.go` | |
+| Auto refresh, field statistics, comparing results | `result_refresh.go`, `result_fields.go`, `result_compare.go` | |
+| Results of earlier runs, full window | `result_keep.go` | |
+| Frozen columns, column formatter | `result_freeze.go`, `result_format.go`, `result_format_dialog.go` | `formats.*` in `formats.rs` |
 | Exporting | `result_export.go`, `result_export_options.go` | `export.*` in `export.rs` |
 
 - `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
@@ -47,6 +53,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
 - A cell of the grid is not a cell of the result once rows are sorted or filtered or columns hidden or moved. `resultSet.place` and `resultSet.column` translate; drafts are kept by the place in the result.
 - A result keeps the `target` it was read from. Reading, counting and saving use that one and not the tab's, which the user can change while the result is shown.
+- A statement that writes, such as `DELETE … RETURNING *`, gives a result as a SELECT does. `query.run` marks it with `writes`, sends it as it is written and returns all of its rows, so it has no pages to read. Nothing runs it again but Refresh, which asks: go through `resultPane.readThen` to read a result again, and through `safetyGate.askAgain` to run SQL once more. The core refuses to run it for another page, a sort or an export.
+- `explain.rs` reads the plans of PostgreSQL, MySQL, GoldenDB, openGauss, QuestDB, Doris and OceanBase for Oracle. dbx-core only writes the EXPLAIN; the readers follow `explainPlan.ts`. `EXPLAIN ANALYZE` is refused for a statement that writes and runs in a read-only transaction that is rolled back.
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
 - `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.

@@ -133,6 +133,59 @@ func TestRefreshRunsTheWholeScriptAgain(t *testing.T) {
 	}
 }
 
+func TestAStatementThatWritesRunsAgainOnlyWhenAsked(t *testing.T) {
+	writes := strings.Replace(strings.Replace(peopleReply, `"countSql"`, `"writes":true,"unused"`, 1), `"rows"`, `"truncated":true,"rows"`, 1)
+	core := &recordedCore{replies: map[string]string{
+		"query.run": writes, "query.describe": peopleSource, "editor.questions": `{"dangerous":true}`,
+	}}
+	w := testWorkspace()
+	w.core = core.session(t)
+	const sql = "delete from people returning *"
+	tab := w.openQuery("", target{ConnectionID: "a", Database: "shop"}, sql)
+	tab.execute(sql)
+	w.settle()
+	pane := &tab.results
+	result := pane.current()
+	result.counted = false // as with more rows than fit in a page
+	if result.grid.set.editable || slices.Contains(result.grid.scopes(), allResults) || pane.newExport(exportFormats[0], allResults).again {
+		t.Error("a save or an export would run the statement again")
+	}
+	core.calls = nil
+	pane.sort(&columnSort{column: 1})
+	pane.sort(nil)
+	pane.goTo(2)
+	pane.goToLast()
+	pane.resize(2)
+	pane.count(nil)
+	pane.loadAll()
+	pane.save()
+	pane.rollback()
+	w.settle()
+	if len(core.calls) != 0 {
+		t.Errorf("reading its result called %v", core.calls)
+	}
+	asked := func(what string, times int) {
+		t.Helper()
+		w.settle()
+		// The sidebar may ask which connections are open meanwhile.
+		core.calls = slices.DeleteFunc(core.calls, func(call recordedCall) bool { return call.method == "connections.open" })
+		if len(core.calls) != times || times > 0 && core.calls[0].method != "editor.questions" {
+			t.Errorf("%s called %v", what, core.calls)
+		}
+		core.calls = nil
+	}
+	pane.refresh()
+	asked("a refresh", 1)
+	if gate := &tab.editor.safety; gate.shown != dangerQuestion {
+		t.Errorf("a refresh shows question %d", gate.shown)
+	}
+	w.duplicateTab(tab)
+	asked("a duplicate", 0)
+	w.closeTabs([]tabPage{tab})
+	w.reopenClosedTab()
+	asked("opening the tab again", 0)
+}
+
 func TestAFailedSaveKeepsTheDrafts(t *testing.T) {
 	core := &recordedCore{replies: map[string]string{
 		"query.run": peopleReply, "query.describe": peopleSource, "grid.save": `null,"error":"duplicate key"`,

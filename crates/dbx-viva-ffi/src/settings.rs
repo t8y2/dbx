@@ -1,6 +1,6 @@
 //! The settings the interface shares with the other DBX clients.
 
-use dbx_core::persistence::storage::{AppAppearanceSettings, AppAppearanceSettingsPatch};
+use dbx_core::persistence::storage::{AppAppearanceSettings, AppAppearanceSettingsPatch, Storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
@@ -36,6 +36,17 @@ pub(crate) struct PreferencesPatch {
 /// Two changes at once must not undo each other.
 pub(crate) static EDITOR_SETTINGS: Mutex<()> = Mutex::const_new(());
 
+pub(crate) async fn change_editor_settings(
+    storage: &Storage,
+    change: impl FnOnce(&mut Map<String, Value>),
+) -> Result<(), String> {
+    let _guard = EDITOR_SETTINGS.lock().await;
+    let stored = storage.load_editor_settings().await?;
+    let mut settings = stored.and_then(|settings| settings.as_object().cloned()).unwrap_or_else(first_settings);
+    change(&mut settings);
+    storage.save_editor_settings(&Value::Object(settings)).await
+}
+
 impl Session {
     pub(crate) fn appearance(&self) -> Result<AppAppearanceSettings, String> {
         self.run(|state| async move { state.storage.load_app_appearance_settings().await })
@@ -59,12 +70,7 @@ impl Session {
     pub(crate) fn update_preferences(&self, patch: PreferencesPatch) -> Result<(), String> {
         self.run(move |state| async move {
             if !patch.editor.is_empty() {
-                let _guard = EDITOR_SETTINGS.lock().await;
-                let stored = state.storage.load_editor_settings().await?;
-                let mut settings =
-                    stored.and_then(|settings| settings.as_object().cloned()).unwrap_or_else(first_settings);
-                settings.extend(patch.editor);
-                state.storage.save_editor_settings(&Value::Object(settings)).await?;
+                change_editor_settings(&state.storage, |settings| settings.extend(patch.editor)).await?;
             }
             if let Some(limit) = patch.history_retention {
                 dbx_core::history::validate_history_retention_limit(limit)?;

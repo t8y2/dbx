@@ -108,19 +108,29 @@ func (e *sqlEditor) runCurrent() {
 		e.runAll()
 		return
 	}
-	sql, start := e.selected()
-	if sql == "" {
-		found, ok := e.statement()
-		if !ok {
-			e.tab.workspace.toaster.Show("There is no executable statement at the cursor.", "", ui.ToastDefault)
-			return
-		}
-		sql, start = e.text()[found.Start:found.End], found.Start
-		if whole := strings.TrimSpace(e.text()); strings.TrimSpace(strings.TrimSuffix(whole, ";")) == sql {
-			sql = whole
-		}
+	sql, start, ok := e.current()
+	if !ok {
+		e.tab.workspace.toaster.Show("There is no executable statement at the cursor.", "", ui.ToastDefault)
+		return
 	}
 	e.run(sql, start)
+}
+
+// current is the selection, and otherwise the statement at the caret, if there is one.
+func (e *sqlEditor) current() (sql string, start int, ok bool) {
+	sql, start = e.selected()
+	if sql != "" {
+		return sql, start, true
+	}
+	found, ok := e.statement()
+	if !ok {
+		return "", 0, false
+	}
+	sql = e.text()[found.Start:found.End]
+	if whole := strings.TrimSpace(e.text()); strings.TrimSpace(strings.TrimSuffix(whole, ";")) == sql {
+		sql = whole
+	}
+	return sql, found.Start, true
 }
 
 // runAll runs the selection, and otherwise the whole script.

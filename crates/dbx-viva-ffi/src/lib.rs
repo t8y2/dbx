@@ -3,7 +3,9 @@
 mod bundles;
 mod connections;
 mod editor;
+mod explain;
 mod export;
+mod formats;
 mod groups;
 mod history;
 mod library;

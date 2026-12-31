@@ -45,6 +45,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		}
 		item(menu, run, EditorPlay, control, "enter", !empty && !busy, e.runCurrent)
 		item(menu, layOut, EditorAlignLeft, control|shift, "f", !empty, e.format)
+		item(menu, "Explain plan", lucide.GitBranch, control, "e", !empty && !busy, e.explain)
 		item(menu, "Undo", EditorUndo2, control, "z", e.doc().CanUndo(), func() { e.doc().Undo() })
 		item(menu, "Redo", EditorRedo2, control|shift, "z", e.doc().CanRedo(), func() { e.doc().Redo() })
 		item(menu, "Copy selection", lucide.Copy, control, "c", selected, func() { e.copySpan(selection) })

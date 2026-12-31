@@ -18,8 +18,10 @@ sqlite-bundled = ["dbx-core/sqlite-bundled"]
 aes-gcm = "0.10"
 base64 = "0.22"
 chrono = "0.4"
+chrono-tz = "0.10"
 dbx-core = { path = "../dbx-core", default-features = false }
 getrandom = "0.3"
+iana-time-zone = "0.1"
 pbkdf2 = "0.12"
 regex = "1"
 rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }

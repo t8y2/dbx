@@ -109,6 +109,8 @@ describe("JOIN clause completion", () => {
             { name: "BillNo", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(50)" },
             { name: "HzID", table: "pf_phlrhz", schema: "dbo", dataType: "int", isPrimaryKey: true },
             { name: "MismatchCol", table: "pf_phlrhz", schema: "dbo", dataType: "varchar(50)" },
+            { name: "id", table: "pf_phlrhz", schema: "dbo", dataType: "int", isPrimaryKey: true },
+            { name: "owner_id", table: "pf_phlrhz", schema: "dbo", dataType: "int" },
           ],
         ],
         [
@@ -124,8 +126,14 @@ describe("JOIN clause completion", () => {
     });
 
     const billNoPairIndex = items.findIndex((item) => item.label === "a.BillNo = b.BillNo");
+    const idColumnIndex = items.findIndex((item) => item.type === "column" && item.label === "a.id");
+    const ownerIdColumnIndex = items.findIndex((item) => item.type === "column" && item.label === "a.owner_id");
+    const addressColumnIndex = items.findIndex((item) => item.type === "column" && item.label === "a.Address");
     const firstColumnIndex = items.findIndex((item) => item.type === "column");
     expect(billNoPairIndex).toBeGreaterThanOrEqual(0);
+    expect(idColumnIndex).toBeGreaterThan(billNoPairIndex);
+    expect(ownerIdColumnIndex).toBeGreaterThan(billNoPairIndex);
+    expect(ownerIdColumnIndex).toBeLessThan(addressColumnIndex);
     expect(firstColumnIndex).toBeGreaterThan(billNoPairIndex);
     expect(items.some((item) => item.label === "a.MismatchCol = b.MismatchCol")).toBe(false);
   });

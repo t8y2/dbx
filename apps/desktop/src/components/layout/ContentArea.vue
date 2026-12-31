@@ -14,6 +14,7 @@ import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
 import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
+import { canCompareQueryTab } from "@/lib/query/queryTabComparison";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
@@ -865,6 +866,8 @@ const allResultExportSheets = computed(() => {
     result: activeEffectiveDatabaseType.value === "neo4j" ? projectNeo4jNodeResult(item.result) : item.result,
     sql: item.index === props.activeTab.activeResultIndex ? queryResultExecutionSql(props.activeTab) : queryResultSqlWithPreamble(item.result),
     captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result),
+    captureSqlReader: isBatchResultIncomplete(item.result, props.activeTab) ? () => queryStore.captureTabResultForExport(tabId, item.result) : undefined,
+    resolveInsertMetadata: () => queryStore.resolveResultMetadataForBatch(tabId, item.result),
   }));
 });
 
@@ -872,6 +875,13 @@ type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
 const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const QueryTabComparisonDialog = defineAsyncComponent(() => import("@/components/layout/QueryTabComparisonDialog.vue"));
+const queryComparisonOpen = ref(false);
+
+function openQueryComparison() {
+  dataGridViewOptionsOpen.value = false;
+  queryComparisonOpen.value = true;
+}
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
   set: (open) => {
@@ -885,6 +895,7 @@ function compareSelectedResults(items: ResultSetItem[]) {
 
 watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
   comparisonOpen.value = false;
+  queryComparisonOpen.value = false;
 });
 watch(
   () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
@@ -1300,10 +1311,13 @@ function setRedisResultViewMode(mode: RedisResultViewMode) {
 }
 
 function selectOutputView(tabId: string, view: TabOutputView) {
-  queryStore.updateTabUiState(tabId, {
-    activeOutputView: view,
-    autoSwitchedToMessagesDuringExecution: false,
-  });
+  const tab = props.activeTab;
+  if (tab.id === tabId && (tab.isExecuting || tab.resultOutput)) {
+    const output = (tab.resultOutput ??= {});
+    output.selectedViewWhileRunning = tab.isExecuting ? view : undefined;
+    output.autoSwitchedToMessages = false;
+  }
+  queryStore.updateTabUiState(tabId, { activeOutputView: view });
   emit("update:activeOutputView", tabId, view);
 }
 
@@ -1666,14 +1680,23 @@ watch(
   },
 );
 
+const singleOutputStatement = computed(() => props.activeTab.resultOutput?.statementCount === 1 && (props.activeTab.batchSqlExecution?.total ?? 1) === 1);
 watch(
   () => liveResultMessages.value?.length ?? 0,
   (count, previousCount) => {
-    if (count > 0 && !previousCount && props.activeTab.isExecuting && !props.editorOnly && !hasTabularResult.value && (props.activeOutputView === "result" || props.activeOutputView === "summary")) {
-      queryStore.updateTabUiState(props.activeTab.id, {
-        activeOutputView: "messages",
-        autoSwitchedToMessagesDuringExecution: true,
-      });
+    if (
+      count > 0 &&
+      !previousCount &&
+      (!singleOutputStatement.value || settingsStore.editorSettings.nonTabularOutput !== "summary") &&
+      !props.activeTab.resultOutput?.selectedViewWhileRunning &&
+      props.activeTab.isExecuting &&
+      !props.editorOnly &&
+      !hasTabularResult.value &&
+      (props.activeOutputView === "result" || props.activeOutputView === "summary")
+    ) {
+      const output = (props.activeTab.resultOutput ??= {});
+      output.autoSwitchedToMessages = true;
+      queryStore.updateTabUiState(props.activeTab.id, { activeOutputView: "messages" });
       emit("update:activeOutputView", props.activeTab.id, "messages");
     }
   },
@@ -1701,9 +1724,9 @@ watch(
       emit("update:activeOutputView", props.activeTab.id, "result");
       return;
     }
-    if (hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
+    if (!props.activeTab.resultOutput?.selectedViewWhileRunning && hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
-      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result) : "summary");
+      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, singleOutputStatement.value ? settingsStore.editorSettings.nonTabularOutput : undefined) : "summary");
       return;
     }
   },
@@ -2371,7 +2394,7 @@ async function selectResultRun(runId: string) {
     if (tab.activeResultRunId === activeResultRunId && tab.resultViewGeneration === resultViewGeneration && !tab.isExecuting && tab.resultRuns?.some((run) => run.id === runId)) toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
-  emit("update:activeOutputView", props.activeTab.id, "result");
+  emit("update:activeOutputView", tab.id, tab.resultOutput?.selectedViewWhileRunning ?? "result");
   return true;
 }
 
@@ -3140,6 +3163,7 @@ defineExpose({
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
                     </div>
+                    <Button v-if="canCompareQueryTab(activeTab) && queryStore.tabs.some((tab) => tab.id !== activeTab.id && canCompareQueryTab(tab))" variant="ghost" size="sm" class="w-full justify-start text-xs" @click="openQueryComparison">{{ t("tabs.compareQueryTabs") }}</Button>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
                         <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -4749,6 +4773,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <QueryTabComparisonDialog v-if="queryComparisonOpen" v-model:open="queryComparisonOpen" :tab="activeTab" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

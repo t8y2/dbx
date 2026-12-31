@@ -8,6 +8,7 @@ import { type QueryCompletionItem, type BatchColumnSelectionActionItem } from ".
 import type { CompletionMetadataScope } from "./queryEditorTypes";
 import { completionMatchRanges } from "@/lib/common/completionMatch";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
+import { isExplicitlyQuotedSqlIdentifier } from "@/lib/sql/sqlIdentifier";
 import {
   buildSnippetItems,
   buildSqlCompletionItemsFromContext,
@@ -1601,7 +1602,22 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
     }
     // 本地 DDL 和缓存可能同时包含多个 schema，显式限定后只展示对应的表
-    if (!schema || !context?.suggestTables || !context.qualifier) return merged;
+    if (!schema || !context?.suggestTables) return merged;
+    if (!context.qualifier) {
+      // Oracle 全局搜索会同时返回多个所有者。只在当前模式就是连接默认模式时收起同名项，保留其他模式独有的表。
+      if (!props.connectionId || !isOracleCompletionDatabase(props.databaseType)) return merged;
+      const quotedSchema = isExplicitlyQuotedSqlIdentifier(schema);
+      const sameOwner = (name?: string, quoted?: boolean) => !!name && localSchemaNameMatches(name, quoted || isExplicitlyQuotedSqlIdentifier(name), schema, quotedSchema);
+      if (!sameOwner(connectionStore.getConfig(props.connectionId)?.default_schema)) return merged;
+      // 全局候选在合并前已截取一页，其他模式可能占满整页。此时仅补读当前模式的本地索引。
+      const scoped = tables.length >= MAX_COMPLETION_TABLES && props.database != null ? connectionStore.lookupLocalCompletionTables(props.connectionId, props.database, context.prefix, MAX_COMPLETION_TABLES, schema, props.catalog) : [];
+      const candidates = scoped.length ? mergeCompletionTables(scoped, merged) : merged;
+      // 目录返回实际拼写，不携带引号标记。若存在完全匹配的所有者，同名表不能再按大小写折叠。
+      const exact = new Set(candidates.filter((table) => table.schema === schema).map((table) => table.name));
+      const inDefaultSchema = (table: SqlCompletionTable & { schemaQuoted?: boolean }) => (exact.has(table.name) ? table.schema === schema : sameOwner(table.schema, table.schemaQuoted));
+      const owned = new Set(candidates.filter(inDefaultSchema).map((table) => table.name));
+      return candidates.filter((table) => !table.schema || !owned.has(table.name) || inDefaultSchema(table));
+    }
     const quoted = context.qualifierQuoted;
     return merged.filter((table) => !table.schema || localSchemaNameMatches(table.schema, false, schema, quoted?.[quoted.length - 1]));
   }

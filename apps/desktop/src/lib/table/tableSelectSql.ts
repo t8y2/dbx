@@ -222,7 +222,9 @@ export function tdengineTablePrefix({ database, schema, quoteIdentifiers }: Pick
   return `${quoted}.`;
 }
 
-export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "databaseType" | "driverProfile" | "identifierQuote" | "schema" | "tableName" | "catalog" | "database" | "includeDatabaseName" | "quoteIdentifiers" | "quoteFoldingDatabaseType"> & { defaultSchema?: string }): string {
+export function qualifiedTableName(
+  options: Pick<BuildTableSelectSqlOptions, "databaseType" | "driverProfile" | "identifierQuote" | "schema" | "tableName" | "catalog" | "database" | "includeDatabaseName" | "quoteIdentifiers" | "quoteFoldingDatabaseType"> & { defaultSchema?: string; includeInternalCatalog?: boolean },
+): string {
   const { databaseType, driverProfile, identifierQuote, schema, tableName, catalog, database, includeDatabaseName, quoteIdentifiers, defaultSchema, quoteFoldingDatabaseType } = options;
   const unquotedType = quoteFoldingDatabaseType ?? databaseType;
   const quoteTable = (name: string) => (quoteIdentifiers === false ? quoteTableIdentifierIfNeeded(unquotedType, name, identifierQuote) : quoteTableIdentifier(databaseType, name));
@@ -236,7 +238,7 @@ export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "da
   }
   // Doris / StarRocks multi-catalog: address external-catalog tables with the
   // 3-part `catalog.database.table` form, which the engines accept directly.
-  if (catalog && catalog !== "internal" && (databaseType === "doris" || databaseType === "starrocks")) {
+  if (catalog && (catalog !== "internal" || options.includeInternalCatalog) && (databaseType === "doris" || databaseType === "starrocks")) {
     const quotedCatalog = quoteTable(catalog);
     const quotedTable = quoteTable(tableName);
     // Doris/StarRocks have no separate schema concept; the database under the
@@ -336,6 +338,18 @@ export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "da
     return `${quoteTable(trimmedDatabase)}.${quoteTable(tableName)}`;
   }
   return quoteTable(tableName);
+}
+
+/** A standalone statement can replay in another database only if the name carries the database. */
+export function databaseQualifiedTableName(options: Parameters<typeof qualifiedTableName>[0]): string | undefined {
+  const { databaseType, database, schema } = options;
+  if (!databaseType || !database?.trim() || database !== database.trim()) return undefined;
+  if (!DATABASE_QUALIFIED_TABLE_TYPES.has(databaseType) && !(DATABASE_SCHEMA_PREFIXED_TABLE_TYPES.has(databaseType) && schema?.trim())) return undefined;
+  // Without an external catalog, DBX resolves Doris-family metadata in the built-in catalog.
+  // Include it explicitly so a script replayed from an external catalog still reaches that table.
+  const defaultCatalog = databaseType === "doris" ? "internal" : databaseType === "starrocks" ? "default_catalog" : undefined;
+  const catalog = options.catalog ?? defaultCatalog;
+  return qualifiedTableName({ ...options, catalog, schema: defaultCatalog ? undefined : schema, includeDatabaseName: true, includeInternalCatalog: true });
 }
 
 interface SqlCteVisibility {

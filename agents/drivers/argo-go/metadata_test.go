@@ -833,3 +833,37 @@ func TestArgoSingleTableCommentUsesCatalogOnlyForMissingRemarks(t *testing.T) {
 		})
 	}
 }
+
+func TestArgoTableCommentUsesExactCatalogWhenGetTablesOmitsTheTable(t *testing.T) {
+	for _, unsupported := range []bool{false, true} {
+		name := "missing table"
+		if unsupported {
+			name = "unsupported metadata"
+		}
+		t.Run(name, func(t *testing.T) {
+			behavior := &scriptedBehavior{
+				getTables: func(_ context.Context, schema, table string, _ []string) (gohive.MetadataResult, error) {
+					if schema != "analytics" || table != "events" {
+						t.Fatalf("unexpected table metadata query for %q.%q", schema, table)
+					}
+					if unsupported {
+						return gohive.MetadataResult{}, errors.New("metadata unsupported")
+					}
+					return metadataResult([]string{"TABLE_NAME", "REMARKS"}, []driver.Value{"events_archive", "old records"}), nil
+				},
+				query: func(ctx context.Context, sql string) (driver.Rows, error) {
+					if sql != "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics' AND table_name = 'events'" {
+						t.Fatalf("unexpected catalog query: %q", sql)
+					}
+					return newScriptedRows(ctx, []string{"table_name", "commentstring"}, []string{"STRING", "STRING"}, [][]driver.Value{{"events", "事件表"}}), nil
+				},
+			}
+			server := newScriptedServer(t, behavior)
+			defer server.disconnect()
+			got, err := server.getTableComment("analytics", "events")
+			if err != nil || got == nil || *got != "事件表" {
+				t.Fatalf("expected catalog comment, got %v (%v)", got, err)
+			}
+		})
+	}
+}

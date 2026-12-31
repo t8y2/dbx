@@ -707,24 +707,31 @@ func (server *server) getTableComment(schema, table string) (*string, error) {
 	metadataResult, err := server.hiveMetadata(func(ctx context.Context, provider gohive.MetadataProvider) (gohive.MetadataResult, error) {
 		return provider.GetHiveTables(ctx, schema, table, nil)
 	})
-	if err != nil {
-		tables, listErr := server.listTables(schema, metadataListConstraints{Filter: table})
-		if listErr != nil {
-			return nil, fmt.Errorf("HiveServer2 table comment metadata failed (%v); table listing fallback failed: %w", err, listErr)
-		}
-		for _, candidate := range tables {
-			if strings.EqualFold(candidate.Name, table) {
-				return candidate.Comment, nil
+	candidate := tableInfo{Name: table}
+	if err == nil {
+		rows := newHiveMetadataRows(metadataResult)
+		for _, row := range rows.rows {
+			name := metadataString(rows.value(row, "TABLE_NAME"))
+			if strings.EqualFold(name, table) {
+				candidate = tableInfo{Name: name, Comment: rows.tableComment(row)}
+				break
 			}
 		}
-		return nil, nil
 	}
-	rows := newHiveMetadataRows(metadataResult)
-	for _, row := range rows.rows {
-		name := metadataString(rows.value(row, "TABLE_NAME"))
-		if strings.EqualFold(name, table) {
-			candidate := tableInfo{Name: name, Comment: rows.tableComment(row)}
-			return server.fillTableComments(schema, []tableInfo{candidate})[0].Comment, nil
+	// Table details know the target name. Query it directly even when
+	// GetTables omits the row or SHOW would stop before reaching it.
+	comment := server.fillTableComments(schema, []tableInfo{candidate})[0].Comment
+	if comment != nil || err == nil {
+		return comment, nil
+	}
+
+	tables, listErr := server.listTables(schema, metadataListConstraints{Filter: table})
+	if listErr != nil {
+		return nil, fmt.Errorf("HiveServer2 table comment metadata failed (%v); table listing fallback failed: %w", err, listErr)
+	}
+	for _, candidate := range tables {
+		if strings.EqualFold(candidate.Name, table) {
+			return candidate.Comment, nil
 		}
 	}
 	return nil, nil

@@ -1712,49 +1712,64 @@ async fn execute_query_server_cursor_reports_cursor_unsupported_at_snapshot_cap_
 
     let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
     // Snapshot row cap = 6 (smaller than table's 12 rows), cursor cap = 2, short TTL = 80ms for real expiry test.
-    let cursors = dbx_mcp::QueryCursorStore::with_limits(
-        std::time::Duration::from_millis(80),
-        2,
-        6,
-        1024 * 1024,
-        4 * 1024 * 1024,
-    );
-    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false).with_cursor_store(cursors);
-    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
-    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
-    let client = ().serve(client_transport).await.expect("initialize client");
+    let start_server = async |idle_ttl| {
+        let cursors = dbx_mcp::QueryCursorStore::with_limits(idle_ttl, 2, 6, 1024 * 1024, 4 * 1024 * 1024);
+        let server =
+            DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false).with_cursor_store(cursors);
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+        let client = ().serve(client_transport).await.expect("initialize client");
+        (client, server_task)
+    };
 
-    let call = |args: Value| {
-        let peer = client.peer().clone();
-        async move {
-            peer.call_tool(
+    type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
+    let call = async |client: &Client, args: Value| {
+        client
+            .peer()
+            .call_tool(
                 CallToolRequestParams::new("dbx_execute_query")
                     .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
             )
             .await
             .expect("call dbx_execute_query")
-        }
+    };
+    let open_cursor = async |client: &Client| {
+        let page =
+            call(client, json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 })).await;
+        assert_ne!(page.is_error, Some(true), "{:?}", page.content);
+        page.structured_content.unwrap()["next_cursor"].as_str().unwrap().to_string()
     };
 
+    // 创建游标时先清理过期项再按容量淘汰，分页和淘汰不应受过期测试的短时限影响。
+    let (client, server_task) = start_server(dbx_mcp::cursor::CURSOR_IDLE_TTL).await;
+
     // 1. Snapshot row cap hit (6 of 12 rows buffered): Page 1 yields cursor, Page 2 exhausts buffer and reports cursor_unsupported=true.
-    let p1 = call(json!({
-        "connection_name": "capped-db",
-        "sql": "SELECT n FROM nums ORDER BY n",
-        "max_rows": 4
-    }))
+    let p1 = call(
+        &client,
+        json!({
+            "connection_name": "capped-db",
+            "sql": "SELECT n FROM nums ORDER BY n",
+            "max_rows": 4
+        }),
+    )
     .await;
+    assert_ne!(p1.is_error, Some(true), "{:?}", p1.content);
     let s1 = p1.structured_content.as_ref().unwrap();
     assert_eq!(s1["rows_scanned"], json!(6));
     assert_eq!(s1["has_more"], json!(true));
     assert!(s1.get("cursor_unsupported").is_none());
     let c1 = s1["next_cursor"].as_str().unwrap().to_string();
 
-    let p2 = call(json!({
-        "connection_name": "capped-db",
-        "cursor": c1,
-        "max_rows": 4
-    }))
+    let p2 = call(
+        &client,
+        json!({
+            "connection_name": "capped-db",
+            "cursor": c1,
+            "max_rows": 4
+        }),
+    )
     .await;
+    assert_ne!(p2.is_error, Some(true), "{:?}", p2.content);
     let s2 = p2.structured_content.as_ref().unwrap();
     assert_eq!(s2["result"]["rows"], json!([[5], [6]]));
     assert_eq!(s2["has_more"], json!(true));
@@ -1762,38 +1777,26 @@ async fn execute_query_server_cursor_reports_cursor_unsupported_at_snapshot_cap_
     assert!(s2.get("next_cursor").is_none());
 
     // 2. Cursor-count cap (max=2) evicts oldest cleanly on live SQLite.
-    let cur_a = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
-        .await
-        .structured_content
-        .unwrap()["next_cursor"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let _cur_b = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
-        .await
-        .structured_content
-        .unwrap()["next_cursor"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let cur_c = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
-        .await
-        .structured_content
-        .unwrap()["next_cursor"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let evicted = call(json!({ "connection_name": "capped-db", "cursor": cur_a })).await;
+    let cur_a = open_cursor(&client).await;
+    let cur_b = open_cursor(&client).await;
+    let cur_c = open_cursor(&client).await;
+    let evicted = call(&client, json!({ "connection_name": "capped-db", "cursor": cur_a })).await;
     assert_eq!(evicted.is_error, Some(true));
     assert!(evicted.content[0].as_text().unwrap().text.contains("CURSOR_NOT_FOUND"));
+    for cursor in [cur_b, cur_c] {
+        let retained = call(&client, json!({ "connection_name": "capped-db", "cursor": cursor })).await;
+        assert_ne!(retained.is_error, Some(true), "{:?}", retained.content);
+        assert_eq!(retained.structured_content.unwrap()["result"]["rows"].as_array().unwrap().len(), 4);
+    }
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
 
     // 3. Real TTL expiry returns CURSOR_EXPIRED.
+    let (client, server_task) = start_server(std::time::Duration::from_millis(80)).await;
+    let cursor = open_cursor(&client).await;
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    let expired_res = call(json!({
-        "connection_name": "capped-db",
-        "cursor": cur_c
-    }))
-    .await;
+    let expired_res = call(&client, json!({ "connection_name": "capped-db", "cursor": cursor })).await;
     assert_eq!(expired_res.is_error, Some(true));
     assert!(expired_res.content[0].as_text().unwrap().text.contains("CURSOR_EXPIRED"));
 

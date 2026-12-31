@@ -180,13 +180,10 @@ watch(targetNamespaces, () => {
   if (props.open) resetTargetNamespace();
 });
 
-watch(
-  [() => props.preview, () => props.open, () => props.mode, () => props.targetConnectionId, () => props.sourceConnectionId, () => props.currentNamespace],
-  () => {
-    previewDiffOpen.value = false;
-    selectedPreviewDiff.value = null;
-  },
-);
+watch([() => props.preview, () => props.open, () => props.mode, () => props.targetConnectionId, () => props.sourceConnectionId, () => props.currentNamespace], () => {
+  previewDiffOpen.value = false;
+  selectedPreviewDiff.value = null;
+});
 </script>
 
 <template>

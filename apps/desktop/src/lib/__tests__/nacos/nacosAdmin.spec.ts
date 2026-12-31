@@ -516,3 +516,15 @@ describe("buildNacosMergeDraft", () => {
     expect(buildNacosMergeDraft(before, rows, new Set([0]))).toBe("keep\n\nend");
   });
 });
+
+it.each([
+  ["before\rnext\nend", "after\nnext\nend", [0], "after\rnext\nend"],
+  ["a\rb\r", "a\nmore\nb", [1], "a\rmore\rb\r"],
+  ["a\n", "", [0], ""],
+  ["", "only", [0], "only"],
+  ["\nkeep\n", "keep", [0], "keep\n"],
+  ["a\nkeep\n", "a\n\nkeep", [1], "a\n\nkeep\n"],
+] as const)("merges Nacos lines without turning padding into data: %j", (before, after, indexes, expected) => {
+  const rows = buildNacosSideBySideDiff(before, after);
+  expect(buildNacosMergeDraft(before, rows, new Set<number>(indexes))).toBe(expected);
+});

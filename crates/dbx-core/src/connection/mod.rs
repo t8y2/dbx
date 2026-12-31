@@ -11477,6 +11477,24 @@ mod tests {
     }
 
     #[test]
+    fn mysql_ads_browser_routes_only_named_databases_to_their_own_pools() {
+        let mut config = mysql_config(Some("default_db"));
+        config.database_info = Some(super::DatabaseConnectionInfo {
+            product_version: Some("5.1.31-MySQL-ADS ".into()),
+            ..Default::default()
+        });
+        assert_eq!(metadata_pool_database(Some(&config), None, None), None);
+        for database in ["sales", "orders"] {
+            assert_eq!(metadata_pool_database(Some(&config), Some(database), None), Some(database));
+        }
+        config.mysql_connection_limit = 1;
+        assert_eq!(metadata_pool_database(Some(&config), Some("sales"), None), None);
+        config.mysql_connection_limit = 0;
+        config.database_info.as_mut().unwrap().product_version = Some("5.1.31-mysql".into());
+        assert_eq!(metadata_pool_database(Some(&config), Some("sales"), None), None);
+    }
+
+    #[test]
     fn legacy_sqlserver_metadata_reuses_connection_pool_across_databases() {
         let mut config = mysql_config(Some("master"));
         config.db_type = DatabaseType::SqlServer;

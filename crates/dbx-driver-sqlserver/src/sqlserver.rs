@@ -5303,6 +5303,81 @@ enum SqlServerBatchRows {
     Output,
 }
 
+// OUTPUT 也是合法标识符。只在写入目标或赋值表达式之后、插入来源和筛选条件之前识别子句。
+fn sqlserver_has_client_output(dml: &str) -> bool {
+    use sqlparser::keywords::Keyword::*;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    let Ok(tokens) = Tokenizer::new(&MsSqlDialect {}, dml).tokenize() else {
+        // 无法分词时保留可能返回的行，由服务端判断语法。
+        return true;
+    };
+    let mut depth = 0usize;
+    let mut command = NoKeyword;
+    let mut previous = NoKeyword;
+    let mut follows_value = false;
+    let mut output = false;
+    for token in tokens {
+        match token {
+            Token::Whitespace(_) => continue,
+            Token::LParen => {
+                depth += 1;
+                continue;
+            }
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth != 0 {
+            continue;
+        }
+        let keyword = match &token {
+            Token::Word(word) => word.keyword,
+            _ => NoKeyword,
+        };
+        follows_value = match keyword {
+            INSERT | UPDATE | DELETE | MERGE if previous != THEN => {
+                if output {
+                    return true;
+                }
+                command = keyword;
+                false
+            }
+            // DELETE 的第一个 FROM 可引出目标，MERGE 中的 VALUES 属于分支动作。
+            FROM if command == DELETE && !follows_value => false,
+            VALUES if command == MERGE => false,
+            SELECT | EXEC | EXECUTE | VALUES | FROM | WHERE | OPTION => {
+                if output {
+                    return true;
+                }
+                command = NoKeyword;
+                false
+            }
+            // SQL Server may combine OUTPUT ... INTO with a second OUTPUT clause.
+            // Only an OUTPUT whose rows are not routed before the next clause reaches the client.
+            OUTPUT if command != NoKeyword && follows_value => {
+                output = true;
+                false
+            }
+            INTO => {
+                output = false;
+                false
+            }
+            AS | SET | WHEN | THEN | ELSE | CASE | AND | OR | NOT | ON | USING | PERCENT => false,
+            _ => match token {
+                Token::Word(_)
+                | Token::Number(..)
+                | Token::SingleQuotedString(_)
+                | Token::NationalStringLiteral(_)
+                | Token::HexStringLiteral(_) => true,
+                Token::RParen => previous != TOP,
+                _ => false,
+            },
+        };
+        previous = keyword;
+    }
+    output
+}
+
 fn sqlserver_batch_rows(sql: &str) -> SqlServerBatchRows {
     if sqlserver_batch_starts_with_implicit_procedure_call(sql) {
         return SqlServerBatchRows::Result;
@@ -5319,22 +5394,10 @@ fn sqlserver_batch_rows(sql: &str) -> SqlServerBatchRows {
             dml.filter(|&index| index == 0 || matches!(first.text.as_str(), "DECLARE" | "SET" | "WITH"))
         {
             // 省略分号时 DECLARE 和 INSERT 属于同一段，作为插入来源的 SELECT 不会返回结果集。
-            // SQL Server may combine OUTPUT ... INTO with a second OUTPUT clause.
-            // Only an OUTPUT whose rows are not routed before the next clause reaches the client.
-            for (i, token) in tokens.iter().enumerate().skip(index + 1) {
-                if token.text == "OUTPUT"
-                    && !tokens[i + 1..]
-                        .iter()
-                        .take_while(|next| {
-                            !matches!(
-                                next.text.as_str(),
-                                "OUTPUT" | "VALUES" | "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE"
-                            )
-                        })
-                        .any(|next| next.text == "INTO")
-                {
-                    return SqlServerBatchRows::Output;
-                }
+            if tokens[index + 1..].iter().any(|token| token.text == "OUTPUT")
+                && sqlserver_has_client_output(&statement[tokens[index].start..])
+            {
+                return SqlServerBatchRows::Output;
             }
             if (first.text == "WITH"
                 && tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE")))

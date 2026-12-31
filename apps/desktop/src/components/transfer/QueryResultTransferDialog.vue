@@ -23,7 +23,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
-import { formatError } from "@/lib/backend/errorUtils";
+import { formatError, isManualTransactionSessionExpired, manualTransactionStatementFailureCause } from "@/lib/backend/errorUtils";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import type { ColumnInfo, ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
@@ -455,6 +455,7 @@ async function transfer() {
         checkCancelled();
         const results = await api.executeInManualTransaction(session, sql, target.database);
         const failure = results.find((result) => result.execution_error);
+        if (failure?.manual_transaction_session_ended) writeSession = undefined;
         if (!results.length || failure) throw new Error(failure?.error ? formatError(failure.error) : t("grid.exportDatabaseExecutionFailed"));
       }
       batch.length = 0;
@@ -512,8 +513,10 @@ async function transfer() {
     progress.value = t("grid.exportDatabaseWriting");
     canCancel.value = false;
     if (writeSession) {
-      const result = await api.commitManualTransaction(writeSession);
+      // 后端在发送 COMMIT 前已移除会话，提交结果不明时保留原始错误。
+      const session = writeSession;
       writeSession = undefined;
+      const result = await api.commitManualTransaction(session);
       if (result.execution_error) throw new Error(result.error ? formatError(result.error) : t("grid.exportDatabaseExecutionFailed"));
     } else if (target.createTable && queryResultTransferNeedsCreateCleanup(target.databaseType)) {
       // CREATE can commit implicitly. Only take ownership after it succeeds;
@@ -530,7 +533,7 @@ async function transfer() {
     open.value = false;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (writeSession) {
+    if (writeSession && !manualTransactionStatementFailureCause(message) && !isManualTransactionSessionExpired(error)) {
       try {
         await api.rollbackManualTransaction(writeSession);
       } catch (rollbackError) {

@@ -325,6 +325,7 @@ import {
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
   dataGridRowHeight,
+  resolveDataGridRenderMode,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -1112,7 +1113,6 @@ const primaryKeyColumnNames = computed(() => {
 const columnIndexMap = computed(() => buildColumnIndexMap(indexes.value, primaryKeyColumnNames.value));
 const hideColumnHeaderActions = computed(() => settingsStore.editorSettings.hideColumnHeaderActions);
 const compactColumnHeaderActions = computed(() => hideColumnHeaderActions.value || settingsStore.editorSettings.compactColumnHeaderActions);
-const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
 const splitDataGridToolbar = computed(() => settingsStore.editorSettings.dataGridToolbarLayout === "split");
@@ -7094,6 +7094,7 @@ const displayRowModel = computed(() => {
 });
 
 const { displayRowCount, domRowIds, displayItemAt, domRowAt } = useDataGridRows(displayRowModel, rowItemFromDisplayRef);
+const dataGridRenderMode = computed(() => resolveDataGridRenderMode(settingsStore.editorSettings.dataGridRenderMode, displayRowCount.value, gridRowHeight.value));
 // Only operations that enumerate the entire display need this snapshot.
 const displayRowRefs = computed(() => displayRowModel.value.slice());
 

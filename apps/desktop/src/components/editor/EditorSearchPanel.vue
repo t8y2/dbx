@@ -370,6 +370,10 @@ function appendMatch(direction: EditorSearchSelectionDirection) {
   return true;
 }
 
+function recordSearch() {
+  if (props.findHistory && searchVisible.value) searchHistory.value?.record(searchText.value);
+}
+
 function nextMatch(event?: MouseEvent) {
   if (event && isSearchAddSelectionModifier(event)) {
     event.preventDefault();
@@ -378,7 +382,7 @@ function nextMatch(event?: MouseEvent) {
   }
   const v = props.view;
   if (!v || !searchText.value) return;
-  if (props.findHistory) searchHistory.value?.record(searchText.value);
+  recordSearch();
   if (searchScopeFrom != null) {
     findInScope("next");
   } else {
@@ -395,7 +399,7 @@ function prevMatch(event?: MouseEvent) {
   }
   const v = props.view;
   if (!v || !searchText.value) return;
-  if (props.findHistory) searchHistory.value?.record(searchText.value);
+  recordSearch();
   if (searchScopeFrom != null) {
     findInScope("prev");
   } else {
@@ -541,6 +545,7 @@ defineExpose({
   openSearch,
   openReplace,
   closeSearch,
+  recordSearch,
   scheduleDocumentSearchUpdate,
 });
 </script>

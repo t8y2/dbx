@@ -1,4 +1,4 @@
-import type { KeyBinding } from "@codemirror/view";
+import type { Command, KeyBinding } from "@codemirror/view";
 
 /**
  * `@codemirror/search` 的 `searchKeymap` 内置硬编码了 `Mod-d` = `selectNextOccurrence`
@@ -17,8 +17,22 @@ import type { KeyBinding } from "@codemirror/view";
  * Find 快捷键——清空 Find 后编辑器仍会打开搜索面板并吞掉事件，全局 Focus search
  * 无法触发。过滤逻辑泛化为按键集合。
  */
-export function searchKeymapWithoutModD(searchKeymap: readonly KeyBinding[]): KeyBinding[] {
-  return stripKeys(searchKeymap, ["Mod-d", "Mod-f"]);
+export function searchKeymapWithoutModD(searchKeymap: readonly KeyBinding[], onNavigate?: () => void): KeyBinding[] {
+  const bindings = stripKeys(searchKeymap, ["Mod-d", "Mod-f"]);
+  if (!onNavigate) return bindings;
+
+  // 只记录正文中的显式查找，输入时自动选中的预览不写入历史。
+  const track =
+    (command: Command): Command =>
+    (view) => {
+      const handled = command(view);
+      if (handled) onNavigate();
+      return handled;
+    };
+  return bindings.map((binding) => {
+    if (binding.key !== "F3" && binding.key !== "Mod-g") return binding;
+    return { ...binding, run: binding.run && track(binding.run), shift: binding.shift && track(binding.shift) };
+  });
 }
 
 function stripKeys(searchKeymap: readonly KeyBinding[], keys: readonly string[]): KeyBinding[] {

@@ -12373,7 +12373,7 @@ onUnmounted(() => {
                     @update:model-value="updatePageSizeDraft"
                   />
                 </div>
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div data-settings-search-id="mysql-query-auto-pagination" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('mysql-query-auto-pagination')]">
                   <div class="space-y-1">
                     <Label for="mysql-query-auto-pagination">{{ t("settings.mysqlQueryAutoPagination") }}</Label>
                     <p class="text-xs text-muted-foreground">{{ t("settings.mysqlQueryAutoPaginationDescription") }}</p>

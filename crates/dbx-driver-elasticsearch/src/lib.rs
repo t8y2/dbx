@@ -1276,14 +1276,15 @@ async fn es_send_page(
     }
 
     let response: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
-    let hits = response.pointer("/hits/hits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    // 分页只需要条数和末条排序值，借用命中列表，避免再复制整页文档。
+    let hits = response.pointer("/hits/hits").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     // `!hits.is_empty()` 不能省：`LIMIT 0` 时 `0 == 0` 会让空页被当成满页，
     // offset 模式下就会不断吐出停在同一个 from 上的游标，翻页永远结束不了。
     let is_full_page = !hits.is_empty() && hits.len() == page.size;
-    let last_sort = hits.last().and_then(|hit| hit.get("sort").and_then(serde_json::Value::as_array).cloned());
 
     let (current_mode, next_mode) = match &page.mode {
         EsPageMode::Pit { pit_id, keep_alive, search_after } => {
+            let last_sort = hits.last().and_then(|hit| hit.get("sort")).and_then(Value::as_array).cloned();
             // 每次响应都可能给出新的 pit_id，必须跟着换，否则续页会用到过期的。
             let pit_id = response
                 .get("pit_id")

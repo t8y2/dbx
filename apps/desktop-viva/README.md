@@ -12,7 +12,7 @@ This is the native DBX client in progress. It runs one SQL statement at a time a
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
 | Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs` |
 | Sidebar | `sidebar.go` | |
-| Editor and its bar | `editor.go` | |
+| Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `tree.*` |
 | Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
 | Result bars and grid | `result_pane.go`, `result_grid.go` | `grid.*` in `query.rs` |
 | Drafts and values | `resultset.go`, `value.go`, `columntype.go` | |
@@ -21,6 +21,7 @@ This is the native DBX client in progress. It runs one SQL statement at a time a
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
 - `lucide/icons.go` is made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
+- `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
 - `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
 - What works without DBX belongs in Viva, as `ui/datagrid` does.
 

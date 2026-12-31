@@ -32,6 +32,7 @@ type sqlContext struct {
 	prefix    string   // that word up to the caret
 	qualifier []string // the names in front of it, each followed by a dot
 	previous  string   // the word or symbol before all of that, in upper case
+	following string   // the word after the one that is being typed, in upper case
 	verb      string   // the first keyword of the statement
 	tables    []tableReference
 	common    []tableReference // the common table expressions
@@ -123,6 +124,10 @@ func (r *contextReader) read() sqlContext {
 		c.start = r.tokens[before].Start
 	}
 	c.prefix = r.sql[c.start:r.caret]
+	c.following = r.word(before)
+	if c.prefix != "" {
+		c.following = r.word(before + 1)
+	}
 	for before >= 2 && r.text(before-1) == "." && r.tokens[before-1].End == c.start-len(strings.Join(c.qualifier, "."))-min(len(c.qualifier), 1) {
 		part := r.text(before - 2)
 		c.qualifier = append([]string{strings.Trim(part, "\"`[]")}, c.qualifier...)

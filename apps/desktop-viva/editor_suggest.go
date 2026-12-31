@@ -324,35 +324,53 @@ func functionCall(name, parameters string) string {
 // typed.
 var clauseKeywords = strings.Split("WHERE,GROUP,GROUP BY,ORDER,ORDER BY,HAVING,UNION,INTERSECT,EXCEPT,JOIN,LEFT,RIGHT,INNER,CROSS,FULL,NATURAL,OFFSET,FETCH,WINDOW,QUALIFY,FOR UPDATE", ",")
 
+var joinPhrases = strings.Split("LEFT JOIN,RIGHT JOIN,INNER JOIN,FULL JOIN,CROSS JOIN,NATURAL JOIN,LEFT OUTER JOIN,RIGHT OUTER JOIN,FULL OUTER JOIN", ",")
+
 func (s *suggester) keywords() {
 	v := loadVocabulary()
 	c := &s.context
 	if c.prefix == "" {
 		return
 	}
-	changesData := slices.Contains([]string{"SELECT", "INSERT", "UPDATE", "DELETE"}, c.verb)
+	changesData := slices.Contains([]string{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE"}, c.verb)
 	for _, keyword := range s.dialect.Complete {
 		dataType := slices.Contains(v.DataTypes, keyword)
 		if changesData && (dataType || slices.Contains(v.DDL, keyword)) {
 			continue
 		}
-		label := keyword
-		if s.lowerCase {
-			label = strings.ToLower(label)
-		}
-		item := completion{kind: keywordCompletion, label: label, apply: label + " "}
+		detail := ""
 		if dataType {
-			item.detail = "data type"
+			detail = "data type"
 		}
 		boost := 0.0
 		if slices.Contains(v.Frequent, keyword) {
 			boost = 100
 		}
-		if c.position == clausePosition && slices.Contains(clauseKeywords, keyword) && strings.HasPrefix(keyword, strings.ToUpper(c.prefix)) {
-			boost += 3000
+		if slices.Contains(clauseKeywords, keyword) {
+			boost += s.clauseBoost(keyword)
 		}
-		s.add(item, boost)
+		s.keyword(keyword, detail, boost)
 	}
+	for _, phrase := range joinPhrases {
+		if c.following == "JOIN" {
+			phrase = strings.TrimSuffix(phrase, " JOIN")
+		}
+		s.keyword(phrase, "join keyword", 1300+s.clauseBoost(phrase))
+	}
+}
+
+func (s *suggester) keyword(word, detail string, boost float64) {
+	if s.lowerCase {
+		word = strings.ToLower(word)
+	}
+	s.add(completion{kind: keywordCompletion, label: word, detail: detail, apply: word + " "}, boost)
+}
+
+func (s *suggester) clauseBoost(keyword string) float64 {
+	if s.context.position == clausePosition && strings.HasPrefix(keyword, strings.ToUpper(s.context.prefix)) {
+		return 3000
+	}
+	return 0
 }
 
 func (s *suggester) types() {

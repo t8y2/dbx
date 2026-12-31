@@ -15,6 +15,7 @@ var sqlFiles = []app.FileFilter{{Name: "SQL", Pattern: "*.sql"}}
 
 // save writes the script to the file it came from, and asks for one at first.
 func (e *sqlEditor) save() {
+	e.focus = true
 	path := e.path
 	if path == "" {
 		var err error
@@ -59,5 +60,5 @@ func (e *sqlEditor) open() {
 		e.setText(sql)
 		tab.title, tab.saved = name, sql
 	}
-	tab.editor.path = paths[0]
+	tab.editor.path, tab.editor.focus = paths[0], true
 }

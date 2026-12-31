@@ -63,14 +63,19 @@ func (e *sqlEditor) pointAt(event gfx.PointerEvent) bool {
 	card.word, card.line = word, line
 	visit := card.visit
 	w, sql := e.tab.workspace, e.text()
-	w.background.run(func() func() {
-		time.Sleep(hoverDelay)
-		return func() {
-			if card.visit == visit && e.text() == sql {
-				e.describeWord(visit)
+	var wait func()
+	wait = func() {
+		w.background.run(func() func() {
+			time.Sleep(hoverDelay)
+			return func() {
+				// The names of the database can still be on their way.
+				if card.visit == visit && e.text() == sql && !e.describeWord(visit) {
+					wait()
+				}
 			}
-		}
-	})
+		})
+	}
+	wait()
 	return changed
 }
 
@@ -107,8 +112,9 @@ func (e *sqlEditor) wordAt(point gfx.Point) (textedit.Span, gfx.Rect, bool) {
 	return textedit.Span{}, gfx.Rect{}, false
 }
 
-// describeWord opens the card when the word names a table.
-func (e *sqlEditor) describeWord(visit int) {
+// describeWord opens the card when the word names a table. It reports false when the
+// names to look it up in are not read yet.
+func (e *sqlEditor) describeWord(visit int) bool {
 	card := &e.hover
 	w, sql := e.tab.workspace, e.text()
 	name := strings.Trim(sql[card.word.Start:card.word.End], "\"`[]")
@@ -125,7 +131,7 @@ func (e *sqlEditor) describeWord(visit int) {
 	}
 	object := s.index.table(schema, name, s.preferredSchema())
 	if object == nil {
-		return
+		return s.index.reading == 0
 	}
 	at, found := e.tab.at, *object
 	w.background.run(func() func() {
@@ -136,6 +142,7 @@ func (e *sqlEditor) describeWord(visit int) {
 			}
 		}
 	})
+	return true
 }
 
 func (card *hoverCard) show(e *sqlEditor, object databaseObject, ddl string) {

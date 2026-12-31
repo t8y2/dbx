@@ -6629,6 +6629,7 @@ export interface TransferRequest {
    * Wins over `targetTableNameCase`; tables without an entry keep the case option's name.
    */
   targetTableNames?: Record<string, string>;
+  targetColumnNames?: Record<string, Record<string, string>>;
   dropTargetBeforeCreate: boolean;
   dropTargetConfirmed: boolean;
   oraclePackages?: OraclePackageTransferRequest;

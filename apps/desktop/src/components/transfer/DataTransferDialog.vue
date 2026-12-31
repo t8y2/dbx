@@ -3,6 +3,7 @@ import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch }
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
+import { transferColumnDraft, normalizeTransferColumnMappings, type TransferColumnMappings } from "./transferColumnMapping";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { buildTransferObjectSelectionField, countTransferObjects } from "./transferSelections";
@@ -299,6 +300,64 @@ const filterEditingTable = ref("");
 const filterDraft = ref("");
 // Per-source-table target name: source table -> explicit target table name.
 const targetTableNames = ref<Record<string, string>>({});
+const targetColumnNames = ref<TransferColumnMappings>({});
+const mappingOpen = ref(false);
+const mappingTable = ref("");
+const mappingRows = ref<Array<{ source: string; target: string }>>([]);
+const mappingChoices = ref<string[]>([]);
+const mappingLoading = ref(false);
+const mappingError = ref("");
+const duplicateMapping = computed(() => {
+  const names = mappingRows.value.map((row) => row.target).filter(Boolean);
+  return new Set(names).size !== names.length;
+});
+const mappingSupported = computed(() => transferContent.value === "dataOnly" && targetTableStrategy.value !== "overwrite" && targetTableStrategy.value !== "rebuild" && targetTransferType.value !== "xugu" && targetTransferType.value !== "h2" && !pendingDatabase.value);
+const activeMappings = computed(() => Object.fromEntries(Object.entries(targetColumnNames.value).filter(([name]) => selectedTables.value.has(name))));
+const incompatibleMapping = computed(() => !mappingSupported.value && Object.keys(activeMappings.value).length > 0);
+function mappedColumns(table: string) {
+  return Object.prototype.hasOwnProperty.call(targetColumnNames.value, table) ? targetColumnNames.value[table] : undefined;
+}
+function clearColumnMapping(table: string) {
+  const next = { ...targetColumnNames.value };
+  delete next[table];
+  targetColumnNames.value = next;
+}
+let mappingLoad = 0;
+async function openColumnMapping(table: string) {
+  const load = ++mappingLoad;
+  mappingTable.value = table;
+  mappingRows.value = [];
+  mappingChoices.value = [];
+  mappingError.value = "";
+  mappingLoading.value = true;
+  mappingOpen.value = true;
+  const target = Object.prototype.hasOwnProperty.call(targetTableNames.value, table) ? targetTableNames.value[table] : targetTableNameCase.value === "upper" ? table.toUpperCase() : targetTableNameCase.value === "lower" ? table.toLowerCase() : table;
+  try {
+    const [sources, targets] = await Promise.all([
+      api.getColumns(sourceConnectionId.value, sourceDatabaseName.value, sourceSchema.value || sourceDatabaseName.value, table, normalizeTransferCatalog(sourceCatalog.value, sourceCatalogs.value) || undefined),
+      api.getColumns(targetConnectionId.value, targetDatabaseName.value, targetSchema.value || targetDatabaseName.value, target, normalizeTransferCatalog(targetCatalog.value, targetCatalogs.value) || undefined),
+    ]);
+    if (load !== mappingLoad) return;
+    mappingChoices.value = targets.map((c) => c.name);
+    mappingRows.value = transferColumnDraft(
+      sources.map((c) => c.name),
+      mappingChoices.value,
+      mappedColumns(table),
+    );
+    if (!sources.length || !targets.length) mappingError.value = t("transfer.contentDataOnlyHint");
+  } catch (e) {
+    if (load === mappingLoad) mappingError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    if (load === mappingLoad) mappingLoading.value = false;
+  }
+}
+function saveColumnMapping() {
+  const rows = mappingRows.value;
+  if (!rows.length || rows.some((row) => !row.target) || duplicateMapping.value) return;
+  targetColumnNames.value = { ...targetColumnNames.value, [mappingTable.value]: Object.fromEntries(rows.map((row) => [row.source, row.target])) };
+  mappingOpen.value = false;
+}
+
 const renameDialogOpen = ref(false);
 const renameEditingTable = ref("");
 const renameDraft = ref("");
@@ -433,6 +492,7 @@ function openTableRename(table: string) {
 }
 
 function clearTableRename(table: string) {
+  clearColumnMapping(table);
   if (!(table in targetTableNames.value)) return;
   const next = { ...targetTableNames.value };
   delete next[table];
@@ -451,7 +511,10 @@ function saveTableRename() {
   const value = renameDraft.value.trim();
   if (!table || !value || renameDraftCollision.value) return;
   if (value === table) clearTableRename(table);
-  else targetTableNames.value = { ...targetTableNames.value, [table]: value };
+  else {
+    if (value !== targetTableNames.value[table]) clearColumnMapping(table);
+    targetTableNames.value = { ...targetTableNames.value, [table]: value };
+  }
   renameDialogOpen.value = false;
 }
 
@@ -567,7 +630,17 @@ const operationTimeoutHint = computed(() => {
   });
 });
 
+watch(
+  [sourceConnectionId, sourceDatabase, sourceSchema, sourceCatalog, targetConnectionId, targetDatabase, targetSchema, targetCatalog, targetTableNameCase],
+  () => {
+    ++mappingLoad;
+    mappingOpen.value = false;
+    if (!restoringTaskScopes.value) targetColumnNames.value = {};
+  },
+  { flush: "sync" },
+);
 const canStart = computed(() => {
+  if (incompatibleMapping.value) return false;
   if (restoringTaskScopes.value) return false;
   if (mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId.value))) return false;
   const effectiveSourceSchema = sourceSchema.value || sourceDatabaseName.value;
@@ -861,6 +934,7 @@ watch(sourceConnectionId, async (id) => {
   selectedObjects.value = {};
   tableFilters.value = {};
   targetTableNames.value = {};
+  targetColumnNames.value = {};
   pendingSourceSchemaPrefill.value = "";
   pendingSelectedTablesPrefill.value = null;
   const isCancelled = taskLoadTracker.watchGuard();
@@ -887,6 +961,7 @@ watch(sourceCatalog, async (catalog) => {
   selectedObjects.value = {};
   tableFilters.value = {};
   targetTableNames.value = {};
+  targetColumnNames.value = {};
   if (catalog) {
     await loadDatabasesForCatalog(sourceConnectionId.value, catalog, "source", taskLoadTracker.watchGuard());
   }
@@ -903,6 +978,7 @@ watch(sourceDatabase, async (db) => {
   sourceSchemas.value = [];
   tableFilters.value = {};
   targetTableNames.value = {};
+  targetColumnNames.value = {};
   if (isTransferDatabaseSelected(db)) {
     const config = store.getConfig(sourceConnectionId.value);
     const database = sourceDatabaseName.value;
@@ -934,6 +1010,7 @@ watch(sourceSchema, () => {
   }
   tableFilters.value = {};
   targetTableNames.value = {};
+  targetColumnNames.value = {};
   loadObjects(taskLoadTracker.watchGuard());
 });
 
@@ -1115,6 +1192,7 @@ function resetState(cancelTaskLoad = true) {
   operationTimeoutSecs.value = DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   tableFilters.value = {};
   targetTableNames.value = {};
+  targetColumnNames.value = {};
   filterDialogOpen.value = false;
   filterEditingTable.value = "";
   filterDraft.value = "";
@@ -1209,6 +1287,7 @@ function swapSourceAndTarget() {
   selectedObjects.value = {};
   tableFilters.value = {};
   targetTableNames.value = {};
+  targetColumnNames.value = {};
   objectSearch.value = "";
   void loadObjects();
 }
@@ -1248,6 +1327,7 @@ async function requestStartTransfer() {
     ...(showTargetForeignKeyChecks.value && skipTargetForeignKeyChecks.value ? { skipTargetForeignKeyChecks: true } : {}),
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
+    targetColumnNames: normalizeTransferColumnMappings(activeMappings.value),
     dropTargetConfirmed: false,
   };
   if (request.content !== "dataOnly") {
@@ -1369,6 +1449,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
+    targetColumnNames: normalizeTransferColumnMappings(activeMappings.value),
     dropTargetConfirmed: false,
   };
   if (includePackageDrafts) {
@@ -1397,7 +1478,9 @@ function configSnapshot(config: TransferTaskConfig) {
 const formHasContent = computed(() => !!sourceConnectionId.value || !!targetConnectionId.value);
 const isConfigDirty = computed(() => !!activeTaskId.value && configSnapshot(currentConfig()) !== savedConfigSnapshot.value);
 const needsDiscardConfirm = computed(() => isConfigDirty.value || (!activeTaskId.value && formHasContent.value));
-const canSaveConfig = computed(() => !invalidTransaction.value && !restoringTaskScopes.value && !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
+const canSaveConfig = computed(
+  () => !incompatibleMapping.value && !invalidTransaction.value && !restoringTaskScopes.value && !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value,
+);
 
 // Invalidate before asynchronous callbacks can publish a preview for an old form,
 // including a task switch whose new values happen to equal the previous task.
@@ -1462,6 +1545,7 @@ function transferConfigFromRequest(request: api.TransferRequest): TransferTaskCo
     operationTimeoutSecs: request.operationTimeoutSecs,
     tableFilters: request.tableFilters ? { ...request.tableFilters } : undefined,
     targetTableNames: request.targetTableNames ? { ...request.targetTableNames } : undefined,
+    targetColumnNames: normalizeTransferColumnMappings(request.targetColumnNames),
   };
 }
 
@@ -1522,6 +1606,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
     // The source object list and target namespace use independent metadata requests.
     await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
     if (isTaskLoadStale()) return false;
+    targetColumnNames.value = normalizeTransferColumnMappings(config.targetColumnNames) ?? {};
     savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
     savedConfigSnapshot.value = configSnapshot(currentConfig());
     if (!taskId) activeTaskId.value = "";
@@ -2193,9 +2278,22 @@ watch(
               <div v-if="(!loadingObjects && !sourceConnectionId) || !sourceDatabase" class="text-xs text-muted-foreground py-4 text-center">
                 {{ t("transfer.selectSourceFirst") }}
               </div>
+              <p v-if="incompatibleMapping" class="text-xs text-destructive">{{ t("tableImport.mapping") }} · {{ t("transfer.contentDataOnly") }} · {{ t("transfer.modeAppend") }}</p>
               <ObjectSelectionTree v-model="treeSelection" :groups="treeGroups" :disabled-groups="treeDisabledGroups" :disabled-hints="treeDisabledHints" :qualifiers="objectQualifiers" v-model:search="objectSearch" :loading="loadingObjects" class="min-h-0 flex-1">
                 <template #item-actions="{ kind, item, selected, disabled }">
                   <div v-if="kind === 'TABLE' && selected" class="flex shrink-0 items-center gap-1 pr-1">
+                    <Button
+                      v-if="mappingSupported || mappedColumns(item)"
+                      variant="ghost"
+                      size="sm"
+                      class="h-6 shrink-0 px-1.5 text-[11px]"
+                      :class="{ 'text-primary': mappedColumns(item) }"
+                      :disabled="disabled || !mappingSupported || !targetConnectionId || !targetDatabase"
+                      @click="openColumnMapping(item)"
+                    >
+                      {{ t("tableImport.mapping") }}
+                    </Button>
+                    <Button v-if="mappedColumns(item)" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :title="t('common.clear') + ' · ' + t('tableImport.mapping')" :disabled="disabled" @click="clearColumnMapping(item)"><X class="h-3 w-3" /></Button>
                     <span v-if="targetTableNames[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="targetTableNames[item]">→ {{ targetTableNames[item] }}</span>
                     <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled" @click="openTableRename(item)">
                       {{ targetTableNames[item] ? t("transfer.tableRenameEdit") : t("transfer.tableRenameSet") }}
@@ -2397,6 +2495,16 @@ watch(
         </DialogDescription>
       </DialogHeader>
       <p class="text-xs text-muted-foreground">{{ t("transfer.targetTableHandling") }}: {{ confirmationStrategy }}</p>
+      <div v-if="confirmationRequest?.targetColumnNames" class="max-h-28 overflow-auto text-xs">
+        <div v-for="(pairs, table) in confirmationRequest.targetColumnNames" :key="table">
+          {{ table }} ·
+          {{
+            Object.entries(pairs)
+              .map(([source, target]) => source + " → " + target)
+              .join(", ")
+          }}
+        </div>
+      </div>
       <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
         <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
         <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
@@ -2430,6 +2538,16 @@ watch(
     @confirm="resolveStartDecision(true)"
   >
     <template #options>
+      <div v-if="confirmationRequest?.targetColumnNames" class="max-h-28 overflow-auto text-xs">
+        <div v-for="(pairs, table) in confirmationRequest.targetColumnNames" :key="table">
+          {{ table }} ·
+          {{
+            Object.entries(pairs)
+              .map(([source, target]) => source + " → " + target)
+              .join(", ")
+          }}
+        </div>
+      </div>
       <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="mb-3 space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
         <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
         <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
@@ -2513,6 +2631,34 @@ watch(
     </DialogContent>
   </Dialog>
 
+  <Dialog v-model:open="mappingOpen">
+    <DialogContent class="sm:max-w-[520px]" @interact-outside.prevent>
+      <DialogHeader>
+        <DialogTitle>{{ t("tableImport.mapping") }} · {{ mappingTable }}</DialogTitle>
+        <DialogDescription>{{ t("transfer.contentDataOnlyHint") }}</DialogDescription>
+      </DialogHeader>
+      <p v-if="mappingLoading" class="text-xs">{{ t("common.loading") }}</p>
+      <p v-else-if="mappingError" class="text-xs text-destructive">{{ mappingError }}</p>
+      <div v-else class="max-h-[55vh] space-y-2 overflow-auto">
+        <div class="grid grid-cols-2 gap-2 text-xs font-medium">
+          <span>{{ t("tableImport.sourceColumn") }}</span
+          ><span>{{ t("tableImport.targetColumn") }}</span>
+        </div>
+        <label v-for="row in mappingRows" :key="row.source" class="grid grid-cols-2 items-center gap-2 text-xs">
+          <span class="truncate" :title="row.source">{{ row.source }}</span>
+          <select v-model="row.target" class="min-w-0 rounded border bg-background p-1.5">
+            <option disabled value="">—</option>
+            <option v-for="name in mappingChoices" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </label>
+      </div>
+      <p v-if="duplicateMapping" class="text-xs text-destructive">{{ t("grid.duplicateColumnTitle") }}</p>
+      <DialogFooter>
+        <Button variant="outline" size="sm" @click="mappingOpen = false">{{ t("transfer.cancel") }}</Button>
+        <Button size="sm" :disabled="!!mappingError || !mappingRows.length || duplicateMapping || mappingRows.some((row) => !row.target)" @click="saveColumnMapping">{{ t("transfer.tableRenameSave") }}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
   <Dialog v-model:open="renameDialogOpen">
     <DialogContent class="sm:max-w-[420px]" @interact-outside.prevent>
       <DialogHeader>

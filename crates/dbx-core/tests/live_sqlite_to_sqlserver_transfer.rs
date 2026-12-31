@@ -181,6 +181,7 @@ async fn live_sqlite_to_sqlserver_keeps_sixty_four_bit_integer_values() {
         drop_target_before_create: false,
         drop_target_confirmed: false,
         target_table_names: Default::default(),
+        target_column_names: Default::default(),
         oracle_packages: None,
         content: TransferContent::default(),
         objects: Some(Vec::new()),

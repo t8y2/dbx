@@ -250,7 +250,12 @@ function mongoShellWrapperDisplayText(object: Record<string, unknown>): string |
 }
 
 function mongoShellDateWrapperDisplayText(inner: unknown): string | undefined {
-  if (typeof inner === "string") return `ISODate(${JSON.stringify(inner)})`;
+  const iso = mongoDateWrapperText(inner);
+  return iso === undefined ? undefined : `ISODate(${JSON.stringify(iso)})`;
+}
+
+function mongoDateWrapperText(inner: unknown): string | undefined {
+  if (typeof inner === "string") return inner;
   if (inner && typeof inner === "object" && !Array.isArray(inner)) {
     const long = (inner as Record<string, unknown>).$numberLong;
     if (typeof long === "string" && /^-?\d+$/.test(long)) {
@@ -258,7 +263,7 @@ function mongoShellDateWrapperDisplayText(inner: unknown): string | undefined {
       // Dates beyond the JS Date range cannot round-trip through toISOString();
       // fall back to the raw wrapper instead of throwing past the grid formatter.
       if (Number.isFinite(millis) && Math.abs(millis) <= 8.64e15) {
-        return `ISODate(${JSON.stringify(new Date(millis).toISOString())})`;
+        return new Date(millis).toISOString();
       }
     }
   }
@@ -353,6 +358,12 @@ function formatMongoDocumentGridJson(json: string, formatter: ColumnFormatterCon
   if (formatter?.kind === "datetime" && validMongoDisplayTimeZone(formatter.timezone)) {
     const transformed = formatMongoDocumentDates(value, formatter);
     if (transformed.changed) return typeof transformed.value === "string" ? transformed.value : mongoDocumentDisplayText(transformed.value);
+  }
+  // 仅简化独立的 BSON 标量，嵌套值保留类型以便区分同形的字符串。
+  if (isMongoExtendedJsonId(value) && typeof value.$oid === "string" && MONGO_OBJECT_ID_PATTERN.test(value.$oid)) return value.$oid;
+  if (mongoExtendedJsonDateValue(value) !== undefined) {
+    const iso = mongoDateWrapperText((value as Record<string, unknown>).$date);
+    if (iso && MONGO_RFC3339_DATE_PATTERN.test(iso) && !Number.isNaN(Date.parse(iso))) return iso;
   }
   // Shell-style structure text keeps BSON types inside arrays/subdocuments
   // readable (`[ObjectId("…"), ISODate("…")]`) instead of raw JSON wrappers.

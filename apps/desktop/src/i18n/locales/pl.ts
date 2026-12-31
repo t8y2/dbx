@@ -2932,6 +2932,7 @@ export default withEnglishFallback({
     exportCurrentResultSql: "Eksportuj wszystkie dane bieżącego zestawu wyników jako SQL INSERT",
     exportCurrentResultTxt: "Eksportuj wszystkie dane bieżącego zestawu wyników jako TXT",
     exportSqlInvalidResult: "Nie można wygenerować SQL INSERT dla {name}. Sprawdź, czy zapytanie się powiodło i czy każda kolumna ma unikatową nazwę.",
+    exportSqlDatabaseTargetUnavailable: "Nie można określić tabeli i bazy docelowej dla {name} w jednym pliku SQL. Wyeksportuj wyniki oddzielnie.",
     exportSqlResultsChanged: "Wyniki lub połączenie zmieniły się. Ponów eksport.",
     exportAllResultsSql: "Eksportuj wszystkie wyniki tego wykonania do jednego pliku SQL INSERT",
     exportAllResultsXlsx: "Eksportuj wszystkie zestawy wyników tego wykonania jako XLSX",

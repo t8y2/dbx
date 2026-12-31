@@ -680,6 +680,24 @@ pub async fn distinct(
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }
 
+pub async fn collection_structure(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<MongoCollectionNameRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
+    let database = super::mcp_policy::resolve_database(&state, &headers, &req.connection_id, &req.database).await?;
+    let result = dbx_core::mongo_ops::mongo_collection_structure_core(
+        &state.app,
+        &req.connection_id,
+        &database,
+        &req.collection,
+    )
+    .await
+    .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
 pub async fn list_index_specs(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,

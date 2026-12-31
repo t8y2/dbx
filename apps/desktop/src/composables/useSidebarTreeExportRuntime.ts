@@ -1,4 +1,4 @@
-import { mongoCollectionStructurePreview, mongoCollectionTableTypeFromNode } from "@/lib/sidebar/mongoCollectionMutation";
+import { mongoCollectionStructurePreview } from "@/lib/sidebar/mongoCollectionMutation";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
@@ -253,11 +253,9 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     try {
       await connectionStore.ensureConnected(connectionId);
       if (requestId !== structureRequestId) return;
-      const result = await api.mongoRunCommand(connectionId, database, JSON.stringify({ listCollections: 1, filter: { name: label }, nameOnly: false }));
+      const result = await api.mongoCollectionStructure(connectionId, database, label);
       if (requestId !== structureRequestId) return;
-      const indexes = mongoCollectionTableTypeFromNode(node) === "VIEW" ? [] : await api.mongoListIndexSpecs(connectionId, database, label);
-      if (requestId !== structureRequestId) return;
-      const script = mongoCollectionStructurePreview(database, label, result.extended_documents?.[0] ?? result.documents[0], indexes);
+      const script = mongoCollectionStructurePreview(database, label, result);
       if (script) structurePreviewSql.value = script;
       else structurePreviewError.value = t("contextMenu.mongoStructureUnavailable");
     } catch (error) {

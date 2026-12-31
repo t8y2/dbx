@@ -312,6 +312,94 @@ pub async fn mongo_show_databases_core(state: &AppState, connection_id: &str) ->
     mongo_run_command_core(state, connection_id, MONGO_SHOW_DATABASES_DATABASE, MONGO_SHOW_DATABASES_COMMAND_JSON).await
 }
 
+/// Only these two server-built commands are available to the read-only DDL endpoint.
+/// Keep canonical Extended JSON until mongosh parses the generated script.
+async fn mongo_structure_batch(
+    pool: &PoolKind,
+    database: &str,
+    command: serde_json::Value,
+) -> Result<Vec<serde_json::Value>, String> {
+    let result: MongoDocumentResult = match pool {
+        PoolKind::MongoDb(client) => mongo_driver::run_command(client, database, &command.to_string()).await?,
+        PoolKind::Agent(client) => {
+            let mut client = client.lock().await;
+            if !client.supports_capability(AgentCapability::MongoRunCommand) {
+                return Err("Update the MongoDB Legacy Agent to read collection definitions.".into());
+            }
+            client
+                .mongo_run_command(serde_json::json!({
+                    "database": database, "command_json": command.to_string(), "canonical_extended_json": true,
+                }))
+                .await?
+        }
+        _ => return Err("Not a MongoDB connection".into()),
+    };
+    let mut reply = result
+        .extended_documents
+        .and_then(|mut documents| documents.pop())
+        .ok_or("MongoDB did not return Extended JSON metadata.")?;
+    // Never synthesize a definition from relaxed legacy data or a partial cursor.
+    if reply["cursor"]["id"]["$numberLong"] != "0" {
+        return Err("Incomplete MongoDB metadata. Check the server and MongoDB Legacy Agent version.".into());
+    }
+    match reply["cursor"]["firstBatch"].take() {
+        serde_json::Value::Array(rows) => Ok(rows),
+        _ => Err("Missing MongoDB metadata batch.".into()),
+    }
+}
+
+fn mongo_structure_index(mut row: serde_json::Value) -> Result<Option<serde_json::Value>, String> {
+    let index = row.as_object_mut().ok_or("Invalid MongoDB index definition.")?;
+    if index.get("name").and_then(serde_json::Value::as_str) == Some("_id_") {
+        return Ok(None);
+    }
+    let keys = index.shift_remove("key").ok_or("Missing MongoDB index keys.")?;
+    if !keys.as_object().is_some_and(|fields| !fields.is_empty())
+        || keys["_fts"] == "text"
+        || index.get("name").and_then(serde_json::Value::as_str).is_none_or(str::is_empty)
+        || index.contains_key("buildUUID")
+    {
+        return Err("MongoDB returned an incomplete or internal index definition.".into());
+    }
+    index.shift_remove("v");
+    index.shift_remove("ns");
+    Ok(Some(serde_json::json!({"keys": keys.to_string(), "options": row.to_string()})))
+}
+
+pub async fn mongo_collection_structure_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    collection: &str,
+) -> Result<serde_json::Value, String> {
+    mongo_driver::validate_mongo_namespace_name(database, "Database")?;
+    mongo_driver::validate_mongo_namespace_name(collection, "Collection")?;
+    ensure_document_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    let collections = mongo_structure_batch(
+        &pool,
+        database,
+        serde_json::json!({
+            "listCollections": 1, "filter": {"name": collection}, "nameOnly": false
+        }),
+    )
+    .await?;
+    let row = collections
+        .into_iter()
+        .find(|row| row["name"] == collection && row["options"].is_object())
+        .ok_or("MongoDB collection not found or its definition is unavailable.")?;
+    let mut indexes = Vec::new();
+    if row["type"] != "view" && row["options"].get("viewOn").is_none() {
+        let specs = mongo_structure_batch(&pool, database, serde_json::json!({"listIndexes": collection})).await?;
+        for spec in specs {
+            if let Some(index) = mongo_structure_index(spec)? {
+                indexes.push(index);
+            }
+        }
+    }
+    Ok(serde_json::json!({"name": collection, "options": row["options"].to_string(), "indexes": indexes}))
+}
+
 pub async fn mongo_collection_stats_core(
     state: &AppState,
     connection_id: &str,
@@ -1663,6 +1751,46 @@ pub fn mongo_show_databases_query_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_structure_preserves_index_types_and_rejects_internal_keys() {
+        let filter = serde_json::json!({
+            "when":{"$gte":{"$date":{"$numberLong":"1730000000000"}}},
+            "owner":{"$eq":{"$oid":"507f1f77bcf86cd799439011"}},
+            "id":{"$gt":{"$numberLong":"9007199254740993"}}
+        });
+        let index = mongo_structure_index(serde_json::json!({
+            "name":"compound", "key":{"z":{"$numberInt":"1"}, "a":{"$numberInt":"-1"}},
+            "v":2, "ns":"app.demo", "partialFilterExpression":filter
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(index["keys"], r#"{"z":{"$numberInt":"1"},"a":{"$numberInt":"-1"}}"#);
+        let options: serde_json::Value = serde_json::from_str(index["options"].as_str().unwrap()).unwrap();
+        assert_eq!(options, serde_json::json!({"name":"compound","partialFilterExpression":filter}));
+        assert!(mongo_structure_index(serde_json::json!({"name":"_id_"})).unwrap().is_none());
+        assert!(mongo_structure_index(serde_json::json!({"name":"text","key":{"_fts":"text"}})).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn collection_structure_reads_only_the_named_view_without_listing_indexes() {
+        let name = "quoted \"view";
+        let options = serde_json::json!({"viewOn":"source", "pipeline":[]});
+        let (state, _directory) = legacy_mongo_state_with_capabilities(
+            "run_command",
+            serde_json::json!({
+                "database":"app", "canonical_extended_json":true,
+                "command_json":serde_json::json!({"listCollections":1,"filter":{"name":name},"nameOnly":false}).to_string()
+            }),
+            serde_json::json!({"documents":[], "total":1, "extended_documents":[{
+                "cursor":{"id":{"$numberLong":"0"},"firstBatch":[{"name":name,"type":"view","options":options}]}
+            }]}),
+            &[AgentCapability::MongoRunCommand.as_str()],
+        ).await;
+        let response = mongo_collection_structure_core(&state, "legacy", "app", name).await.unwrap();
+        assert_eq!(response, serde_json::json!({"name":name,"options":options.to_string(),"indexes":[]}));
+    }
 
     #[test]
     fn agent_find_limit_never_passes_an_unbounded_zero_to_mongodb() {

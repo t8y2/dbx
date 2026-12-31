@@ -1267,8 +1267,14 @@ public final class MongoAgent {
         List<Map<String, Object>> documents = new ArrayList<>();
         documents.add(bsonToJson(response));
         List<JsonObject> extendedDocuments = new ArrayList<>();
-        extendedDocuments.add(bsonToExtendedJson(response));
+        extendedDocuments.add(commandExtendedJson(params, response));
         return documentQueryResultWithExtended(documents, extendedDocuments, 1);
+    }
+
+    static JsonObject commandExtendedJson(JsonObject params, Document response) {
+        return params.has("canonical_extended_json") && params.get("canonical_extended_json").getAsBoolean()
+            ? bsonToCanonicalExtendedJson(response)
+            : bsonToExtendedJson(response);
     }
 
     static String serverVersionFromBuildInfo(Document buildInfo) {

@@ -259,6 +259,7 @@ import type {
   MongoCloneCollectionResult,
   MongoDropIndexesResult,
   MongoIndexSpec,
+  MongoCollectionStructure,
   MongoGridFsBucketInfo,
   HistoryEntry,
   HistorySearchRequest,
@@ -5912,6 +5913,14 @@ export async function mongoCollectionStats(connectionId: string, database: strin
     collection,
     scale,
     executionId,
+  });
+}
+
+export async function mongoCollectionStructure(connectionId: string, database: string, collection: string): Promise<MongoCollectionStructure> {
+  return post("/api/mongo/collection-structure", {
+    connectionId,
+    database,
+    collection,
   });
 }
 

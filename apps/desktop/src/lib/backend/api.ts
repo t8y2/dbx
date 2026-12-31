@@ -1021,6 +1021,7 @@ export const mongoServerVersion = forward("mongoServerVersion");
 export const mongoAggregateDocuments = forward("mongoAggregateDocuments");
 export const mongoDistinct = forward("mongoDistinct");
 export const mongoCollectionStats = forward("mongoCollectionStats");
+export const mongoCollectionStructure = forward("mongoCollectionStructure");
 export const mongoListIndexSpecs = forward("mongoListIndexSpecs");
 export const mongoCreateIndex = forward("mongoCreateIndex");
 export const mongoCreateUser = forward("mongoCreateUser");

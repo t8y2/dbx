@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { nativeJobColumnLabel } from "@/lib/database/nativeJobColumnLabel";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import type { NativeJobDamengChildDraft, NativeJobDamengEditDraft, NativeJobDetails, NativeJobFieldChange, NativeJobRow, NativeJobValue } from "@/lib/database/nativeJobs";
 
 const props = defineProps<{ details?: NativeJobDetails; disabled?: boolean }>();
 const draft = defineModel<NativeJobDamengEditDraft>({ required: true });
-const { t } = useI18n();
+const { t, te } = useI18n();
 const section = ref<"attributes" | "steps" | "schedules">("attributes");
 const selectedIndex = ref(0);
 type Field = { name: string; type: "text" | "number" | "boolean" | "body"; nullable?: boolean };
@@ -103,7 +104,7 @@ function toggleDrop() {
 }
 const backupInput = computed(() => section.value === "steps" && selected.value?.change?.kind !== "add" && Number(original.value.TYPE) !== 0);
 function label(name: string) {
-  return t(`nativeJobs.fields.${name}`);
+  return nativeJobColumnLabel(name, t, te);
 }
 function choices(name: string) {
   const group = name === "TYPE" ? (section.value === "steps" ? "stepTypes" : "scheduleTypes") : name === "SUCC_ACTION" || name === "FAIL_ACTION" ? "actions" : name === "EMAIL_TYPE" || name === "NETSEND_TYPE" ? "notificationTypes" : undefined;

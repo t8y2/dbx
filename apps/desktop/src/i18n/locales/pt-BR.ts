@@ -6515,6 +6515,18 @@ export default withEnglishFallback({
     operationFailedWithMessage: "A operação falhou: {message}",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Tipo de agendamento",
+      EVENT_CONDITION: "Condição do evento",
+      EVENT_QUEUE_OWNER: "Proprietário da fila de eventos",
+      EVENT_QUEUE_NAME: "Nome da fila de eventos",
+      EVENT_QUEUE_AGENT: "Agente da fila de eventos",
+      FILE_WATCHER_OWNER: "Proprietário do monitor de arquivos",
+      FILE_WATCHER_NAME: "Nome do monitor de arquivos",
+      CREDENTIAL_OWNER: "Proprietário da credencial",
+      CONNECT_CREDENTIAL_OWNER: "Proprietário da credencial de conexão",
+      EXEC_ID: "ID de execução",
+    },
     readOnlyNotice: "Nesta versão, os jobs do GaussDB são somente leitura: é possível consultá-los, mas criar, editar e excluir ainda não estão disponíveis.",
     datePrecisionMicroseconds: "As datas de jobs nesta versão do OceanBase aceitam apenas precisão de microssegundos. Defina como 0 os dígitos 7–9 dos segundos fracionários e gere a prévia novamente; a entrada original foi mantida.",
     previousContext: "Resultado da operação do contexto anterior",

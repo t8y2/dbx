@@ -12830,6 +12830,18 @@ export default withEnglishFallback({
     sessionChanged: "Seçilmiş sessiyanın kimliyi artıq təsdiqlənə bilmir. Diaqnostika keşlənmiş kursorları təkrar istifadə etmədən dayandırıldı; sessiya siyahısını yeniləyin və diaqnostikanı yenidən açın.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Cədvəl növü",
+      EVENT_CONDITION: "Hadisə şərti",
+      EVENT_QUEUE_OWNER: "Hadisə növbəsinin sahibi",
+      EVENT_QUEUE_NAME: "Hadisə növbəsinin adı",
+      EVENT_QUEUE_AGENT: "Hadisə növbəsinin agenti",
+      FILE_WATCHER_OWNER: "Fayl izləyicisinin sahibi",
+      FILE_WATCHER_NAME: "Fayl izləyicisinin adı",
+      CREDENTIAL_OWNER: "Giriş məlumatlarının sahibi",
+      CONNECT_CREDENTIAL_OWNER: "Bağlantı üçün giriş məlumatlarının sahibi",
+      EXEC_ID: "İcra ID-si",
+    },
     runCount: "İcra sayı",
     failureCount: "Uğursuz icraların sayı",
     lastRunDate: "Son icra",

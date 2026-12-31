@@ -15048,6 +15048,18 @@ export default withEnglishFallback({
     resetWorking: "Vérification, sauvegarde et traitement des identifiants en cours. Veuillez laisser DBX ouvert.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Type de planification",
+      EVENT_CONDITION: "Condition de l’événement",
+      EVENT_QUEUE_OWNER: "Propriétaire de la file d’événements",
+      EVENT_QUEUE_NAME: "Nom de la file d’événements",
+      EVENT_QUEUE_AGENT: "Agent de la file d’événements",
+      FILE_WATCHER_OWNER: "Propriétaire du moniteur de fichiers",
+      FILE_WATCHER_NAME: "Nom du moniteur de fichiers",
+      CREDENTIAL_OWNER: "Propriétaire des identifiants",
+      CONNECT_CREDENTIAL_OWNER: "Propriétaire des identifiants de connexion",
+      EXEC_ID: "ID d’exécution",
+    },
     readOnlyNotice: "Dans cette version, les tâches GaussDB sont en lecture seule : vous pouvez les consulter, mais la création, la modification et la suppression ne sont pas encore disponibles.",
     actions: {
       "0": "Terminer sans signaler",

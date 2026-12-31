@@ -13730,6 +13730,18 @@ export default withEnglishFallback({
     sessionChanged: "Identitas sesi yang dipilih tidak dapat dikonfirmasi lagi. Diagnosis dihentikan alih-alih menggunakan ulang kursor yang di-cache; muat ulang daftar sesi dan buka kembali diagnosis.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Jenis jadwal",
+      EVENT_CONDITION: "Kondisi peristiwa",
+      EVENT_QUEUE_OWNER: "Pemilik antrean peristiwa",
+      EVENT_QUEUE_NAME: "Nama antrean peristiwa",
+      EVENT_QUEUE_AGENT: "Agen antrean peristiwa",
+      FILE_WATCHER_OWNER: "Pemilik pemantau berkas",
+      FILE_WATCHER_NAME: "Nama pemantau berkas",
+      CREDENTIAL_OWNER: "Pemilik kredensial",
+      CONNECT_CREDENTIAL_OWNER: "Pemilik kredensial koneksi",
+      EXEC_ID: "ID eksekusi",
+    },
     runCount: "Jumlah eksekusi",
     failureCount: "Jumlah kegagalan",
     lastRunDate: "Eksekusi terakhir",

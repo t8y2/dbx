@@ -3,6 +3,7 @@ const columns = new Map<string, string>([
   ["JOB_NAME", "damengJobAdmin.jobName"],
   ["JOB", "nativeJobs.jobId"],
   ["JOB_ID", "nativeJobs.jobId"],
+  ["JOBID", "nativeJobs.jobId"],
   ["STEP_NAME", "damengJobAdmin.stepName"],
   ["COMMAND", "damengJobAdmin.sqlCommand"],
   ["ENABLE", "damengJobAdmin.enabled"],
@@ -31,7 +32,7 @@ export function nativeJobColumnLabel(column: string, t: (key: string) => string,
   if (!/^[A-Z][A-Z_0-9]*$/.test(name)) return column;
   const key = columns.get(name);
   if (key && te(key)) return t(key);
-  for (const prefix of ["nativeJobs.definitionFields", "nativeJobs.fields"]) {
+  for (const prefix of ["nativeJobs.metadataFields", "nativeJobs.definitionFields", "nativeJobs.fields"]) {
     const field = `${prefix}.${name}`;
     if (te(field)) return t(field);
   }

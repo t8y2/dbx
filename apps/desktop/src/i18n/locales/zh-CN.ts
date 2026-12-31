@@ -7368,6 +7368,18 @@ export default withEnglishFallback({
     operationFailedWithMessage: "操作执行失败：{message}",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "调度类型",
+      EVENT_CONDITION: "事件条件",
+      EVENT_QUEUE_OWNER: "事件队列所有者",
+      EVENT_QUEUE_NAME: "事件队列名",
+      EVENT_QUEUE_AGENT: "事件队列代理",
+      FILE_WATCHER_OWNER: "文件监视器所有者",
+      FILE_WATCHER_NAME: "文件监视器名称",
+      CREDENTIAL_OWNER: "凭据所有者",
+      CONNECT_CREDENTIAL_OWNER: "连接凭据所有者",
+      EXEC_ID: "执行 ID",
+    },
     readOnlyNotice: "当前版本对 GaussDB 作业提供只读浏览：可以查看作业详情，暂不支持新建、编辑和删除。",
     datePrecisionMicroseconds: "此 OceanBase 版本的作业日期只支持微秒精度。请将小数秒第 7–9 位改为 0，再重新预览；原输入已保留。",
     previousContext: "原上下文的操作结果",

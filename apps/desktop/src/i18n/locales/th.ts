@@ -7256,6 +7256,18 @@ export default withEnglishFallback({
     operationFailedWithMessage: "Operation ล้มเหลว: {message}",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "ประเภทกำหนดการ",
+      EVENT_CONDITION: "เงื่อนไขเหตุการณ์",
+      EVENT_QUEUE_OWNER: "เจ้าของคิวเหตุการณ์",
+      EVENT_QUEUE_NAME: "ชื่อคิวเหตุการณ์",
+      EVENT_QUEUE_AGENT: "เอเจนต์คิวเหตุการณ์",
+      FILE_WATCHER_OWNER: "เจ้าของตัวเฝ้าดูไฟล์",
+      FILE_WATCHER_NAME: "ชื่อตัวเฝ้าดูไฟล์",
+      CREDENTIAL_OWNER: "เจ้าของข้อมูลประจำตัว",
+      CONNECT_CREDENTIAL_OWNER: "เจ้าของข้อมูลประจำตัวสำหรับการเชื่อมต่อ",
+      EXEC_ID: "รหัสการดำเนินการ",
+    },
     datePrecisionMicroseconds: "วันที่ของงานใน OceanBase รุ่นนี้รองรับความละเอียดระดับไมโครวินาทีเท่านั้น โปรดเปลี่ยนหลักที่ 7–9 ของวินาทีเศษให้เป็น 0 แล้วดูตัวอย่างอีกครั้ง โดยเก็บข้อมูลที่ป้อนเดิมไว้แล้ว",
     previousContext: "ผลการดำเนินการจากบริบทก่อนหน้า",
     detachedDraft: "เก็บฉบับร่างเดิมไว้แล้ว และไม่ได้ผูกกับออบเจ็กต์ปัจจุบัน",

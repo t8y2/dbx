@@ -12734,6 +12734,18 @@ export default withEnglishFallback({
     sessionChanged: "Seçilen oturumun kimliği artık doğrulanamıyor. Tanılama, önbelleğe alınmış imleçleri yeniden kullanmak yerine durduruldu; oturum listesini yenileyip tanılamayı yeniden açın.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Zamanlama türü",
+      EVENT_CONDITION: "Olay koşulu",
+      EVENT_QUEUE_OWNER: "Olay kuyruğu sahibi",
+      EVENT_QUEUE_NAME: "Olay kuyruğu adı",
+      EVENT_QUEUE_AGENT: "Olay kuyruğu aracısı",
+      FILE_WATCHER_OWNER: "Dosya izleyicisi sahibi",
+      FILE_WATCHER_NAME: "Dosya izleyicisi adı",
+      CREDENTIAL_OWNER: "Kimlik bilgisi sahibi",
+      CONNECT_CREDENTIAL_OWNER: "Bağlantı kimlik bilgisi sahibi",
+      EXEC_ID: "Yürütme kimliği",
+    },
     runCount: "Çalıştırma sayısı",
     failureCount: "Başarısız çalıştırma sayısı",
     lastRunDate: "Son çalıştırma",

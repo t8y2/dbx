@@ -13785,6 +13785,18 @@ export default withEnglishFallback({
     sessionChanged: "Nie można już potwierdzić tożsamości wybranej sesji. Diagnostyka została zatrzymana zamiast ponownego użycia buforowanych kursorów; odśwież listę sesji i otwórz diagnostykę ponownie.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Typ harmonogramu",
+      EVENT_CONDITION: "Warunek zdarzenia",
+      EVENT_QUEUE_OWNER: "Właściciel kolejki zdarzeń",
+      EVENT_QUEUE_NAME: "Nazwa kolejki zdarzeń",
+      EVENT_QUEUE_AGENT: "Agent kolejki zdarzeń",
+      FILE_WATCHER_OWNER: "Właściciel monitora plików",
+      FILE_WATCHER_NAME: "Nazwa monitora plików",
+      CREDENTIAL_OWNER: "Właściciel poświadczeń",
+      CONNECT_CREDENTIAL_OWNER: "Właściciel poświadczeń połączenia",
+      EXEC_ID: "Identyfikator wykonania",
+    },
     runCount: "Liczba uruchomień",
     failureCount: "Liczba niepowodzeń",
     lastRunDate: "Ostatnie uruchomienie",

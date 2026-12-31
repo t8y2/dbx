@@ -6225,6 +6225,18 @@ export default withEnglishFallback({
     limitsUnavailable: "Impossibile leggere i limiti di risorse dell'account.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Tipo di pianificazione",
+      EVENT_CONDITION: "Condizione evento",
+      EVENT_QUEUE_OWNER: "Proprietario della coda eventi",
+      EVENT_QUEUE_NAME: "Nome della coda eventi",
+      EVENT_QUEUE_AGENT: "Agente della coda eventi",
+      FILE_WATCHER_OWNER: "Proprietario del monitor dei file",
+      FILE_WATCHER_NAME: "Nome del monitor dei file",
+      CREDENTIAL_OWNER: "Proprietario delle credenziali",
+      CONNECT_CREDENTIAL_OWNER: "Proprietario delle credenziali di connessione",
+      EXEC_ID: "ID esecuzione",
+    },
     readOnlyNotice: "In questa versione i job GaussDB sono in sola lettura: puoi consultarli, ma creazione, modifica ed eliminazione non sono ancora disponibili.",
     datePrecisionMicroseconds: "Le date dei job in questa versione di OceanBase supportano solo la precisione al microsecondo. Imposta a 0 le cifre 7–9 dei secondi frazionari e genera di nuovo l'anteprima; l'input originale è stato conservato.",
     previousContext: "Risultato dell'operazione del contesto precedente",

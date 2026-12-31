@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
+import { nativeJobColumnLabel } from "@/lib/database/nativeJobColumnLabel";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import type { NativeJobArgument, NativeJobArgumentValue, NativeJobDetails, NativeJobEngine, NativeJobFieldChange, NativeJobMetadata, NativeJobReferenceKind, NativeJobRow, NativeJobScope, NativeJobValue } from "@/lib/database/nativeJobs";
@@ -23,56 +24,12 @@ import NativeJobArgumentValueEditor from "./NativeJobArgumentValueEditor.vue";
 
 const props = defineProps<{ engine: NativeJobEngine; kind: "scheduler" | "legacy"; details?: NativeJobDetails; scope?: NativeJobScope; owner?: string; disabled?: boolean }>();
 const draft = defineModel<NativeJobDefinitionDraft>({ required: true });
-const { t } = useI18n();
-const translatedFields = new Set([
-  "ENABLED",
-  "WHAT",
-  "NEXT_DATE",
-  "INTERVAL",
-  "INSTANCE",
-  "ZONE",
-  "JOB_TYPE",
-  "JOB_ACTION",
-  "NUMBER_OF_ARGUMENTS",
-  "PROGRAM_OWNER",
-  "PROGRAM_NAME",
-  "SCHEDULE_OWNER",
-  "SCHEDULE_NAME",
-  "START_DATE",
-  "END_DATE",
-  "REPEAT_INTERVAL",
-  "AUTO_DROP",
-  "COMMENTS",
-  "LOG_USER",
-  "PRIV_USER",
-  "SCHEMA_USER",
-  "JOB_CLASS",
-  "JOB_PRIORITY",
-  "MAX_RUNS",
-  "MAX_FAILURES",
-  "MAX_RUN_DURATION",
-  "SCHEDULE_LIMIT",
-  "RESTARTABLE",
-  "STOP_ON_WINDOW_CLOSE",
-  "STORE_OUTPUT",
-  "ALLOW_RUNS_IN_RESTRICTED_MODE",
-  "INSTANCE_STICKINESS",
-  "FOLLOW_DEFAULT_TIMEZONE",
-  "INSTANCE_ID",
-  "JOB_WEIGHT",
-  "RAISE_EVENTS",
-  "CONNECT_CREDENTIAL_NAME",
-  "CREDENTIAL_NAME",
-  "DESTINATION_NAME",
-  "DESTINATION",
-  "JOB_STYLE",
-  "LOGGING_LEVEL",
-]);
+const { t, te } = useI18n();
 function fieldLabel(name: string) {
   if (props.engine === "dameng" && name === "NAME") return t("nativeJobs.fields.NAME");
   if (props.engine === "dameng" && props.kind === "legacy" && name === "INTERVAL") return t("nativeJobs.damengInterval");
   if (props.engine === "oceanbase-oracle" && name === "INSTANCE_ID") return t("nativeJobs.definitionFields.ZONE");
-  return translatedFields.has(name) ? t(`nativeJobs.definitionFields.${name}`) : name;
+  return nativeJobColumnLabel(name, t, te);
 }
 type EditorSection = "definition" | "arguments" | "advanced";
 const section = ref<EditorSection>("definition");

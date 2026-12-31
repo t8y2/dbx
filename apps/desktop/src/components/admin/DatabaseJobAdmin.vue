@@ -1156,8 +1156,8 @@ onScopeDispose(() => {
             </select></label
           >
           <label v-if="createKind !== 'dameng-native'" class="grid gap-1.5"
-            ><span>{{ createKind === "legacy" ? "SCHEMA_USER" : t("nativeJobs.owner") }}</span
-            ><Input v-model="createOwner" :aria-label="createKind === 'legacy' ? 'SCHEMA_USER' : t('nativeJobs.owner')" class="h-9"
+            ><span>{{ createKind === "legacy" ? columnLabel("SCHEMA_USER") : t("nativeJobs.owner") }}</span
+            ><Input v-model="createOwner" :aria-label="createKind === 'legacy' ? columnLabel('SCHEMA_USER') : t('nativeJobs.owner')" class="h-9"
           /></label>
           <label v-if="createKind !== 'legacy'" class="grid gap-1.5">
             <span>{{ t("damengJobAdmin.jobName") }}</span>

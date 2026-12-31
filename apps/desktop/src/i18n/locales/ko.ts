@@ -6521,6 +6521,18 @@ export default withEnglishFallback({
     limitsUnavailable: "이 계정의 리소스 제한을 읽을 수 없습니다.",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "일정 유형",
+      EVENT_CONDITION: "이벤트 조건",
+      EVENT_QUEUE_OWNER: "이벤트 큐 소유자",
+      EVENT_QUEUE_NAME: "이벤트 큐 이름",
+      EVENT_QUEUE_AGENT: "이벤트 큐 에이전트",
+      FILE_WATCHER_OWNER: "파일 감시자 소유자",
+      FILE_WATCHER_NAME: "파일 감시자 이름",
+      CREDENTIAL_OWNER: "자격 증명 소유자",
+      CONNECT_CREDENTIAL_OWNER: "연결 자격 증명 소유자",
+      EXEC_ID: "실행 ID",
+    },
     readOnlyNotice: "이 버전에서는 GaussDB 작업을 읽기 전용으로 볼 수 있습니다. 세부 정보는 확인할 수 있지만 생성, 편집, 삭제는 아직 지원하지 않습니다.",
     datePrecisionMicroseconds: "이 OceanBase 버전의 작업 날짜는 마이크로초 정밀도만 지원합니다. 소수 초의 7~9번째 자리를 0으로 바꾸고 다시 미리 보세요. 원래 입력은 보존되었습니다.",
     previousContext: "이전 컨텍스트의 작업 결과",

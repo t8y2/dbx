@@ -7402,6 +7402,18 @@ export default {
     operationFailedWithMessage: "Operation failed: {message}",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "Schedule type",
+      EVENT_CONDITION: "Event condition",
+      EVENT_QUEUE_OWNER: "Event queue owner",
+      EVENT_QUEUE_NAME: "Event queue name",
+      EVENT_QUEUE_AGENT: "Event queue agent",
+      FILE_WATCHER_OWNER: "File watcher owner",
+      FILE_WATCHER_NAME: "File watcher name",
+      CREDENTIAL_OWNER: "Credential owner",
+      CONNECT_CREDENTIAL_OWNER: "Connection credential owner",
+      EXEC_ID: "Execution ID",
+    },
     readOnlyNotice: "GaussDB jobs are read-only in this version: you can inspect them, but creating, editing and deleting are not available yet.",
     datePrecisionMicroseconds: "Job dates in this OceanBase version support microsecond precision only. Set fractional-second digits 7–9 to 0 and preview again; your original input has been retained.",
     previousContext: "Operation result from the previous context",

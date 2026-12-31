@@ -6629,6 +6629,18 @@ export default withEnglishFallback({
     limitsUnavailable: "このアカウントのリソース制限を読み取れません。",
   },
   nativeJobs: {
+    metadataFields: {
+      SCHEDULE_TYPE: "スケジュールの種類",
+      EVENT_CONDITION: "イベント条件",
+      EVENT_QUEUE_OWNER: "イベントキューの所有者",
+      EVENT_QUEUE_NAME: "イベントキュー名",
+      EVENT_QUEUE_AGENT: "イベントキューのエージェント",
+      FILE_WATCHER_OWNER: "ファイル監視の所有者",
+      FILE_WATCHER_NAME: "ファイル監視名",
+      CREDENTIAL_OWNER: "資格証明の所有者",
+      CONNECT_CREDENTIAL_OWNER: "接続資格証明の所有者",
+      EXEC_ID: "実行 ID",
+    },
     readOnlyNotice: "このバージョンでは GaussDB ジョブは参照のみです。詳細は確認できますが、作成・編集・削除はまだできません。",
     datePrecisionMicroseconds: "この OceanBase バージョンのジョブ日付はマイクロ秒精度のみ対応しています。小数秒の 7～9 桁目を 0 にして、もう一度プレビューしてください。元の入力は保持されています。",
     previousContext: "前のコンテキストでの操作結果",

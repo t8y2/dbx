@@ -750,16 +750,35 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
     let mut scope = Scope::default();
     let mysql = dialect.is::<MySqlDialect>();
     let mut after_period = false;
-    let mut mysql_item_start = false;
     loop {
         let token = &parser.peek_token_ref().token;
         match token {
             Token::EOF => return false,
             // A qualified name like t.case cannot open a CASE or split its arms.
             Token::Word(_) if after_period => {}
-            // MySQL permits a bare column named minus. At the start of a
-            // projection or argument there is no left query for a set operation.
-            Token::Word(w) if mysql_item_start && w.keyword == Keyword::MINUS => {}
+            // MySQL also allows a column named minus inside expressions. Only
+            // count MINUS when followed by a set quantifier or query body, as
+            // in sqlparser's parse_set_quantifier and parse_query_body.
+            Token::Word(w) if mysql && w.keyword == Keyword::MINUS => {
+                let is_set_op = match &parser.peek_nth_token_ref(1).token {
+                    Token::LParen => true,
+                    Token::Word(next) => matches!(
+                        next.keyword,
+                        Keyword::ALL
+                            | Keyword::DISTINCT
+                            | Keyword::BY
+                            | Keyword::SELECT
+                            | Keyword::TABLE
+                            | Keyword::VALUES
+                            | Keyword::VALUE
+                    ),
+                    _ => false,
+                };
+                if is_set_op {
+                    scope.next_item();
+                    scope.set_ops += 1;
+                }
+            }
             Token::SemiColon if parents.is_empty() => scope = Scope::default(),
             Token::Comma => scope.next_item(),
             Token::LParen => scope.enter(&mut parents, End::Paren),
@@ -792,9 +811,6 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
         if parents.len() + scope.depth() >= LIMIT {
             return true;
         }
-        mysql_item_start = mysql
-            && (matches!(token, Token::Comma | Token::LParen)
-                || matches!(token, Token::Word(w) if !after_period && matches!(w.keyword, Keyword::SELECT | Keyword::AS | Keyword::DISTINCT)));
         after_period = *token == Token::Period;
         parser.advance_token();
     }
@@ -2379,6 +2395,18 @@ mod tests {
     }
 
     #[test]
+    fn mysql_minus_column_can_follow_an_operator_or_case_arm() {
+        for expr in ["1 + minus", "-minus", "CASE WHEN v > 0 THEN minus ELSE 0 END", "v * minus + minus"] {
+            let wide = (0..160).map(|i| format!("{expr} AS c{i}")).collect::<Vec<_>>().join(", ");
+            let query = format!("SELECT {wide} FROM t");
+            assert!(!exceeds_expression_budget(&query, &MySqlDialect {}), "{expr}");
+            assert_eq!(prove_read_only_for_database(&query, DatabaseType::Mysql), ReadProof::ProvenReadOnly, "{expr}");
+        }
+        let deep = format!("SELECT {} FROM t", vec!["minus"; 256].join(" + "));
+        assert!(exceeds_expression_budget(&deep, &MySqlDialect {}));
+    }
+
+    #[test]
     fn mysql_keyword_columns_do_not_reset_an_enclosing_case_expression() {
         for column in ["t.when", "t.then", "t.else"] {
             let chain = vec![column; 256].join(" + ");
@@ -2393,6 +2421,19 @@ mod tests {
         for lhs in ["SELECT t.select", "SELECT t.minus", "SELECT minus", "SELECT 1 AS minus"] {
             let query = vec![lhs; 160].join(" MINUS ");
             assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{lhs}");
+        }
+
+        for rhs in [
+            "ALL SELECT 2",
+            "DISTINCT SELECT 2",
+            "BY NAME SELECT 2",
+            "(SELECT 2)",
+            "TABLE t",
+            "VALUES (2)",
+            "VALUE (2)",
+        ] {
+            let query = format!("SELECT 1{}", format!(" MINUS /* target */ {rhs}").repeat(160));
+            assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{rhs}");
         }
     }
 

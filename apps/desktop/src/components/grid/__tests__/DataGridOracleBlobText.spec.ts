@@ -101,3 +101,13 @@ it.each([
   const { convert } = await mountBlob(null, type, databaseType, editable);
   expect(convert).toBeNull();
 });
+
+it("preserves literal text bytes for OceanBase in Oracle mode", async () => {
+  const { state, convert } = await mountBlob("0x00ff", "BLOB", "oceanbase-oracle");
+  state.detailEditValue = "QQ==";
+  await nextTick();
+  expect(convert).not.toBeNull();
+  convert!.click();
+  state.commitValueEditorEdit();
+  expect(state.dirtyRows.get(0)?.get(1)).toBe("0x51513d3d");
+});

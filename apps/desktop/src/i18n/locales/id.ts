@@ -3607,6 +3607,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " atau klik Segarkan di bawah untuk memuat ulang.",
     dataUnavailableAutoReloadHint: "Aktifkan “{setting}” di Pengaturan › {section} agar dimuat ulang otomatis saat tab dibuka.",
     refresh: "Segarkan",
+    cachedRefresh: "Segarkan cepat (gunakan struktur dalam cache)",
     undoChange: "Urungkan perubahan",
     redoChange: "Ulangi perubahan",
     commit: "Commit",

@@ -3890,6 +3890,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " o fai clic su Aggiorna qui sotto per ricaricare.",
     dataUnavailableAutoReloadHint: "Abilita «{setting}» in Impostazioni › {section} per ricaricare automaticamente all'apertura della scheda.",
     refresh: "Aggiorna",
+    cachedRefresh: "Aggiornamento rapido (struttura in cache)",
     undoChange: "Annulla modifica",
     redoChange: "Ripeti modifica",
     commit: "Commit",

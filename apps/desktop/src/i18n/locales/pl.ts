@@ -3661,6 +3661,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " lub kliknij Odśwież poniżej, aby załadować ponownie.",
     dataUnavailableAutoReloadHint: "Włącz opcję „{setting}” w Ustawienia › {section}, aby przeładowywać automatycznie po otwarciu karty.",
     refresh: "Odśwież",
+    cachedRefresh: "Szybkie odświeżanie (struktura z pamięci podręcznej)",
     undoChange: "Cofnij zmianę",
     redoChange: "Ponów zmianę",
     commit: "Zatwierdź",

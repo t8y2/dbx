@@ -39,6 +39,7 @@ const CELL_MENU_ACTIONS = {
   openWith: ["tableToolbox.openWith", "top"],
   layerPreview: ["grid.layerPreview", "top"],
   refresh: ["grid.refresh", "top"],
+  cachedRefresh: ["grid.cachedRefresh", "top"],
 } as const;
 
 export type CellMenuActionId = keyof typeof CELL_MENU_ACTIONS;

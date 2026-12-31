@@ -4508,6 +4508,7 @@ export default withEnglishFallback({
     cachedResultUnavailable: "缓存结果缺失或不兼容。",
     reexecuteQuery: "重新运行查询",
     refresh: "刷新",
+    cachedRefresh: "快速刷新（优先复用表结构）",
     undoChange: "撤销更改",
     redoChange: "重做更改",
     commit: "提交",

@@ -3306,6 +3306,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " və ya yenidən yükləmək üçün aşağıdakı Yenilə düyməsinə klikləyin.",
     dataUnavailableAutoReloadHint: 'Avtomatik yeniləmə üçün Parametrlər › {section} bölməsində "{setting}" seçimini aktivləşdirin.',
     refresh: "Yenilə",
+    cachedRefresh: "Sürətli yeniləmə (keşlənmiş cədvəl strukturu ilə)",
     undoChange: "Dəyişikliyi geri al",
     redoChange: "Dəyişikliyi təkrarla",
     commit: "Təsdiqlə",

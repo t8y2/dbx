@@ -4015,6 +4015,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: "을(를) 누르거나 아래 새로고침을 클릭하여 다시 불러오세요.",
     dataUnavailableAutoReloadHint: "탭을 열 때 자동으로 다시 불러오려면 설정 › {section}에서 “{setting}”을(를) 활성화하세요.",
     refresh: "새로고침",
+    cachedRefresh: "빠른 새로 고침(캐시된 테이블 구조 사용)",
     undoChange: "실행 취소",
     redoChange: "다시 실행",
     commit: "커밋",

@@ -3987,6 +3987,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " ou clique em Atualizar abaixo para recarregar.",
     dataUnavailableAutoReloadHint: "Ative “{setting}” em Configurações › {section} para recarregar automaticamente ao abrir a aba.",
     refresh: "Atualizar",
+    cachedRefresh: "Atualização rápida (usar estrutura em cache)",
     undoChange: "Desfazer alteração",
     redoChange: "Refazer alteração",
     commit: "Confirmar",

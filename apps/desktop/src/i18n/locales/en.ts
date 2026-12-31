@@ -4584,6 +4584,7 @@ export default {
     dataUnavailableHintSuffix: " or click Refresh below to reload.",
     dataUnavailableAutoReloadHint: 'Enable "{setting}" in Settings › {section} to reload automatically when you open the tab.',
     refresh: "Refresh",
+    cachedRefresh: "Quick refresh (reuse cached schema)",
     undoChange: "Undo change",
     redoChange: "Redo change",
     commit: "Commit",

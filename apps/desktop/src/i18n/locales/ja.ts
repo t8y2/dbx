@@ -4146,6 +4146,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " を押すか、下の更新ボタンをクリックして再読み込みしてください。",
     dataUnavailableAutoReloadHint: "タブを開いたときに自動で再読み込みするには、設定 › {section} で「{setting}」を有効にしてください。",
     refresh: "更新",
+    cachedRefresh: "高速更新（キャッシュ済みのテーブル構造を使用）",
     commit: "コミット",
     rollback: "ロールバック",
     transactionSaveHint: "{count}件の保留中の変更をトランザクションでコミットします。",

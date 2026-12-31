@@ -1,14 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createApp, h, type App } from "vue";
+import { createApp, h, nextTick, type App } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import MessageBrowser from "./MessageBrowser.vue";
+import SendMessagePanel from "./SendMessagePanel.vue";
 import TopicsPanel from "./TopicsPanel.vue";
 
-const api = vi.hoisted(() => ({ mqPeekMessages: vi.fn(), mqListTopicsPage: vi.fn() }));
+const api = vi.hoisted(() => ({ mqPeekMessages: vi.fn(), mqListTopicsPage: vi.fn(), mqListTopics: vi.fn(), mqSendMessage: vi.fn() }));
 vi.mock("@/lib/backend/api", () => api);
+vi.mock("@/composables/useMqMutationGuard", () => ({ useMqMutationGuard: () => ({ confirmMqWrite: async () => true }) }));
 vi.mock("@/components/editor/DangerConfirmDialog.vue", () => ({ default: () => null }));
 vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: { props: ["items"], template: '<div><slot v-for="item in items" :key="item.id" :item="item" /></div>' },
@@ -66,4 +68,43 @@ it("opens consumers for the clicked queue in its own virtual host without openin
   buttons[1]!.click();
   expect(navigate).toHaveBeenCalledWith({ tab: "subscriptions", topic: queues[1] });
   expect(selectTopic).not.toHaveBeenCalled();
+});
+
+it("retains the selected queue when another virtual host lists the same name first", async () => {
+  const queues = ["north", "south"].map((namespace) => ({ name: "events", shortName: "events", namespace, persistent: true, partitioned: false }));
+  api.mqListTopics.mockResolvedValue(queues);
+  api.mqPeekMessages.mockResolvedValue({ messages: [], incomplete: false });
+  api.mqSendMessage.mockResolvedValue({});
+  mount(createApp({ render: () => h(SendMessagePanel, { connectionId: "mq", tenant: "_rabbitmq", namespace: "*", mqSystemKind: "rabbitmq", topic: queues[1], isFlatMqCluster: true, supportsPeekMessages: true, supportsListTopics: true }) }));
+  await vi.waitFor(() => expect(host.querySelector(".message-browser-header button")).not.toBeNull());
+  host.querySelector<HTMLButtonElement>(".message-browser-header button")!.click();
+  await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
+  expect(api.mqPeekMessages.mock.calls[0]?.[1]).toMatchObject({ namespace: "south", topic: "events" });
+  expect(api.mqSendMessage).not.toHaveBeenCalled();
+  const content = host.querySelector("textarea")!;
+  content.value = "sample";
+  content.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  host.querySelector<HTMLButtonElement>(".btn-primary")!.click();
+  await vi.waitFor(() => expect(api.mqSendMessage).toHaveBeenCalledOnce());
+  expect(api.mqSendMessage.mock.calls[0]?.[1]).toMatchObject({ namespace: "south", topic: "events", payloadText: "sample" });
+});
+
+it("waits for an explicit RabbitMQ virtual host when typing an ambiguous queue name", async () => {
+  const queues = ["north", "south"].map((namespace) => ({ name: "events", shortName: "events", namespace, persistent: true, partitioned: false }));
+  api.mqListTopics.mockResolvedValue(queues);
+  mount(createApp({ render: () => h(SendMessagePanel, { connectionId: "mq", tenant: "_rabbitmq", namespace: "*", mqSystemKind: "rabbitmq", isFlatMqCluster: true, supportsPeekMessages: true, supportsListTopics: true }) }));
+  await vi.waitFor(() => expect(host.querySelector("datalist option")).not.toBeNull());
+  const input = host.querySelector<HTMLInputElement>(".topic-input")!;
+  input.value = "events";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const content = host.querySelector("textarea")!;
+  content.value = "sample";
+  content.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(host.textContent).toContain(en.mqAdmin.selectNamespaceToWrite);
+  expect(host.querySelector(".message-browser")).toBeNull();
+  expect(host.querySelector<HTMLButtonElement>(".btn-primary")!.disabled).toBe(true);
+  expect(api.mqPeekMessages).not.toHaveBeenCalled();
+  expect(api.mqSendMessage).not.toHaveBeenCalled();
 });

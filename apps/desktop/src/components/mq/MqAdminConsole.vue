@@ -556,6 +556,7 @@ onUnmounted(() => {
         :namespace="effectiveNamespace"
         :read-only="readOnly"
         :supports-partitioned-topics="canManagePartitionedTopics"
+        :supports-subscriptions="canManageSubscriptions"
         :is-flat-mq-cluster="isFlatMqCluster"
         :mq-system-kind="mqSystemKind"
         :supports-exchanges="canManageExchanges"

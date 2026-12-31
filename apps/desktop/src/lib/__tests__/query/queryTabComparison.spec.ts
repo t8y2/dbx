@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { dataGridColumnLayoutScopeKey, saveDataGridColumnLayout } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { compareLoadedRows, comparableQueryColumns } from "@/lib/query/queryTabComparison";
+import { canCompareQueryTab, compareLoadedRows, comparableQueryColumns } from "@/lib/query/queryTabComparison";
 import type { QueryResult } from "@/types/database";
 
 function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
@@ -102,4 +102,21 @@ it("reads saved visibility before a legacy snapshot and excludes physical locato
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("excludes projected Neo4j nodes and retained single-connection runs after a switch", () => {
+  const page = result(["n"], [["same label"]]);
+  const run = { id: "retained", title: "result", connectionId: "a", sequence: 1, sql: "select 1", createdAt: 1 };
+  const tab = { mode: "query" as const, isExecuting: false, connectionId: "b", result: page, resultRuns: [run], activeResultRunId: run.id };
+  expect(canCompareQueryTab(tab)).toBe(false);
+  tab.connectionId = "a";
+  expect(canCompareQueryTab(tab)).toBe(true);
+  page.neo4j_node_cells = [{ row_index: 0, column_index: 0, properties: [] }];
+  expect(canCompareQueryTab(tab)).toBe(false);
+});
+
+it("does not exclude a same-named column masked only in another database", () => {
+  const page = result(["phone"], []);
+  const tab = { querySourceColumns: ["phone"], tableMeta: { tableName: "users", columns: [], primaryKeys: [] } };
+  expect([...comparableQueryColumns(page, tab, { connectionId: "c", database: "public_demo", databaseType: "mysql" }, new Set(["c::other::::users::phone"]))]).toEqual([["phone", 0]]);
 });

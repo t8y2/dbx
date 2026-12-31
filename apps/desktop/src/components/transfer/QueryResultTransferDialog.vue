@@ -195,7 +195,7 @@ const reuseSourceDdl = computed(() => {
 });
 const canMapColumns = computed(() => targetDatabaseType.value === "mysql" && !reuseSourceDdl.value);
 const mappingEnabled = ref(false);
-const mappings = ref<{ index: number; sourceColumn: string; targetColumn: string; included: boolean }[]>([]);
+const mappings = ref<{ index: number; position: number; sourceColumn: string; targetColumn: string; included: boolean }[]>([]);
 watch(
   () => [open.value, props.result, props.sourceSql, props.sourceConnectionId],
   () => {
@@ -208,7 +208,7 @@ watch(mappingEnabled, (enabled) => {
   if (!enabled || mappings.value.length) return;
   const indexes = visibleColumnIndexes(props.result);
   const names = uniqueColumnNames(indexes.map((index) => props.result.columns[index]!));
-  mappings.value = indexes.map((index, position) => ({ index, sourceColumn: props.result.columns[index]!, targetColumn: names[position]!, included: true }));
+  mappings.value = indexes.map((index, position) => ({ index, position, sourceColumn: props.result.columns[index]!, targetColumn: names[position]!, included: true }));
 });
 const selectedMappings = computed(() => (mappingEnabled.value ? mappings.value.filter((entry) => entry.included).map((entry) => ({ ...entry, targetColumn: entry.targetColumn.trim() })) : null));
 const mappingError = computed(() => {
@@ -222,7 +222,6 @@ const mappingError = computed(() => {
 const canTransfer = computed(
   () =>
     !compatibilityBlocked.value &&
-    (!mappingEnabled.value || canMapColumns.value) &&
     !mappingError.value &&
     open.value &&
     !!targetConfig.value &&
@@ -431,7 +430,9 @@ async function transfer() {
 
     // JOIN 可出现同名列。完整结果必须与确认时的列名和原始位置一致，不能凭列名猜测。
     const indexes = visibleColumnIndexes(fullResult);
-    if (sourceColumns && (sourceColumns.length !== indexes.length || sourceColumns.some(({ index, sourceColumn }, i) => indexes[i] !== index || fullResult.columns[index] !== sourceColumn))) {
+    // 完整导出会剔除隐藏列并同步压缩行值和列类型，按确认时的可见顺序还原映射。
+    const compressed = !fullResult.hidden_column_indexes?.length && fullResult.columns.length < source.result.columns.length;
+    if (sourceColumns && (sourceColumns.length !== indexes.length || sourceColumns.some(({ index, sourceColumn }, i) => (!compressed && indexes[i] !== index) || fullResult.columns[indexes[i]!] !== sourceColumn))) {
       throw new Error(t("grid.exportDatabaseIncomplete"));
     }
     let tableDdl: string | undefined;
@@ -454,7 +455,7 @@ async function transfer() {
     const declaredTemporalTypes = tableDdl ? temporalColumnTypesFromDdl(tableDdl, target.databaseType) : new Map<string, string | null>();
     const identity = tableDdl ? identityColumnNamesFromDdl(tableDdl, target.databaseType) : new Set<string>();
     const alwaysIdentity = tableDdl ? alwaysIdentityColumnNamesFromDdl(tableDdl, target.databaseType) : new Set<string>();
-    const visibleIndexes = mapped ? mapped.map((entry) => entry.index) : indexes;
+    const visibleIndexes = mapped ? mapped.map((entry) => indexes[entry.position]!) : indexes;
     const visibleNames = mapped ? mapped.map((entry) => entry.targetColumn) : visibleIndexes.map((index) => fullResult.columns[index]!);
     const existingColumn = (name: string) => existingColumns?.find((item) => item.name === name) ?? (["mysql", "goldendb", "sqlserver"].includes(target.databaseType) ? existingColumns?.find((item) => item.name.toLowerCase() === name.toLowerCase()) : undefined);
     const columnNames = tableDdl ? visibleNames.map((name) => existingColumn(name)?.name ?? name) : uniqueColumnNames(visibleNames);

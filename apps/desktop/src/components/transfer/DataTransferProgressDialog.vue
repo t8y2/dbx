@@ -132,7 +132,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Dialog :open="open" @update:open="open = $event">
-    <DialogContent :class="packageDeployment && showPackageReview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-lg'" data-transfer-progress-dialog @interact-outside.prevent>
+    <DialogContent :class="packageDeployment && showPackageReview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg'" data-transfer-progress-dialog @interact-outside.prevent>
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <ArrowRightLeft class="h-4 w-4" />

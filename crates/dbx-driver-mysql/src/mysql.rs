@@ -16043,6 +16043,19 @@ mod tests {
     }
 
     #[test]
+    fn mysql_setup_queries_ignore_slashes_in_parameters_when_database_missing() {
+        let url = concat!(
+            "mysql://root@localhost:3306?useUnicode=true&characterEncoding=utf-8&useSSL=false",
+            "&serverTimezone=Asia/Shanghai&allowMultiQueries=true&rewriteBatchedStatements=true",
+            "&ssl-mode=disabled&charset=utf8mb4"
+        );
+        assert_eq!(
+            mysql_setup_queries(url, &[]),
+            mysql_setup_queries("mysql://root@localhost:3306?charset=utf8mb4", &[])
+        );
+    }
+
+    #[test]
     fn mysql_compatible_setup_queries_skip_group_concat_variable() {
         let queries = mysql_setup_queries_with_mode(
             "mysql://root:secret@localhost:9030/analytics?charset=utf8mb4",

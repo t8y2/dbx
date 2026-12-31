@@ -19,11 +19,18 @@ it.each([
 ] as const)("applies the actual %s sequence range even for shared precisions", (dataType, precision, min, max) => {
   const base = { ...seq, dataType, precision, minValue: String(min), maxValue: String(max) };
   expect(db2SequenceChange("A", base, base)).toEqual({ sql: "" });
-  for (const draft of [{ minValue: String(min - 1n) }, { maxValue: String(max + 1n) }, { increment: String(max + 1n) }, { minValue: base.maxValue }]) expect(db2SequenceChange("A", base, { ...base, ...draft }).error).toBeTruthy();
+  for (const draft of [{ minValue: String(min - 1n) }, { maxValue: String(max + 1n) }, { increment: String(max + 1n) }]) expect(db2SequenceChange("A", base, { ...base, ...draft }).error).toBeTruthy();
 });
 
 it("resolves distinct source types and caps decimal increments at BIGINT", () => {
   expect(db2SequenceQuery("A")).toContain("COALESCE(NULLIF(s.SOURCETYPEID, 0), s.DATATYPEID)");
   expect(db2SequenceChange("A", seq, { ...seq, increment: "9223372036854775808" }).error).toBe("invalidIncrement");
   expect(db2SequenceChange("A", { ...seq, precision: 0 }, seq).error).toBe("invalidMetadata");
+});
+
+it("allows constant sequences when narrowing the range or changing only CYCLE", () => {
+  const constant = { ...seq, minValue: seq.maxValue };
+  expect(db2SequenceChange("A", seq, constant).sql).toContain("MINVALUE " + seq.maxValue);
+  expect(db2SequenceChange("A", constant, { ...constant, cycle: true }).sql).toContain("CYCLE;");
+  expect(db2SequenceChange("A", constant, { ...constant, maxValue: "1" }).error).toBe("invalidBounds");
 });

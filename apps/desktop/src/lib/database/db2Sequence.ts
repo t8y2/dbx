@@ -52,7 +52,7 @@ export function db2SequenceChange(schema: string, base: Db2Sequence, draft: Db2S
     const clause = key === "increment" ? "INCREMENT BY" : key.toUpperCase();
     changes.push(clause + " " + BigInt(value).toString());
   }
-  if (BigInt(draft.minValue) >= BigInt(draft.maxValue)) return { error: "invalidBounds" };
+  if (BigInt(draft.minValue) > BigInt(draft.maxValue)) return { error: "invalidBounds" };
   if (base.cycle !== draft.cycle) changes.push(draft.cycle ? "CYCLE" : "NO CYCLE");
   return { sql: changes.length ? `ALTER SEQUENCE ${identifier(schema)}.${identifier(base.name)}\n  ${changes.join("\n  ")};` : "" };
 }

@@ -623,6 +623,7 @@ mod tests {
 
         executor.ensure_conn(&state, &token).await.unwrap();
         assert!(executor.batch_packet_limit().is_some());
+        let pool = executor.pool.as_ref().unwrap().clone();
 
         let mut affected = Vec::new();
         let mut on_result = |rows: u64| affected.push(rows);
@@ -634,9 +635,9 @@ mod tests {
         assert_eq!(affected, vec![1]);
         assert!(executor.insert_packet_limit.is_none());
         assert!(executor.session_interrupted);
-        let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(conn_id).await else {
-            panic!("expected pool to remain observable for support flag check");
-        };
+        assert!(executor.conn.is_none());
+        assert!(executor.pool.is_none());
+        assert!(state.pool_handle(conn_id).await.is_none());
         assert_eq!(pool.multi_statement_batch_support(), db::mysql::MySqlMultiStatementBatchSupport::Unsupported);
 
         drop(executor);

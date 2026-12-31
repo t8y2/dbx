@@ -200,6 +200,8 @@ import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataG
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
+import PostgresTableGrants from "./PostgresTableGrants.vue";
+import { postgresTableGrantStatements, type PostgresTableGrant } from "@/lib/table/postgresTableGrants";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type {
   CatalogInfo,
@@ -2834,7 +2836,9 @@ const tableOwnerLoadError = ref("");
 const tableOwnerRoles = ref<string[]>([]);
 const tableOwnerRolesLoading = ref(false);
 const tableOwnerRolesLoadError = ref("");
-const supportsTableOwner = computed(() => !isCreateMode.value && databaseType.value === "postgres");
+const supportsTableOwner = computed(() => databaseType.value === "postgres" && !isCreatingForeignTable.value);
+const tableGrants = ref<PostgresTableGrant[]>([]);
+const tableAccessChanged = computed(() => supportsTableOwner.value && (tableOwner.value !== originalTableOwner.value || tableGrants.value.length > 0));
 const primaryKeyName = ref("");
 const existingPrimaryKeyDraft = ref<ExistingPrimaryKeyChange>();
 const existingPrimaryKeyPlan = shallowRef<OceanbasePrimaryKeyPlan>();
@@ -3603,6 +3607,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     starrocksSortColumns: starrocksSortColumns.value ? [...starrocksSortColumns.value] : undefined,
     tableOwner: tableOwner.value,
     originalTableOwner: originalTableOwner.value,
+    tableGrants: tableGrants.value.map((entry) => ({ ...entry, privileges: [...entry.privileges] })),
     columns: cloneDraftValue(columns.value),
     indexes: cloneDraftValue(indexes.value),
     primaryKeyOrder: [...primaryKeyOrderIds.value],
@@ -3713,6 +3718,7 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   originalMysqlTableCollation.value = draft.originalMysqlTableCollation || "";
   tableOwner.value = draft.tableOwner || "";
   originalTableOwner.value = draft.originalTableOwner || "";
+  tableGrants.value = (draft.tableGrants ?? []).map((entry) => ({ ...entry, privileges: [...entry.privileges] }));
   columns.value = cloneDraftValue(draft.columns || []);
   physicalOptions.value = restoreTablePhysicalOptions(draft);
   starrocksPhysicalOptions.value = restoreStarRocksPhysicalOptions(draft.starrocksPhysicalOptions);
@@ -3890,6 +3896,7 @@ function hasPendingStructureChanges(includeExistingPrimaryKey = true, includeOra
   if (isCreateMode.value) {
     return (
       !!newTableName.value.trim() ||
+      tableAccessChanged.value ||
       isCreatingForeignTable.value ||
       !!tableComment.value.trim() ||
       mysqlTableEngine.value !== originalMysqlTableEngine.value ||
@@ -3915,7 +3922,7 @@ function hasPendingStructureChanges(includeExistingPrimaryKey = true, includeOra
     partitionOperations.value.length > 0 ||
     mysqlTableEngine.value.toLowerCase() !== originalMysqlTableEngine.value.toLowerCase() ||
     (canBuildMysqlAutoIncrement.value && mysqlAutoIncrementValue.value !== originalMysqlAutoIncrementValue.value) ||
-    (supportsTableOwner.value && tableOwner.value.trim() !== originalTableOwner.value.trim())
+    tableAccessChanged.value
   );
 }
 
@@ -4484,7 +4491,7 @@ async function refreshSqlPreview() {
             databaseType: databaseType.value,
             ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
             schema: metadataSchema.value,
-            tableName: props.tableName || "",
+            tableName: options.tableName,
             owner: tableOwner.value,
             originalOwner: originalTableOwner.value,
           })
@@ -4503,13 +4510,16 @@ async function refreshSqlPreview() {
     ]);
     if (requestId !== sqlPreviewRequestId) return;
     if (options.indexes.some((index) => index.mysqlOrderContext)) assertMysqlOrderPreview(result, t("structureEditor.indexOrderUnavailable"));
-    const statements = [...result.statements, ...ownerResult.statements, ...(mysqlAutoIncrementStatement ? [mysqlAutoIncrementStatement] : []), ...partitionResult.statements];
+    const statements = [...result.statements, ...(mysqlAutoIncrementStatement ? [mysqlAutoIncrementStatement] : []), ...partitionResult.statements];
     // SQLite type-change apply regenerates this revision-checked plan, so its preview must stay byte-for-byte aligned.
     const triggerOperations = "triggerOperations" in result ? result.triggerOperations : undefined;
     const exactChanges = options.triggers?.some((trigger) => trigger.oracleExact && triggerChanged(trigger));
     if (exactChanges && !result.warnings.length && !("oracleTriggerContract" in result && result.oracleTriggerContract === 1) && !triggerOperations?.length) throw new Error("Update the trigger SQL provider and regenerate the table preview; exact trigger operations are missing");
     const exactStatement = (index: number) => triggerOperations?.some((operation) => index >= operation.statementIndex && index < operation.statementIndex + operation.statementCount);
     const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, ddlQuoteFoldingDialect.value)));
+    // Role names must not be folded by DDL preferences. Transfer ownership last,
+    // while the current user still has authority to grant table privileges.
+    if (supportsTableOwner.value) actualStatements.push(...postgresTableGrantStatements(metadataSchema.value, options.tableName, tableGrants.value), ...ownerResult.statements);
     if (triggerOperations?.length && !result.warnings.length) {
       const plan = await prepareOracleTriggerStructurePlan({
         target: {
@@ -4677,6 +4687,7 @@ function resetState() {
   mysqlTableDefaultCollation.value = "";
   tableOwner.value = "";
   originalTableOwner.value = "";
+  tableGrants.value = [];
   tableOwnerLoadRequestId += 1;
   tableOwnerLoading.value = false;
   tableOwnerLoadError.value = "";
@@ -4907,7 +4918,7 @@ async function loadTableOwner(force = false, preserveDraft = false) {
   const schema = metadataSchema.value;
   const tableName = props.tableName;
   const catalog = props.catalog;
-  if (!supportsTableOwner.value || !connectionId || !database || !schema || !tableName) return;
+  if (isCreateMode.value || !supportsTableOwner.value || !connectionId || !database || !schema || !tableName) return;
   const requestId = ++tableOwnerLoadRequestId;
   tableOwnerLoading.value = true;
   tableOwnerLoadError.value = "";
@@ -8650,7 +8661,12 @@ async function applyChanges() {
   // inside a transaction block, so their presence keeps the batch on the
   // auto-commit path (the core also refuses that combination).
   const partitionDdlPending = partitionOperations.value.length > 0 || (isCreateMode.value && createPartitioningEnabled.value);
-  const useTransaction = !hasConcurrentIndexBuild && partitionDdlPending;
+  if (hasConcurrentIndexBuild && tableAccessChanged.value) {
+    errorMessage.value = t("structureEditor.concurrentTooltip");
+    saving.value = false;
+    return false;
+  }
+  const useTransaction = !hasConcurrentIndexBuild && (partitionDdlPending || tableAccessChanged.value);
   if (hasConcurrentIndexBuild && !isCreateMode.value && databaseType.value === "postgres" && props.tableName) {
     const concurrentIndexNames = concurrentIndexNamesInStatements(pendingStatements.value);
     if (concurrentIndexNames.length > 0) {
@@ -8707,6 +8723,7 @@ async function applyChanges() {
     pendingStatements.value = [];
     warnings.value = [];
     sqliteSchemaRevision.value = undefined;
+    tableGrants.value = [];
     // Partition operations are applied in place; drop them now so the reload
     // below reflects the new catalog state instead of replaying them.
     partitionOperations.value = [];
@@ -9334,6 +9351,7 @@ watch(
     mysqlTableCollation,
     originalMysqlTableCollation,
     tableOwner,
+    tableGrants,
     ddlDraft,
     existingPrimaryKeyDraft,
     oracleConstraintDraft,
@@ -9809,7 +9827,7 @@ watch(
         :loading="tableOwnerRolesLoading"
         :allow-custom="true"
         :trim-custom="false"
-        :disabled="tableOwnerLoading || !!tableOwnerLoadError"
+        :disabled="saving || tableOwnerLoading || !!tableOwnerLoadError"
         :trigger-class="[structureMonoControlClass, 'w-[220px] max-w-[220px]']"
         data-owner-select
       />
@@ -9827,6 +9845,8 @@ watch(
         <TooltipContent>{{ t("structureEditor.ownerRolesLoadFailed", { message: tableOwnerRolesLoadError }) }}</TooltipContent>
       </Tooltip>
     </div>
+
+    <PostgresTableGrants v-if="supportsTableOwner" v-model="tableGrants" :roles="tableOwnerOptions" :disabled="saving" />
 
     <div v-if="loading" class="flex min-h-0 flex-1 items-center justify-center gap-2 text-[length:var(--structure-font-size)] text-muted-foreground">
       <Loader2 class="h-4 w-4 animate-spin" />

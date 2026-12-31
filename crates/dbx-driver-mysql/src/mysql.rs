@@ -6143,13 +6143,14 @@ fn list_routines_sql_for_query(
     .filter_map(|(routine_type, requested)| requested.then_some(format!("'{}'", routine_type)))
     .collect::<Vec<_>>()
     .join(", ");
-    let timestamps = match query {
-        RoutineMetadataQuery::Timestamps => "CREATED AS created_at, LAST_ALTERED AS updated_at",
-        RoutineMetadataQuery::Legacy => "NULL AS created_at, NULL AS updated_at",
+    let metadata = match query {
+        RoutineMetadataQuery::Timestamps => {
+            "ROUTINE_COMMENT AS object_comment, CREATED AS created_at, LAST_ALTERED AS updated_at"
+        }
+        RoutineMetadataQuery::Legacy => "NULL AS object_comment, NULL AS created_at, NULL AS updated_at",
     };
     format!(
-        "SELECT ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type, NULL AS object_comment, \
-           {timestamps}, \
+        "SELECT ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type, {metadata}, \
            NULL AS parent_schema, NULL AS parent_name, \
            CASE WHEN ROUTINE_TYPE = 'PROCEDURE' THEN 2 ELSE 3 END AS sort_order \
          FROM information_schema.ROUTINES \
@@ -6184,7 +6185,7 @@ async fn query_routine_rows(
             Err(error) => {
                 if query == RoutineMetadataQuery::Timestamps {
                     log::debug!(
-                        "Routine timestamps are unavailable for database `{database}`; retrying legacy metadata: {error}"
+                        "Routine metadata columns are unavailable for database `{database}`; retrying legacy metadata: {error}"
                     );
                 }
                 last_error = Some(error.to_string());

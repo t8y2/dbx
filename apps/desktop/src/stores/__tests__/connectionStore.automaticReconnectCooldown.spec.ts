@@ -194,11 +194,11 @@ describe("connectionStore: passive reconnect backoff", () => {
     20_000,
   );
 
-  it("stops passive attempts after a localized SQL Server login rejection until an explicit retry", async () => {
+  it.each(["SQL Server connection failed:", "SQL Server connection on routed address `worker.example.invalid:1433` failed:"])("stops passive attempts after a localized login rejection from %s", async (prefix) => {
     const { store, connectDb } = await setup();
     const sqlServer = { ...pgConnection("conn-a"), db_type: "sqlserver" as const, port: 1433 };
     store.connections = [sqlServer];
-    const denied = "SQL Server connection failed: Token error: 用户登录失败。 (code: 18456, state: 8, class: 14)";
+    const denied = prefix + " Token error: 用户登录失败。 (code: 18456, state: 8, class: 14)";
     connectDb.mockReset().mockRejectedValue(new Error(denied));
     const start = Date.now();
     const now = vi.spyOn(Date, "now").mockReturnValue(start);

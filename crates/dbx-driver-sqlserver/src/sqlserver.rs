@@ -6867,6 +6867,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn declared_insert_reads_the_server_count_in_single_and_batch_execution() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            for response in [mock_tds_prelogin_response(), mock_tds_loginack_response()] {
+                read_mock_tds_packet(&mut socket).await.unwrap();
+                socket.write_all(&response).await.unwrap();
+            }
+            for count in [7_u64, 11, 0] {
+                read_mock_tds_packet(&mut socket).await.unwrap();
+                // TDS 返回一个带有效行数标记的 DONE，零行和多行都应按服务端结果展示。
+                let mut packet = vec![0x04, 0x01, 0, 21, 0, 0, 1, 0, 0xFD, 0x10, 0, 0, 0];
+                packet.extend_from_slice(&count.to_le_bytes());
+                socket.write_all(&packet).await.unwrap();
+            }
+        });
+        let mut client = super::try_connect(
+            "127.0.0.1",
+            port,
+            true,
+            &AuthMethod::sql_server("test", "test"),
+            None,
+            tiberius::EncryptionLevel::NotSupported,
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        let sql =
+            "DECLARE @id INT = 1\nINSERT OPENQUERY([linked], 'SELECT id FROM remote_table') SELECT @id FROM dbo.source";
+        let single = super::execute_query_with_max_rows(&mut client, sql, None).await.unwrap();
+        assert_eq!(single.affected_rows, 7);
+        for expected in [11, 0] {
+            let batch = super::execute_batch(&mut client, sql).await.unwrap();
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].affected_rows, expected);
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn sqlserver_try_connect_follows_tds_routing_redirect() {
         use tokio::io::AsyncWriteExt;
         let hop1_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { metadataLoadBudgetMs } from "../metadataLoadBudget";
 import { invalidatePendingTableReads, tableReads } from "../tableMetadataReads";
-import { invalidateTableMetadataCache, loadTableColumns, clearTableMetadataCache } from "../tableMetadataCache";
+import { invalidateTableMetadataCache, loadTableColumns, loadTableIndexes, clearTableMetadataCache } from "../tableMetadataCache";
 import { cancelObjectMetadataLoadsForConnection, loadObjectMetadataFacet } from "../objectMetadataCache";
 
 const calls = vi.hoisted(() => ({ getColumns: vi.fn(), listIndexes: vi.fn(), listForeignKeys: vi.fn() }));
@@ -36,6 +36,19 @@ it("shares an overlapping full column read with the table cache without sharing 
   expect(a.columns[0].name).toBe("id");
   await tableReads.getColumns(...args);
   expect(calls.getColumns).toHaveBeenCalledTimes(2);
+});
+it("shares only the pending index read between table opening and header indicators", async () => {
+  const request = pending();
+  calls.listIndexes.mockReturnValueOnce(request.promise);
+  const opening = loadTableIndexes(target);
+  const header = tableReads.listIndexes(...args);
+  expect(calls.listIndexes).toHaveBeenCalledOnce();
+  request.resolve([{ name: "t_pkey" }]);
+  const [indexes, indicators] = await Promise.all([opening, header]);
+  indicators[0].name = "changed";
+  expect(indexes[0].name).toBe("t_pkey");
+  await tableReads.listIndexes(...args);
+  expect(calls.listIndexes).toHaveBeenCalledTimes(2);
 });
 it("keeps spelling, catalog, current schema, exact reads and sessions separate", async () => {
   await Promise.all([

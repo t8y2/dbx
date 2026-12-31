@@ -5947,6 +5947,7 @@ const canShowResultStatistics = computed(
 );
 const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
   if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
+  if (props.context === "table-data" && props.tabId && queryStore.tabs.find((tab) => tab.id === props.tabId)?.tableMetaPending) return undefined;
   const scope = {
     connectionId: props.connectionId,
     database: props.tableMeta.database ?? props.database,

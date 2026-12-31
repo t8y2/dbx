@@ -3082,6 +3082,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {
+    insertFileTargetHint: "Solo para esta exportación INSERT. Escribe los nombres sin comillas. Deja el esquema vacío para usar solo el nombre de la tabla.",
     formatterEnumMapping: "Mapeo de valores",
     formatterEnumMappingInvalid: "Introduce un objeto JSON con etiquetas de texto no vacías.",
     duplicateColumnTitle: "Nombres de columna duplicados",

@@ -2345,6 +2345,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    insertFileTargetHint: "Yalnızca bu INSERT dışa aktarımı için geçerlidir. Adları tırnaksız yazın. Sadece tablo adı için şemayı boş bırakın.",
     formatterEnumMapping: "Değer eşleme",
     formatterEnumMappingInvalid: "Etiketleri boş olmayan metinlerden oluşan bir JSON nesnesi girin.",
     duplicateColumnTitle: "Yinelenen sütun adları",

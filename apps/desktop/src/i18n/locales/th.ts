@@ -3226,6 +3226,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    insertFileTargetHint: "ใช้กับการส่งออก INSERT ครั้งนี้เท่านั้น ป้อนชื่อโดยไม่ใส่เครื่องหมายคำพูด เว้นสคีมาว่างไว้เพื่อใช้เฉพาะชื่อตาราง",
     formatterEnumMapping: "การแมปค่า Enum",
     formatterEnumMappingInvalid: "ป้อนอ็อบเจ็กต์ JSON ที่มีป้ายกำกับเป็นข้อความที่ไม่ว่าง",
     duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",

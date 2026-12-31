@@ -2966,6 +2966,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "欄名作為橫軸",
   },
   grid: {
+    insertFileTargetHint: "僅影響本次匯出的 INSERT。請分別填入不含引號的名稱，結構描述留空時僅寫入表名。",
     formatterEnumMapping: "列舉映射",
     formatterEnumMappingInvalid: "請輸入 JSON 物件，標籤須為非空文字。",
     duplicateColumnTitle: "結果欄位重名",

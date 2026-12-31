@@ -3380,6 +3380,7 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    insertFileTargetHint: "Applies only to this INSERT export. Enter names without quotes. Leave the schema blank for just the table name.",
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",
     duplicateColumnTitle: "Duplicate column names",

@@ -2678,6 +2678,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    insertFileTargetHint: "Tylko dla tego eksportu INSERT. Podaj nazwy bez cudzysłowów. Pozostaw schemat pusty, aby użyć samej nazwy tabeli.",
     formatterEnumMapping: "Mapowanie wartości",
     formatterEnumMappingInvalid: "Wpisz obiekt JSON z niepustymi etykietami tekstowymi.",
     duplicateColumnTitle: "Powtarzające się nazwy kolumn",

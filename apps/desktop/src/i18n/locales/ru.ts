@@ -3076,6 +3076,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    insertFileTargetHint: "Только для этого экспорта INSERT. Введите имена без кавычек. Оставьте схему пустой, чтобы использовать только имя таблицы.",
     formatterEnumMapping: "Сопоставление значений",
     formatterEnumMappingInvalid: "Введите объект JSON с непустыми текстовыми метками.",
     duplicateColumnTitle: "Повторяющиеся имена столбцов",

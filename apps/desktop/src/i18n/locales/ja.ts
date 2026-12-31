@@ -3256,6 +3256,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名を横軸に表示",
   },
   grid: {
+    insertFileTargetHint: "今回の INSERT 出力にのみ適用します。名前は引用符なしで入力し、表名のみの場合はスキーマを空欄にします。",
     formatterEnumMapping: "列挙値のマッピング",
     formatterEnumMappingInvalid: "空でない文字列をラベルに持つ JSON オブジェクトを入力してください。",
     duplicateColumnTitle: "列名の重複",

@@ -2608,6 +2608,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    insertFileTargetHint: "Hanya untuk ekspor INSERT ini. Ketik nama tanpa tanda kutip. Kosongkan skema untuk menggunakan nama tabel saja.",
     formatterEnumMapping: "Pemetaan Enum",
     formatterEnumMappingInvalid: "Masukkan objek JSON dengan label teks yang tidak kosong.",
     duplicateColumnTitle: "Nama kolom duplikat",

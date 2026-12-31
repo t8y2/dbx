@@ -407,6 +407,7 @@ import { DEFAULT_SQL_SNIPPETS } from "@/lib/sql/sqlCompletion";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
+import ProductionScopeOverview from "@/components/settings/ProductionScopeOverview.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
 import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
@@ -10438,6 +10439,8 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </div>
+
+                <ProductionScopeOverview />
 
                 <div data-editor-dangerous-operations-guard data-settings-search-id="editor-block-ddl-execution" class="settings-item rounded-md border bg-muted/20 p-3 md:col-span-2">
                   <div class="flex min-w-0 items-start justify-between gap-4">

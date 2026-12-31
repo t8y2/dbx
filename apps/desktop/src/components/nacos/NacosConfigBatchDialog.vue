@@ -181,7 +181,7 @@ watch(targetNamespaces, () => {
 });
 
 watch(
-  () => props.preview,
+  [() => props.preview, () => props.open, () => props.mode, () => props.targetConnectionId, () => props.sourceConnectionId, () => props.currentNamespace],
   () => {
     previewDiffOpen.value = false;
     selectedPreviewDiff.value = null;
@@ -380,5 +380,5 @@ watch(
     </DialogContent>
   </Dialog>
 
-  <NacosConfigDiffDialog v-model:open="previewDiffOpen" :before="selectedPreviewDiff?.beforeContent ?? ''" :after="selectedPreviewDiff?.afterContent ?? ''" :format="selectedPreviewDiff?.format" :show-confirm="false" />
+  <NacosConfigDiffDialog v-if="open && previewDiffOpen" v-model:open="previewDiffOpen" :merge-draft="mode === 'copy'" :before="selectedPreviewDiff?.beforeContent ?? ''" :after="selectedPreviewDiff?.afterContent ?? ''" :format="selectedPreviewDiff?.format" :show-confirm="false" />
 </template>

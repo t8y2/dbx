@@ -92,6 +92,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
         5236,
         true
     );
+    private static final List<String> ORDINARY_TABLE_TYPES = List.of("TABLE");
     private static final String DAMENG_CLASSIFIED_OBJECT_TYPE_SQL =
         "CASE WHEN o.OBJECT_TYPE = 'MATERIALIZED VIEW' OR (o.OBJECT_TYPE = 'VIEW' AND mv.MVIEW_NAME IS NOT NULL) "
             + "THEN 'MATERIALIZED_VIEW' ELSE o.OBJECT_TYPE END";
@@ -580,9 +581,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
         if (!constraints.includesTableLikeTypes()) {
             return List.of();
         }
-        RuntimeException permissionError;
+        List<TableInfo> tables;
         try {
-            return withViewValidity(executeConstrainedTables(buildConstrainedTablesQuery(schema, constraints), constraints), schema);
+            tables = executeConstrainedTables(buildConstrainedTablesQuery(schema, constraints), constraints);
         } catch (RuntimeException e) {
             if (isDamengInvalidDatetimeMetadataError(e)) {
                 return withViewValidity(executeJdbcMetadataTables(schema, constraints), schema);
@@ -590,8 +591,62 @@ public final class DamengAgent extends AbstractJdbcAgent {
             if (!isDamengMetadataDictionaryUnavailableError(e)) {
                 throw e;
             }
-            permissionError = e;
+            return recoverRestrictedTables(schema, constraints, e);
         }
+        if ((!constraints.hasObjectTypes() || ORDINARY_TABLE_TYPES.equals(constraints.getObjectTypes()))
+            && connectedUsername != null && !connectedUsername.isBlank()
+            && rawSchema != null && !rawSchema.isBlank() && !schemaMatchesConnectedUser(schema)
+            && tables.stream().noneMatch(table -> "TABLE".equals(table.getTable_type()))) {
+            tables = supplementCrossSchemaTables(schema, constraints, tables);
+        }
+        return withViewValidity(tables, schema);
+    }
+
+    private List<TableInfo> supplementCrossSchemaTables(
+        String schema, MetadataListConstraints constraints, List<TableInfo> tables
+    ) {
+        boolean simpleList = !constraints.hasObjectTypes();
+        // A view-only page or an empty search does not establish that ALL_OBJECTS has no tables.
+        boolean incomplete = constraints.hasFilter() || constraints.hasOffset()
+            || (constraints.hasLimit() && !tables.isEmpty());
+        if (incomplete) {
+            MetadataListConstraints probe = new MetadataListConstraints(null, 1, null, ORDINARY_TABLE_TYPES);
+            if (!executeConstrainedTables(buildConstrainedTablesQuery(schema, probe), probe).isEmpty()) {
+                return tables;
+            }
+        }
+        if (!simpleList) {
+            return executeJdbcMetadataTables(schema, constraints, true);
+        }
+
+        // Keep dictionary views and use JDBC for the missing ordinary tables. The requested
+        // search and page must apply to the combined list, including rows outside the initial page.
+        List<TableInfo> catalog = incomplete
+            ? executeConstrainedTables(
+                buildConstrainedTablesQuery(schema, MetadataListConstraints.NONE), MetadataListConstraints.NONE
+            )
+            : tables;
+        if (catalog.isEmpty()) {
+            return executeJdbcMetadataTables(schema, constraints, true);
+        }
+        MetadataListConstraints ordinaryTables = new MetadataListConstraints(null, null, null, ORDINARY_TABLE_TYPES);
+        List<TableInfo> jdbcTables = executeJdbcMetadataTables(schema, ordinaryTables, true);
+        if (jdbcTables.isEmpty()) {
+            return tables;
+        }
+        Map<String, TableInfo> byName = new LinkedHashMap<>();
+        for (TableInfo table : catalog) {
+            byName.putIfAbsent(table.getName(), table);
+        }
+        for (TableInfo table : jdbcTables) {
+            byName.putIfAbsent(table.getName(), table);
+        }
+        List<TableInfo> combined = new ArrayList<>(byName.values());
+        sortTableMetadataByName(combined);
+        return constraints.filterTables(combined);
+    }
+
+    private List<TableInfo> recoverRestrictedTables(String schema, MetadataListConstraints constraints, RuntimeException permissionError) {
         if (needsMaterializedViewClassification(constraints)) {
             try {
                 return withViewValidity(executeConstrainedTables(
@@ -643,6 +698,10 @@ public final class DamengAgent extends AbstractJdbcAgent {
         }
     }
 
+    private static void sortTableMetadataByName(List<TableInfo> tables) {
+        tables.sort((left, right) -> left.getName().compareToIgnoreCase(right.getName()));
+    }
+
     private List<TableInfo> executeJdbcMetadataTables(String schema, MetadataListConstraints constraints) {
         return executeJdbcMetadataTables(schema, constraints, false);
     }
@@ -668,7 +727,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
                     result.add(new TableInfo(name, tableType, rs.getString("REMARKS")));
                 }
             }
-            result.sort((left, right) -> left.getName().compareToIgnoreCase(right.getName()));
+            sortTableMetadataByName(result);
             return constraints.filterTables(result);
         });
     }

@@ -96,6 +96,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
+import LoadedViewPager from "@/components/grid/LoadedViewPager.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
@@ -4533,6 +4534,34 @@ let loadAllRowsLoopActive = false;
 let loadAllRowsReloadPending = false;
 let loadAllRowsReloadLimit: number | undefined;
 const loadAllRowsActive = ref(false);
+// Keep the original stride when a discrete-page reload replaces pageLimit
+// with the entire result size. No second copy of the view's rows is retained.
+const loadedViewStride = ref(0);
+const loadedViewRow = ref(0);
+let loadedViewNavigationScrollTop: number | undefined;
+watch(loadAllRowsActive, (active) => {
+  if (!active) {
+    loadedViewStride.value = 0;
+    loadedViewRow.value = 0;
+    loadedViewNavigationScrollTop = undefined;
+  }
+});
+const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
+const browsingLoadedView = computed(() => loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0);
+function revealLoadedViewRow(index: number) {
+  if (!browsingLoadedView.value || props.loading || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
+  loadedViewRow.value = index;
+  selectRow(index);
+  nextTick(() => {
+    if (!browsingLoadedView.value || loadedViewRow.value !== index) return;
+    const scroller = gridScrollerElement();
+    if (!scroller) return;
+    const canvas = useCanvasGridRows.value;
+    if (canvas) scrollCanvasRowIntoView(index, "start");
+    else scrollDomRowIntoView(index, "start");
+    loadedViewNavigationScrollTop = canvas ? canvasVirtualScrollTop(scroller.scrollTop, scroller.clientHeight) : scroller.scrollTop;
+  });
+}
 // Tracks whether the current loading cycle was triggered by a refresh/rollback
 // (as opposed to a normal paginate). Used to decide whether to auto-redirect
 // when the current page no longer exists after data was deleted.
@@ -5057,6 +5086,8 @@ function selectAndRevealLastLoadedRow() {
     let rowIndex = displayRowCount.value - 1;
     while (rowIndex >= 0 && !("sourceIndex" in displayRowModel.value.at(rowIndex)!)) rowIndex--;
     if (rowIndex < 0 || !transposeIncludesRow(displayRowModel.value.idAt(rowIndex)!)) return;
+    const revealingLoadedView = browsingLoadedView.value;
+    if (revealingLoadedView) loadedViewRow.value = rowIndex;
     selectRow(rowIndex);
     if (showTranspose.value) {
       transposeRowIndex.value = rowIndex;
@@ -5068,6 +5099,7 @@ function selectAndRevealLastLoadedRow() {
     const expectedRowBottom = (rowIndex + 1) * rowHeight;
     let remainingFrames = 12;
     const revealWhenReady = () => {
+      if (revealingLoadedView && (!browsingLoadedView.value || loadedViewRow.value !== rowIndex)) return;
       const scroller = gridScrollerElement();
       if (scroller) {
         if (useCanvasGridRows.value) scrollCanvasRowIntoView(rowIndex, "end");
@@ -5155,6 +5187,7 @@ function loadAllRowsAndGoToLast() {
   }
   const segment = nextLoadAllSegment();
   if (!segment) {
+    if (!loadAllRowsActive.value && !sqlLoadAllCapped.value) loadedViewStride.value = effectivePageSize.value;
     loadAllRowsActive.value = !sqlLoadAllCapped.value;
     infiniteScrollAllLoaded = !sqlLoadAllCapped.value;
     selectAndRevealLastLoadedRow();
@@ -5173,6 +5206,7 @@ function loadAllRowsAndGoToLast() {
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
   if (paginationBlocked.value || (reloadFromFirstRow && loadAllWouldDiscardEdits.value)) return;
+  if (!loadAllRowsActive.value) loadedViewStride.value = effectivePageSize.value;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5402,8 +5436,16 @@ async function lastPage() {
 }
 
 function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
-  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
+  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value) return false;
   const shortcuts = settingsStore.editorSettings.shortcuts;
+  if (browsingLoadedView.value) {
+    const direction = isGoToFirstPageShortcut(event, shortcuts) ? "first" : isGoToPreviousPageShortcut(event, shortcuts) ? "previous" : isGoToNextPageShortcut(event, shortcuts) ? "next" : isGoToLastPageShortcut(event, shortcuts) ? "last" : undefined;
+    if (!direction || props.loading || infiniteScrollLoading.value || showTranspose.value || editingCell.value || !loadedViewPager.value?.navigate(direction)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  if (infiniteScrollEnabled.value) return false;
   let navigate: (() => void) | undefined;
   if (currentPage.value > 1 && isGoToFirstPageShortcut(event, shortcuts)) navigate = firstPage;
   else if (currentPage.value > 1 && isGoToPreviousPageShortcut(event, shortcuts)) navigate = prevPage;
@@ -13449,6 +13491,49 @@ function scrollGridRowIntoView(rowIndex: number) {
   });
 }
 
+// Replacing the DOM scroller (for example after clearing a no-match filter)
+// starts a new viewport without necessarily dispatching a scroll event.
+watch(
+  scrollerRef,
+  () => {
+    if (browsingLoadedView.value && !useCanvasGridRows.value) domGridScrollTop.value = gridScrollerElement()?.scrollTop ?? 0;
+  },
+  { flush: "post" },
+);
+
+// Both renderers scroll in virtual row coordinates. The bottom may expose
+// only the tail of a short last page, with most of the prior page still visible.
+watch(
+  () => (browsingLoadedView.value ? (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value) : null),
+  (top, previous) => {
+    // The scroller may clamp a page jump to the bottom even when the target
+    // is on an earlier page. Preserve that choice until the viewport moves.
+    const navigationTop = loadedViewNavigationScrollTop;
+    loadedViewNavigationScrollTop = undefined;
+    if (top == null || top === navigationTop || previous == null || showTranspose.value || !displayRowCount.value) return;
+    const height = gridRowHeight.value;
+    const bottom = top + (gridScrollerElement()?.clientHeight ?? 0);
+    loadedViewRow.value = top > 0 && bottom >= displayRowCount.value * height - 1 ? displayRowCount.value - 1 : Math.max(0, Math.floor(top / height));
+  },
+);
+watch(
+  () => (browsingLoadedView.value ? ([selectionFocus.value, selection.lastClickedRowIndex.value, selectedRowIds.value, selection.rowSelectionFocusIndex.value] as const) : null),
+  (position) => {
+    if (!position) return;
+    const [focus, row, ids, dragRow] = position;
+    const target = focus?.rowIndex ?? (dragRow >= 0 ? dragRow : ids.size ? row : null);
+    if (target != null && target >= 0 && target < displayRowCount.value) loadedViewRow.value = target;
+  },
+);
+// Any display filter can empty the view. A remounted scroller may stay at
+// scrollTop 0 without emitting a scroll event, so invalidate the old row here.
+watch(displayRowCount, (count) => {
+  if (browsingLoadedView.value && loadedViewRow.value >= count) loadedViewRow.value = Math.max(0, count - 1);
+});
+watch(localColumnFilters, () => {
+  if (browsingLoadedView.value) loadedViewRow.value = 0;
+});
+
 function selectedTransposeRowIndex(): number | null {
   const position = currentSelectedCellPosition();
   if (position) return position.rowIndex;
@@ -20411,6 +20496,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
         </div>
       </div>
+      <LoadedViewPager
+        v-if="browsingLoadedView && paginationEnabled && !paginationBlocked && !showTranspose && !infiniteScrollLoading && !loading"
+        ref="loadedViewPager"
+        :rows="displayRowCount"
+        :stride="loadedViewStride"
+        :active-row="loadedViewRow"
+        :disabled="gridPaginationBusy || !!editingCell"
+        @reveal="revealLoadedViewRow"
+      />
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
         class="ml-auto max-w-full shrink-0 flex-wrap"

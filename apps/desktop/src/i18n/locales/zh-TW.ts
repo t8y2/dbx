@@ -3164,6 +3164,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "匯出目前結果集全部資料 HTML",
     exportCurrentResultSql: "匯出目前結果集全部資料 SQL INSERT",
     exportCurrentResultTxt: "匯出目前結果集全部資料 TXT",
+    exportAllResultsSql: "將本次執行的所有結果集匯出為一個SQL INSERT檔案",
     exportAllResultsXlsx: "匯出本次執行全部結果集為 XLSX",
     exportAllResultsXlsxWithSql: "匯出本次執行全部結果集為 XLSX（含 SQL）",
     exportAllResultsXlsxSingleSheet: "匯出本次執行全部結果集到單一工作表 (XLSX)",

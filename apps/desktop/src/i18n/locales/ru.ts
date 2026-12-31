@@ -3390,6 +3390,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Экспорт всех данных текущего набора результатов в HTML",
     exportCurrentResultSql: "Экспорт всех данных текущего набора результатов в SQL INSERT",
     exportCurrentResultTxt: "Экспорт всех данных текущего набора результатов в TXT",
+    exportAllResultsSql: "Экспортировать все результаты этого запуска в один файл SQL INSERT",
     exportAllResultsXlsx: "Экспорт всех наборов результатов этого запуска в XLSX",
     exportAllResultsXlsxWithSql: "Экспорт всех наборов результатов этого запуска в XLSX с SQL",
     exportAllResultsXlsxSingleSheet: "Экспорт всех наборов результатов этого запуска на один лист (XLSX)",

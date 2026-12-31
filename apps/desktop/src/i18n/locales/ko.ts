@@ -3304,6 +3304,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "현재 결과 집합 전체를 HTML로 내보내기",
     exportCurrentResultSql: "현재 결과 집합 전체를 SQL INSERT로 내보내기",
     exportCurrentResultTxt: "현재 결과 집합 전체를 TXT로 내보내기",
+    exportAllResultsSql: "이번 실행의 모든 결과를 하나의 SQL INSERT 파일로 내보내기",
     exportAllResultsXlsx: "이번 실행의 모든 결과 집합을 XLSX로 내보내기",
     exportAllResultsXlsxWithSql: "이번 실행의 모든 결과 집합을 SQL 포함 XLSX로 내보내기",
     exportAllResultsXlsxSingleSheet: "이번 실행의 모든 결과 집합을 하나의 워크시트로 XLSX 내보내기",

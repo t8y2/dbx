@@ -3183,6 +3183,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Esporta tutti i dati del risultato corrente come HTML",
     exportCurrentResultSql: "Esporta tutti i dati del risultato corrente come SQL INSERT",
     exportCurrentResultTxt: "Esporta tutti i dati del risultato corrente come TXT",
+    exportAllResultsSql: "Esporta tutti i risultati di questa esecuzione in un file SQL INSERT",
     exportAllResultsXlsx: "Esporta tutti i set di risultati di questa esecuzione come XLSX",
     exportAllResultsXlsxWithSql: "Esporta tutti i set di risultati di questa esecuzione come XLSX con SQL",
     exportAllResultsXlsxSingleSheet: "Esporta tutti i set di risultati di questa esecuzione in un singolo foglio di lavoro (XLSX)",

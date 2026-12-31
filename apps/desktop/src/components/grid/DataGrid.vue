@@ -11173,6 +11173,7 @@ const {
   exportXlsxWithSql,
   exportCurrentPageXlsx,
   exportCurrentPageXlsxWithSql,
+  exportAllResultsSql,
   exportAllResultsXlsx,
   exportAllResultsXlsxWithSql,
   exportAllResultsMergedXlsx,
@@ -11499,6 +11500,7 @@ const unrestrictedExportMenuItems = computed(() => {
   const allResultItems =
     (props.allExportResults?.length ?? 0) > 1
       ? [
+          ...(props.context === "results" && canInsertTableRows(resolvedDatabaseType.value) && resolvedDatabaseType.value !== "mongodb" ? [{ value: "all-results-sql", label: t("grid.exportAllResultsSql"), separatorBefore: true }] : []),
           {
             value: "all-results-xlsx",
             label: t("grid.exportAllResultsXlsx"),
@@ -11710,6 +11712,7 @@ function selectExportMenuItem(value: string) {
     csv: exportCsv,
     xlsx: exportXlsx,
     "xlsx-with-sql": exportXlsxWithSql,
+    "all-results-sql": exportAllResultsSql,
     "all-results-xlsx": exportAllResultsXlsx,
     "all-results-xlsx-with-sql": exportAllResultsXlsxWithSql,
     "all-results-xlsx-single-sheet": exportAllResultsMergedXlsx,

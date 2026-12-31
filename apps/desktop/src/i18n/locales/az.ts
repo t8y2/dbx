@@ -2569,6 +2569,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Cari nəticə dəstinin bütün verilənlərini HTML kimi ixrac et",
     exportCurrentResultSql: "Cari nəticə dəstinin bütün verilənlərini SQL INSERT kimi ixrac et",
     exportCurrentResultTxt: "Cari nəticə dəstinin bütün verilənlərini TXT kimi ixrac et",
+    exportAllResultsSql: "Bütün nəticə dəstlərini bir SQL INSERT faylına ixrac et",
     exportAllResultsXlsx: "Bu icranın bütün nəticə dəstlərini XLSX kimi ixrac et",
     exportAllResultsXlsxWithSql: "Bu icranın bütün nəticə dəstlərini SQL ilə XLSX kimi ixrac et",
     exportAllResultsXlsxSingleSheet: "Bu icranın bütün nəticə dəstlərini tək iş vərinə ixrac et (XLSX)",

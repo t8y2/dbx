@@ -2568,6 +2568,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Geçerli Sonuç Kümesinin Tüm Verisini HTML Olarak Dışa Aktar",
     exportCurrentResultSql: "Geçerli Sonuç Kümesinin Tüm Verisini SQL INSERT Olarak Dışa Aktar",
     exportCurrentResultTxt: "Geçerli Sonuç Kümesinin Tüm Verisini TXT Olarak Dışa Aktar",
+    exportAllResultsSql: "Bu çalıştırmanın tüm sonuçlarını tek bir SQL INSERT dosyasına aktar",
     exportAllResultsXlsx: "Bu Çalıştırmanın Tüm Sonuç Kümelerini XLSX Olarak Dışa Aktar",
     exportAllResultsXlsxWithSql: "Bu Çalıştırmanın Tüm Sonuç Kümelerini SQL ile XLSX Olarak Dışa Aktar",
     exportAllResultsXlsxSingleSheet: "Bu Çalıştırmanın Tüm Sonuç Kümelerini Tek Çalışma Sayfasına Aktar (XLSX)",

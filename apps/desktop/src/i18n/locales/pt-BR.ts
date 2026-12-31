@@ -3281,6 +3281,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Exportar todos os dados do resultado atual como HTML",
     exportCurrentResultSql: "Exportar todos os dados do resultado atual como SQL INSERT",
     exportCurrentResultTxt: "Exportar todos os dados do resultado atual como TXT",
+    exportAllResultsSql: "Exportar todos os resultados desta execução para um arquivo SQL INSERT",
     exportAllResultsXlsx: "Exportar todos os conjuntos de resultados desta execução como XLSX",
     exportAllResultsXlsxWithSql: "Exportar todos os conjuntos de resultados desta execução como XLSX com SQL",
     exportAllResultsXlsxSingleSheet: "Exportar todos os conjuntos de resultados desta execução em uma única planilha (XLSX)",

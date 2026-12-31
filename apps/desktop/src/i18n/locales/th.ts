@@ -3548,6 +3548,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "ส่งออกข้อมูลทั้งหมดของชุดผลลัพธ์ปัจจุบันเป็น HTML",
     exportCurrentResultSql: "ส่งออกข้อมูลทั้งหมดของชุดผลลัพธ์ปัจจุบันเป็น SQL INSERT",
     exportCurrentResultTxt: "ส่งออกข้อมูลทั้งหมดของชุดผลลัพธ์ปัจจุบันเป็น TXT",
+    exportAllResultsSql: "ส่งออกผลลัพธ์ทั้งหมดของการเรียกใช้ครั้งนี้เป็นไฟล์ SQL INSERT ไฟล์เดียว",
     exportAllResultsXlsx: "ส่งออกชุดผลลัพธ์ทั้งหมดของการเรียกใช้นี้เป็น XLSX",
     exportAllResultsXlsxWithSql: "ส่งออกชุดผลลัพธ์ทั้งหมดของการเรียกใช้นี้เป็น XLSX พร้อม SQL",
     exportAllResultsXlsxSingleSheet: "ส่งออกชุดผลลัพธ์ทั้งหมดของการเรียกใช้นี้ไปยังเวิร์กชีตเดียว (XLSX)",

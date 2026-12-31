@@ -2861,6 +2861,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Ekspor Semua Data Hasil Saat Ini sebagai HTML",
     exportCurrentResultSql: "Ekspor Semua Data Hasil Saat Ini sebagai SQL INSERT",
     exportCurrentResultTxt: "Ekspor Semua Data Hasil Saat Ini sebagai TXT",
+    exportAllResultsSql: "Ekspor semua hasil eksekusi ini ke satu file SQL INSERT",
     exportAllResultsXlsx: "Ekspor Semua Hasil dari Eksekusi Ini sebagai XLSX",
     exportAllResultsXlsxWithSql: "Ekspor Semua Hasil dari Eksekusi Ini sebagai XLSX dengan SQL",
     exportAllResultsXlsxSingleSheet: "Ekspor Semua Hasil dari Eksekusi Ini ke Satu Lembar Kerja (XLSX)",

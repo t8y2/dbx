@@ -3442,6 +3442,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "現在の結果セット全データをHTMLでエクスポート",
     exportCurrentResultSql: "現在の結果セット全データをSQL INSERTでエクスポート",
     exportCurrentResultTxt: "現在の結果セット全データをTXTでエクスポート",
+    exportAllResultsSql: "今回の実行結果をすべて1つのSQL INSERTファイルにエクスポート",
     exportAllResultsXlsx: "今回の実行で得られたすべての結果セットをXLSXでエクスポート",
     exportAllResultsXlsxWithSql: "今回の実行で得られたすべての結果セットをSQL付きXLSXでエクスポート",
     exportAllResultsXlsxSingleSheet: "今回の実行で得られたすべての結果セットを1つのワークシートにまとめてXLSXでエクスポート",

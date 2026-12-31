@@ -104,6 +104,9 @@ const showReceivedTopics = ref(false);
 const receivedTopic = ref("");
 const topicSearch = ref(restoredUiState.topicSearch ?? "");
 const receivedTopicSearch = ref("");
+const subscriptionExpansion = ref(new Map<string, boolean>());
+const receivedTopicExpansion = ref(new Map<string, boolean>());
+const topicExpansion = computed(() => (showReceivedTopics.value ? receivedTopicExpansion.value : subscriptionExpansion.value));
 const visibleTopicSearch = computed({
   get: () => (showReceivedTopics.value ? receivedTopicSearch.value : topicSearch.value),
   set: (value: string) => {
@@ -233,6 +236,10 @@ const topicTree = computed(() => {
   if (receivedTopic.value && !counts.has(receivedTopic.value)) counts.set(receivedTopic.value, 0);
   return buildTopicTree(counts.keys(), counts);
 });
+
+function setTopicExpanded(topic: string, expanded: boolean) {
+  topicExpansion.value.set(topic, expanded);
+}
 
 function toggleReceivedTopics() {
   showReceivedTopics.value = !showReceivedTopics.value;
@@ -778,6 +785,8 @@ onUnmounted(stopPolling);
             :saved-topics="showReceivedTopics ? [] : savedTopics"
             :filter="visibleTopicSearch"
             :expand-matches="showReceivedTopics"
+            :expansion="topicExpansion"
+            @set-expanded="setTopicExpanded"
             @select="handleTopicClick"
             @toggle-enabled="handleToggleEnabled"
             @edit="editSubscription"

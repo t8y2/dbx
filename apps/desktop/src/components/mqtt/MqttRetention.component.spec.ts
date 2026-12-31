@@ -125,8 +125,12 @@ describe("MQTT message retention and copying", () => {
     expect(alpha().parentElement?.querySelector("[data-mqtt-message-count]")?.textContent).toBe("2");
     await click(alpha());
     expect(payloads(container)).toHaveLength(4);
+    await click(container.querySelector('button[title="device"]')!);
+    expect(alpha()).toBeNull();
     await click(tree);
     expect(container.querySelector('button[title="device/status"]')).not.toBeNull();
+    await click(tree);
+    expect(alpha()).toBeNull();
   });
 
   it("reveals matching deep paths for selection and restores the tree after clearing the search", async () => {
@@ -172,6 +176,22 @@ describe("MQTT message retention and copying", () => {
     expect(leaf()).not.toBeNull();
     await search("");
     expect(leaf()).not.toBeNull();
+    await search("missing branch");
+    expect(parent()).toBeNull();
+    await search("");
+    expect(leaf()).not.toBeNull();
+  });
+
+  it("renders an empty MQTT level with one slash and preserves the exact topic", async () => {
+    const topic = "factory//temp";
+    mqttGetMessagesMock.mockResolvedValue([{ ...messageAt("temperature", 1), topic }]);
+    const container = await mountConsole("factory/#");
+    await click(container.querySelector('[data-testid="mqtt-received-topics"]')!);
+
+    const emptyLevel = container.querySelector('button[title="factory/"]');
+    expect(emptyLevel?.textContent?.trim()).toBe("/");
+    await click(container.querySelector(`button[title="${topic}"]`)!);
+    expect(payloads(container).map((element) => element.textContent)).toEqual(["temperature"]);
   });
 
   it("keeps a quiet topic selected after its last row leaves the history window", async () => {

@@ -12,19 +12,21 @@ interface Props {
   savedTopics: MqttSavedTopic[];
   filter?: string;
   expandMatches?: boolean;
+  expansion: ReadonlyMap<string, boolean>;
 }
 
 const props = defineProps<Props>();
 const { t } = useI18n();
 const emit = defineEmits<{
   select: [topic: string];
+  setExpanded: [topic: string, expanded: boolean];
   toggleEnabled: [config: MqttSavedTopic];
   edit: [config: MqttSavedTopic];
   delete: [config: MqttSavedTopic];
 }>();
 
-// 搜索时临时展开命中路径，清空后保留平时的手动折叠状态。
-const expanded = ref(props.depth < 2);
+// 手动状态由树容器持有，搜索卸载子节点时仍可按路径恢复。
+const expanded = computed(() => props.expansion.get(props.node.fullPath) ?? props.depth < 2);
 const searchExpanded = ref(true);
 const searching = computed(() => props.expandMatches && props.filter?.trim());
 const open = computed(() => (searching.value ? searchExpanded.value : expanded.value));
@@ -48,7 +50,7 @@ const visible = computed(() => {
 
 function toggle() {
   if (searching.value) searchExpanded.value = !searchExpanded.value;
-  else expanded.value = !expanded.value;
+  else emit("setExpanded", props.node.fullPath, !expanded.value);
 }
 </script>
 
@@ -65,7 +67,7 @@ function toggle() {
       </button>
       <span v-else class="w-5 shrink-0" />
 
-      <button type="button" class="min-w-0 flex-1 truncate text-left font-mono font-medium" :title="node.fullPath" @click="node.isLeaf ? emit('select', node.fullPath) : toggle()">{{ node.name || "/" }}<span v-if="!node.isLeaf" class="text-muted-foreground/70">/</span></button>
+      <button type="button" class="min-w-0 flex-1 truncate text-left font-mono font-medium" :title="node.fullPath" @click="node.isLeaf ? emit('select', node.fullPath) : toggle()">{{ node.name || "/" }}<span v-if="node.name && !node.isLeaf" class="text-muted-foreground/70">/</span></button>
 
       <span v-if="node.messageCount != null" data-mqtt-message-count class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{{ node.messageCount }}</span>
       <span v-if="savedConfig?.alias" data-mqtt-topic-alias class="max-w-32 truncate text-xs text-muted-foreground" :title="savedConfig.alias">{{ savedConfig.alias }}</span>
@@ -101,6 +103,8 @@ function toggle() {
       :saved-topics="savedTopics"
       :filter="filter"
       :expand-matches="expandMatches"
+      :expansion="expansion"
+      @set-expanded="(topic, expanded) => emit('setExpanded', topic, expanded)"
       @select="emit('select', $event)"
       @toggle-enabled="emit('toggleEnabled', $event)"
       @edit="emit('edit', $event)"

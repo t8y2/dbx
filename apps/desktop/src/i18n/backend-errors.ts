@@ -270,7 +270,16 @@ function usableFallbackDetail(value: unknown): string | undefined {
 // Keep the original database diagnostic available for troubleshooting. Match
 // only an Oracle diagnostic at the start, never an ORA string inside SQL.
 function oracleExplanation(t: BackendErrorTranslate, message: string, adapterCode?: string): string | null {
-  const code = adapterCode?.match(/^ORA-\d{5}$/i)?.[0] ?? message.match(/^\s*(?:\[?(?:Oracle|OCI)\]?:?\s+)?(ORA-\d{5})(?:\s*[:：]|\s*$)/i)?.[1];
+  // Only unwrap known DBX and JDBC prefixes. A vendor code alone is not
+  // specific to Oracle, and SQL text may contain a quoted diagnostic.
+  let payload = message.trimStart();
+  const wrapper = /^(?:Statement \d+ failed|Agent RPC error(?: \(-?\d+\))?|java\.lang\.RuntimeException|java\.sql\.SQL[A-Za-z]*Exception):\s*/i;
+  for (let depth = 0; depth < 6; depth++) {
+    const match = wrapper.exec(payload);
+    if (!match) break;
+    payload = payload.slice(match[0].length);
+  }
+  const code = adapterCode?.match(/^ORA-\d{5}$/i)?.[0] ?? payload.match(/^(?:\[?(?:Oracle|OCI)\]?:?\s+)?(ORA-\d{5})(?:\s*[:：]|\.(?=\s|$)|\s*$)/i)?.[1];
   if (!code) return null;
   const explanations: Record<string, string> = {
     "ORA-00942": "backendErrors.oracleObjectMissing",

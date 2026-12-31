@@ -11414,6 +11414,16 @@ async function copyAdvancedFormat(preference: DataGridCopyPreference, extractorO
   return copied;
 }
 
+async function exportConditionalInsert(options: typeof settingsStore.editorSettings.dataGridExtractorOptions) {
+  const session = advancedCopySession;
+  const binding = advancedCopyBinding;
+  const isValid = () => !!binding && isAdvancedCopySessionValid(session, binding);
+  if (!isValid()) throw new Error(t("grid.copyExtractorSelectionChanged"));
+  const saved = await exportWithExtractor("sql-inserts", options, "selection", undefined, isValid);
+  if (!saved && !isValid()) throw new Error(t("grid.copyExtractorSelectionChanged"));
+  return saved;
+}
+
 async function previewAdvancedCopy(preference: DataGridCopyPreference, extractorOptions: typeof settingsStore.editorSettings.dataGridExtractorOptions) {
   const session = advancedCopySession;
   const binding = advancedCopyBinding;
@@ -20280,6 +20290,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :preview-session-key="advancedCopyGeneration"
       :can-copy="canCopyAdvancedFormat"
       :copy="copyAdvancedFormat"
+      :export-conditional-insert="exportConditionalInsert"
     />
     <DataGridCopyColumnNamesDialog v-if="copyColumnNamesDialogMounted" v-model:open="copyColumnNamesDialogOpen" :column-names="copyColumnNamesDialogColumns" :database-type="resolvedDatabaseType" :column-comments="columnCommentMap" @copy="copyText" />
     <GridSnapshotDialog v-model:open="gridSnapshotOpen" :source="gridSnapshotSource" />

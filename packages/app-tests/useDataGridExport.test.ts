@@ -414,6 +414,36 @@ test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () =>
   });
 });
 
+test("conditional INSERT exports the full selection only while the dialog selection is current", async () => {
+  const capture = installTextDownloadCapture();
+  const { composable } = buildExportHarness({
+    databaseType: "postgres",
+    context: "table-data",
+    tableMeta: { tableName: "export_demo", primaryKeys: ["id"] },
+    rows: [
+      [1, "one"],
+      [2, "two"],
+    ],
+    selectedRowIds: new Set([1, 2]),
+  });
+  const options: DataGridExtractorOptions = { ...DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, sql: { ...DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS.sql, insertMode: "if-missing" } };
+  const text = "INSERT INTO export_demo VALUES (1, 'one') ON CONFLICT (id) DO NOTHING;";
+  apiMock.extractDataGridSelection.mockImplementation(async (request) => {
+    assert.equal(request.destination, "file");
+    assert.equal(request.options.sql.insertMode, "if-missing");
+    assert.equal(request.rows.length, 2);
+    return { text, fileExtension: "sql", rowCount: 2, columnCount: 2 };
+  });
+  try {
+    assert.equal(await composable.exportWithExtractor("sql-inserts", options, "selection", undefined, () => false), false);
+    assert.equal(await composable.exportWithExtractor("sql-inserts", options, "selection", undefined, () => true), true);
+    assert.equal(await capture.content(), text);
+    assert.equal(clipboardMock.copyToClipboard.mock.calls.length, 0);
+  } finally {
+    capture.restore();
+  }
+});
+
 test("file export marks the request as file output without changing copy requests", async () => {
   const capture = installTextDownloadCapture();
   const resolveSourceValues = vi.fn(async () => new Map([[3, new Map([[1, "complete text"]])]]));

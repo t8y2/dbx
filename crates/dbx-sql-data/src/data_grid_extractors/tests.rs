@@ -418,9 +418,13 @@ fn conditional_inserts_are_repeatable_and_use_every_key() {
     input.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::IfMissing;
     let sql = extract_data_grid_selection(input.clone()).unwrap().text;
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE people (id INTEGER, name TEXT, PRIMARY KEY(id,name));").unwrap();
+    db.execute_batch("CREATE TABLE people (id INTEGER, name TEXT, PRIMARY KEY(id,name COLLATE NOCASE));").unwrap();
     db.execute_batch(&sql).unwrap();
     db.execute_batch(&sql).unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM people", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    let mut other_case = input.clone();
+    other_case.rows[0][1] = json!("ADA");
+    db.execute_batch(&extract_data_grid_selection(other_case).unwrap().text).unwrap();
     assert_eq!(db.query_row("SELECT COUNT(*) FROM people", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
     let mut invalid = input.clone();
     invalid.database_type = Some(DatabaseType::Mysql);
@@ -431,12 +435,63 @@ fn conditional_inserts_are_repeatable_and_use_every_key() {
     let mut pg = input.clone();
     pg.database_type = Some(DatabaseType::Postgres);
     let sql = extract_data_grid_selection(pg).unwrap().text;
-    assert_eq!(sql.matches("WHERE NOT EXISTS").count(), 2);
+    assert_eq!(sql.matches("ON CONFLICT").count(), 2);
     input.rows[0][0] = json!(null);
-    assert!(extract_data_grid_selection(input.clone()).is_err());
+    assert_eq!(extract_data_grid_selection(input.clone()).unwrap_err().code, DataGridExtractErrorCode::NullPrimaryKey);
     input.rows[0][0] = json!(1);
     input.selected_column_indexes = vec![0];
     assert!(extract_data_grid_selection(input).is_err());
+}
+
+fn postgres_conditional_file_insert() -> String {
+    let mut input = temporal_insert_request();
+    input.database_type = Some(DatabaseType::Postgres);
+    input.destination = DataGridExtractDestination::File;
+    input.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::IfMissing;
+    input.options.sql.temporal_format = DataGridTemporalFormat::String;
+    let meta = input.table_meta.as_mut().unwrap();
+    meta.schema = None;
+    meta.primary_keys = vec!["AMOUNT".into(), "CREATED_AT".into()];
+    let fields = meta.columns.as_mut().unwrap();
+    fields[0].data_type = "timestamptz".into();
+    fields[0].is_primary_key = true;
+    fields[1].data_type = "text".into();
+    fields[2].data_type = "bigint".into();
+    fields[2].is_primary_key = true;
+    fields[2].extra = Some("generated always as identity".into());
+    input.rows[0][0] = json!("2024-06-08T09:12:57.123456+02:00");
+    extract_data_grid_selection(input).unwrap().text
+}
+
+#[test]
+fn postgres_conditional_file_insert_preserves_identity_and_timestamp_keys() {
+    let sql = postgres_conditional_file_insert();
+    assert!(sql.contains("OVERRIDING SYSTEM VALUE VALUES"));
+    assert!(sql.contains(".123456+02:00"));
+    assert!(sql.contains("it''s text"));
+    assert!(sql.contains(r#"ON CONFLICT ("AMOUNT", "CREATED_AT") DO NOTHING"#));
+}
+
+#[test]
+#[ignore = "requires psql configured for a PostgreSQL test database"]
+fn postgres_conditional_file_insert_executes_twice_without_duplicates() {
+    let sql = postgres_conditional_file_insert();
+    let test = format!(
+        r#"BEGIN;
+        CREATE TEMP TABLE "EVENTS" ("CREATED_AT" timestamptz(3), "NOTE" text,
+            "AMOUNT" bigint GENERATED ALWAYS AS IDENTITY, PRIMARY KEY ("AMOUNT", "CREATED_AT"));
+        {sql}
+        {sql}
+        SELECT count(*) = 1 AND bool_and("AMOUNT" = 42 AND "NOTE" = 'it''s text'
+            AND "CREATED_AT" = '2024-06-08T07:12:57.123Z'::timestamptz) FROM "EVENTS";
+        ROLLBACK;"#
+    );
+    let result = std::process::Command::new("psql")
+        .args(["-X", "-qAt", "-w", "-v", "ON_ERROR_STOP=1", "-c", &test])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "t");
 }
 
 #[test]

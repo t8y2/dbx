@@ -156,12 +156,34 @@ pub(super) fn write_sql_inserts(
     reject_selected_opaque_aggregate_states(context)?;
     let data = sql_selected_data(context, false)?;
     if context.request.options.sql.insert_mode == DataGridCopyInsertMode::IfMissing {
-        let keys = context.request.table_meta.as_ref().map(|table| table.primary_keys.as_slice()).unwrap_or_default();
-        if keys.is_empty() || keys.iter().any(|key| !data.columns.contains(key)) {
+        if !matches!(context.request.database_type, Some(DatabaseType::Sqlite | DatabaseType::Postgres)) {
             return Err(DataGridExtractError::new(
-                DataGridExtractErrorCode::MissingPrimaryKey,
-                "Select every primary key column for INSERT WHERE NOT EXISTS.",
+                DataGridExtractErrorCode::UnsupportedDatabase,
+                "Conditional INSERT requires SQLite or PostgreSQL.",
             ));
+        }
+        let keys = context.request.table_meta.as_ref().map(|table| table.primary_keys.as_slice()).unwrap_or_default();
+        let missing = || {
+            DataGridExtractError::new(
+                DataGridExtractErrorCode::MissingPrimaryKey,
+                "Select each primary key column exactly once for conditional INSERT.",
+            )
+        };
+        if keys.is_empty() {
+            return Err(missing());
+        }
+        for key in keys {
+            let mut indices = data.columns.iter().enumerate().filter(|(_, name)| *name == key);
+            let (index, _) = indices.next().ok_or_else(missing)?;
+            if indices.next().is_some() || data.source_columns.get(index).and_then(Option::as_ref) != Some(key) {
+                return Err(missing());
+            }
+            if data.rows.iter().any(|row| row.get(index).is_none_or(Value::is_null)) {
+                return Err(DataGridExtractError::new(
+                    DataGridExtractErrorCode::NullPrimaryKey,
+                    "Conditional INSERT requires non-null primary keys.",
+                ));
+            }
         }
     }
     let insert_keyword =
@@ -200,7 +222,12 @@ pub(super) fn write_sql_inserts(
             }
         },
         |value, database_type, info, literals, spatial_srid| {
-            if context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
+            // Portable formatting discards offsets and fractions, which could collapse distinct keys.
+            let conditional_key = context.request.options.sql.insert_mode == DataGridCopyInsertMode::IfMissing
+                && info.is_some_and(|column| {
+                    context.request.table_meta.as_ref().is_some_and(|table| table.primary_keys.contains(&column.name))
+                });
+            if !conditional_key && context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
                 if let Some(literal) = portable_temporal_literal(value, database_type, info) {
                     return literal;
                 }

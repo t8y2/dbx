@@ -988,7 +988,6 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         if !matches!(options.database_type, Some(DatabaseType::Sqlite | DatabaseType::Postgres))
             || insert_keyword != "INSERT"
             || primary_keys.is_empty()
-            || includes_generated_always_identity
             || insert_columns.iter().any(|(name, index, _)| options.columns[*index] != *name)
         {
             return None;
@@ -996,8 +995,11 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         let mut keys = Vec::with_capacity(primary_keys.len());
         for key in primary_keys {
             let mut matches = insert_columns.iter().filter(|(name, _, _)| *name == key.as_str());
-            let (_, index, info) = matches.next()?;
-            if matches.next().is_some() || spatial_columns.contains_key(index) {
+            let (_, index, _) = matches.next()?;
+            if matches.next().is_some()
+                || spatial_columns.contains_key(index)
+                || options.rows.iter().any(|row| row.get(*index).is_none_or(Value::is_null))
+            {
                 return None;
             }
             let identifier = format_reference(data_grid_identifier(
@@ -1006,24 +1008,14 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
                 options.identifier_quote.as_deref(),
                 true,
             ));
-            keys.push((identifier, *index, info.as_ref()));
+            keys.push(identifier);
         }
-        let mut statements = Vec::with_capacity(value_rows.len());
-        for (values, row) in value_rows.iter().zip(&options.rows) {
-            let mut predicates = Vec::with_capacity(keys.len());
-            for (name, index, info) in &keys {
-                let value = row.get(*index)?;
-                if value.is_null() {
-                    return None;
-                }
-                let literal = format_literal(value, options.database_type, *info, context, None);
-                predicates.push(format!("{name} = {literal}"));
-            }
-            let projection = values.strip_prefix('(')?.strip_suffix(')')?;
-            let predicate = predicates.join(" AND ");
-            statements.push(format!("INSERT INTO {table} ({columns}) SELECT {projection} WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE {predicate});"));
-        }
-        return Some(statements);
+        // Let the target's unique index apply its collation and type modifiers
+        // atomically. Never swallow violations of unrelated unique constraints.
+        let target = keys.join(", ");
+        return Some(value_rows.iter().map(|values| {
+            format!("INSERT INTO {table} ({columns}){overriding} VALUES {values} ON CONFLICT ({target}) DO NOTHING;")
+        }).collect());
     }
 
     let statements = if options.insert_mode == DataGridCopyInsertMode::RowByRow

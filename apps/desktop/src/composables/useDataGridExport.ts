@@ -1298,7 +1298,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return { field: t("common.column"), data: t("settings.dataTab") };
   }
 
-  async function exportWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = extractorOptionsOption?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, scope: "selection" | "result" = "selection", fieldOrder?: readonly number[]): Promise<boolean> {
+  async function exportWithExtractor(
+    extractor: DataGridCopyExtractorId,
+    extractorOptions: DataGridExtractorOptions = extractorOptionsOption?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS,
+    scope: "selection" | "result" = "selection",
+    fieldOrder?: readonly number[],
+    isSessionValid?: () => boolean,
+  ): Promise<boolean> {
     if (!allowExport(extractor === "csv-with-headers" ? "csv" : extractor)) return false;
     let exported = false;
     await runExclusiveExport(async () => {
@@ -1307,7 +1313,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const result = scope === "result" ? await readFullExtractorResult() : undefined;
         const transposedMarkdown = fieldOrder && scope === "selection" && extractor === "markdown" ? { labels: markdownRecordLabels(), fieldOrder } : undefined;
         const extraction = await extractWithExtractor(extractor, extractorOptions, undefined, result, transposedMarkdown, "file");
-        if (!extraction) return;
+        if (!extraction || isSessionValid?.() === false) return;
         const extension = extraction.result.fileExtension.replace(/^\.+/, "") || "txt";
         const baseName = exportFileBaseName?.value || tableMeta.value?.tableName || "export";
         const saved = await saveTextFile(extraction.result.text, exportFileName(scope === "selection" ? `${baseName}_selected` : baseName, extension, { preferFallback: true }), extension.toUpperCase(), extension, {

@@ -379,14 +379,25 @@ impl<'a> FromSql<'a> for PgSystemU32 {
     }
 }
 
-/// A `FromSql` adapter that accepts any PostgreSQL type and reads its raw
-/// bytes as a UTF-8 string. This is used as a last-resort fallback to handle
-/// custom types (enums, domains, etc.) that tokio_postgres cannot map to
+// PostgreSQL tidsend writes the block number and offset in network byte order.
+// Small tuple IDs are also valid UTF-8, but consist almost entirely of control bytes.
+fn decode_pg_tid(raw: &[u8]) -> Option<String> {
+    let &[a, b, c, d, e, f] = raw else { return None };
+    let block = u32::from_be_bytes([a, b, c, d]);
+    let offset = u16::from_be_bytes([e, f]);
+    Some(format!("({block},{offset})"))
+}
+
+/// Decode tuple IDs before treating unhandled values as UTF-8 strings.
+/// This fallback covers custom types (enums, domains, etc.) that tokio_postgres cannot map to
 /// built-in Rust types in the binary protocol.
 struct PgAnyString(String);
 
 impl<'a> FromSql<'a> for PgAnyString {
-    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        if *ty == Type::TID {
+            return decode_pg_tid(raw).map(Self).ok_or_else(|| "invalid PostgreSQL tid binary value".into());
+        }
         std::str::from_utf8(raw)
             .map(|s| PgAnyString(s.to_string()))
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Sync + Send>)
@@ -650,6 +661,11 @@ fn pg_ndim_array_element_json(element_type: Option<&Type>, bytes: &[u8]) -> serd
         if let Ok(value) = <f64 as FromSql>::from_sql(ty, bytes) {
             return pg_float_number(value);
         }
+    }
+    if *ty == Type::TID {
+        return decode_pg_tid(bytes)
+            .map(serde_json::Value::String)
+            .unwrap_or_else(|| super::binary_value_to_json(bytes));
     }
     if *ty == Type::NUMERIC {
         if let Some(text) = decode_pg_numeric_bytes(bytes) {
@@ -16411,6 +16427,28 @@ cat >&3"#,
             }
             T::from_sql_nullable(&self.ty, Some(&self.raw)).map_err(|e| PgError::Encoding(e.to_string()))
         }
+    }
+
+    #[test]
+    fn pg_tid_uses_unsigned_block_and_offset_in_scalar_and_array_results() {
+        let value = |ty: Type, raw: Vec<u8>| {
+            let kind = classify_pg_type(ty.name());
+            pg_value_to_json_classified(&BinaryCell { ty, raw }, 0, kind)
+        };
+        assert_eq!(value(Type::TID, decode_hex("000000000001")), "(0,1)");
+        assert_eq!(value(Type::TID, decode_hex("010203040506")), "(16909060,1286)");
+        assert_eq!(value(Type::TID, vec![255; 6]), "(4294967295,65535)");
+        assert_eq!(value(Type::TID, vec![0; 6]), "(0,0)");
+        assert_eq!(value(Type::TEXT, b"abcdef".to_vec()), "abcdef");
+        assert!(PgAnyString::from_sql(&Type::TID, &[0; 5]).is_err());
+        assert!(PgAnyString::from_sql(&Type::TID, &[0; 7]).is_err());
+        assert!(Option::<PgAnyString>::from_sql_nullable(&Type::TID, None).unwrap().is_none());
+
+        let elements = [Some(decode_hex("000000010002")), None];
+        let flat = pg_array_binary(Type::TID.oid(), &elements);
+        assert_eq!(value(Type::TID_ARRAY, flat), serde_json::json!(["(1,2)", null]));
+        let nested = postgres_ndim_array_binary(&Type::TID, &[1, 2], &elements);
+        assert_eq!(value(Type::TID_ARRAY, nested), r#"{{"(1,2)",NULL}}"#);
     }
 
     #[test]

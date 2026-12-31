@@ -989,6 +989,10 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const scheme = parsed.protocol.replace(/:$/, "").toLowerCase();
+  // Connector/J also supports failover host lists under the ordinary mysql scheme.
+  if (scheme === "mysql" && parsed.hostname.includes(",")) {
+    throw new Error("Unsupported MySQL URL: expected a single host");
+  }
   const profile = connectionProfileForScheme(scheme, isOceanBaseOracleJdbc ? "oceanbase-oracle" : preferredProfile);
   if (!profile) {
     throw new Error(`Unsupported connection URL scheme: ${scheme}`);

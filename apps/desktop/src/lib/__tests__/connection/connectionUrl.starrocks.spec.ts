@@ -49,6 +49,18 @@ describe("MySQL protocol selection", () => {
     expect(parseConnectionUrl("jdbc:mysql://db.example/warehouse", profile)).toMatchObject({ dbType: "mysql", driverProfile: profile, port });
   });
 
+  it.each(["jdbc:mysql", "mysql"])("rejects a comma-separated host list in %s URLs", (scheme) => {
+    expect(() => parseConnectionUrl(`${scheme}://first.example,second.example/warehouse`, "starrocks")).toThrow(/expected a single host/i);
+  });
+
+  it("accepts one IPv6 host with commas in the connection parameters", () => {
+    expect(parseConnectionUrl("jdbc:mysql://[2001:db8::1]/warehouse?sessionVariables=a,b", "starrocks")).toMatchObject({
+      host: "[2001:db8::1]",
+      port: 9030,
+      urlParams: "sessionVariables=a,b",
+    });
+  });
+
   it.each(["replication", "failover", "sequential"])("rejects opaque Connector/J %s endpoints", (variant) => {
     expect(() => parseConnectionUrl(`jdbc:mysql:${variant}://first.example,second.example/warehouse`, "starrocks")).toThrow(/Unsupported MySQL JDBC URL/);
   });

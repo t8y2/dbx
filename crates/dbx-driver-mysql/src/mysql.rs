@@ -12124,7 +12124,7 @@ mod tests {
     }
 
     #[test]
-    fn mysql_routine_row_preserves_creation_and_update_times() {
+    fn mysql_routine_row_preserves_comment_and_timestamps() {
         let columns = [
             "object_name",
             "object_type",
@@ -12142,7 +12142,7 @@ mod tests {
             vec![
                 Value::Bytes(b"refresh_orders".to_vec()),
                 Value::Bytes(b"PROCEDURE".to_vec()),
-                Value::NULL,
+                Value::Bytes("核对订单总数".as_bytes().to_vec()),
                 Value::Bytes(b"2026-08-13 04:00:00".to_vec()),
                 Value::Bytes(b"2026-08-13 04:05:00".to_vec()),
                 Value::NULL,
@@ -12154,8 +12154,24 @@ mod tests {
 
         let object = row_to_object(&row, "app");
 
+        assert_eq!(object.comment.as_deref(), Some("核对订单总数"));
         assert_eq!(object.created_at.as_deref(), Some("2026-08-13 04:00:00"));
         assert_eq!(object.updated_at.as_deref(), Some("2026-08-13 04:05:00"));
+    }
+
+    #[test]
+    fn mysql_routine_row_skips_missing_and_empty_comments() {
+        for comment in [Value::NULL, Value::Bytes(Vec::new())] {
+            let columns = ["object_name", "object_type", "object_comment"]
+                .into_iter()
+                .map(|name| Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_name(name.as_bytes()))
+                .collect();
+            let row = mysql_test_row_with_columns(
+                vec![Value::Bytes(b"f_state".to_vec()), Value::Bytes(b"FUNCTION".to_vec()), comment],
+                columns,
+            );
+            assert!(row_to_object(&row, "app").comment.is_none());
+        }
     }
 
     #[test]

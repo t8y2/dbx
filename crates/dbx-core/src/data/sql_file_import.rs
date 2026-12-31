@@ -4288,7 +4288,6 @@ mod tests {
             }
             assert_eq!(decoded, sql);
             drop(decoder);
-            drop(prepared);
             tokio::fs::remove_file(path).await.unwrap();
         }
     }
@@ -4331,7 +4330,6 @@ mod tests {
         let result =
             SqlFileStreamDecoder::open_prepared(&path, prepared[0].as_ref(), SqlFileEncoding::Auto, true, None).await;
         assert!(matches!(result, Err(error) if error.contains("SQL file changed since encoding detection")));
-        drop(prepared);
         tokio::fs::remove_file(path).await.unwrap();
     }
 

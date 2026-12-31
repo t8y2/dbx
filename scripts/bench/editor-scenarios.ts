@@ -131,7 +131,7 @@ const api = {
     const fresh = buildExecutionCandidates(sql, position, databaseType);
     const coldMs = performance.now() - start;
     const warmStart = performance.now();
-    const cached = buildExecutionCandidates(sql, position, databaseType, undefined, cache.statements);
+    const cached = buildExecutionCandidates(sql, position, databaseType, undefined, cache.statements, true, cache.softRanges);
     const cachedMs = performance.now() - warmStart;
     if (JSON.stringify(fresh) !== JSON.stringify(cached)) throw new Error("Cached execution targets differ");
     return { coldMs, cachedMs, statements: cache.ranges.length };

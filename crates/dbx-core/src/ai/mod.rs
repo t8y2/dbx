@@ -12,3 +12,4 @@ pub mod plugin_tools;
 pub mod prompt_template;
 pub mod skill_tools;
 pub mod tool_approval;
+pub mod web_search;

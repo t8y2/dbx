@@ -1,5 +1,7 @@
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 import type { useQueryStore } from "@/stores/queryStore";
+import { executeBatch } from "@/lib/backend/api";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -10,7 +12,7 @@ import { OracleRoutineWriteError } from "@/lib/table/oracleRoutineWrite";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
-  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "markTabClean" | "runOracleTriggerSourceAction" | "setObjectSource" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
+  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "recordTabSavedSql" | "setObjectSource" | "runOracleTriggerSourceAction" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
   t: (key: string, values?: Record<string, unknown>) => string;
   toast: (message: string, duration?: number) => void;
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
@@ -37,7 +39,9 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
   if (!connection || !source) return false;
   const { connectionId, database, sql } = tab;
   const schema = source.schema || tab.schema || database;
+  const editorRevision = tab.objectSourceEditorRevision ?? 0;
   const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
+  const editorIsCurrent = () => targetIsCurrent() && tab.sql === sql && (tab.objectSourceEditorRevision ?? 0) === editorRevision;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
 
   try {
@@ -71,10 +75,19 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     const draft = source.draft ? await buildNewObjectSourceStatements(statementInput) : undefined;
     const statements = draft ? draft.statements : await buildExecutableObjectSourceStatements(statementInput);
     queryStore.setObjectSourceSaveStage(tab.id, "preparing");
-    save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
+    const executable = statements.filter((sql) => sql.trim());
+    if (!draft && source.objectType === "PROCEDURE" && executable.length > 1 && isNativeMysqlTableConnection(connection, databaseType)) {
+      // 保留校验、清理和替换的原始语句边界。后端按序执行并在首错停止，MySQL DDL 不请求事务回滚。
+      save = async () => {
+        await executeBatch(connectionId, database, executable, schema, undefined, false);
+        return undefined;
+      };
+    } else {
+      save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
+    }
     const preparedSave = save;
     const execute = async () => {
-      if (!targetIsCurrent()) return;
+      if (!editorIsCurrent()) return;
       const release = beginSourceSave(identity);
       // The production guard may hold the draft at a confirmation dialog, so the
       // executing phase starts here rather than before it.
@@ -88,23 +101,30 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
         release();
       }
     };
-    const executableSql = statements.filter((sql) => sql.trim()).join(";\n");
+    const executableSql = executable.join(";\n");
     let result;
     if (executableSql.trim()) result = await executeWithProductionSqlGuard({ connection, database, sql: executableSql, source: t("production.sourceObjectSource"), execute });
     else result = await execute();
     if (!result || !targetIsCurrent()) return false;
-    if (tab.sql === sql) queryStore.markTabClean(tab);
+    // Binding a newly created routine changes the source identity we just checked.
+    const savedCurrentRevision = editorIsCurrent();
     if (draft) bindSavedDraft(queryStore, tab, source, draft.target, schema);
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
-    return true;
+    queryStore.recordTabSavedSql(tab, sql);
+    return savedCurrentRevision;
   } catch (error: unknown) {
     // Oracle accepts the DDL and then reports compilation errors with line/column
     // numbers. They used to survive only as one line of toast text; keeping them on
     // the tab lets the editor list them, jump to the offending line and hand them to AI.
-    if (error instanceof OracleRoutineWriteError && error.operation && targetIsCurrent() && tab.sql === sql) {
+    if (error instanceof OracleRoutineWriteError && error.matchesDraft && error.operation?.lifecycle === "terminal" && error.operation.acknowledged && editorIsCurrent()) {
       const readback = error.operation.readback;
-      const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
-      queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+      // INVALID can also describe a different definition saved concurrently.
+      const reported = [readback, readback?.packageCompanion].find((item) => item?.state === "invalid" && item.definitionMatches === true && item.identity.owner === schema && item.identity.name === source.name && item.identity.kind === source.objectType);
+      if (reported?.compilerMessages.length) {
+        const messages = reported.compilerMessages;
+        queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, editorRevision, messages });
+        if (reported === readback && !readback.packageCompanion?.compilerMessages.length && messages.some((message) => message.attribute === "ERROR")) return false;
+      }
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;
     toast(t("objects.sourceSaveFailed", { message: message || String(error) }), 5000);

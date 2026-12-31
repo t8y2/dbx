@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import QueryTimingDetails from "./QueryTimingDetails.vue";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
@@ -42,6 +43,7 @@ import {
   WrapText,
   Info,
   Rows3,
+  ChartColumn,
   RotateCcw,
   Pencil,
   Filter,
@@ -94,6 +96,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
+import LoadedViewPager from "@/components/grid/LoadedViewPager.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
@@ -117,6 +120,7 @@ import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterP
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
 import DataGridCellDetailHexViewer from "@/components/grid/DataGridCellDetailHexViewer.vue";
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
+import DataGridCellLookupDialog from "@/components/grid/DataGridCellLookupDialog.vue";
 import DataGridCellDetailForeignKey, { type ForeignKeyRowPreviewState } from "@/components/grid/DataGridCellDetailForeignKey.vue";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import EnumCellEditor from "@/components/grid/EnumCellEditor.vue";
@@ -154,6 +158,7 @@ import {
 } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
+import { useDuplicateColumnNotice } from "./useDuplicateColumnNotice";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
 import { DATA_GRID_TYPE_COLOR_KEYS, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
@@ -165,7 +170,9 @@ import {
   hasCompleteTdengineRowIdentity,
   hiveTablePropertiesIndicateTransactional,
   isClickHouseExistingRowReadonlyColumn,
+  isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
+  isKnownBaseTableType,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
   isTdengineExistingRowReadonlyColumn,
@@ -175,6 +182,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { resultFilterDraftSource, resultFilterDraftSql } from "@/lib/dataGrid/resultFilterDraft";
 import { clickHouseResultFilterSource } from "@/lib/dataGrid/clickHouseResultFilterSql";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
@@ -208,11 +216,14 @@ import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limi
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
 import { getApplicablePreviewActions, type PreviewAction } from "@/lib/dataGrid/resultPreviewRegistry";
 import "@/lib/dataGrid/geometryMapPreview";
-import { isHexGeometry, looksLikeWkt, parseWktGeometry } from "@/lib/dataGrid/geometryPreview";
+import { geometryColumnIndices, isHexGeometry, looksLikeWkt, parseWktGeometry } from "@/lib/dataGrid/geometryPreview";
 import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
   BinaryCellImportTooLargeError,
+  mysqlInlineBinaryText,
+  encodeMysqlBinaryText,
+  MAX_BINARY_CELL_IMPORT_BYTES,
   binaryCellBytesToHexValue,
   binaryCellDisplayText,
   binaryCellDownloadFileName,
@@ -228,6 +239,7 @@ import {
   isBinaryCellColumnType,
   isBinaryColumnFormat,
   isOpaqueAggregateStateColumnType,
+  isOracleBlobCell,
   mergeOpaqueReadonlyColumnIndexes,
   openBinaryCellFile,
   parseBinaryCellBytes,
@@ -250,7 +262,18 @@ import {
 } from "@/lib/dataGrid/dataGridDetail";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
-import { applyColumnFormatter, DataGridDateTimePatterns, displayTimeZoneOption, formatIoTDBTimestampEditorValue, iotdbTimestampFractionDigits, iotdbTimestampPrecision, parseIoTDBTimestampEditorValue, resolveColumnFormatter, type ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
+import {
+  applyColumnFormatter,
+  DataGridDateTimePatterns,
+  displayTimeZoneOption,
+  formatIoTDBTimestampEditorValue,
+  iotdbTimestampFractionDigits,
+  iotdbTimestampPrecision,
+  parseIoTDBTimestampEditorValue,
+  resolveColumnFormatter,
+  withNumberGrouping,
+  type ColumnFormatterConfig,
+} from "@/lib/dataGrid/columnFormatter";
 import { temporalCellEditorConfig, type TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
 import {
   BOOLEAN_CELL_EDITOR_VALUES,
@@ -320,7 +343,8 @@ import {
 } from "@/lib/dataGrid/dataGridInfiniteScroll";
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
-  CANVAS_DATA_GRID_ROW_HEIGHT,
+  dataGridRowHeight,
+  resolveDataGridRenderMode,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -337,7 +361,7 @@ import {
 import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber";
 import { buildVisibleColumnSearchCandidates, computeColumnSearchScrollLeft, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { resolveCrosshairTarget, type CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
-import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground } from "@/lib/dataGrid/dataGridPaintTheme";
+import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground, dataGridConnectionColors } from "@/lib/dataGrid/dataGridPaintTheme";
 import { createRowLowerTextCache } from "@/lib/dataGrid/dataGridRowLowerText";
 import { dataGridPreviewLabelKey, dataGridSaveActionMode, dataGridSaveToolbarState } from "@/lib/dataGrid/dataGridSaveUi";
 import { buildDataGridSavedRowRefreshPlan, dataGridSavedRowRefreshPatches, executeDataGridSavedRowRefreshQuery } from "@/lib/dataGrid/dataGridSavedRowRefresh";
@@ -425,6 +449,7 @@ import {
   type DataGridCopyPreference,
   type DataGridPrimaryKeyMode,
   type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteStyle, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
@@ -444,7 +469,7 @@ import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
-import { useDataGridEditor, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
+import { useDataGridEditor, type DataGridRevertConfirmationRequest, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
 import { useDataGridSort } from "@/composables/useDataGridSort";
 import { buildDataGridStructuredOrderBy, combineDataGridOrderByInputs, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
 import { useDataGridSearch, type DataGridSearchMatch } from "@/composables/useDataGridSearch";
@@ -477,11 +502,13 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
 import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { resolveGridFocusRestoreTarget, shouldRestoreDataGridFocusAfterEditCommit } from "@/lib/dataGrid/dataGridFocusRestore";
 import { useDataGridRows } from "@/composables/useDataGridRows";
 import { sourceRowItem, type GridRowItem as RowItem } from "@/lib/dataGrid/gridRowChanges";
 import { createGridRowModel, filterGridRowOrder, sourceRowStatus, type DisplayRowRef } from "@/lib/dataGrid/gridDisplayRows";
 import type { GridInsertRowPosition, GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
+import type { DataGridJsonDocumentEditor, DataGridJsonDocumentSession } from "@/lib/dataGrid/insertJsonDocument";
 import { formatQueryDuration } from "@/lib/format/duration";
 import {
   DATA_GRID_CONDITION_TOOLBAR_MIN_WIDTH,
@@ -552,7 +579,9 @@ const DataGridMongoJsonPreview = defineAsyncComponent(() => import("@/components
 const DataGridDetailDialogs = defineAsyncComponent(() => import("@/components/grid/DataGridDetailDialogs.vue"));
 const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/grid/DataGridBulkEditDialog.vue"));
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
+const DataGridResultStatisticsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridResultStatisticsDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
+const DataGridJsonDocumentDialog = defineAsyncComponent(() => import("@/components/grid/DataGridJsonDocumentDialog.vue"));
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
 const FORMATTED_JSON_EDIT_WARNING_COUNT_STORAGE_KEY = "dbx-cell-detail-formatted-json-edit-warning-count";
 const FORMATTED_JSON_EDIT_WARNING_MAX_COUNT = 3;
@@ -599,15 +628,16 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-// The DOM rows use a 1.2 line height, eight pixels of padding and a border.
-const gridRowHeight = computed(() => Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, Math.ceil(tableFontSize.value * 1.2) + 9));
+const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
 // let the user explicitly expand the current page (and then bypass the display
 // cache for this table) instead of guessing from a column width (#12289).
 const tableDataFullTextMode = ref(false);
-const tableDataFullTextLoading = ref(false);
+const tableDataFullTextRequest = shallowRef<{ result: QueryResult }>();
+const tableDataFullTextLoading = computed(() => tableDataFullTextRequest.value?.result === props.result);
+const autoLoadTablePageText = computed(() => props.context === "table-data" && !!props.tableMeta && settingsStore.editorSettings.dataGridAutoLoadTableText);
 const tableDataPreviewNoticeDismissed = ref(false);
 // Dismissing the banner only silences it for the current result, so every new
 // table or page brought it back. The "don't show again" action persists here
@@ -674,6 +704,7 @@ interface DataGridProps {
   schema?: string;
   columnLayoutScopeKey?: string;
   context?: "results" | "table-data";
+  colorizeConnection?: boolean;
   pageSizePreference?: DataGridPageSizePreference;
   /** Per-query row-cap override confirmed by the user ("For now"). */
   queryResultMaxRowsOverride?: number;
@@ -712,6 +743,8 @@ interface DataGridProps {
   sortDirection?: DataGridSortDirection;
   sortMode?: DataGridSortMode;
   databaseSortEnabled?: boolean;
+  /** A sibling result owns the query slot, but this grid is still interactive. */
+  databaseActionsDisabled?: boolean;
   tableMeta?: {
     catalog?: string;
     database?: string;
@@ -773,6 +806,7 @@ interface DataGridProps {
   exportSql?: string;
   pageSql?: string;
   onExecuteSql?: (sql: string) => Promise<void>;
+  onEditResultFilter?: (sql: string) => void;
   onExecuteResultFilter?: (sql: string) => void;
   fullExportResult?: (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void) => Promise<QueryResult | undefined>;
   captureFullExportResult?: UseDataGridExportOptions["captureFullExportResult"];
@@ -800,6 +834,8 @@ interface DataGridProps {
   queryEditabilityReason?: QueryEditabilityReason;
   allowInsertRows?: boolean;
   allowDeleteRows?: boolean;
+  /** MongoDB collection grids: Insert JSON Document and Edit Row (Document JSON Editor) dialogs. */
+  jsonDocumentEditor?: DataGridJsonDocumentEditor;
   /**
    * Offers a stop action in the busy overlay. Query and data tabs pass this
    * while an execution with an id is running, so the elapsed pill can also be
@@ -878,8 +914,9 @@ const emit = defineEmits<{
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
 }>();
 
+const canReloadWithoutDiscardingEdits = computed(() => !props.databaseActionsDisabled && !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value);
 const autoRefresh = useDataGridAutoRefresh({
-  canRefresh: computed(() => !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value),
+  canRefresh: canReloadWithoutDiscardingEdits,
   refresh: () => reloadTableData("auto-refresh"),
 });
 const autoRefreshIntervalSeconds = autoRefresh.intervalSeconds;
@@ -1004,9 +1041,27 @@ const columnTypeMap = computed(() => {
   return map;
 });
 const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.connectionId ?? ""));
+const PostgresTablePrivilegesDialog = defineAsyncComponent(() => import("@/components/admin/PostgresTablePrivilegesDialog.vue"));
+const tablePrivilegesOpen = ref(false);
+const tablePrivilegesTarget = computed(() => {
+  const connection = resolvedConnectionConfig.value;
+  const meta = props.tableMeta;
+  const database = meta?.database || props.database;
+  const schema = meta?.schema || props.schema;
+  const tableType = meta?.tableType?.toUpperCase() || "TABLE";
+  if (props.context !== "table-data" || connection?.db_type !== "postgres" || !database || !schema || !meta?.tableName || !["TABLE", "BASE TABLE", "PARTITIONED TABLE"].includes(tableType)) return undefined;
+  return { connection, database, schema, table: meta.tableName };
+});
+watch(
+  () => [tablePrivilegesTarget.value?.connection.id, tablePrivilegesTarget.value?.database, tablePrivilegesTarget.value?.schema, tablePrivilegesTarget.value?.table],
+  (next, previous) => {
+    if (next.some((value, index) => value !== previous[index])) tablePrivilegesOpen.value = false;
+  },
+);
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
 const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
+const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const tableDependencyTarget = computed(() => {
   const metadata = props.tableMeta;
@@ -1017,10 +1072,9 @@ const tableDependencyTarget = computed(() => {
 function viewRelationSql(context: ObjectDependencyTarget, sql: string) {
   queryStore.createTab(context.connectionId, context.database, t("objectDependencies.viewSql"), "query", context.schema, sql, context.catalog, { forceNew: true });
 }
-const watermark = computed(() => {
-  const connection = resolvedConnectionConfig.value;
-  return resolveConnectionWatermark(connection, productionContextForDatabase(connection, props.database).active);
-});
+const productionProtected = computed(() => productionContextForDatabase(resolvedConnectionConfig.value, props.database).active);
+const watermark = computed(() => resolveConnectionWatermark(resolvedConnectionConfig.value, productionProtected.value));
+const connectionColors = computed(() => (props.colorizeConnection ? dataGridConnectionColors(resolvedConnectionConfig.value?.color, productionProtected.value, isDark.value) : undefined));
 // The collection grid and Mongo query-result grids share the document-grid value
 // encoding (BSON null sentinel + JSON-prefixed containers), so every display,
 // editor and clipboard path must decode it whenever MongoDB values are on screen.
@@ -1077,8 +1131,8 @@ const primaryKeyColumnNames = computed(() => {
   return [...names];
 });
 const columnIndexMap = computed(() => buildColumnIndexMap(indexes.value, primaryKeyColumnNames.value));
-const compactColumnHeaderActions = computed(() => settingsStore.editorSettings.compactColumnHeaderActions);
-const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
+const hideColumnHeaderActions = computed(() => settingsStore.editorSettings.hideColumnHeaderActions);
+const compactColumnHeaderActions = computed(() => hideColumnHeaderActions.value || settingsStore.editorSettings.compactColumnHeaderActions);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
 const splitDataGridToolbar = computed(() => settingsStore.editorSettings.dataGridToolbarLayout === "split");
@@ -1108,7 +1162,7 @@ watch(
 const configuredQueryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const queryResultMaxRows = computed(() => resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, localQueryResultMaxRowsOverride.value));
 const paginationFailure = computed(() => resultPaginationFailures.get(props.result));
-const paginationBlocked = computed(() => paginationFailure.value?.kind === "session-lost");
+const paginationBlocked = computed(() => props.databaseActionsDisabled || paginationFailure.value?.kind === "session-lost");
 const paginationErrorMessage = computed(() => {
   const failure = paginationFailure.value;
   if (!failure) return "";
@@ -1210,6 +1264,8 @@ function currentColumnSortState(): DataGridColumnSortState {
   };
 }
 
+const canSortOnDatabase = computed(() => !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value));
+
 const sortMenuLabels = computed(() => ({
   databaseAscending: t("grid.sortDatabaseAscending"),
   databaseDescending: t("grid.sortDatabaseDescending"),
@@ -1223,7 +1279,7 @@ function sortMenuItems(column: string, columnIndex: number) {
     column,
     columnIndex,
     state: currentColumnSortState(),
-    databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+    databaseSortEnabled: canSortOnDatabase.value,
     labels: sortMenuLabels.value,
     icons: {
       database: Database,
@@ -1281,6 +1337,7 @@ function invalidateContextMenuTarget() {
 }
 
 function onGridContextMenuOpen() {
+  clearResultCellHoverPreview();
   contextMenuLifecycle += 1;
   const cell = contextCell.value;
   const columnName = cell ? props.result.columns[cell.col] : undefined;
@@ -1340,6 +1397,8 @@ const cellEditUsesSelectionStyle = ref(false);
 const copyColumnNamesDialogOpen = ref(false);
 const copyColumnNamesDialogColumns = ref<string[]>([]);
 const insertRowsDialogOpen = ref(false);
+const jsonDocumentDialogOpen = ref(false);
+const jsonDocumentDialog = shallowRef<DataGridJsonDocumentSession>();
 // Configured placement for newly inserted rows; the dropdown exposes it as a
 // mutually-exclusive radio group and the main "add row" button inserts here.
 const insertPosition = ref<GridInsertRowPosition>("below");
@@ -1373,6 +1432,7 @@ const imagePreviewTitle = ref("");
 const bulkEditDialogMounted = useDataGridAsyncSurface(bulkEditDialogOpen);
 const copyColumnNamesDialogMounted = useDataGridAsyncSurface(copyColumnNamesDialogOpen);
 const insertRowsDialogMounted = useDataGridAsyncSurface(insertRowsDialogOpen);
+const jsonDocumentDialogMounted = useDataGridAsyncSurface(jsonDocumentDialogOpen);
 const cellDetailDialogMounted = useDataGridAsyncSurface(cellDetailDialogOpen);
 const { codecs: sqlPluginCodecs } = useSqlPluginCodecs();
 const cellDetailPluginDecodeRequest = ref<PluginDecodeRequest | null>(null);
@@ -1640,6 +1700,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
     (await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
@@ -1876,6 +1937,7 @@ const localColumnFilterRuntime = useDataGridColumnFilters({
   whereFilterInput,
   getConnectionConfig: () => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
   getIdentifierQuote: () => connectionStore.connectionIdentifierQuote?.(props.connectionId),
+  getCompatibilityMode: () => gridCompatibilityMode.value,
   getGlobalQueryTimeoutSecs: () => settingsStore.editorSettings.globalQueryTimeoutSecs,
   // Let the shared local-filter chip, funnel and clear path cover the
   // in-memory result-cell filters too (#13419).
@@ -2076,6 +2138,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
         const options = {
           databaseType: resolvedDatabaseType.value,
           identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+          compatibilityMode: gridCompatibilityMode.value,
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
@@ -3138,13 +3201,7 @@ const duplicateColumnMappings = computed(() => {
   });
   return mappings.join(" · ");
 });
-const duplicateWarningDismissed = ref(false);
-watch(
-  () => props.result,
-  () => {
-    duplicateWarningDismissed.value = false;
-  },
-);
+const { duplicateWarningDismissed, hideDuplicateWarningToday } = useDuplicateColumnNotice(() => props.result);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -3483,7 +3540,8 @@ const columnWidthCacheKey = computed(() => props.columnWidthCacheKey?.trim() || 
 const columnStructureSignature = computed(() => createDataGridColumnStructureSignature(props.result.columns, props.result.column_types));
 // The configured header font is re-measured once ready (grown-only, never clearing user
 // adjustments), without reacting to unrelated fonts loaded elsewhere in the application.
-const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value]);
+const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value, showColumnTypesInHeader.value, showColumnCommentsInHeader.value, hideColumnHeaderActions.value]);
+const headerMetadataFontSize = computed(() => Math.max(11, tableFontSize.value - 2));
 let columnHeaderMeasureContext: CanvasRenderingContext2D | null | undefined;
 let triggerGrowColumnWidths: (() => void) | undefined;
 
@@ -3520,13 +3578,24 @@ function measureColumnHeaderText(text: string): number | undefined {
   return Math.ceil(columnHeaderMeasureContext.measureText(text).width);
 }
 
+function measureColumnHeaderMetadata(column: string, actualColIdx: number | undefined): number | undefined {
+  if (!columnHeaderMeasureContext || actualColIdx === undefined) return undefined;
+  const type = headerColumnType(column, actualColIdx);
+  const comment = headerColumnComment(column, actualColIdx);
+  if (!type && !comment) return undefined;
+  columnHeaderMeasureContext.font = `400 ${headerMetadataFontSize.value}px ${tableFontFamily.value}`;
+  const context = columnHeaderMeasureContext;
+  // An unusually long comment stays available in the tooltip without making
+  // a short data column occupy most of the result pane.
+  const typeWidth = type ? context.measureText(type).width : 0;
+  const commentWidth = comment ? Math.min(200, context.measureText(comment.slice(0, 200)).width) : 0;
+  return Math.ceil(Math.max(typeWidth, commentWidth));
+}
+
 let columnFormatterForWidth: ((columnIndex: number) => ColumnFormatterConfig | undefined) | undefined;
-const groupedNumberDisplay: ColumnFormatterConfig = { kind: "number", useGrouping: true };
 
 function displayColumnFormatter(columnIndex: number, configured: ColumnFormatterConfig | undefined): ColumnFormatterConfig | undefined {
-  if (configured || !settingsStore.editorSettings.globalNumberGrouping) return configured;
-  const kind = allColumnTypeVisualKinds.value[columnIndex];
-  return kind === "integer" || kind === "numeric" ? groupedNumberDisplay : undefined;
+  return withNumberGrouping(configured, allColumnTypeVisualKinds.value[columnIndex], settingsStore.editorSettings.globalNumberGrouping);
 }
 const gridViewportWidth = ref(0);
 
@@ -3543,11 +3612,13 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   density: columnWidthDensity,
   widthMode: columnWidthMode,
   compactColumnHeaderActions,
+  hideColumnHeaderActions,
   columnIndexIndicators: visibleColumnIndexIndicators,
   cacheKey: columnWidthCacheKey,
   resultKey: computed(() => props.columnWidthResultKey),
   columnStructureSignature,
   measureHeaderText: measureColumnHeaderText,
+  measureHeaderMetadata: measureColumnHeaderMetadata,
   headerMeasurementKey: columnHeaderMeasurementKey,
   valueWidthScale: computed(() => tableFontSize.value / TABLE_FONT_SIZE_DEFAULT),
   rowNumberWidth,
@@ -3557,6 +3628,9 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
 triggerGrowColumnWidths = growColumnWidthsToFitSamples;
 const resultGridBackground = computed(() => (props.context === "results" ? settingsStore.editorSettings.dataGridResultBackground : ""));
 const gridStyle = computed(() => ({
+  "--data-grid-connection-header-bg": connectionColors.value?.header,
+  "--data-grid-connection-header-hover-bg": connectionColors.value?.headerHover,
+  "--data-grid-row-number-default-bg": connectionColors.value?.rowNumber,
   ...(resultGridBackground.value ? { "--data-grid-background": resultGridBackground.value } : {}),
   ...columnVars.value,
   "--header-total-w": dataGridHeaderContentWidth("var(--total-w)", gridScrollbarGutter.value),
@@ -3564,6 +3638,7 @@ const gridStyle = computed(() => ({
   [EDITOR_FONT_FAMILY_CSS_VAR]: settingsStore.editorSettings.fontFamily,
   "--dbx-data-grid-font-family": tableFontFamily.value,
   "--dbx-table-font-size": `${tableFontSize.value}px`,
+  "--dbx-grid-header-metadata-font-size": `${headerMetadataFontSize.value}px`,
   "--dbx-table-row-height": `${gridRowHeight.value}px`,
   ...(settingsStore.editorSettings.dataGridCrosshairRowBg?.trim() ? { "--data-grid-cell-crosshair-row-bg": settingsStore.editorSettings.dataGridCrosshairRowBg.trim() } : {}),
   ...(settingsStore.editorSettings.dataGridCrosshairColBg?.trim() ? { "--data-grid-cell-crosshair-col-bg": settingsStore.editorSettings.dataGridCrosshairColBg.trim() } : {}),
@@ -3858,6 +3933,11 @@ function onHeaderClick(visibleColIdx: number, event: MouseEvent) {
   if (suppressHeaderClickIfNeeded(event)) return;
   // A bulk edit writes to the current selection, so it has to end before the selection moves.
   commitInlineBulkEdit(currentIoTDBTimestampEditValue());
+  if (isResultsContext.value && settingsStore.editorSettings.queryResultHeaderClickOpensFilter && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    const columnIndex = visibleColumnIndexes.value[visibleColIdx];
+    if (columnIndex !== undefined && localFilterOpenColumn.value !== columnIndex) openCompactLocalFilter(columnIndex);
+    return;
+  }
   selectColumn(visibleColIdx, event);
 }
 
@@ -4454,6 +4534,34 @@ let loadAllRowsLoopActive = false;
 let loadAllRowsReloadPending = false;
 let loadAllRowsReloadLimit: number | undefined;
 const loadAllRowsActive = ref(false);
+// Keep the original stride when a discrete-page reload replaces pageLimit
+// with the entire result size. No second copy of the view's rows is retained.
+const loadedViewStride = ref(0);
+const loadedViewRow = ref(0);
+let loadedViewNavigationScrollTop: number | undefined;
+watch(loadAllRowsActive, (active) => {
+  if (!active) {
+    loadedViewStride.value = 0;
+    loadedViewRow.value = 0;
+    loadedViewNavigationScrollTop = undefined;
+  }
+});
+const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
+const browsingLoadedView = computed(() => loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0);
+function revealLoadedViewRow(index: number) {
+  if (!browsingLoadedView.value || props.loading || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
+  loadedViewRow.value = index;
+  selectRow(index);
+  nextTick(() => {
+    if (!browsingLoadedView.value || loadedViewRow.value !== index) return;
+    const scroller = gridScrollerElement();
+    if (!scroller) return;
+    const canvas = useCanvasGridRows.value;
+    if (canvas) scrollCanvasRowIntoView(index, "start");
+    else scrollDomRowIntoView(index, "start");
+    loadedViewNavigationScrollTop = canvas ? canvasVirtualScrollTop(scroller.scrollTop, scroller.clientHeight) : scroller.scrollTop;
+  });
+}
 // Tracks whether the current loading cycle was triggered by a refresh/rollback
 // (as opposed to a normal paginate). Used to decide whether to auto-redirect
 // when the current page no longer exists after data was deleted.
@@ -4978,6 +5086,8 @@ function selectAndRevealLastLoadedRow() {
     let rowIndex = displayRowCount.value - 1;
     while (rowIndex >= 0 && !("sourceIndex" in displayRowModel.value.at(rowIndex)!)) rowIndex--;
     if (rowIndex < 0 || !transposeIncludesRow(displayRowModel.value.idAt(rowIndex)!)) return;
+    const revealingLoadedView = browsingLoadedView.value;
+    if (revealingLoadedView) loadedViewRow.value = rowIndex;
     selectRow(rowIndex);
     if (showTranspose.value) {
       transposeRowIndex.value = rowIndex;
@@ -4989,6 +5099,7 @@ function selectAndRevealLastLoadedRow() {
     const expectedRowBottom = (rowIndex + 1) * rowHeight;
     let remainingFrames = 12;
     const revealWhenReady = () => {
+      if (revealingLoadedView && (!browsingLoadedView.value || loadedViewRow.value !== rowIndex)) return;
       const scroller = gridScrollerElement();
       if (scroller) {
         if (useCanvasGridRows.value) scrollCanvasRowIntoView(rowIndex, "end");
@@ -5021,6 +5132,9 @@ const sqlPageExhausted = computed(() => {
     executedPageLimit: props.executedPageLimit,
   });
 });
+// The SQL planner can clamp a reload to the per-request cap. A full page
+// without a cursor can still have a next page, even when has_more is false.
+const sqlLoadAllCapped = computed(() => sqlLoadAllNeedsReload.value && !sqlPageExhausted.value && props.result.rows.length >= infiniteScrollMaxRows.value);
 function nextLoadAllSegment() {
   if (loadsSqlPages.value) {
     if (sqlPageExhausted.value) return null;
@@ -5073,8 +5187,9 @@ function loadAllRowsAndGoToLast() {
   }
   const segment = nextLoadAllSegment();
   if (!segment) {
-    loadAllRowsActive.value = true;
-    infiniteScrollAllLoaded = true;
+    if (!loadAllRowsActive.value && !sqlLoadAllCapped.value) loadedViewStride.value = effectivePageSize.value;
+    loadAllRowsActive.value = !sqlLoadAllCapped.value;
+    infiniteScrollAllLoaded = !sqlLoadAllCapped.value;
     selectAndRevealLastLoadedRow();
     return;
   }
@@ -5090,7 +5205,8 @@ function loadAllRowsAndGoToLast() {
 }
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
-  if (reloadFromFirstRow && loadAllWouldDiscardEdits.value) return;
+  if (paginationBlocked.value || (reloadFromFirstRow && loadAllWouldDiscardEdits.value)) return;
+  if (!loadAllRowsActive.value) loadedViewStride.value = effectivePageSize.value;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5175,7 +5291,7 @@ function checkInfiniteScroll(scroller: HTMLElement) {
   requestAnimationFrame(() => {
     infiniteScrollCheckScheduled = false;
     // Only trigger when near bottom AND page has changed since last trigger
-    if (isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
+    if (!paginationBlocked.value && isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
       lastInfiniteScrollPage = currentPage.value;
       infiniteScrollNextPage();
     }
@@ -5320,8 +5436,16 @@ async function lastPage() {
 }
 
 function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
-  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
+  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value) return false;
   const shortcuts = settingsStore.editorSettings.shortcuts;
+  if (browsingLoadedView.value) {
+    const direction = isGoToFirstPageShortcut(event, shortcuts) ? "first" : isGoToPreviousPageShortcut(event, shortcuts) ? "previous" : isGoToNextPageShortcut(event, shortcuts) ? "next" : isGoToLastPageShortcut(event, shortcuts) ? "last" : undefined;
+    if (!direction || props.loading || infiniteScrollLoading.value || showTranspose.value || editingCell.value || !loadedViewPager.value?.navigate(direction)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  if (infiniteScrollEnabled.value) return false;
   let navigate: (() => void) | undefined;
   if (currentPage.value > 1 && isGoToFirstPageShortcut(event, shortcuts)) navigate = firstPage;
   else if (currentPage.value > 1 && isGoToPreviousPageShortcut(event, shortcuts)) navigate = prevPage;
@@ -5390,6 +5514,7 @@ async function calculateTotalRowCount() {
 // --- Editing (composable) ---
 
 async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolean> {
+  if (props.result.raw_blob_cells?.some((cell) => request.dirtyRows.has(cell.row_index))) return false;
   const tableMeta = props.tableMeta;
   const connectionId = props.connectionId;
   if (!tableMeta || !connectionId) return false;
@@ -5419,6 +5544,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
       const condition = await buildDataGridContextFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
+        compatibilityMode: resolvedDatabaseType.value === "kingbase" ? connectionStore.getConfig(connectionId)?.database_info?.compatibilityMode : undefined,
         columnName,
         columnInfo: tableMeta.columns.find((column) => column.name.toLocaleLowerCase() === columnName.toLocaleLowerCase()),
         mode: value === null ? "is-null" : "equals",
@@ -5462,7 +5588,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
     primaryKeys: tableMeta.primaryKeys,
     largeValuePreview: "largeValuePreviewSize" in largeValuePreviewOptions,
   });
-  if (!refreshed || !request.isCurrent()) return false;
+  if (!refreshed || refreshed.raw_blob_cells?.length || !request.isCurrent()) return false;
   const patches = dataGridSavedRowRefreshPatches(planResult.plan, request.columns, props.sourceColumns, refreshed.columns, refreshed.rows);
   if (!patches) return false;
 
@@ -5538,6 +5664,51 @@ watch(saveConfirmOpen, (isOpen) => {
   void connectionStore.loadSalesforceCurrentUser(props.connectionId);
 });
 
+const pendingRevertConfirmation = ref<DataGridRevertConfirmationRequest | null>(null);
+let resolveRevertConfirmation: ((confirmed: boolean) => void) | undefined;
+function settleRevertSavedConfirmation(confirmed: boolean) {
+  const resolve = resolveRevertConfirmation;
+  resolveRevertConfirmation = undefined;
+  pendingRevertConfirmation.value = null;
+  resolve?.(confirmed);
+}
+const revertSavedConfirmOpen = computed({
+  get: () => !!pendingRevertConfirmation.value,
+  set: (next: boolean) => {
+    if (!next) settleRevertSavedConfirmation(false);
+  },
+});
+function requestRevertSavedConfirmation(request: DataGridRevertConfirmationRequest): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (pendingRevertConfirmation.value) {
+      resolve(false);
+      return;
+    }
+    pendingRevertConfirmation.value = request;
+    resolveRevertConfirmation = resolve;
+  });
+}
+function confirmRevertSavedDialog() {
+  settleRevertSavedConfirmation(!props.databaseActionsDisabled);
+}
+onUnmounted(() => settleRevertSavedConfirmation(false));
+
+function formatSavedBatchSummary(batch: { updates: number; inserts: number; deletes: number }): string {
+  const parts: string[] = [];
+  if (batch.updates > 0) parts.push(t("grid.revertSavedUpdates", { count: batch.updates }));
+  if (batch.inserts > 0) parts.push(t("grid.revertSavedInserts", { count: batch.inserts }));
+  if (batch.deletes > 0) parts.push(t("grid.revertSavedDeletes", { count: batch.deletes }));
+  return parts.join(" · ");
+}
+
+const revertSavedConfirmSql = computed(() => pendingRevertConfirmation.value?.batch.rollbackStatements.join("\n") ?? "");
+const revertSavedConfirmDetails = computed(() => {
+  const batch = pendingRevertConfirmation.value?.batch;
+  if (!batch) return "";
+  const lines = [batch.tableLabel ? t("grid.revertSavedTarget", { target: batch.tableLabel }) : "", formatSavedBatchSummary(batch), t("grid.revertSavedTabScopeNotice")];
+  return lines.filter(Boolean).join("\n");
+});
+
 let resyncDetailEditOnDiscard: (() => void) | undefined;
 
 const editor = useDataGridEditor({
@@ -5569,7 +5740,9 @@ const editor = useDataGridEditor({
   dataGridQuickEntryEnabled: computed(() => settingsStore.editorSettings.dataGridQuickEntry),
   confirmDangerousRowDeletion: computed(() => settingsStore.editorSettings.confirmDangerousSqlExecution),
   confirmSaveRequest: computed(() => (isSalesforceGrid.value || isInfluxDbV1DeleteGrid.value ? requestDataGridSaveConfirmation : undefined)),
+  confirmRevertSavedChange: computed(() => requestRevertSavedConfirmation),
   includeDatabaseNameInSaveSql: computed(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName),
+  quoteIdentifiersInSaveSql: computed(() => settingsStore.editorSettings.generateSqlQuoteIdentifiers),
   initialEditColumn: firstVisibleColumnIndex,
   cellEditorText: cellEditorTextForValue,
   normalizeEditorInput: (value) => (usesMongoDocumentGridValues.value ? mongoDocumentGridInputValue(value) : value),
@@ -5641,6 +5814,12 @@ const {
   requestDeleteRows,
   cloneRows: cloneEditorRows,
   saveChanges,
+  revertSavedChange,
+  isRevertingSavedChange,
+  savedRevertHistory,
+  latestSavedBatch,
+  canRevertSavedChange,
+  revertSavedDisabledReason,
   executeConditionalUpdate,
   cancelConditionalUpdate,
   discardChanges,
@@ -5655,6 +5834,7 @@ const {
   conditionalUpdateExecution,
   coerceCellValue,
   canEditColumn,
+  clonedColumnClearPredicate,
   resetGridVerticalScroll,
   getResetScrollAfterResult,
   clearResetScrollAfterResult,
@@ -5681,6 +5861,11 @@ const sqlPreviewPanelProps = computed(() => ({
   loading: isPreviewLoading.value,
   canUndo: canUndoPendingChange.value,
   canRedo: canRedoPendingChange.value,
+  canRevertSaved: canRevertSavedChange.value && !props.databaseActionsDisabled,
+  revertSavedDisabledReason: revertSavedDisabledReason.value,
+  revertingSaved: isRevertingSavedChange.value,
+  savedRollbackSql: latestSavedRollbackSql.value,
+  onRevertSaved: onToolbarRevertSaved,
   onUndo: undoGridChange,
   onRedo: redoGridChange,
   onClose: closeSqlPreview,
@@ -5757,7 +5942,7 @@ async function openSqlPreview() {
   const stmts = await previewChanges();
   if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return;
   previewSqlText.value = stmts.join("\n");
-  if (stmts.length > 0 || previewValidationMessage.value) {
+  if (stmts.length > 0 || previewValidationMessage.value || latestSavedBatch.value) {
     sqlPreviewMode.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault ? "dialog" : "panel";
   }
 }
@@ -5813,8 +5998,13 @@ const saveToolbarState = computed(() =>
 const hasSearchBarSlot = computed(() => !!slots["search-bar"]);
 const hasResultToolbarLeadingSlot = computed(() => !!slots["result-toolbar-leading"]);
 const hasResultToolbarActionsSlot = computed(() => !!slots["result-toolbar-actions"]);
+const resultStatisticsOpen = ref(false);
+const canShowResultStatistics = computed(
+  () => ((isResultsContext.value && hasResultToolbarActionsSlot.value) || (props.context === "table-data" && !!props.tableMeta?.tableName)) && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message,
+);
 const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
   if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
+  if (props.context === "table-data" && props.tabId && queryStore.tabs.find((tab) => tab.id === props.tabId)?.tableMetaPending) return undefined;
   const scope = {
     connectionId: props.connectionId,
     database: props.tableMeta.database ?? props.database,
@@ -5900,6 +6090,8 @@ function canEditCellItem(item: RowItem | undefined, columnIndex: number): boolea
 }
 
 function cellUsesExpandedEditor(rowId: number | undefined, columnIndex: number): boolean {
+  const active = editingCell.value;
+  if (active?.binaryText?.expanded && active.rowId === rowId && active.col === columnIndex) return true;
   return !!expandedCellEditor.value && expandedCellEditor.value.rowId === rowId && expandedCellEditor.value.col === columnIndex;
 }
 
@@ -5913,6 +6105,10 @@ async function startCellEdit(rowId: number, columnIndex: number, expanded: boole
   if (!started) return false;
   cellEditUsesSelectionStyle.value = initialValue !== undefined;
   editValue.value = initialValue ?? (item ? inlineCellEditorText(item.data[columnIndex] ?? null, columnIndex) : editValue.value);
+  if (item && editingCell.value && initialValue === undefined && !inlineBulkEditActive.value && resolvedDatabaseType.value === "mysql" && binaryDisplayColumns.value[columnIndex]) {
+    const mode = mysqlInlineBinaryText(editValue.value, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex), expanded);
+    if (mode) editingCell.value.binaryText = mode;
+  }
   return true;
 }
 
@@ -5940,7 +6136,8 @@ async function startReadonlyCellTextSelection(rowId: number, columnIndex: number
   if (!(await hydrateLargeValueCell(rowId, columnIndex))) return;
   const item = getRowItem(rowId);
   if (!item) return;
-  const value = cellEditorTextForValue(item.data[columnIndex], columnIndex);
+  const rawText = cellEditorTextForValue(item.data[columnIndex], columnIndex);
+  const value = mysqlInlineBinaryText(rawText, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex))?.text ?? rawText;
   readonlyTextCell.value = {
     rowId,
     col: columnIndex,
@@ -6061,6 +6258,23 @@ function isIoTDBTimestampColumn(columnIndex: number): boolean {
   return !!iotdbTimestampPrecision(resolvedDatabaseType.value, columnType);
 }
 
+// Only the text control is decoded. All commit paths (including blur and
+// Ctrl+S) still see the canonical bytes and typed 0x prefixes are literal.
+// The grid saves the active cell with its pending edit snapshot on tab switches.
+// Keep the display mode and text on that same cell, including empty drafts.
+const binaryTextDraft = computed(() => editingCell.value?.binaryText);
+const textControlValue = computed({
+  get: () => binaryTextDraft.value?.input ?? editValue.value,
+  set: (value: string) => {
+    const draft = binaryTextDraft.value;
+    if (!draft) {
+      editValue.value = value;
+      return;
+    }
+    if (editingCell.value) editingCell.value.binaryText = { ...draft, input: value };
+    editValue.value = encodeMysqlBinaryText(draft, value);
+  },
+});
 function inlineCellEditorText(value: CellValue, columnIndex: number): string {
   if (usesMongoDocumentGridValues.value) {
     const documentGridText = mongoDocumentGridEditorText(value);
@@ -6209,15 +6423,20 @@ function prepareFullReload() {
   beginDataGridNativeSelectionBlock(dataGridNativeSelectionBlockOwner);
 }
 
-async function onToolbarRefresh() {
+const showCachedRefresh = computed(() => props.context === "table-data" && isKnownBaseTableType(props.tableMeta?.tableType) && !props.customSaveHandler);
+const canRefreshWithCachedMetadata = computed(() => showCachedRefresh.value && canReloadWithoutDiscardingEdits.value && !transactionActive.value);
+
+async function onToolbarRefresh(intent: "refresh" | "cached-refresh" = "refresh") {
+  if (props.databaseActionsDisabled || (intent === "cached-refresh" && !canRefreshWithCachedMetadata.value)) return;
   if (typedWhereDraft.value) {
     beginStructuredFilterApply();
     commitTypedWhereDraft();
   }
-  await reloadTableData("refresh");
+  await reloadTableData(intent);
 }
 
 async function reloadTableData(intent: DataGridReloadIntent) {
+  if (props.databaseActionsDisabled) return;
   const currentResultTab = props.context === "results" && props.tabId ? queryStore.tabs.find((candidate) => candidate.id === props.tabId) : undefined;
   const groupPendingState = currentResultTab?.mode === "query" ? tabResultGroupPendingChangesState(currentResultTab) : undefined;
   if (intent === "auto-refresh" && (isSaving.value || props.loading || hasPendingChanges.value || hasPendingDataEditorDraft.value || groupPendingState !== undefined)) {
@@ -6257,9 +6476,20 @@ async function onToolbarCommit() {
 }
 
 function onToolbarRollback() {
+  if (props.databaseActionsDisabled) return;
   discardChanges();
   prepareFullReload();
   emit("reload", props.sql, searchText.value, currentWhereInput(), effectiveOrderBy(), pageSize.value, (currentPage.value - 1) * pageSize.value);
+}
+
+async function onToolbarRevertSaved() {
+  if (props.databaseActionsDisabled) return;
+  const outcome = await revertSavedChange();
+  if (outcome.status === "reverted") {
+    toast(t("grid.revertSavedChangeSuccess"), 3000);
+  } else if (outcome.status === "error" && outcome.message) {
+    toast(outcome.message, 5000);
+  }
 }
 
 function addRow() {
@@ -6270,7 +6500,7 @@ function addRow() {
 const refreshToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t("grid.refresh"),
   tooltip: `${t("grid.refresh")} (${shortcutMod}+R)`,
-  disabled: isSaving.value,
+  disabled: isSaving.value || !!props.databaseActionsDisabled,
   loading: props.loading,
   onTrigger: onToolbarRefresh,
 }));
@@ -6358,6 +6588,10 @@ async function handleAddRowMenuSelect(value: string) {
     insertRowsDialogOpen.value = true;
     return;
   }
+  if (value === "insert-json") {
+    if (canInsertRows.value) openJsonDocumentDialog();
+    return;
+  }
   if (value === "position-above") {
     insertPosition.value = "above";
     return;
@@ -6373,12 +6607,56 @@ async function handleAddRowMenuSelect(value: string) {
   insertRows(1, "end");
 }
 
+// Only MongoDB collection grids offer the Insert JSON Document / Edit Row dialogs.
+const supportsJsonDocuments = computed(() => !!props.mongoCollectionGrid && !!props.jsonDocumentEditor && !!effectiveEditable.value);
+const canWriteJsonDocuments = computed(() => supportsJsonDocuments.value && canReloadWithoutDiscardingEdits.value);
+
+// Edit Row needs exactly one selected, already-stored row; edits to it go
+// through the Document JSON Editor, so the row must not have pending changes.
+const editRowSourceIndex = computed(() => {
+  if (!canWriteJsonDocuments.value) return undefined;
+  const rowIds = selectedOrCurrentRowIds();
+  if (rowIds.length !== 1) return undefined;
+  const item = getRowItem(rowIds[0]!);
+  if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) return undefined;
+  if (item.isDirtyCol.some(Boolean)) return undefined;
+  return item.sourceIndex;
+});
+
+function openJsonDocumentDialog(sourceIndex?: number) {
+  if (!canWriteJsonDocuments.value) return;
+  const session = props.jsonDocumentEditor?.(sourceIndex);
+  if (!session) return;
+  jsonDocumentDialog.value = session;
+  jsonDocumentDialogOpen.value = true;
+}
+
+function openEditRowDialog() {
+  const sourceIndex = editRowSourceIndex.value;
+  if (sourceIndex !== undefined) openJsonDocumentDialog(sourceIndex);
+}
+
+async function submitJsonDocumentDialog(text: string) {
+  const session = jsonDocumentDialog.value;
+  if (!session || !canWriteJsonDocuments.value || (session.mode === "insert" && !canInsertRows.value)) throw new Error(t("grid.jsonDocumentReopen"));
+  await session.submit(text);
+}
+
+const editRowToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
+  label: t("grid.editRow"),
+  tooltip: editRowSourceIndex.value === undefined ? t("grid.editRowSelectHint") : t("grid.editRow"),
+  visible: supportsJsonDocuments.value,
+  disabled: editRowSourceIndex.value === undefined,
+  onTrigger: openEditRowDialog,
+}));
+
 const addRowToolbarCapability = computed<DataGridToolbarAddRowCapability>(() => ({
   label: t("grid.addRow"),
   tooltip: `${t("grid.addRow")} (${shortcutMod}+N)`,
   visible: canInsertRows.value,
   items: [
     { value: "insert-multiple", label: t("grid.insertMultipleRows") },
+    ...(supportsJsonDocuments.value ? [{ value: "insert-json", label: t("grid.insertJsonDocument"), disabled: !canWriteJsonDocuments.value }] : []),
     { value: "paste-new-rows", label: t("grid.pasteAsNewRows"), disabled: isSaving.value || isConditionalUpdateActive.value },
     {
       value: "position-above",
@@ -6766,7 +7044,7 @@ async function confirmDropColumns() {
 }
 const previewToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(previewLabelKey.value),
-  visible: saveToolbarState.value.showActions && pendingChangeCount.value > 0,
+  visible: saveToolbarState.value.showActions && (pendingChangeCount.value > 0 || !!latestSavedBatch.value),
   disabled: isPreviewLoading.value,
   loading: isPreviewLoading.value,
   onTrigger: openSqlPreview,
@@ -6819,9 +7097,36 @@ const bulkSaveStatus = computed(() => {
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
-  disabled: saveToolbarState.value.actionsDisabled,
+  disabled: saveToolbarState.value.actionsDisabled || (useTransaction.value && !!props.databaseActionsDisabled),
   onTrigger: useTransaction.value ? onToolbarRollback : discardChanges,
 }));
+const latestSavedRollbackSql = computed(() => latestSavedBatch.value?.rollbackStatements.join("\n") ?? "");
+const revertSavedToolbarTooltip = computed(() => {
+  if (revertSavedDisabledReason.value) return revertSavedDisabledReason.value;
+  const latest = latestSavedBatch.value;
+  if (!latest) return t("grid.revertSavedChange");
+  const summary = formatSavedBatchSummary(latest);
+  const parts = [summary ? t("grid.revertSavedTooltipWithSummary", { summary }) : t("grid.revertSavedChange")];
+  if (savedRevertHistory.value.length > 1) {
+    parts.push(t("grid.revertSavedHistoryCount", { count: savedRevertHistory.value.length }));
+  }
+  parts.push(t("grid.revertSavedTabScopeNotice"));
+  return parts.join(" · ");
+});
+const revertSavedToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
+  label: t("grid.revertSavedChange"),
+  tooltip: revertSavedToolbarTooltip.value,
+  visible: saveToolbarState.value.showActions && !!latestSavedBatch.value,
+  disabled: !canRevertSavedChange.value || !!props.databaseActionsDisabled,
+  loading: isRevertingSavedChange.value,
+  onTrigger: onToolbarRevertSaved,
+}));
+watch(
+  () => revertSavedToolbarCapability.value.visible,
+  (visible, previousVisible) => {
+    if (previousVisible && !visible) resetDataGridTopbarOverflowCompact();
+  },
+);
 
 // #13237: run the in-memory result-cell filters inside the existing client
 // filter pipeline, so empty states, the funnel, the local-filter chip and the
@@ -6877,6 +7182,7 @@ const displayRowModel = computed(() => {
 });
 
 const { displayRowCount, domRowIds, displayItemAt, domRowAt } = useDataGridRows(displayRowModel, rowItemFromDisplayRef);
+const dataGridRenderMode = computed(() => resolveDataGridRenderMode(settingsStore.editorSettings.dataGridRenderMode, displayRowCount.value, gridRowHeight.value));
 // Only operations that enumerate the entire display need this snapshot.
 const displayRowRefs = computed(() => displayRowModel.value.slice());
 
@@ -7128,8 +7434,9 @@ const columnColorFills = computed(() =>
   }),
 );
 
-function columnColorFor(actualColIdx: number): string | undefined {
-  return columnColorFills.value.get(actualColIdx);
+function headerColumnColorFor(actualColIdx: number): string | undefined {
+  // Solid primary-key / NOT NULL fills would hide the connection tint. Keep them on data cells.
+  return connectionColors.value ? undefined : columnColorFills.value.get(actualColIdx);
 }
 
 /** DOM render mode: CSS variable for the column color layer, or nothing when a cell state owns the background. */
@@ -7303,34 +7610,44 @@ const largeValueRuntimeInstance = useDataGridLargeValues({
 largeValueRuntime = largeValueRuntimeInstance;
 const { isLargeValuePreview, isPendingDecode, formatGridItemCell, formatGridItemCellForConfirmation, resolveLargeValueCells, hydrateLargeValueCells, reportLargeValueLoadError, cloneRow, cloneRows } = largeValueRuntimeInstance;
 
-// Pagination/refresh replaces tab.result without remounting the grid, so the
-// page-scoped full-text state must follow the result it was loaded for; the
-// next page starts from the byte-budgeted preview again (#12289).
+// A replacement result is a new page, with its own preview and load request.
 watch(
-  () => props.result,
-  () => {
-    tableDataFullTextMode.value = false;
-    tableDataPreviewNoticeDismissed.value = false;
+  [() => props.result, autoLoadTablePageText],
+  ([result, automatic], [previousResult]) => {
+    if (result !== previousResult) {
+      tableDataFullTextMode.value = false;
+      tableDataPreviewNoticeDismissed.value = false;
+    }
+    if (automatic && tableDataPreviewTruncated.value && !tableDataFullTextMode.value) {
+      void loadCurrentPageFullText("automatic");
+    }
   },
+  { immediate: true, flush: "post" },
 );
 
-async function loadCurrentPageFullText() {
+async function loadCurrentPageFullText(source: "manual" | "automatic" = "manual") {
   if (tableDataFullTextLoading.value || !props.tableMeta) return;
   const sourceResult = props.result;
-  tableDataFullTextLoading.value = true;
+  const request = { result: sourceResult };
+  tableDataFullTextRequest.value = request;
+  const isCurrent = () => props.result === sourceResult && tableDataFullTextRequest.value === request;
+  logDataGridTiming("[DBX][DataGrid:full-text:start]", { source });
   try {
     const rowIds = displayRowRefs.value.filter((ref) => !("isDraft" in ref)).map((ref) => ref.id);
     const columnIndexes = sourceResult.columns.map((_, index) => index);
     const count = await hydrateLargeValueCells(rowIds, columnIndexes);
-    if (props.result !== sourceResult) return;
+    if (!isCurrent()) return;
     tableDataFullTextMode.value = true;
     tableDataPreviewNoticeDismissed.value = true;
     clearCellFormatCache();
-    toast(t("grid.tableDataPreviewLoaded", { count }), 3000);
-  } catch (error: any) {
+    logDataGridTiming("[DBX][DataGrid:full-text:complete]", { source, count });
+    if (source === "manual") toast(t("grid.tableDataPreviewLoaded", { count }), 3000);
+  } catch (error: unknown) {
+    if (!isCurrent()) return;
+    appendDebugLog("warn", "[DBX][DataGrid:full-text:failed]", { source, errorName: error instanceof Error ? error.name : undefined });
     toast(t("grid.tableDataPreviewLoadFailed", { message: translateBackendError(t, error) }), 5000);
   } finally {
-    tableDataFullTextLoading.value = false;
+    if (tableDataFullTextRequest.value === request) tableDataFullTextRequest.value = undefined;
   }
 }
 
@@ -8107,11 +8424,51 @@ function stopReleasedSelectionGesture(event: MouseEvent): boolean {
   return stopped;
 }
 
+const resultCellHoverPreview = shallowRef<{ text: string; style: CSSProperties } | null>(null);
+let resultCellHoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearResultCellHoverPreview() {
+  clearTimeout(resultCellHoverTimer);
+  resultCellHoverTimer = undefined;
+  resultCellHoverPreview.value = null;
+}
+
+function scheduleResultCellHoverPreview(rowIndex: number, visibleColIdx: number, actualColIdx: number, event: MouseEvent) {
+  const item = displayItemAt(rowIndex);
+  const surface = event.currentTarget;
+  if (!isResultsContext.value || event.buttons || !item || typeof item.data[actualColIdx] !== "string" || !(surface instanceof HTMLElement)) return;
+  const { clientX, clientY } = event;
+  clearResultCellHoverPreview();
+  resultCellHoverTimer = setTimeout(() => {
+    resultCellHoverTimer = undefined;
+    const currentItem = displayItemAt(rowIndex);
+    if (currentItem?.id !== item.id || !surface.isConnected || isScrolling.value || editingCell.value || readonlyTextCell.value) return;
+    const text = formatGridItemCell(currentItem, actualColIdx);
+    if (!text.trim()) return;
+    const overflows = useCanvasGridRows.value ? canvasCellContentOverflows(currentItem, actualColIdx, visibleColIdx) : surface.scrollWidth > surface.clientWidth || /[\r\n]/.test(text);
+    if (!overflows) return;
+    resultCellHoverPreview.value = {
+      text: limitDataGridCellDisplay(text, 300),
+      style: {
+        left: `clamp(8px, ${clientX}px, max(8px, calc(100vw - 20rem - 8px)))`,
+        ...(clientY < window.innerHeight / 2 ? { top: `${clientY + 14}px` } : { bottom: `${window.innerHeight - clientY + 14}px` }),
+      },
+    };
+  }, 450);
+}
+
+watch([isScrolling, () => props.result, dataGridRenderMode], clearResultCellHoverPreview);
+onDeactivated(clearResultCellHoverPreview);
+onUnmounted(clearResultCellHoverPreview);
+
 function onCellMouseenter(rowIndex: number, visibleColIdx: number, actualColIdx: number, event: MouseEvent) {
   stopReleasedSelectionGesture(event);
   if (!isSelectingCells.value) {
     quickDownloadMenuCell.value = retainBinaryCellDownloadMenuForHover(quickDownloadMenuCell.value, { rowIndex, col: actualColIdx });
-    if (!isScrolling.value) hoveredDetailCell.value = { rowIndex, col: actualColIdx };
+    if (!isScrolling.value) {
+      hoveredDetailCell.value = { rowIndex, col: actualColIdx };
+      scheduleResultCellHoverPreview(rowIndex, visibleColIdx, actualColIdx, event);
+    }
   }
   if (isCellSelectionDragConfirmed()) extendCellSelection(rowIndex, visibleColIdx);
 }
@@ -8119,6 +8476,7 @@ function onCellMouseenter(rowIndex: number, visibleColIdx: number, actualColIdx:
 function onCellMouseleave(rowIndex: number, actualColIdx: number) {
   if (isScrolling.value) return;
   if (hoveredDetailCell.value?.rowIndex === rowIndex && hoveredDetailCell.value.col === actualColIdx) {
+    clearResultCellHoverPreview();
     hoveredDetailCell.value = null;
   }
 }
@@ -8584,6 +8942,21 @@ const mongoJsonPreviewText = computed(() => mongoJsonPreview.value.slice(0, mong
 const mongoJsonPreviewTruncated = computed(() => mongoJsonPreviewText.value.length < mongoJsonPreview.value.length);
 const mongoJsonPreviewUsesCodeEditor = computed(() => !!mongoJsonPreviewText.value && !mongoJsonPreviewTruncated.value);
 
+// The Row Details dialog's JSON tab shows the stored MongoDB document, not the
+// grid's flattened cells; new rows have no stored document yet.
+const rowDetailMongoJson = computed(() => {
+  if (!canShowMongoJsonPreview.value || rowDetailDialogRowId.value === null) return undefined;
+  const item = getRowItem(rowDetailDialogRowId.value);
+  if (item?.sourceIndex === undefined) return undefined;
+  const document = props.result.mongo_documents?.[item.sourceIndex];
+  if (document === undefined) return undefined;
+  try {
+    return JSON.stringify(mongoDocumentRelaxedExtendedJson(document), null, 2);
+  } catch {
+    return undefined;
+  }
+});
+
 watch(canShowMongoJsonPreview, (available) => {
   if (!available) showMongoJsonPreview.value = false;
 });
@@ -8769,6 +9142,7 @@ async function prefetchDetailSqlCondition() {
     const condition = await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: detail.column,
       columnInfo: filterColumnInfoForGridColumn(detail.colIndex, detail.column),
       mode: "equals",
@@ -8971,12 +9345,13 @@ function dismissCellDetailPanel() {
   closeCellDetails();
 }
 
-function escapeCellDetails() {
+function escapeCellDetails(fromGrid = false) {
   // Portalled overlays may keep focus in the grid. Let their own Escape handlers win.
   // Context menus close during capture, but remain mounted until Vue's next update.
   if (document.querySelector("[data-dbx-context-menu], [data-slot='dialog-content'][data-state='open'], [data-slot='popover-content'][data-state='open'], [data-slot='dropdown-menu-content'][data-state='open']")) return false;
-  // Preserve the editors' existing Escape behavior even when a toolbar button has focus.
-  if (isEditingDetail.value) {
+  // Escape from the grid dismisses an untouched value editor. Input and toolbar focus continue to cancel editing.
+  const dismissUntouchedValueEditor = fromGrid && activeCellDetailTab.value === "valueEditor" && !hasPendingDetailEditorDraft.value;
+  if (isEditingDetail.value && !dismissUntouchedValueEditor) {
     if (activeCellDetailTab.value === "valueEditor") {
       if (detailTemporalEditorConfig.value) cancelValueEditorEdit();
       else restoreDetailOriginalValue();
@@ -9029,7 +9404,7 @@ function toggleCellDetailMetadataCollapsed() {
 }
 
 function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database") {
-  if (getIsResizing()) return;
+  if (getIsResizing() || (mode === "database" && props.databaseActionsDisabled)) return;
   if (mode === "local" && direction && props.result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
     toast(t("grid.largeValueLocalSortUnavailable"), 5000);
     return;
@@ -9073,7 +9448,7 @@ function selectHeaderSort(value: string, column: string, columnIndex: number) {
 }
 
 function toggleHeaderSort(column: string, columnIndex: number): void {
-  const mode = props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value) ? localSortMode.value : "local";
+  const mode = canSortOnDatabase.value ? localSortMode.value : "local";
   const direction = columnIsSorted(column, columnIndex) && sortDir.value === "asc" ? "desc" : "asc";
   headerSortMenuOpenColumn.value = null;
   applyColumnSort(column, columnIndex, direction, mode);
@@ -9096,6 +9471,7 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   const condition = await buildDataGridContextFilterCondition({
     databaseType: resolvedDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+    compatibilityMode: gridCompatibilityMode.value,
     columnName,
     columnInfo: target.columnInfo,
     mode,
@@ -9166,6 +9542,40 @@ async function applyContextFilter(mode: FilterMode) {
   }
 }
 
+const preparingResultFilterDraft = ref(false);
+const resultWhereSource = computed(() => {
+  if (!isResultsContext.value || !props.onEditResultFilter || !props.connectionId || !hasLocalColumnFilters.value) return undefined;
+  return resultFilterDraftSource(props.result, resolvedDatabaseType.value);
+});
+
+async function editResultWhere() {
+  const source = resultWhereSource.value;
+  const edit = props.onEditResultFilter;
+  if (!source || !edit || preparingResultFilterDraft.value || props.loading) return;
+  const operation = dataGridResultLifecycle.beginOperation();
+  const lifecycle = gridClipboardLifecycle;
+  const local = localColumnFilters.value;
+  const cells = resultClientFilters.value;
+  const version = pendingChangesVersion.value;
+  const isCurrent = () => {
+    if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return false;
+    if (props.loading || edit !== props.onEditResultFilter || source !== resultWhereSource.value) return false;
+    return local === localColumnFilters.value && cells === resultClientFilters.value && version === pendingChangesVersion.value;
+  };
+  preparingResultFilterDraft.value = true;
+  try {
+    const conditions = await localColumnFilterRuntime.resultFilterDraftConditions(cells);
+    if (!isCurrent()) return;
+    const sql = resultFilterDraftSql(source, conditions);
+    if (sql) edit(sql);
+    else toast(t("grid.resultWhereUnavailable"), 5000);
+  } catch (error) {
+    if (isCurrent()) toast(translateBackendError(t, error), 5000);
+  } finally {
+    preparingResultFilterDraft.value = false;
+  }
+}
+
 async function filterClickHouseResultOnServer() {
   const target = contextFilterTarget.value;
   const source = clickHouseFilterSource.value;
@@ -9201,14 +9611,42 @@ async function openContextCustomFilter() {
     mode: "equals",
     rawValue: target.requiresHydration ? "" : formatFilterRawValue(target.sourceValue),
   });
+  await showFilterRule(rule.id);
+  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+}
+
+async function showFilterRule(ruleId: string) {
   // The quick and text views only expose a raw WHERE string, so a hand-tuned
   // condition needs the rule builder; select it and open its panel.
   settingsStore.updateEditorSettings({ dataGridFilterEditorView: "conditions" });
   await nextTick();
   filterBuilderOpen.value = true;
   await nextTick();
-  filterWorkbenchRef.value?.focusRuleValue(rule.id);
-  if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+  filterWorkbenchRef.value?.focusRuleValue(ruleId);
+}
+
+function headerFilterRuleItem(columnName: string): CellMenuItem | undefined {
+  if (props.context !== "table-data" || !canUseServerColumnFilter.value || !filterBuilderColumnOptions.value.includes(columnName)) return;
+  const source = props.result;
+  const scope = structuredFilterScopeKey.value;
+  const disabled = () => !canReloadWithoutDiscardingEdits.value || isApplyingWhere.value || applyingOnlyStructuredFilter.value || !!(typedWhereDraft.value && !rulesRepresentCurrentWhere());
+  return {
+    label: t("grid.filterBuilderAddRule"),
+    icon: Filter,
+    disabled,
+    action: () => {
+      if (disabled() || source !== props.result || scope !== structuredFilterScopeKey.value) return;
+      // 与打开条件面板时一致，先尝试导入手写 WHERE，避免空白占位行覆盖已有条件。
+      if (!appliedStructuredWhereInput.value) filterBuilder.importTypedWhere();
+      const empty = filterRulesPristine.value && structuredFilterRules.value[0];
+      startStructuredWhereDraft();
+      if (empty) {
+        filterBuilder.updateRule(empty.id, { columnName });
+        return showFilterRule(empty.id);
+      }
+      return showFilterRule(filterBuilder.addRule({ columnName }).id);
+    },
+  };
 }
 
 async function clearContextFilter() {
@@ -9396,6 +9834,7 @@ const CELL_FORMAT_CACHE_PRUNE_COUNT = 5_000;
 const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
+const statisticsColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
 const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
@@ -9622,9 +10061,7 @@ function dataGridRowStyle(item: RowItem): CSSProperties {
               : "rgb(255, 244, 244)"
             : isRowActive(item.displayIndex) && !item.isDeleted
               ? activeRowBg
-              : dark
-                ? "rgb(35, 37, 42)"
-                : "rgb(255, 255, 255)";
+              : "var(--data-grid-row-number-default-bg)";
   return {
     "--data-grid-cell-bg": rowBg,
     "--data-grid-row-number-bg": rowNumberBg,
@@ -9697,12 +10134,12 @@ const canvasSurfaceWidth = computed(() => {
 // active type palette has to take part or a recolor never repaints.
 const dataGridTypeColorKey = computed(() => {
   const settings = settingsStore.editorSettings;
-  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId);
+  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId, settings.dataGridThemeTypeColorSchemeIds[isDark.value ? "dark" : "light"]);
   return colors ? DATA_GRID_TYPE_COLOR_KEYS.map((key) => colors[key]).join(",") : "auto";
 });
 const canvasRenderStyleKey = computed(
   () =>
-    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
+    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${connectionColors.value?.rowNumber}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
 );
 const CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER = 1.5;
 const CANVAS_TRACKPAD_DELTA_THRESHOLD = 40;
@@ -10571,6 +11008,7 @@ watch(
 );
 
 function pauseCanvasGridWork() {
+  cancelIncrementFill();
   dataGridIsActive = false;
   releaseGridKeyboardOwnership();
   stopLoadingElapsedTimer();
@@ -10729,6 +11167,7 @@ const exportProgressState = ref({
   runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
+  webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   startedAt: undefined as number | undefined,
   finishedAt: undefined as number | undefined,
 });
@@ -10749,7 +11188,8 @@ const userFacingSql = ref("");
 let userFacingSqlGeneration = 0;
 // Legacy snapshots may retain a display page without the actual execution text.
 // Do not present the original, unpaginated statement as the executed SQL there.
-const actualExecutionSql = computed(() => props.result.sqlPage?.executedSql || props.result.executedStatement || (!props.pageSql ? props.result.sourceStatement || props.sql || "" : ""));
+const resultSourceSqlWithPreamble = computed(() => (props.result.sourceStatement ? prependSqlServerBatchPreamble(props.result.sourcePreamble, props.result.sourceStatement) : undefined));
+const actualExecutionSql = computed(() => props.result.sqlPage?.executedSql || props.result.executedStatement || (!props.pageSql ? resultSourceSqlWithPreamble.value || props.sql || "" : ""));
 // Both copy entries use the same reconstructed SQL for the displayed result.
 const canCopyQuickQuerySql = computed(() => !!userFacingSql.value && !props.loading && !isApplyingWhere.value && !isQueryExecutionErrorResult(props.result));
 
@@ -10781,7 +11221,7 @@ function visibleSelectColumns(): string[] | undefined {
 
 async function syncUserFacingSql() {
   const generation = ++userFacingSqlGeneration;
-  const executionSql = (props.result.sqlPage?.sql || props.pageSql || props.result.sourceStatement || props.sql)?.trim() ?? "";
+  const executionSql = (props.result.sqlPage?.sql || props.pageSql || resultSourceSqlWithPreamble.value || props.sql)?.trim() ?? "";
   const includeDatabaseName = settingsStore.editorSettings.generateSqlIncludeDatabaseName;
   const hasPreviewProjection = executionSql.includes("__DBX_LARGE_VALUE_BYTES_");
   const projectedColumns = visibleSelectColumns();
@@ -10841,6 +11281,7 @@ watch(
     props.result,
     props.result.sqlPage,
     props.result.sourceStatement,
+    props.result.sourcePreamble,
     props.context,
     props.tableMeta,
     props.pageLimit,
@@ -10874,6 +11315,7 @@ const {
   exportCurrentPageCsv,
   exportJson,
   exportCurrentPageJson,
+  exportCurrentPageSpatialJson,
   exportMarkdown,
   exportCurrentPageMarkdown,
   exportHtml,
@@ -10884,6 +11326,7 @@ const {
   exportXlsxWithSql,
   exportCurrentPageXlsx,
   exportCurrentPageXlsxWithSql,
+  exportAllResultsSql,
   exportAllResultsXlsx,
   exportAllResultsXlsxWithSql,
   exportAllResultsMergedXlsx,
@@ -10903,6 +11346,7 @@ const {
   visibleColumnIndexes,
   extractorOptions: computed(() => settingsStore.editorSettings.dataGridExtractorOptions),
   smartSingleColumnFormat: computed(() => settingsStore.editorSettings.dataGridSmartSingleColumnFormat),
+  smartMultiColumnFormat: computed(() => settingsStore.editorSettings.dataGridSmartMultiColumnFormat),
   sql: computed(() => props.sql),
   exportSql: computed(() => props.exportSql),
   pageSql: computed(() => props.pageSql),
@@ -10920,8 +11364,9 @@ const {
   hasUniqueQueryInsertTarget: computed(() => props.hasUniqueQueryInsertTarget === true),
   copyInsertTargetLabel: computed(() => props.tableMeta?.tableName ?? props.customSaveHandler?.targetLabel),
   mongoUpdateTarget: computed(() => props.mongoUpdateTarget),
-  databaseType: computed(() => props.databaseType),
+  databaseType: resolvedDatabaseType,
   identifierQuote: computed(() => connectionStore.connectionIdentifierQuote(props.connectionId)),
+  compatibilityMode: gridCompatibilityMode,
   connectionId: computed(() => props.connectionId),
   database: computed(() => props.executionDatabase ?? props.database),
   context: computed(() => props.context),
@@ -11171,10 +11616,17 @@ function sqlInsertExtractorOptions(primaryKeyMode: DataGridPrimaryKeyMode) {
   };
 }
 
-function saveExtractorConfiguration(value: { preference: DataGridCopyPreference; singleColumnFormat: DataGridSmartSingleColumnFormat; options: typeof settingsStore.editorSettings.dataGridExtractorOptions; visibleCopyExtractors: typeof settingsStore.editorSettings.dataGridVisibleCopyExtractors }) {
+function saveExtractorConfiguration(value: {
+  preference: DataGridCopyPreference;
+  singleColumnFormat: DataGridSmartSingleColumnFormat;
+  multiColumnFormat: DataGridSmartMultiColumnFormat;
+  options: typeof settingsStore.editorSettings.dataGridExtractorOptions;
+  visibleCopyExtractors: typeof settingsStore.editorSettings.dataGridVisibleCopyExtractors;
+}) {
   settingsStore.updateEditorSettings({
     dataGridCopyExtractor: value.preference,
     dataGridSmartSingleColumnFormat: value.singleColumnFormat,
+    dataGridSmartMultiColumnFormat: value.multiColumnFormat,
     dataGridExtractorOptions: value.options,
     dataGridVisibleCopyExtractors: value.visibleCopyExtractors,
   });
@@ -11196,11 +11648,14 @@ const pageSizeMenuItems = computed(() =>
 
 const unrestrictedExportMenuItems = computed(() => {
   const hasFullResultExport = !!props.fullExportResult;
+  const spatialJsonItems =
+    resolvedDatabaseType.value === "sqlserver" && geometryColumnIndices(props.result.column_types, props.result.spatial_columns).some((index) => visibleColumnIndexes.value.includes(index)) ? [{ value: "page-spatial-json", label: `${t("grid.exportCurrentPageJson")} (GeoJSON + SRID)` }] : [];
   const canIncludeSql = props.context === "results" && !!(props.exportSql || props.sql)?.trim();
   const canTransferToDatabase = props.context === "results" && !!props.transferQueryResult;
   const allResultItems =
     (props.allExportResults?.length ?? 0) > 1
       ? [
+          ...(props.context === "results" && canInsertTableRows(resolvedDatabaseType.value) && resolvedDatabaseType.value !== "mongodb" ? [{ value: "all-results-sql", label: t("grid.exportAllResultsSql"), separatorBefore: true }] : []),
           {
             value: "all-results-xlsx",
             label: t("grid.exportAllResultsXlsx"),
@@ -11325,6 +11780,7 @@ const unrestrictedExportMenuItems = computed(() => {
       { value: "xlsx", label: t("grid.exportXlsx") },
       ...(canIncludeSql ? [{ value: "xlsx-with-sql", label: t("grid.exportXlsxWithSql") }] : []),
       { value: "json", label: t("grid.exportJson") },
+      ...spatialJsonItems,
       { value: "markdown", label: t("grid.exportMarkdown") },
       { value: "html", label: t("grid.exportHtml") },
       { value: "sql", label: t("grid.exportSql") },
@@ -11349,6 +11805,7 @@ const unrestrictedExportMenuItems = computed(() => {
         ]
       : []),
     { value: "page-json", label: t("grid.exportCurrentPageJson") },
+    ...spatialJsonItems,
     { value: "page-markdown", label: t("grid.exportCurrentPageMarkdown") },
     { value: "page-html", label: t("grid.exportCurrentPageHtml") },
     { value: "page-sql", label: t("grid.exportCurrentPageSql") },
@@ -11405,6 +11862,7 @@ function selectExportMenuItem(value: string) {
     "page-xlsx": exportCurrentPageXlsx,
     "page-xlsx-with-sql": exportCurrentPageXlsxWithSql,
     "page-json": exportCurrentPageJson,
+    "page-spatial-json": exportCurrentPageSpatialJson,
     "page-markdown": () => exportDisplayedMarkdown(true),
     "page-html": exportCurrentPageHtml,
     "page-sql": exportCurrentPageSql,
@@ -11412,6 +11870,7 @@ function selectExportMenuItem(value: string) {
     csv: exportCsv,
     xlsx: exportXlsx,
     "xlsx-with-sql": exportXlsxWithSql,
+    "all-results-sql": exportAllResultsSql,
     "all-results-xlsx": exportAllResultsXlsx,
     "all-results-xlsx-with-sql": exportAllResultsXlsxWithSql,
     "all-results-xlsx-single-sheet": exportAllResultsMergedXlsx,
@@ -11456,11 +11915,12 @@ function hydrateCellDetailTarget(target: { rowIndex: number; col: number }) {
   if (item && isLargeValuePreview(item, target.col)) void hydrateLargeValueCell(item.id, target.col);
 }
 
-function showCellDetails(rowIndex: number, colIndex: number) {
+function showCellDetails(rowIndex: number, colIndex: number, preferredTab: "valueEditor" | "details" = "valueEditor") {
   closeMongoJsonPreview();
   resetDetailEdit();
   detailCell.value = { rowIndex, col: colIndex };
-  activeCellDetailTab.value = defaultCellDetailTab();
+  const detail = activeCellDetail.value;
+  activeCellDetailTab.value = detail?.isEditable && !detail.isSourceTruncated ? preferredTab : defaultCellDetailTab();
   showCellDetail.value = true;
   hydrateCellDetailTarget(detailCell.value);
   // Move focus off the trigger so Escape can close the newly opened panel.
@@ -11491,14 +11951,17 @@ function openColumnDetailDialog(columnIndex: number) {
   columnDetailDialogOpen.value = true;
 }
 
+function openPreferredCellDetails(rowIndex: number, columnIndex: number) {
+  if (cellDetailDialogDefault.value) {
+    openCellDetailDialog(rowIndex, columnIndex);
+  } else {
+    showCellDetails(rowIndex, columnIndex);
+  }
+}
+
 function openContextCellDetailDialog() {
   const cell = contextCell.value;
-  if (!cell || cell.col < 0) return;
-  if (cellDetailDialogDefault.value) {
-    openCellDetailDialog(cell.rowIndex, cell.col);
-  } else {
-    showCellDetails(cell.rowIndex, cell.col);
-  }
+  if (cell && cell.col >= 0) openPreferredCellDetails(cell.rowIndex, cell.col);
 }
 
 function openContextColumnDetailDialog() {
@@ -11710,14 +12173,16 @@ interface PasteAsNewRowsContext {
   operation: ReturnType<typeof dataGridResultLifecycle.beginOperation>;
   lifecycle: number;
   columnIndexes: number[];
+  fromSelectedColumn: boolean;
 }
 
-function beginPasteAsNewRowsContext(): PasteAsNewRowsContext {
+function beginPasteAsNewRowsContext(startPosition?: number): PasteAsNewRowsContext {
   return {
     operation: dataGridResultLifecycle.beginOperation(),
     lifecycle: gridClipboardLifecycle,
     // Capture the column mapping with the result, before the asynchronous read.
-    columnIndexes: [...visibleColumnIndexes.value],
+    columnIndexes: visibleColumnIndexes.value.slice(startPosition),
+    fromSelectedColumn: startPosition !== undefined,
   };
 }
 
@@ -11735,9 +12200,9 @@ watch(
   },
 );
 
-async function pasteClipboardAsNewRows() {
+async function pasteClipboardAsNewRows(startPosition?: number) {
   if (!canInsertRows.value || isSaving.value || isConditionalUpdateActive.value) return;
-  const context = beginPasteAsNewRowsContext();
+  const context = beginPasteAsNewRowsContext(startPosition);
   if (!canReadClipboardText()) {
     pendingPasteAsNewRows.value = context;
     toast(t("grid.pasteAsNewRowsAwaitingPaste"), 8000);
@@ -11767,6 +12232,22 @@ async function pasteTextAsNewRows(text: string, context: PasteAsNewRowsContext) 
       if (options.signal?.aborted || options.isCurrent?.() === false) return undefined;
       const rows = insertPaste?.rows ?? (await parseDataGridClipboardInBatches(text, options, limits, clipboardNullText.value));
       if (!rows) return undefined;
+      if (context.fromSelectedColumn) {
+        if (insertPaste?.columnNames?.length) {
+          toast(t("grid.pasteNamedInsertHint", { action: t("grid.pasteAsNewRows") }), 5000);
+          return undefined;
+        }
+        const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+        if (width > columnIndexes.length) {
+          toast(t("grid.pasteColumnOverflow"), 5000);
+          return undefined;
+        }
+        const clearsOnInsert = clonedColumnClearPredicate();
+        if (columnIndexes.slice(0, width).some((index) => !canEditColumn(index) || clearsOnInsert(index))) {
+          toast(t("grid.batchAppendPasteReadonlyColumn"), 5000);
+          return undefined;
+        }
+      }
       return appendPastedRowsAsNewRowsInBatches(rows, columnIndexes, insertPaste?.columnNames, options);
     });
     if (!result || (!result.ok && result.reason === "cancelled")) return;
@@ -12095,6 +12576,7 @@ watch([replaceOpen, replaceScope], () => {
 watch(
   () => props.result,
   () => {
+    resultStatisticsOpen.value = false;
     replaceOpen.value = false;
     replaceColumn.value = -1;
   },
@@ -12368,8 +12850,7 @@ const conditionalBulkEditTarget = computed<ConditionalBulkEditTarget | null>(() 
   const columnInfo = props.tableMeta.columns.find((column) => column.name.toLowerCase() === sourceColumn.toLowerCase());
   if (!columnInfo) return null;
   if (columnInfo.is_primary_key || props.tableMeta.primaryKeys.some((primaryKey) => primaryKey.toLowerCase() === columnInfo.name.toLowerCase())) return null;
-  const extra = columnInfo.extra?.toLowerCase() ?? "";
-  if (extra.includes("generated always as") && !extra.includes("identity")) return null;
+  if (isComputedOrGeneratedColumnInfo(columnInfo)) return null;
   if (!selectionHasEditableCells()) return null;
   const hasExistingTarget = editableSelectionCells().some(({ item }) => !item.isNew && !item.isDraft);
   if (!hasExistingTarget) return null;
@@ -12529,6 +13010,103 @@ function beginInlineBulkEdit(initialValue: string): boolean {
     if (!started) inlineBulkEditActive.value = false;
   });
   return true;
+}
+
+const incrementFillSource = computed(() => {
+  const range = selectedRange.value;
+  if (!range || isSelectingAll.value || range.startCol !== range.endCol || selectedCellKeys.value.size || hasColumnSelection.value || hasRowSelection.value || isSelectingCells.value) return undefined;
+  if (showTranspose.value || editingCell.value || hasPendingDetailEditorDraft.value || gridSurfaceBusy.value || isSaving.value || !hasDataGridSaveTarget.value || resolvedConnectionConfig.value?.read_only) return undefined;
+  const row = range.endRow;
+  const col = range.endCol;
+  const actual = actualColumnIndex(col);
+  const item = displayItemAt(row);
+  if (!item || item.isDraft || !canEditCellItem(item, actual) || !isNumericColumnType(allColumnTypes.value[actual]) || isBooleanGridCell(item, actual)) return undefined;
+  const value = item.data[actual];
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) return undefined;
+  } else if (typeof value !== "string" || !/^-?\d+$/.test(value)) return undefined;
+  return { row, col, actual, start: BigInt(value) + 1n };
+});
+
+const incrementFillEnd = ref<number>();
+const incrementFillStyle = computed((): CSSProperties | undefined => {
+  const source = incrementFillSource.value;
+  if (!source) return undefined;
+  const scroller = gridScrollerElement();
+  if (!scroller) return undefined;
+  const { row, col } = source;
+  const width = renderedColumnWidths.value[col] ?? 0;
+  const pinned = col < frozenColumnCount.value;
+  const left = rowNumberWidth.value + (renderedColumnOffsets.value[col] ?? 0) - (pinned ? 0 : gridHorizontalScrollLeft.value);
+  const visibleLeft = rowNumberWidth.value + (pinned ? 0 : (renderedColumnOffsets.value[frozenColumnCount.value] ?? 0));
+  const top = (row + 1) * gridRowHeight.value - (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value);
+  if (left + width <= visibleLeft || left + width > scroller.clientWidth || top <= 0 || top > scroller.clientHeight) return undefined;
+  return {
+    left: `${Math.max(left, visibleLeft)}px`,
+    top: `${top}px`,
+    width: `${left + width - Math.max(left, visibleLeft)}px`,
+    height: `${Math.max(0, (incrementFillEnd.value ?? row) - row) * gridRowHeight.value}px`,
+  };
+});
+
+let incrementFillDrag: AbortController | undefined;
+
+function cancelIncrementFill() {
+  incrementFillDrag?.abort();
+  incrementFillDrag = undefined;
+  incrementFillEnd.value = undefined;
+}
+
+function startIncrementFill(event: PointerEvent) {
+  const source = incrementFillSource.value;
+  if (event.button !== 0 || !source || incrementFillDrag) return;
+  incrementFillDrag = new AbortController();
+  const options = { capture: true, signal: incrementFillDrag.signal };
+  const stopTrackingRows = watch([() => props.result, displayRowModel], cancelIncrementFill);
+  options.signal.addEventListener("abort", stopTrackingRows, { once: true });
+  const rows = displayRowModel.value;
+  const result = props.result;
+  const targetRow = (pointer: PointerEvent) => {
+    if (pointer.clientY <= event.clientY + 3) return null;
+    const rect = dataGridSelectionScroller()?.getBoundingClientRect();
+    if (!rect || pointer.clientY >= rect.bottom || pointer.clientX < rect.left || pointer.clientX >= rect.right) return null;
+    return dataGridRowFromClientPoint(pointer.clientX, pointer.clientY);
+  };
+  window.addEventListener(
+    "pointermove",
+    (pointer) => {
+      if (pointer.pointerId !== event.pointerId) return;
+      const end = targetRow(pointer);
+      incrementFillEnd.value = end !== null && end > source.row ? end : undefined;
+    },
+    options,
+  );
+  window.addEventListener(
+    "pointerup",
+    (pointer) => {
+      if (pointer.pointerId !== event.pointerId) return;
+      const end = targetRow(pointer);
+      cancelIncrementFill();
+      if (end === null || end <= source.row || !incrementFillStyle.value || source !== incrementFillSource.value || rows !== displayRowModel.value || result !== props.result) return;
+      // 只填起始格下方的可见记录。遇到只读行或草稿整段取消，不能跳过一行后把编号写到其他记录。
+      for (let index = source.row + 1; index <= end; index++) {
+        const item = displayItemAt(index);
+        if (!item || item.isDraft || !canEditCellItem(item, source.actual)) return;
+      }
+      restoreCellSelectionState({ anchor: { rowIndex: source.row + 1, colIndex: source.col }, focus: { rowIndex: end, colIndex: source.col } });
+      applyGeneratedSelectionValue("increment", source.start);
+    },
+    options,
+  );
+  window.addEventListener(
+    "keydown",
+    (key) => {
+      if (key.key === "Escape") cancelIncrementFill();
+    },
+    options,
+  );
+  window.addEventListener("pointercancel", cancelIncrementFill, options);
+  window.addEventListener("blur", cancelIncrementFill, { signal: options.signal });
 }
 
 function applyGeneratedSelectionValue(kind: CellValueGenerationKind, generationOptions?: CellValueGenerationOptions | bigint): boolean {
@@ -12913,6 +13491,49 @@ function scrollGridRowIntoView(rowIndex: number) {
   });
 }
 
+// Replacing the DOM scroller (for example after clearing a no-match filter)
+// starts a new viewport without necessarily dispatching a scroll event.
+watch(
+  scrollerRef,
+  () => {
+    if (browsingLoadedView.value && !useCanvasGridRows.value) domGridScrollTop.value = gridScrollerElement()?.scrollTop ?? 0;
+  },
+  { flush: "post" },
+);
+
+// Both renderers scroll in virtual row coordinates. The bottom may expose
+// only the tail of a short last page, with most of the prior page still visible.
+watch(
+  () => (browsingLoadedView.value ? (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value) : null),
+  (top, previous) => {
+    // The scroller may clamp a page jump to the bottom even when the target
+    // is on an earlier page. Preserve that choice until the viewport moves.
+    const navigationTop = loadedViewNavigationScrollTop;
+    loadedViewNavigationScrollTop = undefined;
+    if (top == null || top === navigationTop || previous == null || showTranspose.value || !displayRowCount.value) return;
+    const height = gridRowHeight.value;
+    const bottom = top + (gridScrollerElement()?.clientHeight ?? 0);
+    loadedViewRow.value = top > 0 && bottom >= displayRowCount.value * height - 1 ? displayRowCount.value - 1 : Math.max(0, Math.floor(top / height));
+  },
+);
+watch(
+  () => (browsingLoadedView.value ? ([selectionFocus.value, selection.lastClickedRowIndex.value, selectedRowIds.value, selection.rowSelectionFocusIndex.value] as const) : null),
+  (position) => {
+    if (!position) return;
+    const [focus, row, ids, dragRow] = position;
+    const target = focus?.rowIndex ?? (dragRow >= 0 ? dragRow : ids.size ? row : null);
+    if (target != null && target >= 0 && target < displayRowCount.value) loadedViewRow.value = target;
+  },
+);
+// Any display filter can empty the view. A remounted scroller may stay at
+// scrollTop 0 without emitting a scroll event, so invalidate the old row here.
+watch(displayRowCount, (count) => {
+  if (browsingLoadedView.value && loadedViewRow.value >= count) loadedViewRow.value = Math.max(0, count - 1);
+});
+watch(localColumnFilters, () => {
+  if (browsingLoadedView.value) loadedViewRow.value = 0;
+});
+
 function selectedTransposeRowIndex(): number | null {
   const position = currentSelectedCellPosition();
   if (position) return position.rowIndex;
@@ -13016,8 +13637,6 @@ function moveSelectedCell(rowDelta: number, colDelta: number, extend = false): b
 }
 
 // Rows moved by a single PageUp/PageDown, i.e. one viewport worth of rows.
-// Canvas mode computes this from its fixed row height; the DOM virtual scroller reuses the same
-// approximate row height (26px) that scrollGridRowIntoView relies on.
 function gridPageRowCount(): number {
   const canvasMode = useCanvasGridRows.value;
   const scroller = canvasMode ? canvasScrollerElement() : gridScrollerElement();
@@ -13304,7 +13923,38 @@ function cancelPendingRowOrRestoreCell(): boolean {
   return restoreCellValue(item.id, actualColumnIndex(position.colIndex));
 }
 
+function handleGridDetailShortcut(event: KeyboardEvent): boolean {
+  if (event.target !== gridRef.value || event.isComposing || event.repeat || editingCell.value || hasColumnSelection.value) return false;
+
+  const shortcuts = settingsStore.editorSettings.shortcuts;
+  const position = currentSelectedCellPosition();
+  if (matchesShortcut(event, shortcuts.openCellDetails)) {
+    if (!position || selectedCellCount.value !== 1 || hasRowSelection.value) return false;
+    const columnIndex = actualColumnIndex(position.colIndex);
+    if (!displayItemAt(position.rowIndex) || props.result.columns[columnIndex] === undefined) return false;
+    openPreferredCellDetails(position.rowIndex, columnIndex);
+  } else if (matchesShortcut(event, shortcuts.openRowDetails)) {
+    let row: RowItem | undefined;
+    if (hasRowSelection.value) {
+      if (selectedRowIds.value.size !== 1) return false;
+      const rowId = selectedRowIds.value.values().next().value;
+      if (rowId !== undefined) row = getRowItem(rowId);
+    } else if (position && selectedCellCount.value === 1) {
+      row = displayItemAt(position.rowIndex);
+    }
+    if (!row) return false;
+    openRowDetailDialog(row.id);
+  } else {
+    return false;
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+
 function onGridKeydown(event: KeyboardEvent) {
+  clearResultCellHoverPreview();
   // Grid actions claim their key synchronously, including those that continue asynchronously.
   const action = handleGridActionKeydown(event);
   handleGridFindShortcut(event);
@@ -13322,7 +13972,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
 
   const target = event.target;
   if (event.key === "Escape" && !event.isComposing && cellDetailPanelActive.value && target instanceof Element && (target === gridRef.value || target.closest("[data-cell-detail-panel]"))) {
-    if (escapeCellDetails()) {
+    if (escapeCellDetails(target === gridRef.value)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -13354,6 +14004,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     return;
   }
   if (targetAllowsNativeClipboard || (event.target instanceof Element && Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))) return;
+  if (handleGridDetailShortcut(event)) return;
   if (target === gridRef.value && props.context === "table-data" && !editingCell.value && !isTransposeMode.value) {
     const shortcuts = settingsStore.editorSettings.shortcuts;
     const direction = matchesShortcut(event, shortcuts.selectNextGridColumn) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridColumn) ? -1 : 0;
@@ -13670,6 +14321,39 @@ function canImportDetailBinaryValue(detail: DataGridCellDetail | null): boolean 
   return !!detail?.isEditable && canImportBinaryCellFile(resolvedDatabaseType.value, detail.type);
 }
 
+const encodedBlobDraft = ref<string>();
+watch(
+  [detailCell, detailEditValue],
+  () => {
+    encodedBlobDraft.value = undefined;
+  },
+  { flush: "sync" },
+);
+
+const canEncodeBlobText = computed(() => {
+  const detail = activeCellDetail.value;
+  if (!detail?.isEditable || detail.isSourceTruncated || !isOracleBlobCell(resolvedDatabaseType.value, detail.type)) return false;
+  // 可读文本在提交时已按 UTF-8 转换，只有原值为空或二进制时才需显式转换。
+  return binaryCellUtf8Text(detail.value, detail.type, resolvedDatabaseType.value) === null;
+});
+
+const hasUnconvertedBlobDraft = computed(() => hasPendingDetailEditorDraft.value && detailEditValue.value !== encodedBlobDraft.value);
+
+function encodeBlobText() {
+  if (!canEncodeBlobText.value || !hasUnconvertedBlobDraft.value) return;
+  const text = detailEditValue.value;
+  const bytes = text.length <= MAX_BINARY_CELL_IMPORT_BYTES ? new TextEncoder().encode(text) : null;
+  if (!bytes || bytes.length > MAX_BINARY_CELL_IMPORT_BYTES) {
+    toast(t("grid.blobTextTooLarge", { limit: formatBinaryCellByteSize(MAX_BINARY_CELL_IMPORT_BYTES) }), 5000);
+    return;
+  }
+  // 只改草稿，保留值编辑器的取消、还原和提交语义。
+  const hex = binaryCellBytesToHexValue(bytes);
+  detailEditValue.value = hex;
+  syncEditorFromDetailEdit();
+  encodedBlobDraft.value = hex;
+}
+
 async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
   if (!detail || !canImportDetailBinaryValue(detail)) return;
   try {
@@ -13848,7 +14532,7 @@ async function copyDetailSqlCondition() {
 async function openDialogCellInSidePanel() {
   const detail = dialogCellDetail.value;
   if (!detail) return;
-  showCellDetails(detail.rowNumber - 1, detail.colIndex);
+  showCellDetails(detail.rowNumber - 1, detail.colIndex, "details");
   cellDetailDialogOpen.value = false;
   await nextTick();
   if (detail.isEditable) await startDetailEdit();
@@ -14535,6 +15219,21 @@ watch(
       ...(loadAllRowsLoopActive && appendRequestedLimit ? { loadAll: { requestedLimit: appendRequestedLimit, totalRowCount: !loadsSqlPages.value && totalRowCountIsExact.value ? (paginationTotalRowCount.value ?? displayedTotalRowCount.value) : undefined } } : {}),
     });
     if (appendCompletion) {
+      // 追加行跨过布局上限时，旧的 DOM 滚动容器会卸载。按原逻辑像素还原到新画布，
+      // 后续显式“加载全部并转到末行”仍可覆盖该位置。
+      if (useCanvasGridRows.value && !showTranspose.value && scrollerRef.value && !(scrollerRef.value instanceof HTMLElement)) {
+        const previous = gridScrollerElement();
+        if (previous) {
+          const { scrollTop, scrollLeft } = previous;
+          nextTick(() => {
+            const scroller = canvasScrollerElement();
+            if (!scroller || props.result !== result || !useCanvasGridRows.value || showTranspose.value) return;
+            scroller.scrollLeft = scrollLeft;
+            scroller.scrollTop = canvasDomScrollTop(scrollTop, scroller.clientHeight);
+            syncCanvasViewport();
+          });
+        }
+      }
       if (infiniteScrollEnabled.value || loadAllRowsLoopActive) {
         currentPage.value = appendCompletion.loadedPage;
         lastInfiniteScrollPage = Math.max(0, appendCompletion.loadedPage - 1);
@@ -14571,7 +15270,9 @@ watch(
     loadAllRowsActive.value = false;
     loadAllRowsLoopActive = false;
     if (reloadedFromFirstRow) {
-      if (props.result.page_has_more === true || (props.result.has_more === true && !props.result.truncated)) {
+      if (sqlLoadAllCapped.value) {
+        selectAndRevealLastLoadedRow();
+      } else if (props.result.page_has_more === true || (props.result.has_more === true && !props.result.truncated)) {
         loadAllRowsActive.value = true;
         loadAllRowsLoopActive = true;
         nextTick(() => {
@@ -14753,7 +15454,14 @@ async function copyAlterColumnSql(operation: "alter" | "add") {
   const database = tableMeta.database ?? props.database;
 
   const sqlPromise = (async () => {
-    const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
+    // Kingbase compatibility mode is database-specific. A connection-wide
+    // quote cannot authorize a MySQL AUTO_INCREMENT preview for another DB.
+    let identifierQuote: string | undefined;
+    if (connectionId && databaseType === "kingbase") {
+      if (database) identifierQuote = await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database);
+    } else if (connectionId) {
+      identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+    }
     return buildDataGridMultiColumnAlterSql({
       operation,
       columns: targetColumns,
@@ -15064,11 +15772,18 @@ const rawDdlContent = ref("");
 // #16698: the table-info DDL page owns its switches; the editor settings only seed them.
 // The grid is remounted when the user leaves the tab, so the choice rides along in
 // the drawer's own UI state instead of the shared editor settings.
-const ddlPreferences = ref<DdlTextPreferences>(tableInfoState.initialState.ddlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(tableInfoState.initialState.ddlPreferences ?? settingsStore.editorSettings));
 if (props.context === "table-data") {
   tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined, ddlPreferences: ddlPreferences.value }));
 }
-const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
+const ddlContent = computed(() =>
+  applyTableDdlPreviewPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value, {
+    dialect: sqlFormatDialectForDbType(resolvedDatabaseType.value),
+    schema: props.tableMeta?.schema || props.schema || undefined,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    identifierQuote: props.connectionId ? connectionStore.connectionIdentifierQuote?.(props.connectionId) : undefined,
+  }),
+);
 const tableInfoColumns = ref<ColumnInfo[]>(props.tableMeta?.columns ?? []);
 const tableInfoColumnsLoading = ref(false);
 const tableInfoColumnsRequestGeneration = ref(0);
@@ -15361,13 +16076,13 @@ async function probeTablePartitionStatus() {
   const schema = props.tableMeta?.schema || props.schema || (isSchemaAware(resolvedDatabaseType.value) ? "" : props.database) || "";
   const tableName = props.tableMeta?.tableName;
   const identity = currentIndexTableIdentity.value;
-  if (!tableMetadataCapabilities.value.partitions || !connectionId || !database || !tableName || !identity) {
+  if (!tableMetadataCapabilities.value.partitions || !connectionId || (!database && !schema) || !tableName || !identity) {
     isPartitionedTable.value = false;
     partitionStatusResolved.value = true;
     return;
   }
   try {
-    const status = await api.getTablePartitionStatus(connectionId, database, schema, tableName);
+    const status = await api.getTablePartitionStatus(connectionId, database || "", schema, tableName);
     if (identity !== currentIndexTableIdentity.value) return;
     isPartitionedTable.value = status.isPartitionedParent || status.isPartition;
   } catch {
@@ -15811,6 +16526,7 @@ async function loadForeignKeyDisplayLabels() {
           const whereInput = await buildColumnValuesFilterCondition({
             databaseType: resolvedDatabaseType.value,
             identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+            compatibilityMode: gridCompatibilityMode.value,
             columnName: config.refColumn,
             columnInfo: refColumnInfo,
             values: batch,
@@ -15823,6 +16539,7 @@ async function loadForeignKeyDisplayLabels() {
             const filterCondition = await buildDataGridContextFilterCondition({
               databaseType: resolvedDatabaseType.value,
               identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+              compatibilityMode: gridCompatibilityMode.value,
               columnName: filter.column,
               mode: filter.mode,
               value: !filterModeNeedsValue(filter.mode) || filterModeUsesList(filter.mode) ? null : parseFilterValue(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value),
@@ -15947,6 +16664,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
       buildColumnValueFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+        compatibilityMode: gridCompatibilityMode.value,
         columnName: foreignKey.ref_column,
         columnInfo: props.tableMeta?.columns.find((column) => column.name.toLowerCase() === foreignKey.column.toLowerCase()),
         rawValue: String(value),
@@ -16030,6 +16748,56 @@ watch(
     else foreignKeyRowPreviewGeneration += 1;
   },
 );
+
+const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue } }>();
+const cellLookupMasked = computed(() => !!cellLookup.value && resolvedColumnFormatters.value[cellLookup.value.columnIndex]?.kind === "mask");
+watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId, cellLookupMasked], () => {
+  cellLookup.value = undefined;
+});
+
+function contextCellLookupItem(): ContextMenuItem | null {
+  const cell = contextCell.value;
+  const row = contextRowItem.value;
+  const connectionId = props.connectionId;
+  const database = tableStructureDatabase.value;
+  if (!cell || cell.col < 0 || !row || row.isDraft || row.isDeleted || !connectionId || !database || !props.tableMeta?.tableName) return null;
+  if (props.context !== "table-data" || resolvedConnectionConfig.value?.db_type !== "mysql" || resolvedDatabaseType.value !== "mysql") return null;
+  if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
+  const type = allColumnTypes.value[cell.col];
+  const masked = () => resolvedColumnFormatters.value[cell.col]?.kind === "mask";
+  if (masked() || row.data[cell.col] === undefined || isBinaryCellColumnType(type) || allColumnTypeVisualKinds.value[cell.col] === "spatial" || props.result.spatial_columns?.some((column) => column.column_index === cell.col)) return null;
+  const sourceTable = currentForeignKeyTableIdentity.value;
+  const sourceTab = queryStore.activeTabId;
+  const columnName = props.result.columns[cell.col]!;
+  const source = props.result;
+  return {
+    label: t("grid.cellLookup"),
+    icon: ArrowUpRight,
+    action: () => {
+      if (source !== props.result || sourceTable !== currentForeignKeyTableIdentity.value || sourceTab !== queryStore.activeTabId || tableStructureDatabase.value !== database || masked()) return;
+      cellLookup.value = { columnIndex: cell.col, dialog: { connectionId, database, columnName, value: row.data[cell.col] } };
+    },
+  };
+}
+
+async function openCellLookup(tableName: string, columnName: string, whereInput: string) {
+  const source = cellLookup.value?.dialog;
+  if (!source || !whereInput || cellLookupMasked.value) return;
+  cellLookup.value = undefined;
+  try {
+    await openTableTarget(
+      { connectionId: source.connectionId, database: source.database, tableName, columnName, whereInput },
+      {
+        onOpened: (tabId) => {
+          const tab = queryStore.tabs.find((entry) => entry.id === tabId);
+          if (tab) tab.whereInput = whereInput;
+        },
+      },
+    );
+  } catch (error) {
+    toast(String(error), 5000);
+  }
+}
 
 function contextForeignKeyMenuItem(): ContextMenuItem | null {
   const cell = contextCell.value;
@@ -16238,6 +17006,8 @@ onActivated(() => {
   autoRefresh.start();
 });
 onDeactivated(() => {
+  resultStatisticsOpen.value = false;
+  tablePrivilegesOpen.value = false;
   if (sqlPreviewMode.value === "dialog") closeSqlPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
@@ -16475,6 +17245,10 @@ defineExpose({
   onToolbarRefresh,
   onToolbarCommit,
   onToolbarRollback,
+  onToolbarRevertSaved,
+  canRevertSavedChange,
+  revertSavedDisabledReason,
+  savedRevertHistory,
   prepareFullReload,
   resetInfiniteScrollState,
   showDdl: showTableInfo,
@@ -17012,7 +17786,41 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const canHideIdenticalColumns = identicalColumnIndexes.length > 0;
   const identicalColumnCount = identicalColumnIndexes.length;
 
+  const headerStartPosition = contextHeaderVisibleColIdx.value;
+  const headerColumnIndex = contextHeaderColumnIndex.value;
+  const pasteFromHeader: ContextMenuItem[] =
+    canInsertRows.value && headerStartPosition !== null && headerColumnIndex !== null && canEditColumn(headerColumnIndex) && !clonedColumnClearPredicate()(headerColumnIndex)
+      ? [
+          {
+            label: t("grid.pasteNewRowsFromColumn"),
+            icon: ClipboardPaste,
+            disabled: isSaving.value,
+            action: () => {
+              gridRef.value?.focus({ preventScroll: true });
+              void pasteClipboardAsNewRows(headerStartPosition);
+            },
+          },
+        ]
+      : [];
+
+  const headerColumn = contextHeaderColumn.value;
+  const headerTools: CellMenuItem[] = [];
+  const filterRule = headerColumn && headerFilterRuleItem(headerColumn);
+  if (filterRule) headerTools.push(filterRule);
+  if (hideColumnHeaderActions.value && headerColumnIndex !== null && headerColumn) {
+    if (headerColumnSortable(headerColumnIndex)) {
+      const sortItems = sortMenuItems(headerColumn, headerColumnIndex).flatMap(({ label, value, icon, checked, disabled, separatorBefore }) => [
+        ...(separatorBefore ? [{ label: "", separator: true }] : []),
+        { label, icon, checked, disabled, action: () => selectHeaderSort(value, headerColumn, headerColumnIndex) },
+      ]);
+      headerTools.push({ label: t("grid.sortOptions"), icon: ArrowUpDown, children: sortItems });
+    }
+    headerTools.push({ label: t("grid.localFilter"), icon: Filter, action: () => openCompactLocalFilter(headerColumnIndex, "local") });
+    if (canUseServerColumnFilter.value) headerTools.push({ label: t("grid.databaseValueFilter"), icon: Database, action: () => openCompactLocalFilter(headerColumnIndex, "server") });
+  }
+
   return createDataGridContextMenuItems(
+    pasteFromHeader,
     createDataGridColumnContextMenuItems({
       headerColumn: !!contextHeaderColumn.value,
       contextColumn: !!contextColumn.value,
@@ -17023,7 +17831,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canFilter: canUseWhereSearch.value || canClientFilterResult.value,
       hasSort: !!sortCol.value,
       sortMode: localSortMode.value,
-      databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+      databaseSortEnabled: canSortOnDatabase.value,
       frozenColumnCount: frozenColumnCount.value,
       contextVisibleColIdx: contextHeaderVisibleColIdx.value ?? undefined,
       hasColumnSelection: hasColumnSelection.value,
@@ -17121,6 +17929,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canDeleteColumn: canShowContextDeleteColumn ? !deleteColumnToolbarCapability.value.disabled : undefined,
       deferDeleteToDangerousMenu: true,
       filterSubmenu: filterSubmenu(),
+      headerTools,
       formatterSubmenu: columnFormatterContextMenuItem(),
       highlightSubmenu: highlightSubmenu(),
     }),
@@ -17156,11 +17965,16 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         bulkEdit: openBulkEditDialog,
         transpose: openContextTranspose,
       },
+      shortcuts: {
+        cellDetails: settingsStore.editorSettings.shortcuts.openCellDetails,
+        rowDetails: settingsStore.editorSettings.shortcuts.openRowDetails,
+      },
       binaryTextPreviewItem: binaryTextPreviewItem(contextCellDetail.value),
       pluginDecodeItem: pluginDecodeItem(contextCellDetail.value),
       importItem: binaryImportItem(contextCellDetail.value),
       downloadItem: binaryDownloadSubmenu(contextCellDetail.value),
       foreignKeyItem: contextForeignKeyMenuItem(),
+      cellLookupItem: contextCellLookupItem(),
       copySubmenu: copySubmenu(),
       pasteCellItem:
         !contextHeaderColumn.value && row && cellColumn >= 0 && canEditCellItem(row, cellColumn)
@@ -17262,6 +18076,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       },
     ],
     [
+      ...(props.context === "table-data" && canShowResultStatistics.value ? [{ label: t("grid.resultQualityReport"), icon: ChartColumn, action: () => (resultStatisticsOpen.value = true) }] : []),
       { ...exportSubmenu(), cellMenuActionId: "export" },
       ...(isTauriRuntime()
         ? [
@@ -17289,8 +18104,19 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         action: () => void onToolbarRefresh(),
         icon: RefreshCw,
         shortcut: "Mod+R",
-        disabled: () => isSaving.value,
+        disabled: () => isSaving.value || !!props.databaseActionsDisabled,
       },
+      ...(showCachedRefresh.value
+        ? [
+            {
+              cellMenuActionId: "cachedRefresh" as const,
+              label: t("grid.cachedRefresh"),
+              action: () => void onToolbarRefresh("cached-refresh"),
+              icon: RefreshCw,
+              disabled: () => !canRefreshWithCachedMetadata.value,
+            },
+          ]
+        : []),
     ],
   );
 });
@@ -17373,6 +18199,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     :style="[gridStyle, { '--data-grid-cell-edit-text-align': cellEditTextAlign() }]"
     tabindex="0"
     @keydown="onGridKeydown"
+    @pointerdown.capture="clearResultCellHoverPreview"
     @paste="onGridPaste"
     @focusin="onGridFocusIn"
     @focusout="onGridFocusOut"
@@ -17393,7 +18220,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           v-if="showDataGridTopbar"
           :data-grid-toolbar-layout="settingsStore.editorSettings.dataGridToolbarLayout"
           class="data-grid-topbar-shell min-w-0 shrink-0 border-b bg-muted/20"
-          :class="splitDataGridToolbar ? 'grid h-16 grid-cols-[auto_minmax(0,1fr)] grid-rows-2' : 'flex h-8 items-center'"
+          :class="[splitDataGridToolbar ? 'grid grid-cols-[auto_minmax(0,1fr)]' : 'flex items-center', splitDataGridToolbar ? (hasSearchBarSlot ? 'grid-rows-[2rem_auto] min-h-16' : 'h-16 grid-rows-2') : hasSearchBarSlot ? 'min-h-8' : 'h-8']"
         >
           <div v-if="hasResultToolbarLeadingSlot" data-grid-topbar-row="actions" class="flex shrink-0 items-center border-r" :class="splitDataGridToolbar ? 'col-start-1 row-start-1' : ''">
             <slot name="result-toolbar-leading" :compact="compactDataGridToolbarLeading" />
@@ -17422,6 +18249,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     {{ localFilterCount }}
                     <X class="h-3 w-3" />
                   </button>
+                  <Button v-if="resultWhereSource" variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-xs" :title="t('grid.editResultWhereHint')" :disabled="loading || preparingResultFilterDraft" @click="editResultWhere">
+                    {{ t("grid.editResultWhere") }}
+                  </Button>
                 </div>
               </template>
               <template v-if="canShowWhereSearch">
@@ -17533,12 +18363,14 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             :refresh="refreshToolbarCapability"
             :auto-refresh="autoRefreshToolbarCapability"
             :add-row="addRowToolbarCapability"
+            :edit-row="editRowToolbarCapability"
             :delete-row="deleteRowToolbarCapability"
             :transpose="transposeToolbarCapability"
             :layer-preview="layerPreviewToolbarCapability"
             :preview="previewToolbarCapability"
             :save="saveToolbarCapability"
             :rollback="rollbackToolbarCapability"
+            :revert-saved="revertSavedToolbarCapability"
             @wheel="onDataGridTopbarFixedActionWheel"
           >
             <template #leading>
@@ -17554,7 +18386,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :aria-label="t('grid.tableDataPreviewLoadPageShortTitle')"
                     class="data-grid-topbar-action-button h-5 shrink-0 text-xs px-1.5"
                     :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }"
-                    @click="loadCurrentPageFullText"
+                    @click="loadCurrentPageFullText()"
                   >
                     <Info class="data-grid-topbar-action-icon w-3 h-3 text-amber-600 dark:text-amber-400" />
                     <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.tableDataPreviewLoadPageShort") }}</span>
@@ -17564,6 +18396,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <p class="whitespace-nowrap">{{ t("grid.tableDataPreviewLoadPageShortTitle") }}</p>
                 </TooltipContent>
               </Tooltip>
+              <LightTooltip v-if="isResultsContext && canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
+                <Button variant="ghost" size="sm" class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs" :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }" :aria-label="t('grid.resultStatistics')" @click="resultStatisticsOpen = true">
+                  <ChartColumn class="data-grid-topbar-action-icon h-3 w-3" />
+                  <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.resultStatistics") }}</span>
+                </Button>
+              </LightTooltip>
               <slot v-if="hasResultToolbarActionsSlot" name="result-toolbar-actions" :compact="compactDataGridToolbarActions" />
               <DataGridVirtualRowIdentifier
                 v-if="showVirtualRowIdentifierControl"
@@ -17748,7 +18586,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         <div v-if="showTableDataPreviewNotice" data-grid-preview-notice class="shrink-0 px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 flex flex-wrap items-center gap-x-2 gap-y-1">
           <Info class="h-3.5 w-3.5 shrink-0" />
           <span>{{ t("grid.tableDataPreviewNotice") }}</span>
-          <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 disabled:opacity-50 dark:hover:text-amber-100" :disabled="tableDataFullTextLoading" @click="loadCurrentPageFullText">
+          <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 disabled:opacity-50 dark:hover:text-amber-100" :disabled="tableDataFullTextLoading" @click="loadCurrentPageFullText()">
             {{ tableDataFullTextLoading ? t("grid.tableDataPreviewLoading") : t("grid.tableDataPreviewLoadPage") }}
           </button>
           <div class="ml-auto flex shrink-0 items-center gap-1.5">
@@ -17768,14 +18606,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
-        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
-          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
-          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
-          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
-          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
-            <X class="size-3.5" />
-          </button>
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <div class="flex min-w-0 grow basis-64 items-center gap-2">
+            <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+            <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+            <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+            <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          </div>
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">
+            <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 dark:hover:text-amber-100" @click="hideDuplicateWarningToday">
+              {{ t("grid.duplicateColumnHideToday") }}
+            </button>
+            <button type="button" class="shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+              <X class="size-3.5" />
+            </button>
+          </div>
         </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
@@ -18066,7 +18911,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           />
                           <textarea
                             v-else-if="cellUsesExpandedEditor(activeTransposeItems.get(cell.recordIndex)?.id, cell.valueIndex)"
-                            v-model="editValue"
+                            v-model="textControlValue"
+                            :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                             data-expanded-cell-editor="true"
                             rows="1"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
@@ -18086,12 +18932,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           />
                           <input
                             v-else
-                            v-model="editValue"
+                            v-model="textControlValue"
+                            :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
                             autocapitalize="off"
                             autocorrect="off"
                             spellcheck="false"
-                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-[26px] outline-none z-10"
+                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-(--dbx-table-row-height) outline-none z-10"
                             @blur="commitEditFromCellBlur"
                             @click.stop
                             @input="onCellEditTextareaInput"
@@ -18209,7 +19056,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :formatter-label="columnHeaderLabels.formatterActive"
                     :highlight-active="columnHasHighlight(col.actualColIdx)"
                     :highlight-label="columnHeaderLabels.highlightActive"
-                    :column-color="columnColorFor(col.actualColIdx)"
+                    :column-color="headerColumnColorFor(col.actualColIdx)"
                     :filter-active="columnHasStructuredFilter(col.name)"
                     :filter-label="columnHeaderLabels.filterActive"
                     @pointerdown="startColumnHeaderDrag(col.visibleColIdx, $event)"
@@ -18229,7 +19076,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         }"
                       >
                         <LightDropdownMenu
-                          v-if="headerColumnSortable(col.actualColIdx)"
+                          v-if="!hideColumnHeaderActions && headerColumnSortable(col.actualColIdx)"
                           :items="sortMenuItems(col.name, col.actualColIdx)"
                           :open="headerSortMenuOpenColumn === col.actualColIdx"
                           :selected-value="selectedSortMenuValue(col.name, col.actualColIdx)"
@@ -18263,7 +19110,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           </template>
                         </LightDropdownMenu>
                         <LightDropdownMenu
-                          v-if="compactColumnHeaderActions"
+                          v-if="compactColumnHeaderActions && !hideColumnHeaderActions"
                           :items="compactColumnActionMenuItems(col.actualColIdx)"
                           :open="headerActionMenuOpenColumn === col.actualColIdx"
                           check-position="none"
@@ -18288,6 +19135,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             </button>
                           </template>
                         </LightDropdownMenu>
+                        <span v-if="hideColumnHeaderActions && columnIsSorted(col.name, col.actualColIdx)" class="shrink-0 text-primary" :aria-label="`${t('grid.sort')}: ${sortDir.toUpperCase()}`">
+                          <ArrowUp v-if="sortDir === 'asc'" class="size-3" />
+                          <ArrowDown v-else class="size-3" />
+                        </span>
                         <Popover :open="formatterOpenColumn === col.actualColIdx" @update:open="(value: boolean) => handleColumnFormatterOpenChange(value, col.actualColIdx)">
                           <PopoverAnchor v-if="compactColumnHeaderActions" as-child>
                             <span class="pointer-events-none absolute right-3 top-1/2 h-px w-px -translate-y-1/2" />
@@ -18811,7 +19662,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         />
                         <textarea
                           v-else-if="cellUsesExpandedEditor(canvasEditingCell.rowId, canvasEditingCell.actualColIdx)"
-                          v-model="editValue"
+                          v-model="textControlValue"
+                          :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                           data-expanded-cell-editor="true"
                           rows="1"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
@@ -18831,12 +19683,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         />
                         <input
                           v-else
-                          v-model="editValue"
+                          v-model="textControlValue"
+                          :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
                           autocapitalize="off"
                           autocorrect="off"
                           spellcheck="false"
-                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                           @blur="commitEditFromCellBlur"
                           @click.stop
                           @input="onCellEditTextareaInput"
@@ -18846,7 +19699,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           @paste.stop="onCellEditTextareaPaste"
                         />
                       </div>
-                      <div v-if="canvasDetailButtonCell" class="absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
+                      <div v-if="canvasDetailButtonCell" class="canvas-grid-actions absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
                         <LightDropdownMenu
                           v-if="canvasDetailButtonCell.canQuickDownload"
                           :items="binaryCellDownloadMenuItems"
@@ -18911,6 +19764,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     ref="scrollerRef"
                     class="data-grid-scroller dbx-data-grid-font-family h-full overflow-x-auto overscroll-none"
                     :class="{
+                      'data-grid-scroller--custom-row-padding': settingsStore.editorSettings.dataGridRowPadding !== 'auto',
                       'is-scrolling': isScrolling,
                       'has-horizontal-scrollbar': hasGridHorizontalOverflow,
                     }"
@@ -19041,7 +19895,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             />
                             <textarea
                               v-else-if="cellUsesExpandedEditor(item.id, col.actualColIdx)"
-                              v-model="editValue"
+                              v-model="textControlValue"
+                              :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                               data-expanded-cell-editor="true"
                               rows="1"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
@@ -19061,12 +19916,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             />
                             <input
                               v-else
-                              v-model="editValue"
+                              v-model="textControlValue"
+                              :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
                               autocapitalize="off"
                               autocorrect="off"
                               spellcheck="false"
-                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                               @blur="commitEditFromCellBlur"
                               @click.stop
                               @input="onCellEditTextareaInput"
@@ -19147,6 +20003,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     </template>
                   </RecycleScroller>
                   <div v-if="domSelectionDragOverlayStyle" class="data-grid-selection-drag-overlay pointer-events-none absolute z-20" :style="domSelectionDragOverlayStyle" />
+                </div>
+                <div v-if="incrementFillStyle" class="pointer-events-none absolute z-20" :class="{ 'border border-dashed border-primary bg-primary/10': incrementFillEnd !== undefined }" :style="incrementFillStyle">
+                  <span data-increment-fill class="pointer-events-auto absolute -right-1 -top-1 size-2.5 cursor-crosshair touch-none border border-background bg-primary" :title="t('grid.generateIncrementId')" @pointerdown.stop.prevent="startIncrementFill" @mousedown.stop.prevent />
                 </div>
                 <!-- Infinite scroll loading indicator for RecycleScroller -->
                 <div v-if="infiniteScrollEnabled && infiniteScrollLoading && !gridSurfaceBusy" class="flex items-center justify-center py-2 text-xs text-muted-foreground">
@@ -19271,6 +20130,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <span class="table-info-action-label">{{ t("contextMenu.dropAllIndexes") }}</span>
                 </Button>
               </div>
+              <Button v-if="tablePrivilegesTarget" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :title="t('grid.postgresTablePrivileges')" :aria-label="t('grid.postgresTablePrivileges')" @click="tablePrivilegesOpen = true">
+                <ShieldCheck class="w-3 h-3" />
+              </Button>
               <Button v-if="canOpenTableStructureEditor" variant="ghost" size="sm" class="table-info-action-button h-6 px-2 text-xs" :title="t('contextMenu.editStructure')" :aria-label="t('contextMenu.editStructure')" @click="openTableStructureEditor(activeTableInfoTab)">
                 <PencilRuler class="w-3 h-3" />
                 <span class="table-info-action-label">{{ t("contextMenu.editStructure") }}</span>
@@ -19517,6 +20379,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <DropdownMenuItem @click="openGenerateIncrementDialog('detail')">{{ t("grid.generateIncrementId") }}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
+                  <Button v-if="canEncodeBlobText" data-blob-text-to-hex variant="outline" size="sm" class="h-6 text-xs" :disabled="!hasUnconvertedBlobDraft" @mousedown.prevent @click="encodeBlobText">
+                    {{ t("grid.blobTextToHex") }}
+                  </Button>
                   <Button v-if="activeValueEditorActions.includes('formatJson')" variant="outline" size="sm" class="h-6 text-xs" @mousedown.prevent @click="formatValueEditorJson">
                     {{ t("grid.formatJson") }}
                   </Button>
@@ -19564,7 +20429,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     <ErrorBanner v-if="saveError" variant="card" :title="t('grid.saveErrorTitle')" :message="saveError" copy-mode="label" dismissible @dismiss="saveError = ''" />
 
     <!-- Bottom status bar -->
-    <div v-if="!isErrorResult" class="grid grid-cols-[max-content_minmax(0,1fr)_minmax(0,max-content)] items-center gap-2 px-3 py-1 border-t text-xs text-muted-foreground bg-muted/30 shrink-0" :class="{ 'relative max-sm:pt-7': selectedColumnInfo }">
+    <div v-if="!isErrorResult" data-grid-status-bar class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t bg-muted/30 px-3 py-1 text-xs text-muted-foreground" :class="{ 'relative max-sm:pt-7': selectedColumnInfo }">
       <div class="flex min-w-max shrink-0 items-center gap-2">
         <span v-if="hasData" class="shrink-0">
           {{
@@ -19604,35 +20469,45 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </template>
       </div>
 
-      <div v-if="selectedColumnInfo" data-grid-column-info class="min-w-0 max-w-full truncate select-text max-sm:absolute max-sm:left-3 max-sm:right-3 max-sm:top-1" :title="selectedColumnInfo">
-        {{ selectedColumnInfo }}
+      <div class="min-w-0 flex-1">
+        <div v-if="selectedColumnInfo" data-grid-column-info class="min-w-0 max-w-full truncate select-text max-sm:absolute max-sm:left-3 max-sm:right-3 max-sm:top-1" :title="selectedColumnInfo">
+          {{ selectedColumnInfo }}
+        </div>
+        <div v-else-if="settingsStore.editorSettings.showDataGridStatusSql && sqlOneLiner" class="flex min-w-0 max-w-full items-center gap-1 overflow-hidden">
+          <CustomContextMenu :items="statusSqlContextMenuItems" v-slot="{ onContextMenu }">
+            <Tooltip :open="statusSqlTooltipOpen" @update:open="updateStatusSqlTooltipOpen">
+              <TooltipTrigger as-child>
+                <button type="button" class="block min-w-0 max-w-full truncate text-left cursor-pointer hover:text-foreground" data-result-sql :aria-label="t(context === 'table-data' ? 'grid.viewQuerySql' : 'grid.copyQuerySql')" @click="viewStatusSql" @contextmenu="onContextMenu">
+                  <span v-if="result.sqlPage">{{ t("grid.currentPageSql") }}: </span>
+                  {{ sqlOneLiner }}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top" class="max-w-md">
+                <div v-if="result.sqlPage" class="mb-1 font-medium">{{ t("grid.currentPageSql") }}</div>
+                <pre class="text-xs font-mono whitespace-pre-wrap">{{ userFacingSql }}</pre>
+                <p v-if="result.sqlPage?.probe" class="mt-2 text-xs">{{ t("grid.pageProbeDescription", { count: result.sqlPage.executedLimit }) }}</p>
+                <template v-if="actualExecutionSql && actualExecutionSql.trim() !== userFacingSql.trim()">
+                  <div class="mt-3 mb-1 font-medium">{{ t("grid.actualExecutionSql") }}</div>
+                  <pre class="max-h-48 overflow-auto text-xs font-mono whitespace-pre-wrap">{{ actualExecutionSql }}</pre>
+                </template>
+              </TooltipContent>
+            </Tooltip>
+          </CustomContextMenu>
+          <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
+        </div>
       </div>
-      <div v-else-if="settingsStore.editorSettings.showDataGridStatusSql && sqlOneLiner" class="flex min-w-0 max-w-full items-center gap-1 overflow-hidden">
-        <CustomContextMenu :items="statusSqlContextMenuItems" v-slot="{ onContextMenu }">
-          <Tooltip :open="statusSqlTooltipOpen" @update:open="updateStatusSqlTooltipOpen">
-            <TooltipTrigger as-child>
-              <button type="button" class="block min-w-0 max-w-full truncate text-left cursor-pointer hover:text-foreground" data-result-sql :aria-label="t(context === 'table-data' ? 'grid.viewQuerySql' : 'grid.copyQuerySql')" @click="viewStatusSql" @contextmenu="onContextMenu">
-                <span v-if="result.sqlPage">{{ t("grid.currentPageSql") }}: </span>
-                {{ sqlOneLiner }}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top" class="max-w-md">
-              <div v-if="result.sqlPage" class="mb-1 font-medium">{{ t("grid.currentPageSql") }}</div>
-              <pre class="text-xs font-mono whitespace-pre-wrap">{{ userFacingSql }}</pre>
-              <p v-if="result.sqlPage?.probe" class="mt-2 text-xs">{{ t("grid.pageProbeDescription", { count: result.sqlPage.executedLimit }) }}</p>
-              <template v-if="actualExecutionSql && actualExecutionSql.trim() !== userFacingSql.trim()">
-                <div class="mt-3 mb-1 font-medium">{{ t("grid.actualExecutionSql") }}</div>
-                <pre class="max-h-48 overflow-auto text-xs font-mono whitespace-pre-wrap">{{ actualExecutionSql }}</pre>
-              </template>
-            </TooltipContent>
-          </Tooltip>
-        </CustomContextMenu>
-        <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
-      </div>
-      <span v-else class="min-w-0" />
-
+      <LoadedViewPager
+        v-if="browsingLoadedView && paginationEnabled && !paginationBlocked && !showTranspose && !infiniteScrollLoading && !loading"
+        ref="loadedViewPager"
+        :rows="displayRowCount"
+        :stride="loadedViewStride"
+        :active-row="loadedViewRow"
+        :disabled="gridPaginationBusy || !!editingCell"
+        @reveal="revealLoadedViewRow"
+      />
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
+        class="ml-auto max-w-full shrink-0 flex-wrap"
         :pagination-enabled="paginationEnabled && !paginationBlocked"
         :selection-summary="selectionSummary"
         :selection-summary-sum-text="selectionSummarySumText"
@@ -19681,6 +20556,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       />
     </div>
 
+    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup.dialog" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.dialog.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
+
     <MenuPreferencesDialog
       v-if="cellMenuPreferencesOpen"
       v-model:open="cellMenuPreferencesOpen"
@@ -19728,6 +20605,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :row-detail="rowDetail"
       :column-detail="columnDetail"
       :can-preview-row-json="context === 'table-data' && !usesMongoDocumentGridValues"
+      :row-document-json="rowDetailMongoJson"
       :database-type="resolvedDatabaseType"
       :type-color-class="typeColorClass"
       @navigate-row="navigateRowDetail"
@@ -19782,7 +20660,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
+    <DataGridResultStatisticsDialog
+      v-if="resultStatisticsOpen && canShowResultStatistics"
+      v-model:open="resultStatisticsOpen"
+      :result="props.result"
+      :source-name="props.context === 'table-data' ? [props.tableMeta?.schema, props.tableMeta?.tableName].filter(Boolean).join('.') : undefined"
+      :column-indexes="statisticsColumnIndexes"
+      :column-types="allColumnTypes"
+      :column-kinds="allColumnTypeVisualKinds"
+    />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
+    <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
       <DialogContent data-grid-row-preparation class="sm:max-w-[420px]" :show-close-button="false" @interact-outside.prevent>
         <DialogHeader>
@@ -19814,6 +20702,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       mode="configure"
       :preference="selectedCopyPreference"
       :single-column-format="settingsStore.editorSettings.dataGridSmartSingleColumnFormat"
+      :multi-column-format="settingsStore.editorSettings.dataGridSmartMultiColumnFormat"
       :source-table-name="props.tableMeta?.tableName"
       :database-type="props.databaseType"
       :visible-copy-extractors="settingsStore.editorSettings.dataGridVisibleCopyExtractors"
@@ -20028,6 +20917,18 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     <!-- Specialized non-transactional saves are reviewed here first. Cancel (or closing)
          denies the request and keeps the pending rows staged. -->
     <DangerConfirmDialog v-model:open="saveConfirmOpen" :title="saveConfirmTitle" :message="saveConfirmMessage" :details-text="saveConfirmDetails" :sql="saveConfirmSql" :confirm-label="saveConfirmLabel" :close-on-confirm="false" @confirm="confirmDataGridSave" />
+    <!-- Post-save revert executes inverse SQL against committed data; review first. -->
+    <DangerConfirmDialog
+      v-model:open="revertSavedConfirmOpen"
+      :title="t('grid.revertSavedChangeTitle')"
+      :message="t('grid.revertSavedChangeMessage')"
+      :details-text="revertSavedConfirmDetails"
+      :sql="revertSavedConfirmSql"
+      :confirm-label="t('grid.revertSavedChangeConfirm')"
+      :loading="isRevertingSavedChange"
+      :close-on-confirm="false"
+      @confirm="confirmRevertSavedDialog"
+    />
     <ImagePreviewDialog v-if="imagePreviewMounted" v-model:open="imagePreviewOpen" :src="imagePreviewSrc" :title="imagePreviewTitle" />
     <component v-if="previewDialogOpen && previewDialogConfig" :is="previewDialogConfig.component" v-model:open="previewDialogOpen" v-bind="previewDialogConfig.props" />
     <ExportProgressDialog
@@ -20041,6 +20942,18 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       @minimize="exportProgressDialog = false"
       @change-query-timeout="changeExportQueryTimeout"
     />
+    <Teleport to="body">
+      <div
+        v-if="resultCellHoverPreview"
+        data-result-cell-hover-preview
+        role="tooltip"
+        class="pointer-events-none fixed z-[70] w-max max-w-[min(20rem,calc(100vw-16px))] max-h-[min(12rem,calc(50vh-24px))] overflow-hidden rounded-md border bg-popover px-3 py-2 text-xs whitespace-pre-wrap break-all text-popover-foreground shadow-md"
+        :style="resultCellHoverPreview.style"
+      >
+        {{ resultCellHoverPreview.text }}
+      </div>
+    </Teleport>
+    <PostgresTablePrivilegesDialog v-if="tablePrivilegesOpen && tablePrivilegesTarget" v-model:open="tablePrivilegesOpen" v-bind="tablePrivilegesTarget" />
   </div>
 </template>
 
@@ -20167,12 +21080,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 [data-grid-root].data-grid--dark .data-grid-header-cell,
 :global(.dark) [data-grid-root] .data-grid-header-cell {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 [data-grid-root].data-grid--dark .data-grid-header-row,
@@ -20182,7 +21095,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 [data-grid-root].data-grid--dark .data-grid-header-cell:hover,
 :global(.dark) [data-grid-root] .data-grid-header-cell:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {
@@ -20210,6 +21123,11 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 .data-grid-row {
   line-height: 1.2;
   background-color: var(--data-grid-cell-bg);
+}
+
+.data-grid-scroller--custom-row-padding :is(.data-grid-cell, .data-grid-row-number) {
+  padding-block: 0;
+  align-content: center;
 }
 
 /* 行列十字高亮：覆盖基础单元格变量而非只涂父行，避免不透明 data-grid-cell /
@@ -20441,7 +21359,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .data-grid-horizontal-scrollbar {
   position: absolute;
-  inset-inline: calc(var(--row-num-w) + 8px) 4px;
+  inset-inline: 0;
   bottom: 0;
   z-index: 30;
   height: var(--dbx-workspace-scrollbar-size);
@@ -20513,7 +21431,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-scroll-body.has-vertical-scrollbar .data-grid-horizontal-scrollbar {
-  inset-inline-end: calc(4px + var(--data-grid-vertical-scrollbar-width));
+  inset-inline-end: var(--data-grid-vertical-scrollbar-width);
 }
 
 .data-grid-vertical-scrollbar {
@@ -20613,6 +21531,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .canvas-grid-overlay {
   pointer-events: none;
+}
+
+.canvas-grid-actions button {
+  max-height: calc(var(--dbx-table-row-height) - 2px);
 }
 
 .transpose-grid-scroller {

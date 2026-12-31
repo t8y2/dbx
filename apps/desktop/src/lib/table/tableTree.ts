@@ -1,3 +1,4 @@
+import { refreshNaturalTreeNodeOrder } from "@/lib/app/pinnedItems";
 import type { DatabaseType, ObjectInfo, OracleTriggerMetadata, TableInfo, TreeNode, TreeNodeType, TriggerInfo } from "@/types/database";
 import { isTableLikeObjectKind, normalizeSidebarObjectKind, supportsSchemaIndexManagement, type SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
 import { exactOracleTriggerMetadata, exactOracleTriggerObjectMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
@@ -357,6 +358,9 @@ export function filterSimpleSidebarSupplementalObjects(objects: readonly ObjectI
 
 function buildPartitionTree(entries: TableTreeEntry[], connectionId: string, database: string): TreeNode[] {
   const orderedEntries = sortDatabaseObjectsByName(entries, (entry) => entry.node.label);
+  if (!orderedEntries.some((entry) => entry.objectType === "TABLE" && entry.parentName)) {
+    return orderedEntries.map((entry) => entry.node);
+  }
   const byKey = new Map<string, TableTreeEntry>();
   const uniqueByFoldedKey = new Map<string, TableTreeEntry | null>();
   for (const entry of orderedEntries) {
@@ -641,11 +645,11 @@ export function mergeTableTreePageChildren(currentChildren: TreeNode[], pageChil
     addNode(node);
   }
   for (const [group, pending] of pendingGroups) {
-    group.children = sortDatabaseObjectsByName(pending.children, (node) => node.label);
+    group.children = refreshNaturalTreeNodeOrder(sortDatabaseObjectsByName(pending.children, (node) => node.label));
     group.objectCount = group.children.length;
   }
 
-  return sortDatabaseObjectsByName(roots, (node) => node.label);
+  return refreshNaturalTreeNodeOrder(sortDatabaseObjectsByName(roots, (node) => node.label));
 }
 
 export type DatabaseObjectTreeKind = SidebarObjectKind;

@@ -108,6 +108,8 @@ export function createResultCounts({ findExecutionTab, targetEpoch, queryResultE
     const { connectionId, database, catalog, txnSessionId, timeoutSecs } = target;
     const built = target.sql ? { sql: target.sql, schema: target.schema } : await background?.countSqlTarget?.();
     if (!built?.sql || !stillDisplayed(owner)) return undefined;
+    // The user can disable automatic counts while the backend builds table SQL.
+    if (background?.countSqlTarget && !useSettingsStore().editorSettings.autoCalculateTotalRows) return undefined;
     const { sql, schema } = built;
     const tab = owner.tab;
     let result: QueryResult | undefined;

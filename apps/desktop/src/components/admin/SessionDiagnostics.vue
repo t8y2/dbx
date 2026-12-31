@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Copy, Loader2, RefreshCcw } from "@lucide/vue";
+import { Copy, Loader2, RefreshCcw, ScanSearch } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,7 +19,7 @@ const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
 const { toast } = useToast();
 const context = computed(() => ({ connection: props.connection, row: props.row, engine: props.engine, database: props.database, versionMajor: props.versionMajor }));
-const { snapshot, busy, error, cleanupFailed, selection, refresh, stop } = useSessionDiagnostics(context);
+const { snapshot, busy, error, cleanupFailed, selection, refresh, diagnoseLatestSql, stop } = useSessionDiagnostics(context);
 const activeTab = ref("sql");
 const section = computed<DiagnosticSection<unknown>>(() => (activeTab.value === "statistics" ? snapshot.value.metrics : activeTab.value === "longOperations" ? snapshot.value.longOperations : activeTab.value === "plan" ? snapshot.value.plan : snapshot.value.sql));
 const tabs = ["sql", "plan", "statistics", "longOperations"];
@@ -104,7 +104,7 @@ function tableRows(result?: QueryResult) {
 
 <template>
   <Dialog :open="true" @update:open="(open) => !open && emit('close')">
-    <DialogContent class="flex h-[min(82vh,780px)] max-w-6xl flex-col gap-0 p-0" :aria-busy="busy">
+    <DialogContent class="flex h-[min(86vh,820px)] max-w-[min(96vw,1180px)] min-h-0 flex-col gap-0 overflow-hidden p-0" :aria-busy="busy">
       <DialogHeader class="shrink-0 space-y-2 border-b px-5 pb-4 pt-5 pr-12">
         <DialogTitle>{{ t("sessionDiagnostics.title", { id: row.id }) }}</DialogTitle>
         <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -126,7 +126,9 @@ function tableRows(result?: QueryResult) {
           </dl>
         </details>
       </DialogHeader>
-      <div v-if="snapshot.stale" class="shrink-0 border-b bg-muted/30 px-5 py-2 text-xs text-muted-foreground" role="status">{{ t("sessionDiagnostics.stale") }}</div>
+      <div v-if="snapshot.sessionChanged" class="shrink-0 border-b bg-destructive/10 px-5 py-2 text-xs text-destructive" role="status">{{ t("sessionDiagnostics.sessionChanged") }}</div>
+      <div v-else-if="snapshot.sqlChanged" class="shrink-0 border-b bg-warning/10 px-5 py-2 text-xs text-warning" role="status">{{ t("sessionDiagnostics.sqlChanged") }}</div>
+      <div v-else-if="snapshot.stale" class="shrink-0 border-b bg-muted/30 px-5 py-2 text-xs text-muted-foreground" role="status">{{ t("sessionDiagnostics.stale") }}</div>
       <p v-if="snapshot.interrupted" class="shrink-0 border-b px-5 py-2 text-xs text-muted-foreground" role="status">{{ t(`sessionDiagnostics.states.${snapshot.interrupted}`) }}</p>
       <p v-if="error" class="shrink-0 border-b bg-destructive/10 px-5 py-2 text-xs text-destructive" role="alert">{{ error }}</p>
       <p v-if="cleanupFailed" class="shrink-0 border-b px-5 py-2 text-xs text-muted-foreground" role="status">{{ t("sessionDiagnostics.cleanupFailed") }}</p>
@@ -138,9 +140,11 @@ function tableRows(result?: QueryResult) {
         </select>
       </label>
       <Tabs v-model="activeTab" class="flex min-h-0 flex-1 flex-col">
-        <TabsList variant="line" class="mx-4 mt-2 shrink-0">
-          <TabsTrigger v-for="tab in tabs" :key="tab" :value="tab">{{ t(`sessionDiagnostics.tabs.${tab}`) }}</TabsTrigger>
-        </TabsList>
+        <div class="shrink-0 border-b border-border/60 px-4 pt-2">
+          <TabsList variant="line" class="!h-9 !w-full !max-w-full !justify-start !gap-1 !overflow-x-auto !overflow-y-hidden !rounded-none !border-b-0 !bg-transparent !px-0 !pt-0 !pb-[5px] group-data-horizontal/tabs:!h-9">
+            <TabsTrigger v-for="tab in tabs" :key="tab" :value="tab" class="!flex-none !px-3 !py-1 data-active:!bg-primary data-active:!text-primary-foreground dark:data-active:!bg-primary dark:data-active:!text-primary-foreground">{{ t(`sessionDiagnostics.tabs.${tab}`) }}</TabsTrigger>
+          </TabsList>
+        </div>
         <div class="shrink-0 space-y-1 border-b px-5 py-2 text-xs text-muted-foreground" aria-live="polite">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span v-if="section.source" class="break-all font-mono">{{ section.source }}</span
@@ -240,8 +244,9 @@ function tableRows(result?: QueryResult) {
           </div>
         </TabsContent>
       </Tabs>
-      <DialogFooter class="shrink-0 items-center border-t px-5 py-3">
+      <DialogFooter class="mx-0 mb-0 shrink-0 flex-row flex-wrap items-center justify-end gap-2 rounded-none border-t bg-transparent !px-5 !py-3">
         <Button v-if="busy" variant="outline" @click="stop">{{ t("sessionDiagnostics.stop") }}</Button>
+        <Button v-if="engine === 'oracle'" variant="outline" class="gap-1.5" :disabled="busy" @click="diagnoseLatestSql()"><ScanSearch class="h-3.5 w-3.5" />{{ t("sessionDiagnostics.diagnoseLatestSql") }}</Button>
         <Button variant="outline" class="gap-1.5" :disabled="busy" @click="refresh()"><RefreshCcw class="h-3.5 w-3.5" />{{ t("grid.refresh") }}</Button>
         <Button variant="secondary" @click="emit('close')">{{ t("common.close") }}</Button>
       </DialogFooter>

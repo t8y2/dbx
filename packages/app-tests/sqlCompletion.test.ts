@@ -1638,6 +1638,77 @@ test("shows column comments in WHERE field completions", () => {
   assert.equal(column?.info, "public.orders.status\nType: varchar\nNullable: no\nComment: Order lifecycle state");
 });
 
+test("PostgreSQL keeps columns and key details separate for Users and users in one schema", () => {
+  const columnsByTable = new Map<string, SqlCompletionColumn[]>([
+    [
+      "public.Users:quoted:s=0:t=1",
+      [
+        { table: "Users", schema: "public", name: "mixed_id" },
+        { table: "Users", schema: "public", name: "id", dataType: "bigint", isPrimaryKey: true },
+      ],
+    ],
+    [
+      "public.users",
+      [
+        { table: "users", schema: "public", name: "lower_id" },
+        { table: "users", schema: "public", name: "id", dataType: "integer" },
+      ],
+    ],
+  ]);
+  const foreignKeysByTable = new Map([["public.users", [{ name: "owner_fk", column: "id", ref_table: "owners", ref_column: "id" }]]]);
+  const insert = 'insert into public."Users" (';
+  const insertItems = buildSqlCompletionItems(insert, insert.length, { databaseType: "postgres", tables: [], columnsByTable });
+  assert.deepEqual(
+    insertItems
+      .filter((item) => item.type === "column")
+      .map((item) => item.label)
+      .sort(),
+    ["id", "mixed_id"],
+  );
+  const expansion = insertItems.find((item) => item.label === "Users.*")?.apply ?? "";
+  assert.match(expansion, /mixed_id/);
+  assert.doesNotMatch(expansion, /lower_id/);
+  const update = "update public.Users set ";
+  const updateItems = buildSqlCompletionItems(update, update.length, { databaseType: "postgres", tables: [], columnsByTable });
+  assert.deepEqual(
+    updateItems
+      .filter((item) => item.type === "column")
+      .map((item) => item.label)
+      .sort(),
+    ["id", "lower_id"],
+  );
+  for (const [from, qualifier, expected, detail] of [
+    ['public."Users" a join public.Users b', "a", "mixed_id", "public.Users  [bigint]  PK"],
+    ['public."Users" a join public.Users b', "b", "lower_id", "public.users  [integer]  FK"],
+    ['"Users" join users', '"Users"', "mixed_id", "public.Users  [bigint]  PK"],
+    ['"Users" join users', "Users", "lower_id", "public.users  [integer]  FK"],
+  ] as const) {
+    const sql = "select * from " + from + " on " + qualifier + ".";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", currentSchema: "public", tables: [], columnsByTable, foreignKeysByTable });
+    const columns = items.filter((item) => item.type === "column");
+    assert.deepEqual(columns.map((item) => item.label).sort(), ["id", expected], sql);
+    assert.equal(columns.find((item) => item.label === "id")?.detail, detail, sql);
+  }
+});
+
+test("PostgreSQL JOIN aliases only show columns from their own case-sensitive schema", () => {
+  const columnsByTable = new Map([
+    ["Tenant.users:quoted:s=1:t=0", [{ table: "users", schema: "Tenant", name: "mixed_id" }]],
+    ["tenant.users", [{ table: "users", schema: "tenant", name: "lower_id" }]],
+  ]);
+  for (const [alias, expected] of [
+    ["a", "mixed_id"],
+    ["b", "lower_id"],
+  ] as const) {
+    const sql = 'select * from "Tenant".users a join Tenant.users b on ' + alias + ".";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", tables: [], columnsByTable });
+    assert.deepEqual(
+      items.filter((item) => item.type === "column").map((item) => item.label),
+      [expected],
+    );
+  }
+});
+
 test("suggests only fields after numbered table aliases in join conditions", () => {
   const sql = "select * from public.users t1 join public.orders t2 on t1.";
   const items = buildSqlCompletionItems(sql, sql.length, {
@@ -2174,8 +2245,11 @@ test("auto-opens completion on space after column name in CREATE TABLE", () => {
   assert.equal(shouldAutoOpenSqlCompletion(afterTypeSql, afterTypeSql.length, { databaseType: "sqlserver" }), false);
 });
 
-test("does not auto-open completion after structural punctuation", () => {
-  for (const sql of ["select count(*)", "select * from users;", "select * from users,"]) {
+test("a comma opens table completion only in an unfinished table list", () => {
+  const nextTable = "select * from users,";
+  assert.equal(shouldAutoOpenSqlCompletion(nextTable, nextTable.length), true);
+  assert.equal(shouldAutoOpenSqlCompletion(nextTable + " orders", nextTable.length), false);
+  for (const sql of ["select count(*)", "select * from users;", "select id,", "select * from users order by id,", "select * from users where id in (1,", "select * from table_func(1,", "select * from t join u on f(t.id,"]) {
     assert.equal(shouldAutoOpenSqlCompletion(sql, sql.length), false, sql);
   }
 });
@@ -5264,4 +5338,135 @@ test("ranks SQL clause keywords above functions after table references in MySQL 
       assert.ok(keywordIndex < firstFunctionIndex, `${expectedKeyword} should rank ahead of functions for ${databaseType}: ${sql}`);
     }
   }
+});
+
+test("StarRocks catalog suggestions quote special identifiers, chain dot acceptance, and dedupe colliding databases (#16830)", () => {
+  const fromSql = "SELECT * FROM orders a JOIN ";
+  const items = buildSqlCompletionItems(fromSql, fromSql.length, {
+    tables: [{ name: "orders", type: "table" }],
+    columnsByTable: new Map(),
+    schemas: ["analytics", "app_db"],
+    catalogs: [
+      { name: "default_catalog", detail: "catalog · internal" },
+      { name: "hive_catalog", detail: "catalog · hive" },
+      { name: "iceberg-prod", detail: "catalog · iceberg" },
+      { name: "analytics", detail: "catalog · hive" },
+    ],
+    databaseType: "starrocks",
+  });
+
+  const hiveItem = items.find((item) => item.label === "hive_catalog");
+  assert.ok(hiveItem);
+  assert.equal(hiveItem.type, "schema");
+  assert.equal(hiveItem.apply, "hive_catalog.");
+  assert.equal(hiveItem.detail, "catalog · hive");
+  assert.equal(shouldChainSqlCompletionAfterAccept(hiveItem), true);
+
+  const hyphenatedItem = items.find((item) => item.label === "iceberg-prod");
+  assert.ok(hyphenatedItem);
+  assert.equal(hyphenatedItem.apply, "`iceberg-prod`.");
+  assert.equal(shouldChainSqlCompletionAfterAccept(hyphenatedItem), true);
+
+  const collidingItems = items.filter((item) => item.label === "analytics");
+  assert.equal(collidingItems.length, 1);
+  assert.equal(collidingItems[0]?.apply, "analytics.");
+
+  // Once a catalog qualifier is typed, suggest its databases instead of repeating catalogs.
+  const dbSql = "SELECT * FROM orders a JOIN hive_catalog.";
+  const dbItems = buildSqlCompletionItems(dbSql, dbSql.length, {
+    tables: [],
+    columnsByTable: new Map(),
+    schemas: ["ods_db", "dwd-sales"],
+    catalogs: [{ name: "hive_catalog", detail: "catalog · hive" }],
+    databaseType: "starrocks",
+  });
+  assert.equal(
+    dbItems.some((item) => item.label === "hive_catalog"),
+    false,
+  );
+  const odsDbItem = dbItems.find((item) => item.label === "ods_db");
+  assert.ok(odsDbItem);
+  assert.equal(odsDbItem.apply, "ods_db.");
+  assert.equal(shouldChainSqlCompletionAfterAccept(odsDbItem), true);
+  assert.equal(dbItems.find((item) => item.label === "dwd-sales")?.apply, "`dwd-sales`.");
+});
+
+test("StarRocks federated 3-part references isolate same-name table columns across aliases, qualifiers, star expansion, JOIN ON, and INSERT (#16830)", () => {
+  const federatedColumns = new Map<string, SqlCompletionColumn[]>([
+    [
+      "users",
+      [
+        { name: "user_id", table: "users", dataType: "bigint" },
+        { name: "local_only", table: "users", dataType: "varchar" },
+      ],
+    ],
+    [
+      "hive_catalog.ods_db.users",
+      [
+        { name: "user_id", table: "users", dataType: "bigint" },
+        { name: "hive_only", table: "users", dataType: "varchar" },
+      ],
+    ],
+  ]);
+
+  const aliasSql = "SELECT a., b. FROM users a JOIN hive_catalog.ods_db.users b ON a.user_id = b.user_id";
+  const localCols = buildSqlCompletionItems(aliasSql, "SELECT a.".length, {
+    tables: [],
+    columnsByTable: federatedColumns,
+    databaseType: "starrocks",
+  })
+    .filter((item) => item.type === "column")
+    .map((item) => item.label);
+  assert.deepEqual(localCols, ["user_id", "local_only"]);
+
+  const hiveCols = buildSqlCompletionItems(aliasSql, "SELECT a., b.".length, {
+    tables: [],
+    columnsByTable: federatedColumns,
+    databaseType: "starrocks",
+  })
+    .filter((item) => item.type === "column")
+    .map((item) => item.label);
+  assert.deepEqual(hiveCols, ["user_id", "hive_only"]);
+
+  const unaliasedSql = "SELECT hive_catalog.ods_db.users. FROM users JOIN hive_catalog.ods_db.users ON users.user_id = hive_catalog.ods_db.users.user_id";
+  const unaliasedItems = buildSqlCompletionItems(unaliasedSql, "SELECT hive_catalog.ods_db.users.".length, {
+    tables: [],
+    columnsByTable: federatedColumns,
+    databaseType: "starrocks",
+  });
+  assert.deepEqual(
+    unaliasedItems.filter((item) => item.type === "column").map((item) => item.label),
+    ["user_id", "hive_only"],
+  );
+  assert.equal(unaliasedItems.find((item) => item.label === "hive_catalog.ods_db.users.*")?.apply, "user_id, hive_catalog.ods_db.users.hive_only");
+
+  const joinOnSql = "SELECT * FROM users a JOIN hive_catalog.ods_db.users b ON ";
+  const joinOnLabels = buildSqlCompletionItems(joinOnSql, joinOnSql.length, {
+    tables: [],
+    columnsByTable: federatedColumns,
+    databaseType: "starrocks",
+  }).map((item) => item.label);
+  assert.ok(joinOnLabels.includes("a.user_id = b.user_id"));
+  assert.equal(joinOnLabels.includes("a.local_only = b.local_only"), false);
+  assert.equal(joinOnLabels.includes("a.hive_only = b.hive_only"), false);
+
+  const insertExternalSql = "INSERT INTO hive_catalog.ods_db.users (";
+  const insertExternalCols = buildSqlCompletionItems(insertExternalSql, insertExternalSql.length, {
+    tables: [],
+    columnsByTable: federatedColumns,
+    databaseType: "starrocks",
+  })
+    .filter((item) => item.type === "column")
+    .map((item) => item.label);
+  assert.deepEqual(insertExternalCols, ["user_id", "hive_only"]);
+
+  const insertLocalSql = "INSERT INTO users (";
+  const insertLocalCols = buildSqlCompletionItems(insertLocalSql, insertLocalSql.length, {
+    tables: [],
+    columnsByTable: federatedColumns,
+    databaseType: "starrocks",
+  })
+    .filter((item) => item.type === "column")
+    .map((item) => item.label);
+  assert.deepEqual(insertLocalCols, ["user_id", "local_only"]);
 });

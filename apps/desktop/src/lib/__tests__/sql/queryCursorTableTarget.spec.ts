@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLocateCandidate, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
+import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import { sqlObjectNavigationContextTarget } from "@/lib/sql/sqlNavigation";
+import { queryTableNavigationTargetAtSqlPosition, queryTableCandidateAtSqlPosition, normalizeLocateCandidate, queryColumnDdlTarget, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { TreeNode } from "@/types/database";
@@ -13,6 +15,19 @@ function table(name: string, schema: string | undefined, type: SqlObjectNavigati
 }
 
 describe("resolveQueryContextObjectTarget", () => {
+  it("uses only the selected schema's cached comment for the structure preview", () => {
+    const tables = [
+      { ...table("ORDERS", "OTHER", "table"), comment: "Archived orders" },
+      { ...table("ORDERS", "APP", "table"), comment: "Current orders" },
+    ];
+    const target = resolveQueryContextObjectTarget(candidate(), tables, "APP");
+    expect(target.comment).toBe("Current orders");
+    expect(queryContextObjectRoute("peek-table-structure", target).payload[0]).toEqual(target);
+    expect(queryContextObjectRoute("view-data", target).payload[0]).not.toHaveProperty("comment");
+    expect(resolveQueryContextObjectTarget(candidate({ schema: "OTHER" }), tables, "APP").comment).toBe("Archived orders");
+    expect(resolveQueryContextObjectTarget(candidate({ schema: "MISSING" }), tables, "APP").comment).toBeUndefined();
+  });
+
   it("prefers the query tab schema over a same-named table in another schema", () => {
     // #12865: without a schema in the SQL, the first cache entry used to win and
     // a view in the current schema could be resolved as a table elsewhere.
@@ -51,11 +66,13 @@ describe("resolveQueryContextObjectTarget", () => {
       name: "ORDERS_VIEW_SYN",
       schema: "APP",
       type: "table",
+      comment: "Synonym description",
       target: { name: "ORDERS_VIEW", schema: "OTHER", type: "view" },
     };
     const target = resolveQueryContextObjectTarget({ connectionId: "conn-1", database: "APP", tableName: "ORDERS_VIEW_SYN" }, [synonym], "APP");
 
     expect(target).toMatchObject({ name: "ORDERS_VIEW", schema: "OTHER", type: "view" });
+    expect(target.comment).toBeUndefined();
     expect(queryContextObjectActions(target.type)).toContain("edit-view");
   });
 
@@ -126,5 +143,43 @@ describe("normalizeLocateCandidate for editor context lookup", () => {
     const mysqlCandidate = { connectionId: "conn-1", database: "shop", tableName: "orders" };
 
     expect(normalizeLocateCandidate(mysqlCandidate, [viewNode], { db_type: "mysql", username: "root" })).toEqual(mysqlCandidate);
+  });
+});
+
+describe("queryColumnDdlTarget", () => {
+  function target(marked: string) {
+    const model = buildSqlSemanticModel(marked.replace("|", ""), marked.indexOf("|"), { databaseType: "postgres" });
+    return queryColumnDdlTarget({ connectionId: "pg", database: "sales", databaseType: "postgres" }, model);
+  }
+
+  it.each([
+    "WITH unused AS (SELECT 1) SELECT i|d FROM public.orders",
+    "SELECT i|d FROM public.orders UNION ALL SELECT id FROM archive.orders",
+    "SELECT id FROM archive.orders UNION ALL SELECT i|d FROM public.orders",
+    "SELECT o.i|d FROM public.orders o JOIN public.customers c ON o.customer_id = c.id",
+    "SELECT id FROM public.customers WHERE EXISTS (SELECT 1 FROM public.orders WHERE i|d > 0)",
+  ])("resolves the physical source in the active query branch of %s", (sql) => {
+    expect(target(sql)).toEqual({ name: "orders", schema: "public", database: "sales", ddlColumn: { name: "id", quoted: false } });
+  });
+
+  it.each(["WITH x AS (SELECT id FROM orders) SELECT i|d FROM x", "SELECT i|d FROM orders o JOIN customers c ON o.customer_id = c.id", "SELECT id AS order_|id FROM orders", "SELECT id FROM or|ders"])("does not guess a physical column in %s", (sql) => {
+    expect(target(sql)).toBeNull();
+  });
+});
+
+describe("catalog-qualified navigation", () => {
+  it.each([
+    ["hive", "hive"],
+    ["default_catalog", undefined],
+    ["internal", undefined],
+  ])("opens %s.ods.users independently of the editor catalog", (catalogName, catalog) => {
+    const sql = "SELECT * FROM " + catalogName + ".ods.users";
+    const input = { connectionId: "c", database: "db", databaseType: "starrocks" as const, sql, position: sql.length - 2 };
+    const candidate = queryTableCandidateAtSqlPosition(input)!;
+    const contextTarget = resolveQueryContextObjectTarget(candidate, [{ name: "users", database: "ods", catalog }]);
+    const clickTarget = queryTableNavigationTargetAtSqlPosition(input, { name: "users" });
+    for (const target of [contextTarget, clickTarget]) {
+      expect(sqlObjectNavigationContextTarget(target, { connectionId: "c", database: "db", catalog: "other" })).toMatchObject({ tableName: "users", catalog, database: "ods", schema: undefined });
+    }
   });
 });

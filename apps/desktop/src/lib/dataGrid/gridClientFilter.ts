@@ -14,6 +14,7 @@
 
 import type { CellValue } from "./cellValue";
 import { isNumericColumnType } from "./dataGridColumnType";
+import { compareDataGridValues } from "./dataGridSort";
 
 export type ResultClientFilterMode = "equals" | "not-equals" | "like" | "not-like" | "less-than" | "greater-than" | "is-null" | "is-not-null";
 
@@ -46,23 +47,25 @@ function numericValue(value: unknown): number | null {
   return null;
 }
 
-function valuesEqual(cell: unknown, needle: unknown, columnType: string | undefined): boolean {
-  if (isNumericColumnType(columnType)) {
-    const a = numericValue(cell);
-    const b = numericValue(needle);
-    return a !== null && b !== null && a === b;
-  }
+/** Order of two numeric cells; null when one of them is not a number. */
+function compareNumericValues(cell: CellValue, needle: CellValue, columnType: string | undefined): number | null {
+  const a = numericValue(cell);
+  const b = numericValue(needle);
+  if (a === null || b === null) return null;
+  // BIGINT and DECIMAL cells arrive as text because they can hold more digits
+  // than a double: values that round to the same double are compared exactly.
+  return a === b ? Math.sign(compareDataGridValues(cell, needle, columnType)) : Math.sign(a - b);
+}
+
+function valuesEqual(cell: CellValue, needle: CellValue, columnType: string | undefined): boolean {
+  if (isNumericColumnType(columnType)) return compareNumericValues(cell, needle, columnType) === 0;
   // Typed comparison: on a text column "007" is not 7 and "1.0" is not 1.
   return cell === needle;
 }
 
 /** Ordering for less-than / greater-than; null means incomparable. */
-function compareValues(cell: unknown, needle: unknown, columnType: string | undefined): number | null {
-  if (isNumericColumnType(columnType)) {
-    const a = numericValue(cell);
-    const b = numericValue(needle);
-    return a === null || b === null ? null : Math.sign(a - b);
-  }
+function compareValues(cell: CellValue, needle: CellValue, columnType: string | undefined): number | null {
+  if (isNumericColumnType(columnType)) return compareNumericValues(cell, needle, columnType);
   if (typeof cell === "number" && typeof needle === "number") return Math.sign(cell - needle);
   // Text keeps its collation order; it is never parsed as a number (#13419).
   if (typeof cell === "string" && typeof needle === "string") return Math.sign(cell.localeCompare(needle));

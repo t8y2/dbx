@@ -3,11 +3,44 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { formatError } from "@/lib/backend/errorUtils";
 import { mqDeleteSubscription, mqGetKafkaConsumerGroupSnapshot } from "@/lib/backend/api";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
+import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
 import type { KafkaConsumerGroupSummary, KafkaConsumerGroupPartitionLag } from "@/types/mq";
 import MqPanelToolbar from "./shared/MqPanelToolbar.vue";
 import MqSearchInput from "./shared/MqSearchInput.vue";
 import KafkaTableBody from "./shared/KafkaTableBody.vue";
+
+const GROUP_COLUMN_WIDTHS_STORAGE_KEY = "dbx-mq-kafka-consumer-group-column-widths";
+
+const groupColumns = [
+  { key: "groupId", labelKey: "mqKafkaConsumerGroups.groupId", minWidth: 160, defaultWidth: 280 },
+  { key: "state", labelKey: "mqKafkaConsumerGroups.state", minWidth: 80, defaultWidth: 110 },
+  { key: "members", labelKey: "mqKafkaConsumerGroups.members", minWidth: 80, defaultWidth: 110 },
+  { key: "topics", labelKey: "mqKafkaConsumerGroups.topics", minWidth: 140, defaultWidth: 240 },
+  { key: "totalLag", labelKey: "mqKafkaConsumerGroups.totalLag", minWidth: 90, defaultWidth: 120 },
+] as const;
+
+type GroupColumn = (typeof groupColumns)[number];
+type GroupColumnKey = GroupColumn["key"];
+
+function loadGroupColumnWidths(): Partial<Record<GroupColumnKey, number>> {
+  try {
+    const parsed: unknown = JSON.parse(safeLocalStorageGet(GROUP_COLUMN_WIDTHS_STORAGE_KEY) ?? "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const widths: Partial<Record<GroupColumnKey, number>> = {};
+    for (const column of groupColumns) {
+      const width = (parsed as Record<string, unknown>)[column.key];
+      if (typeof width === "number" && Number.isFinite(width) && width > 0) {
+        widths[column.key] = Math.max(column.minWidth, Math.round(width));
+      }
+    }
+    return widths;
+  } catch {
+    // Corrupt or unavailable storage must not prevent the consumer group list from opening.
+    return {};
+  }
+}
 
 interface Props {
   connectionId: string;
@@ -32,6 +65,67 @@ const deleteTarget = ref<string>();
 const deleteError = ref<string>();
 const deleting = ref(false);
 let loadSequence = 0;
+
+const groupColumnWidths = ref<Partial<Record<GroupColumnKey, number>>>(loadGroupColumnWidths());
+const resizingGroupColumn = ref<GroupColumnKey | null>(null);
+const groupsHeaderRow = ref<HTMLTableRowElement | null>(null);
+let stopGroupColumnResize: (() => void) | undefined;
+
+function effectiveGroupColumnWidth(column: GroupColumn): number {
+  return groupColumnWidths.value[column.key] ?? column.defaultWidth;
+}
+
+const groupsTableStyle = computed(() => ({
+  width: `${groupColumns.reduce((sum, column) => sum + effectiveGroupColumnWidth(column), 0)}px`,
+}));
+
+function startGroupColumnResize(column: GroupColumn, event: MouseEvent) {
+  if (event.button !== 0) return;
+  const headerRow = groupsHeaderRow.value;
+  if (!headerRow) return;
+  stopGroupColumnResize?.();
+  event.preventDefault();
+  const measured: Partial<Record<GroupColumnKey, number>> = {};
+  for (const cell of Array.from(headerRow.querySelectorAll<HTMLElement>("th[data-column]"))) {
+    const key = cell.dataset.column as GroupColumnKey | undefined;
+    const config = groupColumns.find((item) => item.key === key);
+    const width = Math.round(cell.getBoundingClientRect().width);
+    if (config && width > 0) measured[config.key] = Math.max(config.minWidth, width);
+  }
+  if (Object.keys(measured).length) groupColumnWidths.value = measured;
+  const startX = event.clientX;
+  const startWidth = effectiveGroupColumnWidth(column);
+  const previousCursor = document.body.style.cursor;
+  const previousUserSelect = document.body.style.userSelect;
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+  resizingGroupColumn.value = column.key;
+
+  const onMove = (moveEvent: MouseEvent) => {
+    groupColumnWidths.value = {
+      ...groupColumnWidths.value,
+      [column.key]: Math.max(column.minWidth, Math.round(startWidth + moveEvent.clientX - startX)),
+    };
+  };
+  const cleanup = () => {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    window.removeEventListener("blur", cleanup);
+    document.body.style.cursor = previousCursor;
+    document.body.style.userSelect = previousUserSelect;
+    resizingGroupColumn.value = null;
+    stopGroupColumnResize = undefined;
+  };
+  const onUp = (upEvent: MouseEvent) => {
+    onMove(upEvent);
+    safeLocalStorageSet(GROUP_COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(groupColumnWidths.value));
+    cleanup();
+  };
+  stopGroupColumnResize = cleanup;
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+  window.addEventListener("blur", cleanup);
+}
 
 const sortedGroups = computed(() => {
   return [...groups.value].sort((left, right) => {
@@ -129,6 +223,7 @@ watch(
 
 onBeforeUnmount(() => {
   deleteTarget.value = undefined;
+  stopGroupColumnResize?.();
 });
 </script>
 
@@ -153,20 +248,22 @@ onBeforeUnmount(() => {
 
     <div v-else class="consumer-groups-content">
       <div ref="groupViewport" class="groups-table-wrap">
-        <table :aria-rowcount="filteredGroups.length + 1" data-testid="kafka-consumer-groups-table">
+        <table :aria-rowcount="filteredGroups.length + 1" data-testid="kafka-consumer-groups-table" :style="groupsTableStyle">
+          <colgroup>
+            <col v-for="column in groupColumns" :key="column.key" :style="{ width: `${effectiveGroupColumnWidth(column)}px` }" />
+          </colgroup>
           <thead>
-            <tr>
-              <th>{{ t("mqKafkaConsumerGroups.groupId") }}</th>
-              <th>{{ t("mqKafkaConsumerGroups.state") }}</th>
-              <th>{{ t("mqKafkaConsumerGroups.members") }}</th>
-              <th>{{ t("mqKafkaConsumerGroups.topics") }}</th>
-              <th class="number-cell">{{ t("mqKafkaConsumerGroups.totalLag") }}</th>
+            <tr ref="groupsHeaderRow">
+              <th v-for="column in groupColumns" :key="column.key" :class="{ 'number-cell': column.key === 'totalLag' }" :data-column="column.key">
+                <span class="group-header-label">{{ t(column.labelKey) }}</span>
+                <div class="group-column-resize-handle" :class="{ resizing: resizingGroupColumn === column.key }" data-column-resize-handle :title="t('nacos.resizeColumn')" @mousedown.stop="startGroupColumnResize(column, $event)" @click.stop @dblclick.stop />
+              </th>
             </tr>
           </thead>
           <KafkaTableBody :rows="filteredGroups" :viewport="groupViewport" key-field="groupId" :columns="5" :row-height="42" #default="{ row: group, rowIndex }">
             <tr :aria-rowindex="rowIndex" :class="{ selected: group.groupId === selectedGroupId }" :data-group-id="group.groupId" @click="selectedGroupId = group.groupId">
               <td class="group-id-cell">
-                <span>{{ group.groupId }}</span>
+                <TruncatedTextTooltip :text="group.groupId" class="group-id-text" side="top" :delay="150" />
                 <span v-if="group.error" class="partial-warning" :title="group.error" :aria-label="t('mqKafkaConsumerGroups.partialData')">!</span>
               </td>
               <td>
@@ -301,6 +398,7 @@ onBeforeUnmount(() => {
 
 table {
   width: 100%;
+  min-width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -325,6 +423,47 @@ th {
   font-weight: 600;
 }
 
+th {
+  position: relative;
+}
+
+.group-header-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.group-column-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 3px;
+  width: 1px;
+  background: var(--color-border);
+  transition:
+    background 0.15s ease,
+    width 0.15s ease;
+}
+
+.group-column-resize-handle:hover::after,
+.group-column-resize-handle.resizing::after {
+  left: 2px;
+  width: 2px;
+  background: var(--color-primary);
+}
+
 .groups-table-wrap tbody tr {
   cursor: pointer;
 }
@@ -345,12 +484,16 @@ th {
   font-weight: 500;
 }
 
-.group-id-cell > span:first-child,
+.group-id-text,
 .topics-cell,
 .host-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.group-id-text {
+  min-width: 0;
 }
 
 .state-badge {

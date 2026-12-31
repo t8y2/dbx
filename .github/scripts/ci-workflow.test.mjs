@@ -583,6 +583,13 @@ test("the Win7 browser release disables LLVM LTO and limits build concurrency", 
   assert.match(browser, /^      CARGO_BUILD_JOBS: "1"$/m);
 });
 
+test("the Win7 browser catches trait recursion overflow before code generation", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const browser = job("build-windows-7-static-browser", release);
+  assert.match(browser, /cargo rustc .*--bin dbx-web .*?-Z build-std=std,panic_abort -- -Drecursion-depth-exceeding-limit/);
+  assert.doesNotMatch(browser, /RUSTFLAGS:.*recursion-depth-exceeding-limit/);
+});
+
 test("legacy Windows builds keep the 8 MiB main-thread stack", () => {
   const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const sqlServerUserTest = readFileSync(new URL("../workflows/sqlserver2000-windows-user-test.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");

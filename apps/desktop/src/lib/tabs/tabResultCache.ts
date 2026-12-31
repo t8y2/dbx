@@ -1,4 +1,4 @@
-import { decodeSnapshot, encodeTabResultSnapshot } from "@/lib/query/results/resultCodec";
+import { decodeSnapshot, prepareTabResultSnapshot, unpackSnapshot } from "@/lib/query/results/resultCodec";
 import { resultStats, type TabResultSnapshot } from "@/lib/query/results/resultSnapshot";
 export { buildTabResultSnapshot, type TabResultSnapshot } from "@/lib/query/results/resultSnapshot";
 export { encodeTabResultSnapshot } from "@/lib/query/results/resultCodec";
@@ -60,6 +60,9 @@ const resultCacheDiagnostics = {
   serializedBytes: 0,
   orphanDeletions: 0,
   corruptSnapshots: 0,
+  cacheReads: 0,
+  cacheHits: 0,
+  longestCodecPhaseMs: 0,
 };
 
 export function getResultCacheDiagnostics() {
@@ -252,10 +255,13 @@ async function deleteIndexedDbCacheOwner(ownerId: string): Promise<void> {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+  if ("toBase64" in bytes && typeof bytes.toBase64 === "function") return bytes.toBase64();
   let binary = "";
   const chunkSize = 0x8000;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    // Accept the typed array directly instead of spreading its iterator into
+    // a temporary argument list for every chunk of a large Web cache entry.
+    binary += Reflect.apply(String.fromCharCode, null, bytes.subarray(offset, offset + chunkSize));
   }
   return btoa(binary);
 }
@@ -467,9 +473,25 @@ function isBinaryPayload(value: unknown): value is Uint8Array {
 }
 
 export function decodeTabResultSnapshot(bytes: Uint8Array | ArrayBuffer): TabResultSnapshot | undefined {
-  return decodeSnapshot(bytes, () => {
-    resultCacheDiagnostics.corruptSnapshots += 1;
-  });
+  return decodeSnapshot(bytes, recordCorruptSnapshot);
+}
+
+function recordCorruptSnapshot() {
+  resultCacheDiagnostics.corruptSnapshots += 1;
+}
+
+// Count CPU phases separately so that scheduling delays don't inflate codec time.
+function timeCodecPhase<T>(counter: "serializationDurationMs" | "deserializationDurationMs", run: () => T): T {
+  const start = performance.now();
+  const value = run();
+  const duration = performance.now() - start;
+  resultCacheDiagnostics[counter] += duration;
+  resultCacheDiagnostics.longestCodecPhaseMs = Math.max(resultCacheDiagnostics.longestCodecPhaseMs, duration);
+  return value;
+}
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export function tabResultCacheKey(tabId: string): string {
@@ -479,15 +501,13 @@ export function tabResultCacheKey(tabId: string): string {
 function afterActiveResultPaint(): Promise<void> {
   if (typeof window === "undefined" || typeof requestAnimationFrame === "undefined") return Promise.resolve();
   return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    requestAnimationFrame(finish);
-    // Background WebViews and test DOMs may throttle animation frames indefinitely.
-    setTimeout(finish, 100);
+    // rAF callbacks and their microtasks precede paint. Resume in a new task.
+    // Background WebViews may throttle animation frames indefinitely.
+    const fallback = setTimeout(resolve, 100);
+    requestAnimationFrame(() => {
+      clearTimeout(fallback);
+      setTimeout(resolve, 0);
+    });
   });
 }
 
@@ -501,12 +521,16 @@ export async function writeTabResultSnapshot(key: string, snapshot: TabResultSna
       if (!current()) return false;
       await afterActiveResultPaint();
       if (!current()) return false;
-      const startedAt = performance.now();
-      const encoded = encodeTabResultSnapshot(snapshot, { shareResults: true });
+      const stats = resultStats(snapshot);
+      const serialize = timeCodecPhase("serializationDurationMs", () => prepareTabResultSnapshot(snapshot, { shareResults: true }));
+      if (stats.rowCount * stats.columnCount >= 250_000 && typeof window !== "undefined") {
+        await nextTask();
+        if (!current()) return false;
+      }
+      const encoded = timeCodecPhase("serializationDurationMs", serialize);
       resultCacheDiagnostics.serializationCount += 1;
-      resultCacheDiagnostics.serializationDurationMs += performance.now() - startedAt;
       resultCacheDiagnostics.serializedBytes += encoded.byteLength;
-      const saved = await writeResultCacheBackends(availableResultCacheBackends(false), key, encoded, resultStats(snapshot), current, ownerId);
+      const saved = await writeResultCacheBackends(availableResultCacheBackends(false), key, encoded, stats, current, ownerId);
       return saved && current();
     });
   } catch (error) {
@@ -522,13 +546,16 @@ export async function readTabResultSnapshot(key: string, owner?: object): Promis
   if (owner && pending?.owner === owner) return pending.result;
   const result = withCacheKey(key, async () => {
     const backends = availableResultCacheBackends(true);
+    resultCacheDiagnostics.cacheReads += 1;
     const cached = await readResultCacheBackends(backends, key);
     if (!cached) return undefined;
-    const startedAt = performance.now();
-    const snapshot = decodeTabResultSnapshot(cached.bytes);
+    const restore = timeCodecPhase("deserializationDurationMs", () => unpackSnapshot(cached.bytes, recordCorruptSnapshot));
     resultCacheDiagnostics.deserializationCount += 1;
-    resultCacheDiagnostics.deserializationDurationMs += performance.now() - startedAt;
+    if (!restore) return undefined;
+    if (cached.bytes.byteLength >= 1024 * 1024 && typeof window !== "undefined") await nextTask();
+    const snapshot = timeCodecPhase("deserializationDurationMs", restore);
     if (!snapshot) return undefined;
+    resultCacheDiagnostics.cacheHits += 1;
     if (cached.backend !== backends[0]) {
       // Failed promotion must not make a readable backup unavailable.
       await promoteFallbackResultCacheRead(backends, key, cached, resultStats(snapshot)).catch(() => false);

@@ -98,10 +98,21 @@ impl From<&str> for DuckDbWorkerError {
     }
 }
 
+// Keep the original "path" for writable connections. Older workers require it, so
+// they reject "readOnlyPath" before opening a file or running the init script.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DuckDbWorkerPath {
+    #[serde(rename = "path")]
+    ReadWrite(String),
+    #[serde(rename = "readOnlyPath")]
+    ReadOnly(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DuckDbWorkerConnectParams {
-    pub path: String,
+    #[serde(flatten)]
+    pub path: DuckDbWorkerPath,
     #[serde(default)]
     pub attached_databases: Vec<AttachedDatabaseConfig>,
     #[serde(default)]
@@ -167,7 +178,7 @@ mod tests {
             "req-1",
             DuckDbWorkerMethod::Connect,
             DuckDbWorkerConnectParams {
-                path: "D:/tmp/app.duckdb".to_string(),
+                path: DuckDbWorkerPath::ReadWrite("D:/tmp/app.duckdb".to_string()),
                 attached_databases: vec![AttachedDatabaseConfig {
                     name: "analytics".to_string(),
                     path: "D:/tmp/analytics.duckdb".to_string(),
@@ -183,8 +194,22 @@ mod tests {
 
         assert_eq!(parsed.id, "req-1");
         assert_eq!(parsed.method, DuckDbWorkerMethod::Connect);
-        assert_eq!(params.path, "D:/tmp/app.duckdb");
+        assert_eq!(params.path, DuckDbWorkerPath::ReadWrite("D:/tmp/app.duckdb".to_string()));
+        assert_eq!(parsed.params["path"], "D:/tmp/app.duckdb");
         assert_eq!(params.attached_databases[0].name, "analytics");
+    }
+
+    #[test]
+    fn read_only_connect_never_sends_a_writable_path_to_a_legacy_worker() {
+        let params = DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadOnly("orders.duckdb".to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        };
+        let request = DuckDbWorkerRequest::new("req", DuckDbWorkerMethod::Connect, &params).unwrap();
+        assert_eq!(request.params["readOnlyPath"], "orders.duckdb");
+        assert!(request.params.get("path").is_none());
+        assert_eq!(request.parse_params::<DuckDbWorkerConnectParams>().unwrap(), params);
     }
 
     #[test]

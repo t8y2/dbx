@@ -1,9 +1,10 @@
+import jdbcDialectRules from "../../../../../crates/dbx-sql-core/assets/jdbc-dialect-rules.json";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
 import { isSchemaAware, spannerObjectTreeSchema, usesDatabaseObjectTreeMode, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 
-export type JdbcDialectConnection = Partial<Pick<ConnectionConfig, "db_type" | "driver_profile" | "driver_label" | "connection_string" | "jdbc_dialect" | "url_params" | "jdbc_driver_class" | "jdbc_driver_paths" | "database_info" | "external_config" | "username">>;
+export type JdbcDialectConnection = Partial<Pick<ConnectionConfig, "db_type" | "host" | "driver_profile" | "driver_label" | "connection_string" | "jdbc_dialect" | "url_params" | "jdbc_driver_class" | "jdbc_driver_paths" | "database_info" | "external_config" | "username">>;
 
 export type GaussdbIdentifierQuoteStyle = "auto" | "double" | "backtick";
 export type GaussdbConnectionMode = "native" | "m-jdbc" | "dws";
@@ -21,36 +22,13 @@ export const GAUSSDB_DWS_PRODUCT_PROFILE = "huawei-dws";
 const DATABASE_AS_EXECUTION_SCHEMA_TYPES = new Set<DatabaseType>(["hive", "kyuubi", "impala", "argo", "transwarp", "spark"]);
 const CONNECTION_ROOT_SCHEMA_TYPES = new Set<DatabaseType>(["oracle", "dameng", "oceanbase-oracle"]);
 
-const JDBC_DIALECT_MATCHERS: Array<{ type: DatabaseType; patterns: RegExp[] }> = [
-  { type: "databend", patterns: [/jdbc:databend:/i, /com\.databend\.jdbc\.DatabendDriver/i, /databend-jdbc/i] },
-  { type: "starrocks", patterns: [/starrocks/i] },
-  // Phoenix remains a generic JDBC connection, but exposes queryable schemas.
-  // Returning `jdbc` keeps its generic SQL behavior while enabling the schema tree.
-  { type: "jdbc", patterns: [/phoenix/i] },
-  { type: "doris", patterns: [/doris/i] },
-  { type: "goldendb", patterns: [/jdbc:goldendb:/i, /goldendb/i] },
-  // GBase 8a only: 8s (`gbasedbt`/`jdbc:gbasedbt-sqli`) is Informix-based and must stay on jdbc.
-  { type: "gbase", patterns: [/jdbc:gbase:/i, /cn\.gbase\./i, /gbase(?!dbt)(?!8s).*jdbc/i] },
-  { type: "mysql", patterns: [/kyuubi/i] },
-  { type: "hive", patterns: [/inceptor/i, /\bapache\s+hive\b/i, /org\.apache\.hive\.jdbc\.HiveDriver/i, /hive-jdbc/i] },
-  { type: "mysql", patterns: [/jdbc:mysql:/i, /mysql/i, /mariadb/i, /hive2/i] },
-  { type: "gaussdb", patterns: [/jdbc:gaussdb:/i, /com\.huawei\.gaussdb/i, /gaussdb/i] },
-  { type: "dameng", patterns: [/jdbc:dm\d*:/i, /dm\d*\.jdbc\.driver/i, /dameng/i] },
-  { type: "opengauss", patterns: [/jdbc:opengauss:/i, /org\.opengauss/i, /opengauss/i] },
-  { type: "postgres", patterns: [/jdbc:postgresql:/i, /postgres/i] },
-  { type: "sqlserver", patterns: [/jdbc:sqlserver:/i, /sqlserver/i, /mssql/i] },
-  { type: "oracle", patterns: [/jdbc:oracle:/i, /oracle/i, /ojdbc/i] },
-  { type: "clickhouse", patterns: [/jdbc:clickhouse:/i, /clickhouse/i] },
-  { type: "tdengine", patterns: [/jdbc:taos(?:-rs|-ws)?:/i, /taosdata/i, /tdengine/i] },
-  { type: "h2", patterns: [/jdbc:h2:/i, /\bh2\b/i] },
-  { type: "sqlite", patterns: [/jdbc:sqlite:/i, /sqlite/i] },
-  { type: "db2", patterns: [/jdbc:db2:/i, /\bdb2\b/i] },
-  { type: "informix", patterns: [/jdbc:informix/i, /informix/i] },
-  { type: "firebird", patterns: [/jdbc:firebird(?:sql)?:/i, /firebird/i, /org\.firebirdsql\./i] },
-  // CacheDB.jar (legacy Caché driver) carries none of the intersystems URL or
-  // class-name markers, so match the jar file name / driver label directly.
-  { type: "iris", patterns: [/jdbc:(?:iris|cache):/i, /com\.intersystems\.jdbc\.(?:IRIS|Cache)Driver/i, /intersystems-jdbc/i, /\bcache(?:db)?\b/i] },
-];
+// First match wins across all driver metadata, including the URL. The
+// SQL file guard compiles the same rules. Keep patterns valid in JS and Rust.
+// Phoenix intentionally stays generic, and GBase 8a excludes gbasedbt and gbase8s.
+const JDBC_DIALECT_MATCHERS = jdbcDialectRules.map(({ type, pattern }) => ({
+  type: type as DatabaseType,
+  pattern: new RegExp(pattern, "i"),
+}));
 
 // ASE uses Transact-SQL, but treating it as SQL Server globally would also
 // enable SQL Server metadata, pagination, and identifier rules. Keep this
@@ -70,6 +48,7 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
   if (/^jdbc:oceanbase:oracle:\/\//i.test(connectionString)) return "oceanbase-oracle";
   if (/^jdbc:oracle:/i.test(connectionString)) return "oracle";
   if (/^jdbc:redshift:/i.test(connectionString)) return "redshift";
+  if (isKyuubiTrinoConnection(connection)) return "trino";
   // Saved connections from older servers may only expose the driver or product metadata.
   if (!connectionString || savedUrl) {
     if (/^(?:Amazon\s+)?Redshift$/i.test(connection.database_info?.productName?.trim() ?? "")) return "redshift";
@@ -80,8 +59,16 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     .filter(Boolean)
     .join("\n");
   if (!haystack) return undefined;
-  if (/clickhouse/i.test(haystack)) return "clickhouse";
-  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.patterns.some((pattern) => pattern.test(haystack)))?.type;
+  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
+}
+
+// A missing or redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,
+// but a syntax choice must not enable SQL Server metadata for Sybase.
+function usesJtdsSyntax(connection: JdbcDialectConnection): boolean {
+  if (connection.jdbc_driver_class?.trim().toLowerCase() !== "net.sourceforge.jtds.jdbc.driver" || isGbase8sProfile(connection.driver_profile)) return false;
+  const url = connection.connection_string?.trim();
+  if (url && !isSavedCredential(url)) return /^jdbc:jtds:sybase:/i.test(url);
+  return !/^(?:dm\d*|dm6-custom)$/i.test(connection.driver_profile?.trim() ?? "");
 }
 
 export function jdbcDriverProfileUsesSchemaQualification(driverProfile?: string): boolean {
@@ -131,6 +118,20 @@ export function effectiveDatabaseTypeForConnection(connection?: JdbcDialectConne
   }
   if (connection.db_type !== "jdbc") return connection.db_type;
   return inferJdbcDialect(connection) ?? "jdbc";
+}
+
+// SQL splitting can use driver evidence without changing metadata or pagination capabilities.
+// A database named "dameng" is not a driver. Only the subprotocol identifies a driver in a URL.
+export function jdbcStatementRangeDialect(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  if (connection?.db_type !== "jdbc") return;
+  const type = effectiveDatabaseTypeForConnection(connection);
+  const url = connection.connection_string?.trim() ?? "";
+  const hidden = !url || isSavedCredential(url);
+  if (type === "jdbc" && hidden && /^(?:dm\d*|dm6-custom)$/i.test(connection.driver_profile?.trim() ?? "")) return "dameng";
+  if (type !== "dameng") return;
+  if (hidden) return type;
+  const subprotocol = /^jdbc:[^:]+:/i.exec(url)?.[0] ?? "";
+  return inferJdbcDialect({ ...connection, connection_string: subprotocol }) ?? "jdbc";
 }
 
 /**
@@ -324,6 +325,96 @@ export function connectionUsesDatabaseObjectTreeMode(connection?: JdbcDialectCon
   return !usesTreeSchemaMode(dialect);
 }
 
+// Split before decoding so an escaped delimiter never becomes another
+// setting. Like hive-go, keep the last assignment for each key.
+function kyuubiEngineSetting(raw: string | undefined): string | undefined {
+  if (!raw) return;
+  const key = "kyuubi.engine.type";
+  const params = (section = "", standardQuery = false) => {
+    const values = new Map<string, string>();
+    // net/url rejects query fields containing an unescaped semicolon.
+    const query = standardQuery
+      ? section
+          .split("&")
+          .filter((entry) => !entry.includes(";"))
+          .join("&")
+      : section.replace(/;/g, "&");
+    for (const [name, value] of new URLSearchParams(query)) {
+      const setting = standardQuery ? name : name.trim().replace(/^[?#]+/, "");
+      values.set(setting.toLowerCase(), value.trim().toLowerCase());
+    }
+    return values;
+  };
+
+  // hive:// uses only standard query parameters. JDBC and DBX URL params
+  // have separate session, ?HiveConf and #HiveVar sections.
+  const [beforeVars, vars] = raw.trim().split(/#(.*)/s, 2);
+  const [session, conf] = beforeVars.split(/\?(.*)/s, 2);
+  const hiveUrl = /^hive:\/\//i.test(session);
+  // JDBC session parameters begin after the database path, never in user info.
+  const jdbcSession = /^jdbc:hive2:\/\//i.test(session) ? session.match(/^jdbc:hive2:\/\/[^/]*\/[^;]*;(.*)/i)?.[1] : session;
+  const settings = hiveUrl ? params(conf, true) : params(jdbcSession);
+  const scoped = hiveUrl ? undefined : (params(vars).get(key) ?? params(conf).get(key));
+  return scoped ?? settings.get("hivevar:" + key) ?? settings.get("hiveconf:" + key) ?? settings.get(key);
+}
+
+function kyuubiJdbcEngine(section: string, hiveVar = false): string | undefined {
+  // Kyuubi 1.12.0先解码再按分号分项。HiveConf取第一个等号，HiveVar的贪婪匹配取最后一个。
+  let engine: string | undefined;
+  for (const field of decodeURIComponent(section).split(";")) {
+    const separator = hiveVar ? field.lastIndexOf("=") : field.indexOf("=");
+    if (separator > 0 && field.slice(0, separator) === "kyuubi.engine.type") engine = field.slice(separator + 1).toLowerCase();
+  }
+  return engine;
+}
+
+function kyuubiJdbcUsesTrino(url: string, urlParams?: string): boolean {
+  if (!/^jdbc:(?:hive2|kyuubi):\/\//.test(url)) return false;
+
+  // 与DbxJdbcPlugin一致，附加参数插在片段之前，已有查询串时拼入的&仍属于驱动收到的字段。
+  const [base, fragment = ""] = url.split(/(#.*)/s, 2);
+  const params = urlParams?.trim().replace(/^[?&;:\s]+/, "");
+  const separator = !base.includes("?") ? "?" : /[?&]$/.test(base) ? "" : "&";
+  const finalUrl = params ? base + separator + params + fragment : url;
+  const [beforeVars, vars = "", extra] = finalUrl.split("#");
+  if (extra !== undefined) return false;
+  const [, query = ""] = beforeVars.split(/\?(.*)/s, 2);
+
+  try {
+    // JDBC插件先移除登录字段。路径分号参数只供客户端使用，不作为引擎配置提交。
+    const fields = query.split("&");
+    const kept = fields.filter((field) => {
+      const name = decodeURIComponent(field.split("=", 1)[0].replace(/\+/g, " ")).trim().toLowerCase();
+      return name !== "user" && name !== "password";
+    });
+    const conf = kept.length === fields.length ? query : kept.filter(Boolean).join("&");
+    // 两个命名空间会归一到同一个服务端配置项，值冲突时不能假定覆盖顺序。
+    const engines = [kyuubiJdbcEngine(conf), kyuubiJdbcEngine(vars, true)].filter((value) => value !== undefined);
+    return engines.length > 0 && engines.every((value) => value === "trino");
+  } catch (error) {
+    if (error instanceof URIError) return false;
+    throw error;
+  }
+}
+
+// Kyuubi is still a HiveServer2 transport. Only sessions explicitly selecting
+// its Trino engine have a separate catalog and schema in the database tree.
+export function isKyuubiTrinoConnection(connection?: JdbcDialectConnection): boolean {
+  if (connection?.db_type === "jdbc") {
+    // 自定义驱动也走HiveServer2协议。只在明确选择Trino时覆盖默认方言。
+    return kyuubiJdbcUsesTrino(connection.connection_string?.trim() ?? "", connection.url_params);
+  }
+  if (connection?.db_type !== "kyuubi") return false;
+  // hive-go ignores a stale JDBC URL for a structured host.
+  const jdbcEngine = connection.host?.trim() ? undefined : kyuubiEngineSetting(connection.connection_string);
+  const engine = kyuubiEngineSetting(connection.url_params) ?? jdbcEngine ?? connection.database_info?.compatibilityMode?.trim().toLowerCase();
+  return engine === "trino";
+}
+
+export function connectionUsesTreeSchemaMode(connection?: JdbcDialectConnection): boolean {
+  return isKyuubiTrinoConnection(connection) || (usesTreeSchemaMode(effectiveDatabaseTypeForConnection(connection)) && !connectionUsesDatabaseObjectTreeMode(connection));
+}
+
 export function connectionShouldDiscoverJdbcSchemas(connection?: JdbcDialectConnection): boolean {
   // GBase 8s exposes owner schemas only when the current database can use them
   // in DML; non-ANSI databases fall back to the flat table tree.
@@ -346,6 +437,7 @@ export function sqlServerQualifiesSqlWithTabSchema(connection?: JdbcDialectConne
 }
 
 export function connectionQueryExecutionSchema(connection: JdbcDialectConnection | undefined, database: string | undefined, schema: string | undefined, dataMode: boolean): string | undefined {
+  if (isKyuubiTrinoConnection(connection)) return schema || undefined;
   if (connectionUsesSchemaExecutionContext(connection)) return schema || database || undefined;
   if (dataMode || connectionUsesDatabaseObjectTreeMode(connection)) return undefined;
   if (schema) return schema;
@@ -379,7 +471,7 @@ export function connectionObjectTreeQuerySchema(connection: JdbcDialectConnectio
   // file) would otherwise send the database name and match no objects at all, so
   // sidebar locate silently did nothing (issue #7648). The blank schema is the
   // established "resolve it on the backend" value used by the completion paths.
-  if (!schema && databaseNameIsNotASchema(type)) return "";
+  if (!schema && (databaseNameIsNotASchema(type) || isKyuubiTrinoConnection(connection))) return "";
   return schema || database;
 }
 
@@ -402,12 +494,12 @@ export function objectListSchemaForConnection(connection: JdbcDialectConnection 
  * Metadata schema for query paths that treat the database name as the schema when a
  * connection exposes no schema level (MySQL, HBase, and the other flat engines).
  * Cloud Spanner is the exception: its database is a resource path, so the blank
- * GoogleSQL schema has to be sent instead of the path. Behavior for every other
- * database type is exactly `schema || database`.
+ * GoogleSQL schema has to be sent instead of the path. Kyuubi Trino also
+ * keeps catalogs separate from schema names.
  */
 export function connectionDatabaseMetadataSchema(connection: JdbcDialectConnection | undefined, database: string, schema?: string): string {
   if (schema) return schema;
-  return effectiveDatabaseTypeForConnection(connection) === "spanner" ? "" : database;
+  return effectiveDatabaseTypeForConnection(connection) === "spanner" || isKyuubiTrinoConnection(connection) ? "" : database;
 }
 
 export function metadataSchemaForConnection(connection: JdbcDialectConnection | undefined, database: string, schema?: string): string {
@@ -426,7 +518,7 @@ export function connectionObjectTreeNodeSchema(connection: JdbcDialectConnection
   if (type === "sqlite") return schema || database;
   if (type === "spanner") return spannerObjectTreeSchema(schema);
   if (!type) return schema;
-  if (!schema && databaseNameIsNotASchema(type)) return undefined;
+  if (!schema && (databaseNameIsNotASchema(type) || isKyuubiTrinoConnection(connection))) return undefined;
   return isSchemaAware(type) ? schema || database : undefined;
 }
 
@@ -448,6 +540,7 @@ export function codeMirrorSqlDialectForConnection(connection?: JdbcDialectConnec
   const kingbaseType = kingbaseSqlDatabaseType(connection);
   if (kingbaseType) return kingbaseType;
   const databaseType = effectiveDatabaseTypeForConnection(connection);
+  if (databaseType === "jdbc" && connection && usesJtdsSyntax(connection) && !inferJdbcDialect(connection)) return "sqlserver";
   if (databaseType === "kingbase") return "postgres";
   if (databaseType === "clickhouse") return "clickhouse";
   return codeMirrorSqlDialect(databaseType);
@@ -481,7 +574,7 @@ function isJdbcAseProfile(connection?: JdbcDialectConnection): boolean {
 }
 
 function isGbase8sProfile(driverProfile?: string): boolean {
-  return driverProfile === "gbase8s";
+  return driverProfile?.trim().toLowerCase() === "gbase8s";
 }
 
 function externalConfigRecord(value: unknown): Record<string, unknown> {

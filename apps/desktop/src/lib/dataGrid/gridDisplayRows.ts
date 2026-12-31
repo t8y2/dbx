@@ -1,4 +1,4 @@
-import { buildOrderedGridRows, naturalGridInserts, type GridNewRowMeta } from "./gridNewRowPlacement";
+import { gridInserts, type GridNewRowMeta } from "./gridNewRowPlacement";
 import { matchesRowStatusFilter, type RowStatusFilter } from "./gridRowStatus";
 
 export type DisplayRowRef = { id: number; displayIndex: number; sourceIndex: number; isNew: false } | { id: number; displayIndex: number; newIndex: number; isNew: true } | { id: number; displayIndex: number; isNew: false; isDraft: true };
@@ -39,18 +39,14 @@ export function createGridRowModel({ source, newRowMeta, newRowCount, filter, st
   let order = source;
   let appended = showPending ? newRowCount : 0;
   const placed = appended > 0 && newRowMeta.some((meta) => meta?.placement);
-  const inserts = placed && typeof source === "number" && filter === "all" ? naturalGridInserts(source, newRowMeta, newRowCount) : undefined;
-  if (placed && !inserts) {
-    // Resolve anchors before status filtering: even a hidden source row
-    // determines where its pending neighbours are placed.
-    const indexes = typeof source === "number" ? Array.from({ length: source }, (_, i) => i) : source;
-    const ids: number[] = [];
-    for (const entry of buildOrderedGridRows(indexes, newRowMeta, newRowCount)) {
-      if (entry.kind === "new") ids.push(-entry.newIndex - 1);
-      else if (visible(entry.sourceIndex)) ids.push(entry.sourceIndex);
-    }
-    order = ids;
+  const placement = placed ? gridInserts(source, newRowMeta, newRowCount) : undefined;
+  const inserts = typeof source === "number" && filter === "all" ? placement : undefined;
+  if (placement && !inserts) {
+    // Source rows cannot have "new" status. Only the active edit can survive.
+    order = filter === "new" ? placement.pendingIds(editingRowId) : placement.ids(filter === "all" ? undefined : visible);
     appended = 0;
+  } else if (filter === "new") {
+    order = editingRowId !== undefined && Number.isInteger(editingRowId) && editingRowId >= 0 && (typeof source === "number" ? editingRowId < source : source.includes(editingRowId)) ? [editingRowId] : 0;
   } else if (filter !== "all") {
     order = filterGridRowOrder(source, visible);
   }

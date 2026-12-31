@@ -100,6 +100,131 @@ fn dollar_quote_end(bytes: &[u8], start: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
+/// Keep the original SQL (including extension options and quoted paths). Only
+/// insert the access mode at a token boundary, never inside a string or comment.
+pub fn read_only_init_statement(sql: &str) -> Result<std::borrow::Cow<'_, str>, &'static str> {
+    use sqlparser::dialect::DuckDbDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    use std::borrow::Cow;
+
+    let mut tokens = Tokenizer::new(&DuckDbDialect, sql)
+        .tokenize_with_location()
+        .map_err(|_| "Cannot parse read-only DuckDB initialization SQL")?;
+    tokens.retain(|t| !matches!(t.token, Token::Whitespace(_)));
+    let keyword = |i: usize| match tokens.get(i).map(|t| &t.token) {
+        Some(Token::Word(w)) if w.quote_style.is_none() => w.value.to_ascii_uppercase(),
+        _ => String::new(),
+    };
+    if tokens.iter().any(|t| t.token == Token::SemiColon) {
+        return Err("Expected one DuckDB initialization statement");
+    }
+    match keyword(0).as_str() {
+        "ATTACH" => (),
+        "SET" | "RESET" | "LOAD" | "INSTALL" | "USE" | "SELECT" | "FROM" | "SHOW" | "DESCRIBE" | "DESC" => {
+            return Ok(Cow::Borrowed(sql))
+        }
+        // Match the safe metadata PRAGMAs in dbx-sql-core, excluding assignments.
+        "PRAGMA"
+            if matches!(
+                keyword(1).as_str(),
+                "TABLE_INFO"
+                    | "TABLE_XINFO"
+                    | "INDEX_LIST"
+                    | "INDEX_INFO"
+                    | "FOREIGN_KEY_LIST"
+                    | "DATABASE_LIST"
+                    | "COMPILE_OPTIONS"
+                    | "DATA_VERSION"
+            ) && matches!(tokens.get(2).map(|t| &t.token), None | Some(Token::LParen))
+                && !tokens.iter().any(|t| t.token == Token::Eq) =>
+        {
+            return Ok(Cow::Borrowed(sql))
+        }
+        "WITH" | "EXPLAIN" => {
+            // WITH can introduce DML and EXPLAIN ANALYZE executes its argument.
+            for i in 1..tokens.len() {
+                match keyword(i).as_str() {
+                    "REPLACE" | "INSERT" if tokens.get(i + 1).is_some_and(|t| t.token == Token::LParen) => (),
+                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "REPLACE" | "CREATE" | "DROP" | "ALTER" | "TRUNCATE"
+                    | "COPY" | "ATTACH" | "CALL" | "EXECUTE" | "INTO" => {
+                        return Err("Write operation in read-only DuckDB initialization query");
+                    }
+                    _ => (),
+                }
+            }
+            return Ok(Cow::Borrowed(sql));
+        }
+        "CREATE" => {
+            let kind = if keyword(1) == "OR" && keyword(2) == "REPLACE" { 3 } else { 1 };
+            match keyword(kind).as_str() {
+                "SECRET" => return Ok(Cow::Borrowed(sql)),
+                "TEMP" | "TEMPORARY" if matches!(keyword(kind + 1).as_str(), "TABLE" | "VIEW") => {
+                    return Ok(Cow::Borrowed(sql))
+                }
+                _ => return Err("Unsupported CREATE statement for a read-only DuckDB connection"),
+            }
+        }
+        _ => return Err("Unsupported initialization statement for a read-only DuckDB connection"),
+    }
+
+    let mut path = 1;
+    if keyword(path) == "DATABASE" {
+        path += 1;
+    }
+    if keyword(path) == "IF" && keyword(path + 1) == "NOT" && keyword(path + 2) == "EXISTS" {
+        path += 3;
+    }
+    if matches!(tokens.get(path).map(|t| &t.token), Some(Token::SingleQuotedString(p)) if p == ":memory:") {
+        return Ok(Cow::Borrowed(sql));
+    }
+    let Some(open) = tokens.iter().position(|t| t.token == Token::LParen) else {
+        // A trailing line comment must not swallow the option.
+        return Ok(Cow::Owned(format!("{sql}\n(READ_ONLY)")));
+    };
+    let mut explicit = false;
+    let mut depth = 1;
+    for i in open + 1..tokens.len() {
+        match tokens[i].token {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => (),
+        }
+        if depth != 1 || (i != open + 1 && tokens[i - 1].token != Token::Comma) {
+            continue;
+        }
+        match keyword(i).as_str() {
+            "READ_WRITE" => return Err("READ_WRITE conflicts with a read-only DuckDB connection"),
+            "READ_ONLY" => {
+                let end = if keyword(i + 1) == "TRUE" { i + 2 } else { i + 1 };
+                if !matches!(tokens.get(end).map(|t| &t.token), Some(Token::Comma | Token::RParen)) {
+                    return Err("Expected READ_ONLY or READ_ONLY TRUE on a read-only DuckDB connection");
+                }
+                explicit = true;
+            }
+            _ => (),
+        }
+    }
+    if explicit {
+        return Ok(Cow::Borrowed(sql));
+    }
+    let start = tokens[open].span.start;
+    let line = sql.split_inclusive('\n').take(start.line as usize - 1).map(str::len).sum::<usize>();
+    let offset = sql[line..]
+        .char_indices()
+        .nth(start.column as usize - 1)
+        .filter(|(_, ch)| *ch == '(')
+        .ok_or("Cannot locate DuckDB ATTACH options")?
+        .0;
+    let mut rewritten = sql.to_owned();
+    rewritten.insert_str(line + offset + 1, "READ_ONLY, ");
+    Ok(Cow::Owned(rewritten))
+}
+
 pub fn attached_name_from_attach_sql(sql: &str) -> Option<String> {
     let trimmed = strip_leading_comments(sql);
     let first_word = trimmed.split(|character: char| character.is_whitespace() || character == ';').next()?;
@@ -432,6 +557,56 @@ mod tests {
                 "SELECT $$a;b$$".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn read_only_init_preserves_literals_comments_and_options() {
+        let attach = r#"/* setup */ ATTACH 'a(''b).db' AS "档案" (TYPE sqlite, TOKEN 'READ_WRITE')"#;
+        assert_eq!(
+            read_only_init_statement(attach).unwrap(),
+            r#"/* setup */ ATTACH 'a(''b).db' AS "档案" (READ_ONLY, TYPE sqlite, TOKEN 'READ_WRITE')"#
+        );
+        assert_eq!(
+            read_only_init_statement("ATTACH 'x.db' (OPT f(x, READ_ONLY))").unwrap(),
+            "ATTACH 'x.db' (READ_ONLY, OPT f(x, READ_ONLY))"
+        );
+        assert_eq!(read_only_init_statement("ATTACH ' :memory: '").unwrap(), "ATTACH ' :memory: '\n(READ_ONLY)");
+        for sql in [
+            "ATTACH ':memory:' AS scratch",
+            "ATTACH 'x.db' (read_only)",
+            "SET x='ATTACH'",
+            "ATTACH 'x.db' (READ_ONLY TRUE)",
+        ] {
+            assert_eq!(read_only_init_statement(sql).unwrap(), sql);
+        }
+        for sql in ["ATTACH 'x.db' (READ_WRITE)", "ATTACH 'x.db' (READ_ONLY false)", "DELETE FROM t"] {
+            assert!(read_only_init_statement(sql).is_err());
+        }
+    }
+
+    #[test]
+    fn read_only_init_allows_metadata_queries_and_session_objects_but_rejects_writes() {
+        for sql in [
+            "PRAGMA database_list",
+            "PRAGMA table_info('items')",
+            "/* setup */ WITH src AS (SELECT 'DELETE' AS s) SELECT replace(s, 'a', 'b') FROM src",
+            "EXPLAIN SELECT 1",
+            "CREATE TEMP TABLE scratch AS SELECT 1",
+            "CREATE OR REPLACE TEMPORARY VIEW preview AS SELECT 1",
+        ] {
+            assert_eq!(read_only_init_statement(sql).unwrap(), sql);
+        }
+        for sql in [
+            "PRAGMA database_list = 1",
+            "PRAGMA enable_profiling",
+            "WITH src AS (SELECT 1) INSERT INTO items SELECT * FROM src",
+            "WITH src AS (SELECT 1) DELETE FROM items",
+            "EXPLAIN ANALYZE UPDATE items SET id = 1",
+            "CREATE TABLE items AS SELECT 1",
+            "CREATE OR REPLACE VIEW items AS SELECT 1",
+        ] {
+            assert!(read_only_init_statement(sql).is_err(), "{sql}");
+        }
     }
 
     #[test]

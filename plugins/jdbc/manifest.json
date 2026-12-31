@@ -1,7 +1,7 @@
 {
   "id": "jdbc",
   "name": "DBX JDBC Plugin",
-  "version": "0.1.60",
+  "version": "0.1.62",
   "protocol_version": 1,
   "capabilities": [
     {

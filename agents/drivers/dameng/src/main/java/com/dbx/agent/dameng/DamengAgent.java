@@ -1307,6 +1307,22 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return new CompletionAssistantResponse(candidates, incomplete, false);
     }
 
+    private static boolean completionDictionaryUnavailable(RuntimeException error, boolean columns) {
+        if (isDamengConnectionError(error) || isTimeoutError(error)) return false;
+        boolean denied = false;
+        if (error.getCause() instanceof SQLException sql) {
+            // 补全查询只读数据字典，达梦可能仅返回权限错误码而不带字典名。
+            for (Throwable cause : sql) {
+                if (!(cause instanceof SQLException candidate)) continue;
+                if (isConnectionError(candidate)) return false;
+                if (candidate.getErrorCode() == -5669) denied = true;
+            }
+            if (columns && isMissingColumnTypeFunction(sql)) return true;
+        }
+        return denied || isDamengMetadataDictionaryUnavailableError(error)
+            || (!columns && isDamengInvalidDatetimeMetadataError(error));
+    }
+
     private CompletionAssistantResponse completionAssistantTables(CompletionAssistantRequest request) {
         int limit = boundedCompletionLimit(request.getMax_results());
         boolean caseSensitive = request.getCase_sensitive();
@@ -1314,11 +1330,13 @@ public final class DamengAgent extends AbstractJdbcAgent {
         CompletionAssistantMatchMode matchMode = request.getMatch_mode();
         List<String> objectTypes = completionTableObjectTypes(request.getObject_kinds());
         String database = blankToNull(request.getDatabase());
+        String owner = normalizeSchema(request.getGlobal_search()
+            ? firstNonBlank(caseSensitive, request.getSchema(), request.getParent_schema())
+            : firstNonBlank(caseSensitive, request.getParent_schema(), request.getSchema()));
         try {
             if (request.getGlobal_search()) {
-                String preferredSchema = normalizeSchema(firstNonBlank(caseSensitive, request.getSchema(), request.getParent_schema()));
                 return queryCompletionTablesGlobal(
-                    preferredSchema,
+                    owner,
                     objectTypes,
                     mask,
                     matchMode,
@@ -1327,7 +1345,6 @@ public final class DamengAgent extends AbstractJdbcAgent {
                     database
                 );
             }
-            String owner = normalizeSchema(firstNonBlank(caseSensitive, request.getParent_schema(), request.getSchema()));
             if (owner.isEmpty()) {
                 return new CompletionAssistantResponse(List.of(), false, false);
             }
@@ -1371,7 +1388,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 database
             );
         } catch (RuntimeException error) {
-            if (isDamengMetadataDictionaryUnavailableError(error) || isDamengInvalidDatetimeMetadataError(error)) {
+            if (!completionDictionaryUnavailable(error, false)) throw error;
+            if (request.getGlobal_search()) {
                 return StandardJdbcMetadata.INSTANCE.completionAssistantSearch(
                     requireConnected(),
                     DM6_METADATA_PROFILE,
@@ -1379,7 +1397,27 @@ public final class DamengAgent extends AbstractJdbcAgent {
                     request
                 );
             }
-            throw error;
+            // JDBC 的模式名是匹配串，必须先核对当前模式，再按补全规则过滤和截断。
+            MetadataListConstraints constraints = new MetadataListConstraints(null, null, null, objectTypes);
+            List<TableInfo> tables = executeJdbcMetadataTables(owner, constraints, true);
+            // 会话当前模式已经是实际名称，只有显式传入的非精确标识符可以再按大写查找。
+            if (tables.isEmpty() && !caseSensitive && firstNonBlank(request.getParent_schema(), request.getSchema()) != null) {
+                String upperOwner = owner.toUpperCase(Locale.ROOT);
+                if (!upperOwner.equals(owner)) {
+                    owner = upperOwner;
+                    tables = executeJdbcMetadataTables(owner, constraints, true);
+                }
+            }
+            List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+            for (TableInfo table : tables) {
+                if (!matchesCompletionMask(table.getName(), mask, matchMode, caseSensitive)) continue;
+                if (candidates.size() == limit) return new CompletionAssistantResponse(candidates, true, false);
+                CompletionAssistantCandidateKind kind = "TABLE".equals(table.getTable_type())
+                    ? CompletionAssistantCandidateKind.TABLE : CompletionAssistantCandidateKind.VIEW;
+                candidates.add(new CompletionAssistantCandidate(table.getName(), kind, database, owner,
+                    null, null, table.getComment(), table.getTable_type()));
+            }
+            return new CompletionAssistantResponse(candidates, false, false);
         }
     }
 
@@ -1556,15 +1594,38 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 database
             );
         } catch (RuntimeException error) {
-            if (isDamengMetadataDictionaryUnavailableError(error)) {
-                return StandardJdbcMetadata.INSTANCE.completionAssistantSearch(
-                    requireConnected(),
-                    DM6_METADATA_PROFILE,
-                    getConfiguredDatabase(),
-                    request
-                );
+            if (!completionDictionaryUnavailable(error, true)) throw error;
+            String rowOwner = owner;
+            String rowTable = parentName;
+            List<ColumnInfo> columns = unchecked(() -> columnsFromJdbcMetadata(owner, parentName, Set.of(), Set.of()));
+            if (columns.isEmpty() && !caseSensitive) {
+                String upperOwner = firstNonBlank(request.getParent_schema(), request.getSchema()) == null
+                    ? owner : owner.toUpperCase(Locale.ROOT);
+                String upperTable = parentName.toUpperCase(Locale.ROOT);
+                if (!upperOwner.equals(owner) || !upperTable.equals(parentName)) {
+                    columns = unchecked(() -> columnsFromJdbcMetadata(upperOwner, upperTable, Set.of(), Set.of()));
+                    rowOwner = upperOwner;
+                    rowTable = upperTable;
+                }
+                if (columns.isEmpty()) {
+                    String[] resolved = resolveUniqueJdbcCompletionColumnTarget(owner, upperOwner, parentName);
+                    if (resolved != null
+                        && (!resolved[0].equals(owner) || !resolved[1].equals(parentName))
+                        && (!resolved[0].equals(upperOwner) || !resolved[1].equals(upperTable))) {
+                        columns = unchecked(() -> columnsFromJdbcMetadata(resolved[0], resolved[1], Set.of(), Set.of()));
+                        rowOwner = resolved[0];
+                        rowTable = resolved[1];
+                    }
+                }
             }
-            throw error;
+            List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+            for (ColumnInfo column : columns) {
+                if (!matchesCompletionMask(column.getName(), mask, matchMode, caseSensitive)) continue;
+                if (candidates.size() == limit) return new CompletionAssistantResponse(candidates, true, false);
+                candidates.add(new CompletionAssistantCandidate(column.getName(), CompletionAssistantCandidateKind.COLUMN,
+                    database, rowOwner, rowOwner, rowTable, column.getComment(), column.getData_type()));
+            }
+            return new CompletionAssistantResponse(candidates, false, false);
         }
     }
 
@@ -1645,6 +1706,26 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             return new CompletionAssistantResponse(candidates, incomplete, false);
         });
+    }
+
+    private String[] resolveUniqueJdbcCompletionColumnTarget(String owner, String upperOwner, String table) {
+        List<String> owners = owner.equals(upperOwner) ? List.of(owner) : List.of(owner, upperOwner);
+        String[] match = null;
+        for (String candidateOwner : owners) {
+            List<String> matches = executeJdbcMetadataTables(candidateOwner, MetadataListConstraints.NONE, true).stream()
+                .map(TableInfo::getName)
+                .filter(table::equalsIgnoreCase)
+                .distinct()
+                .limit(2)
+                .toList();
+            if (matches.size() > 1 || (match != null && !matches.isEmpty())) {
+                return null;
+            }
+            if (!matches.isEmpty()) {
+                match = new String[] { candidateOwner, matches.getFirst() };
+            }
+        }
+        return match;
     }
 
     private String[] resolveUniqueCaseInsensitiveColumnTarget(String owner, String table) {

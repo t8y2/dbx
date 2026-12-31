@@ -14778,6 +14778,8 @@ export default withEnglishFallback({
     messageList: "ข้อความ",
     loadMessages: "โหลดข้อความ",
     loading: "กำลังโหลด...",
+    rabbitmqPeekHint: "การดูตัวอย่างจะดึงข้อความและขอให้นำกลับเข้าคิว เมื่อโหลดใหม่อาจเห็นข้อความเดิม ตัวเลขแสดงลำดับในการดูตัวอย่างครั้งนี้เท่านั้น",
+    rabbitmqRedelivered: "ส่งซ้ำ",
     peekDefaultHint: "หากไม่มีพาร์ติชัน จะอ่านทุกพาร์ติชันจากจุดแรกสุด",
     count: "จำนวน",
     advancedFilter: "ขั้นสูง (พาร์ติชัน / Offset)",

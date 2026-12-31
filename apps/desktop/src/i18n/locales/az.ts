@@ -11291,6 +11291,8 @@ export default withEnglishFallback({
     messageList: "Mesajlar",
     loadMessages: "Mesajları yüklə",
     loading: "Yüklənir...",
+    rabbitmqPeekHint: "Önbaxış mesajları alır və yenidən növbəyə qoyulmasını tələb edir. Yenidən yüklədikdə eyni mesaj görünə bilər. Nömrələr yalnız bu önbaxışdakı ardıcıllığı göstərir.",
+    rabbitmqRedelivered: "Yenidən çatdırılıb",
     peekDefaultHint: "Bölmə göstərilmədikdə bütün bölmələri ən əvvəldən oxuyur.",
     count: "Say",
     advancedFilter: "Əlavə (bölmə / sürüşmə)",

@@ -12138,6 +12138,8 @@ export default withEnglishFallback({
     messageList: "Pesan",
     loadMessages: "Muat pesan",
     loading: "Memuat...",
+    rabbitmqPeekHint: "Pratinjau mengambil pesan dan meminta agar pesan dikembalikan ke antrean. Pesan yang sama dapat muncul saat dimuat ulang. Nomor hanya menunjukkan urutan dalam pratinjau ini.",
+    rabbitmqRedelivered: "Dikirim ulang",
     peekDefaultHint: "Tanpa partisi, membaca semua partisi dari yang paling awal.",
     count: "Jumlah",
     advancedFilter: "Lanjutan (partisi / offset)",

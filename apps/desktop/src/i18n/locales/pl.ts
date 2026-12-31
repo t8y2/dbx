@@ -12199,6 +12199,8 @@ export default withEnglishFallback({
     messageList: "Komunikaty",
     loadMessages: "Wczytaj wiadomości",
     loading: "Wczytywanie...",
+    rabbitmqPeekHint: "Podgląd pobiera wiadomości i żąda ich ponownego umieszczenia w kolejce. Po odświeżeniu ta sama wiadomość może pojawić się ponownie. Numery wskazują kolejność tylko w tym podglądzie.",
+    rabbitmqRedelivered: "Dostarczono ponownie",
     peekDefaultHint: "Bez podania partycji odczytuje wszystkie partycje od najwcześniejszej.",
     count: "Liczba",
     advancedFilter: "Zaawansowane (partycja / offset)",

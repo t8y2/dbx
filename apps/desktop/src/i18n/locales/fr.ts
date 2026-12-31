@@ -13490,6 +13490,8 @@ export default withEnglishFallback({
     messageList: "Messages",
     loadMessages: "Charger les messages",
     loading: "Chargement...",
+    rabbitmqPeekHint: "L’aperçu récupère les messages et demande leur remise en file. Un même message peut réapparaître après actualisation. Les numéros indiquent uniquement l’ordre de cet aperçu.",
+    rabbitmqRedelivered: "Remis à nouveau",
     peekDefaultHint: "Sans partition, lit toutes les partitions depuis le début.",
     count: "Nombre",
     advancedFilter: "Avancé (partition / offset)",

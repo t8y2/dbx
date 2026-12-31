@@ -12910,6 +12910,8 @@ export default withEnglishFallback({
     messageList: "메시지",
     loadMessages: "메시지 불러오기",
     loading: "불러오는 중...",
+    rabbitmqPeekHint: "미리보기는 메시지를 가져온 후 큐에 다시 넣도록 요청합니다. 새로 고치면 같은 메시지가 다시 표시될 수 있습니다. 번호는 이번 미리보기 순서만 나타냅니다.",
+    rabbitmqRedelivered: "재전송됨",
     peekDefaultHint: "파티션 없이 처음부터 모든 파티션을 읽습니다.",
     count: "개수",
     advancedFilter: "고급 (파티션 / 오프셋)",

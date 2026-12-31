@@ -13170,6 +13170,8 @@ export default withEnglishFallback({
     messageList: "訊息清單",
     loadMessages: "載入訊息",
     loading: "載入中...",
+    rabbitmqPeekHint: "預覽會取出訊息並要求重新入列，重新載入時可能看到同一則訊息。序號僅表示本次預覽順序。",
+    rabbitmqRedelivered: "再次投遞",
     peekDefaultHint: "未指定分區時讀取全部分區，從各分區 earliest 起。",
     count: "數量",
     advancedFilter: "進階篩選（分區 / Offset）",

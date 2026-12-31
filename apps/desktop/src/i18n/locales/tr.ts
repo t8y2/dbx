@@ -11196,6 +11196,8 @@ export default withEnglishFallback({
     messageList: "Mesajlar",
     loadMessages: "Mesajları yükle",
     loading: "Yükleniyor...",
+    rabbitmqPeekHint: "Önizleme iletileri alır ve yeniden kuyruğa eklenmelerini ister. Yenilediğinizde aynı ileti tekrar görünebilir. Numaralar yalnızca bu önizlemedeki sırayı gösterir.",
+    rabbitmqRedelivered: "Yeniden teslim edildi",
     peekDefaultHint: "Bölüm belirtilmezse tüm bölümler en baştan okunur.",
     count: "Sayı",
     advancedFilter: "Gelişmiş (bölüm / konum)",

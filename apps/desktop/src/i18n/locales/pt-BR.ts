@@ -13603,6 +13603,8 @@ export default withEnglishFallback({
     messageList: "Mensagens",
     loadMessages: "Carregar mensagens",
     loading: "Carregando...",
+    rabbitmqPeekHint: "A prévia busca mensagens e solicita o retorno delas à fila. A mesma mensagem pode reaparecer ao recarregar. Os números indicam apenas a ordem nesta prévia.",
+    rabbitmqRedelivered: "Entregue novamente",
     peekDefaultHint: "Sem partição definida, lê todas as partições desde Earliest.",
     count: "Quantidade",
     advancedFilter: "Avançado (partição / offset)",

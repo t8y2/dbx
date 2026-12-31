@@ -13629,6 +13629,8 @@ export default withEnglishFallback({
     messageList: "メッセージ一覧",
     loadMessages: "メッセージを読み込む",
     loading: "読み込み中...",
+    rabbitmqPeekHint: "プレビューはメッセージを取得して再キューを要求します。再読み込みすると同じメッセージが表示されることがあります。番号は今回の表示順を示します。",
+    rabbitmqRedelivered: "再配信",
     peekDefaultHint: "パーティション未指定時は、全パーティションから最も古い位置で読み取ります。",
     count: "件数",
     advancedFilter: "詳細（パーティション / オフセット）",

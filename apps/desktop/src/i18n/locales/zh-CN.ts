@@ -14255,6 +14255,8 @@ export default withEnglishFallback({
     messageList: "消息列表",
     loadMessages: "加载消息",
     loading: "加载中...",
+    rabbitmqPeekHint: "预览会取出消息并请求重新入队，重复加载可能看到同一条消息。序号只表示本次预览顺序。",
+    rabbitmqRedelivered: "再次投递",
     peekDefaultHint: "未指定分区时读取全部区，从各区 earliest 起。",
     count: "数量",
     decodePayload: "解码",

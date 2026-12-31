@@ -13204,6 +13204,8 @@ export default withEnglishFallback({
     messageList: "Messaggi",
     loadMessages: "Carica messaggi",
     loading: "Caricamento in corso...",
+    rabbitmqPeekHint: "L’anteprima preleva i messaggi e ne richiede il reinserimento in coda. Ricaricando potresti vedere lo stesso messaggio. I numeri indicano solo l’ordine in questa anteprima.",
+    rabbitmqRedelivered: "Riconsegnato",
     peekDefaultHint: "Senza partizione, legge tutte le partizioni dall'inizio (earliest).",
     count: "Quantità",
     advancedFilter: "Avanzate (partizione / offset)",

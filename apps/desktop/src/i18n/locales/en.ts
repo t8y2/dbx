@@ -14303,6 +14303,8 @@ export default {
     messageList: "Messages",
     loadMessages: "Load messages",
     loading: "Loading...",
+    rabbitmqPeekHint: "Preview fetches messages and requests requeueing. Reloading may show the same message again. Numbers indicate the order in this preview only.",
+    rabbitmqRedelivered: "Redelivered",
     peekDefaultHint: "Without a partition, reads all partitions from earliest.",
     count: "Count",
     decodePayload: "Decode",

@@ -7636,7 +7636,11 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const pendingSidebar = ref(new Map<string, string[]>());
   const workspaceSidebarExpansion = computed(() => workspaceSidebarSnapshot(treeNodes.value, pendingSidebar.value));
+  const restoringSidebar = new WeakSet<string[]>();
+  const activeWorkspaceLoads = new Set<() => void>();
   function stageWorkspaceSidebar(snapshot: unknown) {
+    for (const cancel of activeWorkspaceLoads) cancel();
+    activeWorkspaceLoads.clear();
     pendingSidebar.value = pendingWorkspaceSidebar(snapshot);
   }
 
@@ -7650,15 +7654,22 @@ export const useConnectionStore = defineStore("connection", () => {
     // The first click can paint cached children while the same click's connection
     // attempt is still in flight. Reuse its refresh and never trigger another connect.
     const refresh = cachedRootRefreshes.get(id);
-    if (refresh && !(await refresh)) return;
-    if (!node.isExpanded || !connectedIds.value.has(id) || findConnectionNode(id) !== node || pendingSidebar.value.get(id) !== pending || activeTreeLoadSearchFilter()) return;
-    pendingSidebar.value.delete(id);
-    const epoch = treeNodeLoads.observe(node.id);
-    const current = () => epoch.isCurrent() && connectedIds.value.has(id) && !!node.isExpanded && !activeTreeLoadSearchFilter() && findConnectionNode(id) === node;
+    if (restoringSidebar.has(pending)) return;
+    restoringSidebar.add(pending);
+    // Replacing the pending map also invalidates work already below the root.
+    const workspace = pendingSidebar.value;
+    const ownsPath = () => workspace === pendingSidebar.value && workspace.get(id) === pending && !!node.isExpanded && !activeTreeLoadSearchFilter() && findConnectionNode(id) === node;
     try {
-      await restoreExpandedChildren(node, new Set(pending), { connectedOnly: true }, current);
+      if (refresh && !(await refresh)) return;
+      const epoch = treeNodeLoads.observe(node.id);
+      const current = () => ownsPath() && epoch.isCurrent() && connectedIds.value.has(id);
+      if (!current()) return;
+      await restoreExpandedChildren(node, new Set(pending), { connectedOnly: true }, current, true);
+      if (current()) workspace.delete(id);
     } catch (error) {
-      if (current()) recordMetadataLoadError(id, error);
+      if (ownsPath()) recordMetadataLoadError(id, error);
+    } finally {
+      restoringSidebar.delete(pending);
     }
   }
 
@@ -7776,15 +7787,46 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function restoreExpandedChildren(node: TreeNode, expandedIds: Set<string>, options?: LoadTreeOptions, isCurrent: () => boolean = () => true) {
+  async function restoreExpandedChildren(node: TreeNode, expandedIds: Set<string>, options?: LoadTreeOptions, isCurrent: () => boolean = () => true, workspace = false) {
     if (!isCurrent()) return;
     if (!node.children) return;
     for (const child of node.children) {
       if (!isCurrent()) return;
       if (!expandedIds.has(child.id)) continue;
-      await loadTreeNodeChildren(child, options);
+      if (workspace) {
+        // Cancel only the load owned by this restore. A later manual click
+        // has a newer generation and must keep its response and spinner.
+        let epoch: ReturnType<typeof treeNodeLoads.observe> | undefined;
+        let cancelled = false;
+        const cancel = () => {
+          cancelled = true;
+          if (!epoch?.isCurrent() || !child.isLoading) return;
+          treeNodeLoads.cancel(child.id);
+          child.isLoading = false;
+        };
+        // A metadata coordinator can defer begin() until after this turn.
+        const stop = watch(
+          () => child.isLoading,
+          (loading) => {
+            if (!loading || epoch) return;
+            epoch = treeNodeLoads.observe(child.id);
+            if (cancelled) cancel();
+          },
+          { flush: "sync" },
+        );
+        activeWorkspaceLoads.add(cancel);
+        try {
+          await loadTreeNodeChildren(child, options);
+        } finally {
+          stop();
+          activeWorkspaceLoads.delete(cancel);
+        }
+        if (!isCurrent()) return;
+        // These containers have prebuilt children and only toggle locally.
+        if (["package", "saved-sql-root", "saved-sql-folder", "type-attributes", "type-methods", "tablespace", "group-datafiles", "table-vgroup"].includes(child.type)) child.isExpanded = true;
+      } else await loadTreeNodeChildren(child, options);
       if (!isCurrent()) return;
-      await restoreExpandedChildren(child, expandedIds, options, isCurrent);
+      await restoreExpandedChildren(child, expandedIds, options, isCurrent, workspace);
     }
   }
 

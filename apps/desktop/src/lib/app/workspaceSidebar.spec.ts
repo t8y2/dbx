@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { TreeNode } from "@/types/database";
-import { pendingWorkspaceSidebar, workspaceSidebarSnapshot } from "./workspaceSidebar";
+import { pendingWorkspaceSidebar, workspaceSidebarSnapshot, shouldRestoreWorkspaceSidebar } from "./workspaceSidebar";
 
 it("saves only expanded branches and keeps pending branches until their own connection is opened", () => {
   const node: TreeNode = {
@@ -24,4 +24,10 @@ it("saves only expanded branches and keeps pending branches until their own conn
   expect(workspaceSidebarSnapshot(tree, waiting)).toEqual(snapshot);
   expect(pendingWorkspaceSidebar([null, ["wrong"], ["c", [false, "db"]]]).get("c")).toEqual(["db"]);
   expect(pendingWorkspaceSidebar(undefined).size).toBe(0);
+});
+
+it("does not restore expansion when desktop tab restore is disabled", () => {
+  expect(shouldRestoreWorkspaceSidebar(false, "none")).toBe(false);
+  expect(shouldRestoreWorkspaceSidebar(false, "pinned")).toBe(true);
+  expect(shouldRestoreWorkspaceSidebar(true, "none")).toBe(true);
 });

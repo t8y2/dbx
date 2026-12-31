@@ -72,3 +72,42 @@ it("keeps a cached connection collapsed when the user closes it during the refre
   expect(node.isExpanded).toBe(false);
   expect(listSchemaInfos).not.toHaveBeenCalled();
 });
+
+it("keeps failed paths for retry and consumes them only after success", async () => {
+  const { store, node, finish, restore } = await cachedOpen();
+  listSchemaInfos.mockRejectedValueOnce(new Error("permission denied"));
+  finish();
+  await restore;
+  expect(store.workspaceSidebarExpansion).toEqual([["c", ["c:db"]]]);
+  await store.restoreWorkspaceSidebar(node);
+  expect(listSchemaInfos).toHaveBeenCalledTimes(2);
+  const db = node.children!.find((child) => child.id === "c:db")!;
+  expect(db.isExpanded).toBe(true);
+  db.isExpanded = false;
+  expect(store.workspaceSidebarExpansion).toEqual([]);
+});
+it("discards a child lookup that finishes after workspace replacement", async () => {
+  const { store, node, finish, restore } = await cachedOpen();
+  const later = Promise.withResolvers<unknown>();
+  listSchemaInfos.mockReturnValueOnce(later.promise);
+  finish();
+  await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledOnce());
+  const db = node.children!.find((child) => child.id === "c:db")!;
+  store.stageWorkspaceSidebar([["c", ["c:other"]]]);
+  later.resolve([{ name: "public", comment: null }]);
+  await restore;
+  expect(store.workspaceSidebarExpansion).toEqual([["c", ["c:other"]]]);
+  expect(db.isExpanded).not.toBe(true);
+  expect(db.isLoading).not.toBe(true);
+});
+it("expands local descendants without issuing another metadata query", async () => {
+  const { store, node, finish, restore } = await cachedOpen();
+  store.stageWorkspaceSidebar([["c", ["scripts", "folder"]]]);
+  finish();
+  await restore;
+  node.children = [{ id: "scripts", type: "saved-sql-root", connectionId: "c", label: "scripts", children: [{ id: "folder", type: "saved-sql-folder", label: "folder" }] }];
+  await store.restoreWorkspaceSidebar(node);
+  expect(node.children[0]!.isExpanded).toBe(true);
+  expect(node.children[0]!.children![0]!.isExpanded).toBe(true);
+  expect(listSchemaInfos).not.toHaveBeenCalled();
+});

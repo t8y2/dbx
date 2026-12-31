@@ -72,6 +72,7 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
+import { shouldRestoreWorkspaceSidebar } from "@/lib/app/workspaceSidebar";
 import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
@@ -2590,7 +2591,7 @@ export const useQueryStore = defineStore("query", () => {
     const saved = ownSaved ?? (isDetachedTabWindow() ? null : await api.loadOpenTabsState().catch(() => null));
     if (saved?.tabs && Array.isArray(saved.tabs)) {
       const restoreWorkspace = !!ownSaved && isDetachedTabWindow();
-      if (ownSaved?.sidebarExpansion && (restoreWorkspace || useSettingsStore().editorSettings.openTabsRestoreMode !== "none")) {
+      if (ownSaved?.sidebarExpansion && shouldRestoreWorkspaceSidebar(restoreWorkspace, useSettingsStore().editorSettings.openTabsRestoreMode)) {
         useConnectionStore().stageWorkspaceSidebar(ownSaved.sidebarExpansion);
       }
       const restored = restoreSavedTabsFromPayload(saved, { ...options, restoreWorkspace });

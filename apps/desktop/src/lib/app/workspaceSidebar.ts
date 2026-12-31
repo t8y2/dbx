@@ -1,3 +1,4 @@
+import type { OpenTabsRestoreMode } from "@/stores/settingsStore";
 import type { TreeNode } from "@/types/database";
 
 export type WorkspaceSidebar = Array<[string, string[]]>;
@@ -40,4 +41,8 @@ export function pendingWorkspaceSidebar(snapshot: unknown): Map<string, string[]
     }
   }
   return paths;
+}
+
+export function shouldRestoreWorkspaceSidebar(detachedWorkspace: boolean, mode: OpenTabsRestoreMode) {
+  return detachedWorkspace || mode !== "none";
 }

@@ -1150,7 +1150,7 @@ async fn execute_execute_query_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> Result<(String, Option<QueryResult>), String> {
-    execute_execute_query_with_result_inner(
+    Box::pin(execute_execute_query_with_result_inner(
         tool_call,
         state,
         connection_id,
@@ -1159,7 +1159,7 @@ async fn execute_execute_query_with_result(
         db_type,
         sql_permissions,
         None,
-    )
+    ))
     .await
 }
 
@@ -1384,7 +1384,8 @@ async fn execute_query_tool_with_snapshot_limit_inner(
     // Same database-tool lock as `execute_tool_scoped`: agent loops may share
     // one physical connection, so only one database tool future runs at a time.
     let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
-    match execute_execute_query_with_result_inner(
+    // 由快照查询持有执行状态，避免工具路由和取消分支在小线程栈上重复保留大对象。
+    match Box::pin(execute_execute_query_with_result_inner(
         tool_call,
         state,
         connection_id,
@@ -1393,7 +1394,7 @@ async fn execute_query_tool_with_snapshot_limit_inner(
         db_type,
         sql_permissions,
         snapshot_row_limit,
-    )
+    ))
     .await
     {
         Ok((content, result)) => (

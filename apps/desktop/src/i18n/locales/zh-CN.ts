@@ -2621,6 +2621,8 @@ export default withEnglishFallback({
     readOnlyExplanation: "只读模式：直接阻止当前连接的写操作，需要临时解锁后才能写入。",
     doltShowSystemTables: "显示 Dolt 内置表",
     doltShowSystemTablesHint: "在当前连接的表列表中显示 Dolt 内置的版本控制表。",
+    showSqliteSystemTables: "显示系统表",
+    showSqliteSystemTablesHint: "在当前连接中显示 SQLite 系统表。仅可修改 sqlite_sequence 中现有记录的 seq，值必须是 64 位整数。",
     showSystemSchemas: "显示系统 Schema",
     showSystemSchemasHint: "为当前连接在侧边栏和 Schema 选择器中显示内置/元数据 Schema。",
     showSystemDatabases: "显示系统库",

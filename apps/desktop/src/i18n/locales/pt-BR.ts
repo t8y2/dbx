@@ -2292,6 +2292,8 @@ export default withEnglishFallback({
     rocketmqSecretKey: "Secret Key",
     rocketmqAclAuth: "ACL",
     jdbcMissingRuntimeDependencyHint: "O driver JDBC atual está sem dependências de execução. Por favor, instale-o usando as coordenadas Maven no 'Gerenciamento de Drivers' ou importe o driver e todos os JARs de dependência de uma só vez.",
+    showSqliteSystemTables: "Mostrar tabelas do sistema",
+    showSqliteSystemTablesHint: "Mostra as tabelas de sistema do SQLite nesta conexão. Só é possível editar seq nas linhas existentes de sqlite_sequence com um inteiro de 64 bits.",
     showSystemSchemas: "Mostrar Schema do sistema",
     showSystemSchemasHint: "Exibir Schemas de sistema/metadados integrados na barra lateral e no seletor de Schema para a conexão atual.",
     showSystemDatabases: "Mostrar bancos de dados do sistema",

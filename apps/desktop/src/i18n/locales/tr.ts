@@ -1773,6 +1773,8 @@ export default withEnglishFallback({
     readOnlyHint: "Tüm yazma işlemlerini engelle (INSERT, UPDATE, DELETE vb.)",
     doltShowSystemTables: "Dolt Sistem Tablolarını Göster",
     doltShowSystemTablesHint: "Bu bağlantı için Dolt'un yerleşik sürüm denetimi tablolarını tablo listelerinde göster.",
+    showSqliteSystemTables: "Sistem tablolarını göster",
+    showSqliteSystemTablesHint: "Bu bağlantının SQLite sistem tablolarını gösterir. Yalnızca sqlite_sequence tablosundaki mevcut satırların seq alanı 64 bitlik tam sayı olarak düzenlenebilir.",
     showSystemSchemas: "Sistem Şemalarını Göster",
     showSystemSchemasHint: "Bu bağlantı için yerleşik ve meta veri şemalarını kenar çubuğunda ve şema seçicilerinde göster.",
     showSystemDatabases: "Sistem veritabanlarını göster",

@@ -2203,6 +2203,8 @@ export default withEnglishFallback({
     readOnly: "읽기 전용",
     readOnlyHint: "모든 쓰기 작업 차단 (INSERT, UPDATE, DELETE 등)",
     readOnlyExplanation: "읽기 전용 모드는 이 연결의 쓰기 작업을 직접 차단합니다. 데이터를 변경하려면 일시적으로 쓰기 잠금을 해제해야 합니다.",
+    showSqliteSystemTables: "시스템 테이블 표시",
+    showSqliteSystemTablesHint: "이 연결의 SQLite 시스템 테이블을 표시합니다. 기존 sqlite_sequence 행의 seq만 64비트 정수로 편집할 수 있습니다.",
     showSystemSchemas: "시스템 스키마 표시",
     showSystemSchemasHint: "이 연결의 사이드바와 스키마 선택기에 내장 및 메타데이터 스키마를 표시합니다.",
     showSystemDatabases: "시스템 데이터베이스 표시",

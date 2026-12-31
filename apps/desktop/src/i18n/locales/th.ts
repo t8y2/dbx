@@ -2449,6 +2449,8 @@ export default withEnglishFallback({
     readOnlyHint: "บล็อกการดำเนินการเขียนทั้งหมด (INSERT, UPDATE, DELETE ฯลฯ)",
     doltShowSystemTables: "แสดง System Table ของ Dolt",
     doltShowSystemTablesHint: "แสดง Table ควบคุมเวอร์ชันในตัวของ Dolt ในรายการตารางสำหรับการเชื่อมต่อนี้",
+    showSqliteSystemTables: "แสดงตารางระบบ",
+    showSqliteSystemTablesHint: "แสดงตารางระบบ SQLite ของการเชื่อมต่อนี้ แก้ไขได้เฉพาะค่า seq ของแถวที่มีอยู่ใน sqlite_sequence โดยใช้จำนวนเต็ม 64 บิต",
     showSystemSchemas: "แสดง System Schema",
     showSystemSchemasHint: "แสดง Schema ในตัวและ Schema เมทาดาทาในแถบด้านข้างและตัวเลือก Schema สำหรับการเชื่อมต่อนี้",
     showSystemDatabases: "แสดงฐานข้อมูล System",

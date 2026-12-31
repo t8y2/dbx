@@ -2196,6 +2196,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (packageTreeDbType && (packageTreeMode === "A" || packageTreeMode === "O" || packageTreeMode === "ORA" || packageTreeMode === "ORACLE")) {
       scopedVersion = `${scopedVersion}-a-packages-v1`;
     }
+    if (config?.db_type === "sqlite" && config.show_system_schemas) scopedVersion += "-sqlite-system-tables";
     if (oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(config))) scopedVersion += "-oracle-trigger-exact-v1";
     return ownerAwareMetadataCacheVersion(config, scopedVersion, schema);
   }

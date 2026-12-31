@@ -2198,6 +2198,8 @@ export default withEnglishFallback({
     readOnlyExplanation: "Le mode lecture seule bloque directement les écritures sur cette connexion. Vous devez déverrouiller temporairement les écritures avant de modifier des données.",
     doltShowSystemTables: "Afficher les tables système Dolt",
     doltShowSystemTablesHint: "Afficher les tables de gestion de versions intégrées de Dolt dans les listes de tables de cette connexion.",
+    showSqliteSystemTables: "Afficher les tables système",
+    showSqliteSystemTablesHint: "Afficher les tables système SQLite de cette connexion. Seul le champ seq des lignes existantes de sqlite_sequence est modifiable (entier sur 64 bits).",
     showSystemSchemas: "Afficher les schémas système",
     showSystemSchemasHint: "Afficher les schémas intégrés et de métadonnées dans la barre latérale et les sélecteurs de schéma de cette connexion.",
     showDatabaseLinks: "Afficher les liens de base de données",

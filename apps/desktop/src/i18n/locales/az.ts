@@ -1774,6 +1774,8 @@ export default withEnglishFallback({
     readOnlyHint: "Bütün yazma əməliyyatlarını blokla (INSERT, UPDATE, DELETE və s.)",
     doltShowSystemTables: "Dolt sistem cədvəllərini göstər",
     doltShowSystemTablesHint: "Bu əlaqənin cədvəl siyahılarında Dolt-un daxili versiya idarəetmə cədvəllərini göstər.",
+    showSqliteSystemTables: "Sistem cədvəllərini göstər",
+    showSqliteSystemTablesHint: "Bu bağlantının SQLite sistem cədvəllərini göstərir. Yalnız sqlite_sequence cədvəlinin mövcud sətirlərindəki seq sahəsi 64 bitlik tam ədədlə dəyişdirilə bilər.",
     showSystemSchemas: "Sistem sxemlərini göstər",
     showSystemSchemasHint: "Bu əlaqə üçün yan paneldə və sxem seçicilərində daxili və metaməlumat sxemlərini göstər.",
     showSystemDatabases: "Sistem verilənlər bazalarını göstər",

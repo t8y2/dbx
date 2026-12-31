@@ -2204,6 +2204,8 @@ export default withEnglishFallback({
     jdbcMissingRuntimeDependencyHint: "目前 JDBC 驅動缺少執行依賴。請在「驅動管理」中使用 Maven 座標安裝，或一次匯入驅動及全部依賴 JAR。",
     doltShowSystemTables: "顯示 Dolt 內建資料表",
     doltShowSystemTablesHint: "在目前連線的資料表清單中顯示 Dolt 內建的版本控制資料表。",
+    showSqliteSystemTables: "顯示系統資料表",
+    showSqliteSystemTablesHint: "顯示目前連線的 SQLite 系統資料表。僅可編輯 sqlite_sequence 中現有記錄的 seq，值必須為 64 位元整數。",
     showSystemSchemas: "顯示系統 Schema",
     showSystemSchemasHint: "為目前連線在側邊欄和 Schema 選擇器中顯示內建/中繼資料 Schema。",
     showSystemDatabases: "顯示系統庫",

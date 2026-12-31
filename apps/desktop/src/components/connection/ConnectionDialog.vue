@@ -4675,8 +4675,8 @@ const canChooseVisibleSchemas = computed(() => isSchemaAware(form.value.db_type)
 // (information_schema, performance_schema, mysql, sys) are databases, so the
 // same `show_system_schemas` flag drives the database list instead.
 const showSystemObjectsSettingVisible = computed(() => supportsShowSystemObjectsSetting(form.value.db_type));
-const showSystemObjectsSettingLabelKey = computed(() => (isSchemaAware(form.value.db_type) ? "connection.showSystemSchemas" : "connection.showSystemDatabases"));
-const showSystemObjectsSettingHintKey = computed(() => (isSchemaAware(form.value.db_type) ? "connection.showSystemSchemasHint" : "connection.showSystemDatabasesHint"));
+const showSystemObjectsSettingLabelKey = computed(() => (form.value.db_type === "sqlite" ? "connection.showSqliteSystemTables" : isSchemaAware(form.value.db_type) ? "connection.showSystemSchemas" : "connection.showSystemDatabases"));
+const showSystemObjectsSettingHintKey = computed(() => (form.value.db_type === "sqlite" ? "connection.showSqliteSystemTablesHint" : isSchemaAware(form.value.db_type) ? "connection.showSystemSchemasHint" : "connection.showSystemDatabasesHint"));
 
 const visibleSchemasDatabaseKey = computed(() => form.value.database || "");
 const hasVisibleSchemaFilter = computed(() => {
@@ -11735,7 +11735,7 @@ function openExternalUrl(url: string) {
                   </div>
                 </section>
                 <section
-                  v-if="supportsDoltSystemTables || isSchemaAware(form.db_type) || supportsOracleDatabaseLinks(form.db_type) || sidebarVisibilitySettings.length > 0 || supportsAutomaticTableLoading || form.db_type === 'redis'"
+                  v-if="supportsDoltSystemTables || showSystemObjectsSettingVisible || supportsOracleDatabaseLinks(form.db_type) || sidebarVisibilitySettings.length > 0 || supportsAutomaticTableLoading || form.db_type === 'redis'"
                   class="connection-advanced-section grid content-start gap-4 rounded-lg border p-4"
                 >
                   <h3 class="text-base font-bold">{{ t("connection.advancedObjectBrowsing") }}</h3>

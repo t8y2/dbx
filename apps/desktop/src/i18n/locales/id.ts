@@ -2032,6 +2032,8 @@ export default withEnglishFallback({
     readOnlyHint: "Blokir semua operasi tulis (INSERT, UPDATE, DELETE, dll.)",
     doltShowSystemTables: "Tampilkan Tabel Sistem Dolt",
     doltShowSystemTablesHint: "Tampilkan tabel version-control bawaan Dolt di daftar tabel untuk koneksi ini.",
+    showSqliteSystemTables: "Tampilkan tabel sistem",
+    showSqliteSystemTablesHint: "Menampilkan tabel sistem SQLite untuk koneksi ini. Hanya seq pada baris sqlite_sequence yang sudah ada yang dapat diubah dengan bilangan bulat 64-bit.",
     showSystemSchemas: "Tampilkan Skema Sistem",
     showSystemSchemasHint: "Tampilkan skema bawaan dan metadata di bilah sisi dan pemilih skema untuk koneksi ini.",
     showSystemDatabases: "Tampilkan database sistem",

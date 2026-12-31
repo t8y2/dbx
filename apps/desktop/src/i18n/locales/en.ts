@@ -2688,6 +2688,8 @@ export default {
     readOnlyExplanation: "Read-only mode directly blocks writes on this connection. You must temporarily unlock writes before changing data.",
     doltShowSystemTables: "Show Dolt System Tables",
     doltShowSystemTablesHint: "Show Dolt's built-in version-control tables in table lists for this connection.",
+    showSqliteSystemTables: "Show system tables",
+    showSqliteSystemTablesHint: "Show SQLite system tables for this connection. Only seq in existing sqlite_sequence rows can be edited. Use a 64-bit integer.",
     showSystemSchemas: "Show System Schemas",
     showSystemSchemasHint: "Show built-in and metadata schemas in the sidebar and schema pickers for this connection.",
     showSystemDatabases: "Show System Databases",

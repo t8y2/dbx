@@ -2067,6 +2067,8 @@ export default withEnglishFallback({
     readOnlyHint: "Blokuj wszystkie operacje zapisu (INSERT, UPDATE, DELETE itd.)",
     doltShowSystemTables: "Pokaż tabele systemowe Dolt",
     doltShowSystemTablesHint: "Wyświetl wbudowane tabele kontroli wersji Dolt na listach tabel tego połączenia.",
+    showSqliteSystemTables: "Pokaż tabele systemowe",
+    showSqliteSystemTablesHint: "Pokazuje tabele systemowe SQLite dla tego połączenia. Można edytować tylko pole seq w istniejących wierszach sqlite_sequence, podając 64-bitową liczbę całkowitą.",
     showSystemSchemas: "Pokaż schematy systemowe",
     showSystemSchemasHint: "Wyświetl schematy systemowe i metadane w panelu bocznym oraz selektorach schematów tego połączenia.",
     showSystemDatabases: "Pokaż systemowe bazy danych",

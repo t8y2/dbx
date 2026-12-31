@@ -252,6 +252,24 @@ impl MessageQueueAdmin for RabbitMqAdmin {
         self.call_ok("mq_create_topic", params).await
     }
 
+    async fn create_queue(
+        &self,
+        topic: &TopicRef,
+        durable: bool,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        require_specific_vhost(&topic.namespace)?;
+        let params = with_virtual_host(
+            serde_json::json!({
+                "name": queue_name(topic),
+                "durable": durable,
+                "configs": arguments,
+            }),
+            &topic.namespace,
+        );
+        self.call_ok("mq_create_topic", params).await
+    }
+
     async fn delete_topic(&self, topic: &TopicRef, _force: bool) -> Result<(), String> {
         require_specific_vhost(&topic.namespace)?;
         let params = with_virtual_host(serde_json::json!({ "name": queue_name(topic) }), &topic.namespace);
@@ -819,7 +837,8 @@ fn agent_page_metadata(result: &serde_json::Value, request: &MqListPageRequest) 
     Some(AgentPageMetadata { page, page_size, total_count, has_more })
 }
 
-fn paginate_topic_infos(mut topics: Vec<TopicInfo>, request: &MqListPageRequest) -> MqListPage<TopicInfo> {
+/// Filter, sort and page a complete queue listing locally.
+pub fn paginate_topic_infos(mut topics: Vec<TopicInfo>, request: &MqListPageRequest) -> MqListPage<TopicInfo> {
     let search = request.search.as_deref().map(str::trim).unwrap_or_default().to_lowercase();
     if !search.is_empty() {
         topics.retain(|topic| {
@@ -1610,6 +1629,53 @@ for line in sys.stdin:
             assert_eq!(actual["routingKey"], "orders.created");
             assert_eq!(actual["virtual_host"], "orders-vhost");
         }
+    }
+
+    #[tokio::test]
+    async fn create_queue_forwards_arguments_with_their_json_types() {
+        let directory = tempfile::tempdir().expect("create fake RabbitMQ agent directory");
+        let script = directory.path().join("agent.py");
+        let calls = directory.path().join("calls.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "mq_create_topic":
+        with open(sys.argv[1], "a") as calls:
+            calls.write(json.dumps(request["params"]) + "\n")
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}), flush=True)
+"#,
+        )
+        .expect("write fake RabbitMQ agent");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+        let config = rabbitmq_config(serde_json::json!({ "addresses": "broker:5672" }), MqAuth::None, false);
+        let admin = RabbitMqAdmin::new(config, launch).await.expect("connect fake RabbitMQ agent");
+        let arguments = serde_json::json!({
+            "x-queue-type": "quorum", "x-message-ttl": 60000, "x-single-active-consumer": true
+        });
+        let mut topic = TopicRef {
+            tenant: "_rabbitmq".into(),
+            namespace: "orders-vhost".into(),
+            topic: "orders".into(),
+            ..Default::default()
+        };
+        admin.create_queue(&topic, false, arguments.as_object().unwrap().clone()).await.expect("create queue");
+        let recorded = std::fs::read_to_string(&calls).expect("read agent calls");
+        let actual: serde_json::Value = serde_json::from_str(recorded.trim()).unwrap();
+        assert_eq!(
+            actual,
+            serde_json::json!({
+                "name": "orders", "durable": false, "configs": arguments, "virtual_host": "orders-vhost"
+            })
+        );
+        topic.namespace = "*".into();
+        assert!(admin.create_queue(&topic, true, Default::default()).await.is_err());
     }
 
     fn rabbitmq_config(extra: serde_json::Value, auth: MqAuth, tls_skip_verify: bool) -> MqAdminConfig {

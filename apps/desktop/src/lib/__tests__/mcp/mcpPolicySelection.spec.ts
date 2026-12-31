@@ -129,6 +129,38 @@ describe("MCP tool permission selection", () => {
     expect(withoutExplain).toContain("dbx_query");
     expect(toggleMcpAllowedToolName(["dbx_query"], "dbx_explain_query", true)).toEqual(["dbx_query", "dbx_explain_query"]);
   });
+
+  it("exposes all 20 RabbitMQ topology and monitoring tools with settings labels", () => {
+    const expectedRabbitmqOptions = [
+      ["dbx_rabbitmq_list_vhosts", "settings.mcpToolRabbitmqListVhosts"],
+      ["dbx_rabbitmq_list_queues", "settings.mcpToolRabbitmqListQueues"],
+      ["dbx_rabbitmq_get_queue", "settings.mcpToolRabbitmqGetQueue"],
+      ["dbx_rabbitmq_list_exchanges", "settings.mcpToolRabbitmqListExchanges"],
+      ["dbx_rabbitmq_list_bindings", "settings.mcpToolRabbitmqListBindings"],
+      ["dbx_rabbitmq_list_policies", "settings.mcpToolRabbitmqListPolicies"],
+      ["dbx_rabbitmq_create_queue", "settings.mcpToolRabbitmqCreateQueue"],
+      ["dbx_rabbitmq_create_exchange", "settings.mcpToolRabbitmqCreateExchange"],
+      ["dbx_rabbitmq_bind", "settings.mcpToolRabbitmqBind"],
+      ["dbx_rabbitmq_unbind", "settings.mcpToolRabbitmqUnbind"],
+      ["dbx_rabbitmq_purge_queue", "settings.mcpToolRabbitmqPurgeQueue"],
+      ["dbx_rabbitmq_delete_queue", "settings.mcpToolRabbitmqDeleteQueue"],
+      ["dbx_rabbitmq_delete_exchange", "settings.mcpToolRabbitmqDeleteExchange"],
+      ["dbx_rabbitmq_set_policy", "settings.mcpToolRabbitmqSetPolicy"],
+      ["dbx_rabbitmq_delete_policy", "settings.mcpToolRabbitmqDeletePolicy"],
+      ["dbx_rabbitmq_get_overview", "settings.mcpToolRabbitmqGetOverview"],
+      ["dbx_rabbitmq_list_nodes", "settings.mcpToolRabbitmqListNodes"],
+      ["dbx_rabbitmq_list_consumers", "settings.mcpToolRabbitmqListConsumers"],
+      ["dbx_rabbitmq_list_connections", "settings.mcpToolRabbitmqListConnections"],
+      ["dbx_rabbitmq_list_channels", "settings.mcpToolRabbitmqListChannels"],
+    ];
+
+    expect(MCP_TOOL_OPTIONS.filter((tool) => tool.name.startsWith("dbx_rabbitmq_")).map((tool) => [tool.name, tool.labelKey])).toEqual(expectedRabbitmqOptions);
+
+    const withoutPurge = toggleMcpAllowedToolName(null, "dbx_rabbitmq_purge_queue", false);
+    expect(withoutPurge).not.toContain("dbx_rabbitmq_purge_queue");
+    expect(withoutPurge).toContain("dbx_rabbitmq_list_queues");
+    expect(toggleMcpAllowedToolName(["dbx_rabbitmq_list_queues"], "dbx_rabbitmq_get_overview", true)).toEqual(["dbx_rabbitmq_list_queues", "dbx_rabbitmq_get_overview"]);
+  });
 });
 
 describe("MCP policy settings state", () => {

@@ -69,6 +69,7 @@ const NO_SCOPE: &[&str] = &[];
 const DATABASE_SCOPE: &[&str] = &["database"];
 const REDIS_SCOPE: &[&str] = &["dbIndex"];
 const MQ_SCOPE: &[&str] = &["topic", "queue"];
+const RABBITMQ_SCOPE: &[&str] = &["queue"];
 const SALESFORCE_SCOPE: &[&str] = &["org"];
 const NACOS_SCOPE: &[&str] = &["namespace"];
 
@@ -79,6 +80,8 @@ pub const TOOLSETS: &[McpToolsetDescriptor] = &[
     McpToolsetDescriptor { id: "sql.schema", provider: "builtin:sql", scope_kinds: DATABASE_SCOPE },
     McpToolsetDescriptor { id: "redis", provider: "builtin:redis", scope_kinds: REDIS_SCOPE },
     McpToolsetDescriptor { id: "mq", provider: "builtin:mq", scope_kinds: MQ_SCOPE },
+    McpToolsetDescriptor { id: "rabbitmq.topology", provider: "builtin:mq", scope_kinds: RABBITMQ_SCOPE },
+    McpToolsetDescriptor { id: "rabbitmq.monitoring", provider: "builtin:mq", scope_kinds: RABBITMQ_SCOPE },
     McpToolsetDescriptor { id: "salesforce", provider: "builtin:salesforce", scope_kinds: SALESFORCE_SCOPE },
     McpToolsetDescriptor { id: "nacos.config", provider: "builtin:nacos", scope_kinds: NACOS_SCOPE },
     McpToolsetDescriptor { id: "nacos.service", provider: "builtin:nacos", scope_kinds: NACOS_SCOPE },
@@ -129,6 +132,9 @@ const TABLE_METADATA: McpCoverage = McpCoverage::Capability {
 /// Product providers (design §5): one product, one connection type.
 const NACOS: McpCoverage = McpCoverage::Types(&[DatabaseType::Nacos]);
 const CONSUL: McpCoverage = McpCoverage::Types(&[DatabaseType::Consul]);
+/// Other message queues share the connection type; the MCP server narrows
+/// these tools to RabbitMQ connections when it lists and runs them.
+const RABBITMQ: McpCoverage = McpCoverage::Types(&[DatabaseType::MessageQueue]);
 
 /// Fixed-session transactions only run on native MySQL
 /// (`transaction_connection_supported` in `dbx-mcp`).
@@ -206,6 +212,26 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     classified("dbx_execute_redis_command", "redis", McpCoverage::Types(&[DatabaseType::Redis])),
     classified("dbx_peek_messages", "mq", McpCoverage::Types(&[DatabaseType::MessageQueue])),
     tool("dbx_send_message", "mq", Write, McpCoverage::Types(&[DatabaseType::MessageQueue])),
+    tool("dbx_rabbitmq_list_vhosts", "rabbitmq.topology", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_queues", "rabbitmq.topology", Read, RABBITMQ),
+    tool("dbx_rabbitmq_get_queue", "rabbitmq.topology", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_exchanges", "rabbitmq.topology", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_bindings", "rabbitmq.topology", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_policies", "rabbitmq.topology", Read, RABBITMQ),
+    tool("dbx_rabbitmq_create_queue", "rabbitmq.topology", Write, RABBITMQ),
+    tool("dbx_rabbitmq_create_exchange", "rabbitmq.topology", Write, RABBITMQ),
+    tool("dbx_rabbitmq_bind", "rabbitmq.topology", Write, RABBITMQ),
+    tool("dbx_rabbitmq_unbind", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_purge_queue", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_delete_queue", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_delete_exchange", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_set_policy", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_delete_policy", "rabbitmq.topology", Full, RABBITMQ),
+    tool("dbx_rabbitmq_get_overview", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_nodes", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_consumers", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_connections", "rabbitmq.monitoring", Read, RABBITMQ),
+    tool("dbx_rabbitmq_list_channels", "rabbitmq.monitoring", Read, RABBITMQ),
     tool("dbx_salesforce_current_user", "salesforce", Read, McpCoverage::Types(&[DatabaseType::Salesforce])),
     // Preparing a write does not send it yet, but it is part of the DML
     // capability and is therefore gated by the same write ceiling as apply.
@@ -644,9 +670,43 @@ mod tests {
         };
         assert_eq!(scope_kinds("redis"), serde_json::json!(["dbIndex"]));
         assert_eq!(scope_kinds("mq"), serde_json::json!(["topic", "queue"]));
+        for id in ["rabbitmq.topology", "rabbitmq.monitoring"] {
+            assert_eq!(scope_kinds(id), serde_json::json!(["queue"]));
+            let toolset = TOOLSETS.iter().find(|toolset| toolset.id == id).unwrap();
+            assert_eq!(toolset.provider, "builtin:mq");
+        }
         assert_eq!(scope_kinds("nacos.config"), serde_json::json!(["namespace"]));
         assert_eq!(scope_kinds("consul.kv"), serde_json::json!([]));
         assert_eq!(scope_kinds("plugin.router"), serde_json::json!([]));
+    }
+
+    #[test]
+    fn rabbitmq_tools_declare_their_levels() {
+        let names = |toolset: &str, access: McpAccessLevel| {
+            TOOLS
+                .iter()
+                .filter(|tool| tool.toolset == toolset && tool.access == access)
+                .map(|tool| {
+                    assert_eq!(tool.access_mode, McpAccessMode::Static);
+                    assert_eq!(tool.coverage.database_types(), vec![DatabaseType::MessageQueue]);
+                    tool.name.strip_prefix("dbx_rabbitmq_").unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names("rabbitmq.topology", Read),
+            ["list_vhosts", "list_queues", "get_queue", "list_exchanges", "list_bindings", "list_policies"]
+        );
+        assert_eq!(names("rabbitmq.topology", Write), ["create_queue", "create_exchange", "bind"]);
+        assert_eq!(
+            names("rabbitmq.topology", Full),
+            ["unbind", "purge_queue", "delete_queue", "delete_exchange", "set_policy", "delete_policy"]
+        );
+        assert_eq!(
+            names("rabbitmq.monitoring", Read),
+            ["get_overview", "list_nodes", "list_consumers", "list_connections", "list_channels"]
+        );
+        assert_eq!(TOOLS.iter().filter(|tool| tool.toolset.starts_with("rabbitmq.")).count(), 20);
     }
 
     #[test]

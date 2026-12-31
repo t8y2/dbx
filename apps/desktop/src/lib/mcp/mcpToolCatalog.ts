@@ -19,7 +19,7 @@ export const MCP_CAPABILITY_CATEGORIES = [
   { id: "database", toolsetIds: ["sql.query", "sql.session", "sql.schema", "redis"] },
   { id: "nacos", toolsetIds: ["nacos.config", "nacos.service"] },
   { id: "consul", toolsetIds: ["consul.kv", "consul.service"] },
-  { id: "mq", toolsetIds: ["mq"] },
+  { id: "mq", toolsetIds: ["mq", "rabbitmq.topology", "rabbitmq.monitoring"] },
   { id: "salesforce", toolsetIds: ["salesforce"] },
   { id: "dbx", toolsetIds: ["core.discovery", "workbench", "admin.connections", "plugin.router"] },
 ] as const;

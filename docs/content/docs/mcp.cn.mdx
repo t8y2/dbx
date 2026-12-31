@@ -206,9 +206,9 @@ DBX MCP 当前提供以下工具（具体可用工具取决于构建功能及权
 | `dbx_execute_and_show` | 执行查询并在 DBX 中展示结果 |
 
 
-### Nacos 与 Consul 工具级别
+### Nacos、Consul 与 RabbitMQ 工具级别
 
-Nacos 和 Consul 按产品提供工具集。客户端工具列表会按连接类型覆盖、工具开关和权限筛选；每次调用仍会根据目标连接及其子范围重新校验可见范围和生效权限，工具出现在列表中不代表任意目标都可调用。
+Nacos、Consul 和 RabbitMQ 按产品提供工具集。客户端工具列表会按连接类型覆盖、工具开关和权限筛选；每次调用仍会根据目标连接及其子范围重新校验可见范围和生效权限，工具出现在列表中不代表任意目标都可调用。
 
 | 工具 | 级别 | 说明 |
 | --- | --- | --- |
@@ -234,12 +234,41 @@ Nacos 和 Consul 按产品提供工具集。客户端工具列表会按连接类
 | `dbx_consul_list_nodes` | 只读 | 列出目录节点 |
 | `dbx_consul_service_health` | 只读 | 查看服务实例及健康检查 |
 | `dbx_consul_set_maintenance` | 读写 | 设置或取消 Consul Agent 服务维护模式 |
+| `dbx_rabbitmq_list_vhosts` | 只读 | （`rabbitmq.topology`）列出当前连接对 MCP 可见的 RabbitMQ 虚拟主机 |
+| `dbx_rabbitmq_list_queues` | 只读 | （`rabbitmq.topology`）按 vhost 列出队列（传 `*` 可跨全部 vhost 列举），并受队列权限规则过滤 |
+| `dbx_rabbitmq_get_queue` | 只读 | （`rabbitmq.topology`）读取指定 RabbitMQ 队列的详情 |
+| `dbx_rabbitmq_list_exchanges` | 只读 | （`rabbitmq.topology`）按 vhost 列出交换机（传 `*` 可跨全部 vhost 列举） |
+| `dbx_rabbitmq_list_bindings` | 只读 | （`rabbitmq.topology`）按 vhost 列出绑定关系（传 `*` 可跨全部 vhost 列举） |
+| `dbx_rabbitmq_list_policies` | 只读 | （`rabbitmq.topology`）按 vhost 列出策略（传 `*` 可跨全部 vhost 列举） |
+| `dbx_rabbitmq_create_queue` | 读写 | （`rabbitmq.topology`）创建一个 RabbitMQ 队列 |
+| `dbx_rabbitmq_create_exchange` | 读写 | （`rabbitmq.topology`）创建一个 RabbitMQ 交换机 |
+| `dbx_rabbitmq_bind` | 读写 | （`rabbitmq.topology`）将队列或交换机绑定到源交换机 |
+| `dbx_rabbitmq_unbind` | 高危 | （`rabbitmq.topology`）解除交换机与队列或交换机之间的绑定 |
+| `dbx_rabbitmq_purge_queue` | 高危 | （`rabbitmq.topology`）清空队列中的就绪消息 |
+| `dbx_rabbitmq_delete_queue` | 高危 | （`rabbitmq.topology`）删除一个 RabbitMQ 队列 |
+| `dbx_rabbitmq_delete_exchange` | 高危 | （`rabbitmq.topology`）删除一个 RabbitMQ 交换机 |
+| `dbx_rabbitmq_set_policy` | 高危 | （`rabbitmq.topology`）创建或更新一条 RabbitMQ 策略 |
+| `dbx_rabbitmq_delete_policy` | 高危 | （`rabbitmq.topology`）删除一条 RabbitMQ 策略 |
+| `dbx_rabbitmq_get_overview` | 只读 | （`rabbitmq.monitoring`）读取 RabbitMQ 集群概览与消息速率 |
+| `dbx_rabbitmq_list_nodes` | 只读 | （`rabbitmq.monitoring`）列出 RabbitMQ 集群节点 |
+| `dbx_rabbitmq_list_consumers` | 只读 | （`rabbitmq.monitoring`）列出指定队列的消费者 |
+| `dbx_rabbitmq_list_connections` | 只读 | （`rabbitmq.monitoring`）按 vhost 列出客户端连接（传 `*` 可跨全部 vhost 列举） |
+| `dbx_rabbitmq_list_channels` | 只读 | （`rabbitmq.monitoring`）按 vhost 列出通道（传 `*` 可跨全部 vhost 列举） |
 
 Nacos 的子范围是 **命名空间**。在 **权限管理** 的访问控制树展开 Nacos 连接，选择“全部命名空间”“指定命名空间”或“不开放任何命名空间”；`dbx_nacos_list_namespaces` 也只返回可见命名空间。Consul 连接本身已经绑定一个 datacenter，当前不再在树中拆分 datacenter，也没有 KV 前缀子范围设置。
 
 Nacos 公共命名空间在权限规则中使用 `public`；连接默认命名空间为空时，省略参数或传入空字符串都会按同一个公共命名空间判断权限。
 
 Nacos 的用户、角色、命名空间增删改等管理工具，以及 Consul 的 ACL、Intentions 等管理工具默认不开放。快照恢复、Raft/集群成员变更、License 写入和其他无法可靠判定风险的集群操作不会作为 MCP 工具提供。
+
+RabbitMQ（`rabbitmq.topology`、`rabbitmq.monitoring`）补充说明：
+
+- `vhost` 默认使用连接配置的虚拟主机；
+- `"*"` 仅在列表类工具中用于跨所有虚拟主机列举；
+- 队列级权限规则适用于队列工具，并会过滤队列列表；
+- 清空队列（`dbx_rabbitmq_purge_queue`）仅移除就绪（ready）消息；
+- 用户、权限和虚拟主机（vhost）管理操作不对外暴露；
+- Web / Docker MCP 后端不提供这些 RabbitMQ 产品工具。
 
 `dbx_list_connections` 和 `dbx://connections` 会返回已保存的连接备注，不受侧边栏显示开关影响。可访问该连接的 MCP 客户端也能看到备注，请勿在备注中保存密码或其他敏感信息。
 

@@ -206,9 +206,9 @@ DBX MCP provides the following tools (availability depends on build features and
 | `dbx_execute_and_show` | Execute a query and display the result in DBX |
 
 
-### Nacos and Consul tool levels
+### Nacos, Consul and RabbitMQ tool levels
 
-Nacos and Consul expose product-specific toolsets. The client tool list is filtered by connection-type coverage, enabled tools, and permissions. Each call still rechecks visibility and effective permissions for the target connection and sub-scope; a listed tool is not authorized for every target.
+Nacos, Consul, and RabbitMQ expose product-specific toolsets. The client tool list is filtered by connection-type coverage, enabled tools, and permissions. Each call still rechecks visibility and effective permissions for the target connection and sub-scope; a listed tool is not authorized for every target.
 
 | Tool | Level | Description |
 | --- | --- | --- |
@@ -234,12 +234,41 @@ Nacos and Consul expose product-specific toolsets. The client tool list is filte
 | `dbx_consul_list_nodes` | Read | List catalog nodes |
 | `dbx_consul_service_health` | Read | Read service instances and health checks |
 | `dbx_consul_set_maintenance` | Write | Put a Consul Agent service into or out of maintenance mode |
+| `dbx_rabbitmq_list_vhosts` | Read | (`rabbitmq.topology`) List RabbitMQ virtual hosts visible to MCP |
+| `dbx_rabbitmq_list_queues` | Read | (`rabbitmq.topology`) List queues in a vhost (or `*` across all vhosts), filtered by queue permission rules |
+| `dbx_rabbitmq_get_queue` | Read | (`rabbitmq.topology`) Read details for one RabbitMQ queue |
+| `dbx_rabbitmq_list_exchanges` | Read | (`rabbitmq.topology`) List exchanges in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_list_bindings` | Read | (`rabbitmq.topology`) List bindings in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_list_policies` | Read | (`rabbitmq.topology`) List policies in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_create_queue` | Write | (`rabbitmq.topology`) Create a RabbitMQ queue |
+| `dbx_rabbitmq_create_exchange` | Write | (`rabbitmq.topology`) Create a RabbitMQ exchange |
+| `dbx_rabbitmq_bind` | Write | (`rabbitmq.topology`) Bind a queue or exchange to a source exchange |
+| `dbx_rabbitmq_unbind` | Full | (`rabbitmq.topology`) Remove a binding between an exchange and a queue or exchange |
+| `dbx_rabbitmq_purge_queue` | Full | (`rabbitmq.topology`) Purge ready messages from a queue |
+| `dbx_rabbitmq_delete_queue` | Full | (`rabbitmq.topology`) Delete a RabbitMQ queue |
+| `dbx_rabbitmq_delete_exchange` | Full | (`rabbitmq.topology`) Delete a RabbitMQ exchange |
+| `dbx_rabbitmq_set_policy` | Full | (`rabbitmq.topology`) Create or update a RabbitMQ policy |
+| `dbx_rabbitmq_delete_policy` | Full | (`rabbitmq.topology`) Delete a RabbitMQ policy |
+| `dbx_rabbitmq_get_overview` | Read | (`rabbitmq.monitoring`) Read RabbitMQ cluster overview and message rates |
+| `dbx_rabbitmq_list_nodes` | Read | (`rabbitmq.monitoring`) List RabbitMQ cluster nodes |
+| `dbx_rabbitmq_list_consumers` | Read | (`rabbitmq.monitoring`) List the consumers of one queue |
+| `dbx_rabbitmq_list_connections` | Read | (`rabbitmq.monitoring`) List client connections in a vhost (or `*` across all vhosts) |
+| `dbx_rabbitmq_list_channels` | Read | (`rabbitmq.monitoring`) List channels in a vhost (or `*` across all vhosts) |
 
 Nacos uses **namespace** as its sub-scope. In the access-control tree under **Permission management**, expand a Nacos connection and choose all namespaces, selected namespaces, or no namespaces. `dbx_nacos_list_namespaces` also returns only namespaces that are visible to MCP. A Consul connection is already bound to one datacenter, so the tree does not split datacenters and currently has no KV-prefix sub-scope.
 
 The public Nacos namespace uses `public` in permission rules; an omitted or empty namespace resolves to the same public scope when the connection default is empty.
 
 Nacos user, role, and namespace administration, and Consul ACL and Intentions administration, are not exposed by default. Snapshot restore, Raft or cluster-member changes, License writes, and other cluster operations whose risk cannot be reliably classified are not provided as MCP tools.
+
+For RabbitMQ (`rabbitmq.topology` and `rabbitmq.monitoring`):
+
+- `vhost` defaults to the connection's configured virtual host when omitted.
+- `"*"` lists across all vhosts, on list tools only.
+- Queue-level permission rules apply to queue tools and filter queue listings.
+- `dbx_rabbitmq_purge_queue` removes only ready messages.
+- RabbitMQ user, permission, and vhost administration is not exposed.
+- The Web / Docker MCP backend does not serve these RabbitMQ product tools.
 
 `dbx_list_connections` and `dbx://connections` include saved connection notes regardless of the sidebar display setting. Notes are visible to MCP clients that can access the connection; do not store passwords or other secrets in notes.
 

@@ -1,0 +1,643 @@
+//! RabbitMQ management tools: request types, argument validation and result
+//! shaping. Authorization lives in `server.rs` (`run_rabbitmq_tool`) and the
+//! `dbx-core` dispatch in `products.rs`.
+
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::server::ConnectionSelector;
+
+const DEFAULT_LIMIT: u32 = 100;
+const MAX_LIMIT: u32 = 500;
+const ALL_VHOSTS: &str = "*";
+
+/// How an operation uses the virtual host argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VhostArg {
+    /// Broker-wide operation without a virtual host.
+    None,
+    /// Exactly one virtual host; blank means the connection default.
+    One(Option<String>),
+    /// Like `One`, but an explicit `*` lists every virtual host.
+    OneOrAll(Option<String>),
+}
+
+impl VhostArg {
+    /// The virtual host sent to the backend. The names `_rabbitmq` and
+    /// `_flat_mq` are DBX markers that would silently fall back to the default.
+    pub fn resolve(&self, configured: &str) -> Result<Option<String>, String> {
+        let (requested, allow_all) = match self {
+            Self::None => return Ok(None),
+            Self::One(requested) => (requested, false),
+            Self::OneOrAll(requested) => (requested, true),
+        };
+        let requested = requested.as_deref().map(str::trim).filter(|vhost| !vhost.is_empty());
+        let vhost = requested.unwrap_or(configured).trim();
+        match vhost {
+            ALL_VHOSTS if allow_all && requested.is_some() => {}
+            ALL_VHOSTS => return Err("vhost must name one virtual host; '*' is not allowed here.".into()),
+            "_rabbitmq" | "_flat_mq" => return Err(format!("vhost '{vhost}' is reserved.")),
+            _ => {}
+        }
+        Ok(Some(vhost.to_string()))
+    }
+}
+
+/// One validated tool call, before authorization.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RabbitMqCall {
+    pub vhost: VhostArg,
+    /// The queue whose sub-scope authorizes the call. `None` on a write means
+    /// the operation can affect any queue.
+    pub queue: Option<String>,
+    /// Row limit for listings the broker does not page.
+    pub limit: Option<usize>,
+    pub args: Value,
+}
+
+impl RabbitMqCall {
+    fn new(vhost: VhostArg, args: Value) -> Self {
+        Self { vhost, queue: None, limit: None, args }
+    }
+
+    fn for_queue(mut self, queue: String) -> Self {
+        self.queue = Some(queue);
+        self
+    }
+
+    fn limited(mut self, limit: Option<u32>) -> Result<Self, String> {
+        self.limit = Some(in_range("limit", limit)? as usize);
+        Ok(self)
+    }
+}
+
+/// A tool request that validates into a [`RabbitMqCall`].
+pub trait RabbitMqRequest {
+    fn selector(&self) -> &ConnectionSelector;
+    fn call(&self) -> Result<RabbitMqCall, String>;
+}
+
+fn required(field: &str, value: &str) -> Result<String, String> {
+    match value.trim() {
+        "" => Err(format!("{field} must not be blank.")),
+        value => Ok(value.to_string()),
+    }
+}
+
+fn optional(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn one_of<'a>(field: &str, value: &'a str, allowed: &[&str]) -> Result<&'a str, String> {
+    let value = value.trim();
+    if allowed.contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{field} must be one of: {}.", allowed.join(", ")))
+    }
+}
+
+fn in_range(field: &str, value: Option<u32>) -> Result<u32, String> {
+    let value = value.unwrap_or(DEFAULT_LIMIT);
+    if (1..=MAX_LIMIT).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{field} must be 1..{MAX_LIMIT}."))
+    }
+}
+
+/// `MqListPageRequest` JSON for the paged core listings.
+fn pagination(
+    page: Option<u32>,
+    page_size: Option<u32>,
+    search: &Option<String>,
+    sort: &str,
+    descending: bool,
+) -> Result<Value, String> {
+    let page = page.unwrap_or(1);
+    if page == 0 {
+        return Err("page must be at least 1.".into());
+    }
+    Ok(json!({
+        "page": page,
+        "pageSize": in_range("page_size", page_size)?,
+        "search": optional(search),
+        "sort": sort,
+        "sortDescending": descending,
+    }))
+}
+
+macro_rules! impl_selector {
+    () => {
+        fn selector(&self) -> &ConnectionSelector {
+            &self.selector
+        }
+    };
+}
+
+/// Broker-wide operations: list_vhosts, get_overview, list_nodes.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqBrokerRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+}
+
+impl RabbitMqRequest for RabbitMqBrokerRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        Ok(RabbitMqCall::new(VhostArg::None, json!({})))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqListQueuesRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Virtual host; omit for the connection's configured one, or * for all",
+        extend("type" = "string")
+    )]
+    pub vhost: Option<String>,
+    #[schemars(description = "One-based page (default 1)", extend("type" = "integer"))]
+    pub page: Option<u32>,
+    #[schemars(description = "Rows per page (default 100, max 500)", extend("type" = "integer"))]
+    pub page_size: Option<u32>,
+    #[schemars(description = "Only queues whose name contains this text", extend("type" = "string"))]
+    pub search: Option<String>,
+    #[schemars(
+        description = "Sort key (default name)",
+        extend("type" = "string", "enum" = ["name", "messages_ready"])
+    )]
+    pub sort: Option<String>,
+    #[schemars(description = "Sort descending (default false)", extend("type" = "boolean"))]
+    pub descending: Option<bool>,
+}
+
+impl RabbitMqRequest for RabbitMqListQueuesRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let sort = match one_of("sort", optional(&self.sort).unwrap_or("name"), &["name", "messages_ready"])? {
+            "messages_ready" => "messagesReady",
+            _ => "name",
+        };
+        let page = pagination(self.page, self.page_size, &self.search, sort, self.descending.unwrap_or(false))?;
+        Ok(RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), json!({ "pagination": page })))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqListExchangesRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Virtual host; omit for the connection's configured one, or * for all",
+        extend("type" = "string")
+    )]
+    pub vhost: Option<String>,
+    #[schemars(description = "One-based page (default 1)", extend("type" = "integer"))]
+    pub page: Option<u32>,
+    #[schemars(description = "Rows per page (default 100, max 500)", extend("type" = "integer"))]
+    pub page_size: Option<u32>,
+    #[schemars(description = "Only exchanges whose name contains this text", extend("type" = "string"))]
+    pub search: Option<String>,
+}
+
+impl RabbitMqRequest for RabbitMqListExchangesRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let page = pagination(self.page, self.page_size, &self.search, "name", false)?;
+        Ok(RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), json!({ "pagination": page })))
+    }
+}
+
+/// One queue: get_queue, list_consumers, purge_queue, delete_queue.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqQueueRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Queue name")]
+    pub queue: String,
+}
+
+impl RabbitMqRequest for RabbitMqQueueRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let queue = required("queue", &self.queue)?;
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), json!({ "queue": queue })).for_queue(queue))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqListBindingsRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Virtual host; omit for the connection's configured one, or * for all",
+        extend("type" = "string")
+    )]
+    pub vhost: Option<String>,
+    #[schemars(description = "Only bindings from this source exchange", extend("type" = "string"))]
+    pub exchange: Option<String>,
+    #[schemars(description = "Only bindings to this queue", extend("type" = "string"))]
+    pub queue: Option<String>,
+    #[schemars(description = "Maximum rows (default 100, max 500)", extend("type" = "integer"))]
+    pub limit: Option<u32>,
+}
+
+impl RabbitMqRequest for RabbitMqListBindingsRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let args = json!({ "exchange": optional(&self.exchange), "queue": optional(&self.queue) });
+        RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), args).limited(self.limit)
+    }
+}
+
+/// Vhost-wide listings without a filter: list_policies, list_connections.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqListRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Virtual host; omit for the connection's configured one, or * for all",
+        extend("type" = "string")
+    )]
+    pub vhost: Option<String>,
+    #[schemars(description = "Maximum rows (default 100, max 500)", extend("type" = "integer"))]
+    pub limit: Option<u32>,
+}
+
+impl RabbitMqRequest for RabbitMqListRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), json!({})).limited(self.limit)
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqListChannelsRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Virtual host; omit for the connection's configured one, or * for all",
+        extend("type" = "string")
+    )]
+    pub vhost: Option<String>,
+    #[schemars(
+        description = "Only channels of this client connection, as named by dbx_rabbitmq_list_connections",
+        extend("type" = "string")
+    )]
+    pub connection: Option<String>,
+    #[schemars(description = "Maximum rows (default 100, max 500)", extend("type" = "integer"))]
+    pub limit: Option<u32>,
+}
+
+impl RabbitMqRequest for RabbitMqListChannelsRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let args = json!({ "connection": optional(&self.connection) });
+        RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), args).limited(self.limit)
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqCreateQueueRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Queue name")]
+    pub queue: String,
+    #[schemars(description = "Survive a broker restart (default true)", extend("type" = "boolean"))]
+    pub durable: Option<bool>,
+    #[schemars(
+        description = "Queue arguments, e.g. x-queue-type, x-dead-letter-exchange, x-message-ttl (a number)",
+        extend("type" = "object")
+    )]
+    pub arguments: Option<Map<String, Value>>,
+}
+
+impl RabbitMqRequest for RabbitMqCreateQueueRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let queue = required("queue", &self.queue)?;
+        let args = json!({
+            "queue": queue,
+            "durable": self.durable.unwrap_or(true),
+            "arguments": self.arguments.clone().unwrap_or_default(),
+        });
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args).for_queue(queue))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqCreateExchangeRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Exchange name")]
+    pub exchange: String,
+    #[serde(rename = "type")]
+    #[schemars(description = "Exchange type", extend("enum" = ["direct", "fanout", "topic", "headers"]))]
+    pub exchange_type: String,
+    #[schemars(description = "Survive a broker restart (default true)", extend("type" = "boolean"))]
+    pub durable: Option<bool>,
+    #[schemars(description = "Delete when the last binding is removed (default false)", extend("type" = "boolean"))]
+    pub auto_delete: Option<bool>,
+}
+
+impl RabbitMqRequest for RabbitMqCreateExchangeRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let args = json!({
+            "name": required("exchange", &self.exchange)?,
+            "type": one_of("type", &self.exchange_type, &["direct", "fanout", "topic", "headers"])?,
+            "durable": self.durable.unwrap_or(true),
+            "autoDelete": self.auto_delete.unwrap_or(false),
+        });
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqDeleteExchangeRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Exchange name")]
+    pub exchange: String,
+}
+
+impl RabbitMqRequest for RabbitMqDeleteExchangeRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let args = json!({ "name": required("exchange", &self.exchange)? });
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
+    }
+}
+
+/// One binding: bind, unbind.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqBindingRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Source exchange")]
+    pub source: String,
+    #[schemars(description = "Destination queue or exchange")]
+    pub destination: String,
+    #[schemars(
+        description = "Destination kind (default queue)",
+        extend("type" = "string", "enum" = ["queue", "exchange"])
+    )]
+    pub destination_type: Option<String>,
+    #[schemars(description = "Routing key (default empty)", extend("type" = "string"))]
+    pub routing_key: Option<String>,
+    #[schemars(description = "Binding arguments, e.g. for a headers exchange", extend("type" = "object"))]
+    pub arguments: Option<Map<String, Value>>,
+}
+
+impl RabbitMqRequest for RabbitMqBindingRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let destination = required("destination", &self.destination)?;
+        let kind = optional(&self.destination_type).unwrap_or("queue");
+        let kind = one_of("destination_type", kind, &["queue", "exchange"])?;
+        let args = json!({
+            "source": required("source", &self.source)?,
+            "destination": destination,
+            "destinationType": kind,
+            "routingKey": self.routing_key.as_deref().unwrap_or_default(),
+            "arguments": self.arguments.clone().unwrap_or_default(),
+        });
+        let call = RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args);
+        Ok(if kind == "queue" { call.for_queue(destination) } else { call })
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqSetPolicyRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Policy name")]
+    pub name: String,
+    #[schemars(description = "Regular expression matched against queue or exchange names")]
+    pub pattern: String,
+    #[schemars(description = "Policy definition, e.g. {\"max-length\": 1000}", extend("type" = "object"))]
+    pub definition: Map<String, Value>,
+    #[schemars(description = "Higher wins when several policies match (default 0)", extend("type" = "integer"))]
+    pub priority: Option<i32>,
+    #[schemars(
+        description = "What the policy applies to (default queues)",
+        extend("type" = "string", "enum" = ["queues", "exchanges", "all"])
+    )]
+    pub apply_to: Option<String>,
+}
+
+impl RabbitMqRequest for RabbitMqSetPolicyRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        // Whitespace is significant in a regular expression, so it is kept.
+        required("pattern", &self.pattern)?;
+        let apply_to = optional(&self.apply_to).unwrap_or("queues");
+        let args = json!({
+            "name": required("name", &self.name)?,
+            "pattern": self.pattern,
+            "definition": self.definition,
+            "priority": self.priority.unwrap_or(0),
+            "applyTo": one_of("apply_to", apply_to, &["queues", "exchanges", "all"])?,
+        });
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RabbitMqDeletePolicyRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Virtual host; omit for the connection's configured one", extend("type" = "string"))]
+    pub vhost: Option<String>,
+    #[schemars(description = "Policy name")]
+    pub name: String,
+}
+
+impl RabbitMqRequest for RabbitMqDeletePolicyRequest {
+    impl_selector!();
+    fn call(&self) -> Result<RabbitMqCall, String> {
+        let args = json!({ "name": required("name", &self.name)? });
+        Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
+    }
+}
+
+/// Overview fields aggregated over every queue on the broker.
+#[cfg(feature = "mq-admin")]
+const QUEUE_AGGREGATES: &[&str] =
+    &["totalQueues", "totalConsumers", "messagesReady", "messagesUnacked", "publishRate", "deliverRate", "ackRate"];
+
+/// Drops rows about hidden queues, then pages or limits what is left.
+/// `queue_visible` is `None` when the policy cannot hide any queue. When it is
+/// set, counts that would include hidden queues are left out, and
+/// `hasMore`/`truncated` describe the visible rows only.
+#[cfg(feature = "mq-admin")]
+pub fn shape_result(
+    operation: &str,
+    mut value: Value,
+    unfiltered_page: Option<Value>,
+    limit: Option<usize>,
+    queue_visible: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Value, String> {
+    use dbx_core::mq::{adapters::rabbitmq::paginate_topic_infos, MqListPageRequest, TopicInfo};
+    if let Some(visible) = queue_visible {
+        match operation {
+            "list_queues" => {
+                let request = serde_json::from_value::<MqListPageRequest>(unfiltered_page.unwrap_or_default())
+                    .map_err(|error| error.to_string())?;
+                let mut queues = serde_json::from_value::<Vec<TopicInfo>>(value).map_err(|error| error.to_string())?;
+                queues.retain(|queue| visible(&queue.name));
+                value =
+                    serde_json::to_value(paginate_topic_infos(queues, &request)).map_err(|error| error.to_string())?;
+                if let Some(page) = value.as_object_mut() {
+                    page.remove("totalCount");
+                }
+            }
+            "list_bindings" => {
+                if let Some(rows) = value.as_array_mut() {
+                    rows.retain(|row| {
+                        row["destinationType"] == "exchange" || row["destination"].as_str().is_some_and(visible)
+                    });
+                }
+            }
+            "get_overview" => {
+                if let Some(overview) = value.as_object_mut() {
+                    overview.retain(|key, _| !QUEUE_AGGREGATES.contains(&key.as_str()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(limit) = limit else { return Ok(value) };
+    let Value::Array(mut items) = value else {
+        return Err("Unexpected RabbitMQ listing response.".into());
+    };
+    let total = items.len();
+    items.truncate(limit);
+    let mut page = json!({ "items": items, "truncated": total > limit });
+    if queue_visible.is_none() || operation != "list_bindings" {
+        page["totalCount"] = json!(total);
+    }
+    Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call<T: RabbitMqRequest + for<'de> Deserialize<'de>>(value: Value) -> Result<RabbitMqCall, String> {
+        serde_json::from_value::<T>(value).unwrap().call()
+    }
+
+    #[test]
+    fn vhost_defaults_to_the_connection_and_rejects_reserved_names() {
+        for blank in [None, Some(String::new()), Some("  ".into())] {
+            assert_eq!(VhostArg::One(blank.clone()).resolve("orders").unwrap().as_deref(), Some("orders"));
+            assert_eq!(VhostArg::OneOrAll(blank).resolve("/").unwrap().as_deref(), Some("/"));
+        }
+        assert_eq!(VhostArg::None.resolve("_rabbitmq").unwrap(), None, "broker-wide calls ignore the vhost");
+        assert_eq!(VhostArg::One(Some(" qa ".into())).resolve("/").unwrap().as_deref(), Some("qa"));
+        assert_eq!(VhostArg::OneOrAll(Some("*".into())).resolve("/").unwrap().as_deref(), Some("*"));
+        assert!(VhostArg::One(Some(" * ".into())).resolve("/").is_err());
+        assert!(VhostArg::OneOrAll(None).resolve("*").is_err(), "all vhosts must be asked for explicitly");
+        for reserved in ["_rabbitmq", " _flat_mq "] {
+            assert!(VhostArg::One(Some(reserved.into())).resolve("/").is_err());
+            assert!(VhostArg::OneOrAll(Some(reserved.into())).resolve("/").is_err());
+            assert!(VhostArg::One(None).resolve(reserved).is_err());
+        }
+    }
+
+    #[test]
+    fn blank_names_and_out_of_range_values_are_rejected() {
+        for (name, result) in [
+            ("queue", call::<RabbitMqQueueRequest>(json!({"queue":" "}))),
+            ("create queue", call::<RabbitMqCreateQueueRequest>(json!({"queue":""}))),
+            ("exchange", call::<RabbitMqCreateExchangeRequest>(json!({"exchange":" ", "type":"topic"}))),
+            ("type", call::<RabbitMqCreateExchangeRequest>(json!({"exchange":"e", "type":"x-delayed"}))),
+            ("delete exchange", call::<RabbitMqDeleteExchangeRequest>(json!({"exchange":""}))),
+            ("source", call::<RabbitMqBindingRequest>(json!({"source":"", "destination":"q"}))),
+            ("destination", call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":" "}))),
+            (
+                "destination_type",
+                call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":"q", "destination_type":"topic"})),
+            ),
+            ("policy name", call::<RabbitMqSetPolicyRequest>(json!({"name":" ", "pattern":".*", "definition":{}}))),
+            ("pattern", call::<RabbitMqSetPolicyRequest>(json!({"name":"p", "pattern":" ", "definition":{}}))),
+            (
+                "apply_to",
+                call::<RabbitMqSetPolicyRequest>(
+                    json!({"name":"p", "pattern":".*", "definition":{}, "apply_to":"topics"}),
+                ),
+            ),
+            ("delete policy", call::<RabbitMqDeletePolicyRequest>(json!({"name":""}))),
+            ("page", call::<RabbitMqListQueuesRequest>(json!({"page":0}))),
+            ("page_size", call::<RabbitMqListQueuesRequest>(json!({"page_size":501}))),
+            ("exchange page_size", call::<RabbitMqListExchangesRequest>(json!({"page_size":0}))),
+            ("sort", call::<RabbitMqListQueuesRequest>(json!({"sort":"messages"}))),
+            ("bindings limit", call::<RabbitMqListBindingsRequest>(json!({"limit":0}))),
+            ("list limit", call::<RabbitMqListRequest>(json!({"limit":501}))),
+            ("channels limit", call::<RabbitMqListChannelsRequest>(json!({"limit":0}))),
+        ] {
+            assert!(result.is_err(), "{name} must be rejected");
+        }
+    }
+
+    #[test]
+    fn only_queue_operations_carry_a_queue_scope() {
+        let queue = call::<RabbitMqQueueRequest>(json!({"queue":" orders "})).unwrap();
+        assert_eq!((queue.queue.as_deref(), &queue.args["queue"]), (Some("orders"), &json!("orders")));
+        let bind = call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":" q "})).unwrap();
+        assert_eq!((bind.queue.as_deref(), &bind.args["destination"]), (Some("q"), &json!("q")));
+        let exchange =
+            call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":"q", "destination_type":"exchange"}))
+                .unwrap();
+        assert_eq!(exchange.queue, None, "an exchange binding can reach any queue");
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn filtered_results_never_reveal_hidden_queues() {
+        let visible = |queue: &str| queue != "secret";
+        let queues = json!(["a", "secret", "z"]
+            .map(|name| json!({"name":name, "shortName":name, "partitioned":false, "persistent":true})));
+        let page = |number: u32| Some(json!({"page":number, "pageSize":1, "sort":"name", "sortDescending":false}));
+        let first = shape_result("list_queues", queues.clone(), page(1), None, Some(&visible)).unwrap();
+        let second = shape_result("list_queues", queues, page(2), None, Some(&visible)).unwrap();
+        assert_eq!((&first["items"][0]["name"], &first["hasMore"]), (&json!("a"), &json!(true)));
+        // No gap where the hidden queue was, and it does not count as "more".
+        assert_eq!((&second["items"][0]["name"], &second["hasMore"]), (&json!("z"), &json!(false)));
+        assert!(first.get("totalCount").is_none() && second.get("totalCount").is_none());
+
+        let bindings = json!([
+            {"source":"e", "destination":"a", "destinationType":"queue"},
+            {"source":"e", "destination":"secret", "destinationType":"queue"},
+            {"source":"e", "destination":"secret", "destinationType":"exchange"}
+        ]);
+        let filtered = shape_result("list_bindings", bindings.clone(), None, Some(2), Some(&visible)).unwrap();
+        assert_eq!(filtered["items"], json!([bindings[0], bindings[2]]));
+        assert_eq!(filtered["truncated"], false, "the dropped row must not show up as truncation");
+        assert!(filtered.get("totalCount").is_none());
+        let all = shape_result("list_bindings", bindings, None, Some(2), None).unwrap();
+        assert_eq!((&all["totalCount"], &all["truncated"]), (&json!(3), &json!(true)));
+
+        let overview = json!({"totalQueues":3, "messagesReady":9, "publishRate":1.5, "totalExchanges":7});
+        assert_eq!(
+            shape_result("get_overview", overview.clone(), None, None, Some(&visible)).unwrap(),
+            json!({"totalExchanges":7})
+        );
+        assert_eq!(shape_result("get_overview", overview.clone(), None, None, None).unwrap(), overview);
+    }
+}

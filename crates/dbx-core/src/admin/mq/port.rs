@@ -54,6 +54,18 @@ pub trait MessageQueueAdmin: Send + Sync {
     }
 
     async fn create_topic(&self, topic: &TopicRef, partitions: Option<u32>) -> Result<(), String>;
+
+    /// Declare a queue with broker arguments (RabbitMQ). Argument values keep
+    /// their JSON types: brokers reject e.g. a string `x-message-ttl`.
+    async fn create_queue(
+        &self,
+        _topic: &TopicRef,
+        _durable: bool,
+        _arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        Err("Queue arguments are not supported by this MQ system".to_string())
+    }
+
     async fn delete_topic(&self, topic: &TopicRef, force: bool) -> Result<(), String>;
     async fn update_partitions(&self, topic: &TopicRef, partitions: u32) -> Result<(), String>;
     async fn get_topic_stats(&self, topic: &TopicRef) -> Result<TopicStats, String>;

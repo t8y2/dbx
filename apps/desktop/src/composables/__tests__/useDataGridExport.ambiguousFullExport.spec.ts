@@ -2,7 +2,7 @@ import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { QueryResult } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import { useDataGridExport, type DataGridExportSheet } from "@/composables/useDataGridExport";
 
 const mocks = vi.hoisted(() => ({
@@ -61,7 +61,7 @@ function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
   return { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, has_more: false, page_has_more: false, ...overrides };
 }
 
-function setupSheets(results: QueryResult[]) {
+function setupSheets(results: QueryResult[], databaseType: DatabaseType = "sqlserver") {
   const sheets = ref<DataGridExportSheet[]>(results.map((result, index) => ({ sheetName: `Result ${index + 1}`, result })));
   const activeResult = ref<QueryResult>(results[0]!);
   const fullExportResult = vi.fn(async () => activeResult.value);
@@ -70,9 +70,10 @@ function setupSheets(results: QueryResult[]) {
     displayItems: computed(() => []),
     sql: computed(() => ""),
     tableMeta: computed(() => undefined),
-    databaseType: computed(() => "sqlserver" as const),
+    databaseType: computed(() => databaseType),
     connectionId: computed(() => "original"),
     database: computed(() => "db"),
+    includeDatabaseName: computed(() => false),
     context: computed(() => "results" as const),
     sourceColumns: computed(() => ["id"]),
     columnTypes: computed(() => ["int"]),
@@ -183,6 +184,83 @@ describe("all result SQL export", () => {
     expect(mocks.buildInsert.mock.calls[1]![0]).toMatchObject({ tableName: "query_result_2", columns: ["label"], columnTypes: ["varchar"], rows: [["parcel"]] });
     expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("/tmp/results.sql", "INSERT 1;\n\nINSERT 2;");
     expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { databaseType: "sqlserver", schema: "dbo", names: ["[sales].[dbo].[orders]", "[ops]]west].[dbo].[orders]"] },
+    { databaseType: "mysql", schema: undefined, names: ["`sales`.`orders`", "`ops]west`.`orders`"] },
+  ] as const)("qualifies each $databaseType database when both contain the same table", async ({ databaseType, schema, names }) => {
+    const results = ["sales", "ops]west"].map((database) => makeResult({ sourceStatement: schema ? "SELECT id FROM dbo.orders" : "SELECT id FROM orders", sourceExecutionTarget: { connectionId: "original", database } }));
+    const { exportApi, sheets } = setupSheets(results, databaseType);
+    sheets.value.forEach((sheet) => {
+      sheet.resolveInsertMetadata = async () => ({ tableMeta: { schema, tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    });
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert.mock.calls.map(([options]) => options.qualifiedTableName)).toEqual(names);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { databaseType: "doris", internalCatalog: "internal" },
+    { databaseType: "starrocks", internalCatalog: "default_catalog" },
+  ] as const)("qualifies both $databaseType catalogs when the database names match", async ({ databaseType, internalCatalog }) => {
+    const sourceExecutionTarget = { connectionId: "original", database: "sales" };
+    const { exportApi, sheets } = setupSheets([makeResult({ sourceStatement: "SELECT id FROM orders", sourceExecutionTarget }), makeResult({ sourceStatement: "SELECT id FROM external_ref.sales.orders", sourceExecutionTarget })], databaseType);
+    sheets.value[0]!.resolveInsertMetadata = async () => ({ tableMeta: { database: "sales", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    sheets.value[1]!.resolveInsertMetadata = async () => ({ tableMeta: { catalog: "external_ref", database: "sales", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert.mock.calls.map(([options]) => options.qualifiedTableName)).toEqual([`\`${internalCatalog}\`.\`sales\`.\`orders\``, "`external_ref`.`sales`.`orders`"]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the qualifier setting for results whose targets all use the same database", async () => {
+    const result = () => makeResult({ sourceStatement: "SELECT id FROM dbo.orders", sourceExecutionTarget: { connectionId: "original", database: "db" } });
+    const { exportApi, sheets } = setupSheets([result(), result()]);
+    for (const sheet of sheets.value) {
+      sheet.resolveInsertMetadata = async () => ({ tableMeta: { database: "db", schema: "dbo", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    }
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert.mock.calls.map(([target]) => [target.tableName, target.schema, target.qualifiedTableName])).toEqual([
+      ["orders", "dbo", undefined],
+      ["orders", "dbo", undefined],
+    ]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it("uses the resolved SQL Server table's database when the SELECT names a database other than the execution database", async () => {
+    const sourceExecutionTarget = { connectionId: "original", database: "sales" };
+    const { exportApi, sheets } = setupSheets([makeResult({ sourceStatement: "SELECT id FROM dbo.orders", sourceExecutionTarget }), makeResult({ sourceStatement: "SELECT id FROM operations.dbo.orders", sourceExecutionTarget })]);
+    sheets.value[0]!.resolveInsertMetadata = async () => ({ tableMeta: { database: "sales", schema: "dbo", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    sheets.value[1]!.resolveInsertMetadata = async () => ({ tableMeta: { database: "operations", schema: "dbo", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert.mock.calls.map(([options]) => options.qualifiedTableName)).toEqual(["[sales].[dbo].[orders]", "[operations].[dbo].[orders]"]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { databaseType: "postgres", schema: "public" },
+    { databaseType: "sqlserver", schema: undefined },
+  ] as const)("refuses to save when a $databaseType target cannot be qualified across databases", async ({ databaseType, schema }) => {
+    const results = ["sales", "operations"].map((database) => makeResult({ sourceStatement: "SELECT id FROM orders", sourceExecutionTarget: { connectionId: "original", database } }));
+    const { exportApi, sheets } = setupSheets(results, databaseType);
+    for (const sheet of sheets.value) {
+      sheet.resolveInsertMetadata = async () => ({ tableMeta: { schema, tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    }
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert).not.toHaveBeenCalled();
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(mocks.toast.mock.calls[0]?.[0]).toContain("grid.exportSqlDatabaseTargetUnavailable");
   });
 
   it("uses the inactive sheet's own full reader, never the active SQL", async () => {

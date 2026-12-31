@@ -4,11 +4,12 @@ import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useDataGridExtractor } from "@/composables/useDataGridExtractor";
 import { mysqlDataCharsetAllowsExport } from "@/lib/connection/mysqlDataCharset";
+import { isDorisFamilyCatalogCapable, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
-import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
+import { databaseQualifiedTableName, dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
@@ -2555,9 +2556,34 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const desktop = isTauriRuntime();
         const path = desktop ? await promptExportSavePath({ defaultFileName: fileName, filters: [{ name: "SQL", extensions: ["sql"] }], preferredPath: settings.preferredExportPath }) : undefined;
         if (desktop && !path) return;
+        // Resolve target identities before formatting any result. A cross-database file
+        // must qualify every physical target, including tables in the first result's database.
+        const prepared = [];
+        const targetNamespaces = new Set<string>();
+        const hasCatalogs = isDorisFamilyCatalogCapable(databaseType.value);
+        let hasExplicitOtherNamespace = false;
+        for (const source of sources) {
+          assertCurrent();
+          const { sheet, result, rows, readFullResult } = source;
+          const metadata = result.sourceStatementAmbiguous || (!rows.length && !readFullResult) ? undefined : await sheet.resolveInsertMetadata?.();
+          assertCurrent();
+          // The mapping comes from this result's own SQL. Large-value materialization
+          // happens before INSERT generation and does not change that mapping.
+          const target = batchResultInsertTarget({ ...result, large_value_cells: undefined }, metadata, databaseType.value);
+          const executionDatabase = result.sourceExecutionTarget?.database || undefined;
+          const executionCatalog = hasCatalogs ? normalizeDorisExternalCatalogName(result.sourceExecutionTarget?.catalog) : undefined;
+          const targetDatabase = target?.tableMeta.database || executionDatabase;
+          const targetCatalog = hasCatalogs ? normalizeDorisExternalCatalogName(target?.tableMeta.catalog ?? executionCatalog) : undefined;
+          if (target) {
+            targetNamespaces.add(JSON.stringify([targetCatalog, targetDatabase]));
+            hasExplicitOtherNamespace ||= (!!executionDatabase && targetDatabase !== executionDatabase) || targetCatalog !== executionCatalog;
+          }
+          prepared.push({ ...source, target, targetDatabase, targetCatalog });
+        }
+        const qualifyDatabases = targetNamespaces.size > 1 || hasExplicitOtherNamespace;
         const parts: string[] = [];
         let totalRows = 0;
-        for (const [index, { sheet, result, columns, readFullResult }] of sources.entries()) {
+        for (const [index, { sheet, result, columns, readFullResult, target, targetDatabase, targetCatalog }] of prepared.entries()) {
           assertCurrent();
           const data = readFullResult ? await readBatchSheet({ sheetName: sheet.sheetName, readFullResult }, columns) : result;
           if (data.truncated || data.has_more || data.page_has_more || data.large_value_cells?.some((cell) => !cell.value_ref)) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
@@ -2566,10 +2592,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           if (settings.exportRowLimitEnabled && totalRows > settings.exportRowLimit) throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
           const rows = await materializeExportSnapshot(data, () => sourceCurrent() && allExportResults?.value === sheets);
           assertCurrent();
-          const metadata = result.sourceStatementAmbiguous ? undefined : await sheet.resolveInsertMetadata?.();
-          assertCurrent();
-          // 快照中的大字段已还原，映射仍取该结果自身的来源语句，不能借用当前表格的元数据。
-          const target = batchResultInsertTarget({ ...result, large_value_cells: undefined }, metadata, databaseType.value);
+          const tableMeta = target?.tableMeta;
+          const qualifiedTableName = qualifyDatabases && tableMeta ? databaseQualifiedTableName({ ...tableMeta, catalog: targetCatalog, database: targetDatabase, databaseType: databaseType.value, identifierQuote: identifierQuote?.value }) : undefined;
+          if (qualifyDatabases && tableMeta && !qualifiedTableName) throw new Error(t("grid.exportSqlDatabaseTargetUnavailable", { name: sheet.sheetName }));
           // 无唯一来源时按结果序号隔离占位表，避免将联表、聚合列误写入当前结果的表。
           const names = columns.map((column, ordinal) => target?.mapping[ordinal] ?? column);
           const hidden = new Set([...(result.hidden_column_indexes ?? []), ...(data.hidden_column_indexes ?? [])]);
@@ -2588,8 +2613,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             ...projected,
             databaseType: databaseType.value,
             identifierQuote: identifierQuote?.value,
-            schema: sqlInsertTargetSchema(target?.tableMeta),
-            tableName: target?.tableMeta.tableName ?? `query_result_${index + 1}`,
+            schema: sqlInsertTargetSchema(tableMeta),
+            tableName: tableMeta?.tableName ?? `query_result_${index + 1}`,
+            qualifiedTableName,
             insertMode: mode.insertMode,
             excludeColumns: target ? captureSqlExportExcludedColumns(target.tableMeta)(projected.columns) : undefined,
           });

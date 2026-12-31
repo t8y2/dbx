@@ -1,0 +1,239 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// declareMenu is the context menu of a row. Its entries are those of the web client
+// that this client can do.
+func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
+	if n.kind == moreNode {
+		return
+	}
+	ui.ContextMenu(row, func(menu *ui.MenuItems) {
+		if s.selected != n {
+			s.selected = n
+			ui.Canvas().RequestFrame()
+		}
+		menu.RowHeight(24)
+		menu.FontSize(13)
+		item := func(name string, icon gfx.Icon, act func()) {
+			if menu.Item(name).Icon(icon).Clicked() {
+				ui.After(act)
+			}
+		}
+		data := n.kind == objectNode && n.of.opensData()
+		switch {
+		case n.kind == connectionNode && s.connected(n):
+			item("Close Connection", lucide.Unplug, func() { s.contents.disconnect(n); s.stale = true })
+		case n.kind == connectionNode:
+			item("Open Connection", lucide.Database, func() { s.contents.open(n, nil); s.stale = true })
+		case data:
+			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
+			item("View in New Tab", lucide.Table, func() { s.openData(n, true) })
+		case n.kind == objectNode && n.of.hasSource():
+			item("View Source", lucide.FileCode, func() { s.openSource(n) })
+		}
+		if n.kind == connectionNode || n.kind == databaseNode || n.kind == schemaNode || data {
+			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+		}
+		if n.kind == connectionNode {
+			item("Edit Connection", lucide.Pencil, func() { s.workspace.editConnection(n.at.ConnectionID) })
+		}
+		if n.kind != connectionNode || n.loaded {
+			if menu.Item("Refresh").Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
+				ui.After(func() { s.refresh(n) })
+			}
+		}
+		menu.Separator()
+		if data {
+			menu.Sub("Structure tools", func(tools *ui.MenuItems) {
+				tools.RowHeight(24)
+				tools.FontSize(13)
+				if tools.Item("View DDL").Icon(lucide.FileCode).Clicked() {
+					ui.After(func() { s.openSource(n) })
+				}
+			}).Icon(lucide.ListTree)
+		}
+		menu.Sub("Copy", func(copies *ui.MenuItems) {
+			copies.RowHeight(24)
+			copies.FontSize(13)
+			if copies.Item("Copy Name · Name").Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
+				_ = ui.SetClipboardText(n.copyName())
+			}
+			if n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode {
+				if copies.Item("Copy Name · Full Path").Icon(lucide.Copy).Clicked() {
+					_ = ui.SetClipboardText(n.path())
+				}
+			}
+		}).Icon(lucide.Copy)
+		if n.droppable() || n.kind == connectionNode {
+			menu.Separator()
+			menu.Sub("Dangerous operations", func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
+				Icon(lucide.TriangleAlert).Destructive()
+		}
+	})
+}
+
+func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
+	menu.RowHeight(24)
+	menu.FontSize(13)
+	if n.kind == connectionNode {
+		if menu.Item("Delete Connection").Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+			ui.After(func() { s.workspace.deleteConnection(n.at.ConnectionID) })
+		}
+		return
+	}
+	if n.of == tableKind {
+		if menu.Item("Truncate Table").Icon(lucide.Scissors).Destructive().Clicked() {
+			ui.After(func() { s.alter(n, truncateAction) })
+		}
+		if menu.Item("Empty Table").Icon(lucide.Eraser).Destructive().Clicked() {
+			ui.After(func() { s.alter(n, emptyAction) })
+		}
+	}
+	if menu.Item(n.dropTitle()).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+		ui.After(func() { s.alter(n, dropAction) })
+	}
+}
+
+// droppable reports whether the core writes the statement that drops the object.
+func (n *treeNode) droppable() bool { return n.kind == objectNode && n.of.hasSource() }
+
+var dropNames = map[objectKind]string{
+	tableKind: "Table", viewKind: "View", materializedViewKind: "Materialized View", procedureKind: "Procedure",
+	functionKind: "Function", sequenceKind: "Sequence",
+}
+
+func (n *treeNode) dropTitle() string { return "Drop " + dropNames[n.of] }
+
+// dangerDialog asks before a statement that cannot be undone, and shows the statement.
+type dangerDialog struct {
+	open    bool
+	node    *treeNode
+	action  alterAction
+	cascade bool
+	sql     string
+	title   string
+	message string
+	failure string
+	running bool
+}
+
+// alter asks for confirmation of an action, once the core has written its statement.
+func (s *sidebar) alter(n *treeNode, action alterAction) {
+	dialog := dangerDialog{open: true, node: n, action: action}
+	switch action {
+	case truncateAction:
+		dialog.title = "Truncate Table"
+		dialog.message = fmt.Sprintf(`Are you sure you want to truncate "%s"? This will remove all rows.`, n.label)
+	case emptyAction:
+		dialog.title = "Empty Table"
+		dialog.message = fmt.Sprintf(`Are you sure you want to delete all data from "%s"?`, n.label)
+	default:
+		dialog.title = n.dropTitle()
+		dialog.message = fmt.Sprintf(`Are you sure you want to drop %s "%s"?`, lowerFirst(dropNames[n.of]), n.label)
+		if n.of == tableKind {
+			dialog.message = fmt.Sprintf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, n.label)
+		}
+	}
+	s.writeAlter(dialog)
+}
+
+func lowerFirst(name string) string { return string(name[0]+'a'-'A') + name[1:] }
+
+// writeAlter shows a dialog with the statement for what it is about to do.
+func (s *sidebar) writeAlter(dialog dangerDialog) {
+	n := dialog.node
+	request := alterRequest{objectRequest: n.request(), Action: dialog.action, Cascade: dialog.cascade}
+	s.ask(n, "tree.alter", request, func(sql string) {
+		dialog.sql = sql
+		s.danger = dialog
+	})
+}
+
+func (d *dangerDialog) declare(s *sidebar) {
+	if !d.open {
+		return
+	}
+	ui.Key("danger")
+	ui.Part("cancel")
+	cancelID := ui.ID()
+	cancel, confirmed := false, false
+	dismissed, closed := dialog{title: d.title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
+		ui.Column().FillWidth().Gap(12).Children(func() {
+			ui.Wrap(d.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			if d.offersCascade(s) {
+				d.declareCascade(s)
+			}
+			ui.Column().FillWidth().Radius(6).Background(muted).Pad(12).Children(func() {
+				ui.Wrap(d.sql).FontSize(12).Mono().Color(ink).FillWidth()
+			})
+			if d.failure != "" {
+				ui.Wrap(d.failure).FontSize(12).Color(danger).FillWidth()
+			}
+		})
+	}, func() {
+		ui.Spacer()
+		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
+		confirmed = enabled(textButton(d.title, dangerButton, nil), !d.running).Clicked()
+	})
+	if confirmed {
+		ui.After(func() { d.execute(s) })
+	} else if cancel || dismissed || closed {
+		d.open = false
+	}
+}
+
+func (d *dangerDialog) offersCascade(s *sidebar) bool {
+	return d.node.of == tableKind && d.action != emptyAction && s.contents.profiles[d.node.at.ConnectionID].Cascades
+}
+
+func (d *dangerDialog) declareCascade(s *sidebar) {
+	hint := "Also drop dependent objects such as views. Leave off to use PostgreSQL's default RESTRICT behavior."
+	if d.action == truncateAction {
+		hint = "Also truncate tables that reference this table through foreign keys. Leave off to use PostgreSQL's default RESTRICT behavior."
+	}
+	ui.Column().FillWidth().Radius(6).Border(1, hairline).PadX(12).PadY(8).Children(func() {
+		cascade := d.cascade
+		if ui.Checkbox(&cascade, "Use CASCADE").Disabled(d.running).Changed() {
+			dialog := *d
+			dialog.cascade = cascade
+			ui.After(func() { s.writeAlter(dialog) })
+		}
+		ui.Wrap(hint).FontSize(12).LineHeight(20).Color(mutedInk).PadLeft(22)
+	})
+}
+
+// execute runs the confirmed statement as it was shown, and lists the group again when
+// an object is gone.
+func (d *dangerDialog) execute(s *sidebar) {
+	d.running, d.failure = true, ""
+	dialog := *d
+	s.workspace.background.run(func() func() {
+		var result any
+		err := s.contents.call("query.run", struct {
+			target
+			SQL string `json:"sql"`
+		}{dialog.node.at, dialog.sql}, &result)
+		return func() {
+			d.running = false
+			if err != nil {
+				d.failure = err.Error()
+				return
+			}
+			d.open = false
+			if dialog.action == dropAction {
+				if s.selected == dialog.node {
+					s.selected = nil
+				}
+				s.refresh(dialog.node.parent)
+			}
+		}
+	})
+}

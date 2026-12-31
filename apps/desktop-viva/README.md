@@ -8,7 +8,9 @@ This is the native DBX client in progress. It runs one SQL statement at a time a
 
 | Area | Files | Core methods |
 |---|---|---|
-| Window bar and tabs | `toolbar.go` | |
+| Window bar, tabs, splitters, start page | `toolbar.go`, `shell_*.go` | |
+| Theme | `theme.go` | `appearance.*` in `settings.rs` |
+| Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs` |
 | Sidebar | `sidebar.go` | |
 | Editor and its bar | `editor.go` | |
 | Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
@@ -17,6 +19,8 @@ This is the native DBX client in progress. It runs one SQL statement at a time a
 
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
+- `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
+- `lucide/icons.go` is made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
 - `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
 - What works without DBX belongs in Viva, as `ui/datagrid` does.
 
@@ -46,7 +50,7 @@ use (
 
 ## Run a query
 
-Use a JSON file containing one DBX `ConnectionConfig` or an array of them. Keep this file outside the repository. Its host and port must be reachable from the Viva process, even when DBX Web reaches the same database by a container hostname.
+Without `-connection` the window opens with the connections saved in the state directory, which **New Connection** adds to; a password is stored there as the other DBX clients store it. `-connection` adds connections for one run and opens a query on the first. It takes a JSON file containing one DBX `ConnectionConfig` or an array of them. A connection that was edited in the application is a saved one from then on, and is used instead of the one in the file with the same ID. Keep this file outside the repository. Its host and port must be reachable from the Viva process, even when DBX Web reaches the same database by a container hostname.
 
 ```sh
 target/debug/dbx-viva \
@@ -56,7 +60,7 @@ target/debug/dbx-viva \
   -sql 'SELECT * FROM journey.pilgrims ORDER BY id;'
 ```
 
-Click **Run** to execute the statement. For comparison with DBX Web, `-result-json FILE` saves the last successful result and `-trace FILE` writes the state of the grid (selection, drafts, editor and scroll position) as JSON lines whenever it changes.
+Click **Run** to execute the statement. The size of the panes and the order of the tabs are kept in `viva-layout.json` in the state directory. For comparison with DBX Web, `-result-json FILE` saves the last successful result and `-trace FILE` writes the state of the grid (selection, drafts, editor and scroll position) and the names of the tabs as JSON lines whenever it changes.
 
 ## Fonts
 

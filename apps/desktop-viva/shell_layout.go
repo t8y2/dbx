@@ -1,0 +1,165 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+// The limits of the web client's splitters: usePanelResize.ts, and the shared result
+// pane of SqlEditorWorkspace.vue as shares of the room below the toolbar.
+const (
+	sidebarMin, sidebarMax, sidebarDefault = 240, 800, 260
+	resultMin, resultMax                   = 0.12, 0.80
+	// The web client starts at 0.32. This keeps the editor as tall as before the
+	// splitter was there.
+	resultDefault     = 0.6513
+	splitterThickness = 3
+)
+
+// layout is how the user arranged the window. It is kept between runs.
+type layout struct {
+	SidebarWidth  float32 `json:"sidebarWidth"`
+	SidebarHidden bool    `json:"sidebarHidden"`
+	ResultShare   float32 `json:"resultShare"`
+	ToolbarLabels bool    `json:"toolbarLabels"`
+	TabSort       tabSort `json:"tabSort"`
+	TabMaxWidth   float32 `json:"tabMaxWidth"`
+	FullTabTitles bool    `json:"fullTabTitles"`
+}
+
+// withDefaults fills in what a file does not have and brings the rest into range.
+func (l layout) withDefaults() layout {
+	if l.SidebarWidth == 0 {
+		l.SidebarWidth = sidebarDefault
+	}
+	if l.ResultShare == 0 {
+		l.ResultShare = resultDefault
+	}
+	l.SidebarWidth = min(max(l.SidebarWidth, sidebarMin), sidebarMax)
+	l.ResultShare = min(max(l.ResultShare, resultMin), resultMax)
+	if l.TabSort != sortByCreation && l.TabSort != sortByUse && l.TabSort != sortByTitle {
+		l.TabSort = manualOrder
+	}
+	l.TabMaxWidth = max(l.TabMaxWidth, 0)
+	return l
+}
+
+// layoutFile keeps the layout in the state directory. The other clients keep theirs in
+// the browser's storage, so there is nothing of the core's to share.
+type layoutFile struct {
+	path   string
+	mutex  sync.Mutex
+	latest layout
+}
+
+func (f *layoutFile) load() (layout, error) {
+	var l layout
+	data, err := os.ReadFile(f.path)
+	if err == nil {
+		err = json.Unmarshal(data, &l)
+	} else if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	return l.withDefaults(), err
+}
+
+// write stores the last layout given to set. Two writes at once store it twice, never
+// an older one last.
+func (f *layoutFile) write() error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	data, err := json.Marshal(f.latest)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(f.path, data, 0o600)
+}
+
+func (f *layoutFile) set(l layout) {
+	f.mutex.Lock()
+	f.latest = l
+	f.mutex.Unlock()
+}
+
+func newLayoutFile(stateDir string) *layoutFile {
+	return &layoutFile{path: filepath.Join(stateDir, "viva-layout.json")}
+}
+
+// panes are the splitters of the window and what they last reported.
+type panes struct {
+	layout          layout
+	file            *layoutFile
+	sidebar, result ui.SplitterState
+	resizing        bool
+}
+
+func (p *panes) restore(l layout) {
+	p.layout = l
+	p.sidebar.Pos = l.SidebarWidth
+	p.result.Ratio = 1 - l.ResultShare
+}
+
+// keepLayout stores the layout after change.
+func (w *workspace) keepLayout(change func(*layout)) {
+	change(&w.panes.layout)
+	w.panes.file.set(w.panes.layout)
+	w.background.run(func() func() {
+		err := w.panes.file.write()
+		return func() { w.report(err) }
+	})
+}
+
+// keepSplitters stores the panes' sizes when a drag of a splitter ends.
+func (w *workspace) keepSplitters() {
+	p := &w.panes
+	resizing := p.sidebar.Dragging() || p.result.Dragging()
+	if p.resizing && !resizing {
+		w.keepLayout(func(l *layout) { l.SidebarWidth, l.ResultShare = p.sidebar.Pos, 1-p.result.Ratio })
+	}
+	p.resizing = resizing
+}
+
+func (w *workspace) showSidebar(show bool) {
+	w.keepLayout(func(l *layout) { l.SidebarHidden = !show })
+}
+
+// declareSidebarSplitter is the web client's panel-resize-handle: the last three pixels
+// of the sidebar, with a line and three dots.
+func (p *panes) declareSidebarSplitter() {
+	ui.SplitterBase(&p.sidebar).Mins(sidebarMin, 0).Maxs(sidebarMax, 0).Label("Resize sidebar").
+		SplitterThickness(splitterThickness).MarginLeft(-splitterThickness).Draw(drawSidebarSplitter)
+}
+
+func drawSidebarSplitter(d *ui.DrawContext) {
+	r, dots := d.Rect, mutedInk.WithAlpha(0.75)
+	if d.State.Hovered || d.State.Pressed {
+		d.Canvas.Fill(r, ring)
+		dots = ring
+	}
+	if d.State.Pressed {
+		dots = primaryInk
+	}
+	d.Canvas.Fill(gfx.Rect{X: r.X + r.Width - 1, Y: r.Y, Width: 1, Height: r.Height}, hairline)
+	for i := range 3 {
+		d.Canvas.Rounded(gfx.Rect{X: r.X, Y: r.Y + r.Height/2 - 1.5 + float32(i)*5, Width: 3, Height: 3}, 1.5, dots)
+	}
+}
+
+// declareResultSplitter is the splitpanes__splitter between the editor and its results.
+func (p *panes) declareResultSplitter() {
+	room := p.result.Span - splitterThickness
+	ui.SplitterBase(&p.result).Mins(room*(1-resultMax), room*resultMin).Label("Resize results").
+		SplitterThickness(splitterThickness).Draw(func(d *ui.DrawContext) {
+		if d.State.Hovered || d.State.Pressed {
+			d.Canvas.Fill(d.Rect, ring)
+		}
+		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, hairline)
+	})
+}

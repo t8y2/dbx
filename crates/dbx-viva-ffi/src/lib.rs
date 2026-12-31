@@ -1,8 +1,13 @@
 //! The C ABI of dbx-core for the Viva desktop client. See `include/dbx_viva.h`.
 
+mod connections;
+mod editor;
 mod methods;
 mod query;
 mod session;
+mod settings;
+mod statements;
+mod tree;
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};

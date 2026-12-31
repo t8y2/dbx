@@ -1,0 +1,159 @@
+package main
+
+import (
+	"slices"
+	"strings"
+)
+
+// openedObject is a tab the sidebar opened on an object, so that opening the object
+// again shows the tab, and the tab can be located in the tree.
+type openedObject struct {
+	tab    *queryTab
+	at     target
+	object treeObject
+}
+
+func (s *sidebar) openTab(n *treeNode, title, sql string, run bool) {
+	tab := s.workspace.openQuery(title, n.at, sql, run)
+	s.opened = slices.DeleteFunc(s.opened, func(opened openedObject) bool { return !slices.Contains(s.workspace.tabs, opened.tab) })
+	s.opened = append(s.opened, openedObject{tab, n.at, n.object})
+}
+
+// ask runs a method that returns SQL and hands it to show. A failure is shown at the
+// node.
+func (s *sidebar) ask(n *treeNode, method string, params any, show func(sql string)) {
+	n.failure = ""
+	s.workspace.background.run(func() func() {
+		var sql string
+		err := s.contents.call(method, params, &sql)
+		return func() {
+			if err != nil {
+				n.failure = err.Error()
+				return
+			}
+			show(sql)
+		}
+	})
+}
+
+// openData shows the rows of a table. another opens a second tab on it.
+func (s *sidebar) openData(n *treeNode, another bool) {
+	if !another {
+		for _, opened := range s.opened {
+			same := opened.tab.data && opened.at == n.at && opened.object.Name == n.object.Name && opened.object.Kind == n.object.Kind
+			if same && slices.Contains(s.workspace.tabs, opened.tab) {
+				s.workspace.activate(opened.tab)
+				return
+			}
+		}
+	}
+	s.ask(n, "tree.open", n.request(), func(sql string) { s.openTab(n, n.label, sql, true) })
+}
+
+func (s *sidebar) openSource(n *treeNode) {
+	title := "Source - " + n.label
+	if n.of.opensData() {
+		title = "DDL - " + n.label
+	}
+	s.ask(n, "tree.ddl", n.request(), func(sql string) { s.openTab(n, title, sql, false) })
+}
+
+func (s *sidebar) newQuery(n *treeNode) {
+	if n.kind == objectNode && n.of.opensData() {
+		s.ask(n, "tree.select", n.request(), func(sql string) { s.openTab(n, "", sql, false) })
+		return
+	}
+	at := n.at
+	if n.kind == connectionNode {
+		if connection := s.workspace.connection(at.ConnectionID); connection != nil {
+			at.Database = connection.Database
+		}
+	}
+	s.workspace.openQuery("", at, "", false)
+}
+
+// locateTab selects what the active tab is on, opening what is around it.
+func (s *sidebar) locateTab() {
+	tab := s.workspace.tab()
+	if tab == nil {
+		return
+	}
+	at, object := tab.at, treeObject{}
+	for _, opened := range s.opened {
+		if opened.tab == tab {
+			at, object = opened.at, opened.object
+		}
+	}
+	i := slices.IndexFunc(s.contents.roots, func(root *treeNode) bool { return root.at.ConnectionID == at.ConnectionID })
+	if i < 0 {
+		return
+	}
+	s.field.SetText("")
+	s.locateIn(s.contents.roots[i], at, object)
+}
+
+// locateIn goes one level further down to the object, or to the schema or database it
+// would be in, and marks the node where there is no further.
+func (s *sidebar) locateIn(n *treeNode, at target, object treeObject) {
+	s.selected, s.shown, s.flash = n, n, flash{node: n}
+	s.stale = true
+	child := func() *treeNode {
+		switch n.kind {
+		case connectionNode:
+			if at.Schema != "" && at.Schema == at.Database {
+				if schema := n.find(schemaNode, at.Schema); schema != nil {
+					return schema
+				}
+			}
+			return n.find(databaseNode, at.Database)
+		case databaseNode:
+			if at.Schema != "" {
+				return n.find(schemaNode, at.Schema)
+			}
+			return n.find(groupNode, groupLabels[object.Kind])
+		case schemaNode:
+			return n.find(groupNode, groupLabels[object.Kind])
+		case groupNode:
+			return n.find(objectNode, object.Name)
+		}
+		return nil
+	}
+	if n.kind == objectNode || n.kind == databaseNode && at.Schema == "" && object.Name == "" || n.kind == schemaNode && object.Name == "" {
+		return
+	}
+	s.contents.open(n, func() {
+		if next := child(); next != nil {
+			s.locateIn(next, at, object)
+		}
+	})
+}
+
+// copyName is the name Copy Name puts on the clipboard: of a group, what it is in.
+func (n *treeNode) copyName() string {
+	switch n.kind {
+	case groupNode:
+		if n.at.Schema != "" {
+			return n.at.Schema
+		}
+		return n.at.Database
+	case detailGroupNode, partitionsNode:
+		return n.object.Name
+	case detailNode:
+		if n.of == columnDetail {
+			return n.columnName()
+		}
+	}
+	return n.label
+}
+
+// path is the full path of a node: the connection and what is around the object.
+func (n *treeNode) path() string {
+	parts := []string{n.connection().label, n.at.Database}
+	if n.at.Schema != "" && n.at.Schema != n.at.Database {
+		parts = append(parts, n.at.Schema)
+	}
+	if n.kind == objectNode {
+		parts = append(parts, n.object.Name)
+	}
+	return strings.Join(parts, ".")
+}

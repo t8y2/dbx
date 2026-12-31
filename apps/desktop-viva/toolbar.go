@@ -1,25 +1,83 @@
 package main
 
-import "github.com/vivaui/viva/ui"
+import (
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 
-// chrome is the surface of the window's bars.
-var chrome = ui.RGB(250, 250, 250)
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
 
 // declareToolbar is the bar across the top of the window.
 func (w *workspace) declareToolbar() {
-	ui.Row().FillWidth().Height(40).Shrink(0).PadX(14).Items(ui.Center).Background(chrome).Children(func() {
-		ui.Text("DBX").FontSize(14).Bold()
+	ui.Row().FillWidth().Height(40).Shrink(0).PadX(8).Gap(4).Items(ui.Center).PadBottom(1).Background(bar).
+		Draw(func(d *ui.DrawContext) {
+			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 1, Width: d.Rect.Width, Height: 1}, hairline)
+		}).Children(func() {
+		brand := toolbarButton("DBX").Border(0, gfx.Color{}).PadX(8).Gap(6).MarginRight(2).Tooltip("DBX")
+		brand.Children(func() {
+			ui.Image(brandBitmap("dbx")).Size(20, 20)
+			ui.Text("DBX").FontSize(12).Bold().Color(ink.WithAlpha(0.9)).MarginTop(1)
+		})
+		if brand.Clicked() {
+			w.openURL("https://dbxio.com")
+		}
+		if w.panes.layout.SidebarHidden && toolbarIcon("Expand sidebar", lucide.ChevronsRight, false).Tooltip("Expand sidebar (Ctrl + B)").Clicked() {
+			w.showSidebar(true)
+		}
+		if toolbarText("New Connection", lucide.DatabaseZap).Clicked() {
+			w.newConnection()
+		}
+		if len(w.connections) > 0 && toolbarText("New Query", lucide.FilePlus2).Tooltip("New Query (Ctrl + T)").Clicked() {
+			w.newQuery()
+		}
+		ui.Spacer()
+		labels := w.panes.layout.ToolbarLabels
+		ui.Row().Gap(2).Children(func() {
+			icon := map[themeMode]gfx.Icon{lightMode: lucide.Sun, darkMode: lucide.Moon, systemMode: lucide.SunMoon}[w.look.mode]
+			if toolbarIcon("Theme", icon, labels).Tooltip("Theme").Clicked() {
+				w.setTheme(w.look.mode.next())
+			}
+			if toolbarIcon("GitHub", lucide.GitHub, labels).Tooltip("GitHub").Clicked() {
+				w.openURL("https://github.com/t8y2/dbx")
+			}
+		})
+		hint, chevrons := "Show right toolbar labels", lucide.ChevronsLeft
+		if labels {
+			hint, chevrons = "Hide right toolbar labels", lucide.ChevronsRight
+		}
+		toggle := toolbarButton("Right toolbar labels").Width(20).Tooltip(hint)
+		toggle.Children(func() { ui.Icon(chevrons).Size(16, 16).Color(ink) })
+		if toggle.Clicked() {
+			w.keepLayout(func(l *layout) { l.ToolbarLabels = !labels })
+		}
 	})
 }
 
-// declareTabBar is the row of open tabs above the active one.
-func (w *workspace) declareTabBar() {
-	ui.Row().FillWidth().Height(36).Shrink(0).Gap(4).PadX(12).Items(ui.Center).Background(ui.RGB(240, 240, 240)).Children(func() {
-		for index, tab := range w.tabs {
-			ui.KeyInt(tab.id)
-			if ui.Button(tab.title).Ghost().Small().Clicked() {
-				w.active = index
-			}
+func toolbarButton(label string) ui.Box {
+	return ui.ButtonBase(label).Height(32).Shrink(0).Items(ui.Center).Radius(6).Border(1, gfx.Color{}).
+		Hover(ui.Look{}.Background(muted.Over(bar).Mix(ink, 0.04))).Focus(focusLook())
+}
+
+// toolbarText is a button with an icon and its name.
+func toolbarText(label string, icon gfx.Icon) ui.Box {
+	return toolbarButton(label).PadX(8).Gap(4).Children(func() {
+		ui.Icon(icon).Size(14, 14).Color(ink)
+		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
+	})
+}
+
+// toolbarIcon is a button of the right side, which shows its name when labeled.
+func toolbarIcon(label string, icon gfx.Icon, labeled bool) ui.Box {
+	button := toolbarButton(label).MinWidth(32).PadX(6).Gap(4)
+	return button.Children(func() {
+		ui.Icon(icon).Size(16, 16).Color(ink)
+		if labeled {
+			ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		}
 	})
+}
+
+func (w *workspace) openURL(url string) {
+	w.report(app.OpenURL(url))
 }

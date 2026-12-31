@@ -1,0 +1,153 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// dialog is the web client's DialogContent: a title with a close button, the body, and
+// the buttons on a band along the bottom.
+type dialog struct {
+	title  string
+	icon   *gfx.Icon // before the title
+	danger bool      // the title and its icon are red
+	width  float32
+	// focus is the button that has the keyboard as the dialog opens.
+	focus gfx.ID
+}
+
+// declare shows the dialog over the page. It reports how the user left it: with Escape
+// or a press beside it, or with the close button.
+func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
+	iconInk, titleInk := warning, ink
+	if d.danger {
+		iconInk, titleInk = danger, danger
+	}
+	ui.Part("scope")
+	scope := ui.ID()
+	ui.Part("dismiss")
+	dismissID := ui.ID()
+	ui.Part("close")
+	closeID := ui.ID()
+	box := ui.Dialog(ui.DialogSpec{
+		Title: d.title, Bare: true, Width: d.width, Scope: scope, DismissID: dismissID, CloseID: closeID, InitialFocusID: d.focus,
+		Backdrop: scrim,
+	})
+	box.Body(func() {
+		ui.Column().FillWidth().Children(func() {
+			ui.Row().Height(20).MarginSides(17, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
+				if d.icon != nil {
+					ui.Icon(*d.icon).Size(20, 20).Color(iconInk)
+				}
+				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(titleInk).Ellipsis()
+			})
+			ui.Column().FillWidth().PadX(17).MarginTop(16).Children(body)
+			ui.Row().FillWidth().MarginTop(16).PadX(17).Height(66).Shrink(0).Gap(8).Items(ui.Center).
+				Draw(drawDialogFooter).Children(footer)
+		})
+		closing := ui.ButtonBase("Close").Hit(closeID, "Close").Absolute().Top(9).Right(9).Size(28, 28).Radius(6).
+			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+		closing.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
+	})
+	canvas := ui.Canvas()
+	return canvas.Clicked(dismissID), canvas.Clicked(closeID)
+}
+
+var scrim gfx.Color
+
+var _ = themed(func(pick shades) { scrim = pick(gfx.RGBA(0, 0, 0, 0.25), paper.WithAlpha(0.7)) })
+
+func drawDialogFooter(d *ui.DrawContext) {
+	r := d.Rect
+	// The band ends in the dialog's rounded corners, inside its border.
+	d.Canvas.Rounded(gfx.Rect{X: r.X + 1, Y: r.Y, Width: r.Width - 2, Height: r.Height - 1}, 9, muted.WithAlpha(muted.Alpha*0.5).Over(raised))
+	d.Canvas.Fill(gfx.Rect{X: r.X + 1, Y: r.Y, Width: r.Width - 2, Height: 10}, muted.WithAlpha(muted.Alpha*0.5).Over(raised))
+	d.Canvas.Fill(gfx.Rect{X: r.X + 1, Y: r.Y, Width: r.Width - 2, Height: 1}, hairline)
+}
+
+// focusLook is the ring of a control the keyboard is on.
+func focusLook() ui.Look { return ui.Look{}.Ring(3, ring.WithAlpha(0.5)).Border(ring) }
+
+type buttonKind uint8
+
+const (
+	primaryButton buttonKind = iota
+	outlineButton
+	quietButton
+	dangerButton
+)
+
+// textButton is the web client's Button at its default size, with an optional icon
+// before its label.
+func textButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
+	look, tint := ui.Look{}.Background(muted), ink
+	button := ui.ButtonBase(label).Height(32).Shrink(0).PadX(10).Gap(8).Items(ui.Center).Radius(6).Focus(focusLook())
+	switch kind {
+	case primaryButton:
+		tint, look = onPrimary, ui.Look{}
+		button.Background(primaryInk).Border(1, primaryInk)
+	case outlineButton:
+		button.Background(raised).Border(1, hairline)
+	case quietButton:
+		tint = mutedInk
+		button.Border(1, gfx.Color{})
+	case dangerButton:
+		tint, look = danger, ui.Look{}.Background(danger.WithAlpha(0.2))
+		button.Background(danger.WithAlpha(0.1)).Border(1, gfx.Color{})
+	}
+	return button.Hover(look).Children(func() {
+		if icon != nil {
+			ui.Icon(*icon).Size(16, 16).Color(tint)
+		}
+		ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(tint)
+	})
+}
+
+// enabled dims a button that cannot be used now.
+func enabled(button ui.Box, on bool) ui.Box {
+	if !on {
+		button.Opacity(0.5)
+	}
+	return button.Disabled(!on)
+}
+
+// declareCloseQuestion asks about tabs that are closing with something to lose.
+//
+// The web client also offers to save. What is lost here is typed SQL, which has no
+// library to go to yet, or drafts of a result, which are saved from the result.
+func (w *workspace) declareCloseQuestion() {
+	unsaved := w.unsavedClosing()
+	if len(unsaved) == 0 {
+		return
+	}
+	tab := unsaved[0]
+	message := fmt.Sprintf("%q has unsaved changes that will be lost if closed.", tab.fullTitle())
+	if len(unsaved) > 1 {
+		message = fmt.Sprintf("%d SQL tabs you are closing have unsaved changes. DBX is currently showing %q.", len(unsaved), tab.fullTitle())
+	}
+	ui.Key("close question")
+	ui.Part("cancel")
+	cancelID := ui.ID()
+	cancel := false
+	dismissed, closed := dialog{title: "Unsaved changes", icon: &lucide.TriangleAlert, width: 448, focus: cancelID}.declare(func() {
+		ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	}, func() {
+		cancel = textButton("Cancel", quietButton, nil).Hit(cancelID, "Cancel").Clicked()
+		ui.Spacer()
+		if textButton("Discard", dangerButton, nil).Clicked() {
+			w.discardClosing(tab)
+		}
+		if len(unsaved) > 1 && textButton("Discard all", dangerButton, nil).Clicked() {
+			for _, tab := range unsaved {
+				w.discardClosing(tab)
+			}
+		}
+	})
+	if cancel || dismissed || closed {
+		w.closing = nil
+	}
+}

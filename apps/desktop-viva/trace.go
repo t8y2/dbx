@@ -42,6 +42,11 @@ type tracedState struct {
 	Origin        [2]float32 // where cell 0,0 is or would be
 	Widths        []float32
 	Pending       int
+	Tabs          []string // as the tab bar shows them
+	Active        string
+
+	Tree       []tracedRow
+	TreeScroll float32
 }
 
 func (t *trace) record(w *workspace) {
@@ -54,6 +59,10 @@ func (t *trace) record(w *workspace) {
 	state := tracedState{
 		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: pane.executed,
 		Scroll: [2]float32{view.grid.Scroll.OffsetX, view.grid.Scroll.Offset}, Pending: set.pending(),
+	}
+	state.Active = w.tab().fullTitle()
+	for _, tab := range w.shownTabs() {
+		state.Tabs = append(state.Tabs, tab.fullTitle())
 	}
 	if selected, ok := view.grid.Selection.Range(); ok {
 		state.Selection = []int{selected.From.Row, selected.From.Column, selected.To.Row, selected.To.Column}
@@ -87,6 +96,10 @@ func (t *trace) record(w *workspace) {
 			state.Origin = [2]float32{rect.X + state.Scroll[0], rect.Y + state.Scroll[1] - float32(row)*rect.Height}
 			break
 		}
+	}
+	state.Tree = w.sidebar.traced()
+	if w.sidebar.tree.Scroll != nil {
+		state.TreeScroll = w.sidebar.tree.Scroll.Offset
 	}
 	data, err := json.Marshal(state)
 	if err != nil || string(data) == t.last {

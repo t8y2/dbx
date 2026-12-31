@@ -15,7 +15,7 @@ func (core *coreSession) query(at target, sql string, pageSize int) (queryPageRe
 		SQL      string `json:"sql"`
 		PageSize int    `json:"pageSize"`
 	}{at, sql, pageSize}, &page)
-	return page, err
+	return page, locateError(err)
 }
 
 func (core *coreSession) describe(at target, sql string) (resultSource, error) {

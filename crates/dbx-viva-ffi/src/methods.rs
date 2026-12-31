@@ -7,12 +7,42 @@ use serde_json::value::RawValue;
 
 use crate::query;
 use crate::session::Session;
+use crate::settings::Nothing;
 
 pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
     match method {
         "query.run" => with(params, |request| session.query(request)),
         "query.describe" => with(params, |request| session.describe(request)),
         "grid.extract" => with(params, query::extract),
+        "editor.statements" => with(params, |script| session.statements(script)),
+        "editor.objects" => with(params, |target| session.relations(target)),
+        "editor.columns" => with(params, |table| session.table_columns(table)),
+        "connections.saved" => with(params, |_: Nothing| session.saved_connections()),
+        "connections.open" => with(params, |_: Nothing| session.open_connections()),
+        "connections.draft" => with(params, |request| session.connection_draft(request)),
+        "connections.save" => with(params, |request| session.save_connection(request)),
+        "connections.delete" => with(params, |request| session.delete_connection(request)),
+        "connections.connect" => with(params, |request| session.connect(request)),
+        "connections.test" => with(params, |request| session.test_connection(request)),
+        "appearance.load" => with(params, |_: Nothing| session.appearance()),
+        "appearance.update" => with(params, |patch| session.update_appearance(patch)),
+        "tree.profile" => with(params, |target| session.tree_profile(target)),
+        "tree.databases" => with(params, |target| session.tree_databases(target)),
+        "tree.schemas" => with(params, |target| session.tree_schemas(target)),
+        "tree.objects" => with(params, |request| session.tree_objects(request)),
+        "tree.columns" => with(params, |request| session.tree_columns(request)),
+        "tree.indexes" => with(params, |request| session.tree_indexes(request)),
+        "tree.foreignKeys" => with(params, |request| session.tree_foreign_keys(request)),
+        "tree.constraints" => with(params, |request| session.tree_constraints(request)),
+        "tree.triggers" => with(params, |request| session.tree_triggers(request)),
+        "tree.extensions" => with(params, |target| session.tree_extensions(target)),
+        "tree.eventTriggers" => with(params, |target| session.tree_event_triggers(target)),
+        "tree.type" => with(params, |request| session.tree_type(request)),
+        "tree.open" => with(params, |request| session.tree_open(request)),
+        "tree.select" => with(params, |request| session.tree_select(request)),
+        "tree.ddl" => with(params, |request| session.tree_ddl(request)),
+        "tree.alter" => with(params, |request| session.tree_alter(request)),
+        "tree.disconnect" => with(params, |target| session.disconnect(target)),
         _ => Err(format!("Unknown DBX method: {method}")),
     }
 }

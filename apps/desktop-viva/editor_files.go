@@ -1,0 +1,63 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/ui"
+)
+
+var sqlFiles = []app.FileFilter{{Name: "SQL", Pattern: "*.sql"}}
+
+// save writes the script to the file it came from, and asks for one at first.
+func (e *sqlEditor) save() {
+	path := e.path
+	if path == "" {
+		var err error
+		path, err = app.SaveFile(app.SaveFileOptions{SuggestedName: strings.TrimSuffix(e.tab.fullTitle(), ".sql") + ".sql", DefaultExtension: "sql", Filters: sqlFiles})
+		if errors.Is(err, app.ErrCanceled) {
+			return
+		}
+		if err != nil {
+			e.tab.workspace.toaster.Show("Failed to save file: "+err.Error(), "", ui.ToastError)
+			return
+		}
+	}
+	if err := os.WriteFile(path, []byte(e.text()), 0o644); err != nil {
+		e.tab.workspace.toaster.Show("Failed to save file: "+err.Error(), "", ui.ToastError)
+		return
+	}
+	e.path, e.tab.saved = path, e.text()
+	e.tab.workspace.toaster.Show("Saved", filepath.Base(path), ui.ToastSuccess)
+}
+
+// open puts a file in the editor, in a tab of its own unless this one is empty.
+func (e *sqlEditor) open() {
+	paths, err := app.OpenFiles(app.OpenFileOptions{Filters: sqlFiles})
+	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
+		return
+	}
+	var data []byte
+	if err == nil {
+		data, err = os.ReadFile(paths[0])
+	}
+	if err == nil && !utf8.Valid(data) {
+		err = errors.New("it is not UTF-8 text") // and saving it again would damage it
+	}
+	if err != nil {
+		e.tab.workspace.toaster.Show("Failed to open file: "+err.Error(), "", ui.ToastError)
+		return
+	}
+	name, sql, tab := filepath.Base(paths[0]), string(data), e.tab
+	if e.text() != "" {
+		tab = tab.workspace.openQuery(name, tab.at, sql, false)
+	} else {
+		e.setText(sql)
+		tab.title, tab.saved = name, sql
+	}
+	tab.editor.path = paths[0]
+}

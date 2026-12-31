@@ -11,41 +11,51 @@ import (
 	"github.com/vivaui/viva/ui/datagrid"
 )
 
-// The light theme of the DBX web grid: --data-grid-* in DataGrid.vue and the
-// neutral tokens they are mixed from.
-var (
-	paper      = gfx.RGB(255, 255, 255)
-	ink        = gfx.RGB(10, 10, 10)
-	mutedInk   = gfx.RGB(115, 115, 115)
-	hairline   = gfx.RGB(229, 229, 229)
-	primaryInk = gfx.RGB(23, 23, 23)
-
-	editedFill     = gfx.RGBA(240, 177, 0, 0.1)
-	editedSelected = gfx.RGB(225, 219, 204)
-	editedHeading  = gfx.RGB(255, 241, 226)
-	editedInk      = gfx.RGB(187, 77, 0)
-	addedFill      = gfx.RGB(237, 248, 242)
-	addedHeading   = gfx.RGB(227, 245, 235)
-	addedInk       = gfx.RGB(0, 122, 85)
-)
-
 // gridFace is Geist with digits of one width, so numbers line up between rows.
 var gridFace = gfx.FontFamily("Geist Tabular")
 
-var gridStyle = datagrid.Style{
-	RowHeight: 26, HeadingWidth: 48, CellPadding: 12, FontSize: 13, SubtitleSize: 11, Ellipsis: "...",
-	Background: paper, Stripe: gfx.RGB(242, 242, 242), Line: hairline, Text: ink, Muted: mutedInk,
-	Header: gfx.RGB(239, 239, 239), ActiveRow: gfx.RGB(219, 234, 254), Hover: gfx.RGB(250, 250, 250),
-	Selected: gfx.RGB(196, 219, 255), Outline: primaryInk, EditLine: primaryInk,
-	Face: gridFace, Bars: components.ScrollBarStyle{Size: 10, Inset: 3}, Thumb: gfx.RGB(181, 181, 181),
-}
+// The look of the DBX web grid: --data-grid-* in DataGrid.vue.
+var (
+	gridStyle  datagrid.Style
+	typeColors map[typeKind]gfx.Color
 
-var typeColors = map[typeKind]gfx.Color{
-	unknownType: mutedInk,
-	integerType: gfx.RGB(0x1d, 0x4e, 0xd8), numericType: gfx.RGB(0x0e, 0x74, 0x90), stringType: gfx.RGB(0x16, 0x65, 0x34),
-	booleanType: gfx.RGB(0xc2, 0x41, 0x0c), temporalType: gfx.RGB(0x7e, 0x22, 0xce), structuredType: gfx.RGB(0xbe, 0x18, 0x5d),
-	identifierType: gfx.RGB(0x92, 0x40, 0x0e), binaryType: gfx.RGB(0xb9, 0x1c, 0x1c), spatialType: gfx.RGB(0x04, 0x78, 0x57),
-}
+	editedFill, editedSelected        gfx.Color
+	editedHeading, editedInk          gfx.Color
+	addedFill, addedHeading, addedInk gfx.Color
+)
+
+var _ = themed(func(pick shades) {
+	gridStyle = datagrid.Style{
+		RowHeight: 26, HeadingWidth: 48, CellPadding: 12, FontSize: 13, SubtitleSize: 11, Ellipsis: "...",
+		Background: paper, Line: hairline, Text: ink, Muted: mutedInk, Outline: primaryInk, EditLine: primaryInk,
+		Stripe:    pick(gfx.RGB(242, 242, 242), gfx.RGB(40, 40, 43)),
+		Header:    pick(gfx.RGB(239, 239, 239), gfx.RGB(32, 32, 34)),
+		ActiveRow: pick(gfx.RGB(219, 234, 254), gfx.RGB(27, 46, 70)),
+		Hover:     pick(gfx.RGB(250, 250, 250), gfx.RGB(46, 47, 51)),
+		Selected:  pick(gfx.RGB(196, 219, 255), gfx.RGB(30, 64, 96)),
+		Thumb:     pick(gfx.RGB(181, 181, 181), gfx.RGB(78, 78, 81)),
+		Face:      gridFace, Bars: components.ScrollBarStyle{Size: 10, Inset: 3},
+	}
+	editedFill = pick(gfx.RGBA(240, 177, 0, 0.1), gfx.RGB(94, 75, 26))
+	editedSelected = pick(gfx.RGB(225, 219, 204), gfx.RGB(76, 66, 38))
+	editedHeading = pick(gfx.RGB(255, 241, 226), gfx.RGB(48, 41, 28))
+	editedInk = pick(gfx.RGB(187, 77, 0), gfx.RGB(255, 210, 48))
+	addedFill = pick(gfx.RGB(237, 248, 242), gfx.RGB(19, 37, 33))
+	addedHeading = pick(gfx.RGB(227, 245, 235), gfx.RGB(33, 45, 40))
+	addedInk = pick(gfx.RGB(0, 122, 85), gfx.RGB(94, 233, 181))
+	typeColors = map[typeKind]gfx.Color{
+		unknownType:    mutedInk,
+		integerType:    pick(gfx.RGB(0x1d, 0x4e, 0xd8), gfx.RGB(0x93, 0xc5, 0xfd)),
+		numericType:    pick(gfx.RGB(0x0e, 0x74, 0x90), gfx.RGB(0x67, 0xe8, 0xf9)),
+		stringType:     pick(gfx.RGB(0x16, 0x65, 0x34), gfx.RGB(0x86, 0xef, 0xac)),
+		booleanType:    pick(gfx.RGB(0xc2, 0x41, 0x0c), gfx.RGB(0xfd, 0xba, 0x74)),
+		temporalType:   pick(gfx.RGB(0x7e, 0x22, 0xce), gfx.RGB(0xd8, 0xb4, 0xfe)),
+		structuredType: pick(gfx.RGB(0xbe, 0x18, 0x5d), gfx.RGB(0xf9, 0xa8, 0xd4)),
+		identifierType: pick(gfx.RGB(0x92, 0x40, 0x0e), gfx.RGB(0xfc, 0xd3, 0x4d)),
+		binaryType:     pick(gfx.RGB(0xb9, 0x1c, 0x1c), gfx.RGB(0xfc, 0xa5, 0xa5)),
+		spatialType:    pick(gfx.RGB(0x04, 0x78, 0x57), gfx.RGB(0x6e, 0xe7, 0xb7)),
+	}
+})
 
 // resultGrid shows a resultSet in a datagrid.
 type resultGrid struct {
@@ -54,6 +64,7 @@ type resultGrid struct {
 	grid         datagrid.State
 	columns      []datagrid.Column
 	measured     bool // columns are sized for the result and its metadata
+	themed       int  // the themeRevision whose colors the columns have
 	extract      func(columns []string, rows [][]value) (string, error)
 	failed       func(error)
 	// copied is the last copy: a paste of the same text takes its values.
@@ -75,8 +86,8 @@ func (view *resultGrid) describe(source resultSource) {
 }
 
 func (view *resultGrid) declare() ui.Box {
-	if !view.measured {
-		view.columns, view.measured = view.layout(ui.Canvas()), true
+	if !view.measured || view.themed != themeRevision {
+		view.columns, view.measured, view.themed = view.layout(ui.Canvas()), true, themeRevision
 	}
 	set := &view.set
 	style := gridStyle

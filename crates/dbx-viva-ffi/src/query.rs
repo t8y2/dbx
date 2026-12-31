@@ -3,12 +3,17 @@
 use dbx_core::data::grid_clipboard_guard::neutralize_spreadsheet_formulas;
 use dbx_core::data_grid_extractors::{DataGridExtractRequest, DataGridExtractResult, extract_data_grid_selection};
 use dbx_core::db::{ColumnInfo, IndexInfo, QueryResult};
-use dbx_core::query::{QueryExecutionOptions, execute_multi_core_with_options_for_client_typed};
+use dbx_core::models::connection::DatabaseType;
+use dbx_core::query::{
+    ExecuteMultiResult, QueryExecutionError, QueryExecutionOptions, execute_multi_core_with_options_for_client_typed,
+};
 use dbx_core::query_result_sql::{
     QueryPagination, QueryPaginationExecutionPlanOptions, build_query_pagination_execution_plan,
 };
 use dbx_core::schema::{get_columns_core, list_indexes_core};
+use dbx_core::sql::statement_ranges_for_database;
 use dbx_core::sql_editability::{QueryEditability, analyze_editable_query_editability};
+use dbx_core::sql_error_position::encode_marker;
 use serde::{Deserialize, Serialize};
 
 use crate::session::{Session, Target};
@@ -92,13 +97,19 @@ impl Session {
                 options,
             )
             .await
-            .map_err(|error| error.into_legacy_string())?;
-            // A failed statement comes back as a result that shows its error.
+            .map_err(|error| match error {
+                QueryExecutionError::SqlWithPosition { message, position } => {
+                    message + &encode_marker(position.offset + 1)
+                }
+                error => error.into_legacy_string(),
+            })?;
+            // A failed statement of several comes back as a result that shows its error.
             if let Some(failed) = results.iter().find(|item| item.execution_error) {
-                return Err(match failed.result.rows.first().and_then(|row| row.first()) {
+                let message = match failed.result.rows.first().and_then(|row| row.first()) {
                     Some(serde_json::Value::String(message)) => message.clone(),
                     _ => "The statement failed".into(),
-                });
+                };
+                return Err(message + &error_marker(failed, &sql, database_type));
             }
             let shown = results.into_iter().rfind(|item| !item.server_message);
             shown.map(|item| item.result).ok_or_else(|| "The statement returned no result".to_string())
@@ -125,6 +136,20 @@ impl Session {
         })?;
         Ok(ResultSource { editability, columns, indexes })
     }
+}
+
+/// Where in the script the server found the error, in the form dbx-core carries it at the
+/// end of a message. The core tells it from the start of the statement that failed.
+fn error_marker(failed: &ExecuteMultiResult, script: &str, database_type: DatabaseType) -> String {
+    let Some(position) = failed.error.as_ref().and_then(|error| error.error_position()) else {
+        return String::new();
+    };
+    let statements = statement_ranges_for_database(script, database_type);
+    let start = match statements.len() {
+        0 | 1 => 0,
+        _ => failed.statement_index.and_then(|index| statements.get(index)).map_or(0, |range| range.start),
+    };
+    encode_marker(script[..start].chars().count() as u32 + position.offset + 1)
 }
 
 /// Render selected cells as text, as copying them from the web grid does. A cell

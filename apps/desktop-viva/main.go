@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -43,22 +45,18 @@ func useInterfaceFonts() error {
 
 func run() error {
 	library := flag.String("library", "", "Path to the DBX C ABI dynamic library")
-	connectionFile := flag.String("connection", "", "Path to a JSON file with a DBX ConnectionConfig or an array of them")
-	database := flag.String("database", "", "Database of the first query tab; the connection's own when empty")
+	connectionFile := flag.String("connection", "", "Path to a JSON file with a DBX ConnectionConfig or an array of them, for this run besides the saved connections")
+	database := flag.String("database", "", "Database of the query tab opened on the first -connection; the connection's own when empty")
 	state := flag.String("state-dir", "", "Directory for DBX core state")
 	initialSQL := flag.String("sql", "", "Initial SQL in the query editor")
 	resultFile := flag.String("result-json", "", "Save successful query results as DBX JSON for comparison")
 	traceFile := flag.String("trace", "", "Write the state of the result grid to this file as JSON lines for tests")
 	flag.Parse()
-	if *library == "" || *connectionFile == "" || *state == "" {
-		return errors.New("-library, -connection, and -state-dir are required")
+	if *library == "" || *state == "" {
+		return errors.New("-library and -state-dir are required")
 	}
 
-	data, err := os.ReadFile(*connectionFile)
-	if err != nil {
-		return err
-	}
-	configs, connections, err := parseConnections(data)
+	configs, given, err := readConnections(*connectionFile)
 	if err != nil {
 		return fmt.Errorf("read DBX connections: %w", err)
 	}
@@ -72,7 +70,10 @@ func run() error {
 	}
 	defer core.close()
 
-	w := workspace{core: core, connections: connections, resultFile: *resultFile}
+	w := workspace{core: core, resultFile: *resultFile, active: -1}
+	if err := w.restore(stateDir, given); err != nil {
+		return err
+	}
 	if *traceFile != "" {
 		file, err := os.Create(*traceFile)
 		if err != nil {
@@ -84,16 +85,44 @@ func run() error {
 	if err := useInterfaceFonts(); err != nil {
 		return err
 	}
-	if len(connections) > 0 {
-		name := *database
-		if name == "" {
-			name = connections[0].Database
-		}
-		w.openQuery("Query", target{ConnectionID: connections[0].ID, Database: name}, *initialSQL, false)
+	if len(given) > 0 {
+		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL, false)
 	}
 	defer w.background.pending.Wait()
 	return desktop.Run(
 		app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780},
-		ui.PageConfig{View: w.view, Invalidator: &w.background.invalidate},
+		ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate},
 	)
+}
+
+// readConnections reads the connections of a file, or none without one.
+func readConnections(path string) ([]json.RawMessage, []connection, error) {
+	if path == "" {
+		return []json.RawMessage{}, nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parseConnections(data)
+}
+
+// restore takes up the connections, the theme and the layout of earlier runs. A window
+// opens without a layout or a theme that cannot be read.
+func (w *workspace) restore(stateDir string, given []connection) error {
+	saved, err := w.core.savedConnections()
+	if err != nil {
+		return fmt.Errorf("load saved connections: %w", err)
+	}
+	w.connections = mergeConnections(saved, given)
+	mode, err := w.core.themeMode()
+	w.report(err)
+	w.look.system = app.SystemAppearance
+	w.look.use(mode)
+	w.panes.file = newLayoutFile(stateDir)
+	kept, err := w.panes.file.load()
+	w.report(err)
+	w.panes.restore(kept)
+	w.toaster.Position = ui.ToastBottomCenter
+	return nil
 }

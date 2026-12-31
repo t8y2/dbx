@@ -1,0 +1,109 @@
+package main
+
+import (
+	"regexp"
+	"strconv"
+
+	"github.com/vivaui/viva/components"
+	textedit "github.com/vivaui/viva/text"
+)
+
+// locatedError is an error of the server at a place in the SQL that was sent.
+type locatedError struct {
+	message   string
+	character int // counted from zero
+}
+
+func (e *locatedError) Error() string { return e.message }
+
+// errorMarker is how dbx-core carries the place at the end of a message
+// (sql_error_position.rs), counted from one.
+var errorMarker = regexp.MustCompile(`\nDBX_SQL_ERROR_POSITION:(\d+)$`)
+
+// locateError takes the place of an error out of its message.
+func locateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	found := errorMarker.FindStringSubmatchIndex(err.Error())
+	if found == nil {
+		return err
+	}
+	position, _ := strconv.Atoi(err.Error()[found[2]:found[3]])
+	return &locatedError{message: err.Error()[:found[0]], character: position - 1}
+}
+
+type result uint8
+
+const (
+	unknown result = iota
+	succeeded
+	failed
+)
+
+// outcome is how the last run ended. It is shown while the script is the one that ran.
+type outcome struct {
+	script string
+	sql    string // the part that ran, which starts at start
+	start  int
+	result result
+	at     int // the byte of the script the error is at, or -1
+	marks  components.CodeEditorDecorations
+}
+
+// ran takes in how a run of sql ended.
+func (e *sqlEditor) ran(sql string, err error) {
+	o := &e.outcome
+	if o.sql != sql {
+		return // it was not started here
+	}
+	if e.dialect.changesSchema(sql) {
+		e.tab.workspace.metadata.forget(e.tab.at.ConnectionID) // also after an error, which can come late in a script
+	}
+	o.result = succeeded
+	if err == nil {
+		return
+	}
+	o.result = failed
+	located, ok := err.(*locatedError)
+	if !ok {
+		return
+	}
+	offset := textedit.ByteOffsetOf(sql, located.character)
+	// The statement may have been sent with a clause of its own behind it.
+	o.at = o.start + min(offset, len(sql)-1)
+	if e.text() == o.script {
+		e.selectBytes(o.at, o.at)
+		e.view.Code.Reveal(o.at)
+	}
+}
+
+// of is what is known of a statement of the script.
+func (o *outcome) of(sql string, s statement) result {
+	if o.result == unknown || sql != o.script || s.Start < o.start || s.Start >= o.start+len(o.sql) {
+		return unknown
+	}
+	if o.result == failed && o.at >= 0 {
+		switch {
+		case s.Delimited <= o.at:
+			return succeeded // the script stops at the first error
+		case s.Start > o.at:
+			return unknown
+		}
+	}
+	return o.result
+}
+
+// decorations underline the character an error is at.
+func (o *outcome) decorations(sql string) components.CodeEditorDecoration {
+	if o.result != failed || o.at < 0 || sql != o.script {
+		return nil
+	}
+	if len(o.marks.IndicatorLayers) == 0 {
+		end := textedit.NextGraphemeBoundary(sql, o.at)
+		o.marks.IndicatorLayers = []components.CodeEditorIndicatorLayer{{
+			Spans: []textedit.Span{{Start: o.at, End: end}}, Color: failedFill, Style: components.CodeEditorSquiggle,
+		}}
+	}
+	return &o.marks
+}

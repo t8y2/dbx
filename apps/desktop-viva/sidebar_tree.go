@@ -1,0 +1,345 @@
+package main
+
+import (
+	"errors"
+	"slices"
+)
+
+// sidebarTree is what the sidebar knows of the connections, and how it asks for more.
+type sidebarTree struct {
+	call  treeCaller
+	run   func(work func() func()) // background.run
+	roots []*treeNode
+	// profiles are those of the connections opened so far, by their ID.
+	profiles map[string]treeProfile
+	types    map[string]string // the database type of each connection
+	nextID   int
+	// loads counts the loads under way, to tell when a search has seen everything.
+	loads int
+	// settled is called when a load has changed the tree.
+	settled func()
+	// reached is called when a connection was opened or closed.
+	reached func()
+	known   []connection // those the roots were made for
+}
+
+func newSidebarTree(call treeCaller, run func(func() func()), settled, reached func()) *sidebarTree {
+	return &sidebarTree{call: call, run: run, settled: settled, reached: reached, profiles: map[string]treeProfile{}, types: map[string]string{}}
+}
+
+// follow takes up the connections as they are now and reports whether that changed
+// anything. What was read of a connection that goes elsewhere is forgotten.
+func (t *sidebarTree) follow(connections []connection) bool {
+	if slices.Equal(connections, t.known) {
+		return false
+	}
+	roots := make([]*treeNode, len(connections))
+	for i, connection := range connections {
+		id := connection.ID
+		j := slices.IndexFunc(t.roots, func(root *treeNode) bool { return root.at.ConnectionID == id })
+		if j < 0 {
+			roots[i] = &treeNode{kind: connectionNode, at: target{ConnectionID: id}}
+		} else {
+			roots[i] = t.roots[j]
+			before := t.known[j]
+			before.Name, before.Color = connection.Name, connection.Color
+			if before != connection {
+				roots[i].reset()
+				delete(t.profiles, id)
+			}
+		}
+		roots[i].label = connection.Name
+		t.types[id] = connection.DatabaseType
+	}
+	t.roots, t.known = roots, slices.Clone(connections)
+	t.number(t.roots)
+	return true
+}
+
+func (t *sidebarTree) number(nodes []*treeNode) {
+	for _, node := range nodes {
+		if node.id == 0 {
+			t.nextID++
+			node.id = t.nextID
+		}
+		t.number(node.children)
+	}
+}
+
+// load asks for the children of a node and calls then, if it is not nil, once they are
+// there. A load that is replaced or whose connection was closed changes nothing.
+func (t *sidebarTree) load(n *treeNode, then func()) {
+	n.loads++
+	load := n.loads
+	n.loading, n.failure = true, ""
+	t.loads++
+	at := *n // what the work reads, as the node is only for the UI thread
+	profile, known := t.profiles[n.at.ConnectionID]
+	databaseType := t.types[n.at.ConnectionID]
+	t.run(func() func() {
+		var err error
+		if !known {
+			err = t.call("tree.profile", at.at, &profile)
+		}
+		var children []*treeNode
+		if err == nil {
+			children, err = t.fetch(&at, profile, databaseType)
+		}
+		return func() {
+			t.loads--
+			if n.loads == load {
+				n.loading = false
+				if err != nil {
+					n.failure, n.expanded = err.Error(), false
+				} else {
+					t.profiles[n.at.ConnectionID] = profile
+					n.adopt(children)
+					n.loaded = true
+					t.number(n.children)
+					if then != nil {
+						then()
+					}
+					if n.of == columnDetail && slices.Contains(profile.TableGroups, objectIndexKind) {
+						t.markColumns(n)
+					}
+				}
+			}
+			if n.kind == connectionNode {
+				t.reached()
+			}
+			t.settled()
+		}
+	})
+}
+
+// fetch reads what is in a node. It runs off the UI thread, on a copy of the node.
+func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType string) ([]*treeNode, error) {
+	switch n.kind {
+	case connectionNode:
+		if profile.RootSchemas {
+			var schemas []treeSchema
+			err := t.call("tree.schemas", n.at, &schemas)
+			return schemaNodes(n.at, schemas, true), err
+		}
+		var databases []treeDatabase
+		err := t.call("tree.databases", n.at, &databases)
+		return databaseNodes(n.at, databases), err
+	case databaseNode:
+		var nodes []*treeNode
+		if profile.Schemas {
+			var schemas []treeSchema
+			if err := t.call("tree.schemas", n.at, &schemas); err != nil {
+				return nil, err
+			}
+			nodes = schemaNodes(n.at, schemas, false)
+		} else {
+			nodes = groupNodes(n.at, profile.Groups)
+		}
+		if profile.Extensions {
+			nodes = append(nodes, &treeNode{kind: extensionsNode, label: "Extensions", at: n.at},
+				&treeNode{kind: eventTriggersNode, label: "Event Triggers", at: n.at})
+		}
+		return nodes, nil
+	case schemaNode:
+		return groupNodes(n.at, profile.Groups), nil
+	case groupNode:
+		return t.fetchObjects(n, 0)
+	case objectNode:
+		if n.of == typeObjectKind {
+			var details treeType
+			err := t.call("tree.type", n.request(), &details)
+			return memberNodes(n, details), err
+		}
+		return detailGroups(n, profile.TableGroups), nil
+	case partitionsNode: // they came with their table
+		return n.children, nil
+	case detailGroupNode:
+		return t.fetchDetails(n, databaseType)
+	case extensionsNode, eventTriggersNode:
+		method, kind := "tree.extensions", extensionNode
+		if n.kind == eventTriggersNode {
+			method, kind = "tree.eventTriggers", eventTriggerNode
+		}
+		var entries []treeSchema
+		err := t.call(method, n.at, &entries)
+		return namedNodes(kind, n.at, entries), err
+	}
+	return nil, errors.New("nothing to load")
+}
+
+func (t *sidebarTree) fetchObjects(group *treeNode, offset int) ([]*treeNode, error) {
+	var page objectPage
+	err := t.call("tree.objects", struct {
+		target
+		Kinds  []objectKind `json:"kinds"`
+		Offset int          `json:"offset"`
+	}{group.at, []objectKind{group.of}, offset}, &page)
+	nodes := objectNodes(group.at, page.Objects)
+	if page.Next != nil {
+		nodes = append(nodes, &treeNode{kind: moreNode, label: "Load more...", at: group.at, offset: *page.Next})
+	}
+	return nodes, err
+}
+
+func (t *sidebarTree) fetchDetails(group *treeNode, databaseType string) ([]*treeNode, error) {
+	table := group.request()
+	switch group.of {
+	case columnDetail:
+		var columns []treeColumn
+		err := t.call("tree.columns", table, &columns)
+		return columnNodes(group, columns, databaseType), err
+	case objectIndexKind:
+		var indexes []treeIndex
+		err := t.call("tree.indexes", table, &indexes)
+		return indexNodes(group, indexes), err
+	case foreignKeyDetail:
+		var keys []treeForeignKey
+		err := t.call("tree.foreignKeys", table, &keys)
+		return foreignKeyNodes(group, keys), err
+	case constraintDetail:
+		var constraints []treeConstraint
+		err := t.call("tree.constraints", table, &constraints)
+		return constraintNodes(group, constraints), err
+	default:
+		var triggers []treeTrigger
+		err := t.call("tree.triggers", table, &triggers)
+		return triggerNodes(group, triggers), err
+	}
+}
+
+// markColumns colours the columns that are indexed. They show before this is known,
+// and stay as they are when the server does not tell.
+func (t *sidebarTree) markColumns(group *treeNode) {
+	load, table := group.loads, group.request()
+	t.run(func() func() {
+		var indexes []treeIndex
+		err := t.call("tree.indexes", table, &indexes)
+		return func() {
+			if err == nil && group.loads == load {
+				markIndexed(group.children, indexes)
+			}
+		}
+	})
+}
+
+// loadMore adds the next page to the group a moreNode ends.
+func (t *sidebarTree) loadMore(more *treeNode) {
+	if more.loading {
+		return
+	}
+	group := more.parent
+	load, at := group.loads, *group
+	offset := more.offset
+	more.loading, more.failure = true, ""
+	t.loads++
+	t.run(func() func() {
+		nodes, err := t.fetchObjects(&at, offset)
+		return func() {
+			t.loads--
+			more.loading = false
+			if err != nil {
+				more.failure = err.Error()
+			} else if group.loads == load && slices.Contains(group.children, more) {
+				rest := slices.DeleteFunc(group.children, func(node *treeNode) bool { return node == more })
+				for _, node := range nodes {
+					node.parent = group
+				}
+				group.children = append(rest, nodes...)
+				t.number(group.children)
+			}
+			t.settled()
+		}
+	})
+}
+
+// toggle opens or closes a branch, and loads it the first time.
+func (t *sidebarTree) toggle(n *treeNode) {
+	switch {
+	case n.loading:
+		// A second press takes the first one back. What was asked for still comes.
+		n.expanded = !n.expanded
+	case n.expanded:
+		n.close()
+	case n.loaded:
+		n.expanded, n.counted = true, true
+	default:
+		t.open(n, nil)
+	}
+}
+
+// open shows what is in a branch, loading it when it is not there, and calls then.
+func (t *sidebarTree) open(n *treeNode, then func()) {
+	n.expanded, n.counted = true, true
+	if n.loaded {
+		if then != nil {
+			then()
+		}
+		return
+	}
+	t.load(n, then)
+}
+
+// refresh loads a node again, and the open branches in it, each when the one around it
+// is there. What was read before in closed branches is forgotten.
+func (t *sidebarTree) refresh(n *treeNode) {
+	if n.kind == connectionNode && !n.loaded {
+		return
+	}
+	if !n.loaded && !n.expanded {
+		return
+	}
+	t.load(n, func() {
+		for _, child := range n.children {
+			switch {
+			case child.expanded:
+				t.refresh(child)
+			case child.kind != partitionsNode && child.loaded:
+				child.forget()
+			}
+		}
+	})
+}
+
+// forget drops what was loaded into a closed node, so that opening it asks again.
+func (n *treeNode) forget() {
+	n.loads++
+	n.loading, n.loaded, n.counted = false, false, false
+	partitions := n.partitions()
+	n.children = nil
+	if partitions != nil {
+		n.children = []*treeNode{partitions}
+	}
+}
+
+// reset makes a connection as it was before it was opened.
+func (n *treeNode) reset() {
+	n.close()
+	n.forget()
+	n.failure = ""
+}
+
+// disconnect closes a connection and forgets what was in it.
+func (t *sidebarTree) disconnect(root *treeNode) {
+	root.reset()
+	at := root.at
+	t.run(func() func() {
+		var nothing any
+		err := t.call("tree.disconnect", at, &nothing)
+		return func() {
+			if err != nil {
+				root.failure = err.Error()
+			}
+			t.reached()
+		}
+	})
+}
+
+// find is the child of a node that is of a kind and has a name.
+func (n *treeNode) find(kind nodeKind, name string) *treeNode {
+	for _, child := range n.children {
+		if child.kind == kind && child.identity().name == name {
+			return child
+		}
+	}
+	return nil
+}

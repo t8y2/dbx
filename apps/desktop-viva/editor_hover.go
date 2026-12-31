@@ -1,0 +1,209 @@
+package main
+
+import (
+	"strings"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	textedit "github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/codeeditor"
+)
+
+func (core *coreSession) ddl(at target, object databaseObject) (string, error) {
+	kind := tableKind
+	if object.Kind == "view" || object.Kind == "materialized_view" {
+		kind = objectKind(strings.ToUpper(object.Kind))
+	}
+	at.Schema = object.Schema
+	var ddl string
+	err := core.call("tree.ddl", objectRequest{target: at, Name: object.Name, Kind: kind}, &ddl)
+	return ddl, err
+}
+
+// hoverDelay is how long the pointer rests on a name before its card opens.
+const hoverDelay = 300 * time.Millisecond
+
+const cardLineHeight = 19.5
+
+// hoverCard tells about the table whose name is under the pointer.
+type hoverCard struct {
+	word      textedit.Span
+	visit     int // counts the words the pointer came to, to drop what is late
+	open      bool
+	object    databaseObject
+	line      gfx.Rect
+	ddl       *codeeditor.Editor
+	highlight highlighter
+	style     components.CodeEditorStyle
+	size      gfx.Size
+	handlers  ui.Handlers
+	inside    bool
+}
+
+// pointAt follows the pointer over the text, and reports whether the card changed.
+func (e *sqlEditor) pointAt(event gfx.PointerEvent) bool {
+	card := &e.hover
+	if event.Kind != gfx.PointerMove || event.Captured {
+		if card.inside && event.Kind == gfx.PointerExit {
+			return false
+		}
+		return card.leave(event.Kind == gfx.PointerExit)
+	}
+	word, line, ok := e.wordAt(gfx.Point{X: event.X, Y: event.Y})
+	if ok && word == card.word {
+		return false
+	}
+	changed := card.leave(false)
+	if !ok || len(e.completion.items) > 0 {
+		return changed
+	}
+	card.word, card.line = word, line
+	visit := card.visit
+	w, sql := e.tab.workspace, e.text()
+	w.background.run(func() func() {
+		time.Sleep(hoverDelay)
+		return func() {
+			if card.visit == visit && e.text() == sql {
+				e.describeWord(visit)
+			}
+		}
+	})
+	return changed
+}
+
+// leave closes the card. An open one stays when the pointer goes from the text to it.
+func (card *hoverCard) leave(toCard bool) bool {
+	if toCard && card.open {
+		return false
+	}
+	was := card.open
+	card.visit++
+	card.open, card.word = false, textedit.Span{}
+	return was
+}
+
+// wordAt is the word at a point of the window, and where the card about it is placed: at
+// the start of the name, which can begin with a schema.
+func (e *sqlEditor) wordAt(point gfx.Point) (textedit.Span, gfx.Rect, bool) {
+	offset, past, ok := e.view.Code.OffsetWithVirtualAt(point)
+	sql := e.text()
+	if !ok || past > 0 || offset >= len(sql) {
+		return textedit.Span{}, gfx.Rect{}, false
+	}
+	name := 0 // where the name begins that the word belongs to
+	for i, token := range e.highlight.tokens {
+		if i == 0 || sql[token.Start] != '.' && sql[token.Start-1] != '.' {
+			name = token.Start
+		}
+		if token.Start <= offset && offset < token.End && (token.kind == wordToken || token.kind == quotedToken) {
+			line, _ := e.view.Code.OffsetBounds(name)
+			line.Height = codeTextBottom
+			return textedit.Span{Start: token.Start, End: token.End}, line, true
+		}
+	}
+	return textedit.Span{}, gfx.Rect{}, false
+}
+
+// describeWord opens the card when the word names a table.
+func (e *sqlEditor) describeWord(visit int) {
+	card := &e.hover
+	w, sql := e.tab.workspace, e.text()
+	name := strings.Trim(sql[card.word.Start:card.word.End], "\"`[]")
+	s := suggester{workspace: w, at: e.tab.at, dialect: e.dialect, index: w.metadata.database(w, e.tab.at)}
+	context, _ := readContext(e.dialect, sql, card.word.Start)
+	schema := ""
+	if len(context.qualifier) > 0 {
+		schema = context.qualifier[len(context.qualifier)-1]
+	}
+	for _, table := range context.tables {
+		if schema == "" && strings.EqualFold(table.alias, name) {
+			schema, name = table.schema, table.name
+		}
+	}
+	object := s.index.table(schema, name, s.preferredSchema())
+	if object == nil {
+		return
+	}
+	at, found := e.tab.at, *object
+	w.background.run(func() func() {
+		ddl, err := w.core.ddl(at, found)
+		return func() {
+			if card.visit == visit && err == nil {
+				card.show(e, found, ddl)
+			}
+		}
+	})
+}
+
+func (card *hoverCard) show(e *sqlEditor, object databaseObject, ddl string) {
+	card.object, card.open = object, true
+	ddl = strings.TrimSpace(ddl)
+	card.highlight.update(e.dialect, ddl)
+	card.ddl = codeeditor.New(textedit.NewEditor(ddl))
+	card.ddl.Snapshot = components.CodeEditorSnapshot{
+		Style: &card.style, Gutter: &components.CodeEditorGutter{}, FontSize: 13, ReadOnly: true,
+		HighlightLine: card.highlight.line, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
+	}
+	card.ddl.Document.SetSelection(textedit.Range{})
+	longest, lines := 0, 0
+	for line := range strings.SplitSeq(ddl, "\n") {
+		longest, lines = max(longest, textCells(line)), lines+1
+	}
+	head := float32(76)
+	if object.Comment != "" {
+		head += 16
+	}
+	card.size = gfx.Size{
+		Width:  max(320, min(float32(longest+1)*e.cell+36, 902)),
+		Height: min(head+float32(lines)*cardLineHeight+10, 380),
+	}
+}
+
+func (e *sqlEditor) declareHover() {
+	card := &e.hover
+	if !card.open {
+		return
+	}
+	card.style = codeStyle
+	card.style.ScrollPastEnd, card.style.GutterBorder, card.style.TextInset = false, ui.Color{}, 0
+	card.style.LineHeight, card.style.Background = cardLineHeight, raised
+	if card.handlers.Pointer == nil {
+		card.handlers.Pointer = func(event gfx.PointerEvent) gfx.EventResult {
+			card.inside = event.Kind != gfx.PointerExit
+			if !card.inside {
+				card.leave(false)
+			}
+			return gfx.EventResult{Repaint: !card.inside}
+		}
+	}
+	overlay := ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: gfx.Rect{Width: card.size.Width, Height: card.size.Height}})
+	overlay.Below(card.line, 0, ui.Start).Children(func() {
+		ui.Stack().Fill().Children(func() {
+			ui.Control("Table", &card.handlers).Fill()
+			ui.Column().Fill().PadX(13).PadY(9).Background(raised).Radius(6).Border(1, popupBorder).Shadow(gfx.ShadowMD).Children(func() {
+				ui.Row().FillWidth().Height(18).Items(ui.Center).Children(func() {
+					ui.Text(card.object.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+					ui.Spacer()
+					copyButton := ui.ButtonBase("Copy DDL").PadX(6).Height(18).Radius(4).Border(1, hairline).Center().Hover(ui.Look{}.Background(muted))
+					copyButton.Children(func() { ui.Text("Copy DDL").FontSize(11).Color(mutedInk) })
+					if copyButton.Clicked() {
+						_ = app.SetClipboardText(card.ddl.Document.String())
+					}
+				})
+				where := card.object.Kind
+				if card.object.Schema != "" {
+					where += " in " + card.object.Schema
+				}
+				ui.Text(where).FontSize(12).Color(mutedInk)
+				if card.object.Comment != "" {
+					ui.Text(card.object.Comment).FontSize(12).Color(mutedInk).Ellipsis()
+				}
+				ui.Row().FillWidth().Height(1).Shrink(0).MarginSides(8, 0, 6, 0).Background(hairline)
+				codeeditor.View("DDL", card.ddl).FillWidth().Basis(0).Grow(1)
+			})
+		})
+	})
+}

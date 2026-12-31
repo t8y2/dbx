@@ -1898,6 +1898,8 @@ export interface QueryResult {
   statement_index?: number;
   /** Internal row identifiers appended to editable query results. */
   hidden_column_indexes?: number[];
+  /** Verified Oracle locator and its unpaged projection SQL. Replay still uses sourceStatement. */
+  oracleRowIdProjection?: { sql: string; alias: string };
   /** Local value filters survive DataGrid component eviction when switching tabs. */
   local_column_filters?: Record<string, string[]>;
   /** Manually hidden columns survive DataGrid component eviction when switching tabs. */

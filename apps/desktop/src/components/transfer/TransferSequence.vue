@@ -12,7 +12,7 @@ import { uuid } from "@/lib/common/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import * as api from "@/lib/backend/api";
-import { runManualSequence, sequenceRequest, type SequenceStep } from "./manualSequence";
+import { runManualSequence, sequenceRequest, type SequenceStep, type SequenceOutcome } from "./manualSequence";
 defineProps<{ disabled: boolean }>();
 const desktop = isTauriRuntime();
 const { t } = useI18n();
@@ -27,6 +27,7 @@ const opened = ref(false),
   status = ref("");
 const steps = ref<SequenceStep[]>([]);
 const index = ref(0);
+const total = ref(0);
 let cancelled = false;
 let answer: ((choice: boolean) => void) | undefined;
 let preview = "";
@@ -93,14 +94,15 @@ async function approve(step: SequenceStep, i: number) {
     };
   });
 }
-async function execute(step: SequenceStep) {
+async function execute(step: SequenceStep): Promise<SequenceOutcome> {
   const task = tasks.getTask(step.taskId)!;
   const req = sequenceRequest(task, uuid());
-  if (!req) return false;
-  const valid = () => !cancelled && step.approval === approval(step.taskId);
+  if (!req) return "changed";
+  const changed = () => step.approval !== approval(step.taskId);
   if (!step.file) {
     const check = await api.previewTransferOwnership(req);
-    if (!valid() || check.missingOwners.length || check.rebuild || check.structure || check.oraclePackages) return false;
+    if (cancelled) return "cancelled";
+    if (changed() || check.missingOwners.length || check.rebuild || check.structure || check.oraclePackages) return "changed";
     const transfer = tracker.startDataTransferTask(req, task.name);
     const finished = () => ["Done", "Error", "Cancelled", "Unknown"].includes(transfer.status);
     if (!finished())
@@ -116,22 +118,25 @@ async function execute(step: SequenceStep) {
         );
       });
     if (transfer.errorMessage) error.value = transfer.errorMessage;
-    return transfer.status === "Done";
+    return transfer.status === "Done" ? "done" : transfer.status === "Cancelled" ? "cancelled" : "failed";
   }
   const file = step.file;
   const id = uuid();
-  let finish!: (ok: boolean) => void;
-  const done = new Promise<boolean>((resolve) => {
+  let finish!: (status: SequenceOutcome) => void;
+  const done = new Promise<SequenceOutcome>((resolve) => {
     finish = resolve;
   });
   const unlisten = await api.listenSqlFileProgress((event) => {
     if (event.executionId !== id) return;
     tracker.updateSqlFileTask(id, event);
     if (event.error) error.value = event.error;
-    if (["done", "error", "cancelled"].includes(event.status)) finish(event.status === "done" && !event.failureCount);
+    if (event.status === "cancelled") finish("cancelled");
+    else if (event.status === "error" || event.status === "done") finish(event.status === "done" && !event.failureCount ? "done" : "failed");
   });
   try {
-    if ((await read(file)) !== preview || !valid()) return false;
+    const current = await read(file);
+    if (cancelled) return "cancelled";
+    if (current !== preview || changed()) return "changed";
     tracker.addSqlFileTask(id, file.split(/[\\/]/).pop() || "SQL", file);
     await api.executeSqlFiles({ executionId: id, connectionId: req.targetConnectionId, database: req.targetDatabase, schema: req.targetSchema, filePath: file, encoding: "utf8", continueOnError: false, resolveIncludes: false }, [file]);
     return await done;
@@ -145,16 +150,16 @@ async function execute(step: SequenceStep) {
 async function run() {
   if (running.value || !steps.value.length) return;
   running.value = true;
+  total.value = steps.value.length;
   cancelled = false;
   error.value = "";
   status.value = "";
   try {
     const result = await runManualSequence(steps.value, { current: (step) => approval(step.taskId), stopped: () => cancelled, approve, execute });
     index.value = result.completed;
+    steps.value.splice(0, result.completed);
     status.value = result.status;
-  } catch (reason) {
-    error.value = String(reason);
-    status.value = "failed";
+    if (result.error) error.value = result.error;
   } finally {
     running.value = false;
     preview = "";
@@ -194,7 +199,7 @@ async function run() {
             >
           </li>
         </ol>
-        <p v-if="status" class="text-sm">{{ t(`transfer.sequenceState.${status}`) }} · {{ index }} / {{ steps.length }}</p>
+        <p v-if="status" class="text-sm">{{ t(`transfer.sequenceState.${status}`) }} · {{ index }} / {{ total }}</p>
         <p v-if="error" class="break-all text-sm text-destructive">{{ error }}</p>
         <pre v-if="review" class="max-h-52 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{{ review }}</pre>
         <div class="flex flex-wrap gap-2">

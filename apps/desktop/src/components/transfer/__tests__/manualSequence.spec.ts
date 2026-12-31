@@ -14,7 +14,7 @@ it("waits for actual completion of each approved step and stops on failure", asy
     execute: async (step) => {
       await Promise.resolve();
       order.push("run" + step.name);
-      return !step.file;
+      return step.file ? "failed" : "done";
     },
   });
   expect(order).toEqual(["reviewa", "runa", "reviewb", "runb"]);

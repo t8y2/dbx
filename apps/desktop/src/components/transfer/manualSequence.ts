@@ -54,24 +54,32 @@ export function sequenceRequest(task: TransferTask, id: string): TransferRequest
   };
 }
 
+export type SequenceOutcome = "done" | "cancelled" | "changed" | "failed";
+
 export async function runManualSequence(
   steps: readonly SequenceStep[],
   options: {
     current: (step: SequenceStep) => string;
     approve: (step: SequenceStep, index: number) => Promise<boolean>;
-    execute: (step: SequenceStep) => Promise<boolean>;
+    execute: (step: SequenceStep) => Promise<SequenceOutcome>;
     stopped: () => boolean;
   },
 ) {
   const snapshot = steps.map((step) => ({ ...step }));
   let completed = 0;
-  for (const step of snapshot) {
-    if (options.stopped()) return { completed, status: "cancelled" };
-    if (!step.approval || options.current(step) !== step.approval) return { completed, status: "changed" };
-    if (!(await options.approve(step, completed)) || options.stopped()) return { completed, status: "cancelled" };
-    if (options.current(step) !== step.approval) return { completed, status: "changed" };
-    if (!(await options.execute(step))) return { completed, status: "failed" };
-    completed++;
+  try {
+    for (const step of snapshot) {
+      if (options.stopped()) return { completed, status: "cancelled" };
+      if (!step.approval || options.current(step) !== step.approval) return { completed, status: "changed" };
+      if (!(await options.approve(step, completed)) || options.stopped()) return { completed, status: "cancelled" };
+      if (options.current(step) !== step.approval) return { completed, status: "changed" };
+      const status = await options.execute(step);
+      if (status !== "done") return { completed, status };
+      completed++;
+    }
+    return { completed, status: "done" };
+  } catch (reason) {
+    // A thrown read/transport error must not put successful append steps back on the queue.
+    return { completed, status: "failed", error: String(reason) };
   }
-  return { completed, status: "done" };
 }

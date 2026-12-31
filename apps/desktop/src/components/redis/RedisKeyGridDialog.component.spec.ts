@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
-import zh from "@/i18n/locales/zh-CN";
+import zhMessages from "@/i18n/locales/zh-CN";
 import RedisKeyGridDialog from "./RedisKeyGridDialog.vue";
 
 const command = vi.hoisted(() => vi.fn());
@@ -11,9 +11,10 @@ vi.mock("@/lib/backend/api", () => ({
   redisKeyMetadataBatch: async (_id: string, _db: number, keys: string[]) => keys.map((key_raw) => ({ key_raw, key_type: "string", ttl: -1 })),
 }));
 
+const zh = zhMessages as { redis: Record<string, string>; common: Record<string, string>; settings: Record<string, string> };
 let app: App;
 const button = (label: string) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === label);
-const analyze = () => button("分析本页内存")!;
+const analyze = () => button(zh.redis.measurePageMemory)!;
 
 async function mount(names: string[], cluster = false) {
   const db = ref(3);
@@ -55,7 +56,7 @@ it("does not continue after cancellation or a database switch", async () => {
     command.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)));
     analyze().click();
     await nextTick();
-    if (cancel) button("取消")!.click();
+    if (cancel) button(zh.common.cancel)!.click();
     else db.value++;
     await nextTick();
     done({ value: 1234 });

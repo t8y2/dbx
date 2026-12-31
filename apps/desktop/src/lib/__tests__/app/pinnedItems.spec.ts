@@ -9,6 +9,7 @@ import {
   removePinnedTreeNodesFromOrder,
   reorderPinnedTreeNodeOrder,
   replacePinnedTreeNodeInOrder,
+  resetNaturalTreeNodeOrder,
   syncPinnedTreeNodeStateInPlace,
   treeNodePinIdentity,
   treeNodePinKey,
@@ -125,6 +126,39 @@ describe("sidebar pinned tree nodes", () => {
     updatePinnedTreeNodeInPlace(tree, groupB, false);
 
     expect(tree.map((node) => node.id)).toEqual(["group-a", "group-b", "group-c"]);
+  });
+
+  it("re-sorts siblings when an authoritative child list inserts a new table (#18463)", () => {
+    const table = (name: string): TreeNode => ({ id: `c1:db:${name}`, label: name, type: "table", connectionId: "c1", database: "db", objectName: name });
+    const alpha = table("alpha");
+    const zeta = table("zeta");
+    const current = [alpha, zeta];
+    syncPinnedTreeNodeStateInPlace(current, new Set());
+
+    // A later locate/page merge supplies the sorted sibling list containing the new table.
+    const beta = table("beta");
+    const merged = [alpha, beta, zeta];
+    resetNaturalTreeNodeOrder(merged);
+    syncPinnedTreeNodeStateInPlace(merged, new Set());
+
+    expect(merged.map((node) => node.label)).toEqual(["alpha", "beta", "zeta"]);
+  });
+
+  it("re-sorts a renamed table into its new alphabetical position (#18463)", () => {
+    const table = (name: string): TreeNode => ({ id: `c1:db:${name}`, label: name, type: "table", connectionId: "c1", database: "db", objectName: name });
+    const alpha = table("alpha");
+    const beta = table("beta");
+    const zeta = table("zeta");
+    const current = [alpha, beta, zeta];
+    syncPinnedTreeNodeStateInPlace(current, new Set());
+
+    // Renaming zeta to aaa replaces it with a new node and a new sorted sibling list.
+    const renamed = table("aaa");
+    const refreshed = [renamed, alpha, beta];
+    resetNaturalTreeNodeOrder(refreshed);
+    syncPinnedTreeNodeStateInPlace(refreshed, new Set());
+
+    expect(refreshed.map((node) => node.label)).toEqual(["aaa", "alpha", "beta"]);
   });
 
   it("restores hidden children and keeps appended children in load order", () => {

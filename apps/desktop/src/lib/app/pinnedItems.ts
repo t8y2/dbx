@@ -45,6 +45,16 @@ export function inheritNaturalTreeNodeOrder(source: TreeNode, target: TreeNode):
   return target;
 }
 
+/**
+ * Re-seeds the natural sibling order from an authoritative child list. Callers
+ * such as `setChildren` pass a freshly sorted/merged array; without this, nodes
+ * reused from the previous tree keep their old order and newly merged nodes
+ * (e.g. a created or renamed table) are assigned the next order at the end.
+ */
+export function resetNaturalTreeNodeOrder(nodes: readonly TreeNode[]): void {
+  for (let index = 0; index < nodes.length; index++) setNaturalTreeNodeOrder(nodes[index]!, index);
+}
+
 export function treeNodePinIdentity(node: TreeNode): PinnedTreeNodeIdentity {
   const name = node.type === "redis-db" ? node.objectName || (node.database != null && node.database !== "" ? `db${node.database}` : node.label) : node.objectName || node.tableName || node.label;
   return {

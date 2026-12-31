@@ -23,6 +23,7 @@ import {
   removePinnedTreeNodesFromOrder,
   reorderPinnedTreeNodeOrder,
   replacePinnedTreeNodeInOrder,
+  resetNaturalTreeNodeOrder,
   syncPinnedTreeNodeStateInPlace,
   treeNodePinIdentity,
   treeNodePinKey,
@@ -1879,6 +1880,11 @@ export const useConnectionStore = defineStore("connection", () => {
       setPinnedTreeNodeOrder(migratedPins.order);
       persistPinnedTreeNodeIds();
     }
+    // The loader/merge result is the authoritative sibling order (e.g. tables
+    // sorted by visible name). Re-seed natural order before applying pins so
+    // stale order cached on reused nodes cannot push created/renamed tables to
+    // the end or undo the sort.
+    resetNaturalTreeNodeOrder(children);
     syncPinnedTreeState(children);
     const shouldApplyVGroups = isTableVGroupContainerNode(parent) && !children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type));
     if (shouldApplyVGroups) {

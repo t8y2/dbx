@@ -3,6 +3,8 @@ import { computed, ref, shallowRef, watch } from "vue";
 import DataGrid from "@/components/grid/DataGrid.vue";
 import { Button } from "@/components/ui/button";
 import { applyColumnFormatter, columnFormatterKeys } from "@/lib/dataGrid/columnFormatter";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useQueryStore, type QueryMetadataPatch } from "@/stores/queryStore";
 import { mergeMultiSourceResults, MULTI_SOURCE_MERGE_MAX_ROWS, type MultiSourceResultInput } from "@/lib/query/multiSourceResult";
@@ -31,6 +33,7 @@ const showMerged = ref(false);
 const canMerge = computed(() => props.items.length > 1 && props.items.every(({ result }) => result.columns.length && !result.execution_error && !result.server_message && !result.large_value_refs?.length && !result.large_value_cells?.length));
 const maxPreviewCells = 500_000;
 const settingsStore = useSettingsStore();
+const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
 const maskSources = computed(() => {
   if (!open.value || !showMerged.value || !canMerge.value) return undefined;
@@ -78,10 +81,13 @@ const merged = computed(() => {
     const protectedSource = maskSources.value?.[position];
     if (!protectedSource) return input;
     const { connectionId } = protectedSource;
+    // 混合批次的 MySQL 掩码使用空模式键，不能借用当前活动结果的方言或模式。
+    const target = result.sourceExecutionTarget;
+    const databaseType = target ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId)) : props.databaseType;
     const masks = result.columns.map((resultColumn, i) => {
       const displaySource = displayColumns.value?.[position]?.[i];
-      if (!connectionId || !displaySource?.tableName || !displaySource.sourceColumn) return null;
-      const keys = columnFormatterKeys({ connectionId, database: result.sourceExecutionTarget?.database ?? props.database, schema: result.sourceExecutionTarget?.schema ?? props.schema, databaseType: props.databaseType, resultColumn, displaySource });
+      if (!connectionId || !databaseType || !displaySource?.tableName || !displaySource.sourceColumn) return null;
+      const keys = columnFormatterKeys({ connectionId, database: target ? target.database : props.database, schema: target ? target.schema : props.schema, databaseType, resultColumn, displaySource });
       const formatter = keys.map((key) => settingsStore.editorSettings.columnFormatters[key]).find(Boolean);
       return formatter?.kind === "mask" ? formatter : undefined;
     });

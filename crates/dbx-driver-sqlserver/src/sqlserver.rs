@@ -6882,11 +6882,23 @@ mod tests {
                 read_mock_tds_packet(&mut socket).await.unwrap();
                 socket.write_all(&response).await.unwrap();
             }
-            for count in [7_u64, 11, 0] {
+            for count in [7_u64, 11, 0, 13, 17] {
                 read_mock_tds_packet(&mut socket).await.unwrap();
                 // TDS 返回一个带有效行数标记的 DONE，零行和多行都应按服务端结果展示。
                 let mut packet = vec![0x04, 0x01, 0, 21, 0, 0, 1, 0, 0xFD, 0x10, 0, 0, 0];
                 packet.extend_from_slice(&count.to_le_bytes());
+                socket.write_all(&packet).await.unwrap();
+            }
+            for value in [23_i32, 29] {
+                read_mock_tds_packet(&mut socket).await.unwrap();
+                // 单列 INT4 的 COLMETADATA、ROW 和 DONE，模拟 OUTPUT inserted.id 返回的数据。
+                let mut packet =
+                    vec![0x04, 1, 0, 0, 0, 0, 1, 0, 0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x38, 2, b'i', 0, b'd', 0, 0xd1];
+                packet.extend_from_slice(&value.to_le_bytes());
+                packet.extend_from_slice(&[0xfd, 0x10, 0, 0, 0]);
+                packet.extend_from_slice(&1_u64.to_le_bytes());
+                let length = packet.len() as u16;
+                packet[2..4].copy_from_slice(&length.to_be_bytes());
                 socket.write_all(&packet).await.unwrap();
             }
         });
@@ -6911,6 +6923,16 @@ mod tests {
             assert_eq!(batch.len(), 1);
             assert_eq!(batch[0].affected_rows, expected);
         }
+        let write = "SET NOCOUNT OFF\nDECLARE @output INT = 7\nINSERT INTO dbo.dest WITH (TABLOCK) SELECT @output";
+        let single = super::execute_query_with_max_rows(&mut client, write, None).await.unwrap();
+        assert_eq!(single.affected_rows, 13);
+        assert_eq!(super::execute_batch(&mut client, write).await.unwrap()[0].affected_rows, 17);
+
+        let output = "DECLARE @id INT = 1\nINSERT INTO dbo.dest OUTPUT inserted.id VALUES (@id)";
+        let single = super::execute_query_with_max_rows(&mut client, output, None).await.unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(23)]]);
+        let batch = super::execute_batch(&mut client, output).await.unwrap();
+        assert_eq!(batch[0].rows, vec![vec![serde_json::json!(29)]]);
         server.await.unwrap();
     }
 
@@ -7206,6 +7228,29 @@ mod tests {
         assert!(sqlserver_batch_can_use_execute(
             "DECLARE @id INT = 1 -- SELECT\nINSERT INTO dbo.archive (id) SELECT @id UNION ALL SELECT 2"
         ));
+    }
+
+    #[test]
+    fn declared_insert_classifies_sources_and_client_output_in_the_same_batch() {
+        for sql in [
+            "SET NOCOUNT OFF\nINSERT INTO dbo.dest SELECT 1",
+            "DECLARE @output INT = 1\nINSERT INTO dbo.dest SELECT @output",
+            "DECLARE @id INT = 1\nINSERT INTO dbo.dest WITH (TABLOCK) SELECT @id",
+            "DECLARE @output TABLE(id int)\nINSERT INTO dbo.dest OUTPUT inserted.id INTO @output VALUES (1)",
+            "SET NOCOUNT OFF\nINSERT INTO dbo.dest OUTPUT inserted.id INTO #audit SELECT 1",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+            assert!(!sqlserver_dml_output_returns_rows(sql), "{sql}");
+        }
+        for sql in [
+            "DECLARE @id INT = 1\nINSERT INTO dbo.dest OUTPUT inserted.id VALUES (@id)",
+            "SET NOCOUNT ON\nINSERT INTO dbo.dest WITH (TABLOCK) OUTPUT inserted.id SELECT 1",
+            "DECLARE @id INT = 1\nUPDATE dbo.dest SET x = @id OUTPUT inserted.x",
+            "DECLARE @id INT = 1\nDELETE FROM dbo.dest OUTPUT deleted.id WHERE id = @id",
+        ] {
+            assert!(sqlserver_dml_output_returns_rows(sql), "{sql}");
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
     }
 
     #[test]

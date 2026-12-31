@@ -1662,10 +1662,11 @@ fn prepare_sqlite_system_table_edit(options: &mut DataGridSaveStatementOptions) 
     if !options.table_meta.table_name.eq_ignore_ascii_case("sqlite_sequence")
         || !options.new_rows.is_empty()
         || !options.deleted_rows.is_empty()
-        || !options.table_meta.primary_keys.is_empty()
     {
         return Err(restricted.to_string());
     }
+    // 序列表没有物理主键，历史虚拟行标识不能替代对名称和原序列值的完整校验。
+    options.table_meta.primary_keys.clear();
     let columns = effective_columns(options);
     let name = find_column_index(options.database_type, &columns, "name").ok_or(restricted)?;
     let seq = find_column_index(options.database_type, &columns, "seq").ok_or(restricted)?;

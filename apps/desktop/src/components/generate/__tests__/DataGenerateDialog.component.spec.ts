@@ -5,7 +5,9 @@ import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import DataGenerateDialog from "../DataGenerateDialog.vue";
 
-const { getConfig, getColumns, getSqlServerColumnMetadata, executeQuery } = vi.hoisted(() => ({
+const { toast, listIndexes, getConfig, getColumns, getSqlServerColumnMetadata, executeQuery } = vi.hoisted(() => ({
+  toast: vi.fn(),
+  listIndexes: vi.fn(),
   getConfig: vi.fn(),
   getColumns: vi.fn(),
   getSqlServerColumnMetadata: vi.fn(),
@@ -15,12 +17,14 @@ const { getConfig, getColumns, getSqlServerColumnMetadata, executeQuery } = vi.h
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig, ensureConnected: async () => {} }) }));
 vi.mock("@/lib/backend/api", () => ({ listSchemas: async () => ["dbo"], listTables: async () => [{ name: "items" }], getSqlServerColumnMetadata, executeQuery }));
 vi.mock("@/composables/useDataGenerateSession", () => ({ getDataGenerateSession: () => null }));
-vi.mock("@/lib/metadata/tableMetadataReads", () => ({ tableReads: { getColumns, listIndexes: async () => [] } }));
+vi.mock("@/lib/metadata/tableMetadataReads", () => ({ tableReads: { getColumns, listIndexes } }));
 
 const id = { name: "id", data_type: "int", extra: "identity(1,1)" };
 const code = { name: "code", data_type: "int", is_primary_key: true };
 
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 beforeEach(() => {
+  listIndexes.mockResolvedValue([]);
   vi.clearAllMocks();
   getConfig.mockReturnValue({ db_type: "sqlserver" });
   getColumns.mockResolvedValue([id, code]);
@@ -166,4 +170,36 @@ it("names a saved profile in local time", async () => {
   await expandTable();
   button(en.dataGenerate.saveProfile)!.click();
   expect(click.mock.contexts.map((anchor) => (anchor as HTMLAnchorElement).download)).toEqual(["items-2026-12-28T02-47-09.json"]);
+});
+
+it("keeps UUIDs and constrained text read-only and rolls back an oversized edit", async () => {
+  const fields = [
+    { name: "key_id", data_type: "uuid", is_primary_key: true },
+    { name: "key_text", data_type: "varchar", character_maximum_length: 24 },
+    { name: "note", data_type: "nvarchar", character_maximum_length: 10 },
+  ];
+  getColumns.mockResolvedValue(fields);
+  getSqlServerColumnMetadata.mockResolvedValue(fields);
+  listIndexes.mockResolvedValue([{ columns: ["key_text"], is_unique: true }]);
+  mountDialog();
+  await vi.waitFor(() => expect(button(en.dataGenerate.nextStep)?.disabled).toBe(false));
+  const count = document.querySelector<HTMLInputElement>('input[type="number"]')!;
+  count.value = "1";
+  count.dispatchEvent(new Event("input"));
+  button(en.dataGenerate.nextStep)!.click();
+  await vi.waitFor(() => expect(document.querySelector('input[aria-label="note 1"]')).toBeTruthy());
+  expect(document.querySelector('input[aria-label="key_id 1"]')).toBeNull();
+  expect(document.querySelector('input[aria-label="key_text 1"]')).toBeNull();
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="note 1"]')!;
+  const original = input.value;
+  input.value = "12345678901";
+  input.dispatchEvent(new Event("change"));
+  expect(input.value).toBe(original);
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("note"), 5000);
+  input.value = "O'Neil";
+  input.dispatchEvent(new Event("change"));
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  onTestFinished(() => copy.mockRestore());
+  button(en.dataGenerate.copySampleSql)!.click();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("O''Neil"));
 });

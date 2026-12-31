@@ -248,3 +248,15 @@ test("ordinary MySQL text preserves paths, apostrophes and trailing backslashes 
   const [row] = generateTableRowsChunk(config, state, 1, preview.rows);
   assert.ok(preview.sql.includes(formatGeneratedRowValues(config, "mysql", state, row)));
 });
+
+test("manual edits respect character budgets and dialect-specific escaping", () => {
+  assert.equal(fitsGeneratedPreviewString({ dataType: "varchar", characterMaximumLength: 2 }, "postgres", "🌍ab"), false);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "character varying(2)" }, "postgres", "🌍a"), true);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nvarchar(2)" }, "sqlserver", "🌍a"), false);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nvarchar(max)", characterMaximumLength: -1 }, "sqlserver", "🌍a"), true);
+  for (const dialect of ["doris", "starrocks", "databend"] as const) {
+    assert.equal(formatGeneratedValue("C:\\temp's", dialect), "'C:\\\\temp''s'");
+    assert.equal(formatGeneratedValue("C:\\temp", dialect, "json"), "'\"C:\\\\\\\\temp\"'");
+  }
+  assert.equal(formatGeneratedValue("C:\\temp", "postgres"), "'C:\\temp'");
+});

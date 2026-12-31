@@ -1,3 +1,4 @@
+import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
 import type { DatabaseType } from "@/types/database";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { generateTimeInRange } from "@/lib/dataGrid/generatorTimeRange";
@@ -1348,7 +1349,13 @@ function fitCharacterValue(value: string, limit: { length: number; bytes: boolea
 /** Reject overlong manual edits rather than silently shortening a user's value. */
 export function fitsGeneratedPreviewString(column: ColumnAttrs, databaseType: DatabaseType | undefined, value: string): boolean {
   const limit = characterLimit(column, databaseType);
-  return !limit || fitCharacterValue(value, limit) === value;
+  if (limit) return fitCharacterValue(value, limit) === value;
+  const declared = /^\s*(?:n?(?:var)?char|character(?: varying)?)\s*\(\s*(\d+)\s*\)/i.exec(column.dataType);
+  const length = column.characterMaximumLength ?? Number(declared?.[1]);
+  if (!(length > 0)) return true;
+  // SQL Server counts UTF-16 code units for NCHAR and NVARCHAR.
+  if (databaseType === "sqlserver" && /^\s*n(?:var)?char\b/i.test(column.dataType)) return value.length <= length;
+  return fitCharacterValue(value, { length, bytes: false }) === value;
 }
 
 function oracleNumberShape(attrs: ColumnAttrs, databaseType?: DatabaseType) {
@@ -1396,6 +1403,10 @@ function constrainOracleNumber(params: GeneratorParams, { precision, scale }: { 
 /// Generators that already produce a distinct value per row, so an extra
 /// uniqueness check would only burn attempts without changing the result.
 const INHERENTLY_UNIQUE_GENERATORS = new Set(["sequence", "uuid"]);
+
+export function isUniqueGeneratedColumn(column: ColumnGenerateConfig): boolean {
+  return !!(column.uniqueConstraint || column.isPrimaryKey || column.generatorParams?.unique || INHERENTLY_UNIQUE_GENERATORS.has(column.generatorKey ?? ""));
+}
 
 /**
  * Resolve the default parameters for one column.
@@ -2200,6 +2211,7 @@ export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType
     const temporalValue = formatOracleTemporalValue(stringValue, dataType);
     if (temporalValue) return temporalValue;
   }
+  const escapeBackslash = !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
   if (isJsonType(dataType)) {
     // MySQL (and MariaDB) reject any non-JSON text in a JSON column, so free
     // text from a string generator must land as a JSON string scalar; values
@@ -2207,11 +2219,11 @@ export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType
     const jsonText = isWellFormedJson(stringValue) ? stringValue : JSON.stringify(stringValue);
     // MySQL's lexer consumes backslash escapes inside '...' literals, so the
     // JSON escape sequences must double their backslashes to survive the trip.
-    if (databaseType === "mysql") return quoteGeneratedString(jsonText.replace(/\\/g, "\\\\"));
+    if (escapeBackslash) return quoteGeneratedString(jsonText.replace(/\\/g, "\\\\"));
     return quoteGeneratedString(jsonText);
   }
   // Ordinary edited text (e.g. Windows paths) needs the same backslash handling as JSON.
-  return quoteGeneratedString(databaseType === "mysql" ? stringValue.replace(/\\/g, "\\\\") : stringValue);
+  return quoteGeneratedString(escapeBackslash ? stringValue.replace(/\\/g, "\\\\") : stringValue);
 }
 
 const POSTGRES_BIT_LITERAL_DATABASES = new Set<string>(["postgres", "kingbase", "highgo", "uxdb", "vastbase", "gaussdb", "opengauss", "redshift", "kwdb"]);

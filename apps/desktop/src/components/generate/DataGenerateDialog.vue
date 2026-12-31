@@ -8,7 +8,19 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { ColumnGenerateConfig, TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
-import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, fitsGeneratedPreviewString, formatGeneratedPreview, formatGeneratedValue, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
+import {
+  defaultGeneratorParams,
+  displayGeneratedValue,
+  findGeneratorKey,
+  fitsGeneratedPreviewString,
+  formatGeneratedPreview,
+  formatGeneratedValue,
+  generateTableData,
+  isUniqueGeneratedColumn,
+  nextIntegerSequenceStart,
+  supportsGeneratedMultiRowValues,
+  UniqueValueGenerationError,
+} from "@/lib/dataGrid/dataGenerate";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
 import { loadSqlServerGenerateColumns } from "@/lib/dataGrid/sqlServerGenerateColumns";
@@ -247,13 +259,15 @@ async function loadColumns(schema: string, table: string) {
         numericPrecision: c.numeric_precision,
         numericScale: c.numeric_scale,
         characterMaximumLength: c.character_maximum_length,
+        isPrimaryKey: c.is_primary_key,
+        uniqueConstraint: uniqueColumns.has(c.name),
       };
       return {
         ...attrs,
         columnName: c.name,
         rowCount: 1000,
         generatorKey: gKey,
-        generatorParams: defaultGeneratorParams(c.name, { ...attrs, isPrimaryKey: c.is_primary_key, uniqueConstraint: uniqueColumns.has(c.name) }, gKey, dbType.value),
+        generatorParams: defaultGeneratorParams(c.name, attrs, gKey, dbType.value),
         isTag: isTdengineTagColumn(c),
       };
     }),
@@ -396,7 +410,7 @@ function changePreviewRowCount(event: Event) {
 
 function canEditPreviewCell(cell: unknown, index: number) {
   const column = currentPreview.value.resolvedColumns[index];
-  return typeof cell === "string" && !/[\r\n]/.test(cell) && dbType.value !== "tdengine" && !!column && !column.generatorParams?.unique;
+  return typeof cell === "string" && !/[\r\n]/.test(cell) && dbType.value !== "tdengine" && column?.uniqueConstraint === false && !isUniqueGeneratedColumn(column);
 }
 
 function updatePreviewCell(row: number, index: number, input: HTMLInputElement) {

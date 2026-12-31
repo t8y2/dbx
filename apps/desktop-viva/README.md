@@ -13,7 +13,16 @@ The web client's choice between DOM and canvas rendering (`DATA_GRID_RENDER_MODE
 
 ## Build in CNB
 
-`ui/datagrid` is not in a released Viva yet. Check out Viva with that package beside DBX and join them in a `go.work` outside both repositories:
+`go.mod` pins the Viva commit of [vivaui/viva#760](https://github.com/vivaui/viva/pull/760), because `ui/datagrid` is not in a release yet. Move it to the release that includes it.
+
+On Linux with Go 1.27 and the Viva GTK 3 runtime, run from the DBX repository root:
+
+```sh
+cargo build --locked -p dbx-viva-ffi
+(cd apps/desktop-viva && CGO_ENABLED=0 go test -tags vivagtk . && CGO_ENABLED=0 go build -tags vivagtk -o ../../target/debug/dbx-viva)
+```
+
+To change Viva and DBX together, join two checkouts with a `go.work` outside both repositories and point `GOWORK` at it:
 
 ```
 go 1.27.0
@@ -22,14 +31,6 @@ use (
 	./dbx/apps/desktop-viva
 	./viva
 )
-```
-
-On Linux with Go 1.27 and the Viva GTK 3 runtime, run from the DBX repository root:
-
-```sh
-export GOWORK=/path/to/go.work
-cargo build --locked -p dbx-viva-ffi
-(cd apps/desktop-viva && CGO_ENABLED=0 go test -tags vivagtk . && CGO_ENABLED=0 go build -tags vivagtk -o ../../target/debug/dbx-viva)
 ```
 
 ## Run a query

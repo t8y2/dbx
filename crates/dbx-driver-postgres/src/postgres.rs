@@ -13248,6 +13248,24 @@ mod tests {
     }
 
     #[test]
+    fn postgres_numeric_text_fallback_keeps_mixed_array_nulls_and_rejects_partial_numbers() {
+        let raw = postgres_numeric_array_binary(&[
+            Some(postgres_numeric_binary(0, 0x0000, 2, &[12, 5000])),
+            None,
+            Some(text_bytes("-.0070")),
+            Some(text_bytes("+42")),
+        ]);
+        let array = Vec::<Option<PgNumeric>>::from_sql(&Type::NUMERIC_ARRAY, &raw).unwrap();
+        let elements = array.iter().map(|v| v.as_ref().map(|n| n.0.as_str())).collect::<Vec<_>>();
+        assert_eq!(elements, [Some("12.50"), None, Some("-0.0070"), Some("+42")]);
+
+        for invalid in ["", "-", "+.", "1.", "1.2.3", "1e", "--1", " 1", "1.0 ", "NULL", "１", "1\0"] {
+            assert!(PgNumeric::from_sql(&Type::NUMERIC, invalid.as_bytes()).is_err(), "{invalid:?}");
+        }
+        assert!(PgNumeric::from_sql(&Type::NUMERIC, b"1\xff").is_err());
+    }
+
+    #[test]
     fn postgres_numeric_binary_values_preserve_special_values_and_reject_malformed_payloads() {
         assert_eq!(decode_pg_numeric_bytes(&postgres_numeric_binary(0, 0xC000, 0, &[])).as_deref(), Some("NaN"));
         assert_eq!(decode_pg_numeric_bytes(&postgres_numeric_binary(0, 0xD000, 0, &[])).as_deref(), Some("Infinity"));

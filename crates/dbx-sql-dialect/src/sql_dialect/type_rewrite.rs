@@ -340,6 +340,17 @@ pub fn rewrite_column_type(source_type: &str, target: DatabaseType, source_diale
         }
     }
 
+    // OceanBase Oracle mode rejects both MySQL DOUBLE(M,D) and Oracle's
+    // DOUBLE PRECISION spelling. BINARY_DOUBLE has no width or scale.
+    if target == DatabaseType::OceanbaseOracle {
+        let mut words = base.split_ascii_whitespace();
+        if words.next() == Some("DOUBLE")
+            && words.all(|word| matches!(word, "PRECISION" | "UNSIGNED" | "SIGNED" | "ZEROFILL"))
+        {
+            return "BINARY_DOUBLE".to_string();
+        }
+    }
+
     // Dialect-kind matrix
     if let Some(src) = source_dialect {
         let target_kind = DialectKind::from_database_type(target);
@@ -480,6 +491,42 @@ mod tests {
         assert_eq!(rewrite_column_type("tinyint(1)", t, src), "YESNO");
         assert_eq!(rewrite_column_type("datetime", t, src), "DATETIME");
         assert_eq!(rewrite_column_type("longtext", t, src), "LONGTEXT");
+    }
+
+    #[test]
+    fn oceanbase_oracle_structure_sync_uses_unparameterized_binary_double() {
+        for source in [
+            "double",
+            "DOUBLE(12,3)",
+            "double precision",
+            " double unsigned ",
+            "double(8,2) unsigned",
+            "double zerofill",
+            "DOUBLE   UNSIGNED ZEROFILL",
+            "double(18,6) unsigned zerofill",
+            "double precision zerofill",
+        ] {
+            assert_eq!(
+                rewrite_column_type(source, DatabaseType::OceanbaseOracle, Some(DialectKind::Mysql)),
+                "BINARY_DOUBLE"
+            );
+        }
+        assert_eq!(
+            rewrite_column_type("double precision", DatabaseType::OceanbaseOracle, Some(DialectKind::Postgres)),
+            "BINARY_DOUBLE"
+        );
+        assert_eq!(
+            rewrite_column_type("double precision", DatabaseType::Oracle, Some(DialectKind::Mysql)),
+            "double precision"
+        );
+        assert_eq!(rewrite_column_type("double(12,3)", DatabaseType::Mysql, Some(DialectKind::Mysql)), "double(12,3)");
+        assert_eq!(rewrite_column_type("BINARY_DOUBLE", DatabaseType::OceanbaseOracle, None), "BINARY_DOUBLE");
+        assert_eq!(rewrite_column_type("double_custom", DatabaseType::OceanbaseOracle, None), "double_custom");
+        assert_eq!(rewrite_column_type("double custom", DatabaseType::OceanbaseOracle, None), "double custom");
+        assert_eq!(
+            rewrite_column_type("double zerofill", DatabaseType::Mysql, Some(DialectKind::Mysql)),
+            "double zerofill"
+        );
     }
 
     #[test]

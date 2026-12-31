@@ -257,7 +257,8 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		return map[string]bool{"ok": true}, false, r.openSession(id, cp)
+		result, err := r.openSession(id, cp)
+		return result, false, err
 	case "close_session":
 		return map[string]bool{"ok": true}, false, r.closeSession(stringParam(params, "agentSessionId"))
 	case "validate_session":
@@ -283,7 +284,8 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, err
 		}
 		_ = r.closeSession(legacyAgentSessionID)
-		return map[string]bool{"ok": true}, false, r.openSession(legacyAgentSessionID, cp)
+		result, err := r.openSession(legacyAgentSessionID, cp)
+		return result, false, err
 	case "disconnect":
 		return map[string]bool{"ok": true}, false, r.closeSession(legacyAgentSessionID)
 	case "shutdown":
@@ -303,30 +305,30 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 	}
 }
 
-func (r *runtimeServer) openSession(id string, cp connectParams) error {
+func (r *runtimeServer) openSession(id string, cp connectParams) (map[string]any, error) {
 	r.mu.Lock()
 	if _, exists := r.sessions[id]; exists {
 		r.mu.Unlock()
-		return fmt.Errorf("agent session already exists: %s", id)
+		return nil, fmt.Errorf("agent session already exists: %s", id)
 	}
 	if len(r.sessions) >= maxAgentSessions {
 		r.mu.Unlock()
-		return fmt.Errorf("agent session limit reached: %d", maxAgentSessions)
+		return nil, fmt.Errorf("agent session limit reached: %d", maxAgentSessions)
 	}
 	r.mu.Unlock()
 
 	s := newServer()
 	if err := s.connect(cp); err != nil {
-		return err
+		return nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.sessions[id]; exists {
 		_ = s.disconnect()
-		return fmt.Errorf("agent session already exists: %s", id)
+		return nil, fmt.Errorf("agent session already exists: %s", id)
 	}
 	r.sessions[id] = &agentSession{server: s}
-	return nil
+	return s.connectedResult(), nil
 }
 
 func (r *runtimeServer) session(id string) (*agentSession, error) {
@@ -386,7 +388,10 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		return map[string]bool{"ok": true}, false, s.connect(cp)
+		if err := s.connect(cp); err != nil {
+			return nil, false, err
+		}
+		return s.connectedResult(), false, nil
 	case "test_connection":
 		var cp connectParams
 		if err := decodeParams(params, &cp); err != nil {
@@ -545,6 +550,14 @@ func (s *server) connect(cp connectParams) error {
 	s.constraintValidatedUnsupported = false
 	s.constraintStatusUnsupported = false
 	return nil
+}
+
+func (s *server) connectedResult() map[string]any {
+	return map[string]any{
+		"ok":                true,
+		"identifierQuote":   s.identifierQuote(),
+		"compatibilityMode": s.mode.compatibilityMode,
+	}
 }
 
 func (s *server) testConnection(cp connectParams) error {

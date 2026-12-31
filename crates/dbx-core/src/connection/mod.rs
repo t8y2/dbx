@@ -1723,6 +1723,16 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
+pub(crate) fn uses_kyuubi_database_list_pool(config: &ConnectionConfig, database: Option<&str>) -> bool {
+    if config.db_type != DatabaseType::Kyuubi || !hive_uses_zookeeper_discovery(config) {
+        return false;
+    }
+    // hive-go的结构化连接缺省使用default。仅有URL时，库名可能来自URL路径，不能推断。
+    let initial_database =
+        config.effective_database().or_else(|| (!config.host.trim().is_empty()).then_some("default"));
+    database.is_some() && database == initial_database
+}
+
 fn metadata_pool_database<'a>(
     config: Option<&ConnectionConfig>,
     database: Option<&'a str>,
@@ -1733,6 +1743,9 @@ fn metadata_pool_database<'a>(
     if client_session_id.is_none_or(|id| id.trim().is_empty())
         && config.is_some_and(crate::schema::is_native_mysql_browser_config)
     {
+        return None;
+    }
+    if client_session_id.is_none() && config.is_some_and(|config| uses_kyuubi_database_list_pool(config, database)) {
         return None;
     }
     if config.is_some_and(sqlserver_uses_legacy_driver) {
@@ -5001,11 +5014,15 @@ impl AppState {
                         }
                     };
                     if db_config.db_type == DatabaseType::Kingbase {
-                        let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
-                        client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
-                        // database_mode is fixed for the instance. Cache it on the
-                        // live pool, never reuse the saved frontend metadata.
-                        let mode = info.and_then(|info| info.compatibility_mode);
+                        // New Kingbase agents report the mode and quote when they open the session.
+                        // Older agents still need a probe to configure SQL generation for this pool.
+                        let mode = if client.identifier_quote().is_some() {
+                            client.connected_compatibility_mode().map(str::to_owned)
+                        } else {
+                            let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
+                            client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
+                            info.and_then(|info| info.compatibility_mode)
+                        };
                         PoolKind::Agent(Arc::new(
                             db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode),
                         ))
@@ -7935,7 +7952,13 @@ impl AppState {
             }
             Some(IdentifierQuoteSource::Agent(client)) => {
                 let mut agent = client.lock().await;
+                if let Some(quote) = agent.identifier_quote().filter(|_| config.db_type == DatabaseType::Kingbase) {
+                    return Ok(Some(quote.to_owned()));
+                }
                 let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase {
+                    agent.set_identifier_quote(Some(info.identifier_quote.clone()));
+                }
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
@@ -8014,7 +8037,11 @@ impl AppState {
         match source {
             Some(ConnectionDatabaseInfoSource::Agent(client)) => {
                 let mut agent = client.lock().await;
-                Ok(agent.connection_info(Some(db::connection_timeout())).await?.database_info)
+                let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase && agent.identifier_quote().is_none() {
+                    agent.set_identifier_quote(Some(info.identifier_quote));
+                }
+                Ok(info.database_info)
             }
             Some(ConnectionDatabaseInfoSource::MongoAgent(client, database)) => {
                 let mut agent = client.lock().await;
@@ -9717,9 +9744,15 @@ fn uses_shared_embedded_jdbc_runtime(config: &ConnectionConfig) -> bool {
     is_embedded_h2_jdbc(config) || is_embedded_derby_jdbc(config)
 }
 
+// Keep database-scoped pool keys in sync with DbxJdbcPlugin's URL routing.
+// PanWeiDB also selects the physical database when opening the JDBC URL.
 fn is_postgres_jdbc(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Jdbc
-        && config.connection_string.as_deref().is_some_and(|url| url.trim().starts_with("jdbc:postgresql:"))
+        && config.connection_string.as_deref().is_some_and(|url| {
+            let url = url.trim();
+            url.starts_with("jdbc:postgresql:")
+                || url.get(.."jdbc:panweidb:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:panweidb:"))
+        })
 }
 
 #[cfg(all(test, unix))]

@@ -12,7 +12,7 @@ async function mountGrid(context: "results" | "table-data" = "table-data", table
   const pinia = createPinia();
   setActivePinia(pinia);
   const settings = useSettingsStore();
-  settings.updateEditorSettings({ dataGridRenderMode: mode, infiniteScroll: false, shortcuts: { ...settings.editorSettings.shortcuts, goToPreviousPage: "F7", goToNextPage: "F8" } });
+  settings.updateEditorSettings({ dataGridRenderMode: mode, dataGridSearchMode: "filter", infiniteScroll: false, shortcuts: { ...settings.editorSettings.shortcuts, goToPreviousPage: "F7", goToNextPage: "F8" } });
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const result: QueryResult = { columns: ["id"], rows: Array.from({ length: 401 }, (_, i) => [i]), has_more: false, page_has_more: false, affected_rows: 0, execution_time_ms: 0 };
   const paginate = vi.fn();
@@ -55,6 +55,8 @@ async function mountGrid(context: "results" | "table-data" = "table-data", table
       displayRowCount: number;
       beginRowSelection(index: number, id: number, event: MouseEvent): void;
       selection: { finishRowSelection(): void };
+      rowStatusFilter: "all" | "changed";
+      searchText: string;
       localColumnFilters: Record<number, Set<string>>;
       handleGridPaginationShortcut(event: KeyboardEvent): boolean;
       changePageSize(size: number): void;
@@ -188,8 +190,8 @@ it("uses the drag endpoint while keeping the shift anchor independent of the pri
   }
 });
 
-it("resets stale DOM scroll offsets when clearing an empty filter without a scroll event", async () => {
-  const { state, dispose } = await mountGrid("table-data", "VIEW", 0, "dom");
+it.each(["column", "status", "search"])("resets stale DOM scroll offsets when clearing an empty %s filter without a scroll event", async (filter) => {
+  const { state, shortcut, dispose } = await mountGrid("table-data", "VIEW", 0, "dom");
   try {
     state.loadAllRowsAndGoToLast();
     await nextTick();
@@ -197,15 +199,23 @@ it("resets stale DOM scroll offsets when clearing an empty filter without a scro
     state.domGridScrollTop = 225 * state.gridRowHeight;
     await nextTick();
     expect(state.loadedViewRow).toBe(225);
-    state.localColumnFilters = { 0: new Set(["missing"]) };
+    function applyFilter(enabled: boolean) {
+      if (filter === "column") state.localColumnFilters = enabled ? { 0: new Set(["missing"]) } : {};
+      else if (filter === "status") state.rowStatusFilter = enabled ? "changed" : "all";
+      else state.searchText = enabled ? "missing" : "";
+    }
+    applyFilter(true);
+    await vi.waitFor(() => expect(state.displayRowCount).toBe(0));
+    expect(state.loadedViewRow).toBe(0);
+    applyFilter(false);
+    await vi.waitFor(() => expect(state.displayRowCount).toBe(401));
     await nextTick();
-    expect(state.displayRowCount).toBe(0);
-    state.localColumnFilters = {};
-    await nextTick();
-    await nextTick();
-    expect(state.displayRowCount).toBe(401);
     expect(state.domGridScrollTop).toBe(0);
     expect(state.loadedViewRow).toBe(0);
+    shortcut("F7", false);
+    shortcut("F8", true);
+    await nextTick();
+    expect(state.loadedViewRow).toBe(100);
   } finally {
     dispose();
   }

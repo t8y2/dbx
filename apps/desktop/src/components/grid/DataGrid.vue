@@ -13295,6 +13295,11 @@ watch(
     if (target != null && target >= 0 && target < displayRowCount.value) loadedViewRow.value = target;
   },
 );
+// Any display filter can empty the view. A remounted scroller may stay at
+// scrollTop 0 without emitting a scroll event, so invalidate the old row here.
+watch(displayRowCount, (count) => {
+  if (browsingLoadedView.value && loadedViewRow.value >= count) loadedViewRow.value = Math.max(0, count - 1);
+});
 watch(localColumnFilters, () => {
   if (browsingLoadedView.value) loadedViewRow.value = 0;
 });

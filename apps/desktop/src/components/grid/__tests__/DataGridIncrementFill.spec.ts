@@ -44,7 +44,7 @@ async function mountGrid(mode: "dom" | "canvas", seed: number | string | null, e
   grid.value!.selectSingleCell(0, 1);
   await nextTick();
   const handle = host.querySelector<HTMLElement>("[data-increment-fill]");
-  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; undoGridChange: () => boolean; localColumnFilters: Record<number, Set<string>> } }).setupState;
+  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; undoGridChange: () => boolean; localColumnFilters: Record<number, Set<string>>; incrementFillEnd?: number } }).setupState;
   function drag(type: string, y: number) {
     (type === "pointerdown" ? host.querySelector<HTMLElement>("[data-increment-fill]")! : window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: 180, clientY: y }));
   }
@@ -86,25 +86,13 @@ it("keeps high precision integer text exact", async () => {
   expect(state.dirtyRows.has(3)).toBe(false);
 });
 
-it.each(["escape", "cancel", "blur", "switch", "outside", "click"])("cancels a pending drag on %s", async (reason) => {
-  const { state, drag, result } = await mountGrid("dom", 9);
+it.each(["escape", "cancel", "blur", "outside", "click"])("cancels a pending drag on %s", async (reason) => {
+  const { state, drag } = await mountGrid("dom", 9);
   drag("pointerdown", 26);
   drag("pointermove", 85);
   if (reason === "escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   if (reason === "cancel") drag("pointercancel", 85);
   if (reason === "blur") window.dispatchEvent(new Event("blur"));
-  if (reason === "switch") {
-    result.value = {
-      ...result.value,
-      rows: [
-        [5, 111],
-        [6, 222],
-        [7, 333],
-        [8, 444],
-      ],
-    };
-    await nextTick();
-  }
   drag("pointerup", reason === "outside" ? 300 : reason === "click" ? 27 : 85);
   expect(state.dirtyRows.size).toBe(0);
 });
@@ -125,4 +113,19 @@ it("fills in displayed order and leaves filtered-out source records untouched", 
     [3, 46],
     [1, 47],
   ]);
+});
+
+it.each(["result", "filter"])("stops preview and pointer tracking as soon as the %s changes", async (reason) => {
+  const { state, drag, result } = await mountGrid("dom", 9);
+  drag("pointerdown", 26);
+  drag("pointermove", 85);
+  expect(state.incrementFillEnd).toBe(3);
+  if (reason === "result") result.value = { ...result.value, rows: result.value.rows.slice().reverse() };
+  else state.localColumnFilters = { 0: new Set(["num:1", "num:3", "num:4"]) };
+  await nextTick();
+  expect(state.incrementFillEnd).toBeUndefined();
+  drag("pointermove", 63);
+  expect(state.incrementFillEnd).toBeUndefined();
+  drag("pointerup", 63);
+  expect(state.dirtyRows.size).toBe(0);
 });

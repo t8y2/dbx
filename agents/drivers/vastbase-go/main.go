@@ -151,6 +151,7 @@ type server struct {
 	catalogIdentityUnsupported      bool
 	columnFunctionUnavailable       bool
 	columnCatalogUnavailable        bool
+	columnClassOID                  uint32
 	infoColumnTypeUnsupported       bool
 	infoUdtNameUnsupported          bool
 	constraintDefinitionUnsupported bool
@@ -506,6 +507,7 @@ func (s *server) connect(cp connectParams) error {
 	s.catalogIdentityUnsupported = false
 	s.columnFunctionUnavailable = false
 	s.columnCatalogUnavailable = false
+	s.columnClassOID = 0
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.constraintDefinitionUnsupported = false
@@ -534,6 +536,7 @@ func (s *server) connectWithRuntime(cp connectParams, connectionRuntime *connect
 	s.catalogIdentityUnsupported = false
 	s.columnFunctionUnavailable = false
 	s.columnCatalogUnavailable = false
+	s.columnClassOID = 0
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.constraintDefinitionUnsupported = false
@@ -615,6 +618,7 @@ func (s *server) disconnect() error {
 	s.catalogIdentityUnsupported = false
 	s.columnFunctionUnavailable = false
 	s.columnCatalogUnavailable = false
+	s.columnClassOID = 0
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.constraintDefinitionUnsupported = false

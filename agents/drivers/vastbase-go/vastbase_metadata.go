@@ -1241,22 +1241,50 @@ func (s *server) finishCatalogColumns(schema, table string, result []columnInfo,
 	return result, nil
 }
 
+// sys_class can itself be a compatibility view. Its OID does not identify
+// the catalog owning relation comments. Resolve only the physical pg_class
+// identity, and fall back to col_description if the mapping is unavailable.
+const sysColumnClassQuery = `SELECT CASE WHEN count(*) = 1 THEN min(CAST(k.oid AS bigint)) END
+    FROM sys_catalog.sys_class k
+    JOIN sys_catalog.sys_namespace ns ON ns.oid = k.relnamespace
+    WHERE ns.nspname = 'pg_catalog' AND k.relname = 'pg_class' AND k.relkind = 'r'`
+
+func (s *server) resolveColumnClassOID() (uint32, error) {
+	if s.columnClassOID != 0 {
+		return s.columnClassOID, nil
+	}
+	var oid sql.NullInt64
+	err := s.requireDBQueryRow(sysColumnClassQuery, &oid)
+	if err != nil {
+		var dbErr *pq.Error
+		if errors.Is(err, sql.ErrNoRows) || (errors.As(err, &dbErr) && (dbErr.Code == "42501" || dbErr.Code == "42P01" || dbErr.Code == "42704")) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if !oid.Valid || oid.Int64 <= 0 || oid.Int64 > 1<<32-1 {
+		return 0, nil
+	}
+	return uint32(oid.Int64), nil
+}
+
 // A missing comment can be NULL or an empty string. Match physical
 // attribute numbers, since a dropped column can leave holes in the numbering.
 func (s *server) queryColumnMetadata(catalog, prefix string, query func(string) string) (*sql.Rows, error) {
 	const original = "col_description(a.attrelid, a.attnum)"
 	classID := "'pg_catalog.pg_class'::regclass"
-	if prefix == "sys" {
-		// Resolve the stored relation class via the visible catalog. On servers
-		// exposing both names sys_class can itself be a compatibility view.
-		classID = `(SELECT k.oid FROM sys_catalog.sys_class k
-            JOIN sys_catalog.sys_namespace ns ON ns.oid = k.relnamespace
-            WHERE (ns.nspname = 'pg_catalog' AND k.relname = 'pg_class')
-               OR (ns.nspname = 'sys_catalog' AND k.relname = 'sys_class')
-            ORDER BY CASE WHEN ns.nspname = 'pg_catalog' THEN 0 ELSE 1 END LIMIT 1)`
+	fnMissing, catalogMissing := s.columnFunctionUnavailable, s.columnCatalogUnavailable
+	var classOID uint32
+	if prefix == "sys" && !catalogMissing {
+		var err error
+		classOID, err = s.resolveColumnClassOID()
+		if err != nil {
+			return nil, err
+		}
+		catalogMissing = classOID == 0
+		classID = strconv.FormatUint(uint64(classOID), 10)
 	}
 	lookup := fmt.Sprintf("(SELECT d.description FROM %s.%s_description d WHERE d.classoid = %s AND d.objoid = a.attrelid AND d.objsubid = a.attnum)", catalog, prefix, classID)
-	fnMissing, catalogMissing := s.columnFunctionUnavailable, s.columnCatalogUnavailable
 	for {
 		comment := "COALESCE(NULLIF(" + original + ", ''), " + lookup + ")"
 		switch {
@@ -1272,6 +1300,9 @@ func (s *server) queryColumnMetadata(catalog, prefix string, query func(string) 
 			// Cache only routes that succeeded. Unrelated metadata errors
 			// must never disable comments on subsequent requests.
 			s.columnFunctionUnavailable, s.columnCatalogUnavailable = fnMissing, catalogMissing
+			if prefix == "sys" && !catalogMissing {
+				s.columnClassOID = classOID
+			}
 			return rows, nil
 		}
 		var dbErr *pq.Error
@@ -2569,10 +2600,10 @@ func (s *server) listPackages(schema string) ([]objectInfo, error) {
 // package table (sys_package) together with the namespace and description
 // tables, so each candidate keeps its own catalog family.
 //
-// The body probe must not compare with ”: A-compatibility kernels evaluate ”
-// as NULL (Oracle semantics), which turns `COALESCE(col, ”) <> ”` into NULL
-// for every row and fails the boolean scan. length() is NULL-safe in every
-// compatibility mode.
+// A-compatibility kernels treat the empty SQL string as NULL, so the
+// following predicate breaks the boolean scan. Use length() instead.
+//
+//	COALESCE(col, '') <> ''
 func vastbasePackageListQueries(schema string) []string {
 	queries := make([]string, 0, 2)
 	for _, catalogs := range [][3]string{

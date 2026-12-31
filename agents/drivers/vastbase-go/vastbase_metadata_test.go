@@ -1349,11 +1349,11 @@ func TestVastbaseListDatabasesFallsBackWithoutCompatibilityColumn(t *testing.T) 
 	}
 }
 
-// A-compatibility kernels evaluate ” as NULL (Oracle semantics), so any
-// `COALESCE(col, ”) <> ”` predicate is NULL for every row and the boolean
-// scan into hasBody fails. The body probe must use the NULL-safe length()
-// form, which reads correctly in every compatibility mode (verified on G100
-// V3.0 Build 9, openGauss 6.0.0 lineage).
+// A-compatibility kernels evaluate the empty SQL string as NULL. The
+// NULL-safe length() form avoids the following broken predicate (verified
+// on G100 V3.0 Build 9, openGauss 6.0.0 lineage).
+//
+//	COALESCE(col, '') <> ''
 func TestVastbasePackageListQueryIsNullSafeInOracleMode(t *testing.T) {
 	for _, query := range vastbasePackageListQueries("app") {
 		if strings.Contains(query, "<> ''") {
@@ -1496,6 +1496,9 @@ func TestColumnMetadataCommentFallback(t *testing.T) {
 				catalog, prefix = "pg_catalog", "pg"
 			}
 			state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+				if q == sysColumnClassQuery {
+					return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{int64(12345)}}}, nil
+				}
 				calls++
 				lookup := strings.Contains(q, catalog+"."+prefix+"_description d")
 				if lookup && restricted {
@@ -1504,7 +1507,7 @@ func TestColumnMetadataCommentFallback(t *testing.T) {
 				if lookup == restricted || !strings.Contains(q, "col_description(a.attrelid, a.attnum)") {
 					return nil, fmt.Errorf("unexpected comment metadata route: %s", q)
 				}
-				if lookup && (!strings.Contains(q, "d.objoid = a.attrelid AND d.objsubid = a.attnum") || (usePG && !strings.Contains(q, "d.classoid = 'pg_catalog.pg_class'::regclass")) || (!usePG && (strings.Contains(q, "pg_catalog.pg_class") || !strings.Contains(q, "FROM sys_catalog.sys_class k")))) {
+				if lookup && (!strings.Contains(q, "d.objoid = a.attrelid AND d.objsubid = a.attnum") || (usePG && !strings.Contains(q, "d.classoid = 'pg_catalog.pg_class'::regclass")) || (!usePG && (strings.Contains(q, "pg_catalog.pg_class") || !strings.Contains(q, "d.classoid = 12345")))) {
 					return nil, fmt.Errorf("incomplete catalog lookup: %s", q)
 				}
 				return &valueRows{columns: []string{"nspname", "attname", "format_type", "nullable", "default", "comment", "precision", "scale", "length", "identity"}, rows: [][]driver.Value{{"public", "MyName", "text", true, nil, "客户名称", nil, nil, nil, nil}}}, nil
@@ -1560,6 +1563,9 @@ func TestColumnCommentCatalogCapabilityAndMissingFunction(t *testing.T) {
 	for _, code := range []string{"42P01", "42704", "42501"} {
 		n := 0
 		state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+			if q == sysColumnClassQuery {
+				return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{int64(12345)}}}, nil
+			}
 			n++
 			if strings.Contains(q, "sys_description") {
 				return nil, &pq.Error{Code: pq.ErrorCode(code)}
@@ -1589,7 +1595,10 @@ func TestColumnCommentCatalogCapabilityAndMissingFunction(t *testing.T) {
 
 func TestColumnCommentsUsePhysicalAttributeNumbersForCompositeAndInformationSchema(t *testing.T) {
 	state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
-		for _, part := range []string{"NULLIF(col_description(a.attrelid, a.attnum), '')", "d.objoid = a.attrelid AND d.objsubid = a.attnum", "NOT a.attisdropped", "FROM sys_catalog.sys_class k"} {
+		if q == sysColumnClassQuery {
+			return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{int64(12345)}}}, nil
+		}
+		for _, part := range []string{"NULLIF(col_description(a.attrelid, a.attnum), '')", "d.objoid = a.attrelid AND d.objsubid = a.attnum", "NOT a.attisdropped", "d.classoid = 12345"} {
 			if !strings.Contains(q, part) {
 				return nil, fmt.Errorf("missing %q in %s", part, q)
 			}
@@ -1619,5 +1628,55 @@ func TestColumnCommentsUsePhysicalAttributeNumbersForCompositeAndInformationSche
 	members, err := s.customTypeCompositeMembers("sys_catalog", "sys", template, 101)
 	if err != nil || len(members) != 2 || members[1].Ordinal != 3 || members[1].Comment == nil || *members[1].Comment != "column three" {
 		t.Fatalf("members: %+v %v", members, err)
+	}
+}
+
+func TestSysColumnClassRequiresPhysicalCatalogIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		oid        driver.Value
+		denied     bool
+		wantLookup bool
+	}{
+		{"physical", int64(12345), false, true}, {"unresolved", nil, false, false}, {"invalid", int64(0), false, false},
+		{"out of range", int64(1 << 32), false, false}, {"denied", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probes, reads := 0, 0
+			state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+				if q == sysColumnClassQuery {
+					probes++
+					if !strings.Contains(q, "k.relname = 'pg_class'") || strings.Contains(q, "k.relname = 'sys_class'") || !strings.Contains(q, "k.relkind = 'r'") {
+						return nil, fmt.Errorf("unexpected identity probe: %s", q)
+					}
+					if tc.denied {
+						return nil, &pq.Error{Code: "42501"}
+					}
+					return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{tc.oid}}}, nil
+				}
+				reads++
+				if !strings.Contains(q, "col_description(") || strings.Contains(q, "sys_description") != tc.wantLookup ||
+					(tc.wantLookup && !strings.Contains(q, "d.classoid = 12345 ")) {
+					return nil, fmt.Errorf("unexpected metadata route: %s", q)
+				}
+				return &valueRows{columns: []string{"comment"}, rows: [][]driver.Value{{"customer"}}}, nil
+			}}
+			s := newServer()
+			s.db = openVastbaseCustomTypesDB(t, state)
+			for range []int{1, 2} {
+				rows, err := s.queryColumnMetadata("sys_catalog", "sys", func(expr string) string { return "SELECT " + expr })
+				if err != nil {
+					t.Fatal(err)
+				}
+				var comment string
+				if !rows.Next() || rows.Scan(&comment) != nil || comment != "customer" {
+					t.Fatal("column comment missing")
+				}
+				rows.Close()
+			}
+			if probes != 1 || reads != 2 {
+				t.Fatalf("probes=%d reads=%d", probes, reads)
+			}
+		})
 	}
 }

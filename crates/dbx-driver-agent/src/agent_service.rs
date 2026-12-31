@@ -586,6 +586,45 @@ pub fn jre_needs_install(am: &AgentManager, registry: &AgentRegistry, jre_key: &
     registry.resolve_jre(jre_key).is_some_and(|jre| state.jre_versions.get(jre_key) != Some(&jre.version))
 }
 
+// A historical driver must not downgrade a shared JRE. Numeric Java
+// versions are minimums within the same feature release. A required custom
+// runtime revision still has to be present (e.g. the Kerberos extensions).
+fn release_runtime_compatible(installed: &str, required: &str) -> bool {
+    fn parts(version: &str) -> Option<([u32; 4], Option<&str>)> {
+        let (numbers, revision) = match version.split_once('+') {
+            Some((numbers, revision)) if !revision.is_empty() => (numbers, Some(revision)),
+            Some(_) => return None,
+            None => (version, None),
+        };
+        let mut result = [0; 4];
+        for (i, part) in numbers.split('.').enumerate() {
+            if !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            *result.get_mut(i)? = part.parse().ok()?;
+        }
+        (result[0] > 0).then_some((result, revision))
+    }
+    if installed == required && !required.is_empty() {
+        return true;
+    }
+    let (Some((current, revision)), Some((minimum, needed))) = (parts(installed), parts(required)) else {
+        return false;
+    };
+    current[0] == minimum[0] && current >= minimum && (needed.is_none() || needed == revision)
+}
+
+fn pinned_runtime_ready(am: &AgentManager, registry: &AgentRegistry, jre_key: &str) -> bool {
+    let state = am.load_state();
+    if state.java_runtime.mode != JavaRuntimeMode::Managed {
+        return true;
+    }
+    am.is_jre_installed(jre_key)
+        && registry.resolve_jre(jre_key).is_none_or(|runtime| {
+            installed_jre_version(&state, jre_key).is_some_and(|v| release_runtime_compatible(v, &runtime.version))
+        })
+}
+
 pub fn local_agent_jar_candidates(db_type: &str) -> Vec<PathBuf> {
     let jar_name = format!("dbx-agent-{db_type}.jar");
     let mut candidates = Vec::new();
@@ -897,7 +936,9 @@ async fn install_pinned_registry(
     {
         return Err(format!("Release {release} requires an official artifact and SHA-256"));
     }
-    if !driver.native.contains_key(AgentManager::current_platform()) && jre_needs_install(am, &registry, &driver.jre) {
+    if !driver.native.contains_key(AgentManager::current_platform())
+        && !pinned_runtime_ready(am, &registry, &driver.jre)
+    {
         let version = registry.resolve_jre(&driver.jre).map_or("", |jre| jre.version.as_str());
         return Err(format!("Install the required Java runtime first: {} {version}", driver.jre));
     }
@@ -5016,6 +5057,28 @@ mod agent_registry_install_tests {
     }
 
     #[test]
+    fn pinned_driver_accepts_compatible_managed_runtime_without_changing_latest_install_rules() {
+        let manager = test_manager("pinned-managed-runtime");
+        let historical = registry_with_jre_version("21.0.12");
+        let mut state = crate::agent_manager::AgentState::default();
+        state.jre_versions.insert(DEFAULT_JRE_KEY.into(), "21.0.12+kerberos.ec.2".into());
+        manager.save_state(&state).unwrap();
+        assert!(!pinned_runtime_ready(&manager, &historical, DEFAULT_JRE_KEY));
+        let path = manager.jre_java_path(DEFAULT_JRE_KEY);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"java").unwrap();
+        assert!(pinned_runtime_ready(&manager, &historical, DEFAULT_JRE_KEY));
+        assert!(jre_needs_install(&manager, &historical, DEFAULT_JRE_KEY));
+        for installed in ["21.0.12", "21.0.13", "21.0.12.1", "21.0.13+custom.1"] {
+            assert!(release_runtime_compatible(installed, "21.0.12"), "{installed}");
+        }
+        for installed in ["", "21.0.9", "20.0.15", "22", "21.0.13-ea", "21.0.12+", "broken"] {
+            assert!(!release_runtime_compatible(installed, "21.0.12"), "{installed}");
+        }
+        assert!(!release_runtime_compatible("21.0.13", "21.0.12+kerberos.ec.2"));
+    }
+
+    #[test]
     fn managed_jre_content_revision_triggers_install() {
         let manager = test_manager("jre-content-revision");
         let java_path = manager.jre_java_path(DEFAULT_JRE_KEY);
@@ -5207,7 +5270,7 @@ mod agent_registry_install_tests {
         assert_eq!(am.load_state().jre_versions[DEFAULT_JRE_KEY], "21.0.1");
         assert!(!am.is_driver_installed("mongodb"));
 
-        state.jre_versions.insert(DEFAULT_JRE_KEY.into(), "21.0.12".into());
+        state.jre_versions.insert(DEFAULT_JRE_KEY.into(), "21.0.12+kerberos.ec.2".into());
         am.save_state(&state).unwrap();
         let cache = cached_download_path(
             &am,
@@ -5222,6 +5285,7 @@ mod agent_registry_install_tests {
         install(registry.clone()).await.unwrap();
         assert_eq!(am.load_state().installed_drivers["mongodb"].version, "0.4.0");
         assert_eq!(std::fs::read(java).unwrap(), b"java");
+        assert_eq!(am.load_state().jre_versions[DEFAULT_JRE_KEY], "21.0.12+kerberos.ec.2");
         token.cancel();
         assert_eq!(install(registry).await.unwrap_err(), AGENT_DOWNLOAD_CANCELED_ERROR);
     }

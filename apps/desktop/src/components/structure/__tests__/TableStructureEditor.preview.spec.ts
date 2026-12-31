@@ -35,13 +35,13 @@ vi.mock("@/lib/metadata/objectMetadataCache", async (original) => ({
 vi.mock("@/components/grid/DataGrid.vue", () => ({
   default: {
     props: ["result", "editable", "databaseActionsDisabled", "queryDisplaySourceColumns"],
-    template: '<div data-test="preview-grid" :data-readonly="!editable && databaseActionsDisabled" :data-table="queryDisplaySourceColumns[0].tableName">{{result.rows[0]?.[0]}}</div>',
+    template: '<div data-test="preview-grid" :data-readonly="!editable && databaseActionsDisabled" :data-table="queryDisplaySourceColumns[0].tableName" :data-schema="queryDisplaySourceColumns[0].schema">{{result.rows[0]?.[0]}}</div>',
   },
 }));
 
 afterEach(() => vi.clearAllMocks());
 
-async function mountEditor(table = "order items", dbType: "postgres" | "sqlite" = "postgres") {
+async function mountEditor(table = "order items", dbType: "postgres" | "sqlite" | "sqlserver" = "postgres", schema = dbType === "sqlite" ? "" : "app") {
   const host = document.createElement("div");
   document.body.append(host);
   const tableName = ref(table);
@@ -60,7 +60,7 @@ async function mountEditor(table = "order items", dbType: "postgres" | "sqlite" 
     loadedMetadataFacets: ["columns", "indexes", "comment"],
   };
   const viewData = vi.fn();
-  const app = createApp({ render: () => h(TooltipProvider, null, () => h(TableStructureEditor, { connectionId: "conn", database: "sales", schema: dbType === "sqlite" ? undefined : "app", tableName: tableName.value, draft, onViewData: viewData })) });
+  const app = createApp({ render: () => h(TooltipProvider, null, () => h(TableStructureEditor, { connectionId: "conn", database: "sales", schema: schema || undefined, tableName: tableName.value, draft, onViewData: viewData })) });
   const pinia = createPinia();
   app.use(pinia).use(i18n);
   const store = useConnectionStore(pinia);
@@ -190,5 +190,21 @@ it("keeps the selected SQLite database qualified when no explicit schema was sup
     expect(api.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "sqlite", database: "sales", schema: "sales", tableName: "order items" }));
   } finally {
     editor.dispose();
+  }
+});
+
+it.each(["postgres", "sqlserver"] as const)("uses the %s metadata scope and does not mistake the database for a schema", async (type) => {
+  for (const schema of ["", "app", "sales"]) {
+    const editor = await mountEditor("orders", type, schema);
+    try {
+      await editor.select(editor.preview());
+      const grid = () => editor.host.querySelector<HTMLElement>('[data-test="preview-grid"]');
+      await vi.waitFor(() => expect(grid()).toBeTruthy());
+      expect(vi.mocked(api.buildTableSelectSql).mock.lastCall![0].schema || "").toBe(schema);
+      expect(vi.mocked(api.executeMulti).mock.lastCall![3] || "").toBe(schema);
+      expect(grid()?.dataset.schema || "").toBe(schema);
+    } finally {
+      editor.dispose();
+    }
   }
 });

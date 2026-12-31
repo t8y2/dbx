@@ -27,6 +27,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
+use crate::csv_export::strip_formula_guard;
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::db::agent_driver::AgentCapability;
@@ -985,6 +986,8 @@ pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serd
     if config.null_literal.as_deref() == Some(value) {
         return serde_json::Value::Null;
     }
+    // CSV exports put `'` before text a spreadsheet would run as a formula.
+    let value = strip_formula_guard(value);
     if config.empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
@@ -1451,12 +1454,9 @@ fn parse_csv_reader_inner<R: IoRead>(
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = unique_import_headers(record.iter().enumerate().map(|(index, header)| {
+                normalize_header(strip_formula_guard(header.trim_start_matches('\u{feff}')), index)
+            }));
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -8314,12 +8314,9 @@ fn delimited_columns_and_first_record<R: std::io::Read>(
     while reader.read_record(&mut record)? {
         row_number += 1;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = unique_import_headers(record.iter().enumerate().map(|(index, header)| {
+                normalize_header(strip_formula_guard(header.trim_start_matches('\u{feff}')), index)
+            }));
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -15464,6 +15461,22 @@ second</t></si>
             batches[0].sql,
             "INSERT INTO `issue_8803` (`insert_time`, `id`) VALUES\n('2026-06-24 02:00:07', 695350)"
         );
+    }
+
+    #[test]
+    fn csv_import_reads_cells_with_and_without_the_formula_guard() {
+        let values = ["-9007199254740993", "-1.5", "=1+1", "+4912345", "-x", "'-1", "''", "'plain", "it's"];
+        let row: Vec<_> = values.iter().map(|value| serde_json::json!(value)).collect();
+        let csv = crate::csv_export::format_csv(&values.map(String::from), std::slice::from_ref(&row));
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let header: Vec<_> =
+            reader.headers().unwrap().iter().map(|cell| strip_formula_guard(cell).to_string()).collect();
+        assert_eq!(header, values);
+        let record = reader.records().next().unwrap().unwrap();
+        assert_eq!(record.iter().map(csv_value).collect::<Vec<_>>(), row);
+        // Older versions also guarded negative numbers.
+        assert_eq!(csv_value("'-9007199254740993"), serde_json::json!("-9007199254740993"));
+        assert_eq!(csv_value("'-1.5"), serde_json::json!("-1.5"));
     }
 
     #[test]

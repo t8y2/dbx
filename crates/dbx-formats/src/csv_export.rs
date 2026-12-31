@@ -73,18 +73,17 @@ pub fn default_query_result_csv_null_literal() -> String {
 const FORMULA_TRIGGER_BYTES: &[u8] = b"=+-@\t\r";
 
 /// Excel 数值列可保留的有效十进制数字位数上限：超过即被折成浮点丢失尾数。
-const EXCEL_SIGNIFICANT_DIGIT_LIMIT: usize = 15;
+pub(crate) const EXCEL_SIGNIFICANT_DIGIT_LIMIT: usize = 15;
 
 /// 文本是否需要公式中和：跳过前导空格（OWASP 标注的 `" =cmd"` 前导空白绕过）
 /// 后，首字节是触发字符即命中；例外有两个：
-/// - `-` 开头且**整串**构成 Excel 可无损解析的十进制字面量（见
-///   [`is_excel_exact_decimal_literal`]）；
+/// - `-` 开头且**整串**是一个数字（见 [`negative_number_digits`]）；
 /// - `@` 开头但后面不是 ASCII 记号，在 Excel 里没有可求值的表达式（见
 ///   [`at_sign_begins_excel_formula`]）。
 pub fn needs_formula_guard(value: &str) -> bool {
     let rest = value.trim_start_matches(' ');
     match rest.as_bytes().first() {
-        Some(b'-') if is_excel_exact_decimal_literal(&rest[1..]) => false,
+        Some(b'-') => negative_number_digits(rest).is_none(),
         Some(b'@') if !at_sign_begins_excel_formula(&rest[1..]) => false,
         Some(byte) if FORMULA_TRIGGER_BYTES.contains(byte) => true,
         _ => false,
@@ -103,31 +102,34 @@ fn at_sign_begins_excel_formula(rest: &str) -> bool {
     rest.as_bytes().first().is_some_and(u8::is_ascii)
 }
 
-/// 整串是否为 Excel 能原样保留的十进制字面量：`[+-]? 数字 [. 数字]`（无指数
-/// 记法、无千分位、无空白），有效数字不超过 15 位。
+/// 负数字面量（`-数字[.数字]`，允许前导空格；无指数记法、无千分位）的有效数字
+/// 位数；不是负数字面量时为 `None`。
 ///
 /// 驱动为保精度把 DECIMAL/NUMERIC/BIGINT 以文本下发（PostgreSQL numeric、
 /// MySQL DECIMAL/BIGINT 都返回字符串），负值因此以 `-` 开头命中触发符；这类
 /// 整串数值在电子表格里只会被解析成数字，不构成公式执行面，加 `'` 反而污染
-/// 复制内容（`-1` 变 `'-1`）。公式注入载荷（`-2+1+cmd|…`）因无法整串解析成
-/// 数字仍被中和。超过 15 位有效数字的（i64::MIN 一类大整数）不豁免：Excel
-/// 会把它折成浮点丢尾数，守卫维持文本语义才是无损的。
+/// 内容（`-1` 变 `'-1`），其他程序也无法再把它读成数字。位数多少与此无关：
+/// 正的长数字同样不加守卫，需要在 Excel 里保留全部位数时用 Excel 整数文本模式。
 ///
 /// 仅 `-` 号豁免：`+` 开头的数字是电话号码等标识文本的常见形态（`+86138…`），
 /// Excel 会把它当数值吞掉前导加号与尾部精度，守卫保留文本。
-fn is_excel_exact_decimal_literal(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let digits = if matches!(bytes.first(), Some(b'+') | Some(b'-')) { &bytes[1..] } else { bytes };
-    let valid_digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
-    let valid = match digits.iter().position(|&byte| byte == b'.') {
-        Some(dot) => valid_digits(&digits[..dot]) && valid_digits(&digits[dot + 1..]),
-        None => valid_digits(digits),
-    };
+pub(crate) fn negative_number_digits(value: &str) -> Option<usize> {
+    let number = value.trim_start_matches(' ').strip_prefix('-')?;
+    let digits = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    if !all_digits(whole) || !all_digits(fraction) {
+        return None;
+    }
     // Count the whole decimal together: fractional zeros are significant once
     // the first nonzero digit has appeared in either part.
-    valid
-        && digits.iter().filter(|&&byte| byte != b'.').skip_while(|&&byte| byte == b'0').count()
-            <= EXCEL_SIGNIFICANT_DIGIT_LIMIT
+    Some(digits.bytes().filter(|&byte| byte != b'.').skip_while(|&byte| byte == b'0').count())
+}
+
+/// `'` 之后的内容是否会让这个 `'` 被当成守卫剥掉。负数字面量也算：旧版本会给
+/// 它们加守卫，导入时要能读回来，所以用户自己的 `'-1` 导出时必须翻倍。
+fn apostrophe_reads_as_guard(rest: &str) -> bool {
+    rest.starts_with('\'') || needs_formula_guard(rest) || negative_number_digits(rest).is_some()
 }
 
 /// 在单元格值开头写入公式中和前缀，每单元格调用一次：
@@ -137,7 +139,7 @@ fn is_excel_exact_decimal_literal(value: &str) -> bool {
 ///   用户字面数据 `'+8613800000000` 导出为 `''+86…`、回导无损。
 pub fn push_formula_guard(out: &mut String, value: &str) {
     if value.as_bytes().first() == Some(&b'\'') {
-        if value.as_bytes().get(1) == Some(&b'\'') || needs_formula_guard(&value[1..]) {
+        if apostrophe_reads_as_guard(&value[1..]) {
             out.push('\'');
         }
     } else if needs_formula_guard(value) {
@@ -146,15 +148,13 @@ pub fn push_formula_guard(out: &mut String, value: &str) {
 }
 
 /// [`push_formula_guard`] 的逆操作：单元格以 `'` 开头且其后命中中和条件（字面
-/// 撇号转义的 `''`，或 `'<触发字符>` / `' <触发字符>` 守卫）时剥掉一个 `'`，
+/// 撇号转义的 `''`，`'<触发字符>` / `' <触发字符>` 守卫，或旧版本加在负数前的
+/// 守卫）时剥掉一个 `'`，
 /// 否则原样返回——单独的 `'` 是用户数据，不动。
 pub fn strip_formula_guard(value: &str) -> &str {
-    let guarded = value.as_bytes().first() == Some(&b'\'')
-        && (value.as_bytes().get(1) == Some(&b'\'') || needs_formula_guard(&value[1..]));
-    if guarded {
-        &value[1..]
-    } else {
-        value
+    match value.strip_prefix('\'') {
+        Some(rest) if apostrophe_reads_as_guard(rest) => rest,
+        _ => value,
     }
 }
 
@@ -891,7 +891,7 @@ mod tests {
     fn negative_decimal_text_cells_keep_their_plain_numeric_form() {
         // 回归：DECIMAL/NUMERIC/BIGINT 负值以文本下发（PG numeric、MySQL DECIMAL
         // 都返回字符串），曾因 `-` 触发符被写成 `'-1`，复制/导出内容被污染。
-        // 整串数字字面量豁免；超 15 位有效数字、`+` 号形态与注入载荷仍守卫。
+        // 整串数字字面量豁免；`+` 号形态与注入载荷仍守卫。
         let out = format_csv(
             &["v".to_string()],
             &[
@@ -913,8 +913,7 @@ mod tests {
                 "\"-123.45\"\n",
                 "\"-0.000000000000001\"\n",
                 "\" -1\"\n",
-                // 19 位有效数字超出 Excel 15 位精度上限，按文本守卫防丢尾数
-                "\"'-9223372036854775808\"\n",
+                "\"-9223372036854775808\"\n",
                 // `+` 号形态是电话号码类标识文本，守卫保留文本语义
                 "\"'+8613800000000\"\n",
                 "\"'-2+1+cmd|'x'\"\n",
@@ -925,21 +924,23 @@ mod tests {
 
     #[test]
     fn negative_decimal_precision_counts_digits_across_the_decimal_point() {
-        for (value, guarded) in [
-            ("-123456789012345.6", true),
-            ("-12345678.12345678", true),
-            ("-12345678.01234567", true),
-            ("-12345678.1234567", false),
-            ("-00012345678.1234567", false),
-            ("-0.000000000000000123456789012345", false),
-            ("-0.0000000000000001234567890123456", true),
-            ("-0.00000000000000000000", false),
+        for (value, digits) in [
+            ("-123456789012345.6", 16),
+            ("-12345678.12345678", 16),
+            ("-12345678.01234567", 16),
+            ("-12345678.1234567", 15),
+            ("-00012345678.1234567", 15),
+            ("-0.000000000000000123456789012345", 15),
+            ("-0.0000000000000001234567890123456", 16),
+            ("-0.00000000000000000000", 0),
         ] {
-            let expected = format!("{}{value}", if guarded { "'" } else { "" });
+            assert_eq!(super::negative_number_digits(value), Some(digits), "{value}");
             let rows = [vec![json!(value)]];
-            assert_eq!(format_csv(&["v".to_string()], &rows), format!("\"v\"\n\"{expected}\""), "CSV: {value}");
-            assert_eq!(format_tsv(&["v".to_string()], &rows), format!("v\n{expected}"), "TSV: {value}");
-            assert_eq!(super::strip_formula_guard(&expected), value);
+            assert_eq!(format_csv(&["v".to_string()], &rows), format!("\"v\"\n\"{value}\""), "CSV: {value}");
+            assert_eq!(format_tsv(&["v".to_string()], &rows), format!("v\n{value}"), "TSV: {value}");
+        }
+        for value in ["1", "-", "-1.", "-.1", "-1e5", "-1,5", "-1 ", "-1+1", "=-1"] {
+            assert_eq!(super::negative_number_digits(value), None, "{value}");
         }
     }
 
@@ -1034,6 +1035,9 @@ mod tests {
             "\tx",
             "\rx",
             "'+86",
+            "-9223372036854775808",
+            "'-1",
+            "'-9223372036854775808",
             "''-e",
             "' =spaced",
             "'",
@@ -1048,6 +1052,8 @@ mod tests {
             let cell = format!("{guarded}{value}");
             assert_eq!(super::strip_formula_guard(&cell), value, "value: {value:?}");
         }
+        // Older versions wrote the guard before long negative numbers.
+        assert_eq!(super::strip_formula_guard("'-9223372036854775808"), "-9223372036854775808");
         assert_eq!(super::strip_formula_guard("plain"), "plain");
         assert_eq!(super::strip_formula_guard("'"), "'");
     }

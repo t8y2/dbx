@@ -4,6 +4,7 @@ import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCach
 import { sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
 
 export interface SqlMetadataRefreshStore {
+  schemaIntrospection?: { afterDdl(connectionId: string, database?: string): void };
   invalidateMetadataCache(connectionId: string, database?: string, schema?: string, tableName?: string): void;
   invalidateCompletionCache(connectionId: string, database?: string, options?: { preservePersisted?: boolean }): void;
   loadDatabases(connectionId: string, options?: { force?: boolean }): Promise<unknown>;
@@ -27,6 +28,7 @@ export async function refreshMetadataAfterSqlExecution(store: SqlMetadataRefresh
   if (target.scope === "connection") {
     store.invalidateMetadataCache(connectionId);
     store.invalidateCompletionCache(connectionId);
+    store.schemaIntrospection?.afterDdl(connectionId);
     await Promise.all([invalidateObjectMetadataCache({ connectionId }), invalidateObjectDdlCache({ connectionId })]);
     if (refreshTree) await store.loadDatabases(connectionId, { force: true });
     return;
@@ -36,6 +38,7 @@ export async function refreshMetadataAfterSqlExecution(store: SqlMetadataRefresh
   const match = { connectionId, database: targetDatabase, ...(targetSchema ? { schema: targetSchema } : {}) };
   store.invalidateMetadataCache(connectionId, targetDatabase, targetSchema);
   store.invalidateCompletionCache(connectionId, targetDatabase);
+  store.schemaIntrospection?.afterDdl(connectionId, targetDatabase);
   await Promise.all([invalidateObjectMetadataCache(match), invalidateObjectDdlCache(match)]);
   if (refreshTree) await store.refreshObjectListTreeNode(connectionId, targetDatabase, targetSchema);
 }

@@ -145,7 +145,7 @@ import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchF
 import { isXuguTypeMemberContainer } from "@/lib/sidebar/xuguTypeMembers";
 import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
-import { supportsSchemaIntrospection, engineNames, type IntrospectionEngine } from "@/lib/metadata/schemaIntrospection";
+import { supportsSchemaIntrospection, type IntrospectionEngine } from "@/lib/metadata/schemaIntrospection";
 import { schemaIntrospectionMessages } from "@/i18n/locales/schemaIntrospection";
 import { canBatchForceRefreshTreeNode } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import { buildXuguSchedulerJobSql, type XuguSchedulerJobAction } from "@/lib/database/xuguSchedulerJobSql";
@@ -570,7 +570,7 @@ function appendIntrospection(items: ContextMenuItem[], node: TreeNode) {
   const targetDatabase = node.type === "connection" ? undefined : node.database;
   items.push({
     sidebarActionId: "contextMenu.schemaIntrospection",
-    label: introspectionText("title", { engine: engineNames[engine] }),
+    label: introspectionText("title"),
     icon: DatabaseZap,
     action: async () => {
       try {

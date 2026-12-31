@@ -1,14 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSchemaIntrospection, readIntrospectionScope, saveIntrospectionScope } from "@/lib/metadata/schemaIntrospection";
+import { introspectionCachePrefix, createSchemaIntrospection, readIntrospectionScope, saveIntrospectionScope } from "@/lib/metadata/schemaIntrospection";
 
 function setup(engine = "oracle") {
   const storage = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) });
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return storage.size;
+    },
+    key: (i: number) => [...storage.keys()][i],
+    getItem: (key: string) => storage.get(key),
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
   const disk = new Map<string, unknown>();
   const deps = {
     engine: () => engine,
     fingerprint: () => "server",
-    connected: () => true,
+    connected: vi.fn(() => true),
+    refreshed: vi.fn(),
+    clear: vi.fn(async (prefix: string) => {
+      for (const key of disk.keys()) if (key.startsWith(prefix)) disk.delete(key);
+    }),
     load: vi.fn(async (key: string) => disk.get(key)),
     save: vi.fn((key: string, value: unknown) => disk.set(key, value)),
     tables: vi.fn(async (_id: string, _db: string, schema: string) => Array.from({ length: 601 }, (_, i) => ({ name: "T" + i, schema: engine === "mysql" ? undefined : schema }))),
@@ -17,7 +28,99 @@ function setup(engine = "oracle") {
   return { deps, service: createSchemaIntrospection(deps) };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("Introspection cache policy", () => {
+  it("defaults to no age limit and does not reach the server after a restart", async () => {
+    vi.useFakeTimers();
+    const { service, deps } = setup();
+    await service.warm("c", "db");
+    vi.setSystemTime(Date.now() + 365 * 86400000);
+    await createSchemaIntrospection(deps).warm("c", "db");
+    expect(deps.tables).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("expires a custom in-memory and persisted snapshot at its deadline", async () => {
+    vi.useFakeTimers();
+    const { service, deps } = setup("mysql");
+    saveIntrospectionScope("c", "db", { main: 2, extra: [], ttlMinutes: 45 });
+    await service.warm("c", "db");
+    await vi.advanceTimersByTimeAsync(45 * 60000 - 1);
+    await service.warm("c", "db");
+    expect(deps.tables).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    service.lookup("c", "db");
+    await service.warm("c", "db");
+    expect(deps.tables).toHaveBeenCalledTimes(2);
+    expect(deps.refreshed).toHaveBeenCalledWith("c", "db");
+  });
+  it("replaces the interval on save and cancels it when turned off", async () => {
+    vi.useFakeTimers();
+    const { service, deps } = setup("mysql");
+    for (const autoMinutes of [30, 10, 0]) {
+      saveIntrospectionScope("c", "db", { main: 2, extra: [], autoMinutes });
+      await service.warm("c", "db", true);
+      expect(vi.getTimerCount()).toBe(autoMinutes ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(10 * 60000);
+    }
+    await vi.advanceTimersByTimeAsync(60 * 60000);
+    expect(deps.tables).toHaveBeenCalledTimes(4);
+  });
+  it("refreshes every 30 minutes only while connected, even without an editor after restart", async () => {
+    vi.useFakeTimers();
+    const { service, deps } = setup("mysql");
+    saveIntrospectionScope("c", "db", { main: 2, extra: [], autoMinutes: 30 });
+    service.connectionOpened("c");
+    await Promise.all([service.warm("c", "db"), service.warm("c", "db")]);
+    await vi.advanceTimersByTimeAsync(1800000 - 1);
+    expect(deps.tables).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deps.tables).toHaveBeenCalledTimes(2);
+    expect(deps.refreshed).toHaveBeenCalledWith("c", "db");
+    deps.connected.mockReturnValue(false);
+    service.connectionClosed("c");
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(3600000);
+    expect(deps.tables).toHaveBeenCalledTimes(2);
+    deps.connected.mockReturnValue(true);
+    const other = createSchemaIntrospection(deps);
+    other.connectionOpened("c");
+    await vi.advanceTimersByTimeAsync(3600000);
+    expect(deps.tables).toHaveBeenCalledTimes(4);
+    other.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("skips overlapping runs, keeps the last good index and ignores late results after disconnect", async () => {
+    vi.useFakeTimers();
+    const { service, deps } = setup("mysql");
+    saveIntrospectionScope("c", "db", { main: 2, extra: [], autoMinutes: 1 });
+    await service.warm("c", "db");
+    const slow = Promise.withResolvers<never[]>();
+    deps.tables.mockReturnValueOnce(slow.promise);
+    await vi.advanceTimersByTimeAsync(180000);
+    expect(deps.tables).toHaveBeenCalledTimes(2);
+    expect(service.lookup("c", "db")?.tables.length).toBe(601);
+    deps.connected.mockReturnValue(false);
+    service.connectionClosed("c");
+    slow.resolve([]);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(deps.save).toHaveBeenCalledOnce();
+    expect(deps.refreshed).not.toHaveBeenCalled();
+  });
+  it("invalidates the affected database on DDL even with no expiration", async () => {
+    const { service, deps } = setup("mysql");
+    await service.warm("c", "db");
+    await service.warm("c", "other");
+    service.afterDdl("c", "db");
+    expect(deps.clear).toHaveBeenCalledWith(introspectionCachePrefix("c", "db"));
+    await service.warm("c", "db");
+    await service.warm("c", "other");
+    expect(deps.tables).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe("MySQL and PostgreSQL introspection", () => {
   it.each(["mysql", "postgres"])("warms the primary scope, preserves levels and restores %s after restart", async (engine) => {
@@ -47,8 +150,9 @@ describe("MySQL and PostgreSQL introspection", () => {
     await service.warm("c", "db", true);
     expect(deps.tables).toHaveBeenCalledTimes(2);
   });
-  it("does not use snapshots older than one day", async () => {
+  it("does not use snapshots older than one day when configured", async () => {
     const { service, deps } = setup("mysql");
+    saveIntrospectionScope("c", "db", { main: 2, extra: [], ttlMinutes: 1440 });
     await service.warm("c", "db");
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now + 86400001);

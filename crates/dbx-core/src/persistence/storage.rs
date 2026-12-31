@@ -10380,7 +10380,7 @@ fn schema_cache_owner(cache_key: &str) -> &str {
         (Some("object-ddl" | "object-meta"), Some("v1"), Some(owner)) => owner,
         // Persistent completion metadata is scoped per connection so one
         // large connection cannot evict every other connection's cache.
-        (Some("dbx"), Some("completion-v1"), Some(owner)) => owner,
+        (Some("dbx"), Some("completion-v1" | "introspection-v1"), Some(owner)) => owner,
         _ => "",
     }
 }
@@ -10410,8 +10410,13 @@ fn delete_oldest_schema_cache_entry(conn: &Connection, owner_id: Option<&str>) -
 
 fn prune_schema_cache(conn: &Connection, policy: SchemaCachePolicy, now_ms: i64) -> Result<(), String> {
     let expires_before = now_ms.saturating_sub(policy.max_age_millis.max(0));
-    conn.execute("DELETE FROM schema_cache WHERE updated_at_ms = 0 OR updated_at_ms <= ?1", [expires_before])
-        .map_err(|error| error.to_string())?;
+    // Introspection has a per-database TTL (including no expiry) enforced by the
+    // client. These snapshots still count towards both LRU budgets below.
+    conn.execute(
+        "DELETE FROM schema_cache WHERE updated_at_ms = 0 OR (updated_at_ms <= ?1 AND cache_key NOT GLOB 'dbx:introspection-v1:*')",
+        [expires_before],
+    )
+    .map_err(|error| error.to_string())?;
 
     loop {
         let over_budget_owner: Option<String> = conn
@@ -10501,7 +10506,7 @@ impl Storage {
                 let json = transaction
                     .query_row(
                         "SELECT payload_json FROM schema_cache
-                         WHERE cache_key = ?1 AND updated_at_ms > ?2",
+                         WHERE cache_key = ?1 AND (updated_at_ms > ?2 OR (updated_at_ms > 0 AND cache_key GLOB 'dbx:introspection-v1:*'))",
                         params![cache_key, now_ms.saturating_sub(SCHEMA_CACHE_MAX_AGE_MILLIS.max(0))],
                         |row| row.get(0),
                     )
@@ -16486,6 +16491,27 @@ mod tests {
         assert_eq!(super::normalize_metadata_cache_max_memory_mb(256), 256);
         assert_eq!(super::normalize_metadata_cache_max_memory_mb(512), 512);
         assert_eq!(super::normalize_metadata_cache_max_memory_mb(513), 64);
+    }
+
+    #[tokio::test]
+    async fn schema_cache_keeps_client_managed_introspection_across_age_pruning() {
+        let path = temp_db_path("introspection-cache-ttl");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let key = "dbx:introspection-v1:conn-a:db:oracle";
+        let payload = serde_json::json!({ "capturedAt": 1 });
+        assert_eq!(super::schema_cache_owner(key), "conn-a");
+        storage.save_schema_cache(key, &payload).await.unwrap();
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE schema_cache SET updated_at_ms = 1", [])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        storage.save_schema_cache("dbx:completion-v1:conn-a:db:tables::", &payload).await.unwrap();
+        assert_eq!(storage.load_schema_cache(key).await.unwrap(), Some(payload));
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

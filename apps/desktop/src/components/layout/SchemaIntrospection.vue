@@ -5,7 +5,7 @@ import { DatabaseZap, Loader2 } from "@lucide/vue";
 import { Dialog, DialogContent, DialogTrigger, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { engineNames, type IntrospectionEngine, readIntrospectionScope, saveIntrospectionScope, type IntrospectionLevel } from "@/lib/metadata/schemaIntrospection";
+import { validMinutes, type IntrospectionEngine, readIntrospectionScope, saveIntrospectionScope, type IntrospectionLevel } from "@/lib/metadata/schemaIntrospection";
 import { schemaIntrospectionMessages } from "@/i18n/locales/schemaIntrospection";
 
 const props = defineProps<{ id: string; database: string; schemas: string[]; engine: IntrospectionEngine; standalone?: boolean; selectedSchema?: string }>();
@@ -14,7 +14,12 @@ const store = useConnectionStore();
 const { t: globalT } = useI18n();
 const { t } = useI18n({ useScope: "local", messages: schemaIntrospectionMessages });
 const state = computed(() => store.schemaIntrospection?.status(props.id, props.database));
-const title = computed(() => t("title", { engine: engineNames[props.engine] }));
+const title = computed(() => t("title"));
+const never = ref(true);
+const ttl = ref(1440);
+const automatic = ref(false);
+const interval = ref(30);
+const invalid = computed(() => (!never.value && !validMinutes(ttl.value)) || (automatic.value && !validMinutes(interval.value)));
 const searchLabel = computed(() => globalT(props.engine === "mysql" ? "editor.searchDatabase" : "editor.searchSchema"));
 const main = ref<IntrospectionLevel | 0>(2);
 const extra = ref(new Map<string, IntrospectionLevel>());
@@ -29,6 +34,10 @@ function reset(open: boolean) {
     return;
   }
   const scope = readIntrospectionScope(props.id, props.database);
+  never.value = !validMinutes(scope.ttlMinutes);
+  ttl.value = scope.ttlMinutes || 1440;
+  automatic.value = validMinutes(scope.autoMinutes);
+  interval.value = scope.autoMinutes || 30;
   main.value = scope.main;
   extra.value = new Map(scope.extra);
   search.value = props.selectedSchema ?? "";
@@ -41,10 +50,11 @@ function setLevel(schema: string, event: Event) {
   else extra.value.delete(schema);
 }
 function refresh() {
+  if (invalid.value) return;
   const { id, database } = props;
   failed.value = false;
   try {
-    saveIntrospectionScope(id, database, { main: main.value, extra: [...extra.value].filter(([name]) => name && name !== state.value?.main) });
+    saveIntrospectionScope(id, database, { ttlMinutes: never.value ? 0 : ttl.value, autoMinutes: automatic.value ? interval.value : 0, main: main.value, extra: [...extra.value].filter(([name]) => name && name !== state.value?.main) });
     store.invalidateCompletionCache(id, database);
     void store.schemaIntrospection.warm(id, database, true);
   } catch {
@@ -61,7 +71,7 @@ function refresh() {
         <DatabaseZap v-else class="h-4 w-4" :class="{ 'text-amber-600': state?.failed }" />
       </Button>
     </DialogTrigger>
-    <DialogContent class="max-w-md gap-3 text-xs">
+    <DialogContent class="max-w-lg max-h-[90vh] overflow-y-auto gap-3 text-xs">
       <DialogTitle>{{ title }}</DialogTitle>
       <DialogDescription class="truncate">{{ store.getConfig?.(id)?.name }} {{ database }}</DialogDescription>
       <label class="flex items-center justify-between gap-2">
@@ -79,8 +89,22 @@ function refresh() {
           </select>
         </label>
       </div>
+      <div class="grid gap-3 border-t pt-3">
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex items-center gap-2"><input v-model="never" type="checkbox" />{{ t("never") }}</label>
+          <label class="flex items-center gap-2"
+            >{{ t("ttl") }}
+            <input v-model.number="ttl" type="number" min="1" max="5256000" step="1" required :disabled="never" class="w-24 rounded border bg-background p-1 disabled:opacity-50 invalid:border-destructive" />
+          </label>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <label class="flex items-center gap-2"><input v-model="automatic" type="checkbox" />{{ t("auto") }}</label>
+          <input v-model.number="interval" type="number" min="1" max="5256000" step="1" required :aria-label="t('auto')" :disabled="!automatic" class="w-24 rounded border bg-background p-1 disabled:opacity-50 invalid:border-destructive" />
+        </div>
+        <p class="text-muted-foreground">{{ t("connected") }}</p>
+      </div>
       <p v-if="failed || state?.failed" class="text-destructive" role="alert">{{ t("error") }}</p>
-      <Button size="sm" class="w-full" :disabled="!!state?.pending || !store.connectedIds.has(id)" @click="refresh">{{ state?.pending ? globalT("common.loading") : t("refresh") }}</Button>
+      <Button size="sm" class="w-full" :disabled="invalid || !!state?.pending || !store.connectedIds.has(id)" @click="refresh">{{ state?.pending ? globalT("common.loading") : t("refresh") }}</Button>
     </DialogContent>
   </Dialog>
 </template>

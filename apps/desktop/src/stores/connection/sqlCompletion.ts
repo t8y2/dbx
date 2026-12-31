@@ -1,5 +1,5 @@
 import { connectionIsDorisFamilyCatalogCapable, isDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
-import { createSchemaIntrospection, supportsSchemaIntrospection, introspectionCachePrefix } from "@/lib/metadata/schemaIntrospection";
+import { createSchemaIntrospection, introspectionCachePrefix } from "@/lib/metadata/schemaIntrospection";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -184,6 +184,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   const schemaIntrospection = createSchemaIntrospection({
     engine: (id) => effectiveDatabaseTypeForConnection(getConfig(id)),
     defaultSchema: (id) => getConfig(id)?.default_schema || undefined,
+    clear: deleteSchemaCachePrefixBestEffort,
+    refreshed: bumpCompletionCacheRevision,
     fingerprint: completionConnectionFingerprint,
     connected: (id) => connectedIds.value.has(id),
     // Schema snapshots can be several MB. This background read never blocks a keystroke.
@@ -335,7 +337,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   async function deletePersistedCompletionForConnection(connectionId: string): Promise<void> {
     const prefix = completionCachePrefixForConnection(connectionId);
     clearPersistedCompletionMemoPrefix(prefix);
-    await deleteSchemaCachePrefixBestEffort(prefix);
+    schemaIntrospection.connectionClosed(connectionId);
+    await Promise.all([deleteSchemaCachePrefixBestEffort(prefix), deleteSchemaCachePrefixBestEffort(introspectionCachePrefix(connectionId))]);
   }
 
   const COMPLETION_CACHE_MAX = 50;
@@ -435,11 +438,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   function invalidateCompletionTableCache(connectionId: string, database: string, tableName: string, schema?: string, catalog?: string): number {
-    schemaIntrospection.invalidate(connectionId, database);
     bumpCompletionCacheRevision(connectionId, database);
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
     // A table-level DDL change also invalidates the schema-wide snapshot containing it.
-    if (supportsSchemaIntrospection(databaseType)) void deleteSchemaCachePrefixBestEffort(introspectionCachePrefix(connectionId, database, databaseType));
+    schemaIntrospection.afterDdl(connectionId, database);
     const exactScope = databaseType === "postgres" && schema ? completionTableScopeKey(connectionId, database, schema, catalog, true) : undefined;
     const matches = (key: string) => {
       if (exactScope && !key.startsWith(exactScope + ":")) return false;

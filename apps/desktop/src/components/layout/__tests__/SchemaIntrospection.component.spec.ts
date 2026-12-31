@@ -14,7 +14,7 @@ vi.mock("@/stores/connectionStore", () => ({
   }),
 }));
 
-describe("Oracle introspection settings", () => {
+describe("Schema introspection settings", () => {
   it("opens a sidebar target with the clicked schema selected", async () => {
     const root = document.createElement("div");
     document.body.appendChild(root);
@@ -24,7 +24,7 @@ describe("Oracle introspection settings", () => {
       app.mount(root);
       await vi.waitFor(() => expect(document.querySelectorAll("select")).toHaveLength(2));
       expect(document.querySelector("input")?.value).toBe("REPORT");
-      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("PostgreSQL introspection");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Introspection level");
       expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("OTHER");
     } finally {
       app.unmount();
@@ -43,13 +43,21 @@ describe("Oracle introspection settings", () => {
       await vi.waitFor(() => expect(document.querySelectorAll("select")).toHaveLength(3));
       const selects = document.querySelectorAll("select");
       expect(Array.from(selects, (s) => s.value)).toEqual(["2", "0", "0"]);
+      const [never, automatic] = document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(never!.checked).toBe(true);
+      expect(automatic!.checked).toBe(false);
+      automatic!.click();
+      await nextTick();
+      const interval = document.querySelectorAll<HTMLInputElement>('input[type="number"]')[1]!;
+      expect(interval.disabled).toBe(false);
+      expect(interval.value).toBe("30");
       selects[1]!.value = "3";
       selects[1]!.dispatchEvent(new Event("change"));
       await nextTick();
       Array.from(document.querySelectorAll("button"))
         .find((b) => b.textContent.includes("Save and refresh"))!
         .click();
-      expect(readIntrospectionScope("c", "db")).toEqual({ main: 2, extra: [["REPORT", 3]] });
+      expect(readIntrospectionScope("c", "db")).toEqual({ main: 2, extra: [["REPORT", 3]], ttlMinutes: 0, autoMinutes: 30 });
       expect(mocks.invalidate).toHaveBeenCalledWith("c", "db");
       expect(mocks.refresh).toHaveBeenCalledWith("c", "db", true);
     } finally {

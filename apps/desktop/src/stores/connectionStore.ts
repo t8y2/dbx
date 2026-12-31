@@ -2,7 +2,7 @@ import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
-import { ref, computed, watch, markRaw } from "vue";
+import { ref, computed, watch, markRaw, onScopeDispose } from "vue";
 import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
@@ -886,6 +886,16 @@ export const useConnectionStore = defineStore("connection", () => {
     isSchemaAwareDatabase,
     metadataQuerySchema,
   });
+
+  watch(
+    () => new Set(connectedIds.value),
+    (current, previous) => {
+      for (const id of previous ?? []) if (!current.has(id)) schemaIntrospection.connectionClosed(id);
+      for (const id of current) if (!previous?.has(id)) schemaIntrospection.connectionOpened(id);
+    },
+    { immediate: true, flush: "sync" },
+  );
+  onScopeDispose(schemaIntrospection.dispose);
 
   const { triggerObjectReadOptions, loadColumns, loadIndexes, loadForeignKeys, loadTriggers, loadConstraints, loadPartitions, loadSubpartitions } = createTableDetails({
     getConfig,

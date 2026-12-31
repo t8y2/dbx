@@ -52,7 +52,7 @@ func run() error {
 	library := flag.String("library", "", "Path to the DBX Rust library; the one that came with the program when empty")
 	connectionFile := flag.String("connection", "", "Path to a JSON file with a DBX ConnectionConfig or an array of them, for this run besides the saved connections")
 	database := flag.String("database", "", "Database of the query tab opened on the first -connection; the connection's own when empty")
-	state := flag.String("state-dir", "", "Directory for connections, settings and history; one of its own when empty, not that of the DBX desktop client")
+	state := flag.String("state-dir", "", "Directory for connections, settings and history; DBX_DATA_DIR or one of its own when empty, not that of the DBX desktop client")
 	initialSQL := flag.String("sql", "", "Initial SQL in the query editor")
 	resultFile := flag.String("result-json", "", "Save successful query results as DBX JSON for comparison")
 	traceFile := flag.String("trace", "", "Write the state of the result grid to this file as JSON lines for tests")

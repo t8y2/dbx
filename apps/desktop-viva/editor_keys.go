@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"unicode"
@@ -73,22 +74,41 @@ func command(command components.CodeEditorCommand) func(*sqlEditor) {
 	return func(e *sqlEditor) { command.Apply(e.doc()) }
 }
 
-// altLetters are the shortcuts of a letter with Alt, in an order that stays the same.
-var altLetters = slices.SortedFunc(func(yield func(shortcut) bool) {
+// letterKeys are the shortcuts of a character, in an order that stays the same.
+var letterKeys = slices.SortedFunc(func(yield func(shortcut) bool) {
 	for keys := range editorShortcuts {
-		if keys.letter != "" && keys.modifiers&alt != 0 && !yield(keys) {
+		if keys.character() != "" && !yield(keys) {
 			return
 		}
 	}
-}, func(a, b shortcut) int { return strings.Compare(a.letter, b.letter) })
+}, func(a, b shortcut) int {
+	return cmp.Or(strings.Compare(a.character(), b.character()), int(a.modifiers)-int(b.modifiers))
+})
 
-// declareAltKeys takes the letters with Alt before the text service does: Option and a
-// letter are a character on macOS, and would be typed.
-func (e *sqlEditor) declareAltKeys(box ui.Box) {
-	for _, keys := range altLetters {
-		if box.Shortcut(keys.modifiers, keys.letter) {
+func (s shortcut) character() string {
+	if s.key == gfx.KeySpace {
+		return " "
+	}
+	return s.letter
+}
+
+// declareLetterKeys takes the shortcuts of a character before the text service does. That of
+// macOS gives the editor none of them: Option and a letter would be typed, and Command and
+// a letter be dropped.
+func (e *sqlEditor) declareLetterKeys(box ui.Box) {
+	for _, keys := range letterKeys {
+		if box.Shortcut(keys.modifiers, keys.character()) {
 			editorShortcuts[keys](e)
 		}
+	}
+	if len(e.completion.items) == 0 {
+		return
+	}
+	if box.Shortcut(control, "p") {
+		e.completion.move(-1, true)
+	}
+	if box.Shortcut(control, "n") {
+		e.completion.move(1, true)
 	}
 }
 

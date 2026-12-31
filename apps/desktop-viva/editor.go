@@ -108,7 +108,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		if ui.Canvas().Focused() == box.N().ID && ui.Shortcut(primary, "enter") {
 			e.runCurrent()
 		}
-		e.declareAltKeys(box)
+		e.declareLetterKeys(box)
 		e.declareCompletion()
 		e.declareHover(box)
 		e.declareGoToLine()

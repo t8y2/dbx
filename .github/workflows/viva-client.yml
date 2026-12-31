@@ -83,7 +83,7 @@ jobs:
         run: test -x "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis --yes --no-progress
 
       - name: Build and package the library and the client
-        run: apps/desktop-viva/packaging/package.sh
+        run: bash apps/desktop-viva/packaging/package.sh
 
       # Each package is started as its user would, but for the window. The files of the package
       # come from nowhere else: the library is found, or the start fails.

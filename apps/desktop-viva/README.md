@@ -103,11 +103,11 @@ Everywhere: Rust 1.97, Go 1.27, and Perl for the OpenSSL that SQLCipher brings.
 | System | Also needed | Packages |
 |---|---|---|
 | macOS 12 or later | Xcode command-line tools: Viva reaches Cocoa through cgo | `DBX Viva.app`, `.dmg` |
-| Windows 10 or later | Visual Studio Build Tools with C++ (and Clang on arm64), Git Bash, [NSIS](https://nsis.sourceforge.io) for the installer | `-setup.exe` for the current user, `.zip` |
+| Windows 10 or later | Visual Studio Build Tools with C++ (and Clang on arm64), Git Bash, a complete Perl such as Strawberry Perl named by `OPENSSL_SRC_PERL` (that of Git lacks modules), [NSIS](https://nsis.sourceforge.io) for the installer | `-setup.exe` for the current user, `.zip` |
 | Linux with GTK 3 | A C compiler; nothing of GTK to build | `.deb`, `.AppImage`, `.tar.gz` with an install script |
 
 ```sh
-apps/desktop-viva/packaging/package.sh    # into target/viva-packages
+bash apps/desktop-viva/packaging/package.sh    # into target/viva-packages
 ```
 
 `package.sh` builds the library with the `viva` profile of the root `Cargo.toml` and gives it to `viva package`, the packager of the Viva version `go.mod` pins. `viva.toml` has the name, identifier, version and icon. Without packages, build as above: a program finds the library that is beside it.

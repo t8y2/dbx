@@ -1229,8 +1229,23 @@ impl AgentManager {
 
     pub fn is_jre_installed(&self, jre_key: &str) -> bool {
         // 离线复制可能丢失执行位，版本相同也需要通过现有安装流程修复运行时。
-        std::fs::metadata(self.jre_java_path(jre_key))
-            .is_ok_and(|metadata| metadata.len() > 0 && is_executable_metadata(&metadata))
+        matches!(self.managed_java_path(jre_key), Ok(Some(_)))
+    }
+
+    fn managed_java_path(&self, jre_key: &str) -> Result<Option<PathBuf>, String> {
+        let java = self.jre_java_path(jre_key);
+        let Ok(metadata) = java.metadata() else {
+            return Ok(None);
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Ok(None);
+        }
+        if !is_executable_metadata(&metadata) {
+            return Err(format!(
+                "Managed JRE {jre_key} has no execute permission. Please reinstall it from the Driver Manager."
+            ));
+        }
+        Ok(Some(java))
     }
 
     pub fn is_driver_installed(&self, db_type: &str) -> bool {
@@ -1465,20 +1480,25 @@ impl AgentManager {
     }
 
     pub fn resolve_java_runtime(&self, state: &AgentState, jre_key: &str) -> Result<PathBuf, String> {
+        self.resolve_java_runtime_with_managed_fallback(state, jre_key)?.ok_or_else(|| {
+            format!("JRE {jre_key} runtime is not installed. Please install it from the Driver Manager.")
+        })
+    }
+
+    /// Returns `None` when the requested managed runtime is missing so a plugin
+    /// wrapper can select its fallback Java. A present runtime without execute
+    /// permission is reported in the same way as for an agent launch.
+    pub fn resolve_java_runtime_with_managed_fallback(
+        &self,
+        state: &AgentState,
+        jre_key: &str,
+    ) -> Result<Option<PathBuf>, String> {
         let java = match state.java_runtime.mode {
             JavaRuntimeMode::Managed => {
-                if !self.is_jre_installed(jre_key) {
-                    #[cfg(unix)]
-                    if self.jre_java_path(jre_key).metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
-                        return Err(format!(
-                            "Managed JRE {jre_key} has no execute permission. Please reinstall it from the Driver Manager."
-                        ));
-                    }
-                    return Err(format!(
-                        "JRE {jre_key} runtime is not installed. Please install it from the Driver Manager."
-                    ));
-                }
-                self.jre_java_path(jre_key)
+                let Some(java) = self.managed_java_path(jre_key)? else {
+                    return Ok(None);
+                };
+                java
             }
             JavaRuntimeMode::System => {
                 let java_home = std::env::var_os(JAVA_HOME_ENV);
@@ -1498,7 +1518,7 @@ impl AgentManager {
             }
         };
         ensure_supported_java_runtime(&java)?;
-        Ok(java)
+        Ok(Some(java))
     }
 
     /// The JDBC plugin wrapper falls back to JAVA_HOME / PATH when the managed

@@ -42,6 +42,7 @@ export interface UseDataGridColumnResizeOptions {
   cacheKey?: ComputedRef<string | undefined>;
   resultKey?: ComputedRef<string | undefined>;
   columnStructureSignature: ComputedRef<string>;
+  pinnedFilterCount?: ComputedRef<number>;
   measureHeaderText?: (text: string) => number | undefined;
   measureHeaderMetadata?: (column: string, actualColumnIndex: number | undefined) => number | undefined;
   headerMeasurementKey?: Ref<unknown>;
@@ -94,6 +95,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       compactColumnHeaderActions: compactColumnHeaderActions.value,
       hideColumnHeaderActions: options.hideColumnHeaderActions?.value,
       headerTextWidth: measureHeaderText?.(colName),
+      pinnedFilterCount: options.pinnedFilterCount?.value,
       headerMetadataWidth: measureHeaderMetadata?.(colName, columnIndexes.value[colIdx]),
       valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,
@@ -253,6 +255,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       hideColumnHeaderActions: options.hideColumnHeaderActions?.value,
       includeValues: true,
       headerTextWidth: measureHeaderText?.(colName),
+      pinnedFilterCount: options.pinnedFilterCount?.value,
       headerMetadataWidth: measureHeaderMetadata?.(colName, columnIndexes.value[colIdx]),
       valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,

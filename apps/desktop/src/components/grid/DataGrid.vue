@@ -434,7 +434,7 @@ import {
 import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteStyle, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
 import { createDataGridColumnStructureSignature } from "@/lib/dataGrid/dataGridColumnWidthState";
-import { pinnedColumnFilters, visiblePinnedColumnFilters } from "@/lib/dataGrid/pinnedColumnFilters";
+import { pinnedColumnFilters, pinnedFilterActive, visiblePinnedColumnFilters } from "@/lib/dataGrid/pinnedColumnFilters";
 import { useDataGridColumnLayout, useDataGridColumnLayoutState, type ColumnHeaderReferenceDragController } from "@/composables/useDataGridColumnLayout";
 import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
@@ -3522,6 +3522,9 @@ const columnStructureSignature = computed(() => createDataGridColumnStructureSig
 // The configured header font is re-measured once ready (grown-only, never clearing user
 // adjustments), without reacting to unrelated fonts loaded elsewhere in the application.
 const pinnedFilters = computed(() => pinnedColumnFilters(settingsStore.editorSettings, canUseServerColumnFilter.value));
+function activePin(mode: "local" | "server", index: number) {
+  return pinnedFilterActive(mode, !!localColumnFilters.value[index]?.size || (canClientFilterResult.value && !!resultClientFilters.value[index]), !!serverColumnFilters.value[index]);
+}
 function pinnedFiltersAt(index: number) {
   return visiblePinnedColumnFilters(pinnedFilters.value, renderedColumnWidths.value[index] ?? 0, compactColumnHeaderActions.value);
 }
@@ -3560,7 +3563,7 @@ function measureColumnHeaderText(text: string): number | undefined {
   if (!columnHeaderMeasureContext) return undefined;
   // Match the rendered semibold header font instead of estimating proportional glyphs by character count.
   columnHeaderMeasureContext.font = `600 ${tableFontSize.value}px ${tableFontFamily.value}`;
-  return Math.ceil(columnHeaderMeasureContext.measureText(text).width) + pinnedFilters.value.length * 20;
+  return Math.ceil(columnHeaderMeasureContext.measureText(text).width);
 }
 
 function measureColumnHeaderMetadata(column: string, actualColIdx: number | undefined): number | undefined {
@@ -3606,6 +3609,7 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   resultKey: computed(() => props.columnWidthResultKey),
   columnStructureSignature,
   measureHeaderText: measureColumnHeaderText,
+  pinnedFilterCount: computed(() => pinnedFilters.value.length),
   measureHeaderMetadata: measureColumnHeaderMetadata,
   headerMeasurementKey: columnHeaderMeasurementKey,
   valueWidthScale: computed(() => tableFontSize.value / TABLE_FONT_SIZE_DEFAULT),
@@ -18659,7 +18663,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         v-for="mode in pinnedFiltersAt(col.visibleColIdx)"
                         :key="mode"
                         type="button"
-                        class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                        class="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-muted hover:text-foreground"
+                        :class="activePin(mode, col.actualColIdx) ? 'bg-primary/10 text-primary' : 'text-muted-foreground'"
+                        :aria-pressed="activePin(mode, col.actualColIdx)"
                         :title="mode === 'local' ? t('grid.localFilter') : t('grid.databaseValueFilter')"
                         :aria-label="(mode === 'local' ? t('grid.localFilter') : t('grid.databaseValueFilter')) + ' ' + col.name"
                         @pointerdown.stop

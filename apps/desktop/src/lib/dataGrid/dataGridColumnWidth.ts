@@ -1,3 +1,4 @@
+import { minimumPinnedHeaderWidth } from "./pinnedColumnFilters";
 import type { ColumnWidthDensity } from "@/stores/settingsStore";
 
 type CellValue = string | number | boolean | null;
@@ -110,6 +111,7 @@ export function calculateDataGridColumnWidth(options: {
   hideColumnHeaderActions?: boolean;
   includeValues?: boolean;
   headerTextWidth?: number;
+  pinnedFilterCount?: number;
   headerMetadataWidth?: number;
   valueWidthScale?: number;
   hasIndexIndicator?: boolean;
@@ -127,7 +129,9 @@ export function calculateDataGridColumnWidth(options: {
   // Type and comment lines have the header's horizontal padding and border,
   // but do not share the name line's index icon and action buttons.
   const headerMetadataWidth = options.headerMetadataWidth ? options.headerMetadataWidth + 18 : 0;
-  const headerWidth = Math.min(DATA_GRID_HEADER_MAX_WIDTH, Math.max(headerTextWidth + headerControl + indexIndicatorWidth, headerMetadataWidth));
+  const pinCount = options.hideColumnHeaderActions ? 0 : (options.pinnedFilterCount ?? 0);
+  const pinMinimum = minimumPinnedHeaderWidth(pinCount, !!options.compactColumnHeaderActions);
+  const headerWidth = Math.min(DATA_GRID_HEADER_MAX_WIDTH, Math.max(headerTextWidth + headerControl + indexIndicatorWidth + pinCount * 20, headerMetadataWidth, pinMinimum));
 
   // Density limits cell content, never the column name and its header controls.
   if (density === "compact" && !options.includeValues) {

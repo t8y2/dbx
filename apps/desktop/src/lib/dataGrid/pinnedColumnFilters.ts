@@ -6,7 +6,13 @@ export function pinnedColumnFilters(options: { hideColumnHeaderActions: boolean;
   if (options.pinDatabaseColumnFilter && serverAvailable) pins.push("server");
   return pins;
 }
+export function minimumPinnedHeaderWidth(count: number, compact: boolean) {
+  return count ? (compact ? 72 : 92) + count * 20 : 0;
+}
+export function pinnedFilterActive(mode: Mode, local: boolean, server: boolean) {
+  return mode === "local" ? local : server;
+}
 export function visiblePinnedColumnFilters(pins: Mode[], width: number, compact: boolean): Mode[] {
   // Leave room for the label, sort and existing menu / format controls.
-  return width >= (compact ? 72 : 92) + pins.length * 20 ? pins : [];
+  return width >= minimumPinnedHeaderWidth(pins.length, compact) ? pins : [];
 }

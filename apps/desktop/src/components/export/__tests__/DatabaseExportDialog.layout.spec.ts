@@ -191,3 +191,58 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(limitRow.classList.contains("justify-between")).toBe(false);
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
 });
+
+function option(host: HTMLElement, key: string) {
+  const control = Array.from(host.querySelectorAll<HTMLElement>("button,div")).find((item) => item.textContent?.trim() === `databaseExport.${key}`);
+  expect(control, key).toBeDefined();
+  return control!;
+}
+
+it("keeps SQL option details mounted and toggles only their availability", async () => {
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
+  const zipSize = host.querySelector<HTMLInputElement>('input[aria-label="databaseExport.splitSqlPartMaxMb"]');
+  const rowCount = host.querySelector<HTMLInputElement>('input[aria-label="databaseExport.rowsPerTableLimit"]');
+  const sort = host.querySelector<HTMLInputElement>("#database-export-row-limit-sort-column");
+  expect(zipSize?.disabled).toBe(true);
+  expect(rowCount?.disabled).toBe(true);
+  expect(sort?.disabled).toBe(true);
+  option(host, "splitSqlOutput").click();
+  option(host, "limitRowsPerTable").click();
+  await nextTick();
+  expect(zipSize!.disabled).toBe(false);
+  expect(rowCount!.disabled).toBe(false);
+  expect(sort!.disabled).toBe(false);
+  sort!.value = "created_at";
+  sort!.dispatchEvent(new Event("input", { bubbles: true }));
+  option(host, "splitSqlByTable").click();
+  option(host, "includeData").click();
+  option(host, "includeStructure").click();
+  await nextTick();
+  for (const key of ["omitAutoIncrement", "dropTableIfExists", "omitDatabaseQualifier", "preserveOriginalLanguage", "standardSqlInsert", "splitSqlByTable", "limitRowsPerTable"]) {
+    expect(option(host, key).hasAttribute("disabled"), key).toBe(true);
+  }
+  expect(host.querySelector('input[value="batch"]')?.hasAttribute("disabled")).toBe(true);
+  expect(host.querySelector('input[name="row-limit-sort-direction"]')?.hasAttribute("disabled")).toBe(true);
+  expect(host.contains(zipSize)).toBe(true);
+  expect(host.contains(rowCount)).toBe(true);
+  expect(host.contains(sort)).toBe(true);
+  expect(zipSize!.disabled).toBe(true);
+  expect(rowCount!.disabled).toBe(true);
+  expect(sort!.disabled).toBe(true);
+  option(host, "includeData").click();
+  await nextTick();
+  expect(sort!.disabled).toBe(false);
+  expect(sort!.value).toBe("created_at");
+  expect(option(host, "splitSqlByTable").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("does not create MySQL-only settings on PostgreSQL or remove the INSERT controls when switching to DDL", async () => {
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "public" });
+  const batch = host.querySelector<HTMLInputElement>('input[value="batch"]')!;
+  option(host, "includeData").click();
+  await nextTick();
+  expect(host.contains(batch)).toBe(true);
+  expect(batch.disabled).toBe(true);
+  expect(host.textContent).not.toContain("databaseExport.omitAutoIncrement");
+  expect(host.textContent).not.toContain("databaseExport.omitDatabaseQualifier");
+});

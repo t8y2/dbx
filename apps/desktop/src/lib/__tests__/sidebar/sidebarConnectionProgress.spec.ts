@@ -71,3 +71,19 @@ describe.each([connectSidebarConnections, disconnectSidebarConnections])("sideba
     await single;
   });
 });
+
+it("includes synchronous failures without abandoning later connections", async () => {
+  const gate = deferred();
+  const action = vi.fn((id: string) => {
+    if (id === "failed") throw new Error("unavailable");
+    return gate.done;
+  });
+  const task = disconnectSidebarConnections(["failed", "later"], action);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(action).toHaveBeenCalledTimes(2);
+  expect(persistentMessages.value[0]?.message).toMatch(/1\s*\/\s*2/);
+  gate.finish();
+  const result = await task;
+  expect(result.failures.map((failure) => failure.connectionId)).toEqual(["failed"]);
+  expect(persistentMessages.value).toHaveLength(0);
+});

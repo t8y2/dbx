@@ -4913,12 +4913,35 @@ mod agent_registry_install_tests {
         archive.into_inner().unwrap().finish().unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_managed_java_needs_repair_even_at_the_current_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        install_jre(&manager);
+        let registry = registry_with_jre_version("21.0.0");
+        let java = manager.jre_java_path(DEFAULT_JRE_KEY);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(!manager.is_jre_installed(DEFAULT_JRE_KEY));
+        assert!(jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
+        assert!(manager.resolve_java_runtime(&manager.load_state(), DEFAULT_JRE_KEY).is_err());
+        assert_eq!(std::fs::metadata(&java).unwrap().permissions().mode() & 0o777, 0o644);
+
+        mark_executable(&java).unwrap();
+        assert!(manager.is_jre_installed(DEFAULT_JRE_KEY));
+        assert!(!jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
+    }
+
     #[test]
     fn managed_jre_content_revision_triggers_install() {
         let manager = test_manager("jre-content-revision");
         let java_path = manager.jre_java_path(DEFAULT_JRE_KEY);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
         std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
 
         let mut state = crate::agent_manager::AgentState::default();
         state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.2".to_string());
@@ -4936,6 +4959,7 @@ mod agent_registry_install_tests {
         let java_path = manager.jre_java_path(DEFAULT_JRE_KEY);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
         std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
         let mut state = manager.load_state();
         state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.0".to_string());
         manager.save_state(&state).unwrap();
@@ -5010,7 +5034,8 @@ mod agent_registry_install_tests {
         let relative_java_path = java_path.strip_prefix(am.jre_dir(jre_key)).unwrap();
         let java_path = payload.join(relative_java_path);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
-        std::fs::write(java_path, b"java").unwrap();
+        std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("payload", &payload).unwrap();
@@ -5024,7 +5049,8 @@ mod agent_registry_install_tests {
         let relative_java_path = java_path.strip_prefix(am.jre_dir(jre_key)).unwrap();
         let java_path = payload.join(relative_java_path);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
-        std::fs::write(java_path, b"java").unwrap();
+        std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
         let encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("payload", &payload).unwrap();

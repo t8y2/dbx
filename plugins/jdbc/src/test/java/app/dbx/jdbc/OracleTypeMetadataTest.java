@@ -27,6 +27,37 @@ final class OracleTypeMetadataTest {
     private static final String NAME = "Mixed Type";
 
     @Test
+    void listsRoutineDatesForTheRequestedOwnerAndStandaloneKind() throws Exception {
+        try (Fixture fixture = new Fixture("oracle"); var statement = fixture.catalog.createStatement()) {
+            statement.execute("ALTER TABLE all_objects ADD (subobject_name VARCHAR(128), created TIMESTAMP, last_ddl_time TIMESTAMP)");
+            statement.execute("""
+                INSERT INTO all_procedures VALUES
+                ('APP', 'Order Proc', 'PROCEDURE', NULL),
+                ('APP', 'Order Fn', 'FUNCTION', NULL),
+                ('APP', 'Hidden member', 'PROCEDURE', 'MEMBER')
+                """);
+            statement.execute("""
+                INSERT INTO all_objects VALUES
+                ('APP', 'Order Proc', 'PROCEDURE', NULL, TIMESTAMP '2024-03-09 08:07:06', TIMESTAMP '2025-01-10 12:34:56'),
+                ('APP', 'Order Fn', 'FUNCTION', NULL, TIMESTAMP '2024-01-11 01:02:03', NULL),
+                ('OTHER', 'Order Proc', 'PROCEDURE', NULL, NULL, NULL),
+                ('APP', 'Order Proc', 'FUNCTION', NULL, NULL, NULL),
+                ('APP', 'Order Proc', 'PROCEDURE', 'PART', NULL, NULL)
+                """);
+            JsonNode response = fixture.list("APP", "FUNCTION", "PROCEDURE");
+            assertFalse(response.has("error"), response.toString());
+            JsonNode rows = response.path("result");
+            assertEquals(2, rows.size());
+            assertEquals("Order Fn", rows.get(0).path("name").asText());
+            assertEquals("2024-01-11 01:02:03", rows.get(0).path("created_at").asText());
+            assertFalse(rows.get(0).hasNonNull("updated_at"));
+            assertEquals("Order Proc", rows.get(1).path("name").asText());
+            assertEquals("2024-03-09 08:07:06", rows.get(1).path("created_at").asText());
+            assertEquals("2025-01-10 12:34:56", rows.get(1).path("updated_at").asText());
+        }
+    }
+
+    @Test
     void listsTypesAndBodiesThroughTheRpcWithExactOwnerAndPaging() throws Exception {
         for (String dialect : new String[] { "oracle", "dm", "oceanbase-oracle" }) {
             try (Fixture fixture = new Fixture(dialect)) {

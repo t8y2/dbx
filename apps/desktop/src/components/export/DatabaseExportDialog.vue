@@ -148,7 +148,9 @@ function persistExportOptions() {
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
-const canSplitSqlByTable = computed(() => (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
+const supportsSplitSqlByTable = computed(() => exportAllDatabases.value || !isPostgresAllSchemas.value);
+const canSplitSqlByTable = computed(() => supportsSplitSqlByTable.value && (includeStructure.value || includeData.value));
+const useRowLimit = computed(() => includeData.value && limitRowsPerTable.value);
 const splitSqlBySize = computed(() => splitSqlOutput.value === true);
 const splitSqlByTable = computed(() => canSplitSqlByTable.value && splitSqlOutput.value === "table");
 const sqlOutputIsZip = computed(() => splitSqlBySize.value || splitSqlByTable.value);
@@ -1339,7 +1341,7 @@ watch(
               <div class="max-h-44 overflow-auto space-y-1 pr-1">
                 <button v-for="db in filteredDatabases" :key="db" type="button" class="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted" @click="toggleDatabase(db)">
                   <CheckSquare v-if="selectedDatabaseSet.has(db)" class="w-3.5 h-3.5 text-primary shrink-0" />
-                  <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                  <Square v-else class="w-3.5 h-3.5 shrink-0" />
                   <span class="truncate">{{ db }}</span>
                 </button>
               </div>
@@ -1405,7 +1407,7 @@ watch(
               <div class="max-h-40 overflow-auto space-y-1 pr-1">
                 <button v-for="table in filteredTables" :key="table" type="button" class="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted" @click="toggleTable(table)">
                   <CheckSquare v-if="selectedTableSet.has(table)" class="w-3.5 h-3.5 text-primary shrink-0" />
-                  <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                  <Square v-else class="w-3.5 h-3.5 shrink-0" />
                   <ObjectIcon kind="TABLE" /><span class="truncate">{{ table }}</span>
                 </button>
               </div>
@@ -1422,61 +1424,81 @@ watch(
             </div>
             <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeStructure = !includeStructure">
               <CheckSquare v-if="includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.includeStructure") }}
             </div>
             <div v-if="isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
               <CheckSquare v-if="includeCreateDatabase" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.includeCreateDatabase") }}
             </div>
-            <div class="flex items-center gap-2 text-xs" :class="includeStructure ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" @click="includeStructure && (dropTableIfExists = !dropTableIfExists)">
-              <CheckSquare v-if="dropTableIfExists && includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+            <button type="button" class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50" :disabled="!includeStructure" :aria-pressed="includeStructure && dropTableIfExists" @click="dropTableIfExists = !dropTableIfExists">
+              <CheckSquare v-if="includeStructure && dropTableIfExists" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.dropTableIfExists") }}
-            </div>
-            <p v-if="isPostgresFamily && includeStructure && dropTableIfExists && !includeObjects" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
+            </button>
+            <p v-if="isPostgresFamily" :class="{ invisible: !includeStructure || !dropTableIfExists || includeObjects }" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
               {{ t("databaseExport.dropTableIfExistsWithoutObjects") }}
             </p>
-            <div v-if="includeStructure && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitAutoIncrement = !omitAutoIncrement">
-              <CheckSquare v-if="omitAutoIncrement" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+            <button
+              v-if="isMysqlFamily"
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50"
+              :disabled="!includeStructure"
+              :aria-pressed="includeStructure && omitAutoIncrement"
+              @click="omitAutoIncrement = !omitAutoIncrement"
+            >
+              <CheckSquare v-if="includeStructure && omitAutoIncrement" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.omitAutoIncrement") }}
-            </div>
-            <div v-if="includeData && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitDatabaseQualifier = !omitDatabaseQualifier">
-              <CheckSquare v-if="omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+            </button>
+            <button
+              v-if="isMysqlFamily"
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50"
+              :disabled="!includeData"
+              :aria-pressed="includeData && omitDatabaseQualifier"
+              @click="omitDatabaseQualifier = !omitDatabaseQualifier"
+            >
+              <CheckSquare v-if="includeData && omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.omitDatabaseQualifier") }}
-            </div>
-            <div v-if="includeData" class="flex items-center gap-2 cursor-pointer text-xs" @click="preserveOriginalLanguage = !preserveOriginalLanguage">
-              <CheckSquare v-if="preserveOriginalLanguage" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+            </button>
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50"
+              :disabled="!includeData"
+              :aria-pressed="includeData && preserveOriginalLanguage"
+              @click="preserveOriginalLanguage = !preserveOriginalLanguage"
+            >
+              <CheckSquare v-if="includeData && preserveOriginalLanguage" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.preserveOriginalLanguage") }}
-            </div>
+            </button>
             <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeData = !includeData">
               <CheckSquare v-if="includeData" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.includeData") }}
             </div>
             <div class="space-y-1">
               <button type="button" class="flex items-center gap-2 text-left text-xs" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="insertDialect = insertDialect === 'standard' ? 'source' : 'standard'">
                 <CheckSquare v-if="includeData && insertDialect === 'standard'" class="w-3.5 h-3.5 text-primary shrink-0" />
-                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                <Square v-else class="w-3.5 h-3.5 shrink-0" />
                 {{ t("databaseExport.standardSqlInsert") }}
               </button>
               <p class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
                 {{ t("databaseExport.standardSqlInsertDescription") }}
               </p>
             </div>
-            <div v-if="includeData" class="space-y-1.5 pt-0.5">
+            <div class="space-y-1.5 pt-0.5" :class="{ 'opacity-50': !includeData }">
               <div class="text-xs font-medium">{{ t("grid.sqlInsertModeTitle") }}</div>
               <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-                <label class="flex cursor-pointer items-center gap-2 text-xs">
-                  <input v-model="insertMode" type="radio" value="batch" class="h-3.5 w-3.5" />
+                <label class="flex items-center gap-2 text-xs" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed'">
+                  <input v-model="insertMode" type="radio" :disabled="!includeData" value="batch" class="h-3.5 w-3.5" />
                   <span>{{ t("grid.sqlInsertModeBatch") }}</span>
                 </label>
-                <label class="flex cursor-pointer items-center gap-2 text-xs">
-                  <input v-model="insertMode" type="radio" value="single" class="h-3.5 w-3.5" />
+                <label class="flex items-center gap-2 text-xs" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed'">
+                  <input v-model="insertMode" type="radio" :disabled="!includeData" value="single" class="h-3.5 w-3.5" />
                   <span>{{ t("grid.sqlInsertModeSingle") }}</span>
                 </label>
               </div>
@@ -1486,17 +1508,17 @@ watch(
             </div>
             <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeObjects = !includeObjects">
               <CheckSquare v-if="includeObjects" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.includeObjects") }}
             </div>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
               <button type="button" class="flex min-w-0 items-center gap-2 text-left" :aria-pressed="splitSqlBySize" @click="splitSqlOutput = !splitSqlBySize">
                 <CheckSquare v-if="splitSqlBySize" class="w-3.5 h-3.5 text-primary shrink-0" />
-                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                <Square v-else class="w-3.5 h-3.5 shrink-0" />
                 <span>{{ t("databaseExport.splitSqlOutput") }}</span>
               </button>
               <Input
-                v-if="splitSqlBySize"
+                :disabled="!splitSqlBySize"
                 v-model.number="splitSqlPartMaxMb"
                 type="number"
                 inputmode="numeric"
@@ -1507,22 +1529,29 @@ watch(
                 @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()"
               />
             </div>
-            <p v-if="splitSqlBySize" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
+            <p :class="{ 'opacity-50': !splitSqlBySize }" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
               {{ t("databaseExport.splitSqlOutputDescription", { min: MIN_SPLIT_SQL_PART_MB, max: MAX_SPLIT_SQL_PART_MB }) }}
             </p>
-            <button v-if="canSplitSqlByTable" type="button" class="flex min-w-0 items-center gap-2 text-left text-xs" :aria-pressed="splitSqlByTable" @click="splitSqlOutput = splitSqlByTable ? false : 'table'">
+            <button
+              v-if="supportsSplitSqlByTable"
+              type="button"
+              :disabled="!canSplitSqlByTable"
+              class="flex min-w-0 items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50"
+              :aria-pressed="splitSqlByTable"
+              @click="splitSqlOutput = splitSqlByTable ? false : 'table'"
+            >
               <CheckSquare v-if="splitSqlByTable" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 shrink-0" />
               <span>{{ t("databaseExport.splitSqlByTable") }}</span>
             </button>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
               <button type="button" class="flex min-w-0 items-center gap-2 text-left" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="includeData && (limitRowsPerTable = !limitRowsPerTable)">
-                <CheckSquare v-if="limitRowsPerTable" class="w-3.5 h-3.5 text-primary shrink-0" />
-                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                <CheckSquare v-if="useRowLimit" class="w-3.5 h-3.5 text-primary shrink-0" />
+                <Square v-else class="w-3.5 h-3.5 shrink-0" />
                 <span>{{ t("databaseExport.limitRowsPerTable") }}</span>
               </button>
               <Input
-                v-if="includeData && limitRowsPerTable"
+                :disabled="!useRowLimit"
                 v-model="rowsPerTableLimitInput"
                 type="number"
                 inputmode="numeric"
@@ -1533,24 +1562,24 @@ watch(
                 @blur="rowsPerTableLimitInput = normalizedRowsPerTableLimit().toString()"
               />
             </div>
-            <p v-if="includeData && limitRowsPerTable" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
+            <p :class="{ 'opacity-50': !useRowLimit }" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
               {{ t("databaseExport.limitRowsPerTableDescription") }}
             </p>
-            <div v-if="includeData && limitRowsPerTable" class="pl-5 space-y-1.5">
+            <div :class="{ 'opacity-50': !useRowLimit }" class="pl-5 space-y-1.5">
               <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <div class="flex items-center gap-2">
                   <label for="database-export-row-limit-sort-column" class="shrink-0 text-xs text-muted-foreground">
                     {{ t("databaseExport.rowLimitSortColumn") }}
                   </label>
-                  <Input id="database-export-row-limit-sort-column" v-model="rowLimitSortColumnInput" class="h-7 w-44 text-xs" :placeholder="t('databaseExport.rowLimitSortColumnPlaceholder')" :aria-label="t('databaseExport.rowLimitSortColumn')" />
+                  <Input id="database-export-row-limit-sort-column" v-model="rowLimitSortColumnInput" :disabled="!useRowLimit" class="h-7 w-44 text-xs" :placeholder="t('databaseExport.rowLimitSortColumnPlaceholder')" :aria-label="t('databaseExport.rowLimitSortColumn')" />
                 </div>
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs" role="radiogroup" :aria-label="t('databaseExport.rowLimitSortDirection')">
-                  <label class="flex cursor-pointer items-center gap-1.5">
-                    <input v-model="rowLimitSortDescending" type="radio" :value="false" name="row-limit-sort-direction" class="accent-primary" />
+                  <label class="flex items-center gap-1.5" :class="useRowLimit ? 'cursor-pointer' : 'cursor-not-allowed'">
+                    <input v-model="rowLimitSortDescending" type="radio" :disabled="!useRowLimit" :value="false" name="row-limit-sort-direction" class="accent-primary" />
                     <span>{{ t("databaseExport.rowLimitSortEarliestFirst") }}</span>
                   </label>
-                  <label class="flex cursor-pointer items-center gap-1.5">
-                    <input v-model="rowLimitSortDescending" type="radio" :value="true" name="row-limit-sort-direction" class="accent-primary" />
+                  <label class="flex items-center gap-1.5" :class="useRowLimit ? 'cursor-pointer' : 'cursor-not-allowed'">
+                    <input v-model="rowLimitSortDescending" type="radio" :disabled="!useRowLimit" :value="true" name="row-limit-sort-direction" class="accent-primary" />
                     <span>{{ t("databaseExport.rowLimitSortLatestFirst") }}</span>
                   </label>
                 </div>

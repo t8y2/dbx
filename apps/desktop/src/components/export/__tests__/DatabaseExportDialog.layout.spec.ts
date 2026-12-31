@@ -193,7 +193,9 @@ it("avoids an orphan second column for single-level databases and keeps option i
 });
 
 function option(host: HTMLElement, key: string) {
-  const control = Array.from(host.querySelectorAll<HTMLElement>("button,div")).find((item) => item.textContent?.trim() === `databaseExport.${key}`);
+  const control = Array.from(host.querySelectorAll<HTMLElement>("button,div"))
+    .reverse()
+    .find((item) => item.textContent?.trim() === `databaseExport.${key}`);
   expect(control, key).toBeDefined();
   return control!;
 }

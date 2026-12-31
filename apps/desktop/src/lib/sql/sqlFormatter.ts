@@ -818,23 +818,24 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
         formatSqlBatch(batch, dialect, normalizedSettings, () => {
           fallback = true;
         });
+      const formatGap = (whitespace: string, requiredLineBreaks = 0) => {
+        if (blankLines === "preserve") return whitespace;
+        // GO owns its trailing newline. Only SQL before a separator needs an extra line break.
+        const firstLineBreak = whitespace.indexOf("\n");
+        const blankLineStart = requiredLineBreaks ? firstLineBreak + 1 : 0;
+        const keepBlankLine = blankLines === "single" && whitespace.indexOf("\n", blankLineStart) >= 0;
+        const newline = whitespace[whitespace.lastIndexOf("\n") - 1] === "\r" ? "\r\n" : "\n";
+        return newline.repeat(requiredLineBreaks + (keepBlankLine ? 1 : 0));
+      };
       for (const separator of separators) {
         const batch = sql.slice(cursor, separator.from);
         const content = batch.trimEnd();
-        if (content) {
-          // 分隔行必须独占一行，额外空行按用户选定的空行模式保留。
-          const suffix = batch.slice(content.length);
-          const newline = suffix.endsWith("\r\n") ? "\r\n" : "\n";
-          const gap = blankLines === "preserve" ? suffix : blankLines === "single" && suffix.indexOf("\n") < suffix.length - 1 ? newline.repeat(2) : newline;
-          parts.push(await formatBatch(content), gap);
-        } else {
-          parts.push(batch);
-        }
-        parts.push(sql.slice(separator.from, separator.to));
+        if (content) parts.push(await formatBatch(content));
+        parts.push(formatGap(batch.slice(content.length), content ? 1 : 0), sql.slice(separator.from, separator.to));
         cursor = separator.to;
       }
       const tail = sql.slice(cursor);
-      parts.push(tail.trim() ? await formatBatch(tail) : tail);
+      parts.push(tail.trim() ? await formatBatch(tail) : formatGap(tail));
       if (fallback) onDiagnostic?.("custom-rules-fallback");
       return parts.join("");
     }

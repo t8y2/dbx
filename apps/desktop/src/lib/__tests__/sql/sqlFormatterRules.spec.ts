@@ -288,6 +288,21 @@ describe("configurable SQL formatting rules (issue #8570)", () => {
     expect(await formatSqlText(actual, "sqlserver", options)).toBe(actual);
   });
 
+  it.each([
+    [{ customRulesEnabled: true, emptyLineMode: "preserve" }, 2],
+    [{ customRulesEnabled: true, emptyLineMode: "single" }, 1],
+    [{ customRulesEnabled: true, emptyLineMode: "remove" }, 0],
+    [{ customRulesEnabled: false, preserveEmptyLines: false }, 0],
+  ] as const)("respects blank lines in empty SQL Server batches for %o", async (options, breaks) => {
+    const separator = "GO 2 -- keep this line\r\n";
+    const gap = "\r\n".repeat(2);
+    const source = [gap, separator, gap, "GO\r\n", gap].join("");
+    const actual = await formatSqlText(source, "sqlserver", options);
+    const expectedGap = "\r\n".repeat(breaks);
+    expect(actual).toBe([expectedGap, separator, expectedGap, "GO\r\n", expectedGap].join(""));
+    expect(await formatSqlText(actual, "sqlserver", options)).toBe(actual);
+  });
+
   it("applies custom rules independently to SQL Server batches around a procedure", async () => {
     const insert = "insert into orders(id,name,qty) values (N'11',N'批次一',10);";
     const procedure = "create procedure report as begin select 1; end;";

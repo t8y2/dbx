@@ -267,3 +267,81 @@ it("previews matching rows in the picker without opening a new tab or exposing m
   await click("[data-lookup-confirm]");
   expect(openTableTarget).toHaveBeenCalledOnce();
 });
+
+it("clears a previous match when selecting another field and treats a missing match as empty", async () => {
+  const { item, columns } = await mountGrid(null);
+  columns.mockResolvedValueOnce(["account", "customer"].map((name) => ({ name, data_type: "VARCHAR", is_nullable: true, is_primary_key: false, column_default: null, extra: null })));
+  vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT bounded");
+  const result = { columns: ["name"], execution_time_ms: 1, affected_rows: 0 };
+  const execute = vi
+    .spyOn(api, "executeMulti")
+    .mockResolvedValueOnce([{ ...result, rows: [["first match"]] }])
+    .mockResolvedValueOnce([{ ...result, rows: [] }]);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-preview]");
+  await vi.waitFor(() => expect(document.querySelector("[data-lookup-results]")?.textContent).toContain("first match"));
+  await click('[data-lookup-column][title="customer"]');
+  expect(document.querySelector("[data-lookup-results]")).toBeNull();
+  expect(execute).toHaveBeenCalledOnce();
+  await click("[data-lookup-preview]");
+  await vi.waitFor(() => expect(document.querySelector("[data-lookup-results]")?.textContent).toContain("order details"));
+  expect(document.querySelector("[data-lookup-results]")?.querySelector("table")).toBeNull();
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("stops before dispatch if the source is masked while preparing the preview", async () => {
+  const { item, mask } = await mountGrid("sample");
+  const pending = Promise.withResolvers<string>();
+  const build = vi.spyOn(api, "buildTableSelectSql").mockReturnValue(pending.promise);
+  const execute = vi.spyOn(api, "executeMulti").mockResolvedValue([]);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-preview]");
+  await vi.waitFor(() => expect(build).toHaveBeenCalledOnce());
+  mask();
+  await nextTick();
+  pending.resolve("late");
+  await pending.promise;
+  await nextTick();
+  expect(execute).not.toHaveBeenCalled();
+  expect(document.querySelector("[data-lookup-preview]")).toBeNull();
+});
+
+it("cancels only the pending lookup on close and releases a late result session", async () => {
+  const { item } = await mountGrid("example");
+  vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT bounded");
+  const pending = Promise.withResolvers<QueryResult[]>();
+  const execute = vi.spyOn(api, "executeMulti").mockReturnValue(pending.promise);
+  const cancel = vi.spyOn(api, "cancelQuery").mockResolvedValue(true);
+  const close = vi.spyOn(api, "closeQuerySession").mockResolvedValue(true);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-preview]");
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  await click("[data-lookup-preview]");
+  expect(execute).toHaveBeenCalledOnce();
+  await click("[data-lookup-cancel]");
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(execute.mock.calls[0]![4]);
+  pending.resolve([{ columns: ["name"], rows: [["late result"]], execution_time_ms: 1, affected_rows: 0, session_id: "late-cursor" }]);
+  await vi.waitFor(() => expect(close).toHaveBeenCalledExactlyOnceWith("db", "sales", "late-cursor"));
+  expect(document.body.textContent).not.toContain("late result");
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("keeps a permission failure in the dialog and never launches a fallback query", async () => {
+  const { item } = await mountGrid(15);
+  vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT bounded");
+  const execute = vi.spyOn(api, "executeMulti").mockRejectedValue(new Error("Access denied"));
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-preview]");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Access denied"));
+  expect(execute).toHaveBeenCalledOnce();
+  expect(openTableTarget).not.toHaveBeenCalled();
+});

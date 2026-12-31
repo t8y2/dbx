@@ -548,9 +548,9 @@ export function connectionProfileForScheme(scheme: string, preferredProfile?: st
     return OCEANBASE_ORACLE_PROFILE;
   }
   // StarRocks 复用 MySQL 协议，保留用户选定的 FE 端口和 Catalog 方言。
-  if (normalizedScheme === "mysql" && normalizedPreferredProfile === "starrocks") {
-    const { type, label, port } = CONNECTION_PROFILES.starrocks;
-    return { type, profile: normalizedPreferredProfile, label, defaultPort: port };
+  if (normalizedScheme === "mysql" && normalizedPreferredProfile && normalizedPreferredProfile !== "custom_mysql") {
+    const selected = CONNECTION_PROFILES[normalizedPreferredProfile as keyof typeof CONNECTION_PROFILES];
+    if (selected?.type === "mysql") return { type: selected.type, profile: normalizedPreferredProfile, label: selected.label, defaultPort: selected.port };
   }
   if (normalizedPreferredProfile === "polardb" || normalizedPreferredProfile === "polardb-postgres") {
     if (normalizedScheme === "mysql") return SCHEME_PROFILES.polardb;
@@ -943,8 +943,9 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
   if (/^obclient(?:\s|$)/.test(input)) return parseObClientConnection(input, preferredProfile);
   // 原生连接只接受单节点，不能把 Connector/J 的负载均衡地址解析为空主机。
-  if (/^jdbc:mysql:loadbalance:\/\//i.test(input)) {
-    throw new Error("Unsupported MySQL JDBC URL variant: loadbalance");
+  const mysqlVariant = /^jdbc:mysql:([a-z][a-z0-9_-]*):\/\//i.exec(input);
+  if (mysqlVariant) {
+    throw new Error(`Unsupported MySQL JDBC URL variant: ${mysqlVariant[1]}`);
   }
   if (/^jdbc:oceanbase:(?:oracle:)?loadbalance:\/\//i.test(input)) {
     throw new Error("Unsupported OceanBase JDBC URL variant: loadbalance");

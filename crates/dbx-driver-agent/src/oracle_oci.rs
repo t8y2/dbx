@@ -237,6 +237,15 @@ mod tests {
     }
 
     #[test]
+    fn configured_client_wins_when_other_oracle_versions_appear_first() {
+        let separator = path_separator();
+        let inherited = ["client_12", "tools", "client_21", "client_12", "client_21"].join(separator);
+        let selected = prepend_oracle_client_dir(Some(&inherited), "client_21");
+        assert_eq!(selected, ["client_21", "client_12", "tools", "client_12"].join(separator));
+        assert_eq!(prepend_oracle_client_dir(Some(&selected), "client_21"), selected);
+    }
+
+    #[test]
     fn prepend_is_idempotent() {
         let once = prepend_oracle_client_dir(Some("/usr/lib"), "/opt/oracle");
         assert_eq!(prepend_oracle_client_dir(Some(&once), "/opt/oracle"), once);

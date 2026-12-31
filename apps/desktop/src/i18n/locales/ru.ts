@@ -11763,6 +11763,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Скрыть",
     windowControlsStyle: "Стиль кнопок окна",
     windowControlsStyleDescription: "Выберите стиль кнопок сворачивания, разворачивания и закрытия в правом верхнем углу.",
+    linuxSystemTitleBar: "Системный заголовок окна Linux",
     windowControlsStyleNative: "Системный по умолчанию",
     windowControlsStyleTrafficLights: "Светофор",
     exclusiveRightSidebarPanels: "Показывать по одной панели правой боковой панели за раз",

@@ -1119,7 +1119,7 @@ export interface RememberedConnectionDatabase {
 export type SnippetTriggerKey = "tab" | "space" | "both";
 
 export type WebLogoPosition = "left" | "right" | "hidden";
-export type WindowControlsStyle = "native" | "traffic-lights";
+export type WindowControlsStyle = "native" | "traffic-lights" | "linux-system";
 
 export interface EditorSettings {
   snippetTriggerKey: SnippetTriggerKey;
@@ -2064,7 +2064,7 @@ export function normalizeWebLogoPosition(value: unknown): WebLogoPosition {
 }
 
 export function normalizeWindowControlsStyle(value: unknown): WindowControlsStyle {
-  return value === "traffic-lights" ? "traffic-lights" : "native";
+  return value === "traffic-lights" || value === "linux-system" ? value : "native";
 }
 
 function normalizeTabPlacement(value: unknown): TabPlacement {

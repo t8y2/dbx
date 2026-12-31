@@ -12138,6 +12138,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "ซ่อนอยู่",
     windowControlsStyle: "รูปแบบปุ่มควบคุมหน้าต่าง",
     windowControlsStyleDescription: "เลือกรูปแบบของปุ่มย่อ ขยาย และปิดที่มุมขวาบน",
+    linuxSystemTitleBar: "แถบชื่อหน้าต่างของ Linux",
     windowControlsStyleNative: "ค่าเริ่มต้นของระบบ",
     windowControlsStyleTrafficLights: "ไฟจราจร",
     exclusiveRightSidebarPanels: "แสดงแผง Sidebar ขวาทีละหนึ่งแผง",

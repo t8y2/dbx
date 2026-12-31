@@ -9565,6 +9565,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Tersembunyi",
     windowControlsStyle: "Gaya tombol kontrol jendela",
     windowControlsStyleDescription: "Pilih gaya tombol perkecil, perbesar, dan tutup di sudut kanan atas.",
+    linuxSystemTitleBar: "Bilah judul bawaan Linux",
     windowControlsStyleNative: "Bawaan sistem",
     windowControlsStyleTrafficLights: "Lampu lalu lintas",
     exclusiveRightSidebarPanels: "Tampilkan satu panel bilah sisi kanan dalam satu waktu",

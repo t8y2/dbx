@@ -11155,6 +11155,7 @@ onUnmounted(() => {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="native">{{ t("settings.windowControlsStyleNative") }}</SelectItem>
+                    <SelectItem v-if="!isWeb && getPlatform() === 'linux'" value="linux-system">{{ t("settings.linuxSystemTitleBar") }}</SelectItem>
                     <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
                   </SelectContent>
                 </Select>

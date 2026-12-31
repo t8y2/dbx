@@ -925,6 +925,9 @@ fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tau
 }
 
 fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    // Linux initializes frameless at startup, then the desktop preference
+    // owns the decorations. Reopening from the tray must not override it.
+    #[cfg(not(target_os = "linux"))]
     apply_main_window_decorations_and_maximize_guard(app);
     window_state_guard::enforce_main_window_bounds(app);
 }

@@ -10416,6 +10416,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Oculto",
     windowControlsStyle: "Estilo de botones de ventana",
     windowControlsStyleDescription: "Elige el estilo de los botones minimizar, maximizar y cerrar en la esquina superior derecha.",
+    linuxSystemTitleBar: "Barra de título nativa de Linux",
     windowControlsStyleNative: "Predeterminado del sistema",
     windowControlsStyleTrafficLights: "Semáforo",
     exclusiveRightSidebarPanels: "Mostrar un panel lateral derecho a la vez",

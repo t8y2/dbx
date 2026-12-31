@@ -11575,6 +11575,7 @@ export default withEnglishFallback({
     allowSmallMainWindow: "允许窗口管理器将主窗口缩小到 760 × 600 以下",
     windowControlsStyle: "窗口控制按钮样式",
     windowControlsStyleDescription: "自定义右上角最小化、最大化和关闭按钮的显示样式。",
+    linuxSystemTitleBar: "Linux 原生窗口标题栏",
     windowControlsStyleNative: "系统默认",
     windowControlsStyleTrafficLights: "红绿灯",
     exclusiveRightSidebarPanels: "右侧边栏一次仅显示一个面板",

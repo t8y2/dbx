@@ -8814,6 +8814,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Gizli",
     windowControlsStyle: "Pəncərə idarəetmə düymələri üslubu",
     windowControlsStyleDescription: "Yuxarı sağ küncdəki kiçilt, böyüt və bağla düymələrinin üslubunu seçin.",
+    linuxSystemTitleBar: "Linux sistem başlıq sətri",
     windowControlsStyleNative: "Sistem standartı",
     windowControlsStyleTrafficLights: "İşıqfor",
     exclusiveRightSidebarPanels: "Sağ yan paneldə eyni anda bir panel göstər",

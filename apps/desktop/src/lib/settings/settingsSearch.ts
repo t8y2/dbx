@@ -441,7 +441,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     descriptionKey: "settings.windowControlsStyleDescription",
     targetId: "appearance-window-controls-style",
     visible: (context) => !context.isWeb && getPlatform() !== "macos",
-    keywordKeys: ["settings.windowControlsStyleNative", "settings.windowControlsStyleTrafficLights"],
+    keywordKeys: ["settings.windowControlsStyleNative", "settings.windowControlsStyleTrafficLights", "settings.linuxSystemTitleBar"],
   },
   { id: "appearance-linux-floating-frame", category: "appearance", titleKey: "settings.linuxFloatingFrame", descriptionKey: "settings.linuxFloatingFrameDescription", targetId: "appearance", visible: (context) => !context.isWeb && getPlatform() === "linux" },
   { id: "appearance-tray", category: "appearance", titleKey: "settings.showTrayIcon", descriptionKey: "settings.showTrayIconDescription", targetId: "appearance", visible: desktopOnly },

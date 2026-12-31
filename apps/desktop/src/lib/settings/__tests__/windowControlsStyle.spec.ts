@@ -36,3 +36,31 @@ describe("windowControlsStyle setting", () => {
     expect(rejected.ok).toBe(false);
   });
 });
+
+it("retains the Linux window manager setting through drafts and transfer", () => {
+  const updated = { ...DEFAULT_EDITOR_SETTINGS, windowControlsStyle: "linux-system" as const };
+  expect(normalizeWindowControlsStyle(updated.windowControlsStyle)).toBe("linux-system");
+  expect(editorSettingsDraftFromSettings(updated).windowControlsStyle).toBe("linux-system");
+  const parsed = parseSettingsTransferFile(serializeSettingsTransfer(updated));
+  expect(parsed.ok && parsed.value.editorSettings.windowControlsStyle).toBe("linux-system");
+});
+
+it("serializes decoration changes and keeps working controls if the compositor rejects a change", async () => {
+  const { nativeLinuxTitleBar, createDecorationQueue } = await import("@/lib/app/linuxTitleBar");
+  const calls: boolean[] = [];
+  const failures: unknown[] = [];
+  const change = createDecorationQueue(
+    async (enabled) => {
+      calls.push(enabled);
+      if (calls.length === 1) throw new Error("not supported");
+      return enabled;
+    },
+    (error) => failures.push(error),
+  );
+  await change(true);
+  expect(nativeLinuxTitleBar.value).toBe(false);
+  await Promise.all([change(true), change(false)]);
+  expect(calls).toEqual([true, true, false]);
+  expect(nativeLinuxTitleBar.value).toBe(false);
+  expect(failures).toHaveLength(1);
+});

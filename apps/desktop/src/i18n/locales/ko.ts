@@ -10306,6 +10306,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "숨김",
     windowControlsStyle: "창 제어 버튼 스타일",
     windowControlsStyleDescription: "오른쪽 상단의 최소화, 최대화, 닫기 버튼 스타일을 선택합니다.",
+    linuxSystemTitleBar: "Linux 기본 제목 표시줄",
     windowControlsStyleNative: "시스템 기본값",
     windowControlsStyleTrafficLights: "신호등 스타일",
     exclusiveRightSidebarPanels: "오른쪽 사이드바 패널 한 번에 하나만 표시",

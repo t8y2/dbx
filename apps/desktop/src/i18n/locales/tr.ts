@@ -8700,6 +8700,7 @@ export default withEnglishFallback({
     webLogoPositionHidden: "Gizli",
     windowControlsStyle: "Pencere kontrol düğmeleri stili",
     windowControlsStyleDescription: "Sağ üst köşedeki simge durumuna küçült, büyüt ve kapat düğmelerinin stilini seçin.",
+    linuxSystemTitleBar: "Linux sistem başlık çubuğu",
     windowControlsStyleNative: "Sistem varsayılanı",
     windowControlsStyleTrafficLights: "Trafik ışıkları",
     exclusiveRightSidebarPanels: "Aynı anda tek bir sağ kenar paneli göster",

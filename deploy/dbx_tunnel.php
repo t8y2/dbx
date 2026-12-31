@@ -124,6 +124,9 @@ function handle_write(): void
 {
     $dir = existing_session_dir(request_session());
     ensure_session_alive($dir);
+    if (is_file($dir . DIRECTORY_SEPARATOR . 'write.eof')) {
+        respond_error(410, 'Tunnel write side closed');
+    }
     $data = file_get_contents('php://input');
     if ($data !== false && $data !== '') {
         append_chunk($dir, 'in', $data);
@@ -134,27 +137,56 @@ function handle_write(): void
 function handle_read(): void
 {
     $dir = existing_session_dir(request_session());
+    // 客户端收到最后一次写入确认后，借下一次读取通知工作进程关闭写端。
+    if (request_param('dbx_write_eof') === '1' && function_exists('stream_socket_shutdown')) {
+        if (!touch($dir . DIRECTORY_SEPARATOR . 'write.eof')) {
+            throw new RuntimeException('Failed to signal tunnel write shutdown');
+        }
+        header('X-DBX-Tunnel-Write-EOF: 1');
+    }
     $waitMs = max(0, min(5000, (int) (request_param('dbx_wait_ms', '1000'))));
     $deadline = microtime(true) + ($waitMs / 1000);
 
     do {
-        $data = drain_chunks($dir, 'out');
-        if ($data !== '') {
+        $event = read_next_session_event($dir);
+        if ($event['status'] === 200) {
             header('Content-Type: application/octet-stream');
             header('Cache-Control: no-store');
-            echo $data;
+            echo $event['body'];
             return;
         }
-        if (is_file($dir . DIRECTORY_SEPARATOR . 'error.txt')) {
-            respond_error(502, trim((string) file_get_contents($dir . DIRECTORY_SEPARATOR . 'error.txt')));
-        }
-        if (is_file($dir . DIRECTORY_SEPARATOR . 'closed')) {
-            respond_error(410, 'Tunnel session closed');
+        if ($event['status'] === 502 || $event['status'] === 410) {
+            respond_error($event['status'], $event['body']);
         }
         usleep(20000);
     } while (microtime(true) < $deadline);
 
     http_response_code(204);
+}
+
+function read_next_session_event(string $dir): array
+{
+    $data = drain_chunks($dir, 'out');
+    if ($data !== '') {
+        return ['status' => 200, 'body' => $data];
+    }
+    $isClosed = is_file($dir . DIRECTORY_SEPARATOR . 'closed');
+    $hasError = is_file($dir . DIRECTORY_SEPARATOR . 'error.txt');
+    if ($hasError || $isClosed) {
+        // Re-drain after observing worker termination so final response bytes
+        // appended right before mark_closed()/write_error() are never dropped.
+        $data = drain_chunks($dir, 'out');
+        if ($data !== '') {
+            return ['status' => 200, 'body' => $data];
+        }
+        // Re-check error.txt after observing closed because run_worker() writes
+        // error.txt before mark_closed().
+        if ($hasError || is_file($dir . DIRECTORY_SEPARATOR . 'error.txt')) {
+            return ['status' => 502, 'body' => trim((string) file_get_contents($dir . DIRECTORY_SEPARATOR . 'error.txt'))];
+        }
+        return ['status' => 410, 'body' => 'Tunnel session closed'];
+    }
+    return ['status' => 204, 'body' => ''];
 }
 
 function handle_close(): void
@@ -204,6 +236,7 @@ function run_worker(string $dir, string $host, int $port, int $connectTimeout, b
     $expiresAt = time() + $DBX_TUNNEL_MAX_SESSION_SECONDS;
     $lastActivity = time();
     $idlePolls = 0;
+    $writeClosed = false;
 
     try {
         while (time() < $expiresAt) {
@@ -212,11 +245,21 @@ function run_worker(string $dir, string $host, int $port, int $connectTimeout, b
             }
 
             $activity = false;
-            $inbound = drain_chunks($dir, 'in');
-            if ($inbound !== '') {
-                write_all($socket, $inbound);
-                $lastActivity = time();
-                $activity = true;
+            if (!$writeClosed) {
+                // 先检查标记再取队列，避免最后一批数据在取队列和发送 FIN 之间入队。
+                $finishWriting = is_file($dir . DIRECTORY_SEPARATOR . 'write.eof');
+                $inbound = drain_chunks($dir, 'in');
+                if ($inbound !== '') {
+                    write_all($socket, $inbound);
+                    $lastActivity = time();
+                    $activity = true;
+                }
+                if ($finishWriting) {
+                    if (!stream_socket_shutdown($socket, STREAM_SHUT_WR)) {
+                        throw new RuntimeException('Failed to shut down target database write side');
+                    }
+                    $writeClosed = true;
+                }
             }
 
             $read = [$socket];
@@ -251,11 +294,34 @@ function run_worker(string $dir, string $host, int $port, int $connectTimeout, b
             }
         }
     } catch (Throwable $e) {
+        try {
+            drain_socket_to_out($socket, $dir);
+        } catch (Throwable $ignored) {
+            // Preserve the original socket error if final draining fails.
+        }
         write_error($dir, $e->getMessage());
     }
 
     fclose($socket);
     mark_closed($dir);
+}
+
+function drain_socket_to_out($socket, string $dir): void
+{
+    for ($i = 0; $i < 16; $i++) {
+        $read = [$socket];
+        $write = [];
+        $except = [];
+        $ready = @stream_select($read, $write, $except, 0, 0);
+        if ($ready === false || $ready === 0) {
+            break;
+        }
+        $data = @fread($socket, 16384);
+        if ($data === false || $data === '') {
+            break;
+        }
+        append_chunk($dir, 'out', $data);
+    }
 }
 
 function worker_poll_timeout_us(int $idlePolls): int
@@ -277,21 +343,65 @@ function next_worker_idle_poll_count(int $idlePolls, bool $activity): int
     return min($idlePolls + 1, DBX_WORKER_ACTIVE_POLL_COUNT + DBX_WORKER_WARM_POLL_COUNT);
 }
 
-function write_all($socket, string $data): void
+function write_all($socket, string $data, int $timeoutSeconds = 15): void
 {
     $offset = 0;
     $length = strlen($data);
+    $deadline = microtime(true) + max(1, $timeoutSeconds);
     while ($offset < $length) {
-        $written = fwrite($socket, substr($data, $offset));
+        $written = @fwrite($socket, substr($data, $offset));
         if ($written === false) {
             throw new RuntimeException('Failed to write target database socket');
         }
         if ($written === 0) {
-            usleep(10000);
-            continue;
+            if (feof($socket)) {
+                throw new RuntimeException('Failed to write target database socket');
+            }
+            $remaining = $deadline - microtime(true);
+            if ($remaining <= 0) {
+                throw new RuntimeException('Timed out writing target database socket');
+            }
+            $read = [];
+            $write = [$socket];
+            $except = [];
+            $waitSec = (int) floor($remaining);
+            $waitUsec = (int) (($remaining - $waitSec) * 1000000);
+            $ready = @stream_select($read, $write, $except, $waitSec, max(0, min(999999, $waitUsec)));
+            if ($ready === false) {
+                throw new RuntimeException('Failed to write target database socket');
+            }
+            if ($ready === 0) {
+                continue;
+            }
+            // A second zero-byte write on a writable non-blocking socket indicates a closed peer.
+            $written = @fwrite($socket, substr($data, $offset));
+            if ($written === false || $written === 0) {
+                throw new RuntimeException('Failed to write target database socket');
+            }
         }
         $offset += $written;
     }
+}
+
+function worker_spawn_command(
+    string $php,
+    string $script,
+    string $dir,
+    string $host,
+    int $port,
+    int $connectTimeout,
+    string $osFamily = PHP_OS_FAMILY
+): string {
+    $command = escapeshellarg($php)
+        . ' ' . escapeshellarg($script)
+        . ' --dbx-worker ' . escapeshellarg($dir)
+        . ' ' . escapeshellarg($host)
+        . ' ' . escapeshellarg((string) $port)
+        . ' ' . escapeshellarg((string) $connectTimeout);
+    if ($osFamily === 'Windows') {
+        return 'start "" /B ' . $command . ' > NUL 2>&1';
+    }
+    return $command . ' > /dev/null 2>&1 &';
 }
 
 function spawn_worker(string $dir, string $host, int $port, int $connectTimeout): bool
@@ -303,13 +413,7 @@ function spawn_worker(string $dir, string $host, int $port, int $connectTimeout)
     if ($php === '') {
         return false;
     }
-    $cmd = escapeshellarg($php)
-        . ' ' . escapeshellarg(__FILE__)
-        . ' --dbx-worker ' . escapeshellarg($dir)
-        . ' ' . escapeshellarg($host)
-        . ' ' . escapeshellarg((string) $port)
-        . ' ' . escapeshellarg((string) $connectTimeout)
-        . ' > /dev/null 2>&1 &';
+    $cmd = worker_spawn_command($php, __FILE__, $dir, $host, $port, $connectTimeout);
     $handle = @popen($cmd, 'r');
     if (!is_resource($handle)) {
         return false;
@@ -343,7 +447,7 @@ function wait_for_worker_connection(string $dir, int $connectTimeout): void
         if (is_file($dir . DIRECTORY_SEPARATOR . 'worker.connected')) {
             respond_json(['ok' => true]);
         }
-        if (is_file($dir . DIRECTORY_SEPARATOR . 'closed')) {
+        if (is_file($dir . DIRECTORY_SEPARATOR . 'error.txt') || is_file($dir . DIRECTORY_SEPARATOR . 'closed')) {
             ensure_session_alive($dir);
         }
         usleep(20000);
@@ -362,10 +466,23 @@ function append_chunk(string $dir, string $name, string $data): void
     if (!$lock) {
         throw new RuntimeException('Failed to open tunnel queue lock');
     }
-    flock($lock, LOCK_EX);
-    file_put_contents($dir . DIRECTORY_SEPARATOR . $name . '.queue', base64_encode($data) . "\n", FILE_APPEND | LOCK_EX);
-    flock($lock, LOCK_UN);
-    fclose($lock);
+    if (!flock($lock, LOCK_EX)) {
+        fclose($lock);
+        throw new RuntimeException('Failed to lock tunnel queue');
+    }
+    try {
+        $written = file_put_contents(
+            $dir . DIRECTORY_SEPARATOR . $name . '.queue',
+            base64_encode($data) . "\n",
+            FILE_APPEND | LOCK_EX
+        );
+        if ($written === false) {
+            throw new RuntimeException('Failed to append tunnel queue');
+        }
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
 }
 
 function drain_chunks(string $dir, string $name): string
@@ -378,11 +495,22 @@ function drain_chunks(string $dir, string $name): string
     if (!$lock) {
         throw new RuntimeException('Failed to open tunnel queue lock');
     }
-    flock($lock, LOCK_EX);
-    $encoded = (string) file_get_contents($path);
-    file_put_contents($path, '');
-    flock($lock, LOCK_UN);
-    fclose($lock);
+    if (!flock($lock, LOCK_EX)) {
+        fclose($lock);
+        throw new RuntimeException('Failed to lock tunnel queue');
+    }
+    try {
+        $encoded = file_get_contents($path);
+        if ($encoded === false) {
+            throw new RuntimeException('Failed to read tunnel queue');
+        }
+        if ($encoded !== '' && file_put_contents($path, '') === false) {
+            throw new RuntimeException('Failed to clear tunnel queue');
+        }
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
 
     $decoded = '';
     foreach (explode("\n", $encoded) as $line) {

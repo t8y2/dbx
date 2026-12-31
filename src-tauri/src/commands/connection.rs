@@ -2704,6 +2704,7 @@ async fn connect_db_inner(
         state.remove_connection_pools_detached_checked(&id).await?;
     }
     drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&id)).await;
+    let lifecycle = state.connection_lifecycle_snapshot(&id);
     let prepared = state.connection_endpoint_attempt(&id, &db_config).await?;
     let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state.inner(), &id, &prepared);
     let result = async {
@@ -3164,7 +3165,8 @@ async fn connect_db_inner(
         Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
-    if result.is_err() {
+    if let Err(ref error) = result {
+        state.record_pool_auth_failure_if_current(&id, &id, &lifecycle, Some(attempt), error).await;
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
     cancellation.disarm();

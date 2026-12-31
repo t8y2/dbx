@@ -20,7 +20,7 @@ afterEach(() => {
   setActivePinia(undefined);
 });
 
-it("shows the close button only on the active tab", async () => {
+it("keeps close buttons out of the inactive tab layout until hover or focus", async () => {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useQueryStore();
@@ -45,26 +45,30 @@ it("shows the close button only on the active tab", async () => {
     app.unmount();
     host.remove();
   };
-  const editorButtonsHidden = () => [...host.querySelectorAll('[data-tab-id] button[aria-label="contextMenu.closeTab"]')].map((button) => button.classList.contains("invisible"));
-  const settingsButtonHidden = () => host.querySelector('[data-settings-page-tab] button[aria-label="common.close"]')?.classList.contains("invisible");
+  const editorButtons = () => [...host.querySelectorAll('[data-tab-id] button[aria-label="contextMenu.closeTab"]')];
+  const settingsButton = () => host.querySelector('[data-settings-page-tab] button[aria-label="common.close"]');
 
   store.activeTabId = first;
   await nextTick();
-  expect(editorButtonsHidden()).toEqual([false, true]);
-  expect(settingsButtonHidden()).toBe(true);
+  expect(editorButtons()).toHaveLength(2);
+  expect(editorButtons()[0].parentElement?.getAttribute("data-active-tab")).toBe("true");
+  expect(editorButtons()[1].parentElement?.getAttribute("data-active-tab")).toBe("false");
+  expect(settingsButton()).toBeTruthy();
 
   store.activeTabId = second;
   await nextTick();
-  expect(editorButtonsHidden()).toEqual([true, false]);
+  expect(editorButtons()[0].parentElement?.getAttribute("data-active-tab")).toBe("false");
+  expect(editorButtons()[1].parentElement?.getAttribute("data-active-tab")).toBe("true");
 
   // Settings takes focus without clearing the group's active editor.
   specialPageTabs.settingsActive = true;
   await nextTick();
-  expect(editorButtonsHidden()).toEqual([true, true]);
-  expect(settingsButtonHidden()).toBe(false);
+  expect(editorButtons().every((button) => button.parentElement?.getAttribute("data-active-tab") === "false")).toBe(true);
+  expect(settingsButton()?.parentElement?.getAttribute("data-active-tab")).toBe("true");
 
   specialPageTabs.settingsActive = false;
   await nextTick();
-  expect(editorButtonsHidden()).toEqual([true, false]);
-  expect(settingsButtonHidden()).toBe(true);
+  expect(editorButtons()[0].parentElement?.getAttribute("data-active-tab")).toBe("false");
+  expect(editorButtons()[1].parentElement?.getAttribute("data-active-tab")).toBe("true");
+  expect(settingsButton()?.parentElement?.getAttribute("data-active-tab")).toBe("false");
 });

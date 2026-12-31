@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
+import editorSource from "@/components/structure/TableStructureEditor.vue?raw";
 import { applyDdlDatabaseQualifier, applyDdlDisplayPreferences, ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatGeneratedDdlIdentifierQuotes, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 
 describe("applyDdlDatabaseQualifier", () => {
+  it("keeps Kingbase DDL targets qualified in both editable display and apply paths (#15579)", () => {
+    expect(editorSource).toContain('databaseType.value === "kingbase" ? sql : applyDdlDatabaseQualifier(');
+    expect(editorSource).toContain('includeDatabaseName: databaseType.value === "kingbase" || supportsDdlSchemaPreference(databaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName');
+    expect(editorSource).toContain('includeDdlSchema: databaseType.value === "kingbase" ? true : ddlSchemaIncluded.value');
+    expect(editorSource).toContain(":show-schema-toggle=\"databaseType !== 'kingbase'\"");
+  });
+
   it("drops the schema qualifier from Oracle table DDL without touching tablespace references", () => {
     const ddl = 'CREATE TABLE "SYSTEM"."TEST" ("ABC" CLOB) TABLESPACE "SYSTEM";';
     expect(applyDdlDatabaseQualifier(ddl, "oracle", "oracle", false)).toBe('CREATE TABLE "TEST" ("ABC" CLOB) TABLESPACE "SYSTEM";');

@@ -21,6 +21,9 @@ vi.mock("@/lib/backend/api", async (original) => ({
   getColumns: vi.fn(),
   listIndexes: vi.fn(async () => []),
   listConstraints: vi.fn(),
+  getTablePartitionStatus: vi.fn(async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false })),
+  getTablePartitioning: vi.fn(),
+  getTableComment: vi.fn(async () => null),
   executeQuery: vi.fn(async () => ({ columns: [], rows: [] })),
 }));
 vi.mock("@/lib/database/oracleConstraints", async (original) => ({
@@ -125,5 +128,66 @@ it("keeps a column edit made while the primary key metadata is loading", async (
     expect(editor.host.querySelector('[data-test="existing-primary-key-apply"]')).toBeNull();
   } finally {
     editor.dispose();
+  }
+});
+
+it("renders the Dameng partition hierarchy without PostgreSQL DDL controls", async () => {
+  vi.mocked(api.getColumns).mockResolvedValue(columns);
+  vi.mocked(api.getTablePartitionStatus).mockResolvedValue({ isPartitionedParent: true, isPartition: false, isForeign: false });
+  vi.mocked(api.getTablePartitioning).mockResolvedValue({
+    isPartitioned: true,
+    isPartition: false,
+    strategy: "range",
+    keyDefinition: "RANGE (SALE_DATE)",
+    keyColumns: ["SALE_DATE"],
+    partitions: [
+      {
+        schema: "APP",
+        name: "P2025",
+        strategy: "list",
+        keyDefinition: "LIST (REGION)",
+        boundDefinition: "VALUES LESS THAN (DATETIME'2026-01-01 00:00:00')",
+        isLeaf: false,
+        rowEstimate: 1200,
+        children: [
+          { schema: "APP", name: "P2025_EAST", boundDefinition: "VALUES ('EAST')", isLeaf: true, children: [] },
+          { schema: "APP", name: "P2025_DEF", bound: { kind: "default" }, boundDefinition: "DEFAULT", isLeaf: true, children: [] },
+        ],
+      },
+      {
+        schema: "APP",
+        name: "PMAX",
+        boundDefinition: "VALUES LESS THAN (MAXVALUE)",
+        isLeaf: true,
+        rowEstimate: 0,
+        children: [],
+      },
+    ],
+  });
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp({ render: () => h(TooltipProvider, null, () => h(TableStructureEditor, { connectionId: "dm", database: "APP", schema: "APP", tableName: "SALES", initialTab: "partitions", initialTabRequestId: 1 })) });
+  const pinia = createPinia();
+  app.use(pinia).use(i18n);
+  const store = useConnectionStore(pinia);
+  store.connections = [{ id: "dm", name: "Local", db_type: "dameng", database: "APP" } as ConnectionConfig];
+  vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+  const { t } = i18n.global;
+  try {
+    app.mount(host);
+    await vi.waitFor(() => expect(host.textContent).toContain("P2025_EAST"));
+    expect(api.getTablePartitioning).toHaveBeenCalledWith("dm", "APP", "APP", "SALES");
+    expect([...host.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.trim() === t("structureEditor.partitions"))).toBe(true);
+    for (const text of ["RANGE (SALE_DATE)", "P2025", "P2025_EAST", "P2025_DEF", "PMAX", t("structureEditor.partitionChildCount", { count: 2 })]) {
+      expect(host.textContent).toContain(text);
+    }
+    for (const key of ["partitionAdd", "partitionAttach", "partitionDetach", "partitionDrop"]) {
+      const label = t("structureEditor." + key);
+      expect([...host.querySelectorAll("button")].some((button) => button.title === label || button.textContent?.trim() === label)).toBe(false);
+    }
+  } finally {
+    app.unmount();
+    host.remove();
   }
 });

@@ -8950,8 +8950,11 @@ pub(crate) fn mysql_browser_can_share_database_list_pool(config: &ConnectionConf
 /// `is_native_mysql_browser_config`), but still exposes MySQL-compatible
 /// `information_schema.PARTITIONS` metadata.
 fn supports_mysql_table_partitions(config: &ConnectionConfig) -> bool {
+    // MariaDB 档案沿用 MySQL 分区目录，不改变其他元数据的加载策略。
+    let mariadb = config.db_type == DatabaseType::Mysql
+        && config.driver_profile.as_deref().is_some_and(|profile| profile.trim().eq_ignore_ascii_case("mariadb"));
     is_native_mysql_browser_config(config)
-        || (db::tdsql_mysql::is_config(config)
+        || ((db::tdsql_mysql::is_config(config) || mariadb)
             && !db::mysql_compatible::uses_show_metadata(config)
             && !is_mycat_config(config)
             && !is_shardingsphere_proxy_config(config))

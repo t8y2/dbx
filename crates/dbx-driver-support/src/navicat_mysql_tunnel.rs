@@ -693,6 +693,15 @@ mod tests {
 
     #[tokio::test]
     async fn pool_autocommit_initialization_reaches_tunnel_with_empty_username() {
+        check_pool_setup_request("SET SESSION autocommit = 1").await;
+    }
+
+    #[tokio::test]
+    async fn combined_pool_initialization_reaches_tunnel_once() {
+        check_pool_setup_request("SET NAMES utf8mb4, SESSION group_concat_max_len = cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned), autocommit = 1").await;
+    }
+
+    async fn check_pool_setup_request(setup_sql: &str) {
         use base64::Engine;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -741,7 +750,6 @@ mod tests {
         write_packet(&mut client, 1, &handshake).await.unwrap();
         assert_eq!(read_packet(&mut client).await.unwrap().1[0], 0);
 
-        let setup_sql = "SET SESSION autocommit = 1";
         let response = send_test_command(&mut client, 0x03, setup_sql.as_bytes()).await;
         assert_eq!(response[0], 0, "pool initialization must return OK: {response:?}");
         let body = server.await.unwrap();
@@ -751,10 +759,10 @@ mod tests {
         let queries =
             request_url.query_pairs().filter_map(|(key, value)| (key == "q[]").then_some(value)).collect::<Vec<_>>();
         assert_eq!(queries.len(), 2);
-        for query in queries {
+        for (query, expected) in queries.iter().zip([super::REQUEST_AUTOCOMMIT_SQL, setup_sql]) {
             assert_eq!(
                 base64::engine::general_purpose::STANDARD.decode(query.as_bytes()).unwrap(),
-                setup_sql.as_bytes()
+                expected.as_bytes()
             );
         }
         bridge.abort();

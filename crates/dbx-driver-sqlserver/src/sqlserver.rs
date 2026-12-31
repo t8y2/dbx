@@ -6897,14 +6897,14 @@ mod tests {
                 read_mock_tds_packet(&mut socket).await.unwrap();
                 socket.write_all(&response).await.unwrap();
             }
-            for count in [7_u64, 11, 0, 13, 17] {
+            for count in [7_u64, 11, 0, 13, 17, 31, 37, 41, 43, 47, 53] {
                 read_mock_tds_packet(&mut socket).await.unwrap();
                 // TDS 返回一个带有效行数标记的 DONE，零行和多行都应按服务端结果展示。
                 let mut packet = vec![0x04, 0x01, 0, 21, 0, 0, 1, 0, 0xFD, 0x10, 0, 0, 0];
                 packet.extend_from_slice(&count.to_le_bytes());
                 socket.write_all(&packet).await.unwrap();
             }
-            for value in [23_i32, 29] {
+            for value in [23_i32, 29, 59, 61] {
                 read_mock_tds_packet(&mut socket).await.unwrap();
                 // 单列 INT4 的 COLMETADATA、ROW 和 DONE，模拟 OUTPUT inserted.id 返回的数据。
                 let mut packet =
@@ -6945,11 +6945,26 @@ mod tests {
 
         // 固定查询传输方式，让两次行响应只对应实际写入，排除首次版本探测。
         client.query_transport = super::SqlServerQueryTransport::Rpc;
+        for (write, single_count, batch_count) in [
+            ("DECLARE @id INT = 1\nUPDATE dbo.dest SET output = @id WHERE id = @id", 31, 37),
+            ("DECLARE @audit TABLE (id INT)\nINSERT INTO dbo.dest OUTPUT inserted.output INTO @audit VALUES (1)", 41, 43),
+            ("DECLARE @audit TABLE (id INT)\nINSERT INTO dbo.dest OUTPUT inserted.id INTO @audit SELECT id AS output FROM dbo.source", 47, 53),
+        ] {
+            let single = super::execute_query_with_max_rows(&mut client, write, None).await.unwrap();
+            assert_eq!(single.affected_rows, single_count, "{write}");
+            let batch = super::execute_batch(&mut client, write).await.unwrap();
+            assert_eq!(batch[0].affected_rows, batch_count, "{write}");
+        }
         let output = "DECLARE @id INT = 1\nINSERT INTO dbo.dest OUTPUT inserted.id VALUES (@id)";
         let single = super::execute_query_with_max_rows(&mut client, output, None).await.unwrap();
         assert_eq!(single.rows, vec![vec![serde_json::json!(23)]]);
         let batch = super::execute_batch(&mut client, output).await.unwrap();
         assert_eq!(batch[0].rows, vec![vec![serde_json::json!(29)]]);
+        let both = "DECLARE @audit TABLE (id INT)\nUPDATE dbo.dest SET output = 1 OUTPUT inserted.output INTO @audit OUTPUT inserted.id";
+        let single = super::execute_query_with_max_rows(&mut client, both, None).await.unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(59)]]);
+        let batch = super::execute_batch(&mut client, both).await.unwrap();
+        assert_eq!(batch[0].rows, vec![vec![serde_json::json!(61)]]);
         server.await.unwrap();
     }
 
@@ -7264,6 +7279,37 @@ mod tests {
             "SET NOCOUNT ON\nINSERT INTO dbo.dest WITH (TABLOCK) OUTPUT inserted.id SELECT 1",
             "DECLARE @id INT = 1\nUPDATE dbo.dest SET x = @id OUTPUT inserted.x",
             "DECLARE @id INT = 1\nDELETE FROM dbo.dest OUTPUT deleted.id WHERE id = @id",
+        ] {
+            assert!(sqlserver_dml_output_returns_rows(sql), "{sql}");
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn output_identifiers_do_not_open_or_split_an_output_clause() {
+        for sql in [
+            "DECLARE @id int = 1\nUPDATE dbo.dest SET output = @id WHERE id = @id",
+            "UPDATE dbo.dest SET x = output + 1, output = 2 WHERE output > 0",
+            "UPDATE dbo.dest SET x = CASE WHEN output = 1 THEN output ELSE 0 END",
+            "DELETE FROM output WHERE id = 1",
+            "INSERT INTO dbo.output SELECT id output FROM dbo.source",
+            "INSERT INTO output (id) VALUES (1)",
+            "INSERT INTO dest OUTPUT inserted.output INTO @audit VALUES (1)",
+            "INSERT INTO dest OUTPUT inserted.id AS output INTO dbo.output SELECT id AS output FROM src",
+            "INSERT INTO dest OUTPUT inserted.id INTO @audit SELECT output FROM dbo.output",
+            "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2",
+            "INSERT INTO dest OUTPUT inserted.id INTO @audit VALUES (1); UPDATE dest SET output = 2",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+            assert!(!sqlserver_dml_output_returns_rows(sql), "{sql}");
+        }
+        for sql in [
+            "UPDATE dbo.dest SET output = @id OUTPUT inserted.output WHERE id = @id",
+            "INSERT INTO dbo.output (id) OUTPUT inserted.output INTO @audit OUTPUT inserted.id VALUES (1)",
+            "INSERT INTO [output] OUTPUT inserted.id AS output SELECT id AS output FROM src",
+            "DELETE FROM dbo.output OUTPUT deleted.output WHERE id = 1",
+            "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2 OUTPUT inserted.id",
+            "UPDATE dbo.dest SET output = 2; DELETE FROM dbo.dest OUTPUT deleted.id",
         ] {
             assert!(sqlserver_dml_output_returns_rows(sql), "{sql}");
             assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");

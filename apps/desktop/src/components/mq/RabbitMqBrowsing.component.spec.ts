@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createApp, h, nextTick, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
@@ -90,13 +90,13 @@ it("retains the selected queue when another virtual host lists the same name fir
   expect(api.mqSendMessage.mock.calls[0]?.[1]).toMatchObject({ namespace: "south", topic: "events", payloadText: "sample" });
 });
 
-it("waits for an explicit RabbitMQ virtual host when typing an ambiguous queue name", async () => {
+it.each(["events", "missing"])("waits for a unique RabbitMQ virtual host for the typed queue %s", async (name) => {
   const queues = ["north", "south"].map((namespace) => ({ name: "events", shortName: "events", namespace, persistent: true, partitioned: false }));
   api.mqListTopics.mockResolvedValue(queues);
   mount(createApp({ render: () => h(SendMessagePanel, { connectionId: "mq", tenant: "_rabbitmq", namespace: "*", mqSystemKind: "rabbitmq", isFlatMqCluster: true, supportsPeekMessages: true, supportsListTopics: true }) }));
   await vi.waitFor(() => expect(host.querySelector("datalist option")).not.toBeNull());
   const input = host.querySelector<HTMLInputElement>(".topic-input")!;
-  input.value = "events";
+  input.value = name;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   const content = host.querySelector("textarea")!;
   content.value = "sample";
@@ -107,4 +107,38 @@ it("waits for an explicit RabbitMQ virtual host when typing an ambiguous queue n
   expect(host.querySelector<HTMLButtonElement>(".btn-primary")!.disabled).toBe(true);
   expect(api.mqPeekMessages).not.toHaveBeenCalled();
   expect(api.mqSendMessage).not.toHaveBeenCalled();
+});
+
+it("does not keep routing to the previous queue while a different virtual host loads", async () => {
+  const queue = { name: "events", shortName: "events", namespace: "north", persistent: true, partitioned: false };
+  const namespace = ref("*");
+  let finish!: (items: unknown[]) => void;
+  api.mqListTopics
+    .mockResolvedValueOnce([queue])
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce([{ ...queue, namespace: "south" }]);
+  api.mqPeekMessages.mockResolvedValue({ messages: [], incomplete: false });
+  mount(createApp({ render: () => h(SendMessagePanel, { connectionId: "mq", tenant: "_rabbitmq", namespace: namespace.value, mqSystemKind: "rabbitmq", isFlatMqCluster: true, supportsPeekMessages: true, supportsListTopics: true }) }));
+  await vi.waitFor(() => expect(host.querySelector("datalist option")).not.toBeNull());
+  const input = host.querySelector<HTMLInputElement>(".topic-input")!;
+  input.value = "events";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(host.querySelector(".message-browser")).not.toBeNull();
+  namespace.value = "west";
+  await nextTick();
+  expect(host.querySelector(".message-browser")).toBeNull();
+  namespace.value = "south";
+  await vi.waitFor(() => expect(host.querySelector(".message-browser")).not.toBeNull());
+  finish([{ ...queue, namespace: "west" }]);
+  await Promise.resolve();
+  await nextTick();
+  host.querySelector<HTMLButtonElement>(".message-browser-header button")!.click();
+  await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
+  expect(api.mqPeekMessages.mock.calls[0]?.[1]).toMatchObject({ namespace: "south", topic: "events" });
 });

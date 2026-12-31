@@ -58,3 +58,46 @@ it.each([null, "0x00ff"])("encodes literal Base64 text only on request without w
   expect(state.dirtyRows.get(0)?.get(1)).toBe(hex);
   expect(result.rows[0]![1]).toBe(original);
 });
+
+it("cancels a conversion and preserves direct hexadecimal edits", async () => {
+  const { state, convert } = await mountBlob("0x00ff");
+  state.detailEditValue = "0x4142";
+  await nextTick();
+  convert!.click();
+  expect(state.detailEditValue).toBe("0x307834313432");
+  state.cancelValueEditorEdit();
+  expect(state.detailEditValue).toBe("0x00ff");
+  expect(state.dirtyRows.size).toBe(0);
+  state.detailEditValue = "0x4142";
+  state.commitValueEditorEdit();
+  expect(state.dirtyRows.get(0)?.get(1)).toBe("0x4142");
+});
+
+it("keeps the existing UTF-8 text path from encoding twice", async () => {
+  const { state, convert } = await mountBlob("0x4142");
+  expect(convert).toBeNull();
+  expect(state.detailEditValue).toBe("AB");
+  state.detailEditValue = "中文";
+  state.commitValueEditorEdit();
+  expect(state.dirtyRows.get(0)?.get(1)).toBe("0xe4b8ade69687");
+});
+
+it("rejects oversized UTF-8 bytes without replacing the original draft", async () => {
+  const { state, convert } = await mountBlob(null);
+  const draft = "中".repeat(5600000);
+  state.detailEditValue = draft;
+  await nextTick();
+  convert!.click();
+  expect(state.detailEditValue).toBe(draft);
+  expect(state.dirtyRows.size).toBe(0);
+});
+
+it.each([
+  ["oracle", "BLOB", false],
+  ["oracle", "CLOB", true],
+  ["oracle", "RAW(16)", true],
+  ["mysql", "BLOB", true],
+] as const)("does not offer conversion for %s %s (editable: %s)", async (databaseType, type, editable) => {
+  const { convert } = await mountBlob(null, type, databaseType, editable);
+  expect(convert).toBeNull();
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
-import { restoreMyBatisFragment, extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
+import { hasUnsupportedMyBatisChoice, restoreMyBatisFragment, extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
 
 describe("extractSqlParameters", () => {
   it("shares strict braced-placeholder validation", () => {
@@ -2167,6 +2167,14 @@ describe("MyBatis SELECT with a conditional WHERE", () => {
     expect(substituteSqlParameters(sql, { role, deptId: quoted })).toBe("SELECT id, name FROM users WHERE department_id = 'O''Reilly'");
     expect(substituteSqlParameters(sql, { role, deptId: { kind: "string", value: "" } })).toBe("SELECT id, name FROM users WHERE department_id = ''");
     expect(substituteSqlParameters(sql, { role })).toBe("SELECT id, name FROM users WHERE status = 1");
+  });
+
+  it.each(["mysql", "postgres"] as const)("blocks XML markup in the select, when and otherwise on %s", (databaseType) => {
+    for (const input of [sql.replace("FROM users", "FROM users <!-- table -->"), sql.replace("status IN (0, 1)", "<![CDATA[status < 2]]>"), sql.replace("status = 1", "<?filter enabled?> status = 1")]) {
+      expect(hasUnsupportedMyBatisChoice(input, { databaseType })).toBe(true);
+      expect(substituteSqlParameters(input, {}, { databaseType })).toMatch(/^<select /);
+    }
+    expect(hasUnsupportedMyBatisChoice(sql.replace("status = 1", "status < 2"), { databaseType })).toBe(false);
   });
 
   it("does not unwrap disabled, incomplete, unsupported or multi-statement mappings", () => {

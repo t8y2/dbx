@@ -846,7 +846,7 @@ function readMyBatisChoiceSelect(sql: string, options?: SqlParameterOptions) {
   const close = findMatchingXmlTagClose(source, open.end, "select", options?.databaseType);
   if (!close || close.end !== source.length) return;
   const inner = source.slice(open.end, close.start).trim();
-  if (!/^select\b/i.test(inner) || inner.includes(";")) return;
+  if (!/^select\b/i.test(inner) || inner.includes(";") || /<[!?]/.test(inner)) return;
   const where = findSqlParameterOccurrences(inner, options).find((item) => item.where);
   if (!where?.where || inner.slice(where.end).trim() || !/^<where\s*>/i.test(inner.slice(where.start))) return;
   const select = inner.slice(0, where.start).trimEnd();

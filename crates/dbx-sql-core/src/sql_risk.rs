@@ -732,7 +732,8 @@ pub const NOT_REPEATED: &str =
 /// Whether running `sql` once more could change something once more.
 ///
 /// A statement the classifier cannot read counts as one that changes something. The lock of
-/// `SELECT ... FOR UPDATE` does not count, although the classifier takes it for a write.
+/// `SELECT ... FOR UPDATE` does not count, although the classifier takes it for a write. Nor
+/// does `nextval`: drawing more numbers leaves a gap in the sequence and changes no rows.
 pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
     static LOCK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -741,22 +742,25 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
         ))
         .unwrap()
     });
+    static NEXTVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bnextval(\s*\()").unwrap());
+    // Reads the parser does not know.
+    const READS: &[&str] = &["TABLE", "VALUES", "SUMMARIZE", "PIVOT", "UNPIVOT"];
     crate::sql::split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
         let code = crate::query_execution_sql::strip_sql_comments(statement);
         let first = code.trim_start().split(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap_or_default();
-        // The classifier takes both for writes. Most of them only set up the session.
+        // The classifier takes all of these for writes. Most of them only set up the session.
         if first.eq_ignore_ascii_case("USE") {
             return false;
         }
-        if first.eq_ignore_ascii_case("SET") {
+        if first.eq_ignore_ascii_case("SET") || first.eq_ignore_ascii_case("PRAGMA") {
             return crate::query_execution_sql::is_write_sql_for_database(statement, database_type);
         }
-        if database_type == DatabaseType::Nebula {
-            // The classifier takes the MATCH of nGQL for a write.
+        // Nebula: the classifier takes the MATCH of nGQL for a write.
+        if database_type == DatabaseType::Nebula || READS.iter().any(|read| first.eq_ignore_ascii_case(read)) {
             return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
         }
         let changes = |sql: &str| classify_sql_risk_for_database(sql, database_type) != Ok(SqlRisk::ReadOnly);
-        changes(statement) && (!LOCK.is_match(&code) || changes(&LOCK.replace(&code, "")))
+        changes(statement) && changes(&NEXTVAL.replace_all(&LOCK.replace(&code, ""), "currval$1"))
     })
 }
 
@@ -2673,7 +2677,15 @@ mod tests {
             (Postgres, "DELETE FROM t RETURNING *", true),
             (Postgres, "INSERT INTO t VALUES (1) RETURNING *", true),
             (Postgres, "UPDATE t SET n = 1 RETURNING * -- for update", true),
-            (Postgres, "SELECT nextval('s')", true),
+            (Postgres, "SELECT nextval('s'), * FROM t FOR UPDATE", false),
+            (Postgres, "SELECT nextval('s'), setval('t', 1)", true),
+            (Postgres, "WITH a AS (DELETE FROM t RETURNING *) SELECT nextval('s'), * FROM a", true),
+            (Postgres, "TABLE t", false),
+            (Db2, "VALUES CURRENT DATE", false),
+            (DuckDb, "PIVOT t ON a USING sum(b)", false),
+            (DuckDb, "SUMMARIZE t", false),
+            (Sqlite, "PRAGMA table_info(t)", false),
+            (Sqlite, "PRAGMA journal_mode = WAL", true),
             (Postgres, "EXPLAIN ANALYZE DELETE FROM t", true),
             (Postgres, "EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM t", true),
             (Postgres, "SELECT 1; DELETE FROM t", true),

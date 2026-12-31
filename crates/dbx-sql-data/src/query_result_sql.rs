@@ -11516,7 +11516,7 @@ WHERE u.id = picked.id;
             ("DELETE FROM t RETURNING *", DatabaseType::Postgres),
             ("INSERT INTO t VALUES (1) RETURNING id", DatabaseType::Sqlite),
             ("UPDATE t SET n = 1 OUTPUT inserted.*", DatabaseType::SqlServer),
-            ("SELECT nextval('s')", DatabaseType::Postgres),
+            ("SELECT setval('s', 1)", DatabaseType::Postgres),
             ("CALL p()", DatabaseType::Oracle),
         ] {
             for use_agent_cursor in [false, true] {

@@ -1330,11 +1330,13 @@ public final class DamengAgent extends AbstractJdbcAgent {
         CompletionAssistantMatchMode matchMode = request.getMatch_mode();
         List<String> objectTypes = completionTableObjectTypes(request.getObject_kinds());
         String database = blankToNull(request.getDatabase());
+        String owner = normalizeSchema(request.getGlobal_search()
+            ? firstNonBlank(caseSensitive, request.getSchema(), request.getParent_schema())
+            : firstNonBlank(caseSensitive, request.getParent_schema(), request.getSchema()));
         try {
             if (request.getGlobal_search()) {
-                String preferredSchema = normalizeSchema(firstNonBlank(caseSensitive, request.getSchema(), request.getParent_schema()));
                 return queryCompletionTablesGlobal(
-                    preferredSchema,
+                    owner,
                     objectTypes,
                     mask,
                     matchMode,
@@ -1343,7 +1345,6 @@ public final class DamengAgent extends AbstractJdbcAgent {
                     database
                 );
             }
-            String owner = normalizeSchema(firstNonBlank(caseSensitive, request.getParent_schema(), request.getSchema()));
             if (owner.isEmpty()) {
                 return new CompletionAssistantResponse(List.of(), false, false);
             }
@@ -1387,7 +1388,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 database
             );
         } catch (RuntimeException error) {
-            if (completionDictionaryUnavailable(error, false)) {
+            if (!completionDictionaryUnavailable(error, false)) throw error;
+            if (request.getGlobal_search()) {
                 return StandardJdbcMetadata.INSTANCE.completionAssistantSearch(
                     requireConnected(),
                     DM6_METADATA_PROFILE,
@@ -1395,7 +1397,18 @@ public final class DamengAgent extends AbstractJdbcAgent {
                     request
                 );
             }
-            throw error;
+            // JDBC 的模式名是匹配串，必须先核对当前模式，再按补全规则过滤和截断。
+            MetadataListConstraints constraints = new MetadataListConstraints(null, null, null, objectTypes);
+            List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+            for (TableInfo table : executeJdbcMetadataTables(owner, constraints, true)) {
+                if (!matchesCompletionMask(table.getName(), mask, matchMode, caseSensitive)) continue;
+                if (candidates.size() == limit) return new CompletionAssistantResponse(candidates, true, false);
+                CompletionAssistantCandidateKind kind = "TABLE".equals(table.getTable_type())
+                    ? CompletionAssistantCandidateKind.TABLE : CompletionAssistantCandidateKind.VIEW;
+                candidates.add(new CompletionAssistantCandidate(table.getName(), kind, database, owner,
+                    null, null, table.getComment(), table.getTable_type()));
+            }
+            return new CompletionAssistantResponse(candidates, false, false);
         }
     }
 
@@ -1572,15 +1585,16 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 database
             );
         } catch (RuntimeException error) {
-            if (completionDictionaryUnavailable(error, true)) {
-                return StandardJdbcMetadata.INSTANCE.completionAssistantSearch(
-                    requireConnected(),
-                    DM6_METADATA_PROFILE,
-                    getConfiguredDatabase(),
-                    request
-                );
+            if (!completionDictionaryUnavailable(error, true)) throw error;
+            List<ColumnInfo> columns = unchecked(() -> columnsFromJdbcMetadata(owner, parentName, Set.of(), Set.of()));
+            List<CompletionAssistantCandidate> candidates = new ArrayList<>();
+            for (ColumnInfo column : columns) {
+                if (!matchesCompletionMask(column.getName(), mask, matchMode, caseSensitive)) continue;
+                if (candidates.size() == limit) return new CompletionAssistantResponse(candidates, true, false);
+                candidates.add(new CompletionAssistantCandidate(column.getName(), CompletionAssistantCandidateKind.COLUMN,
+                    database, owner, owner, parentName, column.getComment(), column.getData_type()));
             }
-            throw error;
+            return new CompletionAssistantResponse(candidates, false, false);
         }
     }
 

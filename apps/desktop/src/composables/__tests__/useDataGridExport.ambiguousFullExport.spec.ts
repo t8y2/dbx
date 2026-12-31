@@ -52,7 +52,7 @@ function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
   return { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, has_more: false, page_has_more: false, ...overrides };
 }
 
-function setupSheets(results: QueryResult[]) {
+function setupSheets(results: QueryResult[], overrides: Partial<Parameters<typeof useDataGridExport>[0]> = {}) {
   const sheets = ref<DataGridExportSheet[]>(results.map((result, index) => ({ sheetName: `Result ${index + 1}`, result })));
   const activeResult = ref<QueryResult>(results[0]!);
   const fullExportResult = vi.fn(async () => activeResult.value);
@@ -80,6 +80,7 @@ function setupSheets(results: QueryResult[]) {
     snapshotResult: computed(() => activeResult.value),
     fullExportResult,
     hasCompleteLocalResult: computed(() => true),
+    ...overrides,
   } as unknown as Parameters<typeof useDataGridExport>[0];
   return { exportApi: useDataGridExport(options), sheets, activeResult, fullExportResult };
 }
@@ -129,6 +130,20 @@ describe("ambiguous SQL Server full export guards", () => {
     expect(mocks.prompt).not.toHaveBeenCalled();
     expect(mocks.exportXlsx).not.toHaveBeenCalled();
     expect(mocks.notify).not.toHaveBeenCalled();
+    expect(String(mocks.toast.mock.calls[0]?.[0] ?? "")).toContain("grid.resultSourceAmbiguous");
+  });
+
+  it("explains why a truncated ambiguous result cannot be exported in full", async () => {
+    const captureQueryResultExportRequest = vi.fn();
+    const { exportApi, fullExportResult } = setupSheets([truncatedAmbiguous], {
+      hasCompleteLocalResult: computed(() => false),
+      queryResultExportRequest: vi.fn(),
+      captureQueryResultExportRequest,
+    });
+    await exportApi.exportCsv();
+    expect(captureQueryResultExportRequest).not.toHaveBeenCalled();
+    expect(fullExportResult).not.toHaveBeenCalled();
+    expect(mocks.prompt).not.toHaveBeenCalled();
     expect(String(mocks.toast.mock.calls[0]?.[0] ?? "")).toContain("grid.resultSourceAmbiguous");
   });
 

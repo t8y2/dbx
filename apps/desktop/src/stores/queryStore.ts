@@ -160,7 +160,17 @@ import { appendIndexedResultCells, appendLargeValueCells, canUseTableDataLargeVa
 import { simpleDataGridOrderByReferencesMissingColumn } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows, resolveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
-import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import {
+  elasticsearchRestRequestRanges,
+  executableStatementRanges,
+  splitSqlStatementRanges,
+  sqlServerGridSources,
+  sqlServerResultBatchRanges,
+  sqlStatementParameterOptionsForCompatibility,
+  stripMysqlClientDisplayCommand,
+  type MysqlDelimiterCommand,
+  type SqlServerGridSource,
+} from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { hasUnsafeSqlServerBatchReplay, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble, sqlServerVariableBatchSources } from "@/lib/sql/sqlServerBatchPreamble";
@@ -573,6 +583,18 @@ function markResultReplayUnavailable(result: QueryResult) {
   }
 }
 
+/** Sources of the SQL Server grids whose missing rows can only be read by running SQL again. */
+function cutOffSqlServerGridSources(results: QueryResult[], statements: readonly string[]): Map<QueryResult, SqlServerGridSource | undefined> {
+  const isGrid = (result: QueryResult) => result.columns.length > 0 && !result.server_message && !result.execution_error;
+  const isCutOff = (result: QueryResult) => isGrid(result) && !!(result.truncated || result.has_more || result.page_has_more);
+  if (!results.some(isCutOff)) return new Map();
+  const sources = sqlServerGridSources(
+    statements,
+    results.map((result) => ({ kind: result.execution_error ? "error" : isGrid(result) ? "grid" : "other", statementIndex: result.statement_index ?? undefined })),
+  );
+  return new Map(results.flatMap((result, index) => (isCutOff(result) ? [[result, sources[index]] as const] : [])));
+}
+
 function annotateQueryResultSources(
   results: QueryResult[],
   sql: string,
@@ -644,6 +666,13 @@ function annotateQueryResultSources(
   const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
   const implicitNames = implicitBatch ? sqlServerQueryResultNames(sourceDocumentSql ?? sql) : undefined;
   const documentStatements = !implicitBatch && sourceDocumentSql && sourceOffset !== undefined ? (sourceOffset === 0 && sourceDocumentSql === sql ? statements : splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions)) : [];
+  const cutOffSources =
+    databaseType === "sqlserver" && !sqlServerSources
+      ? cutOffSqlServerGridSources(
+          dataResults,
+          statements.map((statement) => statement.sql),
+        )
+      : undefined;
   let statementIndex = 0;
   for (const result of dataResults) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
@@ -659,11 +688,24 @@ function annotateQueryResultSources(
       continue;
     }
     delete result.sourceStatementAmbiguous;
-    const sourceIndex = sqlServerSources ? statementIndex : (explicitIndex ?? statementIndex);
+    let sourceIndex = sqlServerSources ? statementIndex : (explicitIndex ?? statementIndex);
     statementIndex = Math.max(statementIndex, sourceIndex + 1);
+    let statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
+    const successfulUseDatabase = !sqlServerSources && !endedWithUnsafeBatch && result.execution_error !== true && statements[sourceIndex] ? useDatabaseFromStatement(statements[sourceIndex].sql, databaseType) : undefined;
+    if (successfulUseDatabase) {
+      sourceDatabase = successfulUseDatabase;
+      useDatabase = successfulUseDatabase;
+    }
+    if (cutOffSources?.has(result)) {
+      // Position is only a guess for SQL Server. That is good enough to name a complete
+      // grid, but not to choose the SQL that export, refresh or paging will run again.
+      const source = cutOffSources.get(result);
+      sourceIndex = source?.index ?? -1;
+      statementDatabase = statements.slice(0, Math.max(sourceIndex, 0)).reduce((database, { sql }) => useDatabaseFromStatement(sql, databaseType) ?? database, executionTarget?.database);
+      if (!source?.replayable) markResultReplayUnavailable(result);
+    }
     const statement = statements[sourceIndex];
     if (!statement) continue;
-    const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
     if (executionTarget && statementDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
       result.sourceExecutionTarget = statementDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: statementDatabase };
     }
@@ -672,7 +714,7 @@ function annotateQueryResultSources(
       continue;
     }
     const sourcePreamble = sqlServerSources?.[sourceIndex]?.preamble;
-    annotateQueryResultSource(result, statement.sql, statementDatabase || labelDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to }, sourcePreamble);
+    if (!result.sourceStatementAmbiguous) annotateQueryResultSource(result, statement.sql, statementDatabase || labelDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to }, sourcePreamble);
     const executedStatement = sourcePreamble && dataResults.length === 1 && executedSql && executedSql !== sql ? executedSql : alignedExecutedStatements?.[sourceIndex]?.sql;
     if (executedStatement && executedStatement !== statement.sql) {
       result.executedStatement = executedStatement;
@@ -699,11 +741,6 @@ function annotateQueryResultSources(
       result.sourceLabelKind = "comment";
       // 保留结构化来源，方便“来源表名”模式在注释存在时仍显示表名。
       // “注释”模式通过 sourceLabelKind 选择这个自定义名称。
-    }
-    const successfulUseDatabase = !sqlServerSources && result.execution_error !== true ? useDatabaseFromStatement(statement.sql, databaseType) : undefined;
-    if (successfulUseDatabase) {
-      sourceDatabase = successfulUseDatabase;
-      useDatabase = successfulUseDatabase;
     }
   }
   return { results, useDatabase };

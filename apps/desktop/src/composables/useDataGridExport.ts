@@ -3021,6 +3021,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const sourceDatabase = database.value;
     const sourceSql = sql.value;
     const sourceResult = options.snapshotResult?.value;
+    if (queryResultAmbiguousIncompleteForFullExport(sourceResult)) throw new Error(t("grid.resultSourceAmbiguous"));
     const immediateBuilder = options.captureQueryResultExportRequest?.(false);
     const queuedBuilder = options.captureQueryResultExportRequest?.(true);
     const editorSettings = { ...useSettingsStore().editorSettings };

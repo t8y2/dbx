@@ -3327,6 +3327,15 @@ describe("SQL Server IF/WHILE guard statements (#15717)", () => {
 });
 
 describe("SQL Server implicit SELECT batch ranges", () => {
+  it.each(["INNER MERGE JOIN", "LEFT OUTER merge /* hint */ JOIN", "INNER HASH JOIN"])("takes a lone query with a %s hint for one statement", (join) => {
+    const sql = `SELECT a.id FROM dbo.a AS a ${join} dbo.b AS b ON b.id = a.id`;
+    expect(sqlServerResultBatchRanges(sql)).toBeUndefined();
+    expect(isSqlServerSortableQuery(sql)).toBe(true);
+    const withWrite = `${sql}\nMERGE dbo.a USING dbo.b ON a.id = b.id WHEN MATCHED THEN DELETE;`;
+    expect(sqlServerResultBatchRanges(withWrite)).toEqual({ hasImplicitBoundary: true });
+    expect(isSqlServerSortableQuery(withWrite)).toBe(false);
+  });
+
   it("only regards standalone SELECT queries as sortable, not a guarded result or mixed batch", () => {
     expect(isSqlServerSortableQuery("SELECT * FROM t ORDER BY id")).toBe(true);
     expect(isSqlServerSortableQuery("WITH c AS (SELECT * FROM t) SELECT * FROM c")).toBe(true);

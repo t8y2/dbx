@@ -11939,7 +11939,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "นำออก",
     sqlFormatterRule_single: "ยุบให้เหลือบรรทัดว่างหนึ่งบรรทัด",
     sqlFormatterRule_preserve: "คงไว้",
-    sqlFormatterFallbackNotice: "ใช้รูปแบบพื้นฐาน เนื่องจากไม่สามารถใช้กฎกำหนดเองกับข้อมูลนี้ได้",
+    sqlFormatterFallbackNotice: "ใช้รูปแบบพื้นฐานในส่วนที่ไม่สามารถใช้กฎที่กำหนดเองได้",
     sqlFormatterAdvancedOptions: "ตัวเลือกขั้นสูง",
     sqlFormatterParams: "พารามิเตอร์",
     sqlFormatterParamTypes: "ชนิดพารามิเตอร์",

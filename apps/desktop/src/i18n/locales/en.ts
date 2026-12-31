@@ -11419,7 +11419,7 @@ export default {
     sqlFormatterRule_remove: "Remove",
     sqlFormatterRule_single: "Collapse to one blank line",
     sqlFormatterRule_preserve: "Preserve",
-    sqlFormatterFallbackNotice: "Custom rules were not applied to this input; the base layout was used.",
+    sqlFormatterFallbackNotice: "The base layout was used where custom rules could not be applied.",
     sqlFormatterAdvancedOptions: "Advanced options",
     sqlFormatterParams: "Params",
     sqlFormatterParamTypes: "Param types",

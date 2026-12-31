@@ -9068,7 +9068,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "移除",
     sqlFormatterRule_single: "合併為一個空白行",
     sqlFormatterRule_preserve: "保留",
-    sqlFormatterFallbackNotice: "此輸入未套用自訂規則，已改用基本排版。",
+    sqlFormatterFallbackNotice: "無法套用自訂規則的部分已使用基本排版。",
     sqlFormatterAdvancedOptions: "進階選項",
     sqlFormatterParams: "參數替換",
     sqlFormatterParamTypes: "參數類型",

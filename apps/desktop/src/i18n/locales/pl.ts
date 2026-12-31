@@ -9788,7 +9788,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "Usuń",
     sqlFormatterRule_single: "Zredukuj do jednego pustego wiersza",
     sqlFormatterRule_preserve: "Zachowaj",
-    sqlFormatterFallbackNotice: "Nie zastosowano reguł niestandardowych; użyto układu podstawowego.",
+    sqlFormatterFallbackNotice: "W miejscach, w których nie można było zastosować reguł niestandardowych, użyto układu podstawowego.",
     sqlFormatterAdvancedOptions: "Opcje zaawansowane",
     sqlFormatterParams: "Parametry",
     sqlFormatterParamTypes: "Typy parametrów",

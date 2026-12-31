@@ -8617,7 +8617,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "Sil",
     sqlFormatterRule_single: "Bir boş sətirə endir",
     sqlFormatterRule_preserve: "Saxla",
-    sqlFormatterFallbackNotice: "Xüsusi qaydalar bu girişə tətbiq edilmədi; əsas düzülüş istifadə olundu.",
+    sqlFormatterFallbackNotice: "Xüsusi qaydaların tətbiq edilə bilmədiyi hissələrdə əsas düzülüş istifadə olundu.",
     sqlFormatterAdvancedOptions: "Əlavə seçimlər",
     sqlFormatterParams: "Parametrlər",
     sqlFormatterParamTypes: "Parametr növləri",

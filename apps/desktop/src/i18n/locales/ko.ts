@@ -10107,7 +10107,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "제거",
     sqlFormatterRule_single: "빈 줄 한 줄로 축소",
     sqlFormatterRule_preserve: "유지",
-    sqlFormatterFallbackNotice: "사용자 지정 규칙을 적용하지 못해 기본 레이아웃을 사용했습니다.",
+    sqlFormatterFallbackNotice: "사용자 지정 규칙을 적용할 수 없는 부분에는 기본 레이아웃을 사용했습니다.",
     sqlFormatterAdvancedOptions: "고급 옵션",
     sqlFormatterParams: "매개변수",
     sqlFormatterParamTypes: "매개변수 유형",

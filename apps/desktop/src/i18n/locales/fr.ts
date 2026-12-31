@@ -12576,7 +12576,7 @@ export default withEnglishFallback({
     sqlFormatterDmlRules: "Règles DML",
     sqlFormatterEmptyLineMode: "Lignes vides",
     sqlFormatterExpressionLogicalOperatorNewline: "Autres opérateurs logiques d'expression",
-    sqlFormatterFallbackNotice: "Les règles personnalisées n'ont pas été appliquées à cette saisie ; la disposition de base a été utilisée.",
+    sqlFormatterFallbackNotice: "La mise en page de base a été utilisée là où les règles personnalisées ne pouvaient pas s’appliquer.",
     sqlFormatterInsertCommaPosition: "Virgule INSERT",
     sqlFormatterInsertListLayout: "Liste INSERT",
     sqlFormatterListItemAlignment: "Alignement de continuation de liste",

@@ -10222,7 +10222,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "Eliminar",
     sqlFormatterRule_single: "Reducir a una línea en blanco",
     sqlFormatterRule_preserve: "Conservar",
-    sqlFormatterFallbackNotice: "No se aplicaron las reglas personalizadas; se usó el diseño base.",
+    sqlFormatterFallbackNotice: "Se usó el diseño base en las partes que no admiten las reglas personalizadas.",
     sqlFormatterAdvancedOptions: "Opciones avanzadas",
     sqlFormatterParams: "Parámetros",
     sqlFormatterParamTypes: "Tipos de parámetro",

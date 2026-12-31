@@ -10366,7 +10366,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "削除",
     sqlFormatterRule_single: "空行を 1 行にまとめる",
     sqlFormatterRule_preserve: "保持",
-    sqlFormatterFallbackNotice: "カスタムルールを適用できないため、基本レイアウトを使用しました。",
+    sqlFormatterFallbackNotice: "カスタムルールを適用できない部分には基本レイアウトを使用しました。",
     sqlFormatterAdvancedOptions: "詳細オプション",
     sqlFormatterParams: "パラメーター",
     sqlFormatterParamTypes: "パラメーター型",

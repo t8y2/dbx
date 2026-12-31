@@ -9368,7 +9368,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "Hapus",
     sqlFormatterRule_single: "Ringkas menjadi satu baris kosong",
     sqlFormatterRule_preserve: "Pertahankan",
-    sqlFormatterFallbackNotice: "Aturan kustom tidak diterapkan; tata letak dasar digunakan.",
+    sqlFormatterFallbackNotice: "Tata letak dasar digunakan pada bagian yang tidak mendukung aturan kustom.",
     sqlFormatterAdvancedOptions: "Opsi lanjutan",
     sqlFormatterParams: "Parameter",
     sqlFormatterParamTypes: "Jenis parameter",

@@ -8502,7 +8502,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "Kaldır",
     sqlFormatterRule_single: "Tek boş satıra indir",
     sqlFormatterRule_preserve: "Koru",
-    sqlFormatterFallbackNotice: "Özel kurallar bu girdiye uygulanmadı; temel düzen kullanıldı.",
+    sqlFormatterFallbackNotice: "Özel kuralların uygulanamadığı bölümlerde temel düzen kullanıldı.",
     sqlFormatterAdvancedOptions: "Gelişmiş seçenekler",
     sqlFormatterParams: "Parametreler",
     sqlFormatterParamTypes: "Parametre türleri",

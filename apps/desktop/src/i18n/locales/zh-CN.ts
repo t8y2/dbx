@@ -11374,7 +11374,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "移除",
     sqlFormatterRule_single: "合并为一行",
     sqlFormatterRule_preserve: "保留",
-    sqlFormatterFallbackNotice: "当前输入未应用自定义规则，已使用基础布局。",
+    sqlFormatterFallbackNotice: "无法应用自定义规则的部分已使用基础布局。",
     sqlFormatterAdvancedOptions: "高级选项",
     sqlFormatterParams: "参数替换",
     sqlFormatterParamTypes: "参数类型",

@@ -11564,7 +11564,7 @@ export default withEnglishFallback({
     sqlFormatterRule_remove: "Удалить",
     sqlFormatterRule_single: "Свести к одной пустой строке",
     sqlFormatterRule_preserve: "Сохранить",
-    sqlFormatterFallbackNotice: "Пользовательские правила не применены; использована базовая раскладка.",
+    sqlFormatterFallbackNotice: "К фрагментам, для которых нельзя применить пользовательские правила, применён базовый формат.",
     sqlFormatterAdvancedOptions: "Дополнительные параметры",
     sqlFormatterParams: "Параметры",
     sqlFormatterParamTypes: "Типы параметров",

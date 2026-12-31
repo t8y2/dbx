@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import type { MqSystemKind, TopicInfo, TopicRef, SendMessageRequest, SendMessageResponse } from "@/types/mq";
 import { mqSendMessage, mqListTopics } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
-import { resolveRabbitMqSendNamespace } from "@/lib/mq/mqConsoleDefaults";
+import { isAllVhostsNamespace, resolveRabbitMqSendNamespace } from "@/lib/mq/mqConsoleDefaults";
 import { useMqMutationGuard } from "@/composables/useMqMutationGuard";
 import MessageBrowser from "./MessageBrowser.vue";
 import RocketMqTopicSelect from "./shared/RocketMqTopicSelect.vue";
@@ -68,10 +68,25 @@ const topicOptions = computed(() => {
   }));
 });
 
+const selectedTopic = computed(() => {
+  const name = topicName.value.trim();
+  if (!name) return undefined;
+  if (isRabbitMqCluster.value && isAllVhostsNamespace(props.namespace)) {
+    // 从队列行进入时保留该行的虚拟主机。手输同名队列无法定位时，预览和发送都要等待明确选择。
+    if (props.topic?.shortName === name && props.topic.namespace && !isAllVhostsNamespace(props.topic.namespace)) return props.topic;
+    if (topicsLoading.value) return null;
+    const matches = availableTopics.value.filter((item) => item.shortName === name);
+    if (matches.length > 1) return null;
+    return matches[0];
+  }
+  return availableTopics.value.find((item) => item.shortName === name);
+});
+
 const selectedTopicRef = computed<TopicRef | null>(() => {
   const topic = topicName.value.trim();
   if (!topic || !props.tenant || !props.namespace) return null;
-  const selected = availableTopics.value.find((item) => item.shortName === topic);
+  const selected = selectedTopic.value;
+  if (selected === null) return null;
   return {
     tenant: props.tenant,
     // Cross-vhost listings tag each row with its own vhost; row-level
@@ -203,8 +218,8 @@ async function sendMessage() {
         req.exchange = exchange;
         req.routingKey = routingKey.value.trim() || undefined;
       }
-      const datalistTopic = availableTopics.value.find((item) => item.shortName === topic);
-      const sendNamespace = resolveRabbitMqSendNamespace(datalistTopic, props.namespace, props.topic);
+      if (selectedTopic.value === null) return;
+      const sendNamespace = resolveRabbitMqSendNamespace(selectedTopic.value, props.namespace, props.topic);
       if (sendNamespace) req.namespace = sendNamespace;
     }
     success.value = await mqSendMessage(props.connectionId, req);
@@ -295,6 +310,7 @@ watch(
               <span v-else>⟳</span>
             </button>
           </div>
+          <div v-if="selectedTopic === null && !topicsLoading" class="form-hint">{{ t("mqAdmin.selectNamespaceToWrite") }}</div>
           <div v-if="!availableTopics.length && !topicsLoading" class="form-hint">{{ t("mqMessages.noTopicsAvailable") }}</div>
           <div v-else class="form-hint">{{ t("mqMessages.topicSearchHint") }}</div>
         </template>
@@ -392,7 +408,7 @@ watch(
 
       <!-- 发送按钮 -->
       <div class="form-actions">
-        <button @click="sendMessage" :disabled="loading || readOnly || !topicName || !messageValue" class="btn-primary">
+        <button @click="sendMessage" :disabled="loading || readOnly || !topicName || !messageValue || selectedTopic === null" class="btn-primary">
           {{ loading ? t("mqMessages.sending") : t("mqMessages.sendMessage") }}
         </button>
       </div>

@@ -6,10 +6,13 @@ vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 it("navigates the current loaded rows including a partial final page without emitting database pagination", async () => {
   const rows = ref(401),
     disabled = ref(false),
-    onReveal = vi.fn(),
+    activeRow = ref(400),
+    onReveal = vi.fn((index: number) => {
+      activeRow.value = index;
+    }),
     onPaginate = vi.fn();
   const host = document.createElement("div");
-  const app = createApp(() => h(LoadedViewPager, { rows: rows.value, stride: 100, disabled: disabled.value, onReveal, onPaginate }));
+  const app = createApp(() => h(LoadedViewPager, { rows: rows.value, stride: 100, activeRow: activeRow.value, disabled: disabled.value, onReveal, onPaginate }));
   app.mount(host);
   try {
     const buttons = host.querySelectorAll("button");

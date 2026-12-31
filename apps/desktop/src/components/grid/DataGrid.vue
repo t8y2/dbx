@@ -4521,10 +4521,18 @@ const loadAllRowsActive = ref(false);
 // Keep the original stride when a discrete-page reload replaces pageLimit
 // with the entire result size. No second copy of the view's rows is retained.
 const loadedViewStride = ref(0);
+const loadedViewRow = ref(0);
+watch(loadAllRowsActive, (active) => {
+  if (!active) {
+    loadedViewStride.value = 0;
+    loadedViewRow.value = 0;
+  }
+});
 const loadedViewPager = ref<InstanceType<typeof LoadedViewPager>>();
 const browsingLoadedView = computed(() => loadAllRowsActive.value && props.context === "table-data" && isDataGridViewTable(props.tableMeta?.tableType) && (props.pageOffset ?? 0) === 0);
 function revealLoadedViewRow(index: number) {
-  if (!browsingLoadedView.value || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
+  if (!browsingLoadedView.value || props.loading || gridPaginationBusy.value || infiniteScrollLoading.value || showTranspose.value || editingCell.value || index < 0 || index >= displayRowCount.value) return;
+  loadedViewRow.value = index;
   selectRow(index);
   scrollGridRowIntoView(index);
 }
@@ -5052,6 +5060,8 @@ function selectAndRevealLastLoadedRow() {
     let rowIndex = displayRowCount.value - 1;
     while (rowIndex >= 0 && !("sourceIndex" in displayRowModel.value.at(rowIndex)!)) rowIndex--;
     if (rowIndex < 0 || !transposeIncludesRow(displayRowModel.value.idAt(rowIndex)!)) return;
+    const revealingLoadedView = browsingLoadedView.value;
+    if (revealingLoadedView) loadedViewRow.value = rowIndex;
     selectRow(rowIndex);
     if (showTranspose.value) {
       transposeRowIndex.value = rowIndex;
@@ -5063,6 +5073,7 @@ function selectAndRevealLastLoadedRow() {
     const expectedRowBottom = (rowIndex + 1) * rowHeight;
     let remainingFrames = 12;
     const revealWhenReady = () => {
+      if (revealingLoadedView && (!browsingLoadedView.value || loadedViewRow.value !== rowIndex)) return;
       const scroller = gridScrollerElement();
       if (scroller) {
         if (useCanvasGridRows.value) scrollCanvasRowIntoView(rowIndex, "end");
@@ -5131,7 +5142,6 @@ function loadAllRowsAndGoToLast() {
   // against those cursors is untested, so ES/Easysearch grids keep the
   // reveal-only shortcut instead of loading everything.
   if (isResultsContext.value && (resolvedDatabaseType.value === "elasticsearch" || resolvedDatabaseType.value === "easysearch")) return;
-  if (!loadAllRowsActive.value) loadedViewStride.value = effectivePageSize.value;
   // A result sitting on a jumped-to page is a discrete window, not a
   // contiguous 0..rows.length prefix: continuing the run from rows.length
   // would splice rows starting at the wrong offset (issue #11940 — jumping
@@ -5151,6 +5161,7 @@ function loadAllRowsAndGoToLast() {
   }
   const segment = nextLoadAllSegment();
   if (!segment) {
+    if (!loadAllRowsActive.value && !sqlLoadAllCapped.value) loadedViewStride.value = effectivePageSize.value;
     loadAllRowsActive.value = !sqlLoadAllCapped.value;
     infiniteScrollAllLoaded = !sqlLoadAllCapped.value;
     selectAndRevealLastLoadedRow();
@@ -5169,6 +5180,7 @@ function loadAllRowsAndGoToLast() {
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
   if (paginationBlocked.value || (reloadFromFirstRow && loadAllWouldDiscardEdits.value)) return;
+  if (!loadAllRowsActive.value) loadedViewStride.value = effectivePageSize.value;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5402,10 +5414,9 @@ function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
   const shortcuts = settingsStore.editorSettings.shortcuts;
   if (browsingLoadedView.value) {
     const direction = isGoToFirstPageShortcut(event, shortcuts) ? "first" : isGoToPreviousPageShortcut(event, shortcuts) ? "previous" : isGoToNextPageShortcut(event, shortcuts) ? "next" : isGoToLastPageShortcut(event, shortcuts) ? "last" : undefined;
-    if (!direction || !loadedViewPager.value) return false;
+    if (!direction || props.loading || infiniteScrollLoading.value || showTranspose.value || editingCell.value || !loadedViewPager.value?.navigate(direction)) return false;
     event.preventDefault();
     event.stopPropagation();
-    loadedViewPager.value.navigate(direction);
     return true;
   }
   if (infiniteScrollEnabled.value) return false;
@@ -13254,6 +13265,30 @@ function scrollGridRowIntoView(rowIndex: number) {
   });
 }
 
+// Both renderers scroll in virtual row coordinates. The bottom may expose
+// only the tail of a short last page, with most of the prior page still visible.
+watch(
+  () => (browsingLoadedView.value ? (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value) : null),
+  (top, previous) => {
+    if (top == null || previous == null || showTranspose.value || !displayRowCount.value) return;
+    const height = gridRowHeight.value;
+    const bottom = top + (gridScrollerElement()?.clientHeight ?? 0);
+    loadedViewRow.value = top > 0 && bottom >= displayRowCount.value * height - 1 ? displayRowCount.value - 1 : Math.max(0, Math.floor(top / height));
+  },
+);
+watch(
+  () => (browsingLoadedView.value ? ([selectionFocus.value, selection.lastClickedRowIndex.value, selectedRowIds.value] as const) : null),
+  (position) => {
+    if (!position) return;
+    const [focus, row, ids] = position;
+    const target = focus?.rowIndex ?? (ids.size ? row : null);
+    if (target != null && target >= 0 && target < displayRowCount.value) loadedViewRow.value = target;
+  },
+);
+watch(localColumnFilters, () => {
+  if (browsingLoadedView.value) loadedViewRow.value = 0;
+});
+
 function selectedTransposeRowIndex(): number | null {
   const position = currentSelectedCellPosition();
   if (position) return position.rowIndex;
@@ -20093,6 +20128,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         ref="loadedViewPager"
         :rows="displayRowCount"
         :stride="loadedViewStride"
+        :active-row="loadedViewRow"
         :disabled="gridPaginationBusy || !!editingCell"
         @reveal="revealLoadedViewRow"
       />

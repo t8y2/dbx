@@ -231,21 +231,17 @@ impl BoundedXlsWorkbook {
                     let ixfe = read_u16_le(data, 4) as usize;
                     let result = &data[6..14];
                     if result[6] == 0xFF && result[7] == 0xFF {
-                        match result[0] {
+                        let special_cell = match result[0] {
                             0 => {
                                 pending_formula_pos = Some((row, col));
+                                None
                             }
-                            1 => {
-                                if on_cell(row, col, &DataRef::Bool(result[2] != 0)).is_break() {
-                                    break;
-                                }
-                            }
-                            2 => {
-                                if on_cell(row, col, &DataRef::Error(biff_cell_error(result[2]))).is_break() {
-                                    break;
-                                }
-                            }
-                            _ => {}
+                            1 => Some(DataRef::Bool(result[2] != 0)),
+                            2 => Some(DataRef::Error(biff_cell_error(result[2]))),
+                            _ => None,
+                        };
+                        if special_cell.as_ref().is_some_and(|cell| on_cell(row, col, cell).is_break()) {
+                            break;
                         }
                     } else {
                         let val = f64::from_le_bytes(result.try_into().unwrap());

@@ -3617,6 +3617,7 @@ export default withEnglishFallback({
     syntaxHint: "Desteklenen sözdizimi: kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Filtreler",
     sourceCache: "Önbellek",
+    searchNextBatch: "Sonraki grubu ara ({count} kapsam kaldı)",
     sourceRemote: "Bağlı veritabanı",
     sourceFile: "Dosya",
     sourcePlugin: "Komut",

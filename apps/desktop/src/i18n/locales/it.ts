@@ -4493,6 +4493,7 @@ export default withEnglishFallback({
     syntaxHint: "Supporta kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Filtri",
     sourceCache: "Cache",
+    searchNextBatch: "Cerca nel prossimo gruppo ({count} ambiti rimasti)",
     sourceRemote: "Database connesso",
     sourceFile: "File",
     sourcePlugin: "Comando",

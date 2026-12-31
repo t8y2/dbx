@@ -4826,6 +4826,7 @@ export default withEnglishFallback({
     syntaxHint: "対応する検索構文: kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "フィルター",
     sourceCache: "キャッシュ",
+    searchNextBatch: "次の範囲を検索（残り {count} 件）",
     sourceRemote: "接続済みデータベース",
     sourceFile: "ファイル",
     sourcePlugin: "コマンド",

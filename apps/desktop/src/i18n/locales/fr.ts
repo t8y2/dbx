@@ -4588,6 +4588,7 @@ export default withEnglishFallback({
     sourceCache: "Cache",
     sourceFile: "Fichier",
     sourcePlugin: "Commande",
+    searchNextBatch: "Rechercher dans le lot suivant ({count} périmètres restants)",
     sourceRemote: "Base de données connectée",
     switchCategory: "Changer de catégorie",
     syntaxHint: "Prend en charge kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",

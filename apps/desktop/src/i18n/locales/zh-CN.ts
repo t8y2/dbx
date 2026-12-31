@@ -4772,6 +4772,7 @@ export default withEnglishFallback({
     syntaxHint: "支持 kind:column、db:analytics、schema:public、comment:用户、file:report、source:remote、category:files",
     filterLabel: "过滤条件",
     sourceCache: "缓存",
+    searchNextBatch: "继续搜索（剩余 {count} 个范围）",
     sourceRemote: "已连接数据库",
     sourceFile: "文件",
     sourcePlugin: "命令",

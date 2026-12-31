@@ -4785,6 +4785,7 @@ export default withEnglishFallback({
     syntaxHint: "รองรับ kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "ตัวกรอง",
     sourceCache: "แคช",
+    searchNextBatch: "ค้นหาชุดถัดไป (เหลือ {count} ขอบเขต)",
     sourceRemote: "ฐานข้อมูลที่เชื่อมต่อแล้ว",
     sourceFile: "ไฟล์",
     sourcePlugin: "คำสั่ง",

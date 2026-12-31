@@ -4850,6 +4850,7 @@ export default {
     syntaxHint: "Supports kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Filters",
     sourceCache: "Cache",
+    searchNextBatch: "Search next batch ({count} scopes left)",
     sourceRemote: "Connected database",
     sourceFile: "File",
     sourcePlugin: "Command",

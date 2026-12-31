@@ -4656,6 +4656,7 @@ export default withEnglishFallback({
     syntaxHint: "Suporta kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Filtros",
     sourceCache: "Cache local",
+    searchNextBatch: "Pesquisar próximo lote ({count} escopos restantes)",
     sourceRemote: "Banco de dados conectado",
     sourceFile: "Arquivo",
     sourcePlugin: "Comando",

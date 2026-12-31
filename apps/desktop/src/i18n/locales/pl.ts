@@ -4013,6 +4013,7 @@ export default withEnglishFallback({
     syntaxHint: "Obsługiwana składnia: kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Filtry",
     sourceCache: "Pamięć podręczna",
+    searchNextBatch: "Przeszukaj następną partię (pozostałe zakresy: {count})",
     sourceRemote: "Połączona baza danych",
     sourceFile: "Plik",
     sourcePlugin: "Polecenie",

@@ -4479,6 +4479,7 @@ export default withEnglishFallback({
     syntaxHint: "支援 kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "篩選器",
     sourceCache: "快取",
+    searchNextBatch: "繼續搜尋（剩餘 {count} 個範圍）",
     sourceRemote: "已連線資料庫",
     sourceFile: "檔案",
     sourcePlugin: "指令",

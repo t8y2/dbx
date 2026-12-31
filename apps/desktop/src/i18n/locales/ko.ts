@@ -4452,6 +4452,7 @@ export default withEnglishFallback({
     syntaxHint: "지원하는 검색 구문: kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "필터",
     sourceCache: "캐시",
+    searchNextBatch: "다음 범위 검색({count}개 남음)",
     sourceRemote: "연결된 데이터베이스",
     sourceFile: "파일",
     sourcePlugin: "명령",

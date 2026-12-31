@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,6 +294,10 @@ func (server *server) listSchemas(visibleSchemas []string) ([]string, error) {
 	return values, nil
 }
 
+func (rows hiveMetadataRows) tableComment(row []any) *string {
+	return optionalString(firstNonEmpty(metadataString(rows.value(row, "REMARKS")), metadataString(rows.value(row, "COMMENT"))))
+}
+
 func (server *server) listTables(schema string, constraints metadataListConstraints) ([]tableInfo, error) {
 	schema = firstNonEmpty(schema, server.config.Database)
 	requestedTypes := hiveTableTypes(constraints.ObjectTypes)
@@ -313,11 +318,11 @@ func (server *server) listTables(schema string, constraints metadataListConstrai
 			values = append(values, tableInfo{
 				Name:      name,
 				TableType: normalizeHiveTableType(metadataString(rows.value(row, "TABLE_TYPE"))),
-				Comment:   optionalString(metadataString(rows.value(row, "REMARKS", "COMMENT"))),
+				Comment:   rows.tableComment(row),
 			})
 		}
 		sort.Slice(values, func(first, second int) bool { return values[first].Name < values[second].Name })
-		return applyMetadataWindow(server.fillTableComments(schema, values), constraints.Offset, constraints.Limit), nil
+		return server.fillTableComments(schema, applyMetadataWindow(values, constraints.Offset, constraints.Limit)), nil
 	}
 	type fallbackQuery struct {
 		operation  string
@@ -371,7 +376,7 @@ func (server *server) listTables(schema string, constraints metadataListConstrai
 		values = append(values, value)
 	}
 	sort.Slice(values, func(first, second int) bool { return values[first].Name < values[second].Name })
-	return applyMetadataWindow(values, constraints.Offset, constraints.Limit), nil
+	return server.fillTableComments(schema, applyMetadataWindow(values, constraints.Offset, constraints.Limit)), nil
 }
 
 // fillTableComments fills table comments that HiveServer2 metadata left empty.
@@ -379,30 +384,36 @@ func (server *server) listTables(schema string, constraints metadataListConstrai
 // comments unless they come from system.tables_v, which carries commentstring.
 // Best effort: any failure keeps the comments that are already known.
 func (server *server) fillTableComments(schema string, tables []tableInfo) []tableInfo {
-	missing := false
+	escape := strings.NewReplacer(`\`, `\\`, "'", "''")
+	var missing []string
 	for _, table := range tables {
 		if table.Comment == nil || strings.TrimSpace(*table.Comment) == "" {
-			missing = true
+			missing = append(missing, "'"+escape.Replace(table.Name)+"'")
+		}
+	}
+	if len(missing) == 0 {
+		return tables
+	}
+	// Limit the lookup to missing names on this page. A schema-wide result
+	// can hit metadataQueryLimit before it reaches any of them.
+	query := "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = '" +
+		escape.Replace(schema) + "' AND table_name "
+	comments := make(map[string]string, len(missing))
+	for names := range slices.Chunk(missing, 500) {
+		filter := "= " + names[0]
+		if len(names) > 1 {
+			filter = "IN (" + strings.Join(names, ", ") + ")"
+		}
+		result, err := server.executeQuery(queryOptions{SQL: query + filter, MaxRows: metadataQueryLimit})
+		if err != nil {
 			break
 		}
-	}
-	if !missing {
-		return tables
-	}
-	statement := "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = '" +
-		strings.ReplaceAll(schema, "'", "''") + "'"
-	result, err := server.executeQuery(queryOptions{SQL: statement, MaxRows: metadataQueryLimit})
-	if err != nil {
-		return tables
-	}
-	comments := make(map[string]string, len(result.Rows))
-	for _, row := range result.Rows {
-		name := firstRowValue(row)
-		comment := rowString(row, 1)
-		if name == "" || comment == "" {
-			continue
+		for _, row := range result.Rows {
+			name, comment := rowString(row, 0), rowString(row, 1)
+			if name != "" && comment != "" {
+				comments[name] = comment
+			}
 		}
-		comments[name] = comment
 	}
 	for index := range tables {
 		if tables[index].Comment != nil && strings.TrimSpace(*tables[index].Comment) != "" {
@@ -696,22 +707,31 @@ func (server *server) getTableComment(schema, table string) (*string, error) {
 	metadataResult, err := server.hiveMetadata(func(ctx context.Context, provider gohive.MetadataProvider) (gohive.MetadataResult, error) {
 		return provider.GetHiveTables(ctx, schema, table, nil)
 	})
-	if err != nil {
-		tables, listErr := server.listTables(schema, metadataListConstraints{Filter: table})
-		if listErr != nil {
-			return nil, fmt.Errorf("HiveServer2 table comment metadata failed (%v); table listing fallback failed: %w", err, listErr)
-		}
-		for _, candidate := range tables {
-			if strings.EqualFold(candidate.Name, table) {
-				return candidate.Comment, nil
+	candidate := tableInfo{Name: table}
+	if err == nil {
+		rows := newHiveMetadataRows(metadataResult)
+		for _, row := range rows.rows {
+			name := metadataString(rows.value(row, "TABLE_NAME"))
+			if strings.EqualFold(name, table) {
+				candidate = tableInfo{Name: name, Comment: rows.tableComment(row)}
+				break
 			}
 		}
-		return nil, nil
 	}
-	rows := newHiveMetadataRows(metadataResult)
-	for _, row := range rows.rows {
-		if strings.EqualFold(metadataString(rows.value(row, "TABLE_NAME")), table) {
-			return optionalString(metadataString(rows.value(row, "REMARKS", "COMMENT"))), nil
+	// Table details know the target name. Query it directly even when
+	// GetTables omits the row or SHOW would stop before reaching it.
+	comment := server.fillTableComments(schema, []tableInfo{candidate})[0].Comment
+	if comment != nil || err == nil {
+		return comment, nil
+	}
+
+	tables, listErr := server.listTables(schema, metadataListConstraints{Filter: table})
+	if listErr != nil {
+		return nil, fmt.Errorf("HiveServer2 table comment metadata failed (%v); table listing fallback failed: %w", err, listErr)
+	}
+	for _, candidate := range tables {
+		if strings.EqualFold(candidate.Name, table) {
+			return candidate.Comment, nil
 		}
 	}
 	return nil, nil

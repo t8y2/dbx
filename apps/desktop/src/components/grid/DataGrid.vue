@@ -5944,6 +5944,7 @@ const resultStatisticsOpen = ref(false);
 const canShowResultStatistics = computed(() => isResultsContext.value && hasResultToolbarActionsSlot.value && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message);
 const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
   if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
+  if (props.context === "table-data" && props.tabId && queryStore.tabs.find((tab) => tab.id === props.tabId)?.tableMetaPending) return undefined;
   const scope = {
     connectionId: props.connectionId,
     database: props.tableMeta.database ?? props.database,

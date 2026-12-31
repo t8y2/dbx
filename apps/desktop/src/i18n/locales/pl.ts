@@ -3556,6 +3556,7 @@ export default withEnglishFallback({
       gbk: "Tekst zdekodowany (GBK)",
     },
     binaryTextPreview: "Wyświetl jako tekst",
+    binaryEditingUtf8: "Trwa edycja tekstu UTF-8; oryginalne bajty można wyświetlić w szczegółach komórki",
     binaryTextPreviewTitle: "Podgląd tekstu binarnego",
     binaryTextPreviewDescription: "Dekoduje bajty szesnastkowe 0x w wybranym kodowaniu. Podgląd jest tylko do odczytu; oryginalna wartość nie ulega zmianie.",
     binaryTextPreviewEncoding: "Zestaw znaków",

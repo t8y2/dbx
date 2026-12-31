@@ -3501,6 +3501,7 @@ export default withEnglishFallback({
       gbk: "Teks terdekode (GBK)",
     },
     binaryTextPreview: "Lihat sebagai teks",
+    binaryEditingUtf8: "Sedang mengedit teks UTF-8, byte asli dapat dilihat di detail sel",
     binaryTextPreviewTitle: "Pratinjau teks biner",
     binaryTextPreviewDescription: "Mendekode secara ketat byte hex 0x dengan charset yang dipilih. Pratinjau hanya-baca; nilai asli tidak diubah.",
     binaryTextPreviewEncoding: "Charset",

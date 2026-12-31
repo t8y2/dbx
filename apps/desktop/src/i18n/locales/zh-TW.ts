@@ -3783,6 +3783,7 @@ export default withEnglishFallback({
       gbk: "文字編碼 (GBK)",
     },
     binaryTextPreview: "以文字檢視",
+    binaryEditingUtf8: "正在編輯 UTF-8 文字，原始位元組可在儲存格詳細資料中查看",
     binaryTextPreviewTitle: "二進位文字預覽",
     binaryTextPreviewDescription: "依所選字元集嚴格解碼 0x 十六進位內容，僅供檢視，不修改原值。",
     binaryTextPreviewEncoding: "字元集",

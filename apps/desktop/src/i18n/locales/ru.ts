@@ -4046,6 +4046,7 @@ export default withEnglishFallback({
       gbk: "Декодированный текст (GBK)",
     },
     binaryTextPreview: "Просмотреть как текст",
+    binaryEditingUtf8: "Редактируется текст UTF-8, исходные байты можно просмотреть в сведениях о ячейке",
     binaryTextPreviewTitle: "Предпросмотр двоичных данных как текста",
     binaryTextPreviewDescription: "Строго декодирует hex-байты 0x с выбранной кодировкой. Предпросмотр только для чтения; исходное значение не изменяется.",
     binaryTextPreviewEncoding: "Кодировка",

@@ -220,6 +220,8 @@ import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
   BinaryCellImportTooLargeError,
+  mysqlInlineBinaryText,
+  encodeMysqlBinaryText,
   MAX_BINARY_CELL_IMPORT_BYTES,
   binaryCellBytesToHexValue,
   binaryCellDisplayText,
@@ -6046,6 +6048,8 @@ function canEditCellItem(item: RowItem | undefined, columnIndex: number): boolea
 }
 
 function cellUsesExpandedEditor(rowId: number | undefined, columnIndex: number): boolean {
+  const active = editingCell.value;
+  if (active?.binaryText?.expanded && active.rowId === rowId && active.col === columnIndex) return true;
   return !!expandedCellEditor.value && expandedCellEditor.value.rowId === rowId && expandedCellEditor.value.col === columnIndex;
 }
 
@@ -6059,6 +6063,10 @@ async function startCellEdit(rowId: number, columnIndex: number, expanded: boole
   if (!started) return false;
   cellEditUsesSelectionStyle.value = initialValue !== undefined;
   editValue.value = initialValue ?? (item ? inlineCellEditorText(item.data[columnIndex] ?? null, columnIndex) : editValue.value);
+  if (item && editingCell.value && initialValue === undefined && !inlineBulkEditActive.value && resolvedDatabaseType.value === "mysql" && binaryDisplayColumns.value[columnIndex]) {
+    const mode = mysqlInlineBinaryText(editValue.value, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex), expanded);
+    if (mode) editingCell.value.binaryText = mode;
+  }
   return true;
 }
 
@@ -6086,7 +6094,8 @@ async function startReadonlyCellTextSelection(rowId: number, columnIndex: number
   if (!(await hydrateLargeValueCell(rowId, columnIndex))) return;
   const item = getRowItem(rowId);
   if (!item) return;
-  const value = cellEditorTextForValue(item.data[columnIndex], columnIndex);
+  const rawText = cellEditorTextForValue(item.data[columnIndex], columnIndex);
+  const value = mysqlInlineBinaryText(rawText, allColumnTypes.value[columnIndex], resolvedDatabaseType.value, formatCellCached(item.data[columnIndex], columnIndex))?.text ?? rawText;
   readonlyTextCell.value = {
     rowId,
     col: columnIndex,
@@ -6207,6 +6216,23 @@ function isIoTDBTimestampColumn(columnIndex: number): boolean {
   return !!iotdbTimestampPrecision(resolvedDatabaseType.value, columnType);
 }
 
+// Only the text control is decoded. All commit paths (including blur and
+// Ctrl+S) still see the canonical bytes and typed 0x prefixes are literal.
+// The grid saves the active cell with its pending edit snapshot on tab switches.
+// Keep the display mode and text on that same cell, including empty drafts.
+const binaryTextDraft = computed(() => editingCell.value?.binaryText);
+const textControlValue = computed({
+  get: () => binaryTextDraft.value?.input ?? editValue.value,
+  set: (value: string) => {
+    const draft = binaryTextDraft.value;
+    if (!draft) {
+      editValue.value = value;
+      return;
+    }
+    if (editingCell.value) editingCell.value.binaryText = { ...draft, input: value };
+    editValue.value = encodeMysqlBinaryText(draft, value);
+  },
+});
 function inlineCellEditorText(value: CellValue, columnIndex: number): string {
   if (usesMongoDocumentGridValues.value) {
     const documentGridText = mongoDocumentGridEditorText(value);
@@ -18800,7 +18826,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           />
                           <textarea
                             v-else-if="cellUsesExpandedEditor(activeTransposeItems.get(cell.recordIndex)?.id, cell.valueIndex)"
-                            v-model="editValue"
+                            v-model="textControlValue"
+                            :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                             data-expanded-cell-editor="true"
                             rows="1"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
@@ -18820,7 +18847,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           />
                           <input
                             v-else
-                            v-model="editValue"
+                            v-model="textControlValue"
+                            :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
                             autocapitalize="off"
                             autocorrect="off"
@@ -19549,7 +19577,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         />
                         <textarea
                           v-else-if="cellUsesExpandedEditor(canvasEditingCell.rowId, canvasEditingCell.actualColIdx)"
-                          v-model="editValue"
+                          v-model="textControlValue"
+                          :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                           data-expanded-cell-editor="true"
                           rows="1"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
@@ -19569,7 +19598,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         />
                         <input
                           v-else
-                          v-model="editValue"
+                          v-model="textControlValue"
+                          :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
                           autocapitalize="off"
                           autocorrect="off"
@@ -19780,7 +19810,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             />
                             <textarea
                               v-else-if="cellUsesExpandedEditor(item.id, col.actualColIdx)"
-                              v-model="editValue"
+                              v-model="textControlValue"
+                              :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                               data-expanded-cell-editor="true"
                               rows="1"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
@@ -19800,7 +19831,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             />
                             <input
                               v-else
-                              v-model="editValue"
+                              v-model="textControlValue"
+                              :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
                               autocapitalize="off"
                               autocorrect="off"

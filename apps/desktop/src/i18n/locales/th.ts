@@ -4223,6 +4223,7 @@ export default withEnglishFallback({
       gbk: "ข้อความที่ถอดรหัสแล้ว (GBK)",
     },
     binaryTextPreview: "ดูเป็นข้อความ",
+    binaryEditingUtf8: "กำลังแก้ไขข้อความ UTF-8 ไบต์ต้นฉบับสามารถดูได้ในรายละเอียดเซลล์",
     binaryTextPreviewTitle: "ตัวอย่างข้อความไบนารี",
     binaryTextPreviewDescription: "ถอดรหัสไบต์ Hex 0x อย่างเคร่งครัดด้วยชุดอักขระที่เลือก ตัวอย่างนี้อ่านอย่างเดียว ค่าต้นฉบับจะไม่เปลี่ยนแปลง",
     binaryTextPreviewEncoding: "ชุดอักขระ",

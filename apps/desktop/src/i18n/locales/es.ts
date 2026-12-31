@@ -3897,6 +3897,7 @@ export default withEnglishFallback({
       gbk: "Texto decodificado (GBK)",
     },
     binaryTextPreview: "Ver como texto",
+    binaryEditingUtf8: "Editando texto UTF-8; los bytes originales se pueden ver en los detalles de la celda",
     binaryTextPreviewTitle: "Vista de texto binaria",
     binaryTextPreviewDescription: "Decodifica de forma estricta los bytes hexadecimales 0x con el juego de caracteres elegido. Solo lectura; el valor original no cambia.",
     binaryTextPreviewEncoding: "Juego de caracteres",

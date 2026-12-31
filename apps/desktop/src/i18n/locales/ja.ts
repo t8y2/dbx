@@ -4037,6 +4037,7 @@ export default withEnglishFallback({
       gbk: "デコード済みテキスト (GBK)",
     },
     binaryTextPreview: "テキストとして表示",
+    binaryEditingUtf8: "UTF-8 テキストを編集中です。元のバイトはセルの詳細で確認できます",
     binaryTextPreviewTitle: "バイナリのテキストプレビュー",
     binaryTextPreviewDescription: "選択した文字コードで 0x の 16 進数バイトを厳密にデコードします。表示専用で、元の値は変更されません。",
     binaryTextPreviewEncoding: "文字コード",

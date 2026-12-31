@@ -3904,6 +3904,7 @@ export default withEnglishFallback({
       gbk: "디코딩된 텍스트 (GBK)",
     },
     binaryTextPreview: "텍스트로 보기",
+    binaryEditingUtf8: "UTF-8 텍스트를 편집 중이며, 원본 바이트는 셀 세부 정보에서 확인할 수 있습니다",
     binaryTextPreviewTitle: "바이너리 텍스트 미리보기",
     binaryTextPreviewDescription: "선택한 문자 집합으로 0x 16진수 바이트를 엄격하게 디코딩합니다. 읽기 전용이며 원본 값은 변경되지 않습니다.",
     binaryTextPreviewEncoding: "문자 집합",

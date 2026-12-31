@@ -3200,6 +3200,7 @@ export default withEnglishFallback({
       gbk: "Dekodlaşdırılmış mətn (GBK)",
     },
     binaryTextPreview: "Mətn kimi bax",
+    binaryEditingUtf8: "UTF-8 mətni redaktə olunur, ilkin baytlar xana təfərrüatlarında görünə bilər",
     binaryTextPreviewTitle: "İkili mətn önizləməsi",
     binaryTextPreviewDescription: "0x onaltılıq baytları seçilmiş simvol dəsti ilə ciddi şəkildə dekodlaşdırır. Yalnız baxış üçündür; ilkin dəyər dəyişmir.",
     binaryTextPreviewEncoding: "Simvol dəsti",

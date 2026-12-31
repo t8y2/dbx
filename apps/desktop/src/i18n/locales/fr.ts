@@ -3844,6 +3844,7 @@ export default withEnglishFallback({
       gbk: "Texte décodé (GBK)",
     },
     binaryTextPreview: "Afficher comme texte",
+    binaryEditingUtf8: "Édition du texte UTF-8 en cours, les octets d'origine sont consultables dans les détails de la cellule",
     binaryTextPreviewTitle: "Aperçu texte du binaire",
     binaryTextPreviewDescription: "Décode strictement les octets hexadécimaux 0x avec le jeu de caractères sélectionné. Aperçu en lecture seule ; la valeur d'origine n'est pas modifiée.",
     binaryTextPreviewEncoding: "Jeu de caractères",

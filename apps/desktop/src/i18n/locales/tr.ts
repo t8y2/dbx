@@ -3193,6 +3193,7 @@ export default withEnglishFallback({
       gbk: "Çözülmüş metin (GBK)",
     },
     binaryTextPreview: "Metin olarak görüntüle",
+    binaryEditingUtf8: "UTF-8 metni düzenleniyor, orijinal baytlar hücre ayrıntılarında görüntülenebilir",
     binaryTextPreviewTitle: "İkili metin önizlemesi",
     binaryTextPreviewDescription: "0x onaltılık baytları seçilen karakter kümesiyle katı biçimde çözer. Salt okunur; özgün değer değişmez.",
     binaryTextPreviewEncoding: "Karakter kümesi",

@@ -3622,6 +3622,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
 }
 
 function resetAllDefaults() {
+  editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
   historyRetention.reset();
   mcpHistoryRetention.reset();
   // Same contract as resetDefaultsForTab: a full reset also exits any

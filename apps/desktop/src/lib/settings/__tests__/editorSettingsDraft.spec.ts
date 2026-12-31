@@ -730,3 +730,12 @@ it("tracks sidebar hover drafts and normalizes delay before applying", () => {
   expect(editorSettingsPatchFromDraft(changed, base)).toEqual({ sidebarHoverEnabled: false, sidebarHoverDelay: 750 });
   expect(editorSettingsPatchFromDraft({ ...base, sidebarHoverDelay: 9999 }, base)).toEqual({ sidebarHoverDelay: 2000 });
 });
+
+it("compares main window titles using the persisted normalization and limits", () => {
+  const base = editorSettingsDraftFromSettings(makeSettings({ mainWindowTitle: "My title" }));
+  const draft = { ...base, mainWindowTitle: "  My\ntitle  " };
+  expect(editorSettingsDraftChanged(draft, base)).toBe(false);
+  expect(editorSettingsPatchFromDraft(draft, base)).toEqual({});
+  expect(editorSettingsPatchFromDraft({ ...draft, mainWindowTitle: "  Other\twindow " }, base)).toEqual({ mainWindowTitle: "Other window" });
+  expect(editorSettingsPatchFromDraft({ ...draft, mainWindowTitle: "   " }, base)).toEqual({ mainWindowTitle: "" });
+});

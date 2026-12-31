@@ -1,3 +1,4 @@
+import { normalizeMainWindowTitle } from "./mainWindowTitle";
 import { normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
@@ -283,6 +284,7 @@ export function normalizeCompletionAutoActivationDelayDraft(value: unknown): num
 }
 
 function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unknown {
+  if (key === "mainWindowTitle") return normalizeMainWindowTitle(value);
   if (key === "sidebarHoverDelay") return normalizeSidebarHoverDelay(value);
   if (key === "hoverTooltipDelayMs") return normalizeHoverTooltipDelayMs(value);
   if (key === "completionAutoActivationDelayMs") return normalizeCompletionAutoActivationDelayDraft(value);

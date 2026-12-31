@@ -9,7 +9,9 @@ vi.mock("@/lib/backend/api", () => ({
   checkConnectionHealth: async () => undefined,
   deleteSchemaCachePrefix: async () => undefined,
   listInstalledAgents: async () => [],
+  listDatabases: async (id: string) => (id === "thin-only" ? [{ name: "" }] : [{ name: "" }, { name: "APP" }]),
   listSchemaInfos: async (id: string) => {
+    if (id.startsWith("thin-")) return [];
     if (id === "gbase-single" || id === "gbase-system") return [{ name: "gbasedbt" }];
     if (id === "gbase-multi") return [{ name: "gbasedbt" }, { name: "app" }];
     return [
@@ -89,4 +91,18 @@ it.each([
   const schemas = node.children!.filter((child) => child.type === "schema");
   if (expected === "schema") expect(schemas).toContainEqual(expect.objectContaining({ database: "iceberg", schema: "public" }));
   else expect(schemas).toHaveLength(0);
+});
+
+it.each(["thin-only", "thin-mixed"])("Phoenix Thin默认库保留空标识并可展开表分组 %s", async (id) => {
+  setActivePinia(createPinia());
+  const store = useConnectionStore();
+  store.connections = [{ id, name: id, db_type: "jdbc", connection_string: "jdbc:phoenix:thin:url=http://example.test" } as ConnectionConfig];
+  store.connectedIds.add(id);
+  store.treeNodes = [{ id, label: id, type: "connection", connectionId: id, isExpanded: true, children: [] }];
+  await store.loadDatabases(id);
+  const databases = store.treeNodes[0]!.children!.filter((child) => child.type === "database");
+  expect(databases.map((node) => node.database)).toEqual(id === "thin-only" ? [""] : ["", "APP"]);
+  expect(databases[0]!.label).toBe("tree.defaultDatabase");
+  await store.loadTreeNodeChildren(databases[0]!);
+  expect(databases[0]!.children).toContainEqual(expect.objectContaining({ type: "group-tables", database: "" }));
 });

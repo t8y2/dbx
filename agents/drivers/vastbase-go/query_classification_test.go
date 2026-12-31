@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -22,6 +23,30 @@ func queryClassificationCases() []struct {
 		{"select", "SELECT 1", true},
 		{"with", "WITH sample AS (SELECT 1) SELECT * FROM sample", true},
 		{"with_dml_existing_route", "WITH sample AS (SELECT 1) UPDATE rows SET id = 1", true},
+		{"with_update_from", "WITH src AS (SELECT id FROM reference) UPDATE rows SET id=src.id FROM src", false},
+		{"multi_nested_cte_update_from", "WITH RECURSIVE a(id) AS (SELECT f((1))), b AS MATERIALIZED (SELECT * FROM a) UPDATE t SET name = b.id FROM b", false},
+		{"quoted_cte_update_from", "WITH \"src\" AS (SELECT 'RETURNING' AS name) UPDATE \"Dest\" SET name = $$ FROM RETURNING $$ FROM \"src\"", false},
+		{"comments_cte_update_from", "-- header\nWITH src AS (SELECT 1) /* RETURNING */ UPDATE rows SET id=42 FROM src -- RETURNING id", false},
+		{"nested_cte_dependency", "WITH src AS (WITH x AS (SELECT 1) SELECT * FROM x) UPDATE rows SET id=42 FROM src", false},
+		{"cte_inner_returning", "WITH src AS (DELETE FROM other RETURNING id) UPDATE rows SET id=src.id FROM src", false},
+		{"cte_returning_rows", "WITH src AS (SELECT 1) UPDATE rows SET id = src.id FROM src RETURNING rows.id", true},
+		{"cte_update_in_body", "WITH src AS (UPDATE rows SET id=42 FROM t RETURNING id) SELECT * FROM src", true},
+		{"cte_select_for_update", "WITH src AS (SELECT 1) SELECT * FROM src FOR UPDATE", true},
+		{"cte_nested_from_only", "WITH src AS (SELECT 1) UPDATE rows SET id = (SELECT id FROM src)", true},
+		{"cte_fake_from", "WITH src AS (SELECT 1) UPDATE rows SET name=' FROM src ' /* FROM src */", true},
+		{"cte_semicolon_in_literal", "WITH src AS (SELECT 1) UPDATE rows SET note='a;b' FROM src", false},
+		{"cte_delimiters_in_quoted_identifier", "WITH \"s;#[\" AS (SELECT 1) UPDATE rows SET id=42 FROM \"s;#[\"", false},
+		{"cte_delimiters_in_dollar_quote", "WITH src AS (SELECT 1) UPDATE rows SET note=$v$;#[ RETURNING $v$ FROM src", false},
+		{"cte_delimiters_in_comments", "WITH src AS (SELECT 1) /* ;#[ */ UPDATE rows SET id=42 FROM src -- ;#[]", false},
+		{"cte_semicolon_in_literal_with_returning", "WITH src AS (SELECT 1) UPDATE rows SET note='a;b' FROM src RETURNING id", true},
+		{"cte_ambiguous_quote_escape", "WITH src AS (SELECT 1) UPDATE rows SET id=1 FROM src WHERE note='\\' RETURNING id", true},
+		{"cte_single_terminated_statement", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src; -- done", false},
+		{"cte_unambiguous_backslash_in_literal", "WITH src AS (SELECT 1) UPDATE rows SET path='a\\b' FROM src", false},
+		{"cte_mixed_statements", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src; SELECT 1", true},
+		{"cte_incomplete", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM (SELECT 1", true},
+		{"cte_ambiguous_comment", "WITH src AS (SELECT 1) UPDATE rows SET id=42 FROM src /* outer /* inner */ RETURNING */", true},
+		{"cte_array_returning", "WITH src AS (SELECT 1) UPDATE t SET x=ARRAY[1] FROM src RETURNING x", true},
+		{"cte_ambiguous_operator", "WITH src AS (SELECT 1) UPDATE rows SET info=foo #>> '{bar}' FROM src RETURNING id", true},
 		{"show", "SHOW search_path", true},
 		{"explain", "EXPLAIN SELECT 1", true},
 		{"mixed_case", "sElEcT 1", true},
@@ -197,6 +222,7 @@ func TestCommentedQueryErrorsPropagate(test *testing.T) {
 }
 
 type queryRoutingDriver struct {
+	result     driver.Result
 	queries    []string
 	executions []string
 	values     []int64
@@ -231,6 +257,9 @@ func (conn *queryRoutingConn) QueryContext(ctx context.Context, sqlText string, 
 
 func (conn *queryRoutingConn) ExecContext(_ context.Context, sqlText string, _ []driver.NamedValue) (driver.Result, error) {
 	conn.testDriver.executions = append(conn.testDriver.executions, sqlText)
+	if conn.testDriver.result != nil {
+		return conn.testDriver.result, conn.testDriver.err
+	}
 	return driver.RowsAffected(7), conn.testDriver.err
 }
 
@@ -244,4 +273,50 @@ func newQueryRoutingServer(test *testing.T, testDriver *queryRoutingDriver) *ser
 		_ = server.db.Close()
 	})
 	return server
+}
+
+func TestUpdateFromCounts(t *testing.T) {
+	const update = "UPDATE orders a SET price = b.price FROM items b WHERE a.id = b.id"
+	for _, c := range []struct {
+		result   driver.Result
+		count    int64
+		warnings int
+	}{
+		{driver.RowsAffected(0), 0, 1}, {driver.RowsAffected(3), 3, 0},
+		{driver.ResultNoRows, 0, 1}, {driver.RowsAffected(-1), 0, 1},
+	} {
+		d := &queryRoutingDriver{result: c.result}
+		s := newQueryRoutingServer(t, d)
+		p, err := s.executeQueryPage(queryOptions{SQL: update}, 10)
+		if err != nil || p.AffectedRows != c.count || len(p.Messages) != c.warnings {
+			t.Fatalf("unexpected page: %+v %v", p, err)
+		}
+		statements, _ := json.Marshal([]string{update, update})
+		b, err := s.executeBatch(map[string]json.RawMessage{"statements": statements})
+		if err != nil || b.AffectedRows != 2*c.count || len(b.Messages) != c.warnings {
+			t.Fatalf("unexpected batch: %+v %v", b, err)
+		}
+		if len(d.executions) != 3 || len(d.queries) != 0 {
+			t.Fatalf("unexpected replay: %+v", d)
+		}
+	}
+}
+
+func TestUpdateFromZeroRowsWithSemicolonInLiteral(t *testing.T) {
+	d := &queryRoutingDriver{result: driver.RowsAffected(0)}
+	s := newQueryRoutingServer(t, d)
+	sqlText := "UPDATE orders SET note='a;b' FROM items WHERE orders.id=items.id"
+	page, err := s.executeQueryPage(queryOptions{SQL: sqlText}, 10)
+	if err != nil || page.AffectedRows != 0 || len(page.Messages) != 1 || len(d.executions) != 1 {
+		t.Fatalf("expected a single update and a warning for the zero count: %+v %v", page, err)
+	}
+}
+
+func TestOrdinaryUpdateZeroRows(t *testing.T) {
+	d := &queryRoutingDriver{result: driver.RowsAffected(0)}
+	s := newQueryRoutingServer(t, d)
+	p, err := s.executeQueryPage(queryOptions{SQL: "UPDATE orders SET price = 0 WHERE false"}, 10)
+	if err != nil || p.AffectedRows != 0 || len(p.Messages) != 0 || len(d.executions) != 1 {
+		t.Fatalf("unexpected zero-row update: %+v %v", p, err)
+	}
 }

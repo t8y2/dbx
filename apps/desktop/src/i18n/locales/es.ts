@@ -3222,6 +3222,8 @@ export default withEnglishFallback({
     clearSelection: "Limpiar selección",
     export: "Exportar",
     exportDatabase: "Exportar a base de datos",
+    exportDatabaseMappingInvalid: "Los nombres de destino deben ser únicos y no estar vacíos.",
+    exportDatabaseMappingScope: "Asigne columnas a una tabla MySQL existente o creada a partir del resultado, sin copiar la estructura original.",
     exportDatabasePreview: "Vista previa de ejecución",
     exportDatabaseConfirmTitle: "Confirmar transferencia",
     exportDatabaseConfirmDescription: "Revise el destino y las operaciones. Al confirmar, se empezará a escribir en la base de datos de destino.",

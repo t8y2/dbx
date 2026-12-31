@@ -3650,6 +3650,8 @@ export default {
     clearSelection: "Clear Selection",
     export: "Export",
     exportDatabase: "Export to Database",
+    exportDatabaseMappingInvalid: "Target column names must be nonempty and unique.",
+    exportDatabaseMappingScope: "Map columns to an existing MySQL table or one created from query results, not a copy of the source schema.",
     exportDatabasePreview: "Execution preview",
     exportDatabaseConfirmTitle: "Confirm transfer",
     exportDatabaseConfirmDescription: "Review the destination and operations. Confirming will start writing to the target database.",

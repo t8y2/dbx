@@ -3486,6 +3486,8 @@ export default withEnglishFallback({
     clearSelection: "ล้างการเลือก",
     export: "ส่งออก",
     exportDatabase: "ส่งออกไปยังฐานข้อมูล",
+    exportDatabaseMappingInvalid: "ชื่อคอลัมน์ปลายทางต้องไม่ซ้ำและไม่ว่าง",
+    exportDatabaseMappingScope: "ใช้ตาราง MySQL ที่มีอยู่หรือสร้างจากผลคิวรีโดยไม่คัดลอกโครงสร้างต้นทาง",
     exportDatabasePreview: "ตัวอย่างการเรียกใช้",
     exportDatabaseConfirmTitle: "ยืนยันการโอน",
     exportDatabaseConfirmDescription: "ตรวจสอบปลายทางและการดำเนินการ การยืนยันจะเริ่มเขียนไปยังฐานข้อมูลเป้าหมาย",

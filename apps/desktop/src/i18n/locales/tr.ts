@@ -2506,6 +2506,8 @@ export default withEnglishFallback({
     clearSelection: "Seçimi Temizle",
     export: "Dışa Aktar",
     exportDatabase: "Veritabanına aktar",
+    exportDatabaseMappingInvalid: "Hedef sütun adları boş veya yinelenen değerler olamaz.",
+    exportDatabaseMappingScope: "Kaynak yapıyı kopyalamadan mevcut veya sorgu sonucundan oluşturulan bir MySQL tablosu kullanın.",
     exportDatabasePreview: "İşlem önizlemesi",
     exportDatabaseConfirmTitle: "Aktarımı onayla",
     exportDatabaseConfirmDescription: "Hedefi ve işlemleri kontrol edin. Onaylandığında hedef veritabanına yazma işlemi başlayacaktır.",

@@ -3380,6 +3380,8 @@ export default withEnglishFallback({
     clearSelection: "選択をクリア",
     export: "エクスポート",
     exportDatabase: "データベースにエクスポート",
+    exportDatabaseMappingInvalid: "対象列名は空欄や重複にできません。",
+    exportDatabaseMappingScope: "列の対応付けには既存のMySQLテーブルまたはクエリ結果から作成したテーブルを使用します。元の構造のコピーには使えません。",
     exportDatabasePreview: "実行プレビュー",
     exportDatabaseConfirmTitle: "転送の確認",
     exportDatabaseConfirmDescription: "転送先と操作を確認してください。確定すると転送先データベースへの書き込みが始まります。",

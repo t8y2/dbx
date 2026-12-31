@@ -190,7 +190,8 @@ fn build_update_preview(
         let Some(column) = assignment_target_column(&assignment.target) else {
             return Err(unsupported("UPDATE assignment target is not a single column"));
         };
-        if is_default_keyword(&assignment.value) {
+        // ClickHouse UPDATE takes a regular expression, where DEFAULT can name a column.
+        if dialect_key != "clickhouse" && is_default_keyword(&assignment.value) {
             return Err(reject_default_values());
         }
         let column_name = column.value.clone();
@@ -621,6 +622,14 @@ mod tests {
         assert_eq!(result.sql, "SELECT *, DEFAULT(b) AS `a (new)` FROM t WHERE id = 1");
         let result = preview("INSERT INTO t (a) VALUES ('DEFAULT')", "mysql").unwrap();
         assert_eq!(result.sql, "SELECT 'DEFAULT' AS `a`");
+    }
+
+    #[test]
+    fn clickhouse_update_previews_unquoted_default_column() {
+        let result = preview("UPDATE t SET a = default WHERE id = 1", "clickhouse").unwrap();
+        assert_eq!(result.sql, "SELECT *, default AS \"a (new)\" FROM t WHERE id = 1");
+        let error = preview("INSERT INTO t (a) VALUES (DEFAULT)", "clickhouse").unwrap_err();
+        assert_eq!(error, "Preview is not supported: DEFAULT cannot be evaluated in a SELECT");
     }
 
     #[test]

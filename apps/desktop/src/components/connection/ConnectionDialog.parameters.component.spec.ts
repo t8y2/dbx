@@ -91,6 +91,59 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function openRocketMqDialog(extra: Record<string, string | boolean>) {
+  const editConfig: ConnectionConfig = {
+    ...config,
+    db_type: "mq",
+    driver_profile: "rocketmq",
+    driver_label: "Apache RocketMQ",
+    external_config: { systemKind: "rocketmq", adminUrl: "", auth: { kind: "none" }, extra },
+  };
+  mocks.connection.getConfig.mockReturnValue(editConfig);
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.createElement("div"));
+  const field = () => document.querySelector<HTMLInputElement>(`input[placeholder="${en.connection.rocketmqNamesrvAddrPlaceholder}"]`)!;
+  await vi.waitFor(() => expect(document.querySelector("[role=dialog]")).not.toBeNull());
+  const test = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.connection.test)!;
+  const save = Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === en.connection.save)!;
+  return { field, test, save };
+}
+
+it("only blocks an invalid proxy NameServer while Remoting management is enabled", async () => {
+  const { field, test, save } = await openRocketMqDialog({ connectionMode: "proxy", proxyEndpoint: "proxy.example:8081", namesrvAddr: "bad:0", managementEnabled: false });
+  const label = Array.from(document.querySelectorAll("label")).find((item) => item.textContent?.trim() === en.connection.rocketmqManagementEnabled)!;
+  const management = label.parentElement!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(field()).toBeNull();
+  expect(test.disabled || save.disabled).toBe(false);
+  management.click();
+  await vi.waitFor(() => expect(field()?.getAttribute("aria-invalid")).toBe("true"));
+  expect(test.disabled && save.disabled).toBe(true);
+  management.click();
+  await vi.waitFor(() => expect(field()).toBeNull());
+  expect(test.disabled || save.disabled).toBe(false);
+});
+
+it("identifies the bad NameServer entry without repeating its content and re-enables testing after correction", async () => {
+  const { field, test, save } = await openRocketMqDialog({ namesrvAddr: "first.example:9876" });
+  await vi.waitFor(() => expect(field()?.value).toBe("first.example:9876"));
+  const enter = (value: string) => {
+    field().value = value;
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  enter("first.example:9876；second.example:0");
+  await vi.waitFor(() => expect(test.disabled).toBe(true));
+  expect(save.disabled).toBe(true);
+  const message = document.getElementById(field().getAttribute("aria-describedby")!)!;
+  expect(message.textContent).toContain("Address 2");
+  expect(message.textContent).not.toContain("second.example");
+  enter("first.example:9876；[::1]:9876");
+  await vi.waitFor(() => expect(test.disabled).toBe(false));
+  expect(field().getAttribute("aria-invalid")).not.toBe("true");
+  expect(save.disabled).toBe(false);
+  expect(message.isConnected).toBe(false);
+});
+
 it("opens the parameter editor on the charset row when requested for an existing connection and returns to the dialog on cancel", async () => {
   mocks.connection.getConfig.mockReturnValue(config);
   const open = ref(true);

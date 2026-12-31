@@ -8,6 +8,7 @@ import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { DataGridJsonDocumentEditor } from "@/lib/dataGrid/insertJsonDocument";
+import { mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue } from "@/lib/mongo/mongoDocumentValues";
 import DocumentBrowser from "../DocumentBrowser.vue";
 
 vi.mock("@/components/grid/DataGrid.vue", () => ({
@@ -185,4 +186,22 @@ it("submits only the opened document and lets Add another continue across its ow
   await adding.submit('{"value":1}');
   await adding.submit('{"value":2}');
   expect(insert).toHaveBeenCalledTimes(2);
+});
+
+it("distinguishes browser date literals from BSON strings using the matching typed document", async () => {
+  const iso = "2026-09-24T02:00:00.000Z";
+  const text = `ISODate("${iso}")`;
+  const documents = [{ _id: "a", at: text, note: text }];
+  const extended_documents = [{ _id: "a", at: { $date: { $numberLong: String(Date.parse(iso)) } }, note: text }];
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents, extended_documents, total: 1 });
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { gridResult: { rows: string[][] } } };
+  const [, at, note] = setupState.gridResult.rows[0]!;
+  expect(mongoDocumentGridDisplayText(at)).toBe(iso);
+  expect(mongoDocumentGridDisplayText(at, { kind: "datetime", unit: "auto", pattern: "YYYY-MM-DD HH:mm:ss", timezone: "Asia/Shanghai" })).toBe("2026-09-24 10:00:00");
+  expect(mongoDocumentGridEditorText(at)).toBe(text);
+  expect(mongoDocumentGridClipboardText(at)).toBe(text);
+  expect(mongoDocumentGridExternalValue(at!)).toBe(text);
+  expect(note).toBe(text);
+  expect(mongoDocumentGridDisplayText(note)).toBeUndefined();
 });

@@ -8,6 +8,8 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import QueryResultTransferDialog from "../QueryResultTransferDialog.vue";
 
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/components/connection/ConnectionTreeSelect.vue", () => ({
   default: { emits: ["update:modelValue"], template: "<button data-target @click=\"$emit('update:modelValue', 'dst')\">target</button>" },
 }));
@@ -24,7 +26,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   executeInTransaction: vi.fn(),
 }));
 
-it.each(["success", "failure", "cancel", "small"])("writes a large existing MySQL target in a single transaction: %s", async (scenario) => {
+it.each(["success", "failure", "cancel", "small", "rolledBack", "unknown", "commitError", "rollbackError", "ended"])("writes a large existing MySQL target in a single transaction: %s", async (scenario) => {
   vi.clearAllMocks();
   const pinia = createPinia();
   const connections = useConnectionStore(pinia);
@@ -37,9 +39,18 @@ it.each(["success", "failure", "cancel", "small"])("writes a large existing MySQ
   vi.mocked(api.beginManualTransaction).mockResolvedValue("destination-session");
   vi.mocked(api.commitManualTransaction).mockResolvedValue(ok);
   vi.mocked(api.rollbackManualTransaction).mockResolvedValue(ok);
+  const rolledBack = "Statement 1 failed: duplicate key. The manual transaction was rolled back.";
+  const discarded = "Statement 1 failed: connection lost. The manual transaction session was discarded; rollback could not be confirmed.";
+  const commitError = "COMMIT failed: lost connection";
+  if (scenario === "commitError") vi.mocked(api.commitManualTransaction).mockRejectedValueOnce(new Error(commitError));
+  if (scenario === "rollbackError") vi.mocked(api.rollbackManualTransaction).mockRejectedValueOnce(new Error("ROLLBACK failed"));
   const execute = vi.mocked(api.executeInManualTransaction);
   execute.mockImplementation(async () => {
     if (execute.mock.calls.length === 3) {
+      if (scenario === "rolledBack") throw new Error(rolledBack);
+      if (scenario === "unknown") throw new Error(discarded);
+      if (scenario === "ended") return [{ ...ok, execution_error: true, manual_transaction_session_ended: true }];
+      if (scenario === "rollbackError") throw new Error("IPC failed");
       if (scenario === "failure") return [{ ...ok, execution_error: true }];
       if (scenario === "cancel") button(i18n.global.t("transfer.cancel")).click();
     }
@@ -66,6 +77,21 @@ it.each(["success", "failure", "cancel", "small"])("writes a large existing MySQ
   button(i18n.global.t("transfer.start")).click();
   await nextTick();
   document.querySelector<HTMLButtonElement>('[data-testid="transfer-confirm"]')!.click();
+  if (["rolledBack", "unknown", "ended", "commitError", "rollbackError"].includes(scenario)) {
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+    const message = toast.mock.calls[0]![0];
+    if (scenario === "rollbackError") {
+      expect(message).toContain("IPC failed");
+      expect(message).toContain("ROLLBACK failed");
+    } else if (scenario !== "ended") {
+      expect(message).toBe(scenario === "commitError" ? commitError : scenario === "rolledBack" ? rolledBack : discarded);
+    }
+    expect(api.rollbackManualTransaction).toHaveBeenCalledTimes(scenario === "rollbackError" ? 1 : 0);
+    expect(api.commitManualTransaction).toHaveBeenCalledTimes(scenario === "commitError" ? 1 : 0);
+    expect(execute).toHaveBeenCalledTimes(scenario === "commitError" ? 1 + Math.ceil(rows.length / 200) : 3);
+    expect(api.executeInTransaction).not.toHaveBeenCalled();
+    return;
+  }
   if (scenario === "small") {
     await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
     expect(api.beginManualTransaction).not.toHaveBeenCalled();

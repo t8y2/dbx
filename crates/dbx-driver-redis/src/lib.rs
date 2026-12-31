@@ -13240,6 +13240,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redis_memory_usage_only_accepts_a_single_binary_key() {
+        let mut con = FakeRedisConnection::new(vec![RedisRawValue::Int(4096), RedisRawValue::Nil]);
+        let result = super::execute_command(&mut con, r#"memory USAGE "a\x00 b""#, false).await.unwrap();
+        assert_eq!(result.safety, RedisCommandSafety::Allowed);
+        assert_eq!(result.value, 4096);
+        assert_eq!(con.commands, ["*3\r\n$6\r\nMEMORY\r\n$5\r\nUSAGE\r\n$4\r\na\0 b\r\n"]);
+        let expired = super::execute_command(&mut con, "MEMORY uSaGe expired", false).await.unwrap();
+        assert!(expired.value.is_null());
+    }
+
+    #[tokio::test]
+    async fn redis_memory_usage_keeps_other_subcommands_and_sample_overrides_blocked() {
+        let mut con = FakeRedisConnection::new(Vec::new());
+        assert_eq!(classify_command("MEMORY"), RedisCommandSafety::Blocked);
+        for command in [
+            "MEMORY",
+            "MEMORY STATS",
+            "MEMORY PURGE",
+            "MEMORY USAGE",
+            "MEMORY USAGE key SAMPLES 0",
+            "MEMORY USAGE key extra",
+            "MEMORY USAGE key\nFLUSHDB",
+            "CLIENT LIST",
+        ] {
+            assert!(super::execute_command(&mut con, command, false).await.is_err(), "{command}");
+        }
+        assert!(con.commands.is_empty());
+    }
+
+    #[tokio::test]
     async fn raw_command_execution_fails_closed_before_sending_invalid_or_unknown_commands() {
         let mut con = FakeRedisConnection::new(Vec::new());
 

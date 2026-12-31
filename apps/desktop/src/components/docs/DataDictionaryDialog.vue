@@ -74,6 +74,7 @@ const overwrite = ref(true);
 const continueOnError = ref(true);
 const outputPath = ref("");
 const outputFormat = ref<DictionaryExportFormat>("pdf");
+const supportedFormats = Object.entries(DICTIONARY_EXPORT_FORMATS).filter(([key]) => key !== "chm" || isTauriRuntime());
 const previewUrl = ref("");
 let generation = 0;
 
@@ -354,7 +355,7 @@ async function exportDictionary(): Promise<void> {
       labels: labels(),
       connection: connection.value,
       html:
-        format === "html"
+        format === "html" || format === "chm"
           ? {
               lang: locale.value,
               backToContents: t("dataDictionary.contentsHeading"),
@@ -419,6 +420,7 @@ async function loadProfile(): Promise<void> {
     if (!text) return;
     const parsed: unknown = JSON.parse(text);
     if (!isDictionaryProfile(parsed)) throw new Error(t("dataDictionary.profileInvalid"));
+    if (parsed.format === "chm" && !isTauriRuntime()) throw new Error(t("dataDictionary.profileInvalid"));
     layout.value = parsed.layout;
     appendTimestamp.value = parsed.appendTimestamp;
     overwrite.value = parsed.overwrite;
@@ -649,7 +651,7 @@ onBeforeUnmount(() => {
             <Select v-model="outputFormat" @update:model-value="outputPath = withDictionaryFileFormat(outputPath, outputFormat)">
               <SelectTrigger :aria-label="t('grid.exportFormat')"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="(format, extension) in DICTIONARY_EXPORT_FORMATS" :key="extension" :value="extension">{{ format.label }}</SelectItem>
+                <SelectItem v-for="[extension, format] in supportedFormats" :key="extension" :value="extension">{{ format.label }}</SelectItem>
               </SelectContent>
             </Select>
           </label>

@@ -5,6 +5,9 @@ import * as api from "@/lib/backend/api";
 import { renderDataDictionaryPdf } from "@/lib/docs/renderDataDictionaryPdf";
 import { saveDataDictionaryFile } from "@/lib/docs/saveDataDictionaryFile";
 
+const compile = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: compile }));
+
 vi.mock("@/lib/backend/api", () => ({
   collectDocsSnapshotForExport: vi.fn(),
   loadDocsAnnotations: vi.fn(),
@@ -211,6 +214,24 @@ describe("dictionary file formats", () => {
   beforeEach(() => {
     vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(snapshot("shop", ["a"]) as never);
     vi.mocked(saveDataDictionaryFile).mockImplementation(async (path) => path);
+  });
+
+  it("compiles the HTML catalog and writes only its CHM bytes", async () => {
+    const input = { ...formatRequest("html"), format: "chm" as const, outputPath: "/tmp/test.chm" };
+    const archive = new TextEncoder().encode("ITSFtest");
+    compile.mockResolvedValueOnce(archive.buffer);
+    expect(startDataDictionaryExport(input)).toBe(true);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalled());
+    expect(compile).toHaveBeenCalledWith("compile_dictionary_chm", { html: expect.stringContaining("Store dictionary") });
+    expect(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]).toEqual(archive);
+  });
+
+  it("does not write disguised HTML if the CHM compiler is unavailable", async () => {
+    const input = { ...formatRequest("html"), format: "chm" as const, outputPath: "/tmp/test.chm" };
+    compile.mockRejectedValueOnce(new Error("Install chmcmd"));
+    expect(startDataDictionaryExport(input)).toBe(true);
+    await vi.waitFor(() => expect(input.onFailure).toHaveBeenCalled());
+    expect(saveDataDictionaryFile).not.toHaveBeenCalled();
   });
 
   it("does not read the catalog or write a file when HTML labels are missing", async () => {

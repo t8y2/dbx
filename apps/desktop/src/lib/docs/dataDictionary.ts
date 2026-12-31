@@ -14,6 +14,7 @@ export const DICTIONARY_EXPORT_FORMATS = {
   docx: { label: "Word (.docx)", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
   md: { label: "Markdown", mimeType: "text/markdown;charset=utf-8" },
   xlsx: { label: "Excel (.xlsx)", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+  chm: { label: "CHM (.chm · chmcmd)", mimeType: "application/vnd.ms-htmlhelp" },
   html: { label: "HTML (.html)", mimeType: "text/html;charset=utf-8" },
 } as const;
 export type DictionaryExportFormat = keyof typeof DICTIONARY_EXPORT_FORMATS;

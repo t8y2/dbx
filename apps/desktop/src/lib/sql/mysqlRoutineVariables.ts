@@ -63,7 +63,19 @@ function visibleRoutineVariables(sql: string, cursor: number, hoveredName?: stri
     const token = tokens[tokens.length - 1];
     const previous = tokens[tokens.length - 2];
     if (token?.span.end !== beforeCursor.length || identifier(token)?.toLowerCase() !== hoveredName) return undefined;
-    if (previous && [".", "@", "from", "join", "update", "into", "table", "call", "as", "declare", "procedure", "function"].includes(previous.normalized)) return undefined;
+    if (previous && [".", "@", "from", "join", "update", "table", "call", "as", "declare", "procedure", "function"].includes(previous.normalized)) return undefined;
+    // 当前语句中，SELECT / FETCH INTO 写入变量，INSERT INTO 后跟的是表和目标列。
+    let start = tokens.length - 2;
+    while (start >= 0 && tokens[start]?.text !== ";") start -= 1;
+    const words = tokens
+      .slice(start + 1, -1)
+      .filter((item) => item.depth === 0 && item.kind === "word")
+      .map((item) => item.normalized);
+    if (previous?.normalized === "into" && !words.includes("select") && !words.includes("fetch")) return undefined;
+    const inserting = words.includes("insert") || words.includes("replace");
+    if (inserting && token.depth > 0 && !words.some((word) => ["values", "value", "select", "set"].includes(word))) return undefined;
+    // 更新列表中的赋值左侧是列名，单独的 SET 语句仍可给局部变量赋值。
+    if ((inserting || words.includes("update")) && (previous?.normalized === "set" || previous?.text === ",") && /^\s*=/.test(sql.slice(cursor))) return undefined;
   }
   let parameters: string[] | undefined;
   const scopes: Scope[] = [];

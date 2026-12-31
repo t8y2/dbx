@@ -49,7 +49,6 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
     const dialectId = resolveSqlDialectId({ databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
     const located = extractQualifiedIdentifierAt(sql, pos, dialectId);
     if (!located) return null;
-    if (located.parts.length === 1 && !located.parts[0].quoted && isSqlKeyword(located.parts[0].value)) return null;
     const text = located.parts.map((part) => quoteIdentifier(part.value)).join(".");
     if (!text) return null;
     return { from: located.start, to: located.end, text, quoted: located.parts[located.parts.length - 1].quoted };
@@ -108,6 +107,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       const declaration = mysqlRoutineVariableDeclaration(sql, range.to, name);
       if (declaration) return { pos: range.from, end: range.to, create: () => createHoverDom(name, declaration) };
     }
+    if (parts.length === 1 && !range.quoted && isSqlKeyword(name)) return null;
     let semanticModel: ReturnType<typeof buildSqlSemanticModel> | null = null;
     if (SEMANTIC_SQL_COMPLETION_ENABLED) {
       try {

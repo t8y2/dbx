@@ -1895,6 +1895,33 @@ describe("query execution ownership", () => {
     expect(api.executeQuery).not.toHaveBeenCalled();
   });
 
+  it("collects a large export page and its tail without expanding rows into call arguments", async () => {
+    const { store, id, tab } = setupSql("postgres");
+    const sql = "SELECT id FROM export_rows ORDER BY id";
+    const size = 500_000;
+    tab.sql = sql;
+    tab.lastExecutedSql = sql;
+    tab.result = { ...emptyResult(), columns: ["id"], rows: [[0]], has_more: true, sourceStatementSql: sql, query_base_sql: sql };
+    tab.results = [tab.result];
+    tab.resultPageLimit = size;
+    vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ pagination }) => ({
+      sqlToExecute: `${sql} LIMIT ${pagination.limit} OFFSET ${pagination.offset}`,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: false,
+    }));
+    vi.mocked(api.executeMulti)
+      .mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: Array.from({ length: size }, (_, index) => [index]) }])
+      .mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: [[size]] }]);
+
+    const exported = await store.fetchTabResultForExport(id, undefined, true);
+
+    expect(exported?.rows).toHaveLength(size + 1);
+    expect(exported?.rows[0]).toEqual([0]);
+    expect(exported?.rows.slice(-2)).toEqual([[size - 1], [size]]);
+    expect(api.executeMulti).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { databaseType: "xugu", losesCursor: false },
     { databaseType: "oracle", losesCursor: false },

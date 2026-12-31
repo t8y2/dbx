@@ -2558,6 +2558,7 @@ export default withEnglishFallback({
       "SunDB エージェントにはベンダー製 JDBC ドライバーが同梱されているため、JAR の指定は不要です（ドライバークラス csii.sundb.jdbc.SundbDriver）。より新しいベンダー製ドライバーを読み込む場合にのみ、ここで JAR を指定してください。カスタムドライバーはエージェント内で分離して読み込まれます。",
     localInfilePathHint: "LOAD DATA LOCAL INFILE を使用する場合、localInfilePath=/絶対パス/file.csv で各ファイルを明示的に許可してください。複数のファイルがある場合はこのパラメーターを繰り返します。",
     hiveAuthMode: "認証",
+    impalaLdapHint: "内蔵の Impala ドライバーでは AuthMech=3 で LDAP は有効になりません。LDAP 認証を使用する場合は上で LDAP を選択してください。",
     hiveAuthNone: "なし",
     hivePrincipal: "プリンシパル",
     hiveKerberosPrincipalRequired: "Kerberos プリンシパルは必須です",

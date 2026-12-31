@@ -1102,6 +1102,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "Kimlik doğrulama Application Default Credentials kullanır. Servis hesabı anahtar dosyası kullanmak için URL Parametrelerine credentials=/path/key.json ekleyin.",
     spannerFieldsRequired: "Cloud Spanner projesi, örneği ve veritabanı zorunludur.",
     hiveAuthMode: "Kimlik Doğrulama",
+    impalaLdapHint: "Yerleşik Impala sürücüsü AuthMech=3 ile LDAP’ı etkinleştirmez. LDAP kimlik doğrulaması için yukarıdan LDAP’ı seçin.",
     hiveAuthNone: "Yok",
     hivePrincipal: "Principal",
     hiveKerberosPrincipalRequired: "Kerberos principal zorunludur",

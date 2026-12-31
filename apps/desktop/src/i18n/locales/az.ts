@@ -1102,6 +1102,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "Autentifikasiya Application Default Credentials sistemindən istifadə edir. Xidmət hesabının açar faylından istifadə etmək üçün URL parametrlərinə credentials=/path/key.json əlavə edin.",
     spannerFieldsRequired: "Cloud Spanner layihəsi, instansiyası və verilənlər bazası tələb olunur.",
     hiveAuthMode: "Autentifikasiya",
+    impalaLdapHint: "Daxili Impala drayveri AuthMech=3 ilə LDAP-ı aktivləşdirmir. LDAP autentifikasiyası üçün yuxarıda LDAP seçin.",
     hiveAuthNone: "Yoxdur",
     hivePrincipal: "Subyekt",
     hiveKerberosPrincipalRequired: "Kerberos subyekti tələb olunur",

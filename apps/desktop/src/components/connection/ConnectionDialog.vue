@@ -243,7 +243,7 @@ import CloudflareD1ConnectionFields from "@/components/connection/CloudflareD1Co
 import SpannerConnectionFields from "@/components/connection/SpannerConnectionFields.vue";
 import { oceanbaseModeConnectionPatch, oceanbaseSubModeFromConfig } from "@/lib/database/oceanbaseConnectionMode";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
+import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, impalaSessionAuth, setImpalaLdap, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
 import { hasCloudflareD1Credentials, isCloudflareD1Connection, normalizeCloudflareD1Connection } from "@/lib/connection/cloudflareD1";
 import { hasSpannerResourcePath, isSpannerConnection, normalizeSpannerConnection } from "@/lib/connection/spannerResourcePath";
 import {
@@ -1030,6 +1030,14 @@ const activeJdbcProductMode = computed(() => {
   return profile ? jdbcProductMode(profile, jdbcProductConnectionMode.value) : undefined;
 });
 const hiveAuthMode = ref<HiveKerberosAuthMode>("none");
+const impalaAuth = computed(() => (form.value.db_type === "impala" ? impalaSessionAuth(form.value.url_params) : undefined));
+const impalaLdapSelected = computed(() => hiveAuthMode.value === "none" && !!impalaAuth.value?.ldap);
+function selectHivePasswordMode(ldap: boolean) {
+  if (impalaAuth.value && (ldap || impalaAuth.value.ldap)) {
+    applyConnectionParameters(setImpalaLdap(form.value.url_params, ldap));
+  }
+  hiveAuthMode.value = "none";
+}
 const hivePrincipal = ref("");
 const hiveKrb5ConfPath = ref("");
 const hiveJaasConfigPath = ref("");
@@ -10531,9 +10539,25 @@ function openExternalUrl(url: string) {
                     <template v-if="usesHiveKerberosParams(form.db_type)">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.hiveAuthMode") }}</Label>
-                        <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
-                          <button type="button" class="h-7 rounded-sm px-3 text-sm transition-colors" :class="hiveAuthMode === 'none' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="hiveAuthMode === 'none'" @click="hiveAuthMode = 'none'">
+                        <div class="col-span-3 grid h-8 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5" :class="impalaAuth ? 'grid-cols-3' : 'grid-cols-2'">
+                          <button
+                            type="button"
+                            class="h-7 rounded-sm px-3 text-sm transition-colors"
+                            :class="hiveAuthMode === 'none' && !impalaLdapSelected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                            :aria-pressed="hiveAuthMode === 'none' && !impalaLdapSelected"
+                            @click="selectHivePasswordMode(false)"
+                          >
                             {{ t("connection.hiveAuthNone") }}
+                          </button>
+                          <button
+                            v-if="impalaAuth"
+                            type="button"
+                            class="h-7 rounded-sm px-3 text-sm transition-colors"
+                            :class="impalaLdapSelected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                            :aria-pressed="impalaLdapSelected"
+                            @click="selectHivePasswordMode(true)"
+                          >
+                            LDAP
                           </button>
                           <button
                             type="button"
@@ -10546,6 +10570,7 @@ function openExternalUrl(url: string) {
                           </button>
                         </div>
                       </div>
+                      <p v-if="hiveAuthMode === 'none' && impalaAuth?.jdbcAuthMechOnly" class="text-xs text-muted-foreground">{{ t("connection.impalaLdapHint") }}</p>
 
                       <template v-if="hiveAuthMode === 'kerberos'">
                         <div class="grid grid-cols-4 items-center gap-4">

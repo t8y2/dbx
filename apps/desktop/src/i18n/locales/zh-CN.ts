@@ -1884,6 +1884,7 @@ export default withEnglishFallback({
     spannerCredentialsHint: "认证使用 Application Default Credentials。若要使用服务账号密钥文件，请在 URL 参数中加入 credentials=/path/key.json。",
     spannerFieldsRequired: "必须填写 Cloud Spanner 的 project、instance 和 database。",
     hiveAuthMode: "认证",
+    impalaLdapHint: "内置 Impala 驱动不会根据 AuthMech=3 启用 LDAP。如需 LDAP 认证，请在上方选择 LDAP。",
     hiveAuthNone: "无",
     hivePrincipal: "Principal",
     hiveKerberosPrincipalRequired: "Kerberos principal 不能为空",

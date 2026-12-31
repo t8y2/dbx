@@ -11,9 +11,9 @@
 //!     --test live_postgres_export_partitioned_tables -- --include-ignored
 
 use dbx_core::connection::AppState;
-use dbx_core::database_export::{export_database_sql_core, DatabaseExportRequest};
+use dbx_core::database_export::{begin_database_backup_snapshot_core, export_database_sql_core, DatabaseExportRequest};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
-use dbx_core::query::execute_sql_statement;
+use dbx_core::query::{execute_in_manual_transaction, execute_sql_statement, rollback_manual_transaction};
 use dbx_core::sql::SqlFileRequest;
 use dbx_core::sql_file_import::execute_sql_file_path;
 use std::path::Path;
@@ -52,6 +52,7 @@ async fn export(
     file_path: &Path,
     include_structure: bool,
     excluded_tables: Vec<String>,
+    snapshot_session_id: Option<String>,
 ) -> Result<(), String> {
     let request = DatabaseExportRequest {
         export_id: format!("pg-partition-export-{}", uuid::Uuid::new_v4().simple()),
@@ -75,7 +76,7 @@ async fn export(
         output_compression: Default::default(),
         insert_dialect: Default::default(),
         insert_mode: Default::default(),
-        snapshot_session_id: None,
+        snapshot_session_id,
         batch_size: 1000,
         split_max_mb: None,
         row_limit_per_table: None,
@@ -121,11 +122,12 @@ async fn expect_rows(state: &AppState, connection_id: &str, database: &str, step
 }
 
 #[tokio::test]
-#[ignore = "requires a live PostgreSQL 13+ endpoint"]
+#[ignore = "requires a live PostgreSQL 13+ endpoint with CREATEDB and CREATEROLE"]
 async fn live_postgres_whole_schema_export_writes_partitioned_rows_once() {
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let source = format!("dbx_part_src_{suffix}");
     let target = format!("dbx_part_dst_{suffix}");
+    let reader = format!("dbx_part_reader_{suffix}");
     let dir = tempfile::tempdir().unwrap();
     let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
@@ -152,25 +154,58 @@ async fn live_postgres_whole_schema_export_writes_partitioned_rows_once() {
         expect_rows(&state, "source", &source, "seed").await?;
 
         let full = dir.path().join("full.sql");
-        export(&state, "source", &source, &full, true, Vec::new()).await?;
+        export(&state, "source", &source, &full, true, Vec::new(), None).await?;
         import(&state, "target", &target, &full).await?;
         expect_rows(&state, "target", &target, "structure and data").await?;
 
         // A data-only script runs without errors either way, so duplicates would go unnoticed.
         let data_only = dir.path().join("data.sql");
-        export(&state, "source", &source, &data_only, false, Vec::new()).await?;
+        export(&state, "source", &source, &data_only, false, Vec::new(), None).await?;
         execute_sql_statement(&state, "target", &target, "TRUNCATE public.orders", None, None).await?;
         import(&state, "target", &target, &data_only).await?;
         expect_rows(&state, "target", &target, "data only").await?;
 
         // Without `asia` in the script, only the parent can still carry its row.
         let partial = dir.path().join("partial.sql");
-        export(&state, "source", &source, &partial, false, vec!["asia".to_string()]).await?;
+        export(&state, "source", &source, &partial, false, vec!["asia".to_string()], None).await?;
         execute_sql_statement(&state, "target", &target, "TRUNCATE public.orders", None, None).await?;
         import(&state, "target", &target, &partial).await?;
         let ids = execute_sql_statement(&state, "target", &target, "SELECT id FROM public.asia", None, None).await?;
         if ids.rows != vec![vec![serde_json::json!(1)]] {
             return Err(format!("the excluded partition's row is missing: {:?}", ids.rows));
+        }
+        // The pool connection can read all leaves, but the snapshot's role
+        // cannot see asia directly. Its row still belongs in the parent dump.
+        for sql in [
+            format!("CREATE ROLE {reader}"),
+            format!("GRANT USAGE ON SCHEMA public TO {reader}"),
+            format!("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {reader}"),
+            "ALTER TABLE public.asia ENABLE ROW LEVEL SECURITY".to_string(),
+        ] {
+            execute_sql_statement(&state, "source", &source, &sql, None, None).await?;
+        }
+        let snapshot = begin_database_backup_snapshot_core(&state, "source", &source).await?;
+        let restricted = dir.path().join("restricted.sql");
+        let exported = async {
+            execute_in_manual_transaction(
+                &state,
+                &snapshot.session_id,
+                &format!("SET LOCAL ROLE {reader}"),
+                &source,
+                None,
+                None,
+            )
+            .await?;
+            export(&state, "source", &source, &restricted, false, Vec::new(), Some(snapshot.session_id.clone())).await
+        }
+        .await;
+        rollback_manual_transaction(&state, &snapshot.session_id).await?;
+        exported?;
+        execute_sql_statement(&state, "target", &target, "TRUNCATE public.orders", None, None).await?;
+        import(&state, "target", &target, &restricted).await?;
+        let ids = execute_sql_statement(&state, "target", &target, "SELECT id FROM public.asia", None, None).await?;
+        if ids.rows != vec![vec![serde_json::json!(1)]] {
+            return Err(format!("the snapshot role hid the partition's only dump copy: {:?}", ids.rows));
         }
         Ok::<_, String>(())
     }
@@ -184,6 +219,9 @@ async fn live_postgres_whole_schema_export_writes_partitioned_rows_once() {
         let sql = format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)");
         dropped.push(execute_sql_statement(&state, "admin", "postgres", &sql, None, None).await.map(|_| ()));
     }
+    let dropped_reader =
+        execute_sql_statement(&state, "admin", "postgres", &format!("DROP ROLE IF EXISTS {reader}"), None, None).await;
     outcome.unwrap();
     dropped.into_iter().collect::<Result<(), _>>().expect("drop test databases");
+    dropped_reader.expect("drop snapshot role");
 }

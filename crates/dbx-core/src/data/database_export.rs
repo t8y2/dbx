@@ -710,6 +710,73 @@ async fn list_postgres_partition_leaves(
         .collect())
 }
 
+async fn list_postgres_partition_leaves_in_snapshot(
+    state: &crate::connection::AppState,
+    session_id: &str,
+    schema: &str,
+    cancel_token: CancellationToken,
+) -> Result<Vec<PostgresPartitionLeaf>, String> {
+    let schema = quote_postgres_string_literal(schema);
+    let has_partitions_sql = POSTGRES_EXPORT_HAS_PARTITIONED_TABLE_SQL.replace("$1", &schema);
+    let mut has_partitioned_table = false;
+    crate::query::stream_rows_in_manual_transaction_with_cancel(
+        state,
+        session_id,
+        &has_partitions_sql,
+        1,
+        Some(cancel_token.clone()),
+        |rows| {
+            for row in rows {
+                has_partitioned_table = postgres_partition_catalog_bool(
+                    row.first().ok_or("PostgreSQL partition probe returned an empty row")?,
+                )?;
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    if !has_partitioned_table {
+        return Ok(Vec::new());
+    }
+
+    let mut leaves = Vec::new();
+    let leaves_sql = POSTGRES_EXPORT_PARTITION_LEAVES_SQL.replace("$1", &schema);
+    crate::query::stream_rows_in_manual_transaction_with_cancel(
+        state,
+        session_id,
+        &leaves_sql,
+        1000,
+        Some(cancel_token),
+        |rows| {
+            for row in rows {
+                let row: [serde_json::Value; 3] =
+                    row.try_into().map_err(|_| "Unexpected PostgreSQL partition catalog row width")?;
+                let [serde_json::Value::String(partitioned_table), serde_json::Value::String(name), readable] = row
+                else {
+                    return Err("Unexpected PostgreSQL partition catalog names".to_string());
+                };
+                leaves.push(PostgresPartitionLeaf {
+                    partitioned_table,
+                    name,
+                    readable: postgres_partition_catalog_bool(&readable)?,
+                });
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(leaves)
+}
+
+fn postgres_partition_catalog_bool(value: &serde_json::Value) -> Result<bool, String> {
+    match value {
+        serde_json::Value::Bool(value) => Ok(*value),
+        serde_json::Value::String(value) if matches!(value.as_str(), "t" | "true") => Ok(true),
+        serde_json::Value::String(value) if matches!(value.as_str(), "f" | "false") => Ok(false),
+        _ => Err("Unexpected PostgreSQL partition catalog boolean".to_string()),
+    }
+}
+
 /// Partitioned tables whose rows are all written by their own partitions.
 ///
 /// Reading a partitioned table returns the rows of every partition, so exporting
@@ -6176,12 +6243,24 @@ async fn export_database_sql_core_inner_with_phases(
         && request.include_data
         && tables.iter().any(|table| table.parent_name.is_some())
     {
-        match await_export_operation(
-            &request.export_id,
-            Box::pin(list_postgres_partition_leaves(state, &pool_key, &request.schema)),
-        )
-        .await
-        {
+        // Leaf visibility must be decided by the same session and role
+        // that will read the rows, including a snapshot's SET LOCAL ROLE.
+        let leaves = if let Some(session_id) = request.snapshot_session_id.as_deref() {
+            let cancel_token = CancellationToken::new();
+            await_export_stream_operation(
+                &request.export_id,
+                &cancel_token,
+                list_postgres_partition_leaves_in_snapshot(state, session_id, &request.schema, cancel_token.clone()),
+            )
+            .await
+        } else {
+            await_export_operation(
+                &request.export_id,
+                Box::pin(list_postgres_partition_leaves(state, &pool_key, &request.schema)),
+            )
+            .await
+        };
+        match leaves {
             Ok(leaves) => {
                 let exported = tables.iter().map(|table| table.name.as_str()).collect();
                 partitioned_tables_covered_by_leaves(&leaves, &exported)

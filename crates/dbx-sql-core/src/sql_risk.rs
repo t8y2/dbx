@@ -746,6 +746,30 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
             self.nested = 0;
         }
     }
+    // MySQL allows minus as a column or function name. A set operator needs
+    // a quantifier or a query body on the right. Look through parentheses
+    // to distinguish minus(expr) from MINUS (SELECT ...), without parsing.
+    fn mysql_minus_starts_set_op(parser: &Parser<'_>) -> bool {
+        for offset in 1..=LIMIT {
+            match &parser.peek_nth_token_ref(offset).token {
+                Token::LParen => continue,
+                Token::Word(w) => {
+                    return match w.keyword {
+                        Keyword::ALL | Keyword::DISTINCT | Keyword::BY => offset == 1,
+                        Keyword::SELECT | Keyword::TABLE | Keyword::VALUES | Keyword::VALUE => true,
+                        Keyword::WITH | Keyword::INSERT | Keyword::UPDATE | Keyword::DELETE | Keyword::MERGE => {
+                            offset > 1
+                        }
+                        _ => false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        // The nesting alone reaches the budget. Stay conservative.
+        true
+    }
+
     let mut parents = Vec::new();
     let mut scope = Scope::default();
     let mysql = dialect.is::<MySqlDialect>();
@@ -756,29 +780,7 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
             Token::EOF => return false,
             // A qualified name like t.case cannot open a CASE or split its arms.
             Token::Word(_) if after_period => {}
-            // MySQL also allows a column named minus inside expressions. Only
-            // count MINUS when followed by a set quantifier or query body, as
-            // in sqlparser's parse_set_quantifier and parse_query_body.
-            Token::Word(w) if mysql && w.keyword == Keyword::MINUS => {
-                let is_set_op = match &parser.peek_nth_token_ref(1).token {
-                    Token::LParen => true,
-                    Token::Word(next) => matches!(
-                        next.keyword,
-                        Keyword::ALL
-                            | Keyword::DISTINCT
-                            | Keyword::BY
-                            | Keyword::SELECT
-                            | Keyword::TABLE
-                            | Keyword::VALUES
-                            | Keyword::VALUE
-                    ),
-                    _ => false,
-                };
-                if is_set_op {
-                    scope.next_item();
-                    scope.set_ops += 1;
-                }
-            }
+            Token::Word(w) if mysql && w.keyword == Keyword::MINUS && !mysql_minus_starts_set_op(&parser) => {}
             Token::SemiColon if parents.is_empty() => scope = Scope::default(),
             Token::Comma => scope.next_item(),
             Token::LParen => scope.enter(&mut parents, End::Paren),
@@ -2407,6 +2409,15 @@ mod tests {
     }
 
     #[test]
+    fn mysql_minus_calls_are_not_set_operations_or_allowlisted_functions() {
+        for argument in ["1", "((v + 1))", "coalesce(v, 0)"] {
+            let query = format!("SELECT {} FROM t", vec![format!("minus({argument})"); 160].join(", "));
+            assert!(!exceeds_expression_budget(&query, &MySqlDialect {}), "{argument}");
+            assert_eq!(prove_read_only_for_database(&query, DatabaseType::Mysql), ReadProof::Unproven);
+        }
+    }
+
+    #[test]
     fn mysql_keyword_columns_do_not_reset_an_enclosing_case_expression() {
         for column in ["t.when", "t.then", "t.else"] {
             let chain = vec![column; 256].join(" + ");
@@ -2428,6 +2439,8 @@ mod tests {
             "DISTINCT SELECT 2",
             "BY NAME SELECT 2",
             "(SELECT 2)",
+            "((/* nested */ SELECT 2))",
+            "(WITH c AS (SELECT 2) SELECT * FROM c)",
             "TABLE t",
             "VALUES (2)",
             "VALUE (2)",

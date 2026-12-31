@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import * as api from "@/lib/backend/api";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
 import { TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
@@ -206,5 +207,24 @@ it.each(["postgres", "sqlserver"] as const)("uses the %s metadata scope and does
     } finally {
       editor.dispose();
     }
+  }
+});
+
+it.each(["postgres", "sqlserver"] as const)("protects a masked column when the %s search path resolves the schema on the server", async (type) => {
+  const editor = await mountEditor("orders", type, "");
+  try {
+    const settings = useSettingsStore().editorSettings;
+    settings.columnFormatters["conn::sales::app::orders::name"] = { kind: "mask", prefix: 1, suffix: 1 };
+    await editor.select(editor.preview());
+    const grid = () => editor.host.querySelector<HTMLElement>('[data-test="preview-grid"]');
+    await vi.waitFor(() => expect(grid()).toBeTruthy());
+    expect(grid()?.textContent).toBe("****");
+    delete settings.columnFormatters["conn::sales::app::orders::name"];
+    settings.columnFormatters["conn::archive::app::orders::name"] = { kind: "mask", prefix: 1, suffix: 1 };
+    await nextTick();
+    expect(grid()?.textContent).toBe("physical value");
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+  } finally {
+    editor.dispose();
   }
 });

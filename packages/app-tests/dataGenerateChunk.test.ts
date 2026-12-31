@@ -260,3 +260,18 @@ test("manual edits respect character budgets and dialect-specific escaping", () 
   }
   assert.equal(formatGeneratedValue("C:\\temp", "postgres"), "'C:\\temp'");
 });
+
+test("SQL Server edits use byte budgets for CHAR/VARCHAR and UTF-16 budgets only for national character types", () => {
+  for (const dataType of ["varchar(10)", "CHAR", "character varying"]) {
+    const field = { dataType, characterMaximumLength: 10, collation: "Chinese_PRC_CI_AS" };
+    assert.equal(fitsGeneratedPreviewString(field, "sqlserver", "中文测试字"), true);
+    assert.equal(fitsGeneratedPreviewString(field, "sqlserver", "中文测试字节"), false);
+    assert.equal(fitsGeneratedPreviewString(field, "sqlserver", "abcdefgh中"), true);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: "Chinese_PRC_100_CI_AS_SC_UTF8" }, "sqlserver", "abcdefgh中"), false);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: "Latin1_General_CI_AS" }, "sqlserver", "é".repeat(10)), true);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: null }, "sqlserver", "abc中文"), true);
+    assert.equal(fitsGeneratedPreviewString({ ...field, collation: null }, "sqlserver", "测试文字"), false);
+  }
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nchar(4)" }, "sqlserver", "🌍🌍"), true);
+  assert.equal(fitsGeneratedPreviewString({ dataType: "nchar(4)" }, "sqlserver", "🌍🌍a"), false);
+});

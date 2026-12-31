@@ -260,7 +260,8 @@ async function loadColumns(schema: string, table: string) {
         numericScale: c.numeric_scale,
         characterMaximumLength: c.character_maximum_length,
         isPrimaryKey: c.is_primary_key,
-        uniqueConstraint: uniqueColumns.has(c.name),
+        uniqueConstraint: c.is_unique === true || uniqueColumns.has(c.name),
+        collation: c.collation,
       };
       return {
         ...attrs,

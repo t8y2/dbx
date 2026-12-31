@@ -1311,6 +1311,7 @@ export interface ColumnAttrs {
   numericPrecision?: number | null;
   numericScale?: number | null;
   characterMaximumLength?: number | null;
+  collation?: string | null;
   /// True when a single-column unique constraint (primary key or unique index)
   /// covers this column on the target table.
   uniqueConstraint?: boolean;
@@ -1355,6 +1356,22 @@ export function fitsGeneratedPreviewString(column: ColumnAttrs, databaseType: Da
   if (!(length > 0)) return true;
   // SQL Server counts UTF-16 code units for NCHAR and NVARCHAR.
   if (databaseType === "sqlserver" && /^\s*n(?:var)?char\b/i.test(column.dataType)) return value.length <= length;
+  if (databaseType === "sqlserver" && /^\s*(?:(?:var)?char|character(?: varying)?)\b/i.test(column.dataType)) {
+    // CHAR/VARCHAR(n) counts encoded bytes. UTF-8 is a conservative budget
+    // when JDBC omits the code page. Legacy East Asian collations have at
+    // most two bytes per code point, while ASCII always occupies one.
+    const collation = column.collation ?? "";
+    if (!/_UTF8$/i.test(collation) && /^(?:Chinese_|Japanese(?:_XJIS|_Bushu_Kakusu)?_|Korean_|SQL_Latin1_General_CP(?:932|936|949|950)_)/i.test(collation)) {
+      let remaining = length;
+      for (const char of value) {
+        remaining -= char.charCodeAt(0) < 128 ? 1 : 2;
+        if (remaining < 0) return false;
+      }
+      return true;
+    }
+    if (!/_UTF8$/i.test(collation) && /^(?:Latin1_General_|SQL_Latin1_General_CP(?:1|1252)_)/i.test(collation)) return value.length <= length;
+    return fitCharacterValue(value, { length, bytes: true }) === value;
+  }
   return fitCharacterValue(value, { length, bytes: false }) === value;
 }
 

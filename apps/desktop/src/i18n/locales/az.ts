@@ -1461,6 +1461,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "Ən çox bir dəfə",
     mqttQosAtLeastOnce: "Ən azı bir dəfə",
     mqttQosExactlyOnce: "Dəqiq bir dəfə",
+    mqttReceivedTopics: "Qəbul edilən mövzular",
+    mqttReceivedTopicsHint: "Cari tarixçədə qəbul edilən ən çox {count} mesaj sayılır. Süzmək üçün mövzunu seçin, filtri silmək üçün yenidən seçin.",
     mqttSubscriptionConfig: "Abunəlik konfiqurasiyası",
     mqttNewSubscription: "Yeni abunəlik",
     mqttEditSubscription: "Abunəliyi redaktə et",

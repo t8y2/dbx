@@ -2116,6 +2116,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "อย่างมากหนึ่งครั้ง",
     mqttQosAtLeastOnce: "อย่างน้อยหนึ่งครั้ง",
     mqttQosExactlyOnce: "ตรงครั้งเดียว",
+    mqttReceivedTopics: "หัวข้อที่ได้รับ",
+    mqttReceivedTopicsHint: "นับข้อความที่ได้รับในประวัติปัจจุบันสูงสุด {count} รายการ เลือกหัวข้อเพื่อกรอง เลือกอีกครั้งเพื่อล้างตัวกรอง",
     mqttSubscriptionConfig: "การกำหนดค่า Subscription",
     mqttNewSubscription: "Subscription ใหม่",
     mqttEditSubscription: "แก้ไข Subscription",

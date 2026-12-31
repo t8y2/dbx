@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MqttSavedTopic, MqttTopicNode } from "@/types/mqtt";
 import { ChevronRight, ChevronDown, Pencil, Power, Trash2 } from "@lucide/vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 interface Props {
@@ -11,18 +11,28 @@ interface Props {
   subscribedTopics: [string, string][];
   savedTopics: MqttSavedTopic[];
   filter?: string;
+  expandMatches?: boolean;
+  expansion: ReadonlyMap<string, boolean>;
 }
 
 const props = defineProps<Props>();
 const { t } = useI18n();
 const emit = defineEmits<{
   select: [topic: string];
+  setExpanded: [topic: string, expanded: boolean];
   toggleEnabled: [config: MqttSavedTopic];
   edit: [config: MqttSavedTopic];
   delete: [config: MqttSavedTopic];
 }>();
 
-const expanded = ref(props.depth < 2);
+// 手动状态由树容器持有，搜索卸载子节点时仍可按路径恢复。
+const expanded = computed(() => props.expansion.get(props.node.fullPath) ?? props.depth < 2);
+const searchExpanded = ref(true);
+const searching = computed(() => props.expandMatches && props.filter?.trim());
+const open = computed(() => (searching.value ? searchExpanded.value : expanded.value));
+watch(searching, () => {
+  searchExpanded.value = true;
+});
 const savedConfig = computed(() => props.savedTopics.find((config) => config.topic === props.node.fullPath));
 const active = computed(() => props.subscribedTopics.some(([topic]) => topic === props.node.fullPath));
 const visible = computed(() => {
@@ -39,7 +49,8 @@ const visible = computed(() => {
 });
 
 function toggle() {
-  expanded.value = !expanded.value;
+  if (searching.value) searchExpanded.value = !searchExpanded.value;
+  else emit("setExpanded", props.node.fullPath, !expanded.value);
 }
 </script>
 
@@ -51,13 +62,14 @@ function toggle() {
       :style="{ paddingLeft: `${depth * 14 + 4}px` }"
     >
       <button v-if="node.children?.length" type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted" @click.stop="toggle">
-        <ChevronRight v-if="!expanded" class="h-3.5 w-3.5" />
+        <ChevronRight v-if="!open" class="h-3.5 w-3.5" />
         <ChevronDown v-else class="h-3.5 w-3.5" />
       </button>
       <span v-else class="w-5 shrink-0" />
 
-      <button type="button" class="min-w-0 flex-1 truncate text-left font-mono font-medium" :title="node.fullPath" @click="node.isLeaf ? emit('select', node.fullPath) : toggle()">{{ node.name }}<span v-if="!node.isLeaf" class="text-muted-foreground/70">/</span></button>
+      <button type="button" class="min-w-0 flex-1 truncate text-left font-mono font-medium" :title="node.fullPath" @click="node.isLeaf ? emit('select', node.fullPath) : toggle()">{{ node.name || "/" }}<span v-if="node.name && !node.isLeaf" class="text-muted-foreground/70">/</span></button>
 
+      <span v-if="node.messageCount != null" data-mqtt-message-count class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">{{ node.messageCount }}</span>
       <span v-if="savedConfig?.alias" data-mqtt-topic-alias class="max-w-32 truncate text-xs text-muted-foreground" :title="savedConfig.alias">{{ savedConfig.alias }}</span>
       <template v-if="savedConfig">
         <span class="shrink-0 rounded border px-1 py-0.5 text-[10px] text-muted-foreground">QoS {{ savedConfig.qos === "atmostonce" ? 0 : savedConfig.qos === "atleastonce" ? 1 : 2 }}</span>
@@ -81,7 +93,7 @@ function toggle() {
     </div>
 
     <TopicTreeNode
-      v-if="expanded"
+      v-if="open"
       v-for="child in node.children"
       :key="child.fullPath"
       :node="child"
@@ -90,6 +102,9 @@ function toggle() {
       :subscribed-topics="subscribedTopics"
       :saved-topics="savedTopics"
       :filter="filter"
+      :expand-matches="expandMatches"
+      :expansion="expansion"
+      @set-expanded="(topic, expanded) => emit('setExpanded', topic, expanded)"
       @select="emit('select', $event)"
       @toggle-enabled="emit('toggleEnabled', $event)"
       @edit="emit('edit', $event)"

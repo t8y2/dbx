@@ -1461,6 +1461,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "En fazla bir kez",
     mqttQosAtLeastOnce: "En az bir kez",
     mqttQosExactlyOnce: "Tam olarak bir kez",
+    mqttReceivedTopics: "Alınan konular",
+    mqttReceivedTopicsHint: "Geçerli geçmişte alınan en fazla {count} ileti sayılır. Filtrelemek için bir konu seçin, filtreyi kaldırmak için tekrar seçin.",
     mqttSubscriptionConfig: "Abonelik yapılandırması",
     mqttNewSubscription: "Yeni abonelik",
     mqttEditSubscription: "Aboneliği düzenle",

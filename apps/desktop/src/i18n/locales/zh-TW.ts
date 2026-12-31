@@ -2325,6 +2325,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "最多一次",
     mqttQosAtLeastOnce: "至少一次",
     mqttQosExactlyOnce: "恰好一次",
+    mqttReceivedTopics: "收到的主題",
+    mqttReceivedTopicsHint: "依目前歷程中的接收訊息計數，最多 {count} 筆。點選主題篩選，再點取消。",
     mqttSubscriptionConfig: "訂閱設定",
     mqttNewSubscription: "新增訂閱",
     mqttEditSubscription: "編輯訂閱",

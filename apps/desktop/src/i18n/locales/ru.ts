@@ -1969,6 +1969,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "Не более одного раза",
     mqttQosAtLeastOnce: "Не менее одного раза",
     mqttQosExactlyOnce: "Ровно один раз",
+    mqttReceivedTopics: "Полученные топики",
+    mqttReceivedTopicsHint: "Подсчёт полученных сообщений в текущей истории, до {count}. Выберите топик для фильтрации и нажмите повторно, чтобы снять фильтр.",
     mqttSubscriptionConfig: "Настройка подписки",
     mqttNewSubscription: "Новая подписка",
     mqttEditSubscription: "Изменить подписку",

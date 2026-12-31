@@ -1712,6 +1712,8 @@ export default withEnglishFallback({
     mqttQosAtMostOnce: "Paling banyak sekali",
     mqttQosAtLeastOnce: "Paling sedikit sekali",
     mqttQosExactlyOnce: "Tepat sekali",
+    mqttReceivedTopics: "Topik yang diterima",
+    mqttReceivedTopicsHint: "Menghitung pesan masuk dalam riwayat saat ini, hingga {count}. Pilih topik untuk memfilter dan pilih lagi untuk menghapus filter.",
     mqttSubscriptionConfig: "Konfigurasi subscription",
     mqttNewSubscription: "Subscription baru",
     mqttEditSubscription: "Edit subscription",

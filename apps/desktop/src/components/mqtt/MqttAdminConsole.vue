@@ -13,7 +13,7 @@ import TopicTreeNode from "./TopicTreeNode.vue";
 import MqttPublishPanel from "./MqttPublishDialog.vue";
 import { decodePayload, PAYLOAD_ENCODINGS, PAYLOAD_ENCODING_LABELS, type PayloadEncoding } from "@/lib/mqtt/mqttPayloadCodec";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
-import { ChartLine, ChevronDown, ChevronUp, Clock, Copy, ListFilter, Pause, Play, Trash2 } from "@lucide/vue";
+import { ChartLine, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, ListFilter, Pause, Play, Trash2 } from "@lucide/vue";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
 
@@ -100,7 +100,20 @@ const metricTopic = ref(restoredUiState.metricTopic ?? "");
 const metricPaths = ref(restoredUiState.metricPaths ?? []);
 const displayEncoding = ref<PayloadEncoding>(restoredUiState.displayEncoding ?? "plaintext");
 const encodingOptions = PAYLOAD_ENCODINGS.map((value) => ({ value, label: PAYLOAD_ENCODING_LABELS[value], role: "menuitemradio" as const }));
+const showReceivedTopics = ref(false);
+const receivedTopic = ref("");
 const topicSearch = ref(restoredUiState.topicSearch ?? "");
+const receivedTopicSearch = ref("");
+const subscriptionExpansion = ref(new Map<string, boolean>());
+const receivedTopicExpansion = ref(new Map<string, boolean>());
+const topicExpansion = computed(() => (showReceivedTopics.value ? receivedTopicExpansion.value : subscriptionExpansion.value));
+const visibleTopicSearch = computed({
+  get: () => (showReceivedTopics.value ? receivedTopicSearch.value : topicSearch.value),
+  set: (value: string) => {
+    if (showReceivedTopics.value) receivedTopicSearch.value = value;
+    else topicSearch.value = value;
+  },
+});
 const payloadSearch = ref(restoredUiState.payloadSearch ?? "");
 const messageDirectionFilter = ref<MqttMessageDirectionFilter>(restoredUiState.messageDirectionFilter ?? "all");
 const showSubscriptionDialog = ref(restoredUiState.showSubscriptionDialog ?? false);
@@ -181,19 +194,26 @@ const hasPendingEnabledSubscriptions = computed(() => {
   return savedTopics.value.some((config) => config.enabled !== false && !active.has(config.topic));
 });
 
-function buildTopicTree(topics: MqttSavedTopic[]): MqttTopicNode {
+function buildTopicTree(topics: Iterable<string>, counts?: ReadonlyMap<string, number>): MqttTopicNode {
   const root: MqttTopicNode = { name: "root", fullPath: "", children: [], isLeaf: false };
-  for (const config of topics) {
-    const segments = config.topic.split("/");
+  const byPath = new Map<string, MqttTopicNode>();
+  for (const topic of topics) {
+    const segments = topic.split("/");
+    // 收到的主题可能包含大量层级。末端合并显示，点选时仍保留原始完整路径。
+    if (counts && segments.length > 16) segments.push(segments.splice(15).join("/"));
     let current = root;
     for (let index = 0; index < segments.length; index += 1) {
-      const fullPath = segments.slice(0, index + 1).join("/");
-      let child = current.children.find((candidate) => candidate.name === segments[index]);
+      const fullPath = index === 0 ? segments[index] : `${current.fullPath}/${segments[index]}`;
+      let child = byPath.get(fullPath);
       if (!child) {
         child = { name: segments[index], fullPath, children: [], isLeaf: false };
         current.children.push(child);
+        byPath.set(fullPath, child);
       }
-      if (index === segments.length - 1) child.isLeaf = true;
+      if (index === segments.length - 1) {
+        child.isLeaf = true;
+        child.messageCount = counts?.get(topic);
+      }
       current = child;
     }
   }
@@ -205,7 +225,30 @@ function buildTopicTree(topics: MqttSavedTopic[]): MqttTopicNode {
   return root;
 }
 
-const topicTree = computed(() => buildTopicTree(savedTopics.value));
+const topicTree = computed(() => {
+  if (!showReceivedTopics.value) return buildTopicTree(savedTopics.value.map((config) => config.topic));
+  // 轮询返回当前历史快照。按快照重新计数，不能把同一批消息反复累加。
+  const counts = new Map<string, number>();
+  for (const message of messages.value) {
+    if (message.direction !== "sent") counts.set(message.topic, (counts.get(message.topic) ?? 0) + 1);
+  }
+  // 低频主题滑出历史窗口时保留当前筛选，避免突然切回其他主题的消息。
+  if (receivedTopic.value && !counts.has(receivedTopic.value)) counts.set(receivedTopic.value, 0);
+  return buildTopicTree(counts.keys(), counts);
+});
+
+function setTopicExpanded(topic: string, expanded: boolean) {
+  topicExpansion.value.set(topic, expanded);
+}
+
+function toggleReceivedTopics() {
+  showReceivedTopics.value = !showReceivedTopics.value;
+  receivedTopic.value = "";
+}
+
+watch(selectedMessageTopics, () => {
+  receivedTopic.value = "";
+});
 
 function messagePayloadText(msg: MqttMessage): string {
   return msg.payloadText ?? decodePayload(msg.payloadBase64, "plaintext");
@@ -243,8 +286,9 @@ const directionFilteredMessages = computed(() => {
 
 const filteredMessages = computed(() => {
   const query = payloadSearch.value.trim().toLowerCase();
-  if (!query) return directionFilteredMessages.value;
-  return directionFilteredMessages.value.filter((msg) => messagePayloadText(msg).toLowerCase().includes(query));
+  const candidates = receivedTopic.value ? directionFilteredMessages.value.filter((msg) => msg.topic === receivedTopic.value) : directionFilteredMessages.value;
+  if (!query) return candidates;
+  return candidates.filter((msg) => messagePayloadText(msg).toLowerCase().includes(query));
 });
 
 const messageTopicOptions = computed(() => {
@@ -260,7 +304,10 @@ const messageTopicOptions = computed(() => {
   ];
 });
 
-const messageScopeLabel = computed(() => (selectedMessageTopics.value.length ? t("connection.mqttMessagesForTopic", { topic: selectedMessageTopics.value.join(", ") }) : t("connection.mqttAllMessages")));
+const messageScopeLabel = computed(() => {
+  const topic = receivedTopic.value || selectedMessageTopics.value.join(", ");
+  return topic ? t("connection.mqttMessagesForTopic", { topic }) : t("connection.mqttAllMessages");
+});
 
 function toggleMessageTopic(topic: string) {
   const current = selectedMessageTopics.value;
@@ -475,6 +522,10 @@ async function saveSubscription() {
 }
 
 function handleTopicClick(topic: string) {
+  if (showReceivedTopics.value) {
+    receivedTopic.value = receivedTopic.value === topic ? "" : topic;
+    return;
+  }
   selectedTopic.value = topic;
   suggestPublishTopic(topic, true);
   void refreshData();
@@ -522,6 +573,7 @@ async function saveMessageRetention() {
 async function handleClearMessages() {
   try {
     await mqttClearMessages(props.connectionId);
+    receivedTopic.value = "";
     updateMessages([], false);
     payloadCollapseOverrides.value.clear();
   } catch (e) {
@@ -711,21 +763,30 @@ onUnmounted(stopPolling);
             <Button size="sm" class="h-7 px-2 text-xs" @click="openSubscriptionDialog">+ {{ t("connection.mqttNewSubscription") }}</Button>
           </div>
         </div>
-        <div class="border-b p-2">
-          <input v-model="topicSearch" class="h-8 w-full rounded border bg-transparent px-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" :placeholder="t('connection.mqttSearchSubscriptionsPlaceholder')" />
+        <div class="space-y-2 border-b p-2">
+          <button type="button" data-testid="mqtt-received-topics" class="flex w-full items-center justify-between rounded border px-2 py-1.5 text-xs hover:bg-muted" :class="{ 'bg-accent font-semibold': showReceivedTopics }" :aria-pressed="showReceivedTopics" @click="toggleReceivedTopics">
+            {{ t("connection.mqttReceivedTopics") }}
+            <ChevronDown v-if="showReceivedTopics" class="size-3.5" />
+            <ChevronRight v-else class="size-3.5" />
+          </button>
+          <p v-if="showReceivedTopics" class="text-xs text-muted-foreground">{{ t("connection.mqttReceivedTopicsHint", { count: MQTT_MESSAGE_HISTORY_LIMIT }) }}</p>
+          <input v-model="visibleTopicSearch" class="h-8 w-full rounded border bg-transparent px-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" :placeholder="showReceivedTopics ? t('connection.mqttTopic') : t('connection.mqttSearchSubscriptionsPlaceholder')" />
         </div>
         <div class="min-h-0 flex-1 overflow-auto">
           <div v-if="loading" class="p-3 text-xs text-muted-foreground">{{ t("common.loading") }}</div>
-          <div v-else-if="!savedTopics.length" class="p-3 text-xs text-muted-foreground">{{ t("connection.mqttNoSavedSubscriptions") }}</div>
+          <div v-else-if="!topicTree.children.length" class="p-3 text-xs text-muted-foreground">{{ showReceivedTopics ? t("connection.mqttNoMessages") : t("connection.mqttNoSavedSubscriptions") }}</div>
           <TopicTreeNode
             v-for="child in topicTree.children"
             :key="child.fullPath"
             :node="child"
             :depth="0"
-            :selected-topic="selectedTopic"
-            :subscribed-topics="subscribedTopics"
-            :saved-topics="savedTopics"
-            :filter="topicSearch"
+            :selected-topic="showReceivedTopics ? receivedTopic : selectedTopic"
+            :subscribed-topics="showReceivedTopics ? [] : subscribedTopics"
+            :saved-topics="showReceivedTopics ? [] : savedTopics"
+            :filter="visibleTopicSearch"
+            :expand-matches="showReceivedTopics"
+            :expansion="topicExpansion"
+            @set-expanded="setTopicExpanded"
             @select="handleTopicClick"
             @toggle-enabled="handleToggleEnabled"
             @edit="editSubscription"
@@ -799,7 +860,7 @@ onUnmounted(stopPolling);
                 :aria-label="t('connection.mqttSearchPayloadPlaceholder')"
               />
               <span data-testid="mqtt-message-count" class="font-normal" aria-live="polite">
-                <template v-if="payloadSearch.trim() || messageDirectionFilter !== 'all'">{{ filteredMessages.length }} / {{ messages.length }}</template>
+                <template v-if="receivedTopic || payloadSearch.trim() || messageDirectionFilter !== 'all'">{{ filteredMessages.length }} / {{ messages.length }}</template>
                 <template v-else>{{ messages.length }}</template>
               </span>
               <LightDropdown

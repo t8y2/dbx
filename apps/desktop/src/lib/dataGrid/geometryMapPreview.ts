@@ -1,8 +1,10 @@
 import { Map as MapIcon } from "@lucide/vue";
 import { registerPreviewAction, type PreviewActionContext } from "@/lib/dataGrid/resultPreviewRegistry";
-import { wktToGeoJson, type GeoJsonGeometry } from "@/lib/dataGrid/geometryPreview";
+import { geometryColumnIndices, wktToGeoJson, type GeoJsonGeometry } from "@/lib/dataGrid/geometryPreview";
 import LayerPreviewDialog from "@/components/grid/LayerPreviewDialog.vue";
 import type { QueryResult } from "@/types/database";
+
+export { geometryColumnIndices };
 
 export interface GeometryMapFeature {
   type: "Feature";
@@ -92,24 +94,4 @@ export function buildGeometryMapFeatureCollection(ctx: PreviewActionContext): Ge
   }
 
   return features.length > 0 ? { type: "FeatureCollection", features, detectedSrid } : null;
-}
-
-export function geometryColumnIndices(columnTypes: readonly string[] | undefined, spatialColumns?: readonly { column_index: number }[]): number[] {
-  const indices = new Set<number>();
-  if (columnTypes && columnTypes.length > 0) {
-    for (let i = 0; i < columnTypes.length; i++) {
-      const base = (columnTypes[i] ?? "")
-        .trim()
-        .toLowerCase()
-        .split(/[(:\s]/)[0];
-      if (base === "geometry" || base === "geography") indices.add(i);
-    }
-  } else if (spatialColumns) {
-    for (const entry of spatialColumns) {
-      if (typeof entry.column_index === "number" && entry.column_index >= 0) {
-        indices.add(entry.column_index);
-      }
-    }
-  }
-  return [...indices].sort((a, b) => a - b);
 }

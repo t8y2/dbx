@@ -100,3 +100,21 @@ it("recalls exact editor searches in a second file without persisting them or mi
   expect(first.press("ArrowDown")).toBe(true);
   expect(localStorage.getItem("dbx-object-search-history:sidebar")).toBe(JSON.stringify(["order_detail", "payment"]));
 });
+
+it("keeps the last twelve explicit editor searches and can clear them inside a source dialog", async () => {
+  const { record, input, press } = mountHistory(ref(false), "editor");
+  input.parentElement!.dataset.slot = "dialog-content";
+  for (let i = 0; i < 14; i++) record(`metric_${i}`);
+  input.focus();
+  await nextTick();
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  press("ArrowDown");
+  await nextTick();
+  const options = input.parentElement!.querySelectorAll<HTMLElement>('[role="option"]');
+  expect(options).toHaveLength(13);
+  expect(options[0]?.title).toBe("metric_13");
+  expect(options[11]?.title).toBe("metric_2");
+  options[12]!.click();
+  await nextTick();
+  expect(press("ArrowDown")).toBe(true);
+});

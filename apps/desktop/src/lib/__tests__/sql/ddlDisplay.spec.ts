@@ -158,6 +158,28 @@ describe("uppercaseDdlColumnTypes", () => {
 ) NOCOMPRESS;`);
   });
 
+  it("keeps a multiline default unchanged when its last line shares the closing parenthesis", () => {
+    const sql = `CREATE TABLE notes (
+  id int,
+  note text DEFAULT 'kept
+still lowercase');`;
+
+    const aligned = alignDdlColumnDefinitions(sql, "postgres");
+    const uppercased = uppercaseDdlColumnTypes(sql, "postgres");
+    const displayed = applyDdlDisplayPreferences(sql, {
+      dialect: "postgres",
+      includeDatabaseName: false,
+      quoteIdentifiers: true,
+    });
+
+    expect(aligned).toContain("  id    int,\n  note  text ");
+    expect(uppercased).toContain("  id INT,\n  note TEXT ");
+    expect(displayed).toContain("  id    INT,\n  note  TEXT ");
+    for (const rendered of [aligned, uppercased, displayed]) {
+      expect(rendered).toContain("DEFAULT 'kept\nstill lowercase'\n);");
+    }
+  });
+
   it("leaves non-table SQL unchanged", () => {
     const sql = "SELECT id bigint FROM events;";
 

@@ -2,6 +2,8 @@
 import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import DatabaseExportDialog from "../DatabaseExportDialog.vue";
+import type { DatabaseExportSelectedObject } from "@/lib/backend/api";
+import { DATABASE_EXPORT_OPTIONS_STORAGE_KEY } from "@/lib/export/databaseExportOptions";
 import type { ConnectionConfig } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
@@ -115,7 +117,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillObjects?: DatabaseExportSelectedObject[] }) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -223,7 +225,10 @@ it("keeps SQL option details mounted and toggles only their availability", async
   option(host, "includeData").click();
   option(host, "includeStructure").click();
   await nextTick();
-  for (const key of ["omitAutoIncrement", "dropTableIfExists", "omitDatabaseQualifier", "preserveOriginalLanguage", "standardSqlInsert", "splitSqlByTable", "limitRowsPerTable"]) {
+  expect(option(host, "mysqlDropIfExists").hasAttribute("disabled")).toBe(false);
+  option(host, "includeObjects").click();
+  await nextTick();
+  for (const key of ["omitAutoIncrement", "mysqlDropIfExists", "omitDatabaseQualifier", "preserveOriginalLanguage", "standardSqlInsert", "splitSqlByTable", "limitRowsPerTable"]) {
     expect(option(host, key).hasAttribute("disabled"), key).toBe(true);
   }
   expect(host.querySelector('input[value="batch"]')?.hasAttribute("disabled")).toBe(true);
@@ -253,8 +258,7 @@ it("does not create MySQL-only settings on PostgreSQL or remove the INSERT contr
 });
 
 it("keeps saved row settings out of a structure-only request", async () => {
-  mocks.desktop = false;
-  mocks.exportDatabaseSql.mockImplementation(async (request, progress) => progress({ exportId: request.exportId, status: "Cancelled", currentObject: "", objectIndex: 0, totalObjects: 0, rowsExported: 0, totalRows: null }));
+  mockWebExport();
   const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
   option(host, "limitRowsPerTable").click();
   option(host, "omitDatabaseQualifier").click();
@@ -278,4 +282,47 @@ it("keeps saved row settings out of a structure-only request", async () => {
   expect(request.insertDialect).toBeUndefined();
   expect(request.omitDatabaseQualifier).toBeFalsy();
   expect(request.preserveOriginalLanguage).toBeFalsy();
+});
+
+function mockWebExport() {
+  mocks.desktop = false;
+  mocks.exportDatabaseSql.mockImplementation(async (request, progress) => progress({ exportId: request.exportId, status: "Cancelled", currentObject: "", objectIndex: 0, totalObjects: 0, rowsExported: 0, totalRows: null }));
+}
+
+it.each([
+  ["VIEW", true],
+  ["VIEW", false],
+  ["PROCEDURE", true],
+  ["PROCEDURE", false],
+] as const)("exports only a MySQL %s with DROP set to %s", async (objectType, enabled) => {
+  mockWebExport();
+  localStorage.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify({ includeStructure: false, includeData: false, dropTableIfExists: true }));
+  const prefillObjects = [{ objectType, name: "order_summary" }];
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillObjects });
+  const drop = option(host, "mysqlDropIfExists");
+  expect(drop.hasAttribute("disabled")).toBe(false);
+  expect(drop.getAttribute("aria-pressed")).toBe("true");
+  if (!enabled) drop.click();
+  await nextTick();
+  option(host, "export").click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
+  expect(mocks.exportDatabaseSql.mock.calls[0]![0]).toMatchObject({ includeStructure: false, includeData: false, includeObjects: true, selectedObjects: prefillObjects, dropTableIfExists: enabled });
+});
+
+it.each(["mysql", "goldendb", "doris", "starrocks"] as const)("preserves the saved INSERT qualifier setting only for %s data", async (db_type) => {
+  mockWebExport();
+  mocks.connections = [{ ...mysqlConnection, db_type }];
+  localStorage.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify({ omitDatabaseQualifier: true }));
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
+  const omit = option(host, "omitDatabaseQualifier");
+  expect(omit.getAttribute("aria-pressed")).toBe("true");
+  option(host, "includeData").click();
+  await nextTick();
+  expect(omit.hasAttribute("disabled")).toBe(true);
+  expect(omit.getAttribute("aria-pressed")).toBe("false");
+  option(host, "includeData").click();
+  await nextTick();
+  option(host, "export").click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
+  expect(mocks.exportDatabaseSql.mock.calls[0]![0]).toMatchObject({ includeData: true, omitDatabaseQualifier: true });
 });

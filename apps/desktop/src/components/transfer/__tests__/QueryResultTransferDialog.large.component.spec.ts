@@ -29,11 +29,12 @@ vi.mock("@/lib/backend/api", async (original) => ({
   executeInTransaction: vi.fn(),
 }));
 
-it.each(["success", "failure", "cancel", "small", "wide", "rolledBack", "unknown", "commitError", "rollbackError", "ended"])("writes a large existing MySQL target in a single transaction: %s", async (scenario) => {
+it.each(["success", "failure", "cancel", "small", "wide", "rolledBack", "unknown", "commitError", "rollbackError", "ended", "mariadb", "tidb"])("writes an existing MySQL-family target in a single transaction: %s", async (scenario) => {
   vi.clearAllMocks();
   const pinia = createPinia();
   const connections = useConnectionStore(pinia);
-  connections.connections.push({ id: "dst", name: "target", db_type: "mysql", host: "localhost", port: 3306, database: "dest", username: "", password: "" });
+  const compatibleProfile = scenario === "mariadb" || scenario === "tidb" ? scenario : undefined;
+  connections.connections.push({ id: "dst", name: "target", db_type: "mysql", driver_profile: compatibleProfile, host: "localhost", port: 3306, database: "dest", username: "", password: "" });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
   const open = ref(false);
   const rows =
@@ -109,9 +110,13 @@ it.each(["success", "failure", "cancel", "small", "wide", "rolledBack", "unknown
     expect(api.executeInTransaction).not.toHaveBeenCalled();
     return;
   }
-  if (scenario === "small") {
+  if (scenario === "small" || compatibleProfile) {
     await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
     expect(api.beginManualTransaction).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    const statements = vi.mocked(api.executeInTransaction).mock.calls[0]![2];
+    expect(statements[0]).toContain("DELETE FROM");
+    expect(statements.length).toBe(1 + Math.ceil(rows.length / 200));
     return;
   }
   await vi.waitFor(() => expect(scenario === "success" ? api.commitManualTransaction : api.rollbackManualTransaction).toHaveBeenCalledWith("destination-session"));

@@ -23,6 +23,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { formatError, isManualTransactionSessionExpired, manualTransactionStatementFailureCause } from "@/lib/backend/errorUtils";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { quoteTableIdentifier } from "@/lib/table/tableSelectSql";
@@ -460,7 +461,7 @@ async function transfer() {
       }
       batch.length = 0;
     };
-    const canStream = !target.createTable && target.config.db_type === "mysql" && target.databaseType === "mysql" && isTauriRuntime() && !target.config.transport_layers?.some((layer) => layer.type === "http_tunnel");
+    const canStream = !target.createTable && isTauriRuntime() && isNativeMysqlTableConnection(target.config, target.databaseType);
     const maxBatchBytes = 512 * 1024;
     let totalBytes = 0;
     const encoder = new TextEncoder();

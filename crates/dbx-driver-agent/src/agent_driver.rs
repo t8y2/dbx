@@ -1268,6 +1268,7 @@ pub struct AgentDriverClient {
     shared_runtime: Option<Arc<AgentRuntimeClient>>,
     agent_session_id: Option<String>,
     cached_query: Option<CachedAgentQuery>,
+    connected_compatibility_mode: Option<String>,
     /// Driver-reported identifier quoting, captured once after connect.
     /// Keeping this on the client avoids a connection-info RPC on every query.
     identifier_quote: Option<String>,
@@ -1279,6 +1280,7 @@ pub struct AgentDriverClient {
 /// shared Agent runtime after the pool has been removed from routing.
 pub struct PooledAgentClient {
     client: tokio::sync::Mutex<AgentDriverClient>,
+    _tunnel_listener: Option<tokio_util::sync::DropGuard>,
     shared_runtime: Option<Arc<AgentRuntimeClient>>,
     agent_session_id: Option<String>,
     identifier_quote: Option<String>,
@@ -1292,11 +1294,18 @@ impl PooledAgentClient {
         let identifier_quote = client.identifier_quote.clone();
         Self {
             client: tokio::sync::Mutex::new(client),
+            _tunnel_listener: None,
             shared_runtime,
             agent_session_id,
             identifier_quote,
             compatibility_mode: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_tunnel_listener(mut self, listener: Option<tokio_util::sync::DropGuard>) -> Self {
+        self._tunnel_listener = listener;
+        self
     }
 
     pub fn with_compatibility_mode(mut self, mode: Option<String>) -> Self {
@@ -2492,6 +2501,7 @@ impl AgentDriverClient {
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         })
@@ -2509,6 +2519,7 @@ impl AgentDriverClient {
             shared_runtime: Some(runtime),
             agent_session_id: Some(agent_session_id),
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         }
@@ -2580,6 +2591,10 @@ impl AgentDriverClient {
         timeout_duration: Option<Duration>,
         cancel_token: Option<CancellationToken>,
     ) -> Result<T, AgentCallError> {
+        if matches!(method, "connect" | "open_session" | "disconnect" | "close_session" | "shutdown") {
+            self.identifier_quote = None;
+            self.connected_compatibility_mode = None;
+        }
         validate_zookeeper_route_capability(self.handshake.as_ref(), method, &params)?;
         if let Some(runtime) = &self.shared_runtime {
             let agent_session_id = self.agent_session_id.clone();
@@ -2900,6 +2915,12 @@ impl AgentDriverClient {
 
     pub(crate) fn apply_connect_result(&mut self, result: &Value) {
         self.session_exact_metadata_identity = result.get("exactMetadataIdentity").and_then(Value::as_bool);
+        self.set_identifier_quote(result.get("identifierQuote").and_then(Value::as_str).map(str::to_owned));
+        self.connected_compatibility_mode = result
+            .get("compatibilityMode")
+            .and_then(Value::as_str)
+            .filter(|mode| !mode.trim().is_empty())
+            .map(str::to_owned);
     }
 
     pub async fn open_session(&mut self, agent_session_id: &str, mut params: Value) -> Result<Value, String> {
@@ -2945,6 +2966,15 @@ impl AgentDriverClient {
 
     pub async fn connection_info(&mut self, timeout_duration: Option<Duration>) -> Result<AgentConnectionInfo, String> {
         self.call_method_with_timeout(AgentMethod::ConnectionInfo, serde_json::json!({}), timeout_duration).await
+    }
+
+    /// Identifier quoting is fixed when the agent opens the session.
+    pub fn identifier_quote(&self) -> Option<&str> {
+        self.identifier_quote.as_deref()
+    }
+
+    pub fn connected_compatibility_mode(&self) -> Option<&str> {
+        self.connected_compatibility_mode.as_deref()
     }
 
     pub fn set_identifier_quote(&mut self, identifier_quote: Option<String>) {
@@ -4890,6 +4920,7 @@ impl AgentDriverClient {
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         }
@@ -4992,6 +5023,7 @@ mod tests {
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         };
@@ -6108,6 +6140,7 @@ for line in sys.stdin:
             shared_runtime: None,
             agent_session_id: None,
             cached_query: None,
+            connected_compatibility_mode: None,
             identifier_quote: None,
             dedicated_transaction_query_cancel: false,
         };

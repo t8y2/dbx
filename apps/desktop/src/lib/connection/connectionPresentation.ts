@@ -60,7 +60,9 @@ export function connectionEndpointUserLabel(connection?: ConnectionPresentationC
 }
 
 function normalizedPresentationEndpoint(connection: ConnectionPresentationConfig): { host: string; port: number } {
-  if (connection.db_type !== "gaussdb" && connection.db_type !== "opengauss") return { host: connection.host, port: connection.port };
+  if (connection.db_type !== "gaussdb" && connection.db_type !== "opengauss" && connection.db_type !== "goldendb") {
+    return { host: connection.host, port: connection.port };
+  }
   return serializeGaussdbHosts(parseGaussdbHosts(connection.host, connection.port));
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canEditStructuredTriggerDraft,
+  canEditKingbaseAutoIncrement,
   cloneColumnDraftAsNew,
   combineDataTypeForDatabase,
   combineDataTypeForDatabaseWithLengthUnit,
@@ -314,6 +315,24 @@ describe("tableStructureEditorState", () => {
     });
   });
 
+  it("preserves Kingbase temporal qualifiers while editing precision and keeps JSON types distinct", () => {
+    const types = ["timestamp(6) with time zone", "time(0) without time zone", "timestamp(0) with local time zone", "json", "jsonb", "json[]"];
+    const drafts = createColumnDrafts(
+      types.map((data_type, index) => ({ name: `c${index}`, data_type, is_nullable: true, column_default: null, is_primary_key: false })),
+      "kingbase",
+    );
+    expect(drafts.map((column) => column.dataType)).toEqual(types);
+    const base = drafts.map((column) => dataTypeBaseInputValue("kingbase", column.dataType));
+    expect(base).toEqual(["timestamp with time zone", "time without time zone", "timestamp with local time zone", "json", "jsonb", "json[]"]);
+    expect(dataTypeLengthInputValue("kingbase", drafts[1]!.dataType)).toBe("0");
+    expect(combineDataTypeForDatabase("kingbase", base[0]!, "3")).toBe("timestamp(3) with time zone");
+    expect(combineDataTypeForDatabase("kingbase", base[1]!, "3")).toBe("time(3) without time zone");
+    expect(dataTypeLengthInputValue("kingbase", drafts[2]!.dataType)).toBe("0");
+    expect(combineDataTypeForDatabase("kingbase", base[2]!, "3")).toBe("timestamp(3) with local time zone");
+    expect(combineDataTypeForDatabase("kingbase", base[2]!, "0")).toBe("timestamp(0) with local time zone");
+    expect(combineDataTypeForDatabase("kingbase", base[2]!, "7")).toBe("timestamp with local time zone");
+  });
+
   describe("PostgreSQL temporal precision", () => {
     it("keeps the time-zone qualifier returned by PostgreSQL metadata", () => {
       const drafts = createColumnDrafts(
@@ -599,6 +618,28 @@ describe("tableStructureEditorState", () => {
     copied.extra.onUpdateCurrentTimestamp = false;
     expect(source?.enumValues).toEqual(["draft", "published"]);
     expect(source?.extra.onUpdateCurrentTimestamp).toBe(true);
+  });
+
+  it("round trips a Kingbase MySQL primary key without inferring AUTO_INCREMENT from defaults", () => {
+    const [key, other] = createColumnDrafts(
+      [
+        { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: "AUTO_INCREMENT" },
+        { name: "code", data_type: "bigint", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      ],
+      "kingbase",
+    );
+    expect(key!.extra).toEqual({ autoIncrement: true });
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!])).toBe(true);
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    key!.extra.autoIncrement = false;
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(true);
+    other!.name = "renamed_code";
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!], other!)).toBe(true);
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!], other!)).toBe(false);
+    other!.defaultValue = "nextval('code_seq')";
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(false);
+    expect(parseExtraToColumnExtra("auto_increment", "postgres")).toEqual({});
   });
 
   it("parses Kingbase SQLServer compatibility identity metadata", () => {
@@ -1101,6 +1142,48 @@ describe("tableStructureEditorState", () => {
     expect(isSqlServerIdentityCompatibleDataType("decimal(10)")).toBe(true);
     expect(isSqlServerIdentityCompatibleDataType("varchar(255)")).toBe(false);
     expect(isSqlServerIdentityCompatibleDataType("numeric(18, 2)")).toBe(false);
+  });
+
+  it("hydrates SQL Server identity seed, increment, and current value cleanly without dirty drift", () => {
+    const [populated, fresh] = createColumnDrafts(
+      [
+        {
+          name: "id",
+          data_type: "bigint",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: true,
+          extra: "identity(10,2)",
+          identity_seed: "10",
+          identity_increment: "2",
+          identity_current: "42",
+        },
+        {
+          name: "seq_id",
+          data_type: "int",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: false,
+          extra: "identity(1,1)",
+          identity_seed: "1",
+          identity_increment: "1",
+          identity_current: null,
+        },
+      ],
+      "sqlserver",
+    );
+
+    expect(populated!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 10, increment: 2, currentValue: "42" },
+    });
+    expect(JSON.stringify(populated!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(populated!.original!.extra, "sqlserver", populated!.original)));
+
+    expect(fresh!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 1, increment: 1 },
+    });
+    expect(JSON.stringify(fresh!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(fresh!.original!.extra, "sqlserver", fresh!.original)));
   });
 
   it("limits Dameng identity columns to supported data types", () => {

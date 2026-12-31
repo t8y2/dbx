@@ -11,7 +11,9 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use crate::nacos::config::{NacosAdminConfig, NacosApiPlane, NacosAuthConfig, NacosImplementation, NacosVersionMode};
+use crate::nacos::config::{
+    NacosAdminConfig, NacosApiPlane, NacosAuthConfig, NacosImplementation, NacosNamespaceDiscovery, NacosVersionMode,
+};
 use crate::nacos::port::{NacosAdmin, NacosNamespaceAuthorizationSnapshot};
 use crate::nacos::types::*;
 
@@ -175,7 +177,10 @@ impl NacosHttpResponse {
     async fn from_reqwest(resp: reqwest::Response, path: &str) -> Result<Self, String> {
         let status = resp.status();
         let headers = resp.headers().clone();
-        let body = resp.bytes().await.map_err(|e| format!("Failed to read Nacos response from {path}: {e}"))?;
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| request_error(format_args!("Failed to read Nacos response from {path}"), e))?;
         Ok(Self { status, headers, body })
     }
 
@@ -352,6 +357,28 @@ impl NacosOpenApiAdmin {
         crate::nacos::prometheus::scrape(client, &self.cfg).await
     }
 
+    async fn verify_manual_namespace_configs(&self, namespaces: &[String]) -> Result<(), String> {
+        if namespaces.is_empty() {
+            return Err("Manual namespace discovery requires at least one namespace ID".to_string());
+        }
+        for namespace in namespaces {
+            // Empty lists are valid. Authentication, authorization and transport
+            // failures are propagated rather than being hidden by manual scope.
+            self.list_configs(NacosConfigQuery {
+                namespace: Some(namespace.clone()),
+                group: None,
+                group_contains: false,
+                data_id: None,
+                app_name: None,
+                search: None,
+                page_no: Some(1),
+                page_size: Some(1),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Confirms via a read-only probe that this Nacos endpoint is actually
     /// served at the server root — and not already served under the configured
     /// context path — before retrying a non-GET request that failed with 404.
@@ -492,7 +519,7 @@ impl NacosOpenApiAdmin {
         if let Some(body) = body {
             req = req.json(body);
         }
-        req.send().await.map_err(|e| format!("Nacos request to {path} failed: {e}"))
+        req.send().await.map_err(|e| request_error(format_args!("Nacos request to {path} failed"), e))
     }
 
     fn should_retry_without_context(&self, status: reqwest::StatusCode) -> bool {
@@ -789,11 +816,13 @@ impl NacosOpenApiAdmin {
             .get(self.rnacos_console_endpoint(path)?)
             .send()
             .await
-            .map_err(|e| format!("r-nacos console captcha request failed: {e}"))?;
+            .map_err(|e| request_error(format_args!("r-nacos console captcha request failed"), e))?;
         let headers = response.headers().clone();
         let response = error_for_status(response, "r-nacos console captcha").await?;
-        let value: Value =
-            response.json().await.map_err(|e| format!("Failed to parse r-nacos console captcha response: {e}"))?;
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|e| request_error(format_args!("Failed to parse r-nacos console captcha response"), e))?;
         if value.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(format!("r-nacos console captcha request failed: {}", rnacos_console_error_detail(&value)));
         }
@@ -838,10 +867,13 @@ impl NacosOpenApiAdmin {
         if let Some(captcha_token) = captcha_token {
             request = request.header("Cookie", format!("captcha_token={captcha_token}"));
         }
-        let response = request.send().await.map_err(|e| format!("r-nacos console login request failed: {e}"))?;
+        let response =
+            request.send().await.map_err(|e| request_error(format_args!("r-nacos console login request failed"), e))?;
         let response = error_for_status(response, "r-nacos console login").await?;
-        let value: Value =
-            response.json().await.map_err(|e| format!("Failed to parse r-nacos console login response: {e}"))?;
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|e| request_error(format_args!("Failed to parse r-nacos console login response"), e))?;
         if value.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(format!("r-nacos console login failed: {}", rnacos_console_error_detail(&value)));
         }
@@ -874,7 +906,7 @@ impl NacosOpenApiAdmin {
                 .query(&query)
                 .send()
                 .await
-                .map_err(|e| format!("r-nacos console request to {path} failed: {e}"))?;
+                .map_err(|e| request_error(format_args!("r-nacos console request to {path} failed"), e))?;
             let response = error_for_status(response, path).await?;
             let value = response_json_or_text(response).await?;
             if value.get("success").and_then(Value::as_bool) != Some(false) {
@@ -900,7 +932,7 @@ impl NacosOpenApiAdmin {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("r-nacos console request to {path} failed: {e}"))?;
+                .map_err(|e| request_error(format_args!("r-nacos console request to {path} failed"), e))?;
             let response = error_for_status(response, path).await?;
             let value = response_json_or_text(response).await?;
             if value.get("success").and_then(Value::as_bool) == Some(true) {
@@ -926,7 +958,7 @@ impl NacosOpenApiAdmin {
             .query(query)
             .send()
             .await
-            .map_err(|e| format!("r-nacos console request to {path} failed: {e}"))?;
+            .map_err(|e| request_error(format_args!("r-nacos console request to {path} failed"), e))?;
         let response = error_for_status(response, path).await?;
         let value = response_json_or_text(response).await?;
         match value.get("success").and_then(Value::as_bool) {
@@ -2087,8 +2119,8 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     fn explicitly_scoped_namespace_ids(&self) -> Option<Vec<String>> {
-        (!self.is_explicit_rnacos()
-            && matches!(self.cfg.auth, NacosAuthConfig::UsernamePassword { .. })
+        ((self.cfg.namespace_discovery == NacosNamespaceDiscovery::Manual
+            || (!self.is_explicit_rnacos() && matches!(self.cfg.auth, NacosAuthConfig::UsernamePassword { .. })))
             && !self.cfg.managed_namespaces.is_empty())
         .then(|| self.cfg.managed_namespaces.clone())
     }
@@ -2106,6 +2138,9 @@ impl NacosAdmin for NacosOpenApiAdmin {
         let is_rnacos = self.is_explicit_rnacos() || state.as_ref().is_some_and(|state| state.is_rnacos_compatible);
         self.detected_rnacos.store(is_rnacos, Ordering::Relaxed);
         let _ = self.access_token().await?;
+        if self.cfg.namespace_discovery == NacosNamespaceDiscovery::Manual {
+            self.verify_manual_namespace_configs(&self.cfg.managed_namespaces).await?;
+        }
         if let Err(error) = self.list_namespaces().await {
             // r-nacos can authenticate and serve configuration reads without
             // exposing a namespace directory. The connection dialog will
@@ -2146,7 +2181,11 @@ impl NacosAdmin for NacosOpenApiAdmin {
         if !is_rnacos && is_v3 && self.is_v3_console() {
             capabilities.supports_raw_api = false;
         }
-        if !is_rnacos && is_v3 && !self.cfg.managed_namespaces.is_empty() {
+        if self.cfg.namespace_discovery != NacosNamespaceDiscovery::Manual
+            && !is_rnacos
+            && is_v3
+            && !self.cfg.managed_namespaces.is_empty()
+        {
             // A namespace directory can include entries that an ordinary user
             // is not allowed to open. With no user-selected scope, validating
             // the first entry (commonly `public`) rejects the connection before
@@ -2179,7 +2218,10 @@ impl NacosAdmin for NacosOpenApiAdmin {
 
     async fn test_connection_with_scope_validation(&self) -> Result<NacosConnectionInfo, String> {
         let info = self.test_connection().await?;
-        if self.is_rnacos_compatible() || self.cfg.managed_namespaces.is_empty() {
+        if self.cfg.namespace_discovery == NacosNamespaceDiscovery::Manual
+            || self.is_rnacos_compatible()
+            || self.cfg.managed_namespaces.is_empty()
+        {
             return Ok(info);
         }
         if matches!(self.cfg.version_mode, Some(NacosVersionMode::V3)) {
@@ -2597,6 +2639,21 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn list_namespaces(&self) -> Result<Vec<NacosNamespaceInfo>, String> {
+        if self.cfg.namespace_discovery == NacosNamespaceDiscovery::Manual {
+            return Ok(self
+                .cfg
+                .managed_namespaces
+                .iter()
+                .map(|namespace| NacosNamespaceInfo {
+                    namespace: namespace.clone(),
+                    namespace_show_name: namespace.clone(),
+                    namespace_desc: None,
+                    config_count: None,
+                    quota: None,
+                    namespace_type: None,
+                })
+                .collect());
+        }
         if self.is_rnacos_compatible() {
             // Namespace discovery is not part of r-nacos' client OpenAPI
             // contract. Do not turn a failed optional console login into a
@@ -4276,8 +4333,13 @@ fn namespace_list_error(v3_err: &str, v1_err: &str) -> String {
     classified_error(classify_nacos_error(&message), &message)
 }
 
+fn request_error(context: std::fmt::Arguments<'_>, error: reqwest::Error) -> String {
+    // Status classification must not see unrelated digits from a URL's port or proxy prefix.
+    format!("{context}: {}", error.without_url())
+}
+
 async fn response_json_or_text(resp: reqwest::Response) -> Result<Value, String> {
-    let bytes = resp.bytes().await.map_err(|e| format!("Failed to read Nacos response: {e}"))?;
+    let bytes = resp.bytes().await.map_err(|e| request_error(format_args!("Failed to read Nacos response"), e))?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
@@ -5158,6 +5220,7 @@ mod tests {
             context_path: String::new(),
             context_path_implied: false,
             managed_namespaces: Vec::new(),
+            namespace_discovery: Default::default(),
             rnacos_console_addr: String::new(),
             rnacos_history_enabled: None,
             rnacos_console_auth: Default::default(),
@@ -5350,6 +5413,159 @@ mod tests {
     #[tokio::test]
     async fn forwarded_https_gateway_keeps_explicit_logical_port_in_host() {
         assert_forwarded_https_keeps_logical_host("https://nacos.example.com:8443", "nacos.example.com:8443").await;
+    }
+
+    #[tokio::test]
+    async fn manual_namespace_discovery_skips_directory_and_verifies_each_config_scope() {
+        for implementation in [NacosImplementation::Nacos, NacosImplementation::RNacos] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut checked = Vec::new();
+                while checked.len() < 2 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let target = read_request_target(&mut socket).await;
+                    assert!(!target.contains("/namespaces"), "directory request: {target}");
+                    assert!(!target.contains("/namespace/list"), "directory request: {target}");
+                    if target.starts_with("/nacos/v1/cs/configs?") {
+                        let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                        let params = url.query_pairs().collect::<HashMap<_, _>>();
+                        assert_eq!(params.get("pageSize").map(|v| v.as_ref()), Some("1"));
+                        checked.push(params.get("tenant").unwrap().to_string());
+                        write_json_response(&mut socket, r#"{"totalCount":0,"pageItems":[]}"#).await;
+                    } else {
+                        // Optional server-state probing must not be confused with directory discovery.
+                        write_json_response(&mut socket, "{}").await;
+                    }
+                }
+                checked
+            });
+            let mut config = test_admin_config(format!("http://{address}"));
+            config.implementation = Some(implementation);
+            config.version_mode = Some(NacosVersionMode::V2);
+            config.context_path = "/nacos".to_string();
+            config.namespace_discovery = NacosNamespaceDiscovery::Manual;
+            config.managed_namespaces = vec!["prod".to_string(), "pre".to_string()];
+            let admin = NacosOpenApiAdmin::new(config).unwrap();
+            let namespaces = admin.list_namespaces().await.unwrap();
+            assert_eq!(namespaces.iter().map(|n| n.namespace.as_str()).collect::<Vec<_>>(), ["prod", "pre"]);
+            admin.test_connection_with_scope_validation().await.unwrap();
+            assert_eq!(server.await.unwrap(), ["prod", "pre"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_namespace_discovery_does_not_hide_config_authorization_failures() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let target = read_request_target(&mut socket).await;
+                if target.starts_with("/v1/cs/configs?") {
+                    tokio::io::AsyncWriteExt::write_all(
+                        &mut socket,
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 13\r\nConnection: close\r\n\r\naccess denied",
+                    )
+                    .await
+                    .unwrap();
+                    break;
+                }
+                assert!(!target.contains("/namespaces"));
+                write_json_response(&mut socket, "{}").await;
+            }
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.namespace_discovery = NacosNamespaceDiscovery::Manual;
+        config.managed_namespaces = vec!["prod".to_string()];
+        let error = NacosOpenApiAdmin::new(config).unwrap().test_connection().await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn manual_connection_rejects_a_later_namespace_authorization_failure() {
+        for implementation in [NacosImplementation::Nacos, NacosImplementation::RNacos] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut checked = Vec::new();
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let target = read_request_target(&mut socket).await;
+                    assert!(!target.contains("/namespaces"), "directory request: {target}");
+                    if target.starts_with("/v1/cs/configs?") {
+                        let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                        let params = url.query_pairs().collect::<HashMap<_, _>>();
+                        let namespace = params.get("tenant").unwrap().to_string();
+                        checked.push(namespace.clone());
+                        if namespace == "pre" {
+                            socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 13\r\nConnection: close\r\n\r\naccess denied").await.unwrap();
+                            return checked;
+                        }
+                        assert_eq!(namespace, "prod");
+                        write_json_response(&mut socket, r#"{"totalCount":0,"pageItems":[]}"#).await;
+                    } else {
+                        write_json_response(&mut socket, "{}").await;
+                    }
+                }
+            });
+            let mut config = test_admin_config(format!("http://{address}"));
+            config.implementation = Some(implementation);
+            config.version_mode = Some(NacosVersionMode::V2);
+            config.namespace_discovery = NacosNamespaceDiscovery::Manual;
+            config.managed_namespaces = vec!["prod".to_string(), "pre".to_string()];
+            let admin = NacosOpenApiAdmin::new(config).unwrap();
+            // ConnectionManager uses this regular connection path, not the explicit form test.
+            let error = admin.test_connection().await.unwrap_err();
+            assert!(error.contains("403"), "{error}");
+            assert_eq!(server.await.unwrap(), ["prod", "pre"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn implied_context_falls_back_to_root_without_hiding_manual_scope_denial() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut checked = Vec::new();
+            let mut saw_implied_path = false;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let target = read_request_target(&mut socket).await;
+                assert!(!target.contains("/namespaces") && !target.contains("/namespace/list"), "{target}");
+                if target.starts_with("/nacos/") {
+                    saw_implied_path = true;
+                    socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                } else if target.starts_with("/v1/cs/configs?") {
+                    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                    let params = url.query_pairs().collect::<HashMap<_, _>>();
+                    let namespace = params.get("tenant").unwrap().to_string();
+                    checked.push(namespace.clone());
+                    if namespace == "pre" {
+                        socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 13\r\nConnection: close\r\n\r\naccess denied").await.unwrap();
+                        return (saw_implied_path, checked);
+                    }
+                    assert_eq!(namespace, "prod");
+                    write_json_response(&mut socket, r#"{"totalCount":0,"pageItems":[]}"#).await;
+                } else {
+                    write_json_response(&mut socket, "{}").await;
+                }
+            }
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V2);
+        config.context_path = "/nacos".to_string();
+        config.context_path_implied = true;
+        config.namespace_discovery = NacosNamespaceDiscovery::Manual;
+        config.managed_namespaces = vec!["prod".to_string(), "pre".to_string()];
+        let error = NacosOpenApiAdmin::new(config).unwrap().test_connection().await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        assert_eq!(server.await.unwrap(), (true, vec!["prod".to_string(), "pre".to_string()]));
     }
 
     #[tokio::test]
@@ -6265,6 +6481,41 @@ mod tests {
             .unwrap();
         assert_eq!(instances.len(), 1);
         assert_eq!(instances[0].port, 19201);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rnacos_console_user_list_distinguishes_transport_failure_from_forbidden() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(read_request_target(&mut socket).await.starts_with("/gateway-403/rnacos/api/console/v2/user/list"));
+            drop(socket);
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(read_request_target(&mut socket).await.starts_with("/gateway-403/rnacos/api/console/v2/user/list"));
+            write_forbidden_response(&mut socket).await;
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::RNacos);
+        config.rnacos_console_addr = format!("http://{address}/gateway-403");
+        config.auth = NacosAuthConfig::UsernamePassword { username: "test".to_string(), password: "test".to_string() };
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.rnacos_console_session.lock().await.token = Some(RNacosConsoleToken {
+            token: "console-token".to_string(),
+            expires_at: Instant::now() + Duration::from_secs(300),
+        });
+        let query = || NacosUserQuery { username: None, page_no: Some(1), page_size: Some(2) };
+
+        let transport_error = admin.list_users(query()).await.unwrap_err();
+        assert!(transport_error.contains("r-nacos console request to /rnacos/api/console/v2/user/list failed"));
+        assert!(!transport_error.contains("gateway-403"), "{transport_error}");
+        assert!(matches!(access_control_probe_reason(&transport_error), NacosCapabilityReason::NotVerified));
+
+        let forbidden = admin.list_users(query()).await.unwrap_err();
+        assert!(forbidden.contains("403 Forbidden"), "{forbidden}");
+        assert!(matches!(access_control_probe_reason(&forbidden), NacosCapabilityReason::PermissionDenied));
         server.await.unwrap();
     }
 

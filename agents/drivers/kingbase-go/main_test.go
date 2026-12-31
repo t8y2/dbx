@@ -4678,6 +4678,11 @@ func TestConnectionInfoReportsCompatibilityIdentifierQuote(t *testing.T) {
 			if info["identifierQuote"] != testCase.expectedQuote {
 				t.Fatalf("unexpected identifier quote: %#v", info["identifierQuote"])
 			}
+			connected := server.connectedResult()
+			if connected["ok"] != true || connected["compatibilityMode"] != info["compatibilityMode"] ||
+				connected["identifierQuote"] != info["identifierQuote"] {
+				t.Fatalf("unexpected connect response: %#v", connected)
+			}
 		})
 	}
 }

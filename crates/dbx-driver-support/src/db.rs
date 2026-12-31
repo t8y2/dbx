@@ -12,6 +12,100 @@ pub use crate::types::*;
 pub const CONNECTION_TIMEOUT_SECS: u64 = 5;
 pub const TCP_PROBE_TIMEOUT_SECS: u64 = 3;
 
+// 原生驱动和无状态 HTTP 隧道使用同一条固定初始化语句，避免放宽用户组合 SET 的事务限制。
+pub const MYSQL_COMBINED_POOL_SETUP: &str = "SET NAMES utf8mb4, SESSION group_concat_max_len = \
+    cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned), autocommit = 1";
+
+// 普通查询仍按调用方页长读取。只有逐行扣减预算的驱动可以扩大读取行数。
+tokio::task_local! {
+    static SNAPSHOT_BUDGET: QuerySnapshotBudget;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QuerySnapshotBudget {
+    pub max_rows: usize,
+    pub remaining_bytes: usize,
+}
+
+impl QuerySnapshotBudget {
+    pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    pub fn new(rows: usize, bytes: usize) -> Self {
+        Self { max_rows: rows.clamp(1, crate::execution::MAX_ROWS), remaining_bytes: bytes.min(Self::MAX_BYTES) }
+    }
+
+    pub fn current() -> Option<Self> {
+        SNAPSHOT_BUDGET.try_with(|budget| *budget).ok()
+    }
+
+    pub async fn scope<F: Future>(self, query: F) -> F::Output {
+        SNAPSHOT_BUDGET.scope(self, query).await
+    }
+
+    pub fn charge(&mut self, bytes: usize) -> bool {
+        let Some(remaining) = self.remaining_bytes.checked_sub(bytes) else {
+            return false;
+        };
+        self.remaining_bytes = remaining;
+        true
+    }
+
+    pub fn column_bytes(columns: &[String], types: &[String]) -> usize {
+        columns
+            .iter()
+            .chain(types)
+            .fold(0usize, |total, name| total.saturating_add(size_of::<String>()).saturating_add(name.capacity()))
+    }
+
+    pub fn include_columns(&mut self, columns: &[String], types: &[String]) -> usize {
+        self.remaining_bytes = self.remaining_bytes.saturating_sub(Self::column_bytes(columns, types));
+        self.max_rows
+    }
+
+    pub fn row_bytes(values: &[serde_json::Value], srids: &[Option<u32>]) -> usize {
+        let mut bytes = size_of::<Vec<serde_json::Value>>();
+        if !srids.is_empty() {
+            bytes = bytes.saturating_add(size_of::<Vec<Option<u32>>>()).saturating_add(std::mem::size_of_val(srids));
+        }
+        values.iter().fold(bytes, |total, value| total.saturating_add(snapshot_value_bytes(value)))
+    }
+
+    pub fn accept_row(
+        &mut self,
+        values: &[serde_json::Value],
+        srids: &[Option<u32>],
+        keys: &[OriginalKeyCell],
+        previews: &[LargeValueCell],
+    ) -> bool {
+        let mut bytes = Self::row_bytes(values, srids);
+        for key in keys {
+            bytes = bytes.saturating_add(size_of::<OriginalKeyCell>()).saturating_add(snapshot_value_bytes(&key.value));
+        }
+        for cell in previews {
+            bytes = bytes
+                .saturating_add(size_of::<LargeValueCell>())
+                .saturating_add(cell.value_ref.as_ref().map_or(0, String::capacity));
+        }
+        self.charge(bytes)
+    }
+}
+
+pub fn snapshot_value_bytes(value: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    let payload = match value {
+        Value::Null | Value::Bool(_) => 0,
+        Value::Number(number) => number.as_str().len(),
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => items.iter().fold(0usize, |sum, item| sum.saturating_add(snapshot_value_bytes(item))),
+        Value::Object(map) => map.iter().fold(0usize, |sum, (key, item)| {
+            sum.saturating_add(size_of::<String>())
+                .saturating_add(key.capacity())
+                .saturating_add(snapshot_value_bytes(item))
+        }),
+    };
+    size_of::<Value>().saturating_add(payload)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolCheckoutStage {
     Wait,

@@ -3353,6 +3353,8 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
   // timing section. Package specifications only have that outer END.
   const objectKind = oraclePlSqlCreateObjectKind(sql, tokens, words);
   const stack: string[] = objectKind === "body" ? ["OBJECT_BODY"] : objectKind === "spec" ? ["OBJECT_SPEC"] : [];
+  const createType = words[skipOraclePlSqlCreateModifiers(words, 1)];
+  let awaitingRoutineDeclarations = words[0] === "CREATE" && (createType === "PROCEDURE" || createType === "FUNCTION");
   let sawBegin = false;
   let inMainQuery = false;
   for (let index = 0; index < tokens.length; index += 1) {
@@ -3376,6 +3378,13 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
       inMainQuery = true;
     }
 
+    // A stored routine's own IS/AS opens its declaration scope. A local
+    // subprogram's END must leave that scope open until the outer BEGIN.
+    if (awaitingRoutineDeclarations && (token.value === "IS" || token.value === "AS")) {
+      awaitingRoutineDeclarations = false;
+      stack.push("DECLARATION");
+      continue;
+    }
     if (token.value === "DECLARE") {
       if (stack[stack.length - 1] !== "DECLARATION") stack.push("DECLARATION");
       continue;
@@ -3886,6 +3895,11 @@ export function isSqlServerSortableQuery(sql: string): boolean {
   if (splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length !== 1) return false;
   const { words } = topLevelWordsInRange(sql, statement.from, statement.to, "sqlserver");
   return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
+}
+
+// 结果归属需要原始语句边界，执行范围会合并 DECLARE 和后续引用它的查询。
+export function sqlServerResultStatementRanges(sql: string, parameterOptions?: SqlParameterOptions): RawStatement[] {
+  return splitSqlStatementRanges(sql, "sqlserver", parameterOptions).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", parameterOptions, { sqlServerImplicitBatch: true }));
 }
 
 /** Detect implicit batches before rewriting and map sources when the statements allow it. */

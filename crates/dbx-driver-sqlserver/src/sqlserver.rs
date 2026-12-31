@@ -1321,6 +1321,7 @@ fn server_messages_query_result(messages: Vec<String>, start: Instant) -> Option
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: 0,
@@ -1446,6 +1447,7 @@ fn collect_first_result_finish(
             column_sortables: vec![],
             spatial_columns,
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values,
             rows,
             affected_rows: 0,
@@ -2223,12 +2225,19 @@ fn quote_sqlserver_identifier(identifier: &str) -> String {
 struct SqlServerToken {
     text: String,
     start: usize,
+    outermost_parenthesis: Option<usize>,
 }
 
 fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
+    sqlserver_tokens(sql, 0)
+}
+
+/// Words outside comments, literals and delimited identifiers, down to `max_depth` parentheses.
+fn sqlserver_tokens(sql: &str, max_depth: usize) -> Vec<SqlServerToken> {
     let mut tokens = Vec::new();
     let mut i = 0;
     let mut depth = 0usize;
+    let mut outermost_parenthesis = None;
 
     while i < sql.len() {
         let ch = next_char(sql, i);
@@ -2268,22 +2277,28 @@ fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
             continue;
         }
         if ch == '(' {
+            if depth == 0 {
+                outermost_parenthesis = Some(i);
+            }
             depth += 1;
             i += ch.len_utf8();
             continue;
         }
         if ch == ')' {
             depth = depth.saturating_sub(1);
+            if depth == 0 {
+                outermost_parenthesis = None;
+            }
             i += ch.len_utf8();
             continue;
         }
-        if depth == 0 && is_sqlserver_token_start(ch) {
+        if depth <= max_depth && is_sqlserver_token_start(ch) {
             let start = i;
             i += ch.len_utf8();
             while i < sql.len() && is_sqlserver_token_part(next_char(sql, i)) {
                 i += next_char(sql, i).len_utf8();
             }
-            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start });
+            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start, outermost_parenthesis });
             continue;
         }
         i += ch.len_utf8();
@@ -2386,6 +2401,7 @@ fn push_sqlserver_result_set(results: &mut Vec<QueryResult>, result: Option<SqlS
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: result.rows,
             affected_rows: 0,
@@ -2448,6 +2464,7 @@ fn push_sqlserver_ordered_events(
                         column_sortables: vec![],
                         spatial_columns: vec![],
                         raw_key_cells: Vec::new(),
+                        raw_blob_cells: None,
                         spatial_values: vec![],
                         rows: vec![],
                         affected_rows,
@@ -3885,18 +3902,41 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     } else {
         None
     };
+    let raw_extra = row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty());
+    let extra = sqlserver_column_extra(raw_extra, is_computed, computed_clause.as_deref());
     let column = ColumnInfo {
         name: row.get::<&str, _>(0).unwrap_or("").to_string(),
         data_type,
         is_nullable: row.get::<&str, _>(2).unwrap_or("NO") == "YES",
         column_default: row.get::<&str, _>(3).map(|s| s.to_string()),
         is_primary_key: row.get::<i32, _>(4).unwrap_or(0) == 1,
-        extra: row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
+        extra,
         comment: row.get::<&str, _>(10).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
         numeric_precision: num_prec,
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        identity_seed: row
+            .try_get::<&str, _>(17)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_increment: row
+            .try_get::<&str, _>(18)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_current: row
+            .try_get::<&str, _>(19)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         ..Default::default()
     };
     SqlServerColumnMetadata {
@@ -3909,20 +3949,75 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     }
 }
 
+fn sqlserver_column_extra(raw_extra: Option<&str>, is_computed: bool, computed_clause: Option<&str>) -> Option<String> {
+    if is_computed {
+        if let Some(clause) = computed_clause.map(str::trim).filter(|clause| !clause.is_empty()) {
+            return Some(format!("computed {clause}"));
+        }
+        return Some("computed".to_string());
+    }
+    raw_extra.map(str::to_string)
+}
+
+fn is_wrapped_by_outer_parens(value: &str) -> bool {
+    if !value.starts_with('(') || !value.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut in_single_quote = false;
+    let mut in_bracket = false;
+    let mut chars = value.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                    chars.next();
+                } else {
+                    in_bracket = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single_quote = true,
+            '[' => in_bracket = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && index != value.len() - 1 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// SQL Server stores a computed column's definition as the normalized parse
 /// tree (`(CONVERT([binary](32),hashbytes('SHA2_256',[c])))`) in
 /// `sys.computed_columns`. `CREATE TABLE` needs `AS (<expression>)`, so the
-/// stored text is reused verbatim when it is already parenthesized (SQL Server
-/// always wraps the full expression) and wrapped otherwise. `PERSISTED` is
-/// part of the column definition and has to travel with the expression —
-/// `data_type` only carries the derived result type, which must not be written
-/// into the script.
+/// stored text is reused verbatim when it is already wrapped by a single pair
+/// of outer parentheses and wrapped otherwise. `PERSISTED` is part of the
+/// column definition and has to travel with the expression — `data_type` only
+/// carries the derived result type, which must not be written into the script.
 fn sqlserver_computed_column_clause(definition: &str, is_persisted: bool) -> Option<String> {
     let definition = definition.trim();
     if definition.is_empty() {
         return None;
     }
-    let expression = if definition.starts_with('(') { definition.to_string() } else { format!("({definition})") };
+    let expression =
+        if is_wrapped_by_outer_parens(definition) { definition.to_string() } else { format!("({definition})") };
     Some(if is_persisted { format!("AS {expression} PERSISTED") } else { format!("AS {expression}") })
 }
 
@@ -3941,7 +4036,7 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, c.scale) AS DATETIME_PRECISION, \
          CASE \
            WHEN c.is_computed = 1 THEN 'computed' \
-           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(38), ic.seed_value) + ',' + CONVERT(VARCHAR(38), ic.increment_value) + ')' \
+           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(40), ic.seed_value) + ',' + CONVERT(VARCHAR(40), ic.increment_value) + ')' \
            ELSE NULL \
          END AS COLUMN_EXTRA, \
          ep.value AS COLUMN_COMMENT, \
@@ -3950,7 +4045,10 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')) AS IS_HIDDEN, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')) AS GENERATED_ALWAYS_TYPE, \
          cc.definition AS COMPUTED_DEFINITION, \
-         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED";
+         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -4711,8 +4809,7 @@ pub async fn execute_query_with_max_rows_progress(
     progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
     timeout: Option<std::time::Duration>,
 ) -> Result<QueryResult, String> {
-    let returns_rows = starts_with_executable_sql_keyword(sql, &["SELECT", "EXEC", "WITH", "TABLE"])
-        || sqlserver_dml_output_returns_rows(sql);
+    let returns_rows = sqlserver_batch_may_return_result_set(sql);
     if !returns_rows {
         // DDL/DML expose no incremental progress, so keep the original wall-clock
         // budget: a hung write must still be bounded by the configured timeout.
@@ -4778,7 +4875,7 @@ async fn execute_query_with_max_rows_inner(
         strip_dbx_sqlserver_row_number_column(&mut result, sql);
         Ok(result)
     } else if !sqlserver_batch_can_use_execute(sql) {
-        execute_simple_batch_first_result_with_max_rows(client, sql, max_rows).await
+        execute_simple_batch_first_result_with_max_rows(client, sql, max_rows, progress_clock).await
     } else {
         let (result, messages) = capture_sqlserver_messages(sqlserver_driver_result(client.execute(sql, &[]))).await;
         let result = result?;
@@ -4790,6 +4887,7 @@ async fn execute_query_with_max_rows_inner(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: result.rows_affected().iter().sum::<u64>(),
@@ -4859,6 +4957,7 @@ async fn execute_batch_with_max_rows_metadata_inner(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: result.rows_affected().iter().sum::<u64>(),
@@ -4964,6 +5063,7 @@ pub async fn execute_simple_batch_with_max_rows_metadata(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: 0,
@@ -4987,6 +5087,7 @@ async fn execute_simple_batch_first_result_with_max_rows(
     client: &mut SqlServerClient,
     sql: &str,
     max_rows: Option<usize>,
+    progress_clock: Option<&crate::execution::StreamProgressClock>,
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     let result_offset = crate::query_result_sql::sqlserver_result_offset(sql);
@@ -5000,7 +5101,7 @@ async fn execute_simple_batch_first_result_with_max_rows(
             result_offset,
             sql,
             &query,
-            None,
+            progress_clock,
             false,
         ))
         .await
@@ -5050,7 +5151,6 @@ fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
         // to leave an explicit transaction open for a later COMMIT or ROLLBACK.
         && (!contains_transaction_control || sqlserver_balanced_transaction_batch_can_use_execute(sql))
         && !sqlserver_batch_may_return_result_set(sql)
-        && !sqlserver_dml_output_returns_rows(sql)
 }
 
 fn sqlserver_batch_may_emit_info_messages(sql: &str) -> bool {
@@ -5196,46 +5296,170 @@ fn sqlserver_batch_starts_with_implicit_procedure_call(sql: &str) -> bool {
     })
 }
 
-fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
-    if sqlserver_batch_starts_with_implicit_procedure_call(sql) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqlServerBatchRows {
+    None,
+    Result,
+    Output,
+}
+
+// OUTPUT 也是合法标识符。只在写入目标或赋值表达式之后、插入来源和筛选条件之前识别子句。
+fn sqlserver_has_client_output(dml: &str) -> bool {
+    use sqlparser::keywords::Keyword::*;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    let Ok(tokens) = Tokenizer::new(&MsSqlDialect {}, dml).tokenize() else {
+        // 无法分词时保留可能返回的行，由服务端判断语法。
         return true;
-    }
-    crate::sql::split_sql_statements(sql).iter().any(|statement| {
-        let tokens = top_level_sqlserver_tokens(statement);
-        let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
-        if starts_with_dml {
-            return false;
+    };
+    let mut depth = 0usize;
+    let mut command = NoKeyword;
+    let mut previous = NoKeyword;
+    let mut follows_value = false;
+    let mut output = false;
+    for token in tokens {
+        match token {
+            Token::Whitespace(_) => continue,
+            Token::LParen => {
+                depth += 1;
+                continue;
+            }
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ => {}
         }
-        let starts_with_cte_dml = tokens.first().is_some_and(|token| token.text == "WITH")
-            && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
-        tokens.first().is_some_and(|token| token.text == "TABLE")
-            || tokens.iter().any(|token| {
-                matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE")
-                    || (token.text == "WITH" && !starts_with_cte_dml)
-            })
-    })
+        if depth != 0 {
+            continue;
+        }
+        let keyword = match &token {
+            Token::Word(word) => word.keyword,
+            _ => NoKeyword,
+        };
+        follows_value = match keyword {
+            INSERT | UPDATE | DELETE | MERGE if previous != THEN => {
+                if output {
+                    return true;
+                }
+                command = keyword;
+                false
+            }
+            // DELETE 的第一个 FROM 可引出目标。
+            FROM if command == DELETE && !follows_value => false,
+            // MERGE 的 VALUES 后面通常是值列表，DEFAULT VALUES 则直接结束插入动作。
+            VALUES if command == MERGE => previous == DEFAULT,
+            SELECT | EXEC | EXECUTE | VALUES | FROM | WHERE | OPTION => {
+                if output {
+                    return true;
+                }
+                command = NoKeyword;
+                false
+            }
+            // SQL Server may combine OUTPUT ... INTO with a second OUTPUT clause.
+            // Only an OUTPUT whose rows are not routed before the next clause reaches the client.
+            OUTPUT if command != NoKeyword && follows_value => {
+                output = true;
+                false
+            }
+            INTO => {
+                output = false;
+                false
+            }
+            AS | SET | WHEN | THEN | ELSE | CASE | AND | OR | NOT | ON | USING | PERCENT => false,
+            _ => match token {
+                Token::Word(_)
+                | Token::Number(..)
+                | Token::SingleQuotedString(_)
+                | Token::NationalStringLiteral(_)
+                | Token::HexStringLiteral(_) => true,
+                Token::RParen => previous != TOP,
+                _ => false,
+            },
+        };
+        previous = keyword;
+    }
+    output
+}
+
+fn sqlserver_batch_rows(sql: &str) -> SqlServerBatchRows {
+    if sqlserver_batch_starts_with_implicit_procedure_call(sql) {
+        return SqlServerBatchRows::Result;
+    }
+    let mut rows = SqlServerBatchRows::None;
+    for statement in crate::sql::split_sql_statements(sql) {
+        let mut tokens = top_level_sqlserver_tokens(&statement);
+        // 变量名和临时表名中的关键字不参与批次分类。
+        tokens.retain(|token| !statement[..token.start].ends_with(['@', '#']));
+        let Some(first) = tokens.first() else { continue };
+        let dml =
+            tokens.iter().position(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
+        if let Some(index) =
+            dml.filter(|&index| index == 0 || matches!(first.text.as_str(), "DECLARE" | "SET" | "WITH"))
+        {
+            // 省略分号时 DECLARE 和 INSERT 属于同一段，作为插入来源的 SELECT 不会返回结果集。
+            if tokens[index + 1..].iter().any(|token| token.text == "OUTPUT")
+                && sqlserver_has_client_output(&statement[tokens[index].start..])
+            {
+                return SqlServerBatchRows::Output;
+            }
+            if (first.text == "WITH"
+                && tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE")))
+                || sqlserver_dml_precedes_result_set(&statement)
+            {
+                rows = SqlServerBatchRows::Result;
+            }
+        } else if first.text == "TABLE"
+            || tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE" | "WITH"))
+        {
+            rows = SqlServerBatchRows::Result;
+        }
+    }
+    rows
+}
+
+fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
+    sqlserver_batch_rows(sql) != SqlServerBatchRows::None
+}
+
+/// T-SQL does not need a semicolon between statements, so text that starts with a write may
+/// still end with a query, as in `UPDATE ... SELECT ...`. A top-level SELECT or EXEC belongs
+/// to the write only when it supplies the rows of an INSERT.
+fn sqlserver_dml_precedes_result_set(sql: &str) -> bool {
+    let mut insert_needs_source = false;
+    let mut insert_top_parenthesis = None;
+    let mut previous = String::new();
+    for SqlServerToken { text, start, outermost_parenthesis } in sqlserver_tokens(sql, usize::MAX) {
+        // `@select` and `#select` are names, not keywords.
+        if sql[..start].ends_with(['@', '#']) {
+            previous.clear();
+            continue;
+        }
+        if outermost_parenthesis.is_some() && outermost_parenthesis == insert_top_parenthesis {
+            continue;
+        }
+        match (outermost_parenthesis, text.as_str()) {
+            (None, "INSERT") => {
+                insert_needs_source = true;
+                insert_top_parenthesis = None;
+            }
+            (None, "TOP") if insert_needs_source => {
+                // The entire TOP expression precedes the insert source, including nested subqueries.
+                let tail = skip_sqlserver_leading_trivia(&sql[start + text.len()..]);
+                insert_top_parenthesis = tail.starts_with('(').then(|| sql.len() - tail.len());
+            }
+            (None, "VALUES") => insert_needs_source = false,
+            (None, "SELECT") if matches!(previous.as_str(), "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
+            // The source may be parenthesized: `INSERT INTO t (id) (SELECT ...)`.
+            (_, "SELECT") if insert_needs_source => insert_needs_source = false,
+            (None, "EXEC" | "EXECUTE") if insert_needs_source => insert_needs_source = false,
+            (None, "SELECT" | "EXEC" | "EXECUTE") => return true,
+            _ => {}
+        }
+        previous = text;
+    }
+    false
 }
 
 fn sqlserver_dml_output_returns_rows(sql: &str) -> bool {
-    crate::sql::split_sql_statements(sql).iter().any(|statement| {
-        let tokens = top_level_sqlserver_tokens(statement);
-        let contains_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"])
-            || (tokens.first().is_some_and(|token| token.text == "WITH")
-                && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE")));
-        if !contains_dml {
-            return false;
-        }
-
-        tokens.iter().enumerate().any(|(output_index, token)| {
-            if token.text != "OUTPUT" || (token.start > 0 && statement.as_bytes()[token.start - 1] == b'@') {
-                return false;
-            }
-
-            // SQL Server may combine OUTPUT ... INTO with a second OUTPUT clause.
-            // Only an OUTPUT whose rows are not routed before the next clause reaches the client.
-            !tokens[output_index + 1..].iter().take_while(|next| next.text != "OUTPUT").any(|next| next.text == "INTO")
-        })
-    })
+    sqlserver_batch_rows(sql) == SqlServerBatchRows::Output
 }
 
 /// Transaction controls cannot be mixed with DBX-owned interactive transactions.
@@ -5589,15 +5813,15 @@ mod tests {
         requires_simple_query_batch, restore_sqlserver_blank_column_names, restore_sqlserver_legacy_probe_output_names,
         restore_sqlserver_spatial_column_types, restore_sqlserver_unsafe_column_types, server_messages_query_result,
         sqlserver_batch_can_use_execute, sqlserver_batch_metadata_chunks, sqlserver_batch_table_key,
-        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_columns_sql, sqlserver_columns_sql_for_tables,
-        sqlserver_completion_assistant_sql, sqlserver_computed_column_clause, sqlserver_constraints_sql,
-        sqlserver_dml_output_returns_rows, sqlserver_done_trace_event, sqlserver_filter_definition_error,
-        sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables, sqlserver_hidden_schema_names,
-        sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables, sqlserver_legacy_indexes_sql,
-        sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce,
-        sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql, sqlserver_list_schemas_sql,
-        sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias, sqlserver_query_messages,
-        sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
+        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_column_extra, sqlserver_columns_sql,
+        sqlserver_columns_sql_for_tables, sqlserver_completion_assistant_sql, sqlserver_computed_column_clause,
+        sqlserver_constraints_sql, sqlserver_dml_output_returns_rows, sqlserver_done_trace_event,
+        sqlserver_filter_definition_error, sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables,
+        sqlserver_hidden_schema_names, sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables,
+        sqlserver_legacy_indexes_sql, sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe,
+        sqlserver_legacy_probe_with_nonce, sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql,
+        sqlserver_list_schemas_sql, sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias,
+        sqlserver_query_messages, sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
         sqlserver_referential_action, sqlserver_schema_name_predicate, sqlserver_spatial_marker,
         sqlserver_split_name_list, sqlserver_supports_session_database_switch, sqlserver_synonym_target_sql,
         sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
@@ -5798,6 +6022,7 @@ mod tests {
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: 0,
@@ -5826,6 +6051,7 @@ mod tests {
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: 0,
@@ -5849,6 +6075,7 @@ mod tests {
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![vec![serde_json::json!(1)]],
             affected_rows: 0,
@@ -6723,6 +6950,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn declared_insert_reads_the_server_count_in_single_and_batch_execution() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            for response in [mock_tds_prelogin_response(), mock_tds_loginack_response()] {
+                read_mock_tds_packet(&mut socket).await.unwrap();
+                socket.write_all(&response).await.unwrap();
+            }
+            for count in [7_u64, 11, 0, 13, 17, 31, 37, 41, 43, 47, 53] {
+                read_mock_tds_packet(&mut socket).await.unwrap();
+                // TDS 返回一个带有效行数标记的 DONE，零行和多行都应按服务端结果展示。
+                let mut packet = vec![0x04, 0x01, 0, 21, 0, 0, 1, 0, 0xFD, 0x10, 0, 0, 0];
+                packet.extend_from_slice(&count.to_le_bytes());
+                socket.write_all(&packet).await.unwrap();
+            }
+            for value in [23_i32, 29, 59, 61, 67, 71, 73, 79] {
+                read_mock_tds_packet(&mut socket).await.unwrap();
+                // 单列 INT4 的 COLMETADATA、ROW 和 DONE，模拟 OUTPUT inserted.id 返回的数据。
+                let mut packet =
+                    vec![0x04, 1, 0, 0, 0, 0, 1, 0, 0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x38, 2, b'i', 0, b'd', 0, 0xd1];
+                packet.extend_from_slice(&value.to_le_bytes());
+                packet.extend_from_slice(&[0xfd, 0x10, 0, 0, 0]);
+                packet.extend_from_slice(&1_u64.to_le_bytes());
+                let length = packet.len() as u16;
+                packet[2..4].copy_from_slice(&length.to_be_bytes());
+                socket.write_all(&packet).await.unwrap();
+            }
+        });
+        let mut client = super::try_connect(
+            "127.0.0.1",
+            port,
+            true,
+            &AuthMethod::sql_server("test", "test"),
+            None,
+            tiberius::EncryptionLevel::NotSupported,
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        let sql =
+            "DECLARE @id INT = 1\nINSERT OPENQUERY([linked], 'SELECT id FROM remote_table') SELECT @id FROM dbo.source";
+        let single = super::execute_query_with_max_rows(&mut client, sql, None).await.unwrap();
+        assert_eq!(single.affected_rows, 7);
+        for expected in [11, 0] {
+            let batch = super::execute_batch(&mut client, sql).await.unwrap();
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].affected_rows, expected);
+        }
+        let write = "SET NOCOUNT OFF\nDECLARE @output INT = 7\nINSERT INTO dbo.dest WITH (TABLOCK) SELECT @output";
+        let single = super::execute_query_with_max_rows(&mut client, write, None).await.unwrap();
+        assert_eq!(single.affected_rows, 13);
+        assert_eq!(super::execute_batch(&mut client, write).await.unwrap()[0].affected_rows, 17);
+
+        // 固定查询传输方式，让行响应只对应实际写入，排除首次版本探测。
+        client.query_transport = super::SqlServerQueryTransport::Rpc;
+        for (write, single_count, batch_count) in [
+            ("DECLARE @id INT = 1\nUPDATE dbo.dest SET output = @id WHERE id = @id", 31, 37),
+            ("DECLARE @audit TABLE (id INT)\nINSERT INTO dbo.dest OUTPUT inserted.output INTO @audit VALUES (1)", 41, 43),
+            ("DECLARE @audit TABLE (id INT)\nINSERT INTO dbo.dest OUTPUT inserted.id INTO @audit SELECT id AS output FROM dbo.source", 47, 53),
+        ] {
+            let single = super::execute_query_with_max_rows(&mut client, write, None).await.unwrap();
+            assert_eq!(single.affected_rows, single_count, "{write}");
+            let batch = super::execute_batch(&mut client, write).await.unwrap();
+            assert_eq!(batch[0].affected_rows, batch_count, "{write}");
+        }
+        let output = "DECLARE @id INT = 1\nINSERT INTO dbo.dest OUTPUT inserted.id VALUES (@id)";
+        let single = super::execute_query_with_max_rows(&mut client, output, None).await.unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(23)]]);
+        let batch = super::execute_batch(&mut client, output).await.unwrap();
+        assert_eq!(batch[0].rows, vec![vec![serde_json::json!(29)]]);
+        let both = "DECLARE @audit TABLE (id INT)\nUPDATE dbo.dest SET output = 1 OUTPUT inserted.output INTO @audit OUTPUT inserted.id";
+        let single = super::execute_query_with_max_rows(&mut client, both, None).await.unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(59)]]);
+        let batch = super::execute_batch(&mut client, both).await.unwrap();
+        assert_eq!(batch[0].rows, vec![vec![serde_json::json!(61)]]);
+
+        for (action, single_value, batch_value) in [("DEFAULT VALUES", 67, 71), ("(id) VALUES (s.id)", 73, 79)] {
+            let merge = format!(
+                "MERGE dbo.dest AS d USING dbo.source AS s ON d.id = s.id \
+                 WHEN NOT MATCHED THEN INSERT {action} OUTPUT inserted.id;"
+            );
+            let single = super::execute_query_with_max_rows(&mut client, &merge, None).await.unwrap();
+            assert_eq!(single.rows, vec![vec![serde_json::json!(single_value)]], "{merge}");
+            let batch = super::execute_batch(&mut client, &merge).await.unwrap();
+            assert_eq!(batch[0].rows, vec![vec![serde_json::json!(batch_value)]], "{merge}");
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn sqlserver_try_connect_follows_tds_routing_redirect() {
         use tokio::io::AsyncWriteExt;
         let hop1_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -7004,6 +7325,93 @@ mod tests {
     }
 
     #[test]
+    fn declared_insert_select_preserves_affected_row_routing_without_a_semicolon() {
+        let insert = "INSERT OPENQUERY([linked], 'SELECT id FROM remote_table') SELECT @id FROM dbo.source";
+        assert!(sqlserver_batch_can_use_execute(&insert.replace("@id", "1")));
+        for prefix in ["DECLARE @id INT = 1; ", "DECLARE @id INT = 1\n", "DECLARE @id INT\nSET @id = 1\n"] {
+            let sql = format!("{prefix}{insert}");
+            assert!(sqlserver_batch_can_use_execute(&sql), "{sql}");
+        }
+        assert!(sqlserver_batch_can_use_execute(
+            "DECLARE @id INT = 1 -- SELECT\nINSERT INTO dbo.archive (id) SELECT @id UNION ALL SELECT 2"
+        ));
+    }
+
+    #[test]
+    fn declared_insert_classifies_sources_and_client_output_in_the_same_batch() {
+        for sql in [
+            "SET NOCOUNT OFF\nINSERT INTO dbo.dest SELECT 1",
+            "DECLARE @output INT = 1\nINSERT INTO dbo.dest SELECT @output",
+            "DECLARE @id INT = 1\nINSERT INTO dbo.dest WITH (TABLOCK) SELECT @id",
+            "DECLARE @output TABLE(id int)\nINSERT INTO dbo.dest OUTPUT inserted.id INTO @output VALUES (1)",
+            "SET NOCOUNT OFF\nINSERT INTO dbo.dest OUTPUT inserted.id INTO #audit SELECT 1",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+            assert!(!sqlserver_dml_output_returns_rows(sql), "{sql}");
+        }
+        for sql in [
+            "DECLARE @id INT = 1\nINSERT INTO dbo.dest OUTPUT inserted.id VALUES (@id)",
+            "SET NOCOUNT ON\nINSERT INTO dbo.dest WITH (TABLOCK) OUTPUT inserted.id SELECT 1",
+            "DECLARE @id INT = 1\nUPDATE dbo.dest SET x = @id OUTPUT inserted.x",
+            "DECLARE @id INT = 1\nDELETE FROM dbo.dest OUTPUT deleted.id WHERE id = @id",
+        ] {
+            assert!(sqlserver_dml_output_returns_rows(sql), "{sql}");
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn output_identifiers_do_not_open_or_split_an_output_clause() {
+        for sql in [
+            "DECLARE @id int = 1\nUPDATE dbo.dest SET output = @id WHERE id = @id",
+            "UPDATE dbo.dest SET x = output + 1, output = 2 WHERE output > 0",
+            "UPDATE dbo.dest SET x = CASE WHEN output = 1 THEN output ELSE 0 END",
+            "DELETE FROM output WHERE id = 1",
+            "INSERT INTO dbo.output SELECT id output FROM dbo.source",
+            "INSERT INTO output (id) VALUES (1)",
+            "INSERT INTO dest OUTPUT inserted.output INTO @audit VALUES (1)",
+            "INSERT INTO dbo /* 表名 */ . output OUTPUT inserted /* 列名 */ . output INTO @audit VALUES (1)",
+            "DELETE TOP (1) FROM output WHERE output > 0",
+            "INSERT INTO dest OUTPUT inserted.id AS output INTO dbo.output SELECT id AS output FROM src",
+            "INSERT INTO dest OUTPUT inserted.id INTO @audit SELECT output FROM dbo.output",
+            "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2",
+            "INSERT INTO dest OUTPUT inserted.id INTO @audit VALUES (1); UPDATE dest SET output = 2",
+            "MERGE dest USING src ON dest.id = src.id WHEN NOT MATCHED THEN INSERT DEFAULT VALUES OUTPUT inserted.id INTO @audit;",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+            assert!(!sqlserver_dml_output_returns_rows(sql), "{sql}");
+        }
+        for sql in [
+            "UPDATE dbo.dest SET output = @id OUTPUT inserted.output WHERE id = @id",
+            "INSERT INTO dbo.output (id) OUTPUT inserted.output INTO @audit OUTPUT inserted.id VALUES (1)",
+            "INSERT INTO [output] OUTPUT inserted.id AS output SELECT id AS output FROM src",
+            "DELETE FROM dbo.output OUTPUT deleted.output WHERE id = 1",
+            "DELETE TOP (1) FROM [output] OUTPUT deleted.output",
+            "UPDATE dest SET output = COALESCE(output, 0) /* 赋值 */ OUTPUT inserted.id",
+            "MERGE dest USING src ON dest.id = src.id WHEN MATCHED THEN DELETE OUTPUT deleted.id",
+            "MERGE dest USING src ON dest.id = src.id WHEN NOT MATCHED THEN INSERT (id) VALUES (src.id) OUTPUT inserted.id",
+            "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2 OUTPUT inserted.id",
+            "UPDATE dbo.dest SET output = 2; DELETE FROM dbo.dest OUTPUT deleted.id",
+        ] {
+            assert!(sqlserver_dml_output_returns_rows(sql), "{sql}");
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn declared_insert_keeps_client_result_sets_on_the_query_path() {
+        for sql in [
+            "DECLARE @id INT = 1\nINSERT OPENQUERY([linked], 'SELECT id FROM remote_table') SELECT @id\nSELECT @@ROWCOUNT",
+            "DECLARE @id INT = 1\nINSERT INTO dbo.archive SELECT @id\nEXEC dbo.report",
+            "DECLARE @id INT = 1\nINSERT INTO dbo.archive OUTPUT inserted.id SELECT @id",
+            "DECLARE @id INT = 1\nSELECT @id\nINSERT INTO dbo.archive SELECT @id",
+            "DECLARE @insert INT = 1\nSELECT @insert",
+        ] {
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
     fn sqlserver_balanced_transaction_dml_batches_use_execute_for_affected_rows() {
         assert!(sqlserver_batch_can_use_execute(
             "BEGIN TRANSACTION; UPDATE dbo.users SET active = 0 WHERE id = 1; COMMIT TRANSACTION;"
@@ -7175,6 +7583,51 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_queries_after_an_unterminated_write_keep_simple_query_path() {
+        for sql in [
+            "UPDATE dbo.users SET active = 0 WHERE id = 1\nSELECT id FROM dbo.users",
+            "DELETE dbo.users WHERE id = 1 SELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) VALUES (1)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users DEFAULT VALUES\nSELECT SCOPE_IDENTITY()",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION ALL SELECT 2\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users EXEC dbo.list_users\nSELECT id FROM dbo.users",
+            "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nSELECT id FROM dbo.audit",
+            "UPDATE dbo.users SET active = 0\nEXEC dbo.list_users",
+            "UPDATE dbo.users SET active = 0 WHERE id >= ALL (SELECT id FROM dbo.source)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION ALL (SELECT 2)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) (SELECT id FROM dbo.source)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users ((SELECT 1))\nEXEC dbo.list_users",
+            "INSERT INTO dbo.users SELECT id FROM #insert\nSELECT id FROM dbo.users",
+            "UPDATE dbo.users SET active = @all\nSELECT id FROM dbo.users",
+            "INSERT TOP /* limit */ (COALESCE((SELECT MAX(n) FROM dbo.limits), 1)) [dbo].[users] (id) (SELECT id FROM dbo.source) SELECT id FROM dbo.users",
+        ] {
+            assert!(super::sqlserver_batch_may_return_result_set(sql), "{sql}");
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+
+        // These batches only write, so they keep reporting one total of affected rows.
+        for sql in [
+            "INSERT INTO dbo.users(id) SELECT id FROM dbo.source",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION SELECT 2 UNION ALL -- more\nSELECT 3 EXCEPT SELECT 4",
+            "INSERT INTO dbo.users(id) (SELECT id FROM dbo.source)",
+            "INSERT INTO dbo.users WITH (TABLOCK) (id) SELECT id FROM dbo.source",
+            "INSERT INTO dbo.users EXECUTE dbo.list_users",
+            "UPDATE dbo.users SET note = 'SELECT 1', [select] = 1 WHERE id IN (SELECT id FROM dbo.source)",
+            "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nDELETE dbo.source",
+            "INSERT INTO dbo.users(id) (SELECT 1) UNION ALL (SELECT 2)",
+            "INSERT TOP ((SELECT 5)) INTO dbo.users SELECT id FROM dbo.source",
+            "INSERT TOP /* limit */ (COALESCE((SELECT MAX(n) FROM dbo.limits), 1)) INTO dbo.users (id) SELECT id FROM dbo.source",
+            "INSERT TOP (CASE WHEN EXISTS (SELECT 1 FROM dbo.limits) THEN 2 ELSE 1 END) [dbo].[users] (id) (SELECT id FROM dbo.source)",
+            "INSERT INTO #select SELECT id FROM dbo.source",
+            "UPDATE #select SET active = @exec",
+            "MERGE dbo.users AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET active = 0 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
+        ] {
+            assert!(!super::sqlserver_batch_may_return_result_set(sql), "{sql}");
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
     fn sqlserver_dml_output_detection_distinguishes_client_rows_from_output_into() {
         assert!(sqlserver_dml_output_returns_rows(
             "INSERT INTO dbo.users(name) OUTPUT inserted.id, inserted.name VALUES (N'Ada')"
@@ -7207,7 +7660,8 @@ mod tests {
         let execute_query = execute_query.split("pub async fn execute_batch(").next().unwrap();
 
         assert!(execute_query.contains("!sqlserver_batch_can_use_execute(sql)"));
-        assert!(execute_query.contains("execute_simple_batch_first_result_with_max_rows(client, sql, max_rows)"));
+        assert!(execute_query
+            .contains("execute_simple_batch_first_result_with_max_rows(client, sql, max_rows, progress_clock)"));
         assert!(!execute_query.contains("execute_simple_batch_with_max_rows(client, sql, max_rows)"));
 
         let first_result = source.split("async fn execute_simple_batch_first_result_with_max_rows").nth(1).unwrap();
@@ -7390,8 +7844,26 @@ mod tests {
     #[test]
     fn sqlserver_computed_column_clause_wraps_a_bare_expression() {
         assert_eq!(sqlserver_computed_column_clause(" [a] + [b] ", false).as_deref(), Some("AS ([a] + [b])"));
+        assert_eq!(
+            sqlserver_computed_column_clause("([a] + [b]) * ([c] + [d])", true).as_deref(),
+            Some("AS (([a] + [b]) * ([c] + [d])) PERSISTED")
+        );
         assert_eq!(sqlserver_computed_column_clause("   ", true), None);
         assert_eq!(sqlserver_computed_column_clause("", false), None);
+    }
+
+    #[test]
+    fn sqlserver_column_extra_carries_computed_definition_and_persisted_flag() {
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE]) PERSISTED")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE]) PERSISTED")
+        );
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE])")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE])")
+        );
+        assert_eq!(sqlserver_column_extra(Some("computed"), true, None).as_deref(), Some("computed"));
+        assert_eq!(sqlserver_column_extra(Some("identity(1,1)"), false, None).as_deref(), Some("identity(1,1)"));
     }
 
     #[test]
@@ -7402,6 +7874,19 @@ mod tests {
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsComputed')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')"));
+    }
+
+    #[test]
+    fn sqlserver_columns_sql_reads_identity_seed_increment_and_last_value() {
+        let sql = sqlserver_columns_sql("dbo", "orders");
+
+        assert!(sql.contains(
+            "LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id"
+        ));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT"));
+        assert!(!sql.contains("TRY_CAST"));
     }
 
     #[test]
@@ -7692,6 +8177,7 @@ mod tests {
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![vec![serde_json::json!("app_user"), serde_json::json!("8")]],
             affected_rows: 0,
@@ -8301,6 +8787,7 @@ mod tests {
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![vec![serde_json::json!(42), serde_json::json!(101)]],
             affected_rows: 0,
@@ -9317,6 +9804,55 @@ mod tests {
             }
             assert_eq!(results[1].rows, vec![vec![serde_json::json!(7)]]);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_unterminated_write_keeps_the_following_query_result() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        let mut client =
+            super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+        super::execute_batch(&mut client, "CREATE TABLE #writes (id INT); INSERT INTO #writes VALUES (1), (2);")
+            .await
+            .unwrap();
+
+        for (write, affected_rows, ids) in [
+            ("UPDATE #writes SET id = id + 10", 2, vec![11, 12]),
+            ("DELETE #writes WHERE id = 12", 1, vec![11]),
+            ("INSERT INTO #writes VALUES (13)", 1, vec![11, 13]),
+            ("INSERT INTO #writes SELECT 14 UNION ALL SELECT 15", 2, vec![11, 13, 14, 15]),
+            ("INSERT INTO #writes EXEC (N'SELECT 16')", 1, vec![11, 13, 14, 15, 16]),
+            ("INSERT INTO #writes (id) (SELECT 17)", 1, vec![11, 13, 14, 15, 16, 17]),
+            ("DELETE #writes WHERE id >= ALL (SELECT id FROM #writes)", 1, vec![11, 13, 14, 15, 16]),
+        ] {
+            let batch = format!("{write}\nSELECT id FROM #writes ORDER BY id");
+            let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();
+            assert_eq!(results.len(), 2, "{write}");
+            assert_eq!(results[0].affected_rows, affected_rows, "{write}");
+            assert!(results[0].columns.is_empty(), "{write}");
+            assert_eq!(results[1].columns, vec!["id"], "{write}");
+            let rows = ids.iter().map(|id| vec![serde_json::json!(id)]).collect::<Vec<_>>();
+            assert_eq!(results[1].rows, rows, "{write}");
+        }
+
+        let single = super::execute_query_with_max_rows(
+            &mut client,
+            "DELETE #writes WHERE id > 11 SELECT id FROM #writes",
+            Some(200),
+        )
+        .await
+        .unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(11)]]);
+
+        let write_only =
+            super::execute_batch(&mut client, "INSERT INTO #writes SELECT 17 UNION ALL SELECT 18").await.unwrap();
+        assert_eq!(write_only.len(), 1);
+        assert_eq!(write_only[0].affected_rows, 2);
     }
 
     #[tokio::test]

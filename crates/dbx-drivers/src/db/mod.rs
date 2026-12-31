@@ -57,3 +57,25 @@ pub use dbx_driver_support::wkb;
 
 pub use crate::mysql_event_sql::MysqlEventInfo;
 pub use dbx_driver_support::db::*;
+
+#[derive(Default)]
+struct SqliteBlobLocators {
+    budget: dbx_sqlite_worker::protocol::SqliteBlobLocatorBudget,
+    cells: Vec<crate::types::RawBlobCell>,
+}
+
+impl SqliteBlobLocators {
+    fn record(&mut self, row_index: usize, column_index: usize, bytes: Option<&[u8]>) {
+        if let Some(cell) = self.budget.admit(row_index, column_index, bytes, hex_encode) {
+            self.cells.push(crate::types::RawBlobCell { row_index, column_index, hex: cell.hex });
+        }
+    }
+
+    fn finish(self) -> Option<Vec<crate::types::RawBlobCell>> {
+        (!self.budget.exhausted()).then_some(self.cells)
+    }
+}
+
+fn sqlite_blob_bytes_from_json(value: &serde_json::Value) -> Option<Vec<u8>> {
+    value.as_array()?.iter().map(|byte| u8::try_from(byte.as_u64()?).ok()).collect()
+}

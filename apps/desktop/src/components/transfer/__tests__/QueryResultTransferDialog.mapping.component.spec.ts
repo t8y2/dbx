@@ -67,7 +67,7 @@ async function setup(create = false) {
   const confirm = async () => {
     start().click();
     await nextTick();
-    expect(document.querySelector('[data-testid="transfer-overview"]')!.textContent).toContain("buyer");
+    expect(document.querySelector('[data-testid="transfer-overview"]')!.textContent).toContain("3 · id → " + targets[1]!.value);
     document.querySelector<HTMLButtonElement>('[data-testid="transfer-confirm"]')!.click();
   };
   return { targets, include, start, confirm, loadResult, result };
@@ -80,4 +80,41 @@ it.each([false, true])("maps duplicate source names by position, skipping hidden
   expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["INSERT INTO `orders` (`id`, `buyer`) VALUES (101, 17)"]);
   if (create) expect(vi.mocked(api.executeQuery).mock.calls[0]![2]).toBe("CREATE TABLE `orders` (`id` DECIMAL(20,0), `buyer` DECIMAL(20,0))");
   else expect(api.executeQuery).not.toHaveBeenCalled();
+});
+
+it("blocks blank, duplicate and empty mappings before preview and invalidates an open review", async () => {
+  const { targets, include, start, loadResult } = await setup();
+  for (const invalid of [" ", " ID "]) {
+    await enter(targets[1]!, invalid);
+    expect(start().disabled).toBe(true);
+  }
+  await enter(targets[1]!, "buyer");
+  start().click();
+  await nextTick();
+  expect(document.querySelector('[data-testid="transfer-confirm"]')).not.toBeNull();
+  include[0]!.click();
+  await nextTick();
+  expect(document.querySelector('[data-testid="transfer-confirm"]')).toBeNull();
+  include[1]!.click();
+  await nextTick();
+  expect(start().disabled).toBe(true);
+  expect(loadResult).not.toHaveBeenCalled();
+});
+
+it.each(["missing", "total"])("stops before writing an unknown or computed target %s", async (name) => {
+  const { targets, confirm } = await setup();
+  await enter(targets[1]!, name);
+  await confirm();
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining(name), 6000));
+  expect(api.executeQuery).not.toHaveBeenCalled();
+  expect(api.executeInTransaction).not.toHaveBeenCalled();
+});
+
+it.each(["hidden", "name"])("rejects a different source layout before creating a table: %s", async (change) => {
+  const { confirm, loadResult, result } = await setup(true);
+  loadResult.mockResolvedValueOnce(change === "hidden" ? { ...result, hidden_column_indexes: [0] } : { ...result, columns: ["id", "internal", "different", "note"] });
+  await confirm();
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(i18n.global.t("grid.exportDatabaseIncomplete"), 6000));
+  expect(api.executeQuery).not.toHaveBeenCalled();
+  expect(api.executeInTransaction).not.toHaveBeenCalled();
 });

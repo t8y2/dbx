@@ -12854,32 +12854,33 @@ function beginInlineBulkEdit(initialValue: string): boolean {
 
 const incrementFillSource = computed(() => {
   const range = selectedRange.value;
-  if (!range || range.startCol !== range.endCol || selectedCellKeys.value.size || hasColumnSelection.value || hasRowSelection.value || isSelectingCells.value) return;
-  if (showTranspose.value || editingCell.value || hasPendingDetailEditorDraft.value || gridSurfaceBusy.value || isSaving.value || !hasDataGridSaveTarget.value || resolvedConnectionConfig.value?.read_only) return;
+  if (!range || isSelectingAll.value || range.startCol !== range.endCol || selectedCellKeys.value.size || hasColumnSelection.value || hasRowSelection.value || isSelectingCells.value) return undefined;
+  if (showTranspose.value || editingCell.value || hasPendingDetailEditorDraft.value || gridSurfaceBusy.value || isSaving.value || !hasDataGridSaveTarget.value || resolvedConnectionConfig.value?.read_only) return undefined;
   const row = range.endRow;
   const col = range.endCol;
   const actual = actualColumnIndex(col);
   const item = displayItemAt(row);
-  if (!item || item.isDraft || !canEditCellItem(item, actual) || !isNumericColumnType(allColumnTypes.value[actual]) || isBooleanGridCell(item, actual)) return;
+  if (!item || item.isDraft || !canEditCellItem(item, actual) || !isNumericColumnType(allColumnTypes.value[actual]) || isBooleanGridCell(item, actual)) return undefined;
   const value = item.data[actual];
   if (typeof value === "number") {
-    if (!Number.isSafeInteger(value)) return;
-  } else if (typeof value !== "string" || !/^-?\d+$/.test(value)) return;
+    if (!Number.isSafeInteger(value)) return undefined;
+  } else if (typeof value !== "string" || !/^-?\d+$/.test(value)) return undefined;
   return { row, col, actual, start: BigInt(value) + 1n };
 });
 
 const incrementFillEnd = ref<number>();
 const incrementFillStyle = computed((): CSSProperties | undefined => {
   const source = incrementFillSource.value;
+  if (!source) return undefined;
   const scroller = gridScrollerElement();
-  if (!source || !scroller) return;
+  if (!scroller) return undefined;
   const { row, col } = source;
   const width = renderedColumnWidths.value[col] ?? 0;
   const pinned = col < frozenColumnCount.value;
   const left = rowNumberWidth.value + (renderedColumnOffsets.value[col] ?? 0) - (pinned ? 0 : gridHorizontalScrollLeft.value);
   const visibleLeft = rowNumberWidth.value + (pinned ? 0 : (renderedColumnOffsets.value[frozenColumnCount.value] ?? 0));
   const top = (row + 1) * gridRowHeight.value - (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value);
-  if (left + width <= visibleLeft || left + width > scroller.clientWidth || top <= 0 || top > scroller.clientHeight) return;
+  if (left + width <= visibleLeft || left + width > scroller.clientWidth || top <= 0 || top > scroller.clientHeight) return undefined;
   return {
     left: `${Math.max(left, visibleLeft)}px`,
     top: `${top}px`,

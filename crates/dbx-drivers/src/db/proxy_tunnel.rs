@@ -181,7 +181,7 @@ async fn http_connect(
     remote: &RemoteEndpoint,
 ) -> Result<TcpStream, String> {
     let request = build_http_connect_request(&remote.host, remote.port, &proxy.username, &proxy.password, false);
-    stream.write_all(&request).await.map_err(|e| format!("Failed to send CONNECT request: {e}"))?;
+    write_all_retry(&mut stream, &request).await.map_err(|e| format!("Failed to send CONNECT request: {e}"))?;
 
     // Read exactly through the final header so tunneled bytes already queued
     // by the proxy remain available to the database protocol.
@@ -199,10 +199,10 @@ async fn socks5_connect(
     let methods: &[u8] = if wants_auth { &[0x00, 0x02] } else { &[0x00] };
     let mut hello = vec![0x05, methods.len() as u8];
     hello.extend_from_slice(methods);
-    stream.write_all(&hello).await.map_err(|e| format!("Failed to send SOCKS greeting: {e}"))?;
+    write_all_retry(&mut stream, &hello).await.map_err(|e| format!("Failed to send SOCKS greeting: {e}"))?;
 
     let mut method = [0_u8; 2];
-    stream.read_exact(&mut method).await.map_err(|e| format!("Failed to read SOCKS greeting: {e}"))?;
+    read_exact_with_retry(&mut stream, &mut method).await.map_err(|e| format!("Failed to read SOCKS greeting: {e}"))?;
     if method[0] != 0x05 {
         return Err("Invalid SOCKS proxy version".to_string());
     }
@@ -215,10 +215,12 @@ async fn socks5_connect(
 
     let req = build_socks5_connect_request(&remote.host, remote.port)
         .map_err(|_| "Remote host is too long for SOCKS5 domain address".to_string())?;
-    stream.write_all(&req).await.map_err(|e| format!("Failed to send SOCKS connect request: {e}"))?;
+    write_all_retry(&mut stream, &req).await.map_err(|e| format!("Failed to send SOCKS connect request: {e}"))?;
 
     let mut head = [0_u8; 4];
-    stream.read_exact(&mut head).await.map_err(|e| format!("Failed to read SOCKS connect response: {e}"))?;
+    read_exact_with_retry(&mut stream, &mut head)
+        .await
+        .map_err(|e| format!("Failed to read SOCKS connect response: {e}"))?;
     if head[0] != 0x05 {
         return Err("Invalid SOCKS connect response version".to_string());
     }
@@ -229,14 +231,18 @@ async fn socks5_connect(
         0x01 => 4,
         0x03 => {
             let mut len = [0_u8; 1];
-            stream.read_exact(&mut len).await.map_err(|e| format!("Failed to read SOCKS bound address length: {e}"))?;
+            read_exact_with_retry(&mut stream, &mut len)
+                .await
+                .map_err(|e| format!("Failed to read SOCKS bound address length: {e}"))?;
             len[0] as usize
         }
         0x04 => 16,
         other => return Err(format!("Unsupported SOCKS bound address type: {other}")),
     };
     let mut discard = vec![0_u8; addr_len + 2];
-    stream.read_exact(&mut discard).await.map_err(|e| format!("Failed to read SOCKS bound address: {e}"))?;
+    read_exact_with_retry(&mut stream, &mut discard)
+        .await
+        .map_err(|e| format!("Failed to read SOCKS bound address: {e}"))?;
     Ok(stream)
 }
 
@@ -307,10 +313,12 @@ async fn socks5_authenticate(stream: &mut TcpStream, proxy: &ProxyEndpoint) -> R
     req.extend_from_slice(username);
     req.push(password.len() as u8);
     req.extend_from_slice(password);
-    stream.write_all(&req).await.map_err(|e| format!("Failed to send SOCKS authentication: {e}"))?;
+    write_all_retry(stream, &req).await.map_err(|e| format!("Failed to send SOCKS authentication: {e}"))?;
 
     let mut res = [0_u8; 2];
-    stream.read_exact(&mut res).await.map_err(|e| format!("Failed to read SOCKS authentication response: {e}"))?;
+    read_exact_with_retry(stream, &mut res)
+        .await
+        .map_err(|e| format!("Failed to read SOCKS authentication response: {e}"))?;
     if res == [0x01, 0x00] {
         Ok(())
     } else {
@@ -325,10 +333,10 @@ async fn socks5_authenticate(stream: &mut TcpStream, proxy: &ProxyEndpoint) -> R
 // which is needed on macOS where async connect can resolve before the
 // TCP handshake is fully complete.
 
-async fn write_all_retry(stream: &mut TcpStream, data: &[u8]) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
+async fn write_all_retry(stream: &mut TcpStream, mut data: &[u8]) -> Result<(), String> {
     loop {
-        match stream.write_all(data).await {
+        // 短写后只重试剩余字节，避免把握手报文的前缀重复发给代理。
+        match stream.write_all_buf(&mut data).await {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotConnected || e.kind() == std::io::ErrorKind::WouldBlock => {
                 stream.writable().await.map_err(|e| format!("writable wait failed: {e}"))?;
@@ -339,7 +347,6 @@ async fn write_all_retry(stream: &mut TcpStream, data: &[u8]) -> Result<(), Stri
 }
 
 async fn read_with_retry(stream: &mut TcpStream, buf: &mut [u8]) -> Result<usize, String> {
-    use tokio::io::AsyncReadExt;
     loop {
         match stream.read(buf).await {
             Ok(n) => return Ok(n),
@@ -408,7 +415,8 @@ async fn read_http_connect_response(stream: &mut TcpStream) -> Result<Vec<u8>, S
             return Err("Proxy response is incomplete or malformed".to_string());
         }
 
-        let n = stream.read(&mut byte).await.map_err(|e| format!("Failed to read CONNECT response: {e}"))?;
+        let n =
+            read_with_retry(stream, &mut byte).await.map_err(|e| format!("Failed to read CONNECT response: {e}"))?;
         if n == 0 {
             return Ok(response);
         }

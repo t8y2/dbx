@@ -914,6 +914,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_socks_tunnel_forwards_payload_after_fragmented_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            socket.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            socket.write_all(&[5]).await.unwrap();
+            tokio::task::yield_now().await;
+            socket.write_all(&[0]).await.unwrap();
+
+            let expected = build_socks5_connect_request("db.example.com", 5432).unwrap();
+            let mut request = vec![0; expected.len()];
+            socket.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, expected);
+            socket.write_all(&[5, 0, 0, 3, 2]).await.unwrap();
+            tokio::task::yield_now().await;
+            socket.write_all(b"db\x15\x38hello").await.unwrap();
+            let mut reply = [0; 5];
+            socket.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"world");
+        });
+
+        let manager = ProxyTunnelManager::new();
+        let port = manager
+            .start_tunnel("fragmented", ProxyType::Socks5, "127.0.0.1", proxy_port, "", "", "db.example.com", 5432)
+            .await
+            .unwrap();
+        timeout(CONNECT_TIMEOUT, async {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut payload = [0; 5];
+            client.read_exact(&mut payload).await.unwrap();
+            assert_eq!(&payload, b"hello");
+            client.write_all(b"world").await.unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+        manager.stop_tunnel("fragmented").await;
+    }
+
+    #[tokio::test]
     async fn runtime_http_connect_preserves_same_read_payload() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_port = listener.local_addr().unwrap().port();

@@ -4028,6 +4028,47 @@ mod tests {
     }
 
     #[test]
+    fn direct_path_prefix_keeps_probe_and_kibana_paths_independent() {
+        let client = |params, config| {
+            EsClient::from_config(
+                "https://localhost:9200",
+                None,
+                None,
+                false,
+                params,
+                config,
+                Duration::from_secs(1),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let probe = json!({ "connectivityCheckPath": "/es" });
+        for params in [None, Some("pathPrefix=/")] {
+            let direct = client(params, Some(&probe));
+            assert_eq!(direct.connectivity_check_path, "/es");
+            assert_eq!(direct.get("/_cat/indices").build().unwrap().url().path(), "/_cat/indices");
+        }
+
+        let direct = client(Some("pathPrefix=tenant%20one/es/"), None);
+        assert_eq!(direct.base_url, "https://localhost:9200/tenant%20one/es");
+        assert_eq!(direct.fallback_base_urls, vec!["https://127.0.0.1:9200/tenant%20one/es"]);
+        assert_eq!(direct.get("/").build().unwrap().url().path(), "/tenant%20one/es/");
+
+        let proxy = json!({ "mode": "kibana", "kibanaBasePath": "/kibana" });
+        let kibana = client(Some("pathPrefix=/es"), Some(&proxy));
+        assert_eq!(kibana.get("/_cat/indices").build().unwrap().url().path(), "/kibana/api/console/proxy");
+    }
+
+    #[test]
+    fn direct_path_prefix_rejects_urls_query_fragments_and_relative_segments() {
+        for value in ["https://example.com", "//host", "/es?x", "es%23x", "/./es", "es/%2E%2E", "a%5Cb", "a%0Ab"] {
+            assert!(super::elasticsearch_direct_path_prefix(Some(&format!("pathPrefix={value}"))).is_err(), "{value}");
+        }
+    }
+
+    #[test]
     fn connectivity_check_path_normalizes_get_path_and_defaults() {
         assert_eq!(super::elasticsearch_connectivity_check_path(None), "/");
         assert_eq!(super::elasticsearch_connectivity_check_path(Some(&json!({ "connectivityCheckPath": "" }))), "/");

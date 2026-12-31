@@ -1680,7 +1680,8 @@ mod tests {
         let mut cfg = config(DatabaseType::Goldendb, Some("spn_db"));
         cfg.host = "goldendb.internal".to_string();
         cfg.port = 5519;
-        cfg.connection_string = Some("jdbc:goldendb://goldendb.internal:5519/spn_db?characterEncoding=utf8".to_string());
+        cfg.connection_string =
+            Some("jdbc:goldendb://goldendb.internal:5519/spn_db?characterEncoding=utf8".to_string());
 
         let params = agent_connect_params(&cfg, "127.0.0.1", 19519, "spn_db").unwrap();
 

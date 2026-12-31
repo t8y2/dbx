@@ -7,6 +7,7 @@ import {
   buildNacosInstanceConfirm,
   buildNacosRawRequest,
   buildNacosSideBySideDiff,
+  buildNacosMergeDraft,
   canDeleteNacosConfig,
   canStartNacosConfigDelete,
   canStartNacosConfigSave,
@@ -496,4 +497,34 @@ describe("nacosAdmin helpers", () => {
     expect(csv).toContain('"public","dev","\'=IMPORTXML(""https://example.test"")","12"');
     expect(csv).toContain('"url: ""jdbc:mysql://db/a,b""\nuser: root"');
   });
+});
+
+describe("buildNacosMergeDraft", () => {
+  it("takes only the chosen incoming lines and keeps the destination settings", () => {
+    const before = "host=local\r\nport=80\r\n\r\ncache=false\r\nend\r\n";
+    const after = "host=remote\nport=81\nthread=4\n\ncache=true\nend";
+    const rows = buildNacosSideBySideDiff(before, after);
+    expect(buildNacosMergeDraft(before, rows, new Set())).toBe(before);
+    expect(buildNacosMergeDraft(before, rows, new Set([1, 2]))).toBe("host=local\r\nport=81\r\nthread=4\r\n\r\ncache=false\r\nend\r\n");
+    expect(rows[0]?.leftContent).toBe("host=local");
+  });
+
+  it("distinguishes deleted lines from blank ones without adding a final newline", () => {
+    const before = "remove\nkeep\n\nend";
+    const rows = buildNacosSideBySideDiff(before, "keep\n\nend\nmore");
+    expect(buildNacosMergeDraft(before, rows, new Set([0, 4]))).toBe("keep\n\nend\nmore");
+    expect(buildNacosMergeDraft(before, rows, new Set([0]))).toBe("keep\n\nend");
+  });
+});
+
+it.each([
+  ["before\rnext\nend", "after\nnext\nend", [0], "after\rnext\nend"],
+  ["a\rb\r", "a\nmore\nb", [1], "a\rmore\rb\r"],
+  ["a\n", "", [0], ""],
+  ["", "only", [0], "only"],
+  ["\nkeep\n", "keep", [0], "keep\n"],
+  ["a\nkeep\n", "a\n\nkeep", [1], "a\n\nkeep\n"],
+] as const)("merges Nacos lines without turning padding into data: %j", (before, after, indexes, expected) => {
+  const rows = buildNacosSideBySideDiff(before, after);
+  expect(buildNacosMergeDraft(before, rows, new Set<number>(indexes))).toBe(expected);
 });

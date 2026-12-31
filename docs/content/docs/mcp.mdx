@@ -265,7 +265,8 @@ For RabbitMQ (`rabbitmq.topology` and `rabbitmq.monitoring`):
 
 - `vhost` defaults to the connection's configured virtual host when omitted.
 - `"*"` lists across all vhosts, on list tools only.
-- Queue-level permission rules apply to queue tools and filter queue listings.
+- The sub-scope is **queue**. In the access-control tree under **Permission management**, expand a RabbitMQ connection and choose all queues, selected queues, or no queues. A rule matches the queue name in every vhost.
+- Queue rules apply to the RabbitMQ queue tools and `dbx_peek_messages`, and filter queue listings. They do not limit `dbx_send_message`, which publishes to an exchange or routing key; use the connection permission to block sending.
 - `dbx_rabbitmq_purge_queue` removes only ready messages.
 - RabbitMQ user, permission, and vhost administration is not exposed.
 - The Web / Docker MCP backend does not serve these RabbitMQ product tools.

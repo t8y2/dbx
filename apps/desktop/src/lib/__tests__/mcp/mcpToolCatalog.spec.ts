@@ -199,6 +199,18 @@ describe("MCP coverage summaries", () => {
     expect(summarizeMcpToolsetCoverage(admin, connections)).toMatchObject({ typeCount: 0, usableConnections: [], partialConnections: [] });
   });
 
+  it("counts only RabbitMQ connections for the RabbitMQ toolsets", () => {
+    const mqToolset = (id: string): McpToolCatalogToolset => ({ ...schema, id, tools: [{ ...schema.tools[0], databaseTypes: ["mq"] }] });
+    const queues = [
+      { id: "rabbit", name: "rabbit", dbType: "mq" as const, isRabbitMq: true },
+      { id: "kafka", name: "kafka", dbType: "mq" as const, isRabbitMq: false },
+    ];
+    const usable = (id: string) => summarizeMcpToolsetCoverage(mqToolset(id), queues).usableConnections.map((connection) => connection.id);
+    expect(usable("rabbitmq.topology")).toEqual(["rabbit"]);
+    expect(usable("rabbitmq.monitoring")).toEqual(["rabbit"]);
+    expect(usable("mq")).toEqual(["rabbit", "kafka"]);
+  });
+
   it("lists connections no built-in toolset reaches", () => {
     expect(mcpUncoveredConnections(catalog, connections).map((connection) => connection.name)).toEqual(["dev-nacos"]);
   });

@@ -50,3 +50,28 @@ it("groups by connection, catalog and database without reordering history or cou
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   expect(reopen).toHaveBeenCalledWith(store.closedTabsHistory[0]);
 });
+
+it("filters before grouping, removes empty headings, and switches back to chronological order", async () => {
+  const { list } = await mountRecent();
+  const input = list.querySelector<HTMLInputElement>('input:not([type="checkbox"])')!;
+  const toggle = list.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  toggle.click();
+  input.value = "sales";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(list.querySelectorAll("[data-closed-database]")).toHaveLength(1);
+  expect(list.querySelector("[data-closed-database]")?.textContent).toContain("East / sales / demo");
+  expect(list.querySelectorAll("[data-recent-closed-tab]")).toHaveLength(1);
+  input.value = "";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  toggle.click();
+  await nextTick();
+  expect(list.querySelector("[data-closed-database]")).toBeNull();
+  expect(list.querySelectorAll("[data-recent-closed-tab]")[1]?.textContent).toContain("SELECT catalog");
+});
+
+it.each([{ tablesOnly: true }, { includeOpenTabs: true }])("leaves other recent navigation modes unchanged: %o", async (props) => {
+  const { list } = await mountRecent(props);
+  expect(list.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(list.querySelector("[data-closed-database]")).toBeNull();
+});

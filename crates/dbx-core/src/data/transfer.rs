@@ -13775,6 +13775,7 @@ fn postgres_table_dependency_selection_sql(
     } else {
         ""
     };
+    // 客户端按类别排序和去重，源库无须对合并结果再做全局排序。
     Some(format!(
         "WITH RECURSIVE selected_tables AS ( \
              SELECT c.oid FROM pg_catalog.pg_class c \
@@ -13804,8 +13805,7 @@ fn postgres_table_dependency_selection_sql(
          SELECT 'DOMAIN'::text, t.typname \
          FROM selected_dependencies d JOIN pg_catalog.pg_type t ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-         WHERE t.typtype = 'd' AND n.nspname = {source_schema}{extension_union} \
-         ORDER BY 1, 2"
+         WHERE t.typtype = 'd' AND n.nspname = {source_schema}{extension_union}"
     ))
 }
 

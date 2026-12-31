@@ -171,6 +171,7 @@ import {
   isClickHouseExistingRowReadonlyColumn,
   isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
+  isKnownBaseTableType,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
   isTdengineExistingRowReadonlyColumn,
@@ -6354,13 +6355,16 @@ function prepareFullReload() {
   beginDataGridNativeSelectionBlock(dataGridNativeSelectionBlockOwner);
 }
 
-async function onToolbarRefresh() {
-  if (props.databaseActionsDisabled) return;
+const showCachedRefresh = computed(() => props.context === "table-data" && isKnownBaseTableType(props.tableMeta?.tableType) && !props.customSaveHandler);
+const canRefreshWithCachedMetadata = computed(() => showCachedRefresh.value && canReloadWithoutDiscardingEdits.value && !transactionActive.value);
+
+async function onToolbarRefresh(intent: "refresh" | "cached-refresh" = "refresh") {
+  if (props.databaseActionsDisabled || (intent === "cached-refresh" && !canRefreshWithCachedMetadata.value)) return;
   if (typedWhereDraft.value) {
     beginStructuredFilterApply();
     commitTypedWhereDraft();
   }
-  await reloadTableData("refresh");
+  await reloadTableData(intent);
 }
 
 async function reloadTableData(intent: DataGridReloadIntent) {
@@ -17988,6 +17992,17 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         shortcut: "Mod+R",
         disabled: () => isSaving.value || !!props.databaseActionsDisabled,
       },
+      ...(showCachedRefresh.value
+        ? [
+            {
+              cellMenuActionId: "cachedRefresh" as const,
+              label: t("grid.cachedRefresh"),
+              action: () => void onToolbarRefresh("cached-refresh"),
+              icon: RefreshCw,
+              disabled: () => !canRefreshWithCachedMetadata.value,
+            },
+          ]
+        : []),
     ],
   );
 });

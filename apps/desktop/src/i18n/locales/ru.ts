@@ -4163,6 +4163,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " или нажмите «Обновить» ниже, чтобы перезагрузить.",
     dataUnavailableAutoReloadHint: "Включите «{setting}» в Настройки › {section}, чтобы вкладка перезагружалась автоматически при её открытии.",
     refresh: "Обновить",
+    cachedRefresh: "Быстрое обновление (структура из кеша)",
     undoChange: "Отменить изменение",
     redoChange: "Повторить изменение",
     commit: "Зафиксировать",

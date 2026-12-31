@@ -3907,6 +3907,7 @@ export default withEnglishFallback({
     paginationDisconnected: "資料庫連線已中斷。請重新連線並執行查詢以載入更多資料。",
     saveErrorTitle: "資料修改儲存失敗",
     refresh: "重新整理",
+    cachedRefresh: "快速重新整理（優先使用快取的資料表結構）",
     undoChange: "復原變更",
     redoChange: "重做變更",
     commit: "提交",

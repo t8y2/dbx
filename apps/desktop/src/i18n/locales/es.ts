@@ -4013,6 +4013,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " o haz clic en Actualizar abajo para recargar.",
     dataUnavailableAutoReloadHint: "Puedes activar «{setting}» en Ajustes › {section} para recargar automáticamente al abrir la pestaña.",
     refresh: "Actualizar",
+    cachedRefresh: "Actualización rápida (usar estructura en caché)",
     undoChange: "Deshacer cambio",
     redoChange: "Rehacer cambio",
     commit: "Confirmar",

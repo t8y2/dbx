@@ -4340,6 +4340,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " หรือคลิกรีเฟรชด้านล่างเพื่อโหลดใหม่",
     dataUnavailableAutoReloadHint: 'เปิดใช้ "{setting}" ใน Settings › {section} เพื่อโหลดใหม่อัตโนมัติเมื่อเปิดแท็บ',
     refresh: "รีเฟรช",
+    cachedRefresh: "รีเฟรชอย่างรวดเร็ว (ใช้โครงสร้างตารางในแคช)",
     undoChange: "เลิกทำการเปลี่ยนแปลง",
     redoChange: "ทำการเปลี่ยนแปลงซ้ำ",
     commit: "Commit",

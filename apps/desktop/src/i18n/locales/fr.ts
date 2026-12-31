@@ -3957,6 +3957,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " ou cliquez sur Actualiser ci-dessous pour recharger.",
     dataUnavailableAutoReloadHint: "Activez « {setting} » dans Paramètres › {section} pour recharger automatiquement à l'ouverture de l'onglet.",
     refresh: "Actualiser",
+    cachedRefresh: "Actualisation rapide (structure en cache)",
     undoChange: "Annuler la modification",
     redoChange: "Rétablir la modification",
     commit: "Valider",

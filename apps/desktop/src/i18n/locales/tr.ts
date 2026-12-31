@@ -3305,6 +3305,7 @@ export default withEnglishFallback({
     dataUnavailableHintSuffix: " tuşuna basın veya aşağıdaki Yenile düğmesine tıklayın.",
     dataUnavailableAutoReloadHint: "Sekmeyi açtığınızda otomatik yeniden yüklemek için Ayarlar › {section} bölümünde “{setting}” seçeneğini etkinleştirin.",
     refresh: "Yenile",
+    cachedRefresh: "Hızlı yenile (önbellekteki tablo yapısını kullan)",
     undoChange: "Değişikliği geri al",
     redoChange: "Değişikliği yinele",
     commit: "Commit",

@@ -16,8 +16,9 @@ function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" =
     doc,
     extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType, undefined, parameterOptions) })],
   });
-  ensureSyntaxTree(state, doc.length, 5_000);
-  return state;
+  expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+  // 补全读取的是编辑器状态里的语法树，解析完成后需要同步这份快照。
+  return state.update({}).state;
 }
 
 describe("isSqlCompletionSuppressedContext with a live EditorState", () => {

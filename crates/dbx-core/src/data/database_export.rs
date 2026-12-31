@@ -1078,6 +1078,16 @@ fn format_standard_sql_literal(
     if value.is_null() {
         return "NULL".to_string();
     }
+    // 标准 INSERT 保留普通字符串写法，bytea 需要 PostgreSQL 的十六进制前缀才能按字节还原。
+    if is_postgres_bytea_export_column(database_type, column_type) {
+        if let Some(hex) = value
+            .as_str()
+            .and_then(strip_postgres_bytea_hex_prefix)
+            .filter(|hex| is_postgres_bytea_hex_payload(hex))
+        {
+            return format!(r"'\x{hex}'");
+        }
+    }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -13125,7 +13135,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
         assert_eq!(
             format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
-            "'0x00ff'"
+            r"'\x00ff'"
         );
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
         assert_eq!(

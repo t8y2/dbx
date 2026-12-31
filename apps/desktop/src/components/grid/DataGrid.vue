@@ -453,6 +453,7 @@ import {
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteStyle, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
+import { COLUMN_WIDTH_DENSITY_PRESETS } from "@/lib/dataGrid/dataGridColumnWidth";
 import { createDataGridColumnStructureSignature } from "@/lib/dataGrid/dataGridColumnWidthState";
 import { useDataGridColumnLayout, useDataGridColumnLayoutState, type ColumnHeaderReferenceDragController } from "@/composables/useDataGridColumnLayout";
 import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
@@ -628,7 +629,13 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
+const columnWidthDensity = computed(() => settingsStore.editorSettings.columnWidthDensity ?? "standard");
+const cellInset = computed(() => COLUMN_WIDTH_DENSITY_PRESETS[columnWidthDensity.value].cellPadding / 2);
+const gridRowPadding = computed(() => {
+  const padding = settingsStore.editorSettings.dataGridRowPadding ?? "auto";
+  return padding === "auto" && columnWidthDensity.value === "compact" ? 2 : padding;
+});
+const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, gridRowPadding.value));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
@@ -3533,7 +3540,7 @@ onActivated(() => {
 });
 
 // --- Column resize composable ---
-const columnWidthDensity = computed(() => settingsStore.editorSettings.columnWidthDensity);
+
 const columnWidthMode = computed(() => settingsStore.editorSettings.dataGridColumnWidthMode ?? "content");
 const tableFontFamily = computed(() => settingsStore.editorSettings.tableFontFamily);
 const columnWidthCacheKey = computed(() => props.columnWidthCacheKey?.trim() || props.cacheKey?.trim() || undefined);
@@ -3639,6 +3646,7 @@ const gridStyle = computed(() => ({
   "--dbx-data-grid-font-family": tableFontFamily.value,
   "--dbx-table-font-size": `${tableFontSize.value}px`,
   "--dbx-grid-header-metadata-font-size": `${headerMetadataFontSize.value}px`,
+  "--dbx-cell-inset": `${cellInset.value}px`,
   "--dbx-table-row-height": `${gridRowHeight.value}px`,
   ...(settingsStore.editorSettings.dataGridCrosshairRowBg?.trim() ? { "--data-grid-cell-crosshair-row-bg": settingsStore.editorSettings.dataGridCrosshairRowBg.trim() } : {}),
   ...(settingsStore.editorSettings.dataGridCrosshairColBg?.trim() ? { "--data-grid-cell-crosshair-col-bg": settingsStore.editorSettings.dataGridCrosshairColBg.trim() } : {}),
@@ -10672,7 +10680,7 @@ function canvasCellContentOverflows(item: RowItem, actualColIdx: number, visible
   const context = canvas?.getContext("2d");
   if (!context) {
     const textWidth = measureCellTextWidth(displayText, `400 ${tableFontSize.value}px ${tableFontFamily.value}`);
-    return textWidth > Math.max(0, cellWidth - 24);
+    return textWidth > Math.max(0, cellWidth - 2 * cellInset.value);
   }
 
   const isRightAlign = columnAligns.value[visibleColIdx] === "right";
@@ -10681,6 +10689,7 @@ function canvasCellContentOverflows(item: RowItem, actualColIdx: number, visible
   const { maxWidth } = resolveCanvasCellTextLayout({
     drawX: 0,
     colWidth: cellWidth,
+    cellInset: cellInset.value,
     dpr: 1,
     isRightAlign,
     reservedWidth,
@@ -10895,6 +10904,7 @@ function drawCanvasGrid() {
     devicePixelSize: canvasMeasuredDevicePixelSize.value,
     isDark: isDark.value,
     styleKey: canvasRenderStyleKey.value,
+    cellInset: cellInset.value,
     rowCount: displayRowCount.value,
     rowHeight: gridRowHeight.value,
     rowAt: displayItemAt,
@@ -10990,6 +11000,7 @@ watch(
     columnColorFills,
     isDark,
     canvasRenderStyleKey,
+    cellInset,
     canvasDevicePixelRatio,
     canvasBackingPixelRatio,
     isScrolling,
@@ -18833,7 +18844,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         :key="`${item.id}:${cell.recordIndex}`"
                         data-grid-transpose-cell
                         :data-grid-transpose-record-index="cell.recordIndex"
-                        class="relative flex shrink-0 items-center border-r border-border/70 px-2 py-0"
+                        class="relative flex shrink-0 items-center border-r border-border/70 py-0"
                         :class="[
                           transposeCellTextColorClass(cell.recordIndex, cell.valueIndex),
                           {
@@ -18864,6 +18875,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         ]"
                         :style="{
                           width: `${getTransposeRecordWidth(cell.recordIndex)}px`,
+                          paddingInline: `${Math.min(8, cellInset)}px`,
                         }"
                         :title="cell.display"
                         @mousedown="prepareTransposeCellMouseDown(cell.recordIndex, cell.valueIndex)"
@@ -19764,7 +19776,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     ref="scrollerRef"
                     class="data-grid-scroller dbx-data-grid-font-family h-full overflow-x-auto overscroll-none"
                     :class="{
-                      'data-grid-scroller--custom-row-padding': settingsStore.editorSettings.dataGridRowPadding !== 'auto',
+                      'data-grid-scroller--custom-row-padding': gridRowPadding !== 'auto',
                       'is-scrolling': isScrolling,
                       'has-horizontal-scrollbar': hasGridHorizontalOverflow,
                     }"
@@ -19817,7 +19829,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         <div
                           v-for="col in renderedGridColumns"
                           :key="col.actualColIdx"
-                          class="data-grid-cell group/cell shrink-0 px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis relative select-none inline-block items-center tabular-nums"
+                          class="data-grid-cell group/cell shrink-0 px-(--dbx-cell-inset) py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis relative select-none inline-block items-center tabular-nums"
                           :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx)]"
                           :class="[
                             gridCellTextColorClass(item, col.actualColIdx, col.visibleColIdx),

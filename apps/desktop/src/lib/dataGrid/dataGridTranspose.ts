@@ -1,4 +1,4 @@
-import { COLUMN_WIDTH_DENSITY_PRESETS, percentileValue } from "@/lib/dataGrid/dataGridColumnWidth";
+import { COLUMN_WIDTH_DENSITY_PRESETS, estimateTextWidth, percentileValue } from "@/lib/dataGrid/dataGridColumnWidth";
 import { restoredDataGridScrollLeft } from "@/lib/dataGrid/dataGridInfiniteScroll";
 import type { ColumnWidthDensity } from "@/stores/settingsStore";
 
@@ -164,8 +164,8 @@ export function calculateTransposeRecordWidth(values: readonly unknown[], densit
   const scale = TRANSPOSE_DENSITY_SCALE[density];
   const valueWidths: number[] = [];
   for (const value of values) {
-    const displayLen = Math.min(transposeDisplayText(value).length, preset.valueTextLimit);
-    valueWidths.push(Math.round((displayLen * preset.charWidth + preset.cellPadding) * scale));
+    const text = transposeDisplayText(value).slice(0, preset.valueTextLimit);
+    valueWidths.push(Math.round(estimateTextWidth(text, preset.cellPadding, preset.charWidth * Math.max(1, scale))));
   }
   const maxWidth = Math.max(minWidth, percentileValue(valueWidths, preset.valueWidthPercentile));
   return Math.max(minWidth, Math.min(preset.maxWidth, Math.round(maxWidth)));

@@ -128,3 +128,20 @@ it.each([
     expect(document.querySelector("[role='dialog']")?.textContent?.includes(en.connection.jdbcUrlBuilder)).toBe(visible);
   });
 });
+
+it.each([
+  ["", "jdbc:sap://db.example.com:30013/?databaseName=FIELD%5FDB", false],
+  ["DaTaBaSeNaMe=Tenant%5fDb&encrypt=true", "jdbc:sap://db.example.com:30013/?DaTaBaSeNaMe=Tenant%5fDb&encrypt=true", true],
+] as const)("shows which SAP HANA tenant source is active for %s", async (url_params, expected, overridden) => {
+  const editConfig: ConnectionConfig = { ...config, db_type: "saphana", driver_profile: "saphana", driver_label: "SAP HANA", host: "db.example.com", port: 30013, database: "FIELD_DB", url_params };
+  mocks.connection.getConfig.mockReturnValue(editConfig);
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.createElement("div"));
+
+  const preview = () => document.querySelector<HTMLInputElement>(`input[aria-label="${en.connection.generatedConnectionUrl}"]`);
+  await vi.waitFor(() => expect(preview()?.value).toBe(expected));
+  const field = Array.from(document.querySelectorAll("input")).find((item) => item.value === "FIELD_DB")!;
+  expect(field.disabled).toBe(overridden);
+  expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toContain("databaseName");
+});

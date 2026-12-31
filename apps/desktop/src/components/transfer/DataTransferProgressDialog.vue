@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { dataTransferTableNumber, formatDataTransferDuration, useExportTracker, canReexecuteDataTransferTask, type ExportTask } from "@/composables/useExportTracker";
 import { reexecuteDataTransferTask } from "@/composables/useDialogSources";
 import { translateBackendError } from "@/i18n/backend-errors";
+import DataTransferFailureDetails from "@/components/transfer/DataTransferFailureDetails.vue";
 import SchemaDiffDeployStep from "@/components/diff/SchemaDiffDeployStep.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import {
@@ -139,7 +140,7 @@ onBeforeUnmount(() => {
         </DialogTitle>
       </DialogHeader>
 
-      <div class="space-y-4 py-3">
+      <div class="min-h-0 space-y-4 overflow-y-auto py-3">
         <div class="flex items-center gap-2 text-sm">
           <Loader2 v-if="isActive" class="h-4 w-4 animate-spin text-primary" />
           <CheckCircle2 v-else-if="task.status === 'Done'" class="h-4 w-4 text-green-500" />
@@ -170,6 +171,8 @@ onBeforeUnmount(() => {
         <div v-if="task.errorMessage" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {{ translateBackendError(t, task.errorMessage) }}
         </div>
+
+        <DataTransferFailureDetails :key="task.exportId" :task="task" />
 
         <div v-if="task.logLines?.length" class="space-y-1.5">
           <button type="button" class="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground" @click="showTaskLog = !showTaskLog">

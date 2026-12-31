@@ -1051,6 +1051,7 @@ const editTableOpenPageSize = ref(settingsStore.editorSettings.tableOpenPageSize
 const editTableOpenSortMode = ref(settingsStore.editorSettings.tableOpenSortMode);
 const editTableDatabaseSortDirection = ref(settingsStore.editorSettings.tableDatabaseSortDirection);
 const editTableLocalSortDirection = ref(settingsStore.editorSettings.tableLocalSortDirection);
+const editMysqlQueryAutoPagination = ref(settingsStore.editorSettings.mysqlQueryAutoPagination);
 const editQueryResultMaxRowsEnabled = ref(settingsStore.editorSettings.queryResultMaxRowsEnabled);
 const editQueryResultMaxRows = ref(settingsStore.editorSettings.queryResultMaxRows);
 const editExternalSqlEditorMaxMb = ref(settingsStore.editorSettings.externalSqlEditorMaxMb);
@@ -1633,6 +1634,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tableOpenSortMode: editTableOpenSortMode.value,
     tableDatabaseSortDirection: editTableDatabaseSortDirection.value,
     tableLocalSortDirection: editTableLocalSortDirection.value,
+    mysqlQueryAutoPagination: editMysqlQueryAutoPagination.value,
     queryResultMaxRowsEnabled: editQueryResultMaxRowsEnabled.value,
     queryResultMaxRows: editQueryResultMaxRows.value,
     externalSqlEditorMaxMb: editExternalSqlEditorMaxMb.value,
@@ -2533,6 +2535,7 @@ function syncEditorSettingsDraftFromStore() {
   editTableOpenSortMode.value = settingsStore.editorSettings.tableOpenSortMode;
   editTableDatabaseSortDirection.value = settingsStore.editorSettings.tableDatabaseSortDirection;
   editTableLocalSortDirection.value = settingsStore.editorSettings.tableLocalSortDirection;
+  editMysqlQueryAutoPagination.value = settingsStore.editorSettings.mysqlQueryAutoPagination;
   editQueryResultMaxRowsEnabled.value = settingsStore.editorSettings.queryResultMaxRowsEnabled;
   editQueryResultMaxRows.value = settingsStore.editorSettings.queryResultMaxRows;
   editExternalSqlEditorMaxMb.value = settingsStore.editorSettings.externalSqlEditorMaxMb;
@@ -2763,6 +2766,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tableOpenSortMode: editTableOpenSortMode,
   tableDatabaseSortDirection: editTableDatabaseSortDirection,
   tableLocalSortDirection: editTableLocalSortDirection,
+  mysqlQueryAutoPagination: editMysqlQueryAutoPagination,
   queryResultMaxRowsEnabled: editQueryResultMaxRowsEnabled,
   queryResultMaxRows: editQueryResultMaxRows,
   externalSqlEditorMaxMb: editExternalSqlEditorMaxMb,
@@ -3570,6 +3574,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTableOpenSortMode.value = DEFAULT_EDITOR_SETTINGS.tableOpenSortMode;
     editTableDatabaseSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableDatabaseSortDirection;
     editTableLocalSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableLocalSortDirection;
+    editMysqlQueryAutoPagination.value = DEFAULT_EDITOR_SETTINGS.mysqlQueryAutoPagination;
     editQueryResultMaxRowsEnabled.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRowsEnabled;
     editQueryResultMaxRows.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRows;
     editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
@@ -3748,6 +3753,7 @@ function resetAllDefaults() {
   editTableOpenSortMode.value = DEFAULT_EDITOR_SETTINGS.tableOpenSortMode;
   editTableDatabaseSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableDatabaseSortDirection;
   editTableLocalSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableLocalSortDirection;
+  editMysqlQueryAutoPagination.value = DEFAULT_EDITOR_SETTINGS.mysqlQueryAutoPagination;
   editQueryResultMaxRowsEnabled.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRowsEnabled;
   editQueryResultMaxRows.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRows;
   editExternalSqlEditorMaxMb.value = DEFAULT_EDITOR_SETTINGS.externalSqlEditorMaxMb;
@@ -12366,6 +12372,13 @@ onUnmounted(() => {
                     :aria-invalid="queryResultRowLimitViolated"
                     @update:model-value="updatePageSizeDraft"
                   />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="mysql-query-auto-pagination">{{ t("settings.mysqlQueryAutoPagination") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.mysqlQueryAutoPaginationDescription") }}</p>
+                  </div>
+                  <Switch id="mysql-query-auto-pagination" v-model="editMysqlQueryAutoPagination" :aria-label="t('settings.mysqlQueryAutoPagination')" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

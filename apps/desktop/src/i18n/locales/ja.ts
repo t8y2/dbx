@@ -10693,6 +10693,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "効果プレビューを折りたたむ",
     tableOpenPageSize: "テーブルを開くときの既定行数",
     tableOpenPageSizeDescription: "新しいテーブルを開くときに 1 ページあたり読み込む行数です。一時的な変更では更新されず、「既定に設定」を選択した場合のみ更新されます。",
+    mysqlQueryAutoPagination: "MySQLクエリの自動ページ分割",
+    mysqlQueryAutoPaginationDescription: "オフにすると、ネイティブMySQLエディターで単一の読み取り専用SELECTにORDER BYやLIMITを追加しません。結果の行数制限は適用されます。大量の結果ではメモリ使用量が増えることがあります。",
     queryPageSize: "クエリ結果の既定行数",
     queryPageSizeDescription: "クエリ結果の 1 ページあたりの行数です。最大 {max} 行まで指定できます。",
     defaultAutoKeepResults: "クエリ結果を既定で自動保持",

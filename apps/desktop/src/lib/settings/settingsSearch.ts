@@ -542,6 +542,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.connectionTabTitleFormatConnection", "settings.connectionTabTitleFormatUserAtConnection", "settings.connectionTabTitleFormatConnectionDescription", "settings.connectionTabTitleFormatUserAtConnectionDescription"],
   },
   { id: "query-page-size", category: "data", titleKey: "settings.queryPageSize", descriptionKey: "settings.queryPageSizeDescription", targetId: "data" },
+  { id: "mysql-query-auto-pagination", category: "data", titleKey: "settings.mysqlQueryAutoPagination", descriptionKey: "settings.mysqlQueryAutoPaginationDescription", targetId: "mysql-query-auto-pagination" },
   { id: "data-page-size", category: "data", titleKey: "settings.tableOpenPageSize", descriptionKey: "settings.tableOpenPageSizeDescription", targetId: "data" },
   { id: "data-table-open-sort-mode", category: "data", titleKey: "settings.tableOpenSortMode", descriptionKey: "settings.tableOpenSortDescription", targetId: "data", keywordKeys: ["settings.tableSortUnchanged", "settings.tableSortDatabase", "settings.tableSortLocal"] },
   { id: "data-table-database-sort-direction", category: "data", titleKey: "settings.tableDatabaseSortDirection", targetId: "data", keywordKeys: ["settings.tableSortAscending", "settings.tableSortDescending"] },

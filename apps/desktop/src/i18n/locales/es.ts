@@ -10557,6 +10557,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Contraer vista previa del efecto",
     tableOpenPageSize: "Filas predeterminadas por página al abrir tablas",
     tableOpenPageSizeDescription: "Filas cargadas por página al abrir una nueva tabla. Los cambios temporales no modifican este valor; solo se actualiza al elegir “Predeterminado”.",
+    mysqlQueryAutoPagination: "Paginación automática de consultas MySQL",
+    mysqlQueryAutoPaginationDescription: "Al desactivarla, el editor nativo de MySQL no añade ORDER BY ni LIMIT a un único SELECT de solo lectura. Se mantiene el límite de filas. Los resultados grandes pueden usar más memoria.",
     queryPageSize: "Filas predeterminadas por página de consulta",
     queryPageSizeDescription: "Filas cargadas por página de resultados. Se admiten hasta {max} filas.",
     defaultAutoKeepResults: "Conservar resultados automáticamente por defecto",

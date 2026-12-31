@@ -8948,6 +8948,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Təsirin önbaxışını yığ",
     tableOpenPageSize: "Cədvəllər açıldıqda səhifə başına standart sətir sayı",
     tableOpenPageSizeDescription: "Yeni cədvəl açıldıqda hər səhifədə yüklənən sətirlərin sayı. Cədvəldəki müvəqqəti dəyişikliklər bu standartı dəyişmir; yalnız “Standart et” seçildikdə yenilənir.",
+    mysqlQueryAutoPagination: "MySQL sorğularının avtomatik səhifələnməsi",
+    mysqlQueryAutoPaginationDescription: "Söndürüldükdə daxili MySQL redaktoru yalnız oxumaq üçün olan tək SELECT sorğusuna ORDER BY və ya LIMIT əlavə etmir. Sətir limiti qüvvədə qalır. Böyük nəticələr daha çox yaddaş tələb edə bilər.",
     queryPageSize: "Sorğuda səhifə başına standart sətir sayı",
     queryPageSizeDescription: "Sorğu nəticəsinin hər səhifəsində yüklənən sətirlər. Dəstəklənən maksimum səhifə ölçüsü {max} təşkil edir.",
     defaultAutoKeepResults: "Sorğu nəticələrini standart olaraq avtomatik saxla",

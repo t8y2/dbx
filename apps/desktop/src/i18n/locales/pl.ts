@@ -10132,6 +10132,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Zwiń podgląd efektu",
     tableOpenPageSize: "Domyślna liczba wierszy na stronę przy otwieraniu tabel",
     tableOpenPageSizeDescription: "Liczba wierszy ładowanych na stronę przy otwieraniu nowej tabeli. Zmiany tymczasowe nie modyfikują tej wartości; robi to tylko wybranie „Ustaw jako domyślną”.",
+    mysqlQueryAutoPagination: "Automatyczne stronicowanie zapytań MySQL",
+    mysqlQueryAutoPaginationDescription: "Po wyłączeniu natywny edytor MySQL nie dodaje ORDER BY ani LIMIT do pojedynczego zapytania SELECT tylko do odczytu. Limit wierszy nadal obowiązuje. Duże wyniki mogą zużywać więcej pamięci.",
     queryPageSize: "Domyślna liczba wierszy na stronę zapytania",
     queryPageSizeDescription: "Liczba wierszy ładowanych na stronę wyniku zapytania. Maksymalny obsługiwany rozmiar strony to {max}.",
     defaultAutoKeepResults: "Domyślnie zachowuj wyniki zapytań automatycznie",

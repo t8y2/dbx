@@ -11742,6 +11742,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "收起效果预览",
     tableOpenPageSize: "打开表默认每页行数",
     tableOpenPageSizeDescription: "新打开数据表时每页加载的行数。临时修改行数不会影响此默认值，仅点击“设为默认”时更新。",
+    mysqlQueryAutoPagination: "MySQL查询自动分页",
+    mysqlQueryAutoPaginationDescription: "关闭后，原生MySQL编辑器的单条只读SELECT不再自动追加ORDER BY或LIMIT。仍受结果行数上限约束，大结果集可能占用更多内存。",
     queryPageSize: "查询结果默认每页行数",
     queryPageSizeDescription: "每个查询结果分页加载的行数，最大支持 {max} 行。",
     defaultAutoKeepResults: "默认自动保留查询结果",

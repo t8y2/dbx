@@ -10808,6 +10808,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Réduire l'aperçu de l'effet",
     tableOpenPageSize: "Lignes par page par défaut à l'ouverture des tables",
     tableOpenPageSizeDescription: "Lignes chargées par page à l'ouverture d'une nouvelle table. Les changements temporaires ne modifient pas cette valeur par défaut ; seul le choix de « Définir par défaut » le fait.",
+    mysqlQueryAutoPagination: "Pagination automatique des requêtes MySQL",
+    mysqlQueryAutoPaginationDescription: "Désactivez cette option pour éviter l’ajout de ORDER BY ou LIMIT à un seul SELECT en lecture seule dans l’éditeur MySQL natif. La limite de lignes reste en vigueur. Les résultats volumineux peuvent utiliser davantage de mémoire.",
     queryPageSize: "Lignes par page par défaut des requêtes",
     queryPageSizeDescription: "Lignes chargées par page de résultats de requête. La taille de page maximale prise en charge est {max}.",
     defaultAutoKeepResults: "Conserver automatiquement les résultats de requête par défaut",

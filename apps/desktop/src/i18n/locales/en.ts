@@ -11787,6 +11787,8 @@ export default {
     dataGridFilterViewPreviewCollapse: "Collapse effect preview",
     tableOpenPageSize: "Default rows per page when opening tables",
     tableOpenPageSizeDescription: "Rows loaded per page when opening a new table. Temporary changes do not update this default; only choosing “Set default” does.",
+    mysqlQueryAutoPagination: "Paginate MySQL queries automatically",
+    mysqlQueryAutoPaginationDescription: "Turn off to run a single read-only SELECT in the native MySQL editor without adding ORDER BY or LIMIT. The result row cap still applies. Large results may use more memory.",
     queryPageSize: "Default query rows per page",
     queryPageSizeDescription: "Rows loaded per query result page. The maximum supported page size is {max}.",
     defaultAutoKeepResults: "Auto-keep query results by default",

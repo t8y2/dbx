@@ -9402,6 +9402,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "收合效果預覽",
     tableOpenPageSize: "開啟資料表預設每頁列數",
     tableOpenPageSizeDescription: "新開啟資料表時每頁載入的列數。暫時調整列數不會影響此預設值，僅點選「設為預設」時更新。",
+    mysqlQueryAutoPagination: "MySQL查詢自動分頁",
+    mysqlQueryAutoPaginationDescription: "關閉後，原生MySQL編輯器的單筆唯讀SELECT不再自動附加ORDER BY或LIMIT。仍受結果列數上限限制，大型結果集可能佔用更多記憶體。",
     queryPageSize: "查詢結果預設每頁列數",
     queryPageSizeDescription: "每個查詢結果分頁載入的列數，最多支援 {max} 列。",
     defaultAutoKeepResults: "預設自動保留查詢結果",

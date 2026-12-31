@@ -10440,6 +10440,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "효과 미리보기 접기",
     tableOpenPageSize: "테이블을 열 때 기본 페이지당 행 수",
     tableOpenPageSizeDescription: "새 테이블을 열 때 페이지당 불러오는 행 수입니다. 임시 변경은 이 기본값에 영향을 주지 않으며, “기본값 설정”을 선택한 경우에만 변경됩니다.",
+    mysqlQueryAutoPagination: "MySQL 쿼리 자동 페이지 매김",
+    mysqlQueryAutoPaginationDescription: "끄면 네이티브 MySQL 편집기에서 단일 읽기 전용 SELECT에 ORDER BY 또는 LIMIT을 추가하지 않습니다. 결과 행 제한은 유지됩니다. 결과가 크면 메모리 사용량이 늘어날 수 있습니다.",
     queryPageSize: "쿼리 결과 기본 페이지당 행 수",
     queryPageSizeDescription: "쿼리 결과 페이지당 로드할 행 수입니다. 최대 {max}행을 지원합니다.",
     defaultAutoKeepResults: "기본적으로 쿼리 결과 자동 보관",

@@ -12289,6 +12289,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "ย่อตัวอย่างผลกระทบ",
     tableOpenPageSize: "จำนวนแถวต่อหน้าเริ่มต้นเมื่อเปิดตาราง",
     tableOpenPageSizeDescription: "จำนวนแถวที่โหลดต่อหน้าเมื่อเปิดตารางใหม่ การเปลี่ยนชั่วคราวไม่อัปเดตค่าเริ่มต้น ต้องเลือก “ตั้งเป็นค่าเริ่มต้น” เท่านั้น",
+    mysqlQueryAutoPagination: "แบ่งหน้าคิวรี MySQL อัตโนมัติ",
+    mysqlQueryAutoPaginationDescription: "เมื่อปิด ตัวแก้ไข MySQL แบบเนทีฟจะไม่เพิ่ม ORDER BY หรือ LIMIT ในคำสั่ง SELECT แบบอ่านอย่างเดียวเพียงคำสั่งเดียว ยังจำกัดจำนวนแถวของผลลัพธ์อยู่ ผลลัพธ์ขนาดใหญ่อาจใช้หน่วยความจำมากขึ้น",
     queryPageSize: "จำนวนแถว Query ต่อหน้าเริ่มต้น",
     queryPageSizeDescription: "จำนวนแถวที่โหลดต่อหน้าผลลัพธ์ Query ขนาดหน้าสูงสุดที่รองรับคือ {max}",
     defaultAutoKeepResults: "เก็บผลลัพธ์ Query อัตโนมัติโดยค่าเริ่มต้น",

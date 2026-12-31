@@ -9710,6 +9710,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Ciutkan pratinjau efek",
     tableOpenPageSize: "Jumlah baris default per halaman saat membuka tabel",
     tableOpenPageSizeDescription: "Baris yang dimuat per halaman saat membuka tabel baru. Perubahan sementara tidak memperbarui default ini; hanya memilih “Jadikan default” yang melakukannya.",
+    mysqlQueryAutoPagination: "Paginasi otomatis kueri MySQL",
+    mysqlQueryAutoPaginationDescription: "Jika dinonaktifkan, editor MySQL bawaan tidak menambahkan ORDER BY atau LIMIT pada satu SELECT hanya baca. Batas baris hasil tetap berlaku. Hasil berukuran besar dapat menggunakan lebih banyak memori.",
     queryPageSize: "Jumlah baris default per halaman kueri",
     queryPageSizeDescription: "Baris yang dimuat per halaman hasil kueri. Ukuran halaman maksimum yang didukung adalah {max}.",
     defaultAutoKeepResults: "Simpan hasil kueri secara otomatis secara default",

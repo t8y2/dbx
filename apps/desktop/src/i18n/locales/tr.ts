@@ -8836,6 +8836,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Etki önizlemesini daralt",
     tableOpenPageSize: "Tablolar açılırken varsayılan sayfa başına satır",
     tableOpenPageSizeDescription: "Yeni bir tablo açıldığında sayfa başına yüklenen satır sayısı. Geçici değişiklikler bu değeri değiştirmez; yalnızca “Varsayılan yap” seçildiğinde güncellenir.",
+    mysqlQueryAutoPagination: "MySQL sorgularını otomatik sayfala",
+    mysqlQueryAutoPaginationDescription: "Kapalıyken yerel MySQL düzenleyicisi tek bir salt okunur SELECT sorgusuna ORDER BY veya LIMIT eklemez. Sonuç satırı sınırı geçerlidir. Büyük sonuçlar daha fazla bellek kullanabilir.",
     queryPageSize: "Varsayılan sorgu sayfa başına satır",
     queryPageSizeDescription: "Sorgu sonucu sayfası başına yüklenen satır sayısı. Desteklenen en büyük sayfa boyutu {max}.",
     defaultAutoKeepResults: "Sorgu sonuçlarını varsayılan olarak otomatik sakla",

@@ -10303,6 +10303,8 @@ export default withEnglishFallback({
     dataGridFilterViewPreviewCollapse: "Comprimi anteprima effetto",
     tableOpenPageSize: "Righe predefinite per pagina all'apertura delle tabelle",
     tableOpenPageSizeDescription: "Righe caricate per pagina quando si apre una nuova tabella. Le modifiche temporanee non cambiano questo valore; viene aggiornato solo scegliendo “Predefinito”.",
+    mysqlQueryAutoPagination: "Paginazione automatica delle query MySQL",
+    mysqlQueryAutoPaginationDescription: "Se disattivata, l’editor MySQL nativo non aggiunge ORDER BY o LIMIT a una singola SELECT di sola lettura. Resta valido il limite di righe. I risultati di grandi dimensioni possono usare più memoria.",
     queryPageSize: "Righe predefinite per pagina di query",
     queryPageSizeDescription: "Righe caricate per pagina dei risultati. Sono supportate fino a {max} righe.",
     defaultAutoKeepResults: "Mantieni automaticamente i risultati per impostazione predefinita",

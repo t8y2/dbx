@@ -142,6 +142,7 @@ it.each([
   const preview = () => document.querySelector<HTMLInputElement>(`input[aria-label="${en.connection.generatedConnectionUrl}"]`);
   await vi.waitFor(() => expect(preview()?.value).toBe(expected));
   const field = Array.from(document.querySelectorAll("input")).find((item) => item.value === "FIELD_DB")!;
+  expect(document.body.textContent?.includes("SAP HANA · FIELD_DB")).toBe(!overridden);
   expect(field.disabled).toBe(overridden);
   expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toContain("databaseName");
 });

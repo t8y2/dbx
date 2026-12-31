@@ -4754,7 +4754,7 @@ const configuredDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => {
     db_type: form.value.db_type,
     driver_label: form.value.driver_label,
   });
-  return normalizeDatabaseConnectionInfo(undefined, productName, form.value.database) ?? null;
+  return normalizeDatabaseConnectionInfo(undefined, productName, hanaTenantFromParams.value ? undefined : form.value.database) ?? null;
 });
 const visibleDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value ?? configuredDatabaseInfo.value);
 const databaseInfoVerified = computed(() => !!visibleTestDatabaseInfo.value || !!visibleSavedDatabaseInfo.value);

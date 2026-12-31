@@ -79,7 +79,13 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
-  it.each(["SELECT DISTINCT tenant_id FROM events;", "SELECT kind, COUNT(*) FROM events GROUP BY kind HAVING COUNT(*) > 1", "SELECT id FROM events ORDER BY id DESC LIMIT 5"])("keeps a single MySQL read unchanged when automatic pagination is off: %s", async (sql) => {
+  it.each([
+    "SELECT DISTINCT tenant_id FROM events;",
+    "SELECT kind, COUNT(*) FROM events GROUP BY kind HAVING COUNT(*) > 1",
+    "SELECT id FROM events ORDER BY id DESC LIMIT 5",
+    "WITH recent AS (SELECT id FROM events) SELECT DISTINCT id FROM recent;",
+    "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<3) SELECT n FROM seq",
+  ])("keeps a single MySQL read unchanged when automatic pagination is off: %s", async (sql) => {
     const { store, id, tab } = setupSql("mysql");
     const settings = useSettingsStore().editorSettings;
     settings.mysqlQueryAutoPagination = false;
@@ -103,6 +109,21 @@ describe("query execution ownership", () => {
     vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
 
     await store.executeTabSql(id, sql, scenario === "page" ? { pagination: { limit: 10, offset: 20 } } : undefined);
+
+    expect(api.prepareQueryPaginationExecutionPlan).toHaveBeenCalled();
+  });
+
+  it.each([
+    "WITH ids AS (SELECT 7 AS id) UPDATE events JOIN ids USING (id) SET events.value = 1",
+    "WITH ids AS (SELECT 7 AS id) DELETE FROM events WHERE id IN (SELECT id FROM ids)",
+    "WITH ids AS (SELECT 7 AS id) SELECT id INTO @saved_id FROM ids",
+    "WITH ids AS (SELECT 7 AS id) SELECT id FROM ids; SELECT 1",
+  ])("keeps planning for WITH writes, assignments and batches: %s", async (sql) => {
+    const { store, id } = setupSql("mysql");
+    useSettingsStore().editorSettings.mysqlQueryAutoPagination = false;
+    vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+
+    await store.executeTabSql(id, sql);
 
     expect(api.prepareQueryPaginationExecutionPlan).toHaveBeenCalled();
   });

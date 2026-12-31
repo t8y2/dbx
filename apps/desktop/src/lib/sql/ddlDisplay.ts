@@ -17,9 +17,13 @@ const SIMPLE_SQLSERVER_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CREATE_TABLE_MODIFIERS = new Set(["external", "global", "local", "materialized", "or", "replace", "temp", "temporary", "transient", "unlogged", "volatile"]);
 const TABLE_CONSTRAINT_NAMES = new Set(["check", "constraint", "exclude", "foreign", "fulltext", "index", "key", "period", "primary", "spatial", "unique"]);
 
-type DdlColumnAlignment = {
+type DdlColumnLine = {
   lineIndex: number;
+  nameStart: number;
   nameEnd: number;
+  typeStart: number;
+  typeWords: SqlSemanticToken[];
+  attributes: DdlColumnAttributePositions;
 };
 
 type DdlColumnAttributePositions = {
@@ -231,10 +235,14 @@ export function applyDdlDatabaseQualifier(sql: string, dialect: SqlFormatDialect
 }
 
 function findLineIndex(lineStarts: number[], position: number): number {
-  for (let index = lineStarts.length - 1; index >= 0; index -= 1) {
-    if (lineStarts[index]! <= position) return index;
+  let low = 0;
+  let high = lineStarts.length;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (lineStarts[middle]! <= position) low = middle;
+    else high = middle;
   }
-  return 0;
+  return low;
 }
 
 function findCreateTableBody(tokens: readonly SqlSemanticToken[]): DdlSpan | undefined {
@@ -285,21 +293,8 @@ export function mysqlDdlWithoutAutoIncrementValue(sql: string): string | undefin
   return undefined;
 }
 
-function readColumnAlignment(line: string, lineIndex: number, dialect: SqlFormatDialect): DdlColumnAlignment | undefined {
-  const tokens = tokenizeSqlSemantic(line, dialect);
-  const name = tokens[0];
-  const dataType = tokens[1];
-  if (!tokenIsIdentifier(name) || !tokenIsIdentifier(dataType) || TABLE_CONSTRAINT_NAMES.has(name.normalized)) return undefined;
-  return { lineIndex, nameEnd: name.span.end };
-}
-
-function findColumnAttributePositions(line: string, dialect: SqlFormatDialect): DdlColumnAttributePositions {
-  const tokens = tokenizeSqlSemantic(line, dialect);
-  const name = tokens[0];
-  const dataType = tokens[1];
-  if (!tokenIsIdentifier(name) || !tokenIsIdentifier(dataType)) return {};
-
-  const words = tokens.filter((token) => token.kind === "word" && token.depth === 0 && token.span.start >= dataType.span.end);
+function findColumnAttributePositions(tokens: readonly SqlSemanticToken[], lineStart: number): DdlColumnAttributePositions {
+  const words = tokens.filter((token) => token.kind === "word" && token.depth === 1);
   const findWord = (value: string) => words.find((token) => token.normalized === value);
   const defaultToken = findWord("default");
   let nullableToken = words.find((token, index) => token.normalized === "not" && words[index + 1]?.normalized === "null");
@@ -314,62 +309,161 @@ function findColumnAttributePositions(line: string, dialect: SqlFormatDialect): 
   const commentToken = findWord("comment");
 
   return {
-    ...(nullableToken ? { nullable: nullableToken.span.start } : {}),
-    ...(defaultToken ? { default: defaultToken.span.start } : {}),
-    ...(identityToken ? { identity: identityToken.span.start } : {}),
-    ...(onToken ? { onUpdate: onToken.span.start } : {}),
-    ...(uniqueToken ? { unique: uniqueToken.span.start } : {}),
-    ...(referencesToken ? { references: referencesToken.span.start } : {}),
-    ...(commentToken ? { comment: commentToken.span.start } : {}),
+    ...(nullableToken ? { nullable: nullableToken.span.start - lineStart } : {}),
+    ...(defaultToken ? { default: defaultToken.span.start - lineStart } : {}),
+    ...(identityToken ? { identity: identityToken.span.start - lineStart } : {}),
+    ...(onToken ? { onUpdate: onToken.span.start - lineStart } : {}),
+    ...(uniqueToken ? { unique: uniqueToken.span.start - lineStart } : {}),
+    ...(referencesToken ? { references: referencesToken.span.start - lineStart } : {}),
+    ...(commentToken ? { comment: commentToken.span.start - lineStart } : {}),
   };
 }
 
-export function uppercaseDdlColumnTypes(sql: string, dialect: SqlFormatDialect): string {
-  const body = findCreateTableBody(tokenizeSqlSemantic(sql, dialect));
-  if (!body) return sql;
-
-  const lines = sql.split("\n");
+function computeLineStarts(lines: readonly string[]): number[] {
   const lineStarts: number[] = [];
   let offset = 0;
   for (const line of lines) {
     lineStarts.push(offset);
     offset += line.length + 1;
   }
+  return lineStarts;
+}
 
-  const firstBodyLine = findLineIndex(lineStarts, body.start) + 1;
-  const lastBodyLine = findLineIndex(lineStarts, body.end);
-  for (let lineIndex = firstBodyLine; lineIndex < lastBodyLine; lineIndex += 1) {
-    const line = lines[lineIndex]!;
-    if (!readColumnAlignment(line, lineIndex, dialect)) continue;
+function normalizeMultilineCreateTableBody(sql: string, tokens: readonly SqlSemanticToken[], body: DdlSpan): string {
+  const lines = sql.split("\n");
+  const lineStarts = computeLineStarts(lines);
+  const openLine = findLineIndex(lineStarts, body.start);
+  const closeLine = findLineIndex(lineStarts, body.end);
+  if (openLine === closeLine) return sql;
 
-    const tokens = tokenizeSqlSemantic(line, dialect);
-    const dataType = tokens[1];
-    if (dataType?.kind !== "word") continue;
+  const openLineText = lines[openLine]!;
+  const openLineEnd = lineStarts[openLine]! + openLineText.replace(/\r$/, "").length;
+  const openRest = sql.slice(body.start, openLineEnd);
+  const openLineHasCode = tokens.some((token) => token.kind !== "comment" && token.span.end > body.start && token.span.start < openLineEnd);
+  const needsOpenBreak = openLineHasCode && openRest.trim().length > 0;
 
-    const attributePositions = findColumnAttributePositions(line, dialect);
-    const attributeStart = Math.min(line.length, ...Object.values(attributePositions).filter((position): position is number => position !== undefined));
-    const typeWords = tokens.filter((token) => token.kind === "word" && token.span.start >= dataType.span.start && token.span.start < attributeStart);
-    for (let tokenIndex = typeWords.length - 1; tokenIndex >= 0; tokenIndex -= 1) {
-      const token = typeWords[tokenIndex]!;
-      const upper = token.text.toUpperCase();
-      if (token.text === upper) continue;
-      lines[lineIndex] = `${lines[lineIndex]!.slice(0, token.span.start)}${upper}${lines[lineIndex]!.slice(token.span.end)}`;
+  const closeLineStart = lineStarts[closeLine]!;
+  const closeBefore = sql.slice(closeLineStart, body.end);
+  const closeLineHasCode = tokens.some((token) => token.kind !== "comment" && token.span.end > closeLineStart && token.span.start < body.end);
+  const needsCloseBreak = closeLineHasCode && closeBefore.trim().length > 0;
+
+  if (!needsOpenBreak && !needsCloseBreak) return sql;
+
+  const eol = sql.includes("\r\n") ? "\r\n" : "\n";
+  const tableIndent = openLineText.match(/^[ \t]*/)?.[0] ?? "";
+  const columnIndent = `${tableIndent}  `;
+  const spans: Array<DdlSpan & { text: string }> = [];
+
+  if (needsOpenBreak) {
+    const leadingWs = openRest.match(/^[ \t]*/)?.[0].length ?? 0;
+    spans.push({ start: body.start, end: body.start + leadingWs, text: `${eol}${columnIndent}` });
+    const lastNormalizedLine = needsCloseBreak ? closeLine : closeLine - 1;
+    for (let lineIndex = openLine + 1; lineIndex <= lastNormalizedLine; lineIndex += 1) {
+      const line = lines[lineIndex]!;
+      const lineStart = lineStarts[lineIndex]!;
+      const contentStart = lineStart + (line.match(/^[ \t]*/)?.[0].length ?? 0);
+      const token = tokens.find((candidate) => candidate.span.start === contentStart);
+      // Only re-indent lines starting at a top-level definition token so multiline
+      // string literals and block comments keep their internal whitespace intact.
+      if (!token || token.depth !== 1) continue;
+      spans.push({ start: lineStart, end: contentStart, text: columnIndent });
     }
   }
 
-  return lines.join("\n");
+  if (needsCloseBreak) {
+    const trailingWs = closeBefore.match(/[ \t]*$/)?.[0].length ?? 0;
+    spans.push({ start: body.end - trailingWs, end: body.end, text: `${eol}${tableIndent}` });
+  }
+
+  return applyDdlSpans(sql, spans);
 }
 
-function alignColumnAttribute(lines: string[], columns: DdlColumnAlignment[], attribute: keyof DdlColumnAttributePositions, dialect: SqlFormatDialect) {
-  const positions = columns.map(({ lineIndex }) => findColumnAttributePositions(lines[lineIndex]!, dialect)[attribute]);
-  const target = Math.max(-1, ...positions.filter((position): position is number => position !== undefined));
+function readNormalizedDdlColumnLines(sql: string, dialect: SqlFormatDialect): { sql: string; lines: string[]; columns: DdlColumnLine[] } | undefined {
+  const initialTokens = tokenizeSqlSemantic(sql, dialect);
+  const initialBody = findCreateTableBody(initialTokens);
+  if (!initialBody) return undefined;
+
+  const normalizedSql = normalizeMultilineCreateTableBody(sql, initialTokens, initialBody);
+  const tokens = normalizedSql === sql ? initialTokens : tokenizeSqlSemantic(normalizedSql, dialect);
+  const body = normalizedSql === sql ? initialBody : findCreateTableBody(tokens);
+  if (!body) return undefined;
+
+  const lines = normalizedSql.split("\n");
+  const lineStarts = computeLineStarts(lines);
+  const firstBodyLine = findLineIndex(lineStarts, body.start) + 1;
+  const lastBodyLine = findLineIndex(lineStarts, body.end);
+  const columns: DdlColumnLine[] = [];
+
+  // Read column starts from the whole statement so literal and comment
+  // continuations cannot be mistaken for column definitions.
+  for (const [index, delimiter] of tokens.entries()) {
+    if (delimiter.span.start >= body.end) break;
+    if (delimiter.span.end !== body.start && !(delimiter.span.start > body.start && delimiter.depth === 1 && delimiter.kind === "punctuation" && delimiter.text === ",")) continue;
+    let nameIndex = index + 1;
+    while (tokens[nameIndex]?.kind === "comment") nameIndex += 1;
+    const name = tokens[nameIndex];
+    const dataType = tokens[nameIndex + 1];
+    if (!tokenIsIdentifier(name) || !tokenIsIdentifier(dataType) || TABLE_CONSTRAINT_NAMES.has(name.normalized)) continue;
+
+    const lineIndex = findLineIndex(lineStarts, name.span.start);
+    if (lineIndex < firstBodyLine || lineIndex >= lastBodyLine) continue;
+    const lineStart = lineStarts[lineIndex]!;
+    const lineEnd = lineStarts[lineIndex + 1]! - 1;
+    if (dataType.span.end > lineEnd || !/^[ \t]*$/.test(normalizedSql.slice(lineStart, name.span.start))) continue;
+
+    let end = nameIndex + 2;
+    for (; end < tokens.length; end += 1) {
+      const token = tokens[end]!;
+      if (token.span.start >= lineEnd || (token.depth === 1 && token.kind === "punctuation" && token.text === ",")) break;
+    }
+    const remaining = tokens.slice(nameIndex + 2, end);
+    const attributes = findColumnAttributePositions(remaining, lineStart);
+    const firstAttribute = Math.min(lineEnd, ...Object.values(attributes).map((position) => lineStart + position));
+    columns.push({
+      lineIndex,
+      nameStart: name.span.start - lineStart,
+      nameEnd: name.span.end - lineStart,
+      typeStart: dataType.span.start - lineStart,
+      typeWords: dataType.kind === "word" ? [dataType, ...remaining.filter((token) => token.kind === "word" && token.span.start < firstAttribute)] : [],
+      attributes,
+    });
+  }
+
+  return { sql: normalizedSql, lines, columns };
+}
+
+export function uppercaseDdlColumnTypes(sql: string, dialect: SqlFormatDialect): string {
+  const resolved = readNormalizedDdlColumnLines(sql, dialect);
+  if (!resolved) return sql;
+
+  const spans: Array<DdlSpan & { text: string }> = [];
+  for (const column of resolved.columns) {
+    for (const token of column.typeWords) {
+      const upper = token.text.toUpperCase();
+      if (token.text !== upper) spans.push({ ...token.span, text: upper });
+    }
+  }
+  return applyDdlSpans(resolved.sql, spans);
+}
+
+function shiftColumnAttributes(positions: DdlColumnAttributePositions, start: number, offset: number) {
+  for (const attribute of Object.keys(positions) as Array<keyof DdlColumnAttributePositions>) {
+    const position = positions[attribute];
+    if (position !== undefined && position >= start) positions[attribute] = position + offset;
+  }
+}
+
+function alignColumnAttribute(lines: string[], columns: DdlColumnLine[], attribute: keyof DdlColumnAttributePositions) {
+  const target = Math.max(-1, ...columns.map(({ attributes }) => attributes[attribute] ?? -1));
   if (target < 0) return;
 
-  columns.forEach(({ lineIndex }, index) => {
-    const position = positions[index];
-    if (position === undefined || position >= target) return;
-    lines[lineIndex] = `${lines[lineIndex]!.slice(0, position)}${" ".repeat(target - position)}${lines[lineIndex]!.slice(position)}`;
-  });
+  for (const { lineIndex, attributes } of columns) {
+    const position = attributes[attribute];
+    if (position === undefined || position >= target) continue;
+    const line = lines[lineIndex]!;
+    lines[lineIndex] = line.slice(0, position) + " ".repeat(target - position) + line.slice(position);
+    shiftColumnAttributes(attributes, position, target - position);
+  }
 }
 
 // Oracle 返回的首列可能紧跟左括号，且后面带有独立索引和注释。预览只调整列名两侧的空白，保留原始语句
@@ -404,45 +498,25 @@ export function applyTableDdlPreviewPreferences(ddl: string, databaseType: Datab
 }
 
 export function alignDdlColumnDefinitions(sql: string, dialect: SqlFormatDialect): string {
-  const body = findCreateTableBody(tokenizeSqlSemantic(sql, dialect));
-  if (!body) return sql;
+  const resolved = readNormalizedDdlColumnLines(sql, dialect);
+  if (!resolved) return sql;
 
-  const lines = sql.split("\n");
-  const lineStarts: number[] = [];
-  let offset = 0;
-  for (const line of lines) {
-    lineStarts.push(offset);
-    offset += line.length + 1;
-  }
+  const { columns, lines } = resolved;
+  if (columns.length < 2) return resolved.sql;
 
-  const firstBodyLine = findLineIndex(lineStarts, body.start) + 1;
-  const lastBodyLine = findLineIndex(lineStarts, body.end);
-  const columns: DdlColumnAlignment[] = [];
-  for (let lineIndex = firstBodyLine; lineIndex < lastBodyLine; lineIndex += 1) {
-    const column = readColumnAlignment(lines[lineIndex]!, lineIndex, dialect);
-    if (column) columns.push(column);
-  }
-  if (columns.length < 2) return sql;
-
-  const maxNameWidth = Math.max(
-    ...columns.map(({ lineIndex, nameEnd }) => {
-      const line = lines[lineIndex]!;
-      const indentWidth = line.length - line.trimStart().length;
-      return nameEnd - indentWidth;
-    }),
-  );
-  for (const { lineIndex, nameEnd } of columns) {
+  const maxNameWidth = Math.max(...columns.map(({ nameStart, nameEnd }) => nameEnd - nameStart));
+  for (const { lineIndex, nameStart, nameEnd, typeStart, attributes } of columns) {
     const line = lines[lineIndex]!;
-    const indentWidth = line.length - line.trimStart().length;
-    const name = line.slice(indentWidth, nameEnd);
-    lines[lineIndex] = `${line.slice(0, indentWidth)}${name.padEnd(maxNameWidth + 2)}${line.slice(nameEnd).trimStart()}`;
+    const padding = maxNameWidth + 2 - (nameEnd - nameStart);
+    lines[lineIndex] = line.slice(0, nameEnd) + " ".repeat(padding) + line.slice(typeStart);
+    shiftColumnAttributes(attributes, typeStart, nameEnd + padding - typeStart);
   }
 
-  const initialPositions = columns.map(({ lineIndex }) => findColumnAttributePositions(lines[lineIndex]!, dialect));
+  const initialPositions = columns.map(({ attributes }) => attributes);
   const defaultBeforeNullable = initialPositions.filter((positions) => positions.default !== undefined && positions.nullable !== undefined && positions.default < positions.nullable).length;
   const nullableBeforeDefault = initialPositions.filter((positions) => positions.default !== undefined && positions.nullable !== undefined && positions.nullable < positions.default).length;
   const attributeOrder: Array<keyof DdlColumnAttributePositions> = defaultBeforeNullable > nullableBeforeDefault ? ["default", "nullable", "identity", "onUpdate", "unique", "references", "comment"] : ["nullable", "default", "identity", "onUpdate", "unique", "references", "comment"];
-  for (const attribute of attributeOrder) alignColumnAttribute(lines, columns, attribute, dialect);
+  for (const attribute of attributeOrder) alignColumnAttribute(lines, columns, attribute);
 
   return lines.join("\n");
 }

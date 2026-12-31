@@ -2102,3 +2102,28 @@ describe("sqlParameterLiteral", () => {
     expect(sqlParameterLiteral({ kind: "boolean", value: "maybe" })).toBe("'maybe'");
   });
 });
+
+describe("MyBatis SELECT with a conditional WHERE", () => {
+  const sql = `<select id="findUsers" parameterType="map" resultType="User">
+    SELECT id, name FROM users
+    <where>
+      <choose>
+        <when test="role == 'admin'">status IN (0, 1)</when>
+        <when test="deptId != null">AND department_id = #{deptId}</when>
+        <otherwise>status = 1</otherwise>
+      </choose>
+    </where>
+  </select>`;
+
+  it("prompts for condition inputs once even when no placeholder consumes them", () => {
+    expect(extractSqlParameters(sql)).toEqual(["role", "deptId"]);
+  });
+
+  it("renders only the first matching branch or the fallback using the existing literal rules", () => {
+    const role = { kind: "string" as const, value: "admin" };
+    const deptId = { kind: "number" as const, value: "0" };
+    expect(substituteSqlParameters(sql, { role, deptId })).toBe("SELECT id, name FROM users WHERE status IN (0, 1)");
+    expect(substituteSqlParameters(sql, { role: { ...role, value: "user" }, deptId })).toBe("SELECT id, name FROM users WHERE department_id = 0");
+    expect(substituteSqlParameters(sql, { role: { ...role, value: "user" }, deptId: { kind: "null", value: "" } })).toBe("SELECT id, name FROM users WHERE status = 1");
+  });
+});

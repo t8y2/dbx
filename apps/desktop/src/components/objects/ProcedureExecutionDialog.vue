@@ -39,9 +39,10 @@ const sqlDraft = ref("");
 const manualSqlDirty = ref(false);
 let loadToken = 0;
 
-const packageReady = computed(() => !props.packageProcedure || (!loading.value && !loadError.value && !packageError.value));
+const isDameng = computed(() => props.databaseType === "dameng");
+const parametersReady = computed(() => (!props.packageProcedure && !isDameng.value) || (!loading.value && !loadError.value && !packageError.value));
 const generatedSql = computed(() => {
-  if (!packageReady.value) return "";
+  if (!parametersReady.value) return "";
   return buildProcedureExecutionSqlFromValues({
     databaseType: props.databaseType,
     schema: props.schema,
@@ -51,16 +52,17 @@ const generatedSql = computed(() => {
   });
 });
 const qualifiedName = computed(() => [props.schema, props.packageProcedure?.packageName, props.routineName].filter(Boolean).join("."));
-const canSubmit = computed(() => packageReady.value && !!sqlDraft.value.trim());
+const canSubmit = computed(() => parametersReady.value && !!sqlDraft.value.trim());
 
 const loadErrorMessage = computed(() => {
+  if (isDameng.value) return t("routineExecution.signatureUnavailable");
   if (packageError.value === "overloaded") return t("objects.packageProcedureOverloaded");
   if (packageError.value === "notCallable") return t("objects.packageProcedureNotCallable");
   return t(props.packageProcedure ? "objects.packageProcedureMetadataUnavailable" : "contextMenu.procedureParametersUnavailable");
 });
 
 const inputParameterCount = computed(() => parameters.value.filter(acceptsRoutineInput).length);
-const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu" || isGaussFamily.value) && parameter.mode === "INOUT")).length);
+const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || isDameng.value || props.databaseType === "xugu" || isGaussFamily.value) && parameter.mode === "INOUT")).length);
 const isXugu = computed(() => props.databaseType === "xugu");
 const isGaussFamily = computed(() => props.databaseType === "gaussdb" || props.databaseType === "opengauss");
 
@@ -117,10 +119,14 @@ async function refreshParameters() {
   } catch (error) {
     if (token !== loadToken) return;
     loadError.value = true;
-    loadErrorDetail.value = error instanceof Error ? error.message : String(error);
+    if (!isDameng.value || !(error instanceof SyntaxError)) loadErrorDetail.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (token === loadToken) {
       loading.value = false;
+      if (isDameng.value && !loadError.value && !generatedSql.value) {
+        loadError.value = true;
+        parameters.value = [];
+      }
       sqlDraft.value = generatedSql.value;
     }
   }
@@ -245,7 +251,7 @@ function displayParameterDefault(parameter: RoutineParameterValue): string {
           {{ t("contextMenu.noProcedureParameters") }}
         </p>
 
-        <div v-if="packageReady" class="grid gap-2">
+        <div v-if="parametersReady" class="grid gap-2">
           <div class="flex items-center justify-between gap-2">
             <div class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.sqlPreview") }}</div>
             <Button v-if="manualSqlDirty" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="resetSqlPreview">

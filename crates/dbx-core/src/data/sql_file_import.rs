@@ -356,7 +356,7 @@ impl MySqlSqlFileExecutor {
 
         let database = request.database.trim();
         let database = (!database.is_empty()).then_some(database);
-        let pool_key = state.get_or_create_pool_for_session(&request.connection_id, database, None).await?;
+        let pool_key = Box::pin(state.get_or_create_pool_for_session(&request.connection_id, database, None)).await?;
         let (db_type, driver_profile, bare) = {
             let pool_handle = state.pool_handle(&pool_key).await;
             let Some(PoolKind::Mysql(_, mode)) = pool_handle.as_ref() else {
@@ -514,7 +514,8 @@ impl MySqlSqlFileExecutor {
                     if attempt == 0 && !child_token.is_cancelled() {
                         let database = self.database.trim();
                         let database = (!database.is_empty()).then_some(database);
-                        self.pool_key = state.reconnect_pool_for_session(&self.connection_id, database, None).await?;
+                        self.pool_key =
+                            Box::pin(state.reconnect_pool_for_session(&self.connection_id, database, None)).await?;
                         // A fresh session restores the server default FOREIGN_KEY_CHECKS = 1;
                         // re-issue the bypass so the remaining parts match the caller's toggle.
                         if self.constraints_disabled {
@@ -529,7 +530,7 @@ impl MySqlSqlFileExecutor {
                     if !child_token.is_cancelled() {
                         let database = self.database.trim();
                         let database = (!database.is_empty()).then_some(database);
-                        let _ = state.reconnect_pool_for_session(&self.connection_id, database, None).await;
+                        let _ = Box::pin(state.reconnect_pool_for_session(&self.connection_id, database, None)).await;
                     }
                     return result;
                 }
@@ -590,7 +591,8 @@ impl MySqlSqlFileExecutor {
 
         let database = self.database.trim();
         let database = (!database.is_empty()).then_some(database);
-        self.pool_key = state.get_or_create_pool_for_session(&self.connection_id, database, None).await?;
+        // 仅建连和重连时把较大的连接池任务放到堆上，避免普通语句执行也占用这部分栈空间。
+        self.pool_key = Box::pin(state.get_or_create_pool_for_session(&self.connection_id, database, None)).await?;
         let pool = {
             let pool_handle = state.pool_handle(&self.pool_key).await;
             match pool_handle.as_ref() {
@@ -3073,7 +3075,7 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     // rather than `None` so the splitter keeps PL/SQL package bodies intact
     // instead of silently falling back to PostgreSQL statement semantics.
     let compatibility_mode = if config.db_type == DatabaseType::Kingbase {
-        match state.get_or_create_pool(connection_id, Some(database)).await {
+        match Box::pin(state.get_or_create_pool(connection_id, Some(database))).await {
             Ok(pool_key) => {
                 match crate::query::connection_sql_compatibility_mode(state, &pool_key, Some(config.db_type)).await {
                     Some(mode) => SqlCompatibilityMode::Resolved(mode),
@@ -3083,7 +3085,7 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
             Err(_) => SqlCompatibilityMode::Unknown,
         }
     } else if config.db_type == DatabaseType::OpenGauss {
-        let pool = match state.get_or_create_pool(connection_id, Some(database)).await {
+        let pool = match Box::pin(state.get_or_create_pool(connection_id, Some(database))).await {
             Ok(pool_key) => match state.pool_handle(&pool_key).await {
                 Some(PoolKind::Postgres(pool)) => Some(pool),
                 _ => None,
@@ -3684,10 +3686,17 @@ async fn execute_sql_file_statement(
 ) -> Result<QueryResult, String> {
     if let Some(session_id) = request.txn_session_id.as_deref() {
         let schema = sql_file_transaction_schema(state, request).await?;
-        let mut results =
-            execute_in_manual_transaction(state, session_id, sql, &request.database, schema.as_deref(), Some(1))
-                .await?
-                .into_iter();
+        // 手动事务的执行状态较大，避免逐层放大普通文件导入的异步栈帧。
+        let mut results = Box::pin(execute_in_manual_transaction(
+            state,
+            session_id,
+            sql,
+            &request.database,
+            schema.as_deref(),
+            Some(1),
+        ))
+        .await?
+        .into_iter();
         let mut result = results.next().ok_or("SQL file statement returned no result")?;
         for next in results {
             result.affected_rows += next.affected_rows;

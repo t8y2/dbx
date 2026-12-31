@@ -15592,6 +15592,80 @@ cat >&3"#,
     }
 
     #[tokio::test]
+    async fn postgres_foreign_keys_use_the_same_visible_relation_as_columns() {
+        let Some((_container, pool)) = start_docker_postgres().await else {
+            return;
+        };
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                r#"CREATE SCHEMA postgres;
+                   CREATE TABLE postgres.parent (tenant int, id int, PRIMARY KEY (tenant, id));
+                   CREATE TABLE postgres."Order.Line" (
+                       owner_id int, parent_id int,
+                       CONSTRAINT visible_fk FOREIGN KEY (owner_id, parent_id)
+                           REFERENCES postgres.parent (tenant, id) ON DELETE CASCADE
+                   );
+                   CREATE TABLE public.parent (id int PRIMARY KEY);
+                   CREATE TABLE public."Order.Line" (other_id int CONSTRAINT public_fk REFERENCES public.parent);"#,
+            )
+            .await
+            .unwrap();
+        drop(client);
+
+        let table = "Order.Line";
+        let columns = get_columns(&pool, "", table).await.unwrap();
+        assert_eq!(columns[0].name, "owner_id");
+        let visible = list_foreign_keys(&pool, "", table).await.unwrap();
+        let gauss = list_opengauss_foreign_keys(&pool, "", table).await.unwrap();
+        let client = pool.get().await.unwrap();
+        let compat = list_foreign_keys_with_sql(&client, postgres_foreign_keys_compat_sql(), "", table).await.unwrap();
+        drop(client);
+        for keys in [visible, compat, gauss] {
+            assert_eq!(keys.len(), 2, "{keys:?}");
+            assert_eq!(keys[0].name, "visible_fk");
+            assert_eq!(keys[0].ref_schema.as_deref(), Some("postgres"));
+            assert_eq!(keys[0].column, "owner_id");
+            assert_eq!(keys[0].ref_column, "tenant");
+            assert_eq!(keys[1].column, "parent_id");
+            assert_eq!(keys[1].ref_column, "id");
+            assert_eq!(keys[1].on_delete.as_deref(), Some("CASCADE"));
+        }
+        for keys in [
+            list_foreign_keys(&pool, "public", table).await.unwrap(),
+            list_opengauss_foreign_keys(&pool, "public", table).await.unwrap(),
+        ] {
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].name, "public_fk");
+        }
+        assert!(list_foreign_keys(&pool, "absent", table).await.unwrap().is_empty());
+        assert!(list_opengauss_foreign_keys(&pool, "absent", table).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn postgres_folded_lookup_rejects_multiple_matching_schemas() {
+        let Some((_container, pool)) = start_docker_postgres().await else {
+            return;
+        };
+        pool.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                r#"CREATE SCHEMA "Sales";
+               CREATE SCHEMA "SALES";
+               CREATE TABLE "Sales"."Items" (local_id int PRIMARY KEY);
+               CREATE TABLE "SALES"."ITEMS" (other_id int PRIMARY KEY);"#,
+            )
+            .await
+            .unwrap();
+
+        let columns = get_columns(&pool, "sales", "items").await.unwrap();
+        assert!(columns.is_empty(), "{columns:?}");
+        assert_eq!(get_columns(&pool, "Sales", "Items").await.unwrap()[0].name, "local_id");
+        assert_eq!(get_columns(&pool, "SALES", "ITEMS").await.unwrap()[0].name, "other_id");
+    }
+
+    #[tokio::test]
     async fn postgres_dml_returning_preserves_result_rows() {
         let Some((_container, pool)) = start_docker_postgres().await else {
             return;

@@ -2,7 +2,8 @@ import type { ConnectionConfig, DatabaseType } from "@/types/database";
 import { h2JdbcUrlHasPasswordParam, h2JdbcUrlHasUserParam, parseH2JdbcUrl } from "@/lib/database/h2Connection";
 import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
-import { parseJdbcProperties } from "@/lib/connection/jdbcProperties";
+import { LITERAL_PARAMETER_SYNTAX, parseConnectionParameters, writeConnectionParameters } from "@/lib/connection/connectionParameterDocument";
+import { parseJdbcProperties, splitDb2JdbcUrl } from "@/lib/connection/jdbcProperties";
 import { serializeGaussdbHosts } from "@/lib/connection/gaussdbHosts";
 import { mysqlTlsServerName } from "@/lib/connection/mysqlTlsCapabilities";
 
@@ -945,6 +946,27 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   if (jdbcH2) return jdbcH2;
   const jdbcUCanAccess = parseJdbcUCanAccessUrl(input);
   if (jdbcUCanAccess) return jdbcUCanAccess;
+  const db2 = splitDb2JdbcUrl(input);
+  if (db2) {
+    const base = parseConnectionUrl(db2.base);
+    const params = parseConnectionParameters(db2.properties, LITERAL_PARAMETER_SYNTAX);
+    // JCC 不接受在 URL 和连接属性中同时传入相同的用户或密码。
+    const remaining = params.entries.filter(({ key, value }) => {
+      switch (key.trim().toLowerCase()) {
+        case "user":
+          base.username = value;
+          return false;
+        case "password":
+          base.password = value;
+          return false;
+        case "sslconnection":
+          base.ssl = value.trim().toLowerCase() === "true";
+      }
+      return true;
+    });
+    base.urlParams = writeConnectionParameters(params, remaining).value;
+    return base;
+  }
   const jdbcGbase8s = parseJdbcGbase8sUrl(input);
   if (jdbcGbase8s) return jdbcGbase8s;
   const jdbcInformix = parseJdbcInformixUrl(input);

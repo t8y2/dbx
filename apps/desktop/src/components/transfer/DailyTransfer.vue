@@ -1,13 +1,16 @@
 <script lang="ts">
-import { reactive } from "vue";
+import { reactive, effectScope, type EffectScope } from "vue";
 import type { DailyPlan } from "./dailyTransfer";
 // Approval lives only for the current desktop window. Closing a dialog does
 // not stop the plan, restarting DBX requires confirming it again.
 const plans = reactive(new Map<string, DailyPlan>());
+const approvals = new Map<string, EffectScope>();
 const timers = new Map<string, ReturnType<typeof setInterval>>();
 function pause(id: string) {
   const plan = plans.get(id);
   if (plan) plan.enabled = false;
+  approvals.get(id)?.stop();
+  approvals.delete(id);
   clearInterval(timers.get(id));
   timers.delete(id);
 }
@@ -68,7 +71,10 @@ watch([stamp, time, () => props.disabled], () => {
 async function execute(p: DailyPlan) {
   const saved = tasks.getTask(id);
   const req = saved && scheduledAppend(saved.config, uuid());
-  if (!req || !saved) return "changed";
+  if (!req || !saved) {
+    pause(id);
+    return "changed";
+  }
   const preview = await api.previewTransferOwnership(req);
   if (!p.enabled || p.approved !== signature() || preview.missingOwners.length || preview.rebuild || preview.oraclePackages || preview.structure) {
     pause(id);
@@ -102,6 +108,22 @@ function enable() {
   pause(id);
   const p = reactive<DailyPlan>({ enabled: true, time: time.value, approved: review.value, next: next.getTime(), running: false, status: "waiting", details: "", last: 0 });
   plans.set(id, p);
+  // The plan outlives this dialog. Invalidate it even if the user disconnects
+  // and reconnects between two timer ticks while the dialog is closed.
+  const scope = effectScope(true);
+  approvals.set(id, scope);
+  scope.run(() => {
+    watch(
+      signature,
+      (value) => {
+        if (p.approved === value || p !== plans.get(id)) return;
+        p.status = "changed";
+        pause(id);
+        if (!tasks.getTask(id)) plans.delete(id);
+      },
+      { flush: "sync" },
+    );
+  });
   review.value = "";
   timers.set(
     id,

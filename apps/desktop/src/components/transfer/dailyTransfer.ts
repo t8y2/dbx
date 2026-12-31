@@ -3,10 +3,12 @@ import type { TransferTaskConfig } from "@/types/database";
 
 export function nextLocalTransfer(time: string, now = new Date()) {
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
-  const next = new Date(now);
-  next.setHours(Number(time.slice(0, 2)), Number(time.slice(3)), 0, 0);
-  if (next <= now) next.setDate(next.getDate() + 1);
-  return next;
+  const [hours, minutes] = time.split(":").map(Number);
+  // Construct each day independently. A nonexistent spring-forward hour may
+  // normalize on that date, but must not shift the schedule on the next day.
+  const at = (day: number) => new Date(now.getFullYear(), now.getMonth(), day, hours, minutes);
+  const today = at(now.getDate());
+  return today > now ? today : at(now.getDate() + 1);
 }
 
 // Only data-only, non-destructive tasks can be approved for unattended runs.
@@ -59,10 +61,16 @@ export function scheduledAppend(c: TransferTaskConfig, id: string): TransferRequ
 
 export type DailyPlan = { enabled: boolean; time: string; approved: string; next: number; running: boolean; status: string; details: string; last: number };
 export async function tickTransfer(plan: DailyPlan, now: number, current: () => string, run: () => Promise<string>) {
-  if (!plan.enabled || now < plan.next) return;
+  if (!plan.enabled) return;
+  if (!plan.approved || current() !== plan.approved) {
+    plan.enabled = false;
+    plan.status = "changed";
+    return;
+  }
+  if (now < plan.next) return;
   const due = plan.next;
   const next = nextLocalTransfer(plan.time, new Date(now));
-  if (!next || current() !== plan.approved) {
+  if (!next) {
     plan.enabled = false;
     plan.status = "changed";
     return;
@@ -72,7 +80,8 @@ export async function tickTransfer(plan: DailyPlan, now: number, current: () => 
     plan.status = "busy";
     return;
   }
-  if (now - due >= 60000) {
+  // Tolerate background throttling without replaying an old append after a long sleep.
+  if (now - due >= 15 * 60_000) {
     plan.status = "missed";
     return;
   }
@@ -81,9 +90,10 @@ export async function tickTransfer(plan: DailyPlan, now: number, current: () => 
   plan.details = "";
   plan.last = now;
   try {
-    plan.status = await run();
+    const result = await run();
+    if (plan.enabled || current() === plan.approved || result === "changed") plan.status = result;
   } catch (error) {
-    plan.status = "failed";
+    if (plan.enabled || current() === plan.approved) plan.status = "failed";
     plan.details = String(error);
   } finally {
     plan.running = false;

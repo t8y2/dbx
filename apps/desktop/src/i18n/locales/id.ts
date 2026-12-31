@@ -4136,6 +4136,8 @@ export default withEnglishFallback({
     groupDeleted: "Grup dihapus",
   },
   connectionGroup: {
+    cloneGroup: "Klon grup",
+    cloned: "Grup diklon dengan {count} koneksi",
     createGroup: "Grup Baru",
     group: "Grup",
     groupNamePlaceholder: "Nama grup",

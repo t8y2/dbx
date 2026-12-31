@@ -5055,6 +5055,8 @@ export default withEnglishFallback({
     groupDeleted: "分组已删除",
   },
   connectionGroup: {
+    cloneGroup: "克隆分组",
+    cloned: "分组已克隆，已复制 {count} 个连接",
     createGroup: "新建分组",
     group: "分组",
     groupNamePlaceholder: "分组名称",

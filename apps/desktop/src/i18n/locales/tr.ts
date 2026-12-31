@@ -3790,6 +3790,8 @@ export default withEnglishFallback({
     groupDeleted: "Grup silindi",
   },
   connectionGroup: {
+    cloneGroup: "Grubu klonla",
+    cloned: "Grup {count} bağlantıyla klonlandı",
     createGroup: "Yeni Grup",
     group: "Grup",
     groupNamePlaceholder: "Grup adı",

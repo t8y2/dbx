@@ -4961,6 +4961,8 @@ export default withEnglishFallback({
     groupDeleted: "ลบกลุ่มแล้ว",
   },
   connectionGroup: {
+    cloneGroup: "โคลนกลุ่ม",
+    cloned: "โคลนกลุ่มพร้อมการเชื่อมต่อ {count} รายการแล้ว",
     createGroup: "กลุ่มใหม่",
     group: "กลุ่ม",
     groupNamePlaceholder: "ชื่อกลุ่ม",

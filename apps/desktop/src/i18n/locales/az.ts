@@ -3814,6 +3814,8 @@ export default withEnglishFallback({
     groupDeleted: "Qrup silindi",
   },
   connectionGroup: {
+    cloneGroup: "Qrupu klonla",
+    cloned: "Qrup {count} bağlantı ilə klonlandı",
     createGroup: "Yeni qrup",
     group: "Qrup",
     groupNamePlaceholder: "Qrup adı",

@@ -5134,6 +5134,8 @@ export default {
     groupDeleted: "Group deleted",
   },
   connectionGroup: {
+    cloneGroup: "Clone group",
+    cloned: "Group cloned with {count} connections",
     createGroup: "New Group",
     group: "Group",
     groupNamePlaceholder: "Group name",

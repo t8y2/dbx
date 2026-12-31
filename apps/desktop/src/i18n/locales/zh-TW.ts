@@ -4655,6 +4655,8 @@ export default withEnglishFallback({
     groupDeleted: "分組已刪除",
   },
   connectionGroup: {
+    cloneGroup: "複製群組",
+    cloned: "已複製群組與 {count} 個連線",
     createGroup: "建立群組",
     group: "群組",
     groupNamePlaceholder: "群組名稱",

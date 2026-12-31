@@ -4986,6 +4986,8 @@ export default withEnglishFallback({
     groupDeleted: "グループを削除しました",
   },
   connectionGroup: {
+    cloneGroup: "グループを複製",
+    cloned: "グループと {count} 件の接続を複製しました",
     createGroup: "新しいグループ",
     group: "グループ",
     groupNamePlaceholder: "グループ名",

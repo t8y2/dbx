@@ -4611,6 +4611,8 @@ export default withEnglishFallback({
     groupDeleted: "그룹을 삭제했습니다",
   },
   connectionGroup: {
+    cloneGroup: "그룹 복제",
+    cloned: "그룹과 연결 {count}개를 복제했습니다",
     createGroup: "새 그룹",
     group: "그룹",
     groupNamePlaceholder: "그룹 이름",

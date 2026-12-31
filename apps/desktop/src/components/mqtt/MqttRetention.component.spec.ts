@@ -129,6 +129,22 @@ describe("MQTT message retention and copying", () => {
     expect(container.querySelector('button[title="device/status"]')).not.toBeNull();
   });
 
+  it("keeps a quiet topic selected after its last row leaves the history window", async () => {
+    const quiet = { ...messageAt("quiet", 1), topic: "device/low" };
+    const busy = { ...messageAt("busy", 2), topic: "device/high" };
+    mqttGetMessagesMock.mockResolvedValueOnce([busy, quiet]).mockResolvedValue([busy]);
+    const container = await mountConsole("device/#");
+    await click(container.querySelector('[data-testid="mqtt-received-topics"]')!);
+    const low = () => container.querySelector('button[title="device/low"]')!;
+    await click(low());
+    expect(payloads(container)[0]?.textContent).toBe("quiet");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(payloads(container)).toHaveLength(0);
+    expect(low().parentElement?.querySelector("[data-mqtt-message-count]")?.textContent).toBe("0");
+    await click(low());
+    expect(payloads(container)[0]?.textContent).toBe("busy");
+  });
+
   it("loads and saves a connection's retention, rejects invalid durations, and refreshes the visible history", async () => {
     const storedMessage = messageAt("expired-payload", 1_700_000_000_001);
     mqttGetMessagesMock.mockResolvedValueOnce([storedMessage]);

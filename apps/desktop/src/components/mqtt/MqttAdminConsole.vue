@@ -229,6 +229,8 @@ const topicTree = computed(() => {
   for (const message of messages.value) {
     if (message.direction !== "sent") counts.set(message.topic, (counts.get(message.topic) ?? 0) + 1);
   }
+  // 低频主题滑出历史窗口时保留当前筛选，避免突然切回其他主题的消息。
+  if (receivedTopic.value && !counts.has(receivedTopic.value)) counts.set(receivedTopic.value, 0);
   return buildTopicTree(counts.keys(), counts);
 });
 
@@ -312,7 +314,6 @@ function getMessagesForTopics(topics: string[]) {
 
 function updateMessages(nextMessages: MqttMessage[], topicFiltered: boolean) {
   messages.value = nextMessages;
-  if (receivedTopic.value && !nextMessages.some((msg) => msg.topic === receivedTopic.value && msg.direction !== "sent")) receivedTopic.value = "";
   if (!topicFiltered) {
     unfilteredMessageTopics.value = [...new Set(nextMessages.map((message) => message.topic))];
   }
@@ -565,6 +566,7 @@ async function saveMessageRetention() {
 async function handleClearMessages() {
   try {
     await mqttClearMessages(props.connectionId);
+    receivedTopic.value = "";
     updateMessages([], false);
     payloadCollapseOverrides.value.clear();
   } catch (e) {

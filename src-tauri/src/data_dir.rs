@@ -119,10 +119,6 @@ pub fn alternative_data_dir(resolution: &DataDirResolution) -> Option<PathBuf> {
     }
 }
 
-pub fn is_portable_mode() -> bool {
-    resolve_data_dir_with_mode(PathBuf::new()).is_portable_mode()
-}
-
 pub fn is_portable_executable() -> bool {
     resolve_data_dir_with_mode(PathBuf::new()).is_portable_executable()
 }
@@ -160,7 +156,8 @@ fn resolve_data_dir_from_inputs(
     env_data_dir: Option<PathBuf>,
 ) -> DataDirResolution {
     let portable_data_dir = exe_dir.as_ref().filter(|_| portable_marker_exists).map(|dir| dir.join("data"));
-    let is_portable_executable = exe_dir.is_some() && portable_marker_exists && !installer_marker_exists;
+    let portable_exe_dir = exe_dir.filter(|_| portable_marker_exists && !installer_marker_exists);
+    let is_portable_executable = portable_exe_dir.is_some();
 
     if let Some(env_dir) = env_data_dir {
         return DataDirResolution {
@@ -172,16 +169,14 @@ fn resolve_data_dir_from_inputs(
         };
     }
 
-    if is_portable_executable {
-        if let Some(exe_dir) = exe_dir {
-            return DataDirResolution {
-                data_dir: exe_dir.join("data"),
-                default_data_dir: default_app_data_dir,
-                mode: DataDirMode::Portable { exe_dir },
-                portable_data_dir,
-                is_portable_executable,
-            };
-        }
+    if let Some(exe_dir) = portable_exe_dir {
+        return DataDirResolution {
+            data_dir: exe_dir.join("data"),
+            default_data_dir: default_app_data_dir,
+            mode: DataDirMode::Portable { exe_dir },
+            portable_data_dir,
+            is_portable_executable,
+        };
     }
 
     DataDirResolution {

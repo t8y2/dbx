@@ -160,6 +160,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     // The preview budget is a per-fetch byte budget, so it has to be spread over
     // the rows this fetch returns rather than over the rows it asks for.
     return buildTableSelectSql({
+      tableSelectInput: tab.tableSelectInput,
       databaseType: effectiveDbType,
       driverProfile: config?.driver_profile,
       serverVersion: config?.database_info?.productVersion,

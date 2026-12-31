@@ -2670,6 +2670,7 @@ export const useQueryStore = defineStore("query", () => {
       resultSortMode: t.resultSortMode,
       orderByInput: t.orderByInput,
       structuredOrderByInput: t.structuredOrderByInput,
+      tableSelectInput: t.tableSelectInput,
       whereInput: t.whereInput,
       pinned: t.pinned,
       mode: t.mode,
@@ -5838,6 +5839,7 @@ export const useQueryStore = defineStore("query", () => {
       queryDisplaySourceColumns: original.queryDisplaySourceColumns ? [...original.queryDisplaySourceColumns] : undefined,
       queryEditabilityReason: original.queryEditabilityReason,
       resultEvicted: undefined,
+      tableSelectInput: original.tableSelectInput,
       whereInput: original.whereInput,
       previewSql: original.previewSql,
     };
@@ -6149,6 +6151,7 @@ export const useQueryStore = defineStore("query", () => {
           ...tableDataLargeValuePreviewOptions(effectiveDbType, tableMeta.columns, primaryKeys, limit, conn?.db_type === "jdbc"),
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           includeRowId,
+          tableSelectInput: tab.tableSelectInput,
           whereInput: tab.whereInput,
           guardUnboundedScan: true,
           orderBy,
@@ -10690,7 +10693,7 @@ export const useQueryStore = defineStore("query", () => {
           current.mode === "data"
             ? (() => {
                 const tableMeta = tableMetaForDataTab(current);
-                if (!tableMeta?.tableName) return undefined;
+                if (!tableMeta?.tableName || current.tableSelectInput?.includes("(")) return undefined;
                 return {
                   databaseType: effectiveDbType,
                   identifierQuote: useConnectionStore().connectionIdentifierQuote?.(current.connectionId),
@@ -11469,7 +11472,7 @@ export const useQueryStore = defineStore("query", () => {
       try {
         while (true) {
           check();
-          const sql = await api.buildTableSelectSql({
+          const sql = await buildTableSelectSql({
             databaseType: effectiveDbType,
             driverProfile: conn?.driver_profile,
             serverVersion: conn?.database_info?.productVersion,
@@ -11481,6 +11484,7 @@ export const useQueryStore = defineStore("query", () => {
             catalog: tableMeta.catalog,
             columns: tableMeta.columns.map((column) => column.name),
             primaryKeys,
+            tableSelectInput: tab.tableSelectInput,
             whereInput: tab.whereInput,
             orderBy,
             limit: pageLimit,

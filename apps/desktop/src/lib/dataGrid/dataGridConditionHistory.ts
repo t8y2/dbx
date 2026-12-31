@@ -4,7 +4,7 @@ const STORAGE_KEY = "dbx-data-grid-condition-history";
 const MAX_HISTORY_PER_SCOPE = 20;
 
 export type DataGridConditionHistoryKind = "where" | "orderBy";
-type ConditionHistoryStorageKind = DataGridConditionHistoryKind | "mongoFilter";
+type ConditionHistoryStorageKind = DataGridConditionHistoryKind | "mongoFilter" | "select";
 
 export interface DataGridConditionHistoryScope {
   connectionId?: string;

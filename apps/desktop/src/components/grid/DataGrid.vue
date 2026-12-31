@@ -550,6 +550,8 @@ import { reserveDataGridHeaderLine } from "@/lib/dataGrid/dataGridHeaderLayout";
 import { buildColumnIndexMap, columnIndexCacheAction, columnIndexColorClass, columnIndexNameKey, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { getDatabaseCapability, isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, saveTableDataQueryDefaults, type TableDataQueryDefaultsScope } from "@/lib/table/tableDataQueryDefaults";
+import TableProjectionInput from "./TableProjectionInput.vue";
+import { mysqlTableProjection } from "@/lib/table/mysqlTableProjection";
 import { rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { buildDataGridLocalFilterOptions, restoreDataGridLocalColumnFilters, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { effectiveDatabaseTypeForConnection, gaussdbCountQueryDopHint } from "@/lib/database/jdbcDialect";
@@ -1059,7 +1061,10 @@ watch(
   },
 );
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
-const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
+const projectionTab = computed(() => (props.context === "table-data" && props.tabId ? queryStore.tabs.find((tab) => tab.id === props.tabId && tab.mode === "data") : undefined));
+const projectionPending = ref(false);
+const projectionInput = computed(() => projectionTab.value?.tableSelectInput);
+const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value && !projectionInput.value && !projectionPending.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
 const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
@@ -4771,7 +4776,7 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
 const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
-const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta);
+const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta && !projectionInput.value?.includes("("));
 const canJumpLastPage = computed(() => canGoNextPage.value && (hasKnownPaginationTotalRowCount.value || canCalculateTotalRowCount.value));
 const totalRowCountBusy = computed(() => props.totalRowCountLoading === true || manualTotalRowCountLoading.value);
 const pageJumpBusy = computed(() => !!props.pageJumpProgress && props.pageJumpProgress.totalRequests > 1);
@@ -9702,6 +9707,7 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
     const tableMeta = await waitForTableMeta();
     if (!tableMeta) return false;
     const sql = await buildTableSelectSql({
+      tableSelectInput: projectionInput.value,
       databaseType: resolvedDatabaseType.value,
       driverProfile: props.connectionId ? connectionStore.getConfig(props.connectionId)?.driver_profile : undefined,
       serverVersion: props.connectionId ? connectionStore.getConfig(props.connectionId)?.database_info?.productVersion : undefined,
@@ -9786,6 +9792,67 @@ async function applyTypedWhereFilter() {
   await applyWhereFilter();
 }
 
+async function applyProjection(value: string) {
+  const tab = projectionTab.value;
+  if (!tab || tab.isExecuting || isApplyingWhere.value || !canReloadWithoutDiscardingEdits.value || !props.tableMeta || resolvedDatabaseType.value !== "mysql") return;
+  const columns = props.tableMeta.columns.map((c) => c.name);
+  const projection = mysqlTableProjection(value, columns);
+  if (!projection) {
+    queryControlError.value = "SELECT column, … / COUNT(1) / SUM(column)";
+    return;
+  }
+  const next = projection.sql ? value.trim() : undefined;
+  const previous = tab.tableSelectInput;
+  const previousWhere = tab.whereInput;
+  let dispatched = false;
+  const previousResult = tab.result;
+  const previousSql = tab.sql;
+  const whereInput = currentWhereInput();
+  projectionPending.value = true;
+  isApplyingWhere.value = true;
+  queryControlError.value = "";
+  try {
+    const sql = await buildTableSelectSql({
+      databaseType: "mysql",
+      database: props.tableMeta.database,
+      tableName: props.tableMeta.tableName,
+      schema: props.tableMeta.schema,
+      catalog: props.tableMeta.catalog,
+      tableType: props.tableMeta.tableType,
+      driverProfile: connectionStore.getConfig(tab.connectionId)?.driver_profile,
+      columns,
+      primaryKeys: props.tableMeta.primaryKeys,
+      ...tableDataLargeValuePreviewOptions("mysql", props.tableMeta.columns, props.tableMeta.primaryKeys, pageSize.value, connectionStore.getConfig(tab.connectionId)?.db_type === "jdbc"),
+      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      whereInput,
+      tableSelectInput: next,
+      orderBy: effectiveOrderBy(),
+      limit: pageSize.value,
+      guardUnboundedScan: true,
+    });
+    if (projectionTab.value !== tab || tab.isExecuting || tab.result !== previousResult || tab.sql !== previousSql || tab.tableSelectInput !== previous || tab.whereInput !== previousWhere || !canReloadWithoutDiscardingEdits.value) return;
+    dispatched = true;
+    tab.whereInput = whereInput;
+    tab.tableSelectInput = next;
+    queryStore.updateSql(tab.id, sql);
+    const published = await queryStore.executeTabSql(tab.id, sql, { preserveResultDuringExecution: true, pagination: { limit: pageSize.value, offset: 0 } });
+    if (published === false && tab.result === previousResult) return;
+    currentPage.value = 1;
+    markConditionInputsApplied();
+    if (next) rememberDataGridConditionHistory("select", conditionHistoryScope.value, next);
+  } catch (error) {
+    queryControlError.value = String(error);
+  } finally {
+    projectionPending.value = false;
+    if (dispatched && tab.result === previousResult && tab.tableSelectInput === next && !tab.isExecuting) {
+      tab.whereInput = previousWhere;
+      tab.tableSelectInput = previous;
+      if (tab.sql !== previousSql) queryStore.updateSql(tab.id, previousSql);
+    }
+    isApplyingWhere.value = false;
+  }
+}
+
 async function applyWhereFilter() {
   if (!props.onExecuteSql) return;
   const whereInput = currentWhereInput();
@@ -9798,6 +9865,7 @@ async function applyWhereFilter() {
     const tableMeta = await waitForTableMeta();
     if (!tableMeta) return;
     const sql = await buildTableSelectSql({
+      tableSelectInput: projectionInput.value,
       databaseType: resolvedDatabaseType.value,
       driverProfile: props.connectionId ? connectionStore.getConfig(props.connectionId)?.driver_profile : undefined,
       serverVersion: props.connectionId ? connectionStore.getConfig(props.connectionId)?.database_info?.productVersion : undefined,
@@ -11226,7 +11294,7 @@ async function syncUserFacingSql() {
   const hasPreviewProjection = executionSql.includes("__DBX_LARGE_VALUE_BYTES_");
   const projectedColumns = visibleSelectColumns();
   const shouldRebuildSql = hasPreviewProjection || includeDatabaseName || !!projectedColumns;
-  if (props.context !== "table-data" || !shouldRebuildSql) {
+  if (projectionInput.value || props.context !== "table-data" || !shouldRebuildSql) {
     userFacingSql.value = sqlWithDisplayDatabaseName(executionSql);
     return;
   }
@@ -11280,6 +11348,7 @@ watch(
     props.pageSql,
     props.result,
     props.result.sqlPage,
+    projectionInput.value,
     props.result.sourceStatement,
     props.result.sourcePreamble,
     props.context,
@@ -18255,6 +18324,14 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 </div>
               </template>
               <template v-if="canShowWhereSearch">
+                <TableProjectionInput
+                  v-if="projectionTab && resolvedDatabaseType === 'mysql' && tableMeta"
+                  :disabled="!canReloadWithoutDiscardingEdits || isApplyingWhere"
+                  :scope="conditionHistoryScope"
+                  :value="projectionInput"
+                  :columns="tableMeta.columns.map((c) => c.name)"
+                  @apply="applyProjection"
+                />
                 <DataGridQueryControls
                   ref="queryControlsRef"
                   :where-input="displayedWhereInput"

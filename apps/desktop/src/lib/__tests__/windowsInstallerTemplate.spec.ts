@@ -213,3 +213,15 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
     expect(releaseWorkflow).toContain("target-feature=+crt-static");
   });
 });
+
+describe("optional per-user DBX data directory", () => {
+  it("keeps the choice scoped to the installation and does not clear it on silent upgrade", () => {
+    const choose = template.indexOf("Page custom DbxDataPage DbxDataLeave");
+    expect(choose).toBeGreaterThan(template.indexOf("!insertmacro MUI_PAGE_DIRECTORY"));
+    expect(choose).toBeLessThan(template.indexOf("!insertmacro MUI_PAGE_INSTFILES"));
+    expect(template).toContain('ReadRegStr $DbxDataDirectory HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"');
+    expect(template).toContain('WriteRegStr HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR" "$DbxDataDirectory"');
+    expect(template.indexOf("WriteUninstaller")).toBeLessThan(template.indexOf("${If} $DbxDataDirectoryFor == $INSTDIR"));
+    expect(template).not.toMatch(/RMDir.*\$DbxDataDirectory/);
+  });
+});

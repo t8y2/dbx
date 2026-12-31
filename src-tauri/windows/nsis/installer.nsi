@@ -441,6 +441,65 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DbxEnsureInstallAccess
 !insertmacro MUI_PAGE_DIRECTORY
 
+Var DbxDataDirectory
+Var DbxDataDirectoryField
+Var DbxDataDirectoryFor
+!define DBX_DATADIRS_KEY "Software\DBX\DataDirectories"
+Page custom DbxDataPage DbxDataLeave
+
+Function DbxDataBrowse
+  Pop $0
+  nsDialogs::SelectFolderDialog "$(dbxDataTitle)" "$PROFILE"
+  Pop $0
+  ${If} $0 != "error"
+    ${NSD_SetText} $DbxDataDirectoryField $0
+  ${EndIf}
+FunctionEnd
+
+Function DbxDataPage
+  ${If} $PassiveMode = 1
+    Abort
+  ${EndIf}
+  ${If} $DbxDataDirectoryFor != $INSTDIR
+    ReadRegStr $DbxDataDirectory HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"
+    StrCpy $DbxDataDirectoryFor $INSTDIR
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(dbxDataTitle)" "$(dbxDataHint)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 34u "$(dbxDataHint)"
+  Pop $0
+  ${NSD_CreateDirRequest} 0 40u 78% 14u "$DbxDataDirectory"
+  Pop $DbxDataDirectoryField
+  ${NSD_CreateBrowseButton} 80% 40u 20% 14u "..."
+  Pop $0
+  ${NSD_OnClick} $0 DbxDataBrowse
+  nsDialogs::Show
+FunctionEnd
+
+Function DbxDataLeave
+  ${NSD_GetText} $DbxDataDirectoryField $DbxDataDirectory
+  ${If} $DbxDataDirectory == ""
+    Return
+  ${EndIf}
+  System::Call 'shlwapi::PathIsRelativeW(w "$DbxDataDirectory") i .r0'
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "$(dbxDataInvalid)"
+    Abort
+  ${EndIf}
+  ClearErrors
+  CreateDirectory "$DbxDataDirectory"
+  GetTempFileName $0 "$DbxDataDirectory"
+  ${If} ${Errors}
+    MessageBox MB_ICONEXCLAMATION "$(dbxDataInvalid)"
+    Abort
+  ${EndIf}
+  Delete "$0"
+FunctionEnd
+
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
@@ -538,6 +597,15 @@ LangString dbxInstallDiagnostics ${LANG_TRADCHINESE} "版本：${VERSION}$\r$\n�
 LangString dbxFileWriteErrorNoIgnore ${LANG_ENGLISH} "Unable to write this file:$\r$\n$0$\r$\n$\r$\n$(dbxInstallDiagnostics)$\r$\n$\r$\nPlease run the installer as administrator."
 LangString dbxFileWriteErrorNoIgnore ${LANG_SIMPCHINESE} "无法写入文件：$\r$\n$0$\r$\n$\r$\n$(dbxInstallDiagnostics)$\r$\n$\r$\n请以管理员权限运行安装程序。"
 LangString dbxFileWriteErrorNoIgnore ${LANG_TRADCHINESE} "無法寫入檔案：$\r$\n$0$\r$\n$\r$\n$(dbxInstallDiagnostics)$\r$\n$\r$\n請以系統管理員權限執行安裝程式。"
+LangString dbxDataTitle ${LANG_ENGLISH} "Data directory"
+LangString dbxDataTitle ${LANG_SIMPCHINESE} "数据目录"
+LangString dbxDataTitle ${LANG_TRADCHINESE} "資料目錄"
+LangString dbxDataHint ${LANG_ENGLISH} "Choose a writable folder or leave blank for the default. Existing data will not be moved."
+LangString dbxDataHint ${LANG_SIMPCHINESE} "选择可写目录，留空使用默认位置。不会自动迁移原有数据。"
+LangString dbxDataHint ${LANG_TRADCHINESE} "選取可寫入的目錄，留空使用預設位置。不會自動搬移既有資料。"
+LangString dbxDataInvalid ${LANG_ENGLISH} "Choose a writable folder with an absolute path."
+LangString dbxDataInvalid ${LANG_SIMPCHINESE} "请选择可写的绝对目录。"
+LangString dbxDataInvalid ${LANG_TRADCHINESE} "請選取可寫入的絕對目錄。"
 LangString dbxFileWriteTitle ${LANG_ENGLISH} "Unable to write an installation file"
 LangString dbxFileWriteTitle ${LANG_SIMPCHINESE} "无法写入安装文件"
 LangString dbxFileWriteTitle ${LANG_TRADCHINESE} "無法寫入安裝檔案"
@@ -1056,6 +1124,20 @@ Section Install
 
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; Silent upgrades do not visit the page and must preserve the user's choice.
+  ${If} $DbxDataDirectoryFor == $INSTDIR
+    ClearErrors
+    ${If} $DbxDataDirectory == ""
+      DeleteRegValue HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR"
+      ClearErrors
+    ${Else}
+      WriteRegStr HKCU "${DBX_DATADIRS_KEY}" "$INSTDIR" "$DbxDataDirectory"
+      ${If} ${Errors}
+        Abort "$(dbxDataInvalid)"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 
   ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR

@@ -259,6 +259,7 @@ fn startup_data_dir_mode(mode: &data_dir::DataDirMode) -> &'static str {
     match mode {
         data_dir::DataDirMode::Default => "default",
         data_dir::DataDirMode::EnvOverride => "env_override",
+        data_dir::DataDirMode::Installed => "installed",
         data_dir::DataDirMode::Portable { .. } => "portable",
     }
 }

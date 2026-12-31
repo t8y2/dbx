@@ -1123,6 +1123,40 @@ fn live_opengauss_worker_backs_up_accessible_schemas() {
 }
 
 #[test]
+#[ignore = "requires a restricted Kingbase account and DBX_LIVE_BACKUP_KINGBASE_* variables"]
+fn live_kingbase_agent_backup_schema_permissions() {
+    live_backup_runtime().block_on(check_agent_backup_schema_permissions("DBX_LIVE_BACKUP_KINGBASE", "kingbase"));
+}
+
+#[test]
+#[ignore = "requires a restricted Dameng account and DBX_LIVE_BACKUP_DAMENG_* variables"]
+fn live_dameng_agent_backup_schema_permissions() {
+    live_backup_runtime().block_on(check_agent_backup_schema_permissions("DBX_LIVE_BACKUP_DAMENG", "dameng"));
+}
+
+async fn check_agent_backup_schema_permissions(prefix: &str, db_type: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    let value = |key: &str| std::env::var(format!("{prefix}_{key}")).unwrap();
+    let database = value("DATABASE");
+    let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+        "id":"restricted-agent", "name":"restricted-agent", "db_type":db_type, "database":database,
+        "host":value("HOST"), "port":value("PORT").parse::<u16>().unwrap(),
+        "username":value("USER"), "password":value("PASSWORD"),
+        "connect_timeout_secs":10,"query_timeout_secs":30,
+    }))
+    .unwrap();
+    service.state.configs.write().await.insert(config.id.clone(), config.clone());
+    let schemas =
+        crate::database_export::available_agent_backup_schemas(&service.state, &config.id, &database, config.db_type)
+            .await
+            .unwrap();
+    service.state.shutdown(Duration::from_secs(3)).await;
+    assert!(schemas.contains(&value("ACCESSIBLE_SCHEMA")));
+    assert!(!schemas.contains(&value("DENIED_SCHEMA")));
+}
+
+#[test]
 #[ignore = "requires a restricted openGauss account configured by DBX_LIVE_BACKUP_OPENGAUSS_* variables; read-only"]
 fn live_opengauss_backup_schema_discovery_uses_effective_privileges() {
     use crate::database_export::{begin_database_backup_snapshot_core, list_database_backup_schemas_core};

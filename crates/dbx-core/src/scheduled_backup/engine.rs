@@ -251,11 +251,13 @@ impl BackupService {
         state.configs.write().await.insert(connection.id.clone(), connection);
         check_cancel(stop)?;
         let available: Vec<String> = if kind == DatabaseType::Dameng {
-            schema::list_schemas_core(state, &job.config.connection_id, default_database.as_deref().unwrap_or(""))
-                .await?
-                .into_iter()
-                .filter(|name| database_export::agent_user_schema(kind, name))
-                .collect()
+            database_export::available_agent_backup_schemas(
+                state,
+                &job.config.connection_id,
+                default_database.as_deref().unwrap_or(""),
+                kind,
+            )
+            .await?
         } else {
             schema::list_databases_core(state, &job.config.connection_id)
                 .await?

@@ -3718,6 +3718,23 @@ const POSTGRES_BACKUP_SCHEMAS_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_n
      AND n.nspname NOT LIKE 'pg_temp_%' \
      AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') ORDER BY n.nspname";
 
+// Agent metadata enumeration may include every namespace in the instance.
+// Backup discovery must use the privileges of the connection doing the work.
+const KINGBASE_BACKUP_SCHEMAS_SQL: &str = "SELECT n.nspname FROM sys_catalog.sys_namespace n \
+    WHERE has_schema_privilege(n.oid, 'USAGE') ORDER BY n.nspname";
+const DAMENG_BACKUP_SCHEMAS_SQL: &str = "SELECT DISTINCT OWNER FROM ALL_OBJECTS \
+    WHERE OBJECT_TYPE IN ('TABLE','VIEW','MATERIALIZED VIEW','SEQUENCE','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','TYPE') \
+    UNION SELECT USER FROM DUAL ORDER BY 1";
+
+fn dameng_backup_reconnect_enabled(config: &crate::models::connection::ConnectionConfig) -> bool {
+    // Custom driver URLs are passed verbatim to DriverManager. Parameters can
+    // also be stored separately for an agent-built URL.
+    [config.url_params.as_deref(), config.connection_string.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(dameng_backup_auto_reconnect)
+}
+
 fn dameng_backup_auto_reconnect(params: &str) -> bool {
     // The JDBC driver can silently switch sessions below the DBX agent.
     // A scheduled transaction must fail instead of resuming on a new session.
@@ -3777,6 +3794,49 @@ pub(crate) fn agent_user_schema(kind: DatabaseType, name: &str) -> bool {
     }
 }
 
+pub(crate) async fn available_agent_backup_schemas(
+    state: &crate::connection::AppState,
+    connection_id: &str,
+    database: &str,
+    kind: DatabaseType,
+) -> Result<Vec<String>, String> {
+    let sql = match kind {
+        DatabaseType::Kingbase => KINGBASE_BACKUP_SCHEMAS_SQL,
+        DatabaseType::Dameng => DAMENG_BACKUP_SCHEMAS_SQL,
+        _ => return Err("Unsupported agent backup connection".into()),
+    };
+    let result = match crate::query::execute_sql_statement(state, connection_id, database, sql, None, None).await {
+        // PostgreSQL-catalog Kingbase deployments lack sys_namespace. Never
+        // fall back to the unfiltered namespace listing on either driver.
+        Err(_) if kind == DatabaseType::Kingbase => {
+            crate::query::execute_sql_statement(state, connection_id, database, POSTGRES_BACKUP_SCHEMAS_SQL, None, None)
+                .await?
+        }
+        result => result?,
+    };
+    checked_agent_backup_schemas(kind, result)
+}
+
+fn checked_agent_backup_schemas(kind: DatabaseType, result: crate::db::QueryResult) -> Result<Vec<String>, String> {
+    if result.truncated || result.has_more {
+        return Err("Backup schema discovery exceeded the query row limit".into());
+    }
+    let mut names = Vec::new();
+    for row in result.rows {
+        let name = row.first().and_then(|value| value.as_str()).ok_or("Invalid backup schema metadata")?;
+        if !agent_user_schema(kind, name) {
+            continue;
+        }
+        if name.trim() != name {
+            return Err("Cannot resolve a backup schema with leading or trailing spaces".into());
+        }
+        names.push(name.to_owned());
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 pub(crate) async fn list_database_backup_schemas_core(
     state: &crate::connection::AppState,
     connection_id: &str,
@@ -3790,17 +3850,13 @@ pub(crate) async fn list_database_backup_schemas_core(
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
     if db_type == DatabaseType::Kingbase {
-        let mut names = crate::schema::list_schemas_core(state, connection_id, database).await?;
-        names.retain(|name| agent_user_schema(db_type, name));
-        if names.iter().any(|name| name.trim() != name) {
-            return Err("Cannot resolve a Kingbase schema with leading or trailing spaces".into());
-        }
-        names.sort();
-        names.dedup();
-        return Ok(names);
+        return available_agent_backup_schemas(state, connection_id, database, db_type).await;
     }
-    if db_type == DatabaseType::Dameng && !agent_user_schema(db_type, database) {
-        return Err("A user schema is required for Dameng backups".into());
+    if db_type == DatabaseType::Dameng {
+        let available = available_agent_backup_schemas(state, connection_id, database, db_type).await?;
+        if !available.iter().any(|name| name == database) {
+            return Err("An accessible user schema is required for Dameng backups".into());
+        }
     }
     if !matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
         return Ok(vec![database.to_string()]);
@@ -3840,9 +3896,7 @@ pub async fn begin_database_backup_snapshot_core_for_export(
         let configs = state.configs.read().await;
         let config =
             configs.get(connection_id).ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
-        if config.db_type == DatabaseType::Dameng
-            && config.url_params.as_deref().is_some_and(dameng_backup_auto_reconnect)
-        {
+        if config.db_type == DatabaseType::Dameng && dameng_backup_reconnect_enabled(config) {
             return Err("Disable automatic JDBC reconnection before starting a Dameng backup".into());
         }
         config.db_type
@@ -7924,6 +7978,57 @@ fn strip_agent_sequence_owned_by(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_backup_validates_the_entire_privilege_filtered_schema_result() {
+        use super::{checked_agent_backup_schemas, DatabaseType};
+        let result = |names: &[&str], truncated| {
+            serde_json::from_value(serde_json::json!({
+                "columns": ["owner"], "rows": names.iter().map(|name| [name]).collect::<Vec<_>>(),
+                "truncated": truncated, "affected_rows": 0, "execution_time_ms": 0
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            checked_agent_backup_schemas(
+                DatabaseType::Kingbase,
+                result(&["sys_catalog", "public", "app", "app"], false)
+            )
+            .unwrap(),
+            ["app", "public"]
+        );
+        assert_eq!(
+            checked_agent_backup_schemas(DatabaseType::Dameng, result(&["SYSDBA", "HR", "SALES"], false)).unwrap(),
+            ["HR", "SALES"]
+        );
+        assert!(checked_agent_backup_schemas(DatabaseType::Kingbase, result(&["app"], true)).is_err());
+        let mut partial: crate::db::QueryResult = result(&["app"], false);
+        partial.has_more = true;
+        assert!(checked_agent_backup_schemas(DatabaseType::Dameng, partial).is_err());
+        assert!(checked_agent_backup_schemas(DatabaseType::Dameng, result(&[" USER "], false)).is_err());
+    }
+
+    #[test]
+    fn dameng_backup_checks_both_jdbc_parameter_sources() {
+        let mut config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"dm","name":"dm","db_type":"dameng","host":"localhost","port":5236,
+            "username":"user","password":"","url_params":"autoReconnect=0"
+        }))
+        .unwrap();
+        for url in [
+            "jdbc:dm://localhost?autoReconnect=true",
+            "jdbc:dm://localhost/SCHEMA;reconnect=1",
+            "jdbc:dm://localhost?a=b&%64oSwitch=2",
+            "jdbc:dm://localhost?reconnect=0&RECONNECT=2",
+        ] {
+            config.connection_string = Some(url.to_string());
+            assert!(super::dameng_backup_reconnect_enabled(&config));
+        }
+        config.connection_string = Some("jdbc:dm://localhost?reconnect=false;doSwitch=off".into());
+        assert!(!super::dameng_backup_reconnect_enabled(&config));
+        config.url_params = Some("autoReconnect=true".into());
+        assert!(super::dameng_backup_reconnect_enabled(&config));
+    }
+
     #[test]
     fn agent_backup_discovery_omits_internal_schemas() {
         use super::{agent_user_schema, DatabaseType};

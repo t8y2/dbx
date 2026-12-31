@@ -1,5 +1,6 @@
 import * as api from "@/lib/backend/api";
 import { oraclePackageMemberEntries, type OraclePackageMemberEntry } from "@/lib/sql/oraclePackageMembers";
+import { readOracleAlternativeQuoteEnd } from "@/lib/sql/sqlRisk";
 import type { DatabaseType, QueryResult, RoutineParameterMetadata } from "@/types/database";
 import type { RoutineParameter, RoutineParameterMode } from "@/lib/table/routineExecutionSql";
 
@@ -36,13 +37,17 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
   const sql = routineParametersQuery(options);
   if (!sql) return [];
   const result = await queryRoutineParameters(options, sql, 200);
+  if (options.databaseType === "dameng" && result.execution_error) {
+    throw new Error(result.error?.detail || String(result.rows[0]?.[0] ?? "Procedure parameter lookup failed"));
+  }
   if (options.databaseType === "dameng" && !result.rows.length) {
     // 达梦字典可能没有参数行，按当前模式读取声明，避免把有参过程当成无参过程。
     const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
     const jdbc = jdbcRoutineMetadata(source.routine_parameters);
-    if (jdbc) return jdbc.parameters;
+    if (jdbc?.parameters.length) return jdbc.parameters;
     const metadata = routineDeclarationMetadata(source.source, "dameng");
-    return metadata.kind === "PROCEDURE" ? metadata.parameters : [];
+    if (metadata.kind !== "PROCEDURE") throw new SyntaxError("Invalid Dameng procedure declaration");
+    return metadata.parameters;
   }
   return routineParametersFromResult(result, options.databaseType);
 }
@@ -388,42 +393,57 @@ export function xuguRoutineMetadataFromDefinition(definition: string): XuguRouti
 }
 
 function routineDeclarationMetadata(definition: string, dialect: "xugu" | "dameng"): RoutineMetadata {
-  const tokens = tokenizeXuguRoutineDefinition(definition);
+  const dameng = dialect === "dameng";
+  const tokens = tokenizeXuguRoutineDefinition(definition, dameng);
   if (!tokens) return { parameters: [] };
   const kindIndex = tokens.findIndex((token) => isWord(token, "PROCEDURE") || isWord(token, "FUNCTION"));
   if (kindIndex < 0) return { parameters: [] };
+  if (dameng) {
+    const prefix = tokens
+      .slice(0, kindIndex + 1)
+      .map((token) => token.text)
+      .join(" ");
+    if (!/^(?:CREATE(?: OR REPLACE)? |ALTER )?PROCEDURE$/i.test(prefix)) return { parameters: [] };
+  }
 
   const kind = tokens[kindIndex].text.toUpperCase() as "PROCEDURE" | "FUNCTION";
   let nameStart = kindIndex + 1;
-  if (dialect === "dameng" && isWord(tokens[nameStart], "IF") && isWord(tokens[nameStart + 1], "NOT") && isWord(tokens[nameStart + 2], "EXISTS")) nameStart += 3;
+  if (dameng && isWord(tokens[nameStart], "IF") && isWord(tokens[nameStart + 1], "NOT") && isWord(tokens[nameStart + 2], "EXISTS")) nameStart += 3;
   const nameEndIndex = xuguRoutineNameEndIndex(tokens, nameStart);
-  if (nameEndIndex < 0) return { kind, parameters: [] };
+  if (nameEndIndex < 0) return dameng ? { parameters: [] } : { kind, parameters: [] };
 
   let headerIndex = nameEndIndex;
-  if (dialect === "dameng" && isWord(tokens[headerIndex], "WITH") && isWord(tokens[headerIndex + 1], "ENCRYPTION")) headerIndex += 2;
+  if (dameng && isWord(tokens[headerIndex], "WITH") && isWord(tokens[headerIndex + 1], "ENCRYPTION")) headerIndex += 2;
   let parameterCloseIndex = -1;
   let parameters: RoutineParameter[] = [];
   if (tokens[headerIndex]?.text === "(") {
     parameterCloseIndex = matchingTokenParenIndex(tokens, headerIndex);
-    if (parameterCloseIndex < 0) return { kind, parameters: [] };
-    parameters = parseXuguRoutineParameters(definition, tokens, headerIndex + 1, parameterCloseIndex, dialect);
+    if (parameterCloseIndex < 0) return dameng ? { parameters: [] } : { kind, parameters: [] };
+    const parsed = parseXuguRoutineParameters(definition, tokens, headerIndex + 1, parameterCloseIndex, dialect);
+    if (!parsed) return { parameters: [] };
+    parameters = parsed;
     headerIndex = parameterCloseIndex + 1;
+  }
+  if (dameng) {
+    if (isWord(tokens[headerIndex], "AUTHID") && (isWord(tokens[headerIndex + 1], "CURRENT_USER") || isWord(tokens[headerIndex + 1], "DEFINER"))) headerIndex += 2;
+    if (!isWord(tokens[headerIndex], "AS") && !isWord(tokens[headerIndex], "IS")) return { parameters: [] };
   }
 
   const returnType = kind === "FUNCTION" ? xuguFunctionReturnType(definition, tokens, headerIndex) : undefined;
   return { kind, parameters, returnType };
 }
 
-function tokenizeXuguRoutineDefinition(definition: string): XuguRoutineToken[] | null {
+function tokenizeXuguRoutineDefinition(definition: string, dameng: boolean): XuguRoutineToken[] | null {
   const tokens: XuguRoutineToken[] = [];
   let index = 0;
+  let depth = 0;
   while (index < definition.length) {
     const char = definition[index];
     if (/\s/.test(char)) {
       index += 1;
       continue;
     }
-    if (char === "-" && definition[index + 1] === "-") {
+    if ((char === "-" && definition[index + 1] === "-") || (dameng && char === "/" && definition[index + 1] === "/")) {
       index += 2;
       while (index < definition.length && definition[index] !== "\n" && definition[index] !== "\r") index += 1;
       continue;
@@ -433,6 +453,14 @@ function tokenizeXuguRoutineDefinition(definition: string): XuguRoutineToken[] |
       if (close < 0) return null;
       index = close + 2;
       continue;
+    }
+    if (dameng && /[qQnN]/.test(char)) {
+      const end = readOracleAlternativeQuoteEnd(definition, index);
+      if (end !== undefined) {
+        tokens.push({ kind: "string", text: definition.slice(index, end), start: index, end });
+        index = end;
+        continue;
+      }
     }
     if (char === "'" || char === '"') {
       const start = index;
@@ -460,8 +488,16 @@ function tokenizeXuguRoutineDefinition(definition: string): XuguRoutineToken[] |
       const start = index;
       index += 1;
       while (index < definition.length && /[A-Za-z0-9_#$%]/.test(definition[index])) index += 1;
-      tokens.push({ kind: "word", text: definition.slice(start, index), start, end: index });
+      const text = definition.slice(start, index);
+      tokens.push({ kind: "word", text, start, end: index });
+      // 达梦只需解析顶层 AS/IS 之前的声明，过程体中的引号和局部过程不参与参数识别。
+      if (dameng && depth === 0 && /^(AS|IS)$/i.test(text)) break;
       continue;
+    }
+    if (dameng) {
+      if (char === "(") depth += 1;
+      if (char === ")") depth -= 1;
+      if (depth < 0 || char === ";") return null;
     }
     const start = index;
     if (char === ":" && definition[index + 1] === "=") index += 2;
@@ -499,7 +535,8 @@ function matchingTokenParenIndex(tokens: XuguRoutineToken[], openIndex: number):
   return -1;
 }
 
-function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, dialect: "xugu" | "dameng"): RoutineParameter[] {
+function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, dialect: "xugu" | "dameng"): RoutineParameter[] | null {
+  if (startIndex === endIndex) return [];
   const ranges: Array<[number, number]> = [];
   let depth = 0;
   let rangeStart = startIndex;
@@ -517,7 +554,7 @@ function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken
   for (const [index, [start, end]] of ranges.entries()) {
     const parameter = parseXuguRoutineParameter(definition, tokens, start, end, index + 1, dialect);
     // 丢掉某个形参会导致后续实参错位，声明必须完整可解析。
-    if (!parameter && dialect === "dameng") return [];
+    if (!parameter && dialect === "dameng") return null;
     if (parameter) parameters.push(parameter);
   }
   return parameters;
@@ -525,7 +562,9 @@ function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken
 
 function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, ordinal: number, dialect: "xugu" | "dameng"): RoutineParameter | null {
   if (startIndex >= endIndex || !isIdentifierToken(tokens[startIndex])) return null;
-  const name = unquoteXuguIdentifier(tokens[startIndex].text);
+  // 达梦命名实参会带双引号，普通形参须先按数据库规则转成大写，显式引用的名称则保留原样。
+  const nameToken = tokens[startIndex];
+  const name = dialect === "dameng" && nameToken.kind === "word" ? nameToken.text.toUpperCase() : unquoteXuguIdentifier(nameToken.text);
   let typeStartIndex = startIndex + 1;
   let mode: RoutineParameterMode = "IN";
   if (isWord(tokens[typeStartIndex], "INOUT")) {
@@ -558,9 +597,10 @@ function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[
 
   const typeEndIndex = defaultIndex >= 0 ? defaultIndex : endIndex;
   if (typeStartIndex >= typeEndIndex) return null;
-  const dataType = xuguTokenRangeText(definition, tokens, typeStartIndex, typeEndIndex).replace(/\s+/g, " ");
+  if (dialect === "dameng" && (!name || !isIdentifierToken(tokens[typeStartIndex]))) return null;
+  const dataType = xuguTokenRangeText(definition, tokens, typeStartIndex, typeEndIndex, dialect).replace(/\s+/g, " ");
   if (!dataType) return null;
-  const defaultValue = defaultIndex >= 0 ? xuguTokenRangeText(definition, tokens, defaultIndex + 1, endIndex) : undefined;
+  const defaultValue = defaultIndex >= 0 ? xuguTokenRangeText(definition, tokens, defaultIndex + 1, endIndex, dialect) : undefined;
   if (defaultIndex >= 0 && !defaultValue) return null;
   return {
     name,
@@ -595,8 +635,17 @@ function xuguFunctionReturnType(definition: string, tokens: XuguRoutineToken[], 
   return xuguTokenRangeText(definition, tokens, returnIndex + 1, endIndex).replace(/\s+/g, " ") || undefined;
 }
 
-function xuguTokenRangeText(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number): string {
+function xuguTokenRangeText(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, dialect: "xugu" | "dameng" = "xugu"): string {
   if (startIndex >= endIndex) return "";
+  if (dialect === "dameng") {
+    // 保留引号内的原文，跨注释的相邻词之间只补空格。
+    let text = tokens[startIndex].text;
+    for (let index = startIndex + 1; index < endIndex; index += 1) {
+      if (tokens[index - 1].end < tokens[index].start) text += " ";
+      text += tokens[index].text;
+    }
+    return text;
+  }
   return stripXuguSqlComments(definition.slice(tokens[startIndex].start, tokens[endIndex - 1].end)).trim();
 }
 

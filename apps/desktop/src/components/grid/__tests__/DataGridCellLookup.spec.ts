@@ -345,3 +345,29 @@ it("keeps a permission failure in the dialog and never launches a fallback query
   expect(execute).toHaveBeenCalledOnce();
   expect(openTableTarget).not.toHaveBeenCalled();
 });
+
+it("resolves custom, date and number formats without looking up another target from an inline preview", async () => {
+  const { item, columns } = await mountGrid("sample");
+  const fields = ["account", "created", "amount", "owner", "secret"].map((name) => ({ name, data_type: name === "created" ? "DATE" : "VARCHAR", is_nullable: true, is_primary_key: false, column_default: null, extra: null }));
+  columns.mockResolvedValueOnce(fields);
+  const settings = useSettingsStore().editorSettings;
+  settings.customColumnFormatters["upper"] = { id: "upper", name: "upper", template: "A-${upper}" };
+  settings.globalDateTimeDisplayFormat = "YYYY/MM/DD";
+  settings.globalNumberGrouping = true;
+  settings.columnFormatters = {
+    "db::sales::::order details::account": { kind: "custom-ref", formatterId: "upper" },
+    "db::sales::::order details::owner": { kind: "foreign-key-display", refTable: "staff", refColumn: "id", displayColumn: "name" },
+    "db::sales::::order details::secret": { kind: "mask", prefix: 0, suffix: 2 },
+  };
+  vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT bounded");
+  const execute = vi.spyOn(api, "executeMulti").mockResolvedValue([{ columns: fields.map((field) => field.name), column_types: ["VARCHAR", "", "DECIMAL", "INT", "INT"], rows: [["demo", "2026-07-29", "9007199254740993.10", 4567, 123456]], affected_rows: 0, execution_time_ms: 1 }]);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-preview]");
+  await vi.waitFor(() => expect(document.querySelector("[data-lookup-results]")).toBeTruthy());
+  expect(Array.from(document.querySelectorAll("[data-lookup-results] td"), (td) => td.textContent)).toEqual(["A-DEMO", "2026/07/29", "9,007,199,254,740,993.10", "4567", "****56"]);
+  expect(execute).toHaveBeenCalledOnce();
+  expect(columns).toHaveBeenCalledOnce();
+  expect(openTableTarget).not.toHaveBeenCalled();
+});

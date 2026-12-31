@@ -7230,6 +7230,28 @@ mod agent_jar_validation_tests {
         path
     }
 
+    #[tokio::test]
+    async fn manual_dameng_import_rejects_executable_jdbc_driver_without_replacing_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        let installed = manager.driver_jar_path("dameng");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, b"existing-agent").unwrap();
+        let source = write_jar(
+            "dameng-jdbc",
+            "Manifest-Version: 1.0\r\nMain-Class: dm.jdbc.driver.DmDriver\r\n",
+            &["dm/jdbc/driver/DmDriver.class"],
+        );
+
+        let result = import_agent_driver(&manager, "dameng", &source).await;
+        std::fs::remove_file(source).unwrap();
+
+        let error = result.unwrap_err();
+        assert!(error.contains("JDBC") && error.contains("Dameng Agent"), "{error}");
+        assert_eq!(std::fs::read(installed).unwrap(), b"existing-agent");
+        assert!(!manager.load_state().installed_drivers.contains_key("dameng"));
+    }
+
     #[test]
     fn accepts_a_jar_that_contains_the_class_its_manifest_declares() {
         let path = write_jar("complete", CLASSLESS_MANIFEST, &["com/dbx/agent/cache/CacheAgent.class"]);

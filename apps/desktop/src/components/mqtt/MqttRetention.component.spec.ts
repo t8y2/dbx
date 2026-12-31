@@ -49,12 +49,12 @@ function messageAt(payload: string, receivedAtMs: number): MqttMessage {
   };
 }
 
-async function mountConsole() {
+async function mountConsole(initialTopic = "device/status") {
   const container = document.createElement("div");
   document.body.append(container);
   const app = createApp(MqttAdminConsole, {
     connectionId: "mqtt-connection-1",
-    initialTopic: "device/status",
+    initialTopic,
   });
   mountedApps.push(app);
   app.use(i18n);
@@ -99,6 +99,36 @@ afterEach(() => {
 });
 
 describe("MQTT message retention and copying", () => {
+  it("drills into received topics without replacing wildcard subscriptions or doubling repeated snapshots", async () => {
+    const rows = [
+      { ...messageAt("alpha", 1), topic: "device/alpha" },
+      { ...messageAt("beta", 2), topic: "device/beta" },
+      { ...messageAt("again", 3), topic: "device/alpha" },
+      { ...messageAt("published", 4), topic: "device/sent", direction: "sent" },
+    ];
+    mqttGetMessagesMock.mockResolvedValue(rows);
+    const container = await mountConsole("device/#");
+    const tree = container.querySelector('[data-testid="mqtt-received-topics"]')!;
+    expect(tree).not.toBeNull();
+    await click(tree);
+    const alpha = () => container.querySelector('button[title="device/alpha"]')!;
+    expect(alpha().parentElement?.querySelector("[data-mqtt-message-count]")?.textContent).toBe("2");
+    expect(container.querySelector('button[title="device/sent"]')).toBeNull();
+    expect(mqttGetMessagesMock).toHaveBeenCalledTimes(1);
+    await click(alpha());
+    expect(payloads(container).map((element) => element.textContent)).toEqual(["alpha", "again"]);
+    expect(container.querySelector('button[title="device/beta"]')).not.toBeNull();
+    expect(mqttGetMessagesMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mqttGetMessagesMock).toHaveBeenLastCalledWith("mqtt-connection-1", "device/#", 1000);
+    expect(alpha().parentElement?.querySelector("[data-mqtt-message-count]")?.textContent).toBe("2");
+    await click(alpha());
+    expect(payloads(container)).toHaveLength(4);
+    await click(tree);
+    expect(container.querySelector('button[title="device/status"]')).not.toBeNull();
+  });
+
   it("loads and saves a connection's retention, rejects invalid durations, and refreshes the visible history", async () => {
     const storedMessage = messageAt("expired-payload", 1_700_000_000_001);
     mqttGetMessagesMock.mockResolvedValueOnce([storedMessage]);

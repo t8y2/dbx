@@ -31,7 +31,12 @@ vi.mock("@/components/ui/input", async () => {
     }),
   };
 });
-vi.mock("@/components/ui/dialog", () => ({ Dialog: "div", DialogContent: "div", DialogHeader: "div", DialogTitle: "div" }));
+vi.mock("@/components/ui/dialog", () => ({
+  Dialog: { emits: ["update:open"], template: `<div><button data-close @click="$emit('update:open',false)"></button><slot /></div>` },
+  DialogContent: { props: ["showCloseButton"], emits: ["interact-outside", "escape-key-down"], template: `<section :data-closable="showCloseButton" @keydown="$emit('escape-key-down',$event)" @pointerdown="$emit('interact-outside',$event)"><slot /></section>` },
+  DialogHeader: "div",
+  DialogTitle: "div",
+}));
 test.each([
   [0, "DEMO", '"DEMO"'],
   [1, '"Mixed""Case"', '"Mixed""Case"'],
@@ -39,7 +44,8 @@ test.each([
   preview.mockClear();
   const el = document.createElement("div");
   document.body.appendChild(el);
-  const app = createApp(OracleDialog, { open: true, connectionId: "mock", database: "test" });
+  const close = vi.fn();
+  const app = createApp(OracleDialog, { "onUpdate:open": close, open: true, connectionId: "mock", database: "test" });
   try {
     app.mount(el);
     await vi.waitFor(() => expect(el.querySelector("tbody tr")).toBeTruthy());
@@ -52,6 +58,12 @@ test.each([
     field.dispatchEvent(new Event("input", { bubbles: true }));
     await nextTick();
     expect(field.value).toBe("sample_link");
+    const content = el.querySelector("section")!;
+    const dismiss = () => el.querySelector<HTMLButtonElement>("[data-close]")!.click();
+    expect(content.dataset.closable).toBe("false");
+    for (const type of ["keydown", "pointerdown"]) expect(content.dispatchEvent(new Event(type, { cancelable: true }))).toBe(false);
+    dismiss();
+    expect(close).not.toHaveBeenCalled();
     el.querySelector<HTMLElement>("tbody tr")!.click();
     await nextTick();
     expect(el.querySelector("form input")).toBe(field);
@@ -61,6 +73,10 @@ test.each([
     expect(field.value).toBe("sample_link");
     el.querySelector<HTMLButtonElement>("form button[type=button]")!.click();
     await nextTick();
+    expect(content.dataset.closable).toBe("true");
+    for (const type of ["keydown", "pointerdown"]) expect(content.dispatchEvent(new Event(type, { cancelable: true }))).toBe(true);
+    dismiss();
+    expect(close).toHaveBeenCalledExactlyOnceWith(false);
     const selected = el.querySelectorAll<HTMLElement>("tbody tr")[row];
     selected.click();
     await nextTick();

@@ -172,8 +172,8 @@ async function test() {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="sm:max-w-4xl max-h-[85vh] overflow-y-auto">
+  <Dialog :open="open" @update:open="!mode && emit('update:open', $event)">
+    <DialogContent class="sm:max-w-4xl max-h-[85vh] overflow-y-auto" :show-close-button="!mode" @interact-outside="mode && $event.preventDefault()" @escape-key-down="mode && $event.preventDefault()">
       <DialogHeader
         ><DialogTitle>{{ t("tree.databaseLinks") }}</DialogTitle></DialogHeader
       >

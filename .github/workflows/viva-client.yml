@@ -1,0 +1,101 @@
+name: Viva client
+
+on:
+  push:
+    branches: ["**"]
+    paths: &paths
+      - "apps/desktop-viva/**"
+      - "crates/dbx-viva-ffi/**"
+      - ".github/workflows/viva-client.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.system }}, ${{ matrix.arch }})
+    # The push has already built a pull request from a branch of this repository.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each architecture has its own runner, because the program is started here. The Linux
+        # and macOS runners are those of release.yml.
+        include:
+          - { system: macos, arch: arm64, runner: macos-latest, library: libdbx_viva_ffi.dylib }
+          - { system: macos, arch: x64, runner: macos-15-intel, library: libdbx_viva_ffi.dylib }
+          - { system: linux, arch: x64, runner: ubuntu-22.04, library: libdbx_viva_ffi.so }
+          - { system: linux, arch: arm64, runner: ubuntu-22.04-arm, library: libdbx_viva_ffi.so }
+          - { system: windows, arch: x64, runner: windows-2022, library: dbx_viva_ffi.dll, suffix: .exe }
+          - { system: windows, arch: arm64, runner: windows-11-arm, library: dbx_viva_ffi.dll, suffix: .exe }
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      # Viva reaches Cocoa through cgo and needs no C compiler anywhere else.
+      CGO_ENABLED: ${{ matrix.system == 'macos' && '1' || '0' }}
+      GOFLAGS: -tags=vivagtk
+      GOTOOLCHAIN: local
+      # The library then needs no Visual C++ runtime on the computer of the user.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: viva-client-${{ matrix.system }}-${{ matrix.arch }}
+          # A fork's pull request restores the cache of main and saves none of its own.
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/desktop-viva/go.mod
+          cache-dependency-path: apps/desktop-viva/go.sum
+
+      - name: Install the libraries the window uses
+        if: matrix.system == 'linux'
+        run: sudo apt-get install -y --no-install-recommends libgtk-3-0 ||
+          { sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-0; }
+
+      - name: Build the Rust library
+        run: cargo build --locked --profile viva -p dbx-viva-ffi
+
+      - name: Vet and test the client
+        working-directory: apps/desktop-viva
+        run: go vet . && go test .
+
+      - name: Build the client
+        working-directory: apps/desktop-viva
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/dist/dbx-viva${{ matrix.suffix }}" .
+          cp "$GITHUB_WORKSPACE/target/viva/${{ matrix.library }}" "$GITHUB_WORKSPACE/dist/"
+          ls -l "$GITHUB_WORKSPACE/dist"
+
+      - name: Start it without a window
+        working-directory: dist
+        run: ./dbx-viva${{ matrix.suffix }} -library ${{ matrix.library }} -check
+
+      - name: Upload the client
+        uses: actions/upload-artifact@v7
+        with:
+          name: dbx-viva-${{ matrix.system }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

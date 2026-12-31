@@ -10,11 +10,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 )
+
+// The windows of macOS belong to the thread the program starts on.
+func init() { runtime.LockOSThread() }
 
 func main() {
 	if err := run(); err != nil {
@@ -51,7 +55,11 @@ func run() error {
 	initialSQL := flag.String("sql", "", "Initial SQL in the query editor")
 	resultFile := flag.String("result-json", "", "Save successful query results as DBX JSON for comparison")
 	traceFile := flag.String("trace", "", "Write the state of the result grid to this file as JSON lines for tests")
+	checking := flag.Bool("check", false, "Start without a window and without your data, and exit: tells whether the client works on this system")
 	flag.Parse()
+	if *checking {
+		return check(*library)
+	}
 	if *library == "" || *state == "" {
 		return errors.New("-library and -state-dir are required")
 	}
@@ -89,13 +97,15 @@ func run() error {
 		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL)
 	}
 	w.listen()
-	err = desktop.Run(
-		app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit},
-		ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate},
-	)
+	err = desktop.Run(w.window())
 	w.hangUp()
 	w.background.pending.Wait()
 	return errors.Join(err, w.endSession())
+}
+
+func (w *workspace) window() (app.Config, ui.PageConfig) {
+	return app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit},
+		ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate}
 }
 
 // readConnections reads the connections of a file, or none without one.

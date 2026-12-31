@@ -69,3 +69,11 @@ strip = true
 lto = true
 codegen-units = 1
 opt-level = "s"
+
+# The Rust library of the native client. It answers a panic with an error instead of ending
+# the program, which takes unwinding.
+[profile.viva]
+inherits = "release"
+panic = "unwind"
+lto = false
+codegen-units = 16

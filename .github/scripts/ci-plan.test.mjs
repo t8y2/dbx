@@ -39,6 +39,7 @@ const graph = {
   dbx: ["dbx-core", "dbx-mcp", "dbx-tauri-consul", "dbx-tauri-schema"],
   "dbx-tauri-consul": ["dbx-core"],
   "dbx-tauri-schema": ["dbx-core"],
+  "dbx-viva-ffi": ["dbx-core"],
 };
 const metadata = {
   workspace_members: Object.keys(graph),

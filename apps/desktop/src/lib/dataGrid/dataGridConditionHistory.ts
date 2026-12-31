@@ -18,8 +18,11 @@ interface StoredConditionHistory {
   scopes: Record<string, string[]>;
 }
 
-function normalizeConditionInput(value: string | undefined): string {
-  return (value ?? "").trim().replace(/;+$/, "").trim();
+export function normalizeConditionInput(value: string | undefined): string {
+  return (value ?? "")
+    .trim()
+    .replace(/[;\s]+$/, "")
+    .trim();
 }
 
 export function dataGridConditionHistoryScopeKey(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope): string {

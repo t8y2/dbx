@@ -530,7 +530,7 @@ import { reserveDataGridHeaderLine } from "@/lib/dataGrid/dataGridHeaderLayout";
 import { buildColumnIndexMap, columnIndexCacheAction, columnIndexColorClass, columnIndexNameKey, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { getDatabaseCapability, isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, saveTableDataQueryDefaults, type TableDataQueryDefaultsScope } from "@/lib/table/tableDataQueryDefaults";
-import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
+import { loadDataGridConditionHistory, normalizeConditionInput, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { buildDataGridLocalFilterOptions, restoreDataGridLocalColumnFilters, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { effectiveDatabaseTypeForConnection, gaussdbCountQueryDopHint } from "@/lib/database/jdbcDialect";
 import { orderDataGridFilterModeOptions } from "@/lib/dataGrid/dataGridFilterModeOrder";
@@ -1540,15 +1540,22 @@ watch(
   { immediate: true },
 );
 
+function onProjectionEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat) openProjectionQuery();
+}
+
 // A projection may contain aggregates or omit keys. Open it as an unexecuted
 // query so its results cannot inherit the source table's editing metadata.
 function openProjectionQuery() {
   const table = props.tableMeta;
   const database = projectionScope.value.database;
-  const columns = projectionInput.value.trim();
+  const columns = normalizeConditionInput(projectionInput.value);
   if (!table || !props.connectionId || !database || !columns) return;
   const name = qualifiedTableName({
     databaseType: resolvedDatabaseType.value,
+    includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     database,
     schema: table.schema,
     tableName: table.tableName,
@@ -17872,8 +17879,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               </template>
               <template v-if="canShowWhereSearch">
                 <form v-if="canUseWhereSearch && resolvedDatabaseType === 'mysql' && connectionId && (tableMeta?.database || database)" class="flex min-w-0 items-center gap-1 px-1" @submit.prevent="openProjectionQuery">
-                  <button type="submit" class="text-xs font-medium disabled:text-muted-foreground" :title="t('grid.openProjectionQuery')" :disabled="!projectionInput.trim()">SELECT</button>
-                  <input v-model="projectionInput" :list="projectionListId" placeholder="COUNT(1)" :aria-label="t('grid.openProjectionQuery')" class="h-7 w-32 min-w-0 rounded border bg-background px-1.5 text-xs" @keydown.enter.stop />
+                  <button type="submit" class="text-xs font-medium disabled:text-muted-foreground" :title="t('grid.openProjectionQuery')" :disabled="!normalizeConditionInput(projectionInput)">SELECT</button>
+                  <input v-model="projectionInput" :list="projectionListId" placeholder="COUNT(1)" :aria-label="t('grid.openProjectionQuery')" class="h-7 w-32 min-w-0 rounded border bg-background px-1.5 text-xs" @keydown.enter.stop="onProjectionEnter" />
                   <datalist :id="projectionListId">
                     <option v-for="entry in projectionHistory" :key="entry" :value="entry" />
                   </datalist>

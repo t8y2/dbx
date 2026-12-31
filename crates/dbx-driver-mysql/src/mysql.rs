@@ -3317,12 +3317,11 @@ fn mysql_setup_queries_for_database_with_mode(
     if setup_mode == MySqlSetupMode::Standard
         && charset == MYSQL_DEFAULT_CHARSET
         && session_variables.is_none()
+        && floor.is_some()
         && matches!(extra_setup_queries, [autocommit] if autocommit == "SET autocommit = 1")
     {
-        if let Some(assignment) = floor.as_deref().and_then(|sql| sql.strip_prefix("SET ")) {
-            queries.push(format!("SET NAMES utf8mb4, {assignment}, autocommit = 1"));
-            return queries;
-        }
+        queries.push(crate::db::MYSQL_COMBINED_POOL_SETUP.to_string());
+        return queries;
     }
     if let Some(session_variables) = session_variables {
         queries.push(session_variables);
@@ -16730,7 +16729,11 @@ mod tests {
         let url = "mysql://host:3306/";
         let combined = mysql_setup_queries(url, &defaults);
         assert_eq!(combined.len(), 1);
-        assert_eq!(combined[0], "SET NAMES utf8mb4, SESSION group_concat_max_len = cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned), autocommit = 1");
+        let floor = MySqlSetupMode::Standard.group_concat_max_len_query(url).unwrap();
+        assert_eq!(
+            combined[0],
+            format!("SET NAMES {MYSQL_DEFAULT_CHARSET}, {}, autocommit = 1", floor.strip_prefix("SET ").unwrap())
+        );
         for mode in [MySqlSetupMode::LiteralFloor, MySqlSetupMode::Compatible] {
             assert_eq!(mysql_setup_queries_with_mode(url, &defaults, mode).last(), defaults.first());
         }

@@ -68,6 +68,38 @@ fn csv_rows_with_value(path: &std::path::Path, value: &str) -> usize {
         .count()
 }
 
+fn wide_projection() -> String {
+    (0..160).map(|i| format!("id + {i} AS c{i}")).collect::<Vec<_>>().join(", ")
+}
+
+#[tokio::test]
+async fn mysql_source_export_checks_each_projection_before_borrowing_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = AppState::new(storage);
+    let path = dir.path().join("export.csv");
+    let mut request = export_request("conn", "db", path.to_str().unwrap(), "export-owned", None);
+    let source = MySqlExportSource { client_session_id: "tab", token: Some(uuid::Uuid::new_v4()) };
+    let columns = wide_projection();
+    // No live session here. A proven read must reach the session lookup, while
+    // an unsafe final column or a deep expression must be rejected before it.
+    let deep = vec!["1"; 256].join(" + ");
+    for (last_column, expected) in [
+        ("v", "MYSQL_CLIENT_SESSION_LOST"),
+        ("@x := v", "can only export a read-only query"),
+        (deep.as_str(), "can only export a read-only query"),
+    ] {
+        request.sql = format!("SELECT {columns}, {last_column} FROM t");
+        request.query_base_sql.clone_from(&request.sql);
+        let error = export_query_result_with_cleanup(&state, &request, None, |_| {}, false, Some(source), None)
+            .await
+            .result
+            .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert!(!path.exists());
+    }
+}
+
 async fn committed_rows_with_v1(state: &AppState, connection_id: &str, database: &str) -> String {
     let result =
         execute_sql_statement(state, connection_id, database, "SELECT COUNT(*) FROM t WHERE v = 1", None, None)
@@ -146,6 +178,10 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
     let pinned_path = dir.join("pinned.csv");
     let mut pinned_request =
         export_request(&connection_id, &database, pinned_path.to_str().unwrap(), "export-owned", None);
+    // Many independent shallow expressions must still export using the tab's
+    // temporary table. The final column distinguishes it from the permanent t.
+    pinned_request.sql = format!("SELECT {}, v FROM t ORDER BY id", wide_projection());
+    pinned_request.query_base_sql.clone_from(&pinned_request.sql);
     let source_result = execute_multi_core_with_options_for_client(
         &state,
         &connection_id,

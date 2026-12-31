@@ -700,23 +700,89 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
     // parse_set_operator takes &mut self but only inspects its token.
     // Use a separate parser to avoid cloning tokens borrowed from the scanner.
     let mut set_operators = Parser::new(dialect);
-    let mut operators = 0;
+    use sqlparser::keywords::Keyword;
+
+    // Commas separate sibling projections and arguments, not consecutive
+    // levels in one expression. Each scope contributes its deepest sibling.
+    // Keep set operations separate: SELECT lists do not end a UNION chain.
+    #[derive(Default, PartialEq, Eq)]
+    enum End {
+        #[default]
+        Statement,
+        Paren,
+        Bracket,
+        Brace,
+        Case,
+    }
+    #[derive(Default)]
+    struct Scope {
+        end: End,
+        operators: usize,
+        nested: usize,
+        max_sibling_depth: usize,
+        set_ops: usize,
+    }
+    impl Scope {
+        fn enter(&mut self, parents: &mut Vec<Self>, end: End) {
+            parents.push(std::mem::replace(self, Self { end, ..Self::default() }));
+        }
+
+        fn leave(&mut self, parents: &mut Vec<Self>, end: End) {
+            if self.end == end {
+                if let Some(mut parent) = parents.pop() {
+                    parent.nested = parent.nested.max(1 + self.depth());
+                    *self = parent;
+                }
+            }
+        }
+
+        fn depth(&self) -> usize {
+            self.set_ops + self.max_sibling_depth.max(self.operators + self.nested)
+        }
+
+        fn next_item(&mut self) {
+            self.max_sibling_depth = self.max_sibling_depth.max(self.operators + self.nested);
+            self.operators = 0;
+            self.nested = 0;
+        }
+    }
+    let mut parents = Vec::new();
+    let mut scope = Scope::default();
     loop {
         let token = &parser.peek_token_ref().token;
         match token {
             Token::EOF => return false,
-            Token::SemiColon => operators = 0,
-            _ => {
-                // Set expressions have their own precedence in sqlparser.
-                if set_operators.parse_set_operator(token).is_some()
-                    || parser.get_next_precedence().is_ok_and(|value| value > 0)
-                {
-                    operators += 1;
-                    if operators >= LIMIT {
-                        return true;
-                    }
+            Token::SemiColon if parents.is_empty() => scope = Scope::default(),
+            Token::Comma => scope.next_item(),
+            Token::LParen => scope.enter(&mut parents, End::Paren),
+            Token::LBracket | Token::LBrace => {
+                // Subscripts can themselves be chained. Keep their precedence
+                // in the parent even when an array/map contains commas.
+                let end = if *token == Token::LBracket { End::Bracket } else { End::Brace };
+                if parser.get_next_precedence().is_ok_and(|value| value > 0) {
+                    scope.operators += 1;
                 }
+                scope.enter(&mut parents, end);
             }
+            Token::RParen => scope.leave(&mut parents, End::Paren),
+            Token::RBracket => scope.leave(&mut parents, End::Bracket),
+            Token::RBrace => scope.leave(&mut parents, End::Brace),
+            Token::Word(w) if w.keyword == Keyword::CASE => scope.enter(&mut parents, End::Case),
+            Token::Word(w) if w.keyword == Keyword::END => scope.leave(&mut parents, End::Case),
+            Token::Word(w)
+                if scope.end == End::Case && matches!(w.keyword, Keyword::WHEN | Keyword::THEN | Keyword::ELSE) =>
+            {
+                scope.next_item();
+            }
+            _ if set_operators.parse_set_operator(token).is_some() => {
+                scope.next_item();
+                scope.set_ops += 1;
+            }
+            _ if parser.get_next_precedence().is_ok_and(|value| value > 0) => scope.operators += 1,
+            _ => {}
+        }
+        if parents.len() + scope.depth() >= LIMIT {
+            return true;
         }
         parser.advance_token();
     }
@@ -2267,6 +2333,74 @@ mod tests {
         assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::ReadOnly));
         let update = "UPDATE t SET body = TO_CLOB('a') || TO_CLOB('b') WHERE id = 7";
         assert!(!is_dangerous_sql_for_database(update, DatabaseType::Oracle));
+    }
+
+    #[test]
+    fn wide_mysql_projections_still_require_the_full_read_only_proof() {
+        let db = DatabaseType::Mysql;
+        let projection = (0..256).map(|i| format!("COALESCE(t.v + {i}, 0) AS c{i}")).collect::<Vec<_>>().join(", ");
+        for sql in [
+            format!("SELECT {projection} FROM t"),
+            format!("SELECT * FROM (SELECT {projection} FROM t) AS wide"),
+            format!("SELECT CONCAT({}) FROM t", vec!["v + 1"; 256].join(", ")),
+        ] {
+            assert!(!exceeds_expression_budget(&sql, &MySqlDialect {}));
+            assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::ProvenReadOnly);
+        }
+        for suffix in [", @x := 1 FROM t", ", unknown_udf(v) FROM t", " FROM t FOR UPDATE", " FROM t; DELETE FROM t"] {
+            let sql = format!("SELECT {projection}{suffix}");
+            assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::Unproven, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn array_and_map_commas_do_not_reset_the_enclosing_chain() {
+        let pg = PostgreSqlDialect {};
+        let sql = format!("SELECT {}", vec!["ARRAY[1,2]"; 256].join(" || "));
+        assert!(exceeds_expression_budget(&sql, &pg));
+        let subscripts = format!("SELECT a{} FROM t", "[1]".repeat(256));
+        assert!(exceeds_expression_budget(&subscripts, &pg));
+        let maps = format!("SELECT {}", vec!["{'a': 1, 'b': 2}"; 256].join(" || "));
+        assert!(exceeds_expression_budget(&maps, &DuckDbDialect {}));
+        let projections = format!("SELECT {}", vec!["ARRAY[1,2] || ARRAY[3,4]"; 256].join(", "));
+        assert!(!exceeds_expression_budget(&projections, &pg));
+    }
+
+    #[test]
+    fn case_arms_are_siblings_but_chained_results_still_count() {
+        let mysql = MySqlDialect {};
+        let arms = (0..160).map(|i| format!("WHEN v = {i} THEN v + {i}")).collect::<Vec<_>>().join(" ");
+        let sql = format!("SELECT CASE {arms} ELSE -1 END FROM t");
+        assert!(!exceeds_expression_budget(&sql, &mysql));
+        assert_eq!(prove_read_only_for_database(&sql, DatabaseType::Mysql), ReadProof::ProvenReadOnly);
+        let chain = vec!["CASE WHEN v = 1 THEN 0 ELSE 1 END"; 256].join(" + ");
+        assert!(exceeds_expression_budget(&format!("SELECT {chain} FROM t"), &mysql));
+        assert!(exceeds_expression_budget(&format!("SELECT CASE WHEN v = 1 THEN {chain} ELSE 1 END FROM t"), &mysql));
+    }
+
+    #[test]
+    fn sibling_lists_cannot_hide_deep_operator_and_set_chains() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let db = DatabaseType::Mysql;
+                for sql in [
+                    format!("SELECT {}", vec!["COALESCE(1, 0)"; 4096].join(" + ")),
+                    format!("SELECT a, COALESCE(0, {}) FROM t", vec!["1"; 4096].join(" + ")),
+                    format!("SELECT {}(1{})", "1 + ".repeat(70), " + 1".repeat(70)),
+                    format!("SELECT {}1{}", "(".repeat(256), ")".repeat(256)),
+                    vec!["SELECT 1, 2"; 4096].join(" UNION ALL "),
+                ] {
+                    assert!(exceeds_expression_budget(&sql, &MySqlDialect {}));
+                    assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::Unproven);
+                }
+                let minus = vec!["SELECT 1, 2 FROM dual"; 4096].join(" MINUS ");
+                assert!(exceeds_expression_budget(&minus, &OracleDialect {}));
+                assert_eq!(classify_sql_risk_for_database(&minus, DatabaseType::Oracle), Ok(SqlRisk::ReadOnly));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

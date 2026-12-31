@@ -29,3 +29,20 @@ it("keeps ancestor paths to matching subpartitions without counting columns or a
   expect(table.children).toHaveLength(2);
   expect(parts.children?.[0]).toBe(year);
 });
+
+it.each(["mongo-db", "vector-database", "redis-db", "linked-server-catalog"] as const)("respects the visible %s scope instead of a local execution database", (type) => {
+  const rows = ["qa", "prod"].map((label) => ({ id: label, label, type, linkedCatalog: type === "linked-server-catalog" ? label : undefined, database: type === "linked-server-catalog" ? "master" : label, children: [{ type: "view" as const, id: "orders", label: "orders", database: "master" }] }));
+  expect(filter(rows, "qa", "orders")).toEqual([rows[0]]);
+  expect(filter(rows, "master", "orders")).toEqual([]);
+});
+it.each(["mongo-collection", "mongo-bucket", "vector-collection", "dynamodb-table", "elasticsearch-index", "view", "materialized_view"] as const)("filters loaded %s names", (type) => {
+  const rows = ["sales", "users"].map((label) => ({ id: label, label, type, database: "qa" }));
+  expect(filter(rows, "qa", "user")).toEqual([rows[1]]);
+  expect(filter(rows, "prod", "user")).toEqual([]);
+});
+it("treats only connection-root schemas as database entries", () => {
+  const schemas = ["hr", "acct"].map((label) => ({ id: label, label, type: "schema" as const, schema: label, connectionId: "oracle", database: "service", children: [{ type: "table" as const, id: "orders", label: "orders", database: "service" }] }));
+  expect(filter(schemas, "hr", "order", (id) => id === "oracle")).toEqual([schemas[0]]);
+  const dbNode = { ...db("dev"), children: schemas };
+  expect(filter([dbNode], "dev", "order", () => true)).toEqual([dbNode]);
+});

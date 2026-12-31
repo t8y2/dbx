@@ -31,6 +31,7 @@ const compiled = compileConnectionTreeTestScript([
   "searchOnlyExpandedBranches",
   "selectSidebarListOption",
   "selectedSidebarListOptions",
+  "hasCustomSidebarListOptions",
   "databaseSearchQuery",
   "connectionSearchNodeTypes",
   "filterGloballyIndexedTables",
@@ -100,6 +101,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     isTreeSearchFiltering: computed(() => !!searchQuery.value),
     displayedTreeNodes: computed(() => store.treeNodes),
     splitFilter: ref(false),
+    hasSearchScopeFilter: ref(false),
+    isConnectionListAlphabeticallySorted: ref(false),
     localTableSearchResults: ref({}),
     indexSearchConnectionIds: ref(new Set<string>()),
     connectionIndexSearchQueries: ref({}),
@@ -142,13 +145,14 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     () =>
       new Function(
         ...Object.keys(bindings),
-        `${compiled}; return { globalTableSearchScopes, remoteSearchResults, isGlobalIndexLoading, isRemoteSearchLoading, isSidebarSearchLoading, filteredNodes, selectSidebarListOption, selectedSidebarListOptions, databaseSearchQuery, onNodeToggled, collapseAllTreeNodes };`,
+        `${compiled}; return { globalTableSearchScopes, remoteSearchResults, isGlobalIndexLoading, isRemoteSearchLoading, isSidebarSearchLoading, filteredNodes, selectSidebarListOption, selectedSidebarListOptions, hasCustomSidebarListOptions, databaseSearchQuery, onNodeToggled, collapseAllTreeNodes };`,
       )(...Object.values(bindings)) as {
         filteredNodes: Ref<TreeNode[]>;
         onNodeToggled: (node: TreeNode, expanded: boolean) => void;
         collapseAllTreeNodes: () => void;
         selectSidebarListOption: (value: string) => void;
         selectedSidebarListOptions: Ref<string[]>;
+        hasCustomSidebarListOptions: Ref<boolean>;
         databaseSearchQuery: Ref<string>;
         globalTableSearchScopes: Ref<SidebarRegexIndexScope[]>;
         remoteSearchResults: Ref<SidebarRemoteSearchResult[]>;
@@ -186,8 +190,10 @@ test("split filtering can be toggled independently of the search scope", () => {
   const view = fixture();
   view.selectSidebarListOption("split-filter");
   expect(view.selectedSidebarListOptions.value).toContain("split-filter");
+  expect(view.hasCustomSidebarListOptions.value).toBe(true);
   view.selectSidebarListOption("split-filter");
   expect(view.selectedSidebarListOptions.value).not.toContain("split-filter");
+  expect(view.hasCustomSidebarListOptions.value).toBe(false);
 });
 
 test("expanded branches restrict global matches to visible rows and preserve the live tree when cleared", () => {

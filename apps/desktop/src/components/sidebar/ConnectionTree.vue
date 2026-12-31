@@ -528,7 +528,7 @@ const selectedSidebarListOptions = computed(() => [
   ...(searchOnlySelectedDatabase.value ? ["selected-database"] : []),
   ...(searchOnlyExpandedBranches.value ? ["expanded-branches"] : []),
 ]);
-const hasCustomSidebarListOptions = computed(() => settingsStore.editorSettings.sidebarGlobalSearchLocal || isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
+const hasCustomSidebarListOptions = computed(() => splitFilter.value || settingsStore.editorSettings.sidebarGlobalSearchLocal || isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
 
 function updateConnectionListSortMode(mode: string) {
   if (mode === "manual" || mode === "asc" || mode === "desc") {
@@ -1154,7 +1154,7 @@ const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
 });
 
 const flatNodes = computed<FlatTreeNode[]>(() => {
-  const nodes = insertSidebarTableSearchControls(flattenTree(splitFilter.value ? filterLoadedTableNames(navigationNodes.value, databaseNames.value, tableNames.value) : navigationNodes.value), {
+  const nodes = insertSidebarTableSearchControls(flattenTree(splitFilter.value ? filterLoadedTableNames(navigationNodes.value, databaseNames.value, tableNames.value, (id) => connectionUsesConnectionRootSchemaMode(store.getConfig(id))) : navigationNodes.value), {
     enabled: shouldRenderSidebarTableSearchControls(),
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,

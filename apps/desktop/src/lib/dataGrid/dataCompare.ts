@@ -46,9 +46,15 @@ export interface DataCompareRowFilter {
 
 /** Restrict the review and sync plan together. Never turn a modification crossing
  * the filter boundary into an insert or delete. */
-export function filterDataCompareResult(preparation: Pick<DataCompareFromTablesPreparation, "result" | "sourceTruncated" | "targetTruncated" | "syncEligible">, filter: DataCompareRowFilter): DataCompareResult | null {
+export function filterDataCompareResult(preparation: Pick<DataCompareFromTablesPreparation, "result" | "verificationMethod" | "sourceTruncated" | "targetTruncated" | "syncEligible">, filter: DataCompareRowFilter): DataCompareResult | null {
   if (preparation.sourceTruncated || preparation.targetTruncated || !preparation.syncEligible) return null;
   const diff = preparation.result;
+  // Rust already scoped both sides before serializing the result. Repeating
+  // the comparison in JavaScript can drop BIGINTs rounded by JSON.parse.
+  if (preparation.verificationMethod === "filtered_full_compare") return diff;
+
+  // Legacy backends return the whole diff. Their ignored-only count covers
+  // rows outside this filter, so only keep the individual matching rows.
   const matches = (values: DataCompareRow["values"], keys: DataCompareRow["keyValues"]) => {
     const field = filter.column;
     const cell = Object.prototype.hasOwnProperty.call(values, field) ? values[field] : Object.prototype.hasOwnProperty.call(keys, field) ? keys[field] : null;

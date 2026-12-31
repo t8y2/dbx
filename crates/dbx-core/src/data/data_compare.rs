@@ -1442,8 +1442,15 @@ fn build_data_compare_select_sql(
             // keeps the SQL valid if a keyless compare ever reaches this arm.
             let window = if order_by.is_empty() { "ORDER BY 1" } else { order_by.trim() };
             let end = offset + row_limit;
+            // Keep the paging ordinal out of the projected rows, including
+            // when a real column has the same name as our internal alias.
+            let mut ordinal = "__dbx_row_num".to_string();
+            while columns.iter().any(|column| column.eq_ignore_ascii_case(&ordinal)) {
+                ordinal.push('_');
+            }
+            let ordinal = quote_column(&ordinal);
             format!(
-                "SELECT * FROM (SELECT {select_columns}, ROW_NUMBER() OVER ({window}) AS \"__dbx_row_num\" FROM {table}) \"dbx_page\" WHERE \"__dbx_row_num\" > {offset} AND \"__dbx_row_num\" <= {end} ORDER BY \"__dbx_row_num\""
+                "SELECT {select_columns} FROM (SELECT {select_columns}, ROW_NUMBER() OVER ({window}) AS {ordinal} FROM {table}) \"dbx_page\" WHERE {ordinal} > {offset} AND {ordinal} <= {end} ORDER BY {ordinal}"
             )
         }
         TablePaginationStrategy::IrisTop => {
@@ -4110,8 +4117,68 @@ mod tests {
                 500,
                 500,
             ),
-            "SELECT * FROM (SELECT \"id\", \"name\", ROW_NUMBER() OVER (ORDER BY \"id\" ASC) AS \"__dbx_row_num\" FROM \"sales\".\"orders\") \"dbx_page\" WHERE \"__dbx_row_num\" > 500 AND \"__dbx_row_num\" <= 1000 ORDER BY \"__dbx_row_num\""
+            "SELECT \"id\", \"name\" FROM (SELECT \"id\", \"name\", ROW_NUMBER() OVER (ORDER BY \"id\" ASC) AS \"__dbx_row_num\" FROM \"sales\".\"orders\") \"dbx_page\" WHERE \"__dbx_row_num\" > 500 AND \"__dbx_row_num\" <= 1000 ORDER BY \"__dbx_row_num\""
         );
+    }
+
+    #[test]
+    fn teradata_offset_keeps_real_ordinal_columns_and_hides_the_paging_ordinal() {
+        let sql = build_data_compare_select_sql(
+            DatabaseType::Teradata,
+            "",
+            "items",
+            &["id".into(), "__DBX_ROW_NUM".into()],
+            &["id".into()],
+            2,
+            1,
+        );
+        assert!(sql.starts_with(r#"SELECT "id", "__DBX_ROW_NUM" FROM ("#), "{sql}");
+        assert!(sql.contains(r#"AS "__dbx_row_num_""#), "{sql}");
+        assert!(sql.ends_with(r#"ORDER BY "__dbx_row_num_""#), "{sql}");
+    }
+
+    #[tokio::test]
+    async fn filtered_pages_verify_crossing_keys_and_apply_budget_only_to_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap());
+        let path = dir.path().join("compare.sqlite");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE src (id INTEGER PRIMARY KEY, scope TEXT, payload TEXT);
+             CREATE TABLE dst (id INTEGER PRIMARY KEY, scope TEXT, payload TEXT);
+             INSERT INTO src VALUES (1,'no','a'),(2,'yes','b'),(3,'no','c'),(4,'yes','d'),(5,'yes','e');
+             INSERT INTO dst VALUES (1,'no','a'),(2,'no','b'),(3,'yes','c'),(4,'yes','changed'),(6,'yes','f');",
+            )
+            .unwrap();
+        let config = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "sqlite", "host": path, "port": 0,
+            "username": "", "password": "", "database": null
+        }))
+        .unwrap();
+        state.configs.write().await.insert("compare".into(), config);
+        let pool = crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("compare".into(), crate::connection::PoolKind::Sqlite(pool));
+            })
+            .await;
+        let options: DataCompareFromTablesOptions = serde_json::from_value(json!({
+            "sourceConnectionId":"compare", "sourceDatabase":"", "sourceSchema":"", "sourceTable":"src",
+            "targetConnectionId":"compare", "targetDatabase":"", "targetSchema":"", "targetTable":"dst",
+            "columns":["id","scope","payload"], "keyColumns":["id"]
+        }))
+        .unwrap();
+        let filter = CompareRowFilter { column: "scope".into(), value: "yes".into() };
+        let types = (DatabaseType::Sqlite, DatabaseType::Sqlite);
+        let read = |budget, counts| Box::pin(row_filter::read(&state, &options, &filter, types, counts, 2, budget));
+        // IDs 2 and 3 exist on both sides, but only match on one. Neither
+        // should become an insert/delete. IDs 5 and 6 live on the last page.
+        let (left, right) = read(3, (5, 5)).await.unwrap();
+        assert_eq!(json!(left), json!([[4, "yes", "d"], [5, "yes", "e"]]));
+        assert_eq!(json!(right), json!([[4, "yes", "changed"], [6, "yes", "f"]]));
+        assert!(read(2, (5, 5)).await.unwrap_err().contains("row budget"));
+        assert!(read(3, (4, 5)).await.unwrap_err().contains("Table changed"));
     }
 
     #[test]

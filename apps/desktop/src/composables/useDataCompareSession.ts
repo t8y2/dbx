@@ -429,17 +429,9 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             sourceColumns: matched.sourceColumns,
           });
           keyColumns = canonicalKeyColumns;
-          if (input.rowFilter && filterColumn) {
-            const filtered = filterDataCompareResult(preparation, { ...input.rowFilter, column: filterColumn });
-            if (!filtered) throw new Error(compareErrorMessage(dependencies, "incomplete"));
-            // An old backend can return a complete unscoped diff, but its
-            // ignored-only total includes rows outside the requested scope.
-            if (preparation.verificationMethod === "filtered_full_compare") {
-              filtered.ignoredOnlyCount = preparation.result.ignoredOnlyCount;
-            }
-            preparation.result = filtered;
-          }
-          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
+          const result = input.rowFilter && filterColumn ? filterDataCompareResult(preparation, { ...input.rowFilter, column: filterColumn }) : preparation.result;
+          if (!result) throw new Error(compareErrorMessage(dependencies, "incomplete"));
+          results.push(buildTableResult(task, { ...preparation, result }, canonicalKeyColumns, columns, columnInfo, databaseType));
         } else {
           if (input.rowFilter) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);

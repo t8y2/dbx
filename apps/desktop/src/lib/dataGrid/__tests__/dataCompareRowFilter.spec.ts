@@ -13,6 +13,7 @@ it("restricts differences to exact scalar values and never turns boundary change
   const full = { result: diff, sourceTruncated: false, targetTruncated: false, syncEligible: true };
   for (const partial of [{ sourceTruncated: true }, { targetTruncated: true }, { syncEligible: false }]) {
     expect(filterDataCompareResult({ ...full, ...partial }, { column: "id", value: "1" })).toBeNull();
+    expect(filterDataCompareResult({ ...full, ...partial, verificationMethod: "filtered_full_compare" }, { column: "id", value: "1" })).toBeNull();
   }
   expect(filterDataCompareResult(full, { column: "name", value: "张三" })).toEqual({ added: [row], removed: [], modified: [edited] });
   expect(filterDataCompareResult(full, { column: "id", value: "1" })!.added).toHaveLength(2);

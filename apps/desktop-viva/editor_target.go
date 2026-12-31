@@ -88,6 +88,7 @@ func (b *targetBar) declare(tab *queryTab) {
 // retarget points the tab at another database. What it shows stays until the next run.
 func (tab *queryTab) retarget(at target) {
 	tab.at = at
+	tab.editor.outcome = outcome{} // it was of another database
 	tab.editor.focus = true
 }
 
@@ -157,7 +158,7 @@ func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 	chosen := -1
 	spec := ui.PopoverSpec{Width: look.width, Align: ui.End, Offset: 4, Padding: 6, Instant: true, Radius: 6}
 	ui.Popover(button, &p.open, spec, func() {
-		ui.TextField(&p.query, look.search, look.search).Icon(lucide.Search).FillWidth().Height(26).AutoFocus()
+		field := ui.TextField(&p.query, look.search, look.search).Icon(lucide.Search).FillWidth().Height(26).AutoFocus()
 		query := strings.ToLower(p.query.Text())
 		shown := 0
 		ui.Scroll().FillWidth().MaxHeight(320).Children(func() {
@@ -165,7 +166,9 @@ func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 				if !strings.Contains(strings.ToLower(name), query) {
 					continue
 				}
-				shown++
+				if shown++; shown == 1 && field.Submitted() {
+					chosen = i // Enter takes the first
+				}
 				ui.KeyInt(i)
 				row := ui.ButtonBase(name).FillWidth().Height(32).PadX(8).Gap(8).Radius(6).Items(ui.Center).Justify(ui.Start).
 					Hover(ui.Look{}.Background(muted))

@@ -2,6 +2,13 @@ import { computed, ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { useDataGridColumnFilters, type DataGridColumnFilterState } from "@/composables/useDataGridColumnFilters";
 
+const build = vi.hoisted(() => ({ column: vi.fn(), cell: vi.fn() }));
+vi.mock("@/lib/backend/api", async (original) => ({
+  ...(await original<typeof import("@/lib/backend/api")>()),
+  buildDataGridColumnValuesFilterCondition: build.column,
+  buildDataGridContextFilterCondition: build.cell,
+}));
+
 function createFilters() {
   const state: DataGridColumnFilterState = {
     localColumnFilters: ref({}),
@@ -75,5 +82,29 @@ describe("local column filter workload", () => {
       ["v4", 1],
     ]);
     expect(formatValue).toHaveBeenCalledTimes(601);
+  });
+});
+
+describe("result WHERE draft predicates", () => {
+  it("uses typed raw values for both column and cell filters and keeps same-column predicates", async () => {
+    const { state, grid } = createFilters();
+    state.localColumnFilters.value = { 0: new Set(["num:0", "num:2"]) };
+    build.column.mockResolvedValueOnce("id IN (0, 2)");
+    build.cell.mockResolvedValueOnce("id > 0").mockResolvedValueOnce("category IS NOT NULL");
+    const conditions = await grid.resultFilterDraftConditions({
+      0: { colIndex: 0, mode: "greater-than", value: 0 },
+      1: { colIndex: 1, mode: "is-not-null", value: null },
+    });
+    expect(conditions).toEqual(["id IN (0, 2)", "id > 0", "category IS NOT NULL"]);
+    expect(build.column).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "postgres", columnName: "id", values: [0, 2] }));
+    expect(build.cell).toHaveBeenLastCalledWith(expect.objectContaining({ columnName: "category", mode: "is-not-null", value: null }));
+  });
+
+  it("refuses partial conditions when a saved option is absent from the loaded result", async () => {
+    const { state, grid } = createFilters();
+    build.column.mockClear();
+    state.localColumnFilters.value = { 0: new Set(["num:3"]), 1: new Set(["str:a0", "str:gone"]) };
+    expect(await grid.resultFilterDraftConditions({})).toEqual([]);
+    expect(build.column).not.toHaveBeenCalled();
   });
 });

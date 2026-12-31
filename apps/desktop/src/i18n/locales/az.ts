@@ -2203,6 +2203,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Digər nəticə vərəqlərini bağla",
     closeResultRunsToLeft: "Soldakı nəticə vərəqlərini bağla",
     closeResultRunsToRight: "Sağdakı nəticə vərəqlərini bağla",
+    closeAllResultRuns: "Bütün nəticə vərəqlərini bağla",
     closeResult: "Nəticəni bağla",
     autoKeepResults: "Sorğu nəticələrini avtomatik saxla",
     autoKeepResultsEnabled: "Nəticələrin avtomatik saxlanması aktivdir",

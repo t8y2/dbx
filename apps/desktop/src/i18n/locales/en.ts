@@ -3164,6 +3164,7 @@ export default {
     closeOtherResultRuns: "Close other result tabs",
     closeResultRunsToLeft: "Close result tabs to the left",
     closeResultRunsToRight: "Close result tabs to the right",
+    closeAllResultRuns: "Close all result tabs",
     closeResult: "Close result",
     autoKeepResults: "Auto-keep query results",
     autoKeepResultsEnabled: "Auto-keep results enabled",

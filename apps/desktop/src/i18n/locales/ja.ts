@@ -3116,6 +3116,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "他の結果タブを閉じる",
     closeResultRunsToLeft: "左側の結果タブを閉じる",
     closeResultRunsToRight: "右側の結果タブを閉じる",
+    closeAllResultRuns: "すべての結果タブを閉じる",
     closeResult: "結果を閉じる",
     autoKeepResults: "クエリ結果を自動保持",
     autoKeepResultsEnabled: "結果の自動保持をオンにしました",

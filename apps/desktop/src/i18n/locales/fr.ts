@@ -2805,6 +2805,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Fermer les autres onglets de résultat",
     closeResultRunsToLeft: "Fermer les onglets de résultat à gauche",
     closeResultRunsToRight: "Fermer les onglets de résultat à droite",
+    closeAllResultRuns: "Fermer tous les onglets de résultat",
     closeResult: "Fermer le résultat",
     autoKeepResults: "Conserver automatiquement les résultats des requêtes",
     autoKeepResultsEnabled: "Conservation automatique des résultats activée",

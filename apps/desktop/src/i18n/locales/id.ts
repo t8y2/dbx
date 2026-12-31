@@ -2463,6 +2463,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Tutup tab hasil lainnya",
     closeResultRunsToLeft: "Tutup tab hasil di sebelah kiri",
     closeResultRunsToRight: "Tutup tab hasil di sebelah kanan",
+    closeAllResultRuns: "Tutup semua tab hasil",
     closeResult: "Tutup hasil",
     autoKeepResults: "Pertahankan hasil kueri otomatis",
     autoKeepResultsEnabled: "Pertahankan hasil otomatis diaktifkan",

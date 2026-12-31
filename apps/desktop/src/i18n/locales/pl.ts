@@ -2507,6 +2507,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Zamknij pozostałe karty wyników",
     closeResultRunsToLeft: "Zamknij karty wyników po lewej",
     closeResultRunsToRight: "Zamknij karty wyników po prawej",
+    closeAllResultRuns: "Zamknij wszystkie karty wyników",
     closeResult: "Zamknij wynik",
     autoKeepResults: "Automatycznie zachowuj wyniki zapytań",
     autoKeepResultsEnabled: "Włączono automatyczne zachowywanie wyników",

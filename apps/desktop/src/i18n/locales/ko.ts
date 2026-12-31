@@ -2780,6 +2780,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "다른 결과 탭 닫기",
     closeResultRunsToLeft: "왼쪽 결과 탭 닫기",
     closeResultRunsToRight: "오른쪽 결과 탭 닫기",
+    closeAllResultRuns: "모든 결과 탭 닫기",
     closeResult: "결과 닫기",
     autoKeepResults: "쿼리 결과 자동 보관",
     autoKeepResultsEnabled: "결과 자동 보관 활성화됨",

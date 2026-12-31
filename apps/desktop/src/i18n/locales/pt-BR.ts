@@ -2943,6 +2943,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Fechar outras abas de resultado",
     closeResultRunsToLeft: "Fechar abas de resultado à esquerda",
     closeResultRunsToRight: "Fechar abas de resultado à direita",
+    closeAllResultRuns: "Fechar todas as abas de resultado",
     closeResult: "Fechar resultado",
     autoKeepResults: "Manter resultados automaticamente",
     autoKeepResultsEnabled: "Manutenção automática de resultados ativada",

@@ -171,6 +171,23 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     return closeResultRange(id, runId, "right");
   }
 
+  async function closeAllResultRuns(id: string, runId: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    const runs = tab?.resultRuns;
+    const target = runs?.find((run) => run.id === runId);
+    if (!tab || !runs || !target) return false;
+    const targets = runs.filter((run) => Boolean(run.pinned) === Boolean(target.pinned));
+    if (!targets.length) return false;
+
+    let closed = false;
+    for (const run of targets) {
+      if (!tab.resultRuns?.includes(run)) continue;
+      if (await removeResultRun(id, run.id)) closed = true;
+    }
+    if (closed) evictInactiveResultRunPayloads(tab);
+    return closed;
+  }
+
   async function removeResultRun(id: string, runId: string) {
     const tab = tabs.value.find((t) => t.id === id);
     const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
@@ -750,6 +767,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     closeOtherResultRuns,
     closeResultRunsToLeft,
     closeResultRunsToRight,
+    closeAllResultRuns,
     removeResultRun,
     closeQueryResult,
     clearQueryResults,

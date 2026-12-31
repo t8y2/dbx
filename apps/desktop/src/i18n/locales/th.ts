@@ -3010,6 +3010,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "ปิดแท็บผลลัพธ์อื่น",
     closeResultRunsToLeft: "ปิดแท็บผลลัพธ์ด้านซ้าย",
     closeResultRunsToRight: "ปิดแท็บผลลัพธ์ด้านขวา",
+    closeAllResultRuns: "ปิดแท็บผลลัพธ์ทั้งหมด",
     closeResult: "ปิดผลลัพธ์",
     autoKeepResults: "เก็บผลลัพธ์ Query อัตโนมัติ",
     autoKeepResultsEnabled: "เปิดใช้การเก็บผลลัพธ์อัตโนมัติ",

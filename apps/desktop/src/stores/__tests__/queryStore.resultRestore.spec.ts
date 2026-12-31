@@ -80,6 +80,17 @@ it.each(["closeOtherResultRuns", "closeResultRunsToLeft", "closeResultRunsToRigh
   expect(tab.activeResultRunId).toBe("c");
 });
 
+it("closes all result runs with the same pin state and keeps fixed runs", async () => {
+  const { store, id, tab } = setup();
+  tab.resultRuns![1] = run("b", 2);
+  tab.resultRuns![1]!.pinned = true;
+  tab.resultRuns!.push({ ...run("d", 4), pinned: true });
+
+  expect(await store.closeAllResultRuns(id, "c")).toBe(true);
+  expect(tab.resultRuns?.map((r) => r.id)).toEqual(["b", "d"]);
+  expect(tab.activeResultRunId).toBe("b");
+});
+
 it("does not close results added while the requested range is being restored", async () => {
   const { store, id, tab, slow } = setup();
   const pending = store.closeResultRunsToRight(id, "b");

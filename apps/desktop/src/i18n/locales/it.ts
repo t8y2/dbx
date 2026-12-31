@@ -2855,6 +2855,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Chiudi le altre schede risultato",
     closeResultRunsToLeft: "Chiudi le schede risultato a sinistra",
     closeResultRunsToRight: "Chiudi le schede risultato a destra",
+    closeAllResultRuns: "Chiudi tutte le schede risultato",
     closeResult: "Chiudi risultato",
     autoKeepResults: "Mantieni automaticamente i risultati",
     autoKeepResultsEnabled: "Mantieni risultati abilitato",

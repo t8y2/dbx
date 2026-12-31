@@ -2842,6 +2842,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "關閉其他結果分頁",
     closeResultRunsToLeft: "關閉左側結果分頁",
     closeResultRunsToRight: "關閉右側結果分頁",
+    closeAllResultRuns: "關閉全部結果分頁",
     closeResult: "關閉結果",
     autoKeepResults: "自動保留查詢結果",
     autoKeepResultsEnabled: "自動保留結果已啟用",

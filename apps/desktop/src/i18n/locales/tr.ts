@@ -2200,6 +2200,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Diğer sonuç sekmelerini kapat",
     closeResultRunsToLeft: "Soldaki sonuç sekmelerini kapat",
     closeResultRunsToRight: "Sağdaki sonuç sekmelerini kapat",
+    closeAllResultRuns: "Tüm sonuç sekmelerini kapat",
     closeResult: "Sonucu kapat",
     autoKeepResults: "Sorgu sonuçlarını otomatik sakla",
     autoKeepResultsEnabled: "Sonuçları otomatik saklama açık",

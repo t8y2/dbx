@@ -3089,6 +3089,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "关闭其他结果标签",
     closeResultRunsToLeft: "关闭左侧结果标签",
     closeResultRunsToRight: "关闭右侧结果标签",
+    closeAllResultRuns: "关闭全部结果标签",
     closeResult: "关闭结果",
     autoKeepResults: "自动保留查询结果",
     autoKeepResultsEnabled: "已开启自动保留结果",

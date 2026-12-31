@@ -2860,6 +2860,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Закрыть другие вкладки результатов",
     closeResultRunsToLeft: "Закрыть вкладки результатов слева",
     closeResultRunsToRight: "Закрыть вкладки результатов справа",
+    closeAllResultRuns: "Закрыть все вкладки результатов",
     closeResult: "Закрыть результат",
     autoKeepResults: "Автосохранение результатов запросов",
     autoKeepResultsEnabled: "Автосохранение результатов включено",

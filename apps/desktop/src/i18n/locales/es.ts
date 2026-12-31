@@ -2946,6 +2946,7 @@ export default withEnglishFallback({
     closeOtherResultRuns: "Cerrar otras pestañas de resultado",
     closeResultRunsToLeft: "Cerrar pestañas de resultado a la izquierda",
     closeResultRunsToRight: "Cerrar pestañas de resultado a la derecha",
+    closeAllResultRuns: "Cerrar todas las pestañas de resultado",
     closeResult: "Cerrar resultado",
     autoKeepResults: "Conservar resultados automáticamente",
     autoKeepResultsEnabled: "Conservación automática activada",

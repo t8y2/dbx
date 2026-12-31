@@ -161,13 +161,11 @@ impl EsClient {
         client_cert_path: Option<&str>,
         client_key_path: Option<&str>,
     ) -> Result<Self, String> {
-        let kibana_base_path = elasticsearch_kibana_base_path(external_config);
-        let transport_mode = if kibana_base_path.is_some() {
-            ElasticsearchTransportMode::KibanaProxy
-        } else {
-            ElasticsearchTransportMode::Direct
+        let (transport_mode, base_path) = match elasticsearch_kibana_base_path(external_config) {
+            Some(path) => (ElasticsearchTransportMode::KibanaProxy, path),
+            None => (ElasticsearchTransportMode::Direct, elasticsearch_direct_path_prefix(url_params)?),
         };
-        let base_url = format!("{}{}", url.trim_end_matches('/'), kibana_base_path.as_deref().unwrap_or(""));
+        let base_url = format!("{}{base_path}", url.trim_end_matches('/'));
         let connectivity_check_path = elasticsearch_connectivity_check_path(external_config);
         let connectivity_check_disabled = elasticsearch_connectivity_check_disabled(external_config);
         let index_grouping = elasticsearch_index_grouping(external_config);
@@ -288,6 +286,30 @@ impl Clone for EsClient {
             sql_endpoint_uses_put: Arc::clone(&self.sql_endpoint_uses_put),
         }
     }
+}
+
+fn elasticsearch_direct_path_prefix(url_params: Option<&str>) -> Result<String, String> {
+    let query = url_params.unwrap_or("").trim().trim_start_matches('?');
+    let Some(value) = elasticsearch_parameter_value(query, "pathPrefix") else {
+        return Ok(String::new());
+    };
+    // 连通性检查可能只允许访问某个索引，只有显式配置的代理路径才应用于全部请求。
+    let path = value.trim();
+    if path.is_empty() || path == "/" {
+        return Ok(String::new());
+    }
+    if path.contains(['?', '#', '\\']) || path.contains("//") || path.chars().any(char::is_control) {
+        return Err("Invalid Elasticsearch pathPrefix: expected a path such as /es".into());
+    }
+    let mut prefix = String::new();
+    for segment in path.trim_matches('/').split('/') {
+        if matches!(segment, "." | "..") {
+            return Err("Invalid Elasticsearch pathPrefix: relative segments are not allowed".into());
+        }
+        prefix.push('/');
+        prefix.push_str(&elasticsearch_path_segment(segment));
+    }
+    Ok(prefix)
 }
 
 fn elasticsearch_kibana_base_path(external_config: Option<&Value>) -> Option<String> {
@@ -2046,6 +2068,10 @@ fn is_elasticsearch_cat_path(path: &str) -> bool {
 
 fn elasticsearch_query_parameter(path: &str, name: &str) -> Option<String> {
     let query = path.split_once('?')?.1;
+    elasticsearch_parameter_value(query, name)
+}
+
+fn elasticsearch_parameter_value(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|part| {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
         let key = percent_decode_str(key).decode_utf8_lossy();

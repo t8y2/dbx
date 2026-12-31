@@ -29,6 +29,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 </script>
 
 <script setup lang="ts">
+import TabCloseButton from "./TabCloseButton.vue";
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
@@ -2911,9 +2912,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
               <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                 {{ page.badge > 99 ? "99+" : page.badge }}
               </span>
-              <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !page.active }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
-                <X class="h-3 w-3" />
-              </button>
+              <TabCloseButton :active="!!page.active" :label="t('common.close')" @close="closeSpecialPage(page.surface)" />
             </div>
           </CustomContextMenu>
         </div>
@@ -3094,34 +3093,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                             >
                               <Pin class="h-3 w-3 fill-current" aria-hidden="true" />
                             </button>
-                            <button
-                              v-if="!isTabBarCollapsed && !isTabActive(entry.tab) && settingsStore.editorSettings.inactiveTabDoubleClickClose"
-                              class="rounded p-0.5 shrink-0 opacity-0 hover:opacity-100 focus-visible:opacity-100 hover:bg-muted-foreground/20"
-                              :aria-label="t('contextMenu.closeTab')"
-                              :title="t('settings.inactiveTabDoubleClickClose')"
-                              @pointerdown.stop
-                              @click.stop="$event.detail === 0 && closeTab(entry.tab)"
-                              @dblclick.stop.prevent="closeTab(entry.tab)"
-                            >
-                              <X class="h-3 w-3" />
-                            </button>
-                            <button
-                              v-else-if="!isTabBarCollapsed"
-                              class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0"
-                              :class="{ invisible: !isTabActive(entry.tab) }"
-                              :aria-label="t('contextMenu.closeTab')"
-                              :title="t('contextMenu.closeTab')"
-                              @pointerdown.stop
-                              @click.stop="closeTab(entry.tab)"
-                            >
-                              <X class="h-3 w-3" />
-                            </button>
-                            <!-- The collapsed rail has no row width for the label or the trailing
-                                 close button (#12942); overlay it so a tab can be closed without
-                                 expanding the rail and switching to it first. -->
-                            <button v-else class="compact-close-tab-button" :aria-label="t('contextMenu.closeTab')" :title="t('contextMenu.closeTab')" @pointerdown.stop @click.stop="closeTab(entry.tab)">
-                              <X class="h-2.5 w-2.5" />
-                            </button>
+                            <TabCloseButton :active="isTabActive(entry.tab)" :compact="isTabBarCollapsed" :label="t('contextMenu.closeTab')" @close="closeTab(entry.tab)" />
                           </div>
                         </TooltipTrigger>
                         <TooltipContent v-if="isConnectionlessPluginTab(entry.tab)" :side="tabTooltipSide" data-plugin-title-tooltip>
@@ -3160,9 +3132,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                         >
                           <PlugZap class="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
                           <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("toolbar.pluginCenter") }}</span>
-                          <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.pluginCenterActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-plugin-center')">
-                            <X class="h-3 w-3" />
-                          </button>
+                          <TabCloseButton v-if="!isTabBarCollapsed || settingsStore.editorSettings.inactiveTabDoubleClickClose" :compact="isTabBarCollapsed" :active="!!specialPageTabs?.pluginCenterActive" :label="t('common.close')" @close="emit('close-plugin-center')" />
                         </div>
                       </TooltipTrigger>
                       <TooltipContent :side="tabTooltipSide">{{ t("toolbar.pluginCenter") }}</TooltipContent>
@@ -3188,9 +3158,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     >
                       <Settings class="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                       <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("settings.title") }}</span>
-                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.settingsActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-settings')">
-                        <X class="h-3 w-3" />
-                      </button>
+                      <TabCloseButton v-if="!isTabBarCollapsed || settingsStore.editorSettings.inactiveTabDoubleClickClose" :compact="isTabBarCollapsed" :active="!!specialPageTabs?.settingsActive" :label="t('common.close')" @close="emit('close-settings')" />
                     </div>
                   </CustomContextMenu>
                   <CustomContextMenu v-if="specialPageTabs?.driverStoreOpen" :items="getSpecialPageTabMenuItems('driverStore')" v-slot="{ onContextMenu }">
@@ -3216,9 +3184,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                         {{ (specialPageTabs?.driverUpdateCount ?? 0) > 99 ? "99+" : specialPageTabs?.driverUpdateCount }}
                       </span>
-                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.driverStoreActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">
-                        <X class="h-3 w-3" />
-                      </button>
+                      <TabCloseButton v-if="!isTabBarCollapsed || settingsStore.editorSettings.inactiveTabDoubleClickClose" :compact="isTabBarCollapsed" :active="!!specialPageTabs?.driverStoreActive" :label="t('common.close')" @close="emit('close-driver-store')" />
                     </div>
                   </CustomContextMenu>
                 </template>

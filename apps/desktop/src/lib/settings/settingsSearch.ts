@@ -394,8 +394,9 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     titleKey: "settings.tabDoubleClickAction",
     descriptionKey: "settings.tabDoubleClickActionDescription",
     targetId: "appearance",
-    keywordKeys: ["settings.tabDoubleClickActionDefault", "settings.tabDoubleClickActionClose", "settings.tabDoubleClickActionNone", "settings.inactiveTabDoubleClickClose", "contextMenu.renameTab"],
+    keywordKeys: ["settings.tabDoubleClickActionDefault", "settings.tabDoubleClickActionClose", "settings.tabDoubleClickActionNone", "contextMenu.renameTab"],
   },
+  { id: "appearance-inactive-tab-close", category: "appearance", titleKey: "settings.inactiveTabDoubleClickClose", targetId: "appearance" },
   {
     id: "appearance-tab-max-width",
     category: "appearance",

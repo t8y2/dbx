@@ -16,10 +16,10 @@ let app: App;
 const button = (label: string) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === label);
 const analyze = () => button(zh.redis.measurePageMemory)!;
 
-async function mount(names: string[], cluster = false) {
+async function mount(names: string[], cluster = false, readOnly = ref(false)) {
   const db = ref(3);
   const keys = names.map((name) => ({ key_raw: btoa(name), key_display: name }));
-  app = createApp({ render: () => h(RedisKeyGridDialog, { connectionId: "local", db: db.value, keys, cluster }) });
+  app = createApp({ render: () => h(RedisKeyGridDialog, { connectionId: "local", db: db.value, keys, cluster, readOnly: readOnly.value }) });
   app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zh } }));
   app.mount(document.createElement("div"));
   await vi.waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(Math.min(names.length, 20)));
@@ -80,6 +80,27 @@ it("does not offer per-node measurements for a cluster", async () => {
   await mount(["a"], true);
   expect(analyze()).toBeUndefined();
   expect(command).not.toHaveBeenCalled();
+});
+
+it("hides measurement in read-only mode and stops requesting keys when protection resumes", async () => {
+  const readOnly = ref(true);
+  await mount(["a", "b"], false, readOnly);
+  expect(analyze()).toBeUndefined();
+  expect(command).not.toHaveBeenCalled();
+
+  readOnly.value = false;
+  await nextTick();
+  let done!: (value: unknown) => void;
+  command.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)));
+  analyze().click();
+  expect(command).toHaveBeenCalledOnce();
+  readOnly.value = true;
+  await nextTick();
+  done({ value: 32 });
+  await nextTick();
+  expect(analyze()).toBeUndefined();
+  expect(command).toHaveBeenCalledOnce();
+  expect(document.querySelector('th[aria-sort="descending"]')).toBeNull();
 });
 
 it("keeps measurements on one page and requires a new click after paging", async () => {

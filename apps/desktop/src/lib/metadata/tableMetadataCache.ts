@@ -1,3 +1,4 @@
+import { isMysqlBaseTableType } from "@/lib/table/mysqlTableOpen";
 import { tableReads, invalidatePendingTableReads } from "@/lib/metadata/tableMetadataReads";
 import type { ColumnInfo, DatabaseType, IndexInfo, QueryTab } from "@/types/database";
 import * as api from "@/lib/backend/api";
@@ -238,7 +239,7 @@ function mysqlTableShapeLoader(request: TableMetadataRequest): TableShapeLoader 
   if (
     request.databaseType !== "mysql" ||
     request.driverProfile !== "mysql" ||
-    request.tableType !== "TABLE" ||
+    !isMysqlBaseTableType(request.tableType ?? "") ||
     !request.batchMysqlMetadata ||
     request.force ||
     request.exactIdentity ||

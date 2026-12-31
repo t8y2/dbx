@@ -9,8 +9,14 @@ export function canUseSharedMysqlPool(config: ConnectionConfig | undefined, effe
   return isNativeMysqlTableConnection(config, effectiveType) && tab?.mode === "data" && tab.autoCommit !== false && !tab.autoCommitOpenTransaction && !tab.txnSessionId;
 }
 
+// The sidebar passes on information_schema's spelling, `BASE TABLE`; other
+// openers use `TABLE`.
+export function isMysqlBaseTableType(tableType: string): boolean {
+  return /^(?:BASE )?TABLE$/i.test(tableType.trim());
+}
+
 // Only the generated, unfiltered first page is session-independent. User SQL
 // (including saved predicates) can depend on variables or an open transaction.
 export function canShareMysqlTableRead(config: ConnectionConfig | undefined, effectiveType: DatabaseType | undefined, tab: QueryTab | undefined, tableType: string, sortMode: string, where?: string, orderBy?: string): boolean {
-  return canUseSharedMysqlPool(config, effectiveType, tab) && tableType === "TABLE" && sortMode === "none" && !where && !orderBy;
+  return canUseSharedMysqlPool(config, effectiveType, tab) && isMysqlBaseTableType(tableType) && sortMode === "none" && !where && !orderBy;
 }

@@ -2915,6 +2915,23 @@ pub(crate) fn is_dameng_auto_increment_ddl(ddl: &str) -> bool {
     current_word.eq_ignore_ascii_case("auto_increment") || current_word.eq_ignore_ascii_case("autoincrement")
 }
 
+fn export_table_ddl_dialect(
+    db_type: DatabaseType,
+    metadata_pool: Option<&PoolKind>,
+    identifier_quote: Option<&str>,
+    has_functions: bool,
+) -> DatabaseType {
+    // 金仓驱动把索引和触发器附在表后。仅在 PG 模式且本次导出函数时按 PG 规则拆分。
+    if db_type != DatabaseType::Kingbase || !has_functions || identifier_quote == Some("`") {
+        return db_type;
+    }
+    let Some(PoolKind::Agent(client)) = metadata_pool else { return db_type };
+    match client.compatibility_mode().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("pg" | "postgres" | "postgresql") => DatabaseType::Postgres,
+        _ => db_type,
+    }
+}
+
 /// PostgreSQL database export: split the statements that may depend on
 /// schema-wide routines out of a relation's DDL, returning
 /// `(table, indexes, triggers)`.
@@ -6358,6 +6375,8 @@ async fn export_database_sql_core_inner_with_phases(
         // 建池失败时不预取，让写出循环的直查路径按原有方式报告错误
         Err(_) => None,
     };
+    let table_ddl_dialect =
+        export_table_ddl_dialect(db_type, metadata_prefetch_pool.as_ref(), identifier_quote, !functions.is_empty());
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
     let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
         && request.include_structure
@@ -6672,7 +6691,7 @@ async fn export_database_sql_core_inner_with_phases(
             match ddl_result {
                 Ok(ddl) => {
                     table_ddl_text = Some(ddl.clone());
-                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, db_type);
+                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, table_ddl_dialect);
                     deferred_postgres_indexes.extend(indexes);
                     deferred_postgres_triggers.extend(triggers);
                     // Defer inline foreign keys so restore never has to satisfy
@@ -9494,6 +9513,49 @@ mod tests {
         assert!(!table_ddl.contains("CREATE TRIGGER"));
         assert_eq!(triggers.len(), 1);
         assert!(triggers[0].starts_with("CREATE TRIGGER trg_work_log"));
+    }
+
+    fn kingbase_table_ddl_dialect(mode: Option<&str>, quote: Option<&str>, has_functions: bool) -> DatabaseType {
+        let client = crate::db::agent_driver::AgentDriverClient::test_stub();
+        let pool =
+            crate::db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode.map(str::to_owned));
+        let pool = PoolKind::Agent(Arc::new(pool));
+        super::export_table_ddl_dialect(DatabaseType::Kingbase, Some(&pool), quote, has_functions)
+    }
+
+    #[test]
+    fn kingbase_pg_export_defers_function_indexes_and_triggers_with_their_comments() {
+        let table = r#"CREATE TABLE "public"."orders" ("id" integer, "note" text DEFAULT ';');"#;
+        let comment = r#"COMMENT ON TABLE "public"."orders" IS 'orders; CREATE INDEX';"#;
+        let index = "CREATE UNIQUE INDEX orders_id_idx ON public.orders USING btree (public.normalize_id(id));";
+        let index_comment = r#"COMMENT ON INDEX "public"."orders_id_idx" IS 'lookup; index';"#;
+        let trigger =
+            "CREATE TRIGGER orders_audit BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION audit_orders();";
+        let ddl = [table, comment, index, index_comment, trigger].join("\n\n");
+
+        let dialect = kingbase_table_ddl_dialect(Some("pg"), Some("\""), true);
+        let (structure, indexes, triggers) = split_postgres_export_table_ddl(&ddl, dialect);
+        assert_eq!(structure, format!("{table}\n{comment}"));
+        assert_eq!(indexes, [index, index_comment]);
+        assert_eq!(triggers, [trigger]);
+    }
+
+    #[test]
+    fn kingbase_export_preserves_native_ddl_outside_pg_function_exports() {
+        for mode in [" PostgreSQL ", "POSTGRES"] {
+            assert_eq!(kingbase_table_ddl_dialect(Some(mode), Some("\""), true), DatabaseType::Postgres);
+        }
+        for (mode, quote, has_functions) in [
+            (Some("mysql"), Some("`"), true),
+            (Some("oracle"), Some("\""), true),
+            (Some("sqlserver"), Some("\""), true),
+            (None, None, true),
+            (Some("pg"), Some("`"), true),
+            (Some("pg"), Some("\""), false),
+        ] {
+            let dialect = kingbase_table_ddl_dialect(mode, quote, has_functions);
+            assert_eq!(dialect, DatabaseType::Kingbase, "{mode:?} {quote:?} {has_functions}");
+        }
     }
 
     #[test]

@@ -65,3 +65,16 @@ it.each([{ execution_error: true }, { large_value_refs: ["unresolved"] }, { serv
   expect(button).toBeNull();
   expect(grid).not.toHaveBeenCalled();
 });
+
+it("warns about the merged preview cap without truncating either source", async () => {
+  const first = item(0, { rows: Array.from({ length: 49_999 }, () => ["first"]) });
+  const second = item(1, { rows: [["last visible"], ["not loaded into the preview"]] });
+  const button = await mount([first, second]);
+  button!.click();
+  await nextTick();
+  const result: QueryResult = grid.mock.calls[0]![0].result;
+  expect(result.rows).toHaveLength(50_000);
+  expect(result.rows.at(-1)?.[1]).toBe("last visible");
+  expect(document.body.textContent).toContain(i18n.global.t("multiDbExecute.mergedTruncated", { count: 50_000 }));
+  expect(second.result.rows).toHaveLength(2);
+});

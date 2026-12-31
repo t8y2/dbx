@@ -20,7 +20,7 @@ use crate::db::ssh_prompt::{self, SshPromptAnswer, SshPromptKind, SshPromptReque
 use crate::db::ssh_tunnel::{self, SshClient, TunnelManager};
 use crate::db::transport_layer_tunnel;
 use crate::models::connection::{ConnectionConfig, DatabaseType, SshTunnelConfig, TransportLayerConfig};
-use crate::types::QueryResult;
+use crate::types::{QueryResult, RawBlobCell};
 
 const WORKER_PATH_ENV: &str = "DBX_SQLITE_WORKER_PATH";
 const DEFAULT_PERSIST_DIR: &str = "~/.cache/dbx/sqlite-worker";
@@ -172,25 +172,37 @@ pub struct SqliteWorkerSession<'a> {
 impl SqliteWorkerSession<'_> {
     pub async fn query(&mut self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult, String> {
         match self.roundtrip(WorkerOp::Query { sql: sql.to_string(), max_rows }).await? {
-            WorkerBody::Ok { columns, column_types, rows, affected_rows, truncated, .. } => Ok(QueryResult {
-                columns: columns.unwrap_or_default(),
-                column_types: column_types.unwrap_or_default(),
-                deferred_large_value_cells: Vec::new(),
-                column_sortables: vec![],
-                spatial_columns: vec![],
-                raw_key_cells: Vec::new(),
-                spatial_values: vec![],
-                rows: rows.unwrap_or_default(),
-                affected_rows: affected_rows.unwrap_or(0),
-                execution_time_ms: 0,
-                server_execute_time_us: None,
-                query_timings_ms: None,
-                truncated: truncated.unwrap_or(false),
-                session_id: None,
-                has_more: false,
-                elasticsearch_raw_body: None,
-                messages: Vec::new(),
-            }),
+            WorkerBody::Ok { columns, column_types, rows, blob_cells, affected_rows, truncated, .. } => {
+                Ok(QueryResult {
+                    columns: columns.unwrap_or_default(),
+                    column_types: column_types.unwrap_or_default(),
+                    deferred_large_value_cells: Vec::new(),
+                    column_sortables: vec![],
+                    spatial_columns: vec![],
+                    raw_key_cells: Vec::new(),
+                    raw_blob_cells: blob_cells.map(|cells| {
+                        cells
+                            .into_iter()
+                            .map(|cell| RawBlobCell {
+                                row_index: cell.row_index,
+                                column_index: cell.column_index,
+                                hex: cell.hex,
+                            })
+                            .collect()
+                    }),
+                    spatial_values: vec![],
+                    rows: rows.unwrap_or_default(),
+                    affected_rows: affected_rows.unwrap_or(0),
+                    execution_time_ms: 0,
+                    server_execute_time_us: None,
+                    query_timings_ms: None,
+                    truncated: truncated.unwrap_or(false),
+                    session_id: None,
+                    has_more: false,
+                    elasticsearch_raw_body: None,
+                    messages: Vec::new(),
+                })
+            }
             WorkerBody::Err { error } => Err(error),
         }
     }
@@ -1383,6 +1395,32 @@ mod tests {
         let mut reader = BufReader::new(oversized.as_slice());
         let error = read_jsonl_line(&mut reader).await.unwrap_err();
         assert!(error.contains("16 MiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn query_keeps_blob_locators_and_old_worker_payloads_report_none() {
+        async fn scripted_query(response: &str) -> QueryResult {
+            let (client_stream, mut worker_stream) = tokio::io::duplex(64 * 1024);
+            worker_stream.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+            SqliteWorkerClient::from_test_stream(client_stream).query("SELECT bin FROM t", None).await.unwrap()
+        }
+        let old_worker_json = r#"{"id":1,"columns":["bin"],"rows":[["0x00"]],"affected_rows":0,"truncated":false}"#;
+        let blob_free_json =
+            r#"{"id":1,"columns":["bin"],"rows":[["0x00"]],"blob_cells":[],"affected_rows":0,"truncated":false}"#;
+        let located_json = r#"{"id":1,"columns":["bin"],"rows":[["0x00ab"],["0x"]],"blob_cells":[{"row_index":0,"column_index":0,"hex":"00ab"},{"row_index":1,"column_index":0,"hex":null}],"affected_rows":0,"truncated":false}"#;
+
+        let old_worker = scripted_query(old_worker_json).await;
+        assert_eq!(old_worker.rows, vec![vec![serde_json::json!("0x00")]]);
+        assert_eq!(old_worker.raw_blob_cells, None);
+        assert_eq!(scripted_query(blob_free_json).await.raw_blob_cells, Some(Vec::new()));
+        let located = scripted_query(located_json).await;
+        assert_eq!(
+            located.raw_blob_cells,
+            Some(vec![
+                RawBlobCell { row_index: 0, column_index: 0, hex: Some("00ab".into()) },
+                RawBlobCell { row_index: 1, column_index: 0, hex: None },
+            ])
+        );
     }
 
     #[test]

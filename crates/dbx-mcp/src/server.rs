@@ -555,7 +555,9 @@ pub struct OpenSessionRequest {
     #[schemars(extend("type" = "string"))]
     pub database: Option<String>,
     #[serde(default)]
-    #[schemars(description = "Eagerly reserve one native MySQL connection for explicit transaction tools")]
+    #[schemars(
+        description = "Eagerly reserve one native MySQL or SQL Server connection for explicit transaction tools"
+    )]
     pub enable_transactions: bool,
 }
 
@@ -3273,11 +3275,11 @@ impl DbxMcpServer {
             max_rows: request.max_rows,
             timeout_secs: request.timeout_secs,
         };
-        self.execute_query_impl(request, true).await
+        Box::pin(self.execute_query_impl(request, true)).await
     }
 
     async fn execute_query(&self, Parameters(request): Parameters<ExecuteQueryRequest>) -> CallToolResult {
-        self.execute_query_impl(request, false).await
+        Box::pin(self.execute_query_impl(request, false)).await
     }
 
     async fn initial_cursor_page(
@@ -3357,8 +3359,40 @@ impl DbxMcpServer {
                 format!("Cursor \"{cursor_id}\" is outside the active MCP schema scope."),
             );
         }
+        let requested_session_id = request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        if let Some(req_sid) = requested_session_id {
+            if owner.session_id.as_deref() != Some(req_sid) {
+                return tool_error(
+                    "CURSOR_SESSION_MISMATCH",
+                    format!("Cursor \"{cursor_id}\" is not bound to session \"{req_sid}\"."),
+                );
+            }
+        }
+        let cursor_session = if let Some(owner_sid) = owner.session_id.as_deref() {
+            let (session, expired) = self.sessions.resolve(owner_sid).await.into_parts();
+            self.close_backend_sessions_best_effort(expired).await;
+            let session_valid = session.as_ref().is_some_and(|session| {
+                session.connection_id == connection.id && session_bound_database(session) == owner.database
+            });
+            if !session_valid {
+                self.cursors.invalidate(&cursor_id, true).await;
+                return tool_error(
+                    "CURSOR_EXPIRED",
+                    format!("Cursor \"{cursor_id}\" expired because session \"{owner_sid}\" is no longer active."),
+                );
+            }
+            session
+        } else {
+            None
+        };
+
+        // The cursor is bound to the verified catalog. Only the session checked
+        // above can also establish its original selector as an exact match.
+        let matches_cursor_database = |database: &str| {
+            owner.database == database || cursor_session.as_ref().is_some_and(|session| session.database == database)
+        };
         if let Some(scoped_db) = self.scope.database.as_deref() {
-            if owner.database != scoped_db {
+            if !matches_cursor_database(scoped_db) {
                 return tool_error(
                     "DATABASE_OUT_OF_SCOPE",
                     format!(
@@ -3372,7 +3406,7 @@ impl DbxMcpServer {
                 Ok(database) => database,
                 Err(error) => return error,
             };
-            if resolved_database != owner.database {
+            if !matches_cursor_database(&resolved_database) {
                 return tool_error(
                     "CURSOR_DATABASE_MISMATCH",
                     format!(
@@ -3394,12 +3428,10 @@ impl DbxMcpServer {
         {
             return error;
         }
-        let policy = effective_policy_for_database_with_groups(
-            &resolved.policy,
-            &resolved.group_ids,
-            connection,
-            &owner.database,
-        );
+        let (_, policy) = match session_database_policy(&resolved, cursor_session.as_ref(), &owner.database) {
+            Ok(binding) => binding,
+            Err(error) => return error,
+        };
         if owner.was_read_only_sql {
             if let Err(error) =
                 validate_sql_policy(connection, &policy, &owner.database, &owner.sql, owner.allow_database_switch)
@@ -3407,30 +3439,6 @@ impl DbxMcpServer {
                 return error;
             }
         }
-        let requested_session_id = request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
-        if let Some(req_sid) = requested_session_id {
-            if owner.session_id.as_deref() != Some(req_sid) {
-                return tool_error(
-                    "CURSOR_SESSION_MISMATCH",
-                    format!("Cursor \"{cursor_id}\" is not bound to session \"{req_sid}\"."),
-                );
-            }
-        }
-        if let Some(owner_sid) = owner.session_id.as_deref() {
-            let (session, expired) = self.sessions.resolve(owner_sid).await.into_parts();
-            self.close_backend_sessions_best_effort(expired).await;
-            let session_valid = session
-                .as_ref()
-                .is_some_and(|session| session.connection_id == connection.id && session.database == owner.database);
-            if !session_valid {
-                self.cursors.invalidate(&cursor_id, true).await;
-                return tool_error(
-                    "CURSOR_EXPIRED",
-                    format!("Cursor \"{cursor_id}\" expired because session \"{owner_sid}\" is no longer active."),
-                );
-            }
-        }
-
         let (page_size, max_rows_clamped_to) =
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
         let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
@@ -3614,7 +3622,14 @@ impl DbxMcpServer {
                 let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
                 self.close_backend_sessions_best_effort(expired).await;
                 match session {
-                    Some(session) if session.connection_id == connection.id => Some(session),
+                    Some(session) if session.connection_id == connection.id => {
+                        if session.transaction_owner.as_ref().is_some_and(|owner| {
+                            !transaction_connection_supported(connection) || owner.database_type != connection.db_type
+                        }) {
+                            return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+                        }
+                        Some(session)
+                    }
                     Some(_) => {
                         return tool_error(
                             "SESSION_CONNECTION_MISMATCH",
@@ -3637,19 +3652,15 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let policy =
-            effective_policy_for_database_with_groups(&resolved.policy, &resolved.group_ids, connection, &database);
         if let Some(session) = &session {
-            if session.database != database {
-                return tool_error(
-                    "SESSION_DATABASE_MISMATCH",
-                    format!(
-                        "Session \"{}\" is bound to database \"{}\", not \"{database}\".",
-                        session.id, session.database
-                    ),
-                );
+            if let Err(error) = validate_session_database(session, &database) {
+                return error;
             }
         }
+        let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
+            Ok(binding) => binding,
+            Err(error) => return error,
+        };
         if connection.db_type == DatabaseType::MongoDb {
             // MongoDB shell commands always return at most 100 rows; surface a
             // clamp signal when the caller explicitly requested outside 1..=100,
@@ -3819,7 +3830,7 @@ impl DbxMcpServer {
             auth_generation: self.authenticated_generation,
         };
         if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
-            if let Err(error) = validate_transaction_sql_shape(&sql) {
+            if let Err(error) = validate_transaction_statement(&sql, connection.db_type, None) {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
             if let Some(reason) =
@@ -3850,32 +3861,31 @@ impl DbxMcpServer {
                 Err(error) => return error,
             };
             if !transaction_connection_supported(&refreshed.connection)
+                || refreshed.connection.db_type != owner.database_type
                 || refreshed.connection.id != session.connection_id
             {
-                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native MySQL connection changed.");
+                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
             }
             if let Err(error) =
-                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &session.database, &sql)
+                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &database, &sql)
             {
                 return error;
             }
             if let Err(error) =
-                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &session.database, &sql)
+                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &database, &sql)
             {
                 return error;
             }
-            let refreshed_policy = effective_policy_for_database_with_groups(
-                &refreshed.policy,
-                &refreshed.group_ids,
-                &refreshed.connection,
-                &session.database,
-            );
+            let (_, refreshed_policy) = match session_database_policy(&refreshed, Some(session), &database) {
+                Ok(binding) => binding,
+                Err(error) => return error,
+            };
             let refreshed_permissions = match self
                 .queued_sql_permissions(
                     &refreshed.connection,
                     &policy,
                     refreshed_policy,
-                    &session.database,
+                    &database,
                     &sql,
                     approval_token.as_deref(),
                 )
@@ -3884,7 +3894,7 @@ impl DbxMcpServer {
                 Ok(permissions) => permissions,
                 Err(error) => return error,
             };
-            if let Err(error) = validate_transaction_sql_shape(&sql) {
+            if let Err(error) = validate_transaction_statement(&sql, connection.db_type, Some(owner.status().state)) {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
             if let Some(reason) = confirmed_batch_sql_block_reason(
@@ -3904,7 +3914,7 @@ impl DbxMcpServer {
                 .map(Duration::from_secs);
             let query = lease.query_with_timeout(sql, Some(page_size), transaction_timeout);
             let execution = self.cursors.read_budget().scope(query).await;
-            self.notify_desktop_metadata_changed(&refreshed.connection, &session.database, &history_sql).await;
+            self.notify_desktop_metadata_changed(&refreshed.connection, &database, &history_sql).await;
             return match execution {
                 Ok(mut execution) => {
                     let affected_rows = execution.result.affected_rows as i64;
@@ -3930,7 +3940,7 @@ impl DbxMcpServer {
                     self.save_mcp_sql_history(
                         tool_name,
                         &refreshed.connection,
-                        &session.database,
+                        &database,
                         &history_sql,
                         started_at,
                         true,
@@ -3944,7 +3954,7 @@ impl DbxMcpServer {
                     self.save_mcp_sql_history(
                         tool_name,
                         &refreshed.connection,
-                        &session.database,
+                        &database,
                         &history_sql,
                         started_at,
                         false,
@@ -4097,7 +4107,14 @@ impl DbxMcpServer {
                 let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
                 self.close_backend_sessions_best_effort(expired).await;
                 match session {
-                    Some(session) if session.connection_id == connection.id => Some(session),
+                    Some(session) if session.connection_id == connection.id => {
+                        if session.transaction_owner.as_ref().is_some_and(|owner| {
+                            !transaction_connection_supported(connection) || owner.database_type != connection.db_type
+                        }) {
+                            return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+                        }
+                        Some(session)
+                    }
                     Some(_) => {
                         return tool_error(
                             "SESSION_CONNECTION_MISMATCH",
@@ -4121,14 +4138,8 @@ impl DbxMcpServer {
             Err(error) => return error,
         };
         if let Some(session) = &session {
-            if session.database != database {
-                return tool_error(
-                    "SESSION_DATABASE_MISMATCH",
-                    format!(
-                        "Session \"{}\" is bound to database \"{}\", not \"{database}\".",
-                        session.id, session.database
-                    ),
-                );
+            if let Err(error) = validate_session_database(session, &database) {
+                return error;
             }
         }
         // Resolve the target and session before accessing any file. Read exactly
@@ -4154,8 +4165,10 @@ impl DbxMcpServer {
         // A pinned session makes USE/SET CATALOG meaningful, so database
         // switching is allowed — unless a hard database scope is configured.
         let allow_database_switch = session.is_some() && self.scope.database.is_none();
-        let policy =
-            effective_policy_for_database_with_groups(&resolved.policy, &resolved.group_ids, connection, &database);
+        let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
+            Ok(binding) => binding,
+            Err(error) => return error,
+        };
         if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, sql) {
             return error;
         }
@@ -4281,7 +4294,7 @@ impl DbxMcpServer {
                 );
             }
             for statement in &execution_plan.statements {
-                if let Err(error) = validate_transaction_sql_shape(statement) {
+                if let Err(error) = validate_transaction_statement(statement, connection.db_type, None) {
                     return tool_error("TRANSACTION_SQL_BLOCKED", error);
                 }
             }
@@ -4304,32 +4317,31 @@ impl DbxMcpServer {
                 Err(error) => return error,
             };
             if !transaction_connection_supported(&refreshed.connection)
+                || refreshed.connection.db_type != owner.database_type
                 || refreshed.connection.id != session.connection_id
             {
-                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native MySQL connection changed.");
+                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
             }
             if let Err(error) =
-                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &session.database, sql)
+                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &database, sql)
             {
                 return error;
             }
             if let Err(error) =
-                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &session.database, sql)
+                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &database, sql)
             {
                 return error;
             }
-            let refreshed_policy = effective_policy_for_database_with_groups(
-                &refreshed.policy,
-                &refreshed.group_ids,
-                &refreshed.connection,
-                &session.database,
-            );
+            let (_, refreshed_policy) = match session_database_policy(&refreshed, Some(session), &database) {
+                Ok(binding) => binding,
+                Err(error) => return error,
+            };
             let refreshed_permissions = match self
                 .queued_sql_permissions(
                     &refreshed.connection,
                     &policy,
                     refreshed_policy,
-                    &session.database,
+                    &database,
                     sql,
                     approval_token.as_deref(),
                 )
@@ -4346,7 +4358,9 @@ impl DbxMcpServer {
                 return tool_error("SQL_BLOCKED", message);
             }
             for statement in &execution_plan.statements {
-                if let Err(error) = validate_transaction_sql_shape(statement) {
+                if let Err(error) =
+                    validate_transaction_statement(statement, connection.db_type, Some(owner.status().state))
+                {
                     return tool_error("TRANSACTION_SQL_BLOCKED", error);
                 }
             }
@@ -4365,7 +4379,7 @@ impl DbxMcpServer {
                     transaction_timeout,
                 )
                 .await;
-            self.notify_desktop_metadata_changed(&refreshed.connection, &session.database, sql).await;
+            self.notify_desktop_metadata_changed(&refreshed.connection, &database, sql).await;
             let mut results = Vec::with_capacity(executions.len());
             let mut failures = Vec::new();
             for (index, execution) in executions.into_iter().enumerate() {
@@ -4393,11 +4407,18 @@ impl DbxMcpServer {
                     }
                 }
             }
-            let status = owner.status();
+            // The batch has released its lease. A queued operation may already
+            // have changed the owner while the metadata notification was sent.
+            let status = results
+                .last()
+                .and_then(|last| {
+                    last.transaction_state.map(|state| TransactionStatus { state, outcome: last.transaction_outcome })
+                })
+                .unwrap_or_else(|| owner.status());
             self.save_mcp_sql_history(
                 "dbx_execute_batch",
                 &refreshed.connection,
-                &session.database,
+                &database,
                 sql,
                 started_at,
                 failures.is_empty(),
@@ -4553,7 +4574,7 @@ impl DbxMcpServer {
         if request.enable_transactions && !transaction_connection_supported(connection) {
             return tool_error(
                 "TRANSACTION_UNSUPPORTED",
-                "Fixed-session transactions require a native local MySQL connection without an external driver profile.",
+                "Fixed-session transactions require a native local MySQL or SQL Server connection without an external driver profile.",
             );
         }
         let (session, expired) = if request.enable_transactions {
@@ -4574,6 +4595,10 @@ impl DbxMcpServer {
                 Ok(Err(error)) => return backend_tool_error("TRANSACTION_UNSUPPORTED", error),
                 Err(_) => return tool_error("SESSION_OPEN_ERROR", "Transaction session open worker stopped."),
             };
+            let database = owner.verified_database.clone().unwrap_or(database);
+            if let Err(error) = ensure_database_in_scope(&resolved.database_scope, &database) {
+                return error;
+            }
             let session = match self.sessions.promote_opening(&session.id, owner).await {
                 Ok(session) => session,
                 Err(error) => return tool_error("SESSION_OPEN_ERROR", error),
@@ -4598,7 +4623,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_begin_transaction",
-        description = "Begin a transaction on a transaction-enabled native MySQL session",
+        description = "Begin a transaction on a transaction-enabled native MySQL or SQL Server session",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn begin_transaction_tool(
@@ -4642,7 +4667,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_commit_transaction",
-        description = "Commit the active transaction; committed is reported only after MySQL acknowledges COMMIT",
+        description = "Commit the active transaction; committed is reported only after the database acknowledges COMMIT",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn commit_transaction_tool(
@@ -6378,19 +6403,15 @@ impl DbxMcpServer {
                 connection_name: None,
             })
             .await?;
-        if !transaction_connection_supported(&resolved.connection) {
+        if !transaction_connection_supported(&resolved.connection)
+            || session.transaction_owner.as_ref().is_none_or(|owner| owner.database_type != resolved.connection.db_type)
+        {
             return Err(tool_error(
                 "TRANSACTION_UNSUPPORTED",
-                "The session connection is no longer a native MySQL connection.",
+                "The session connection is no longer the bound native connection.",
             ));
         }
-        ensure_database_in_scope(&resolved.database_scope, &session.database)?;
-        let policy = effective_policy_for_database_with_groups(
-            &resolved.policy,
-            &resolved.group_ids,
-            &resolved.connection,
-            &session.database,
-        );
+        let (database, policy) = session_database_policy(&resolved, Some(session), &session.database)?;
         if policy.read_only {
             return Err(tool_error(
                 "MCP_READ_ONLY",
@@ -6403,7 +6424,7 @@ impl DbxMcpServer {
                 format!("Connection \"{}\" is read-only; {operation} is blocked.", resolved.connection.name),
             ));
         }
-        if is_production_database(&resolved.connection, &session.database) {
+        if is_production_database(&resolved.connection, &database) {
             return Err(tool_error(
                 "PRODUCTION_WRITE_BLOCKED",
                 format!("{operation} is not allowed against a production database."),
@@ -8046,6 +8067,7 @@ fn empty_query_result() -> dbx_core::db::QueryResult {
         column_sortables: Vec::new(),
         spatial_columns: Vec::new(),
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: Vec::new(),
         rows: Vec::new(),
         affected_rows: 0,
@@ -8499,6 +8521,51 @@ fn effective_policy_for_database(
     effective_policy_for_database_with_groups(policy, &[], connection, database)
 }
 
+fn session_bound_database(session: &McpSession) -> &str {
+    session.transaction_owner.as_ref().and_then(|owner| owner.verified_database.as_deref()).unwrap_or(&session.database)
+}
+
+// Check the caller's selector before loading any batch input. A client may
+// repeat the login selector or the canonical name returned by open_session.
+#[allow(clippy::result_large_err)]
+fn validate_session_database(session: &McpSession, requested: &str) -> Result<(), CallToolResult> {
+    let bound = session_bound_database(session);
+    if requested != session.database && requested != bound {
+        return Err(tool_error(
+            "SESSION_DATABASE_MISMATCH",
+            format!("Session \"{}\" is bound to database \"{bound}\", not \"{requested}\".", session.id),
+        ));
+    }
+    Ok(())
+}
+
+/// A verified SQL Server catalog can differ from the selector (case or
+/// login default). Recheck both names on every use, including queued work.
+/// Neither spelling may grant permissions denied by the other.
+#[allow(clippy::result_large_err)]
+fn session_database_policy(
+    resolved: &ResolvedConnection,
+    session: Option<&McpSession>,
+    requested: &str,
+) -> Result<(String, McpGlobalPolicy), CallToolResult> {
+    let effective = |database: &str| {
+        effective_policy_for_database_with_groups(&resolved.policy, &resolved.group_ids, &resolved.connection, database)
+    };
+    let Some(session) = session else {
+        return Ok((requested.to_owned(), effective(requested)));
+    };
+    let bound = session_bound_database(session);
+    ensure_database_in_scope(&resolved.database_scope, bound)?;
+    let mut policy = effective(bound);
+    if session.database != bound {
+        ensure_database_in_scope(&resolved.database_scope, &session.database)?;
+        let original = effective(&session.database);
+        policy.read_only |= original.read_only || is_production_database(&resolved.connection, &session.database);
+        policy.allow_dangerous_sql &= original.allow_dangerous_sql && !policy.read_only;
+    }
+    Ok((bound.to_owned(), policy))
+}
+
 fn effective_policy_for_database_with_groups(
     policy: &McpGlobalPolicy,
     group_ids: &[String],
@@ -8552,7 +8619,7 @@ fn mcp_permissions(
 }
 
 fn transaction_connection_supported(connection: &dbx_core::models::connection::ConnectionConfig) -> bool {
-    crate::backend::native_mysql_transaction_connection(connection)
+    crate::backend::native_transaction_connection(connection)
 }
 
 /// Read the DBX_MCP_CONFIRMED_WRITE_SQL env var (set by the CLI agent when the
@@ -8595,6 +8662,18 @@ fn confirmed_batch_sql_block_reason(
          Attempted: {}",
         confirmed, sql
     ))
+}
+
+fn validate_transaction_statement(
+    sql: &str,
+    database_type: DatabaseType,
+    state: Option<crate::transaction::TransactionState>,
+) -> Result<(), String> {
+    match database_type {
+        DatabaseType::Mysql => validate_transaction_sql_shape(sql),
+        DatabaseType::SqlServer => crate::transaction::validate_sqlserver_statement(sql, state),
+        _ => Err("Unsupported transaction session type.".to_string()),
+    }
 }
 
 fn validate_transaction_sql_shape(sql: &str) -> Result<(), String> {
@@ -9809,6 +9888,8 @@ mod tests {
     }
 
     struct FakeTransactionIo {
+        database_type: DatabaseType,
+        verified_database: Option<String>,
         in_transaction: bool,
         executed_sql: Arc<std::sync::Mutex<Vec<String>>>,
         block_next_sql: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
@@ -9817,6 +9898,14 @@ mod tests {
 
     #[async_trait]
     impl crate::transaction::TransactionIo for FakeTransactionIo {
+        fn database_type(&self) -> DatabaseType {
+            self.database_type
+        }
+
+        fn verified_database(&self) -> Option<&str> {
+            self.verified_database.as_deref()
+        }
+
         async fn execute(
             &mut self,
             sql: &str,
@@ -9828,7 +9917,7 @@ mod tests {
                 block.notified().await;
             }
             match sql {
-                "START TRANSACTION" => self.in_transaction = true,
+                "START TRANSACTION" | "BEGIN TRANSACTION" => self.in_transaction = true,
                 "COMMIT" | "ROLLBACK" => self.in_transaction = false,
                 _ => {}
             }
@@ -9840,6 +9929,7 @@ mod tests {
                     column_sortables: Vec::new(),
                     spatial_columns: Vec::new(),
                     raw_key_cells: Vec::new(),
+                    raw_blob_cells: None,
                     spatial_values: Vec::new(),
                     rows: Vec::new(),
                     affected_rows: 0,
@@ -9929,9 +10019,11 @@ mod tests {
         transaction_block_next_sql: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
         transaction_owner_disconnects: Arc<AtomicUsize>,
         transaction_owner_budget: Arc<tokio::sync::Semaphore>,
+        metadata_notification: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         transaction_open_before: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         transaction_open_after_owner: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         transaction_open_error: Option<String>,
+        transaction_database: Option<String>,
         policy_override: std::sync::Mutex<Option<McpGlobalPolicy>>,
         salesforce_identity: Option<SalesforceCurrentUser>,
         approved_sql: std::sync::Mutex<Vec<String>>,
@@ -9987,9 +10079,11 @@ mod tests {
                 transaction_block_next_sql: Arc::new(std::sync::Mutex::new(None)),
                 transaction_owner_disconnects: Arc::new(AtomicUsize::new(0)),
                 transaction_owner_budget: Arc::new(tokio::sync::Semaphore::new(32)),
+                metadata_notification: None,
                 transaction_open_before: None,
                 transaction_open_after_owner: None,
                 transaction_open_error: None,
+                transaction_database: None,
                 policy_override: std::sync::Mutex::new(None),
                 salesforce_identity: None,
                 approved_sql: std::sync::Mutex::new(Vec::new()),
@@ -10376,6 +10470,13 @@ mod tests {
 
     #[async_trait]
     impl DbxBackend for FakeBackend {
+        async fn notify_metadata_changed(&self, _connection_id: &str, _database: &str, _sql: &str) {
+            if let Some((entered, release)) = &self.metadata_notification {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
+
         async fn load_connection_group_details(
             &self,
         ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
@@ -10557,6 +10658,8 @@ mod tests {
                 .map_err(|_| "Too many open transaction-enabled MCP sessions (max 32).".to_string())?;
             let owner = crate::transaction::TransactionOwner::spawn_with_resource_permit(
                 FakeTransactionIo {
+                    database_type: _connection.db_type,
+                    verified_database: self.transaction_database.clone(),
                     in_transaction: false,
                     executed_sql: self.transaction_owner_sql.clone(),
                     block_next_sql: self.transaction_block_next_sql.clone(),
@@ -10821,6 +10924,7 @@ mod tests {
                     column_sortables: vec![],
                     spatial_columns: vec![],
                     raw_key_cells: Vec::new(),
+                    raw_blob_cells: None,
                     spatial_values: vec![],
                     rows: vec![],
                     affected_rows: 0,
@@ -15112,6 +15216,258 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlserver_transaction_binding_checks_the_verified_catalog_after_login() {
+        for configured in ["", "app"] {
+            let mut sqlserver = connection("sqlserver", "sqlserver", "sqlserver", configured);
+            sqlserver.production_databases = vec!["App".into()];
+            let backend = Arc::new(FakeBackend {
+                connections: vec![sqlserver],
+                policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+                transaction_database: Some("App".into()),
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+            let opened = server
+                .open_session(Parameters(OpenSessionRequest {
+                    selector: selector("sqlserver"),
+                    database: None,
+                    enable_transactions: true,
+                }))
+                .await;
+            assert!(result_text(&opened).contains("database: App"), "{}", result_text(&opened));
+            let session_id = opened_session_id(&opened);
+            let result = server
+                .begin_transaction(Parameters(TransactionSessionRequest { session_id: session_id.clone() }))
+                .await;
+            assert!(result.is_error.unwrap_or(false), "{}", result_text(&result));
+            assert!(backend.transaction_owner_sql.lock().unwrap().is_empty());
+            server.close_session(Parameters(CloseSessionRequest { session_id })).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlserver_cursor_uses_verified_catalog_and_accepts_the_login_selector() {
+        check_sqlserver_cursor_selector(None, Some("app")).await;
+        check_sqlserver_cursor_selector(None, Some("App")).await;
+    }
+
+    #[tokio::test]
+    async fn sqlserver_scoped_cursor_accepts_the_login_selector_with_or_without_a_database_argument() {
+        check_sqlserver_cursor_selector(Some("app"), None).await;
+        check_sqlserver_cursor_selector(Some("app"), Some("app")).await;
+    }
+
+    async fn check_sqlserver_cursor_selector(scoped: Option<&str>, requested: Option<&str>) {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("sqlserver", "sqlserver", "sqlserver", "app")],
+            transaction_database: Some("App".into()),
+            ..Default::default()
+        });
+        let scope = McpScope { database: scoped.map(str::to_owned), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend, scope, false);
+        let opened = server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                enable_transactions: true,
+            }))
+            .await;
+        let session_id = opened_session_id(&opened);
+        let owner = CursorOwnerContext {
+            connection_id: "sqlserver".into(),
+            database: "App".into(),
+            tool_name: "dbx_execute_query".into(),
+            session_id: Some(session_id.clone()),
+            schema: None,
+            sql: "SELECT id FROM items".into(),
+            allow_database_switch: scoped.is_none(),
+            was_read_only_sql: true,
+            auth_generation: None,
+        };
+        let mut result = empty_query_result();
+        result.columns = vec!["id".into()];
+        result.column_types = vec!["integer".into()];
+        result.rows = vec![vec![json!(1)], vec![json!(2)]];
+        let cursor = server.initial_cursor_page(owner, result, 1).await.unwrap().next_cursor.unwrap();
+        let request = |database: Option<&str>| {
+            Parameters(ExecuteQueryRequest {
+                selector: selector("sqlserver"),
+                database: database.map(str::to_owned),
+                sql: None,
+                cursor: Some(cursor.clone()),
+                session_id: Some(session_id.clone()),
+                max_rows: Some(1),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                timeout_secs: None,
+            })
+        };
+        // A third spelling is neither the verified catalog nor the original selector.
+        let mut other_scope = server.clone();
+        other_scope.scope.database = Some("APP".into());
+        let denied = other_scope.execute_query(request(None)).await;
+        assert!(result_text(&denied).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&denied));
+        let wrong = server.execute_query(request(Some("other"))).await;
+        let expected = if scoped.is_some() { "DATABASE_OUT_OF_SCOPE" } else { "CURSOR_DATABASE_MISMATCH" };
+        assert!(result_text(&wrong).contains(expected), "{}", result_text(&wrong));
+        if scoped.is_some() {
+            // An explicit argument must still match the configured scope, as on page one.
+            let outside = server.execute_query(request(Some("App"))).await;
+            assert!(result_text(&outside).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&outside));
+        }
+        let next = server.execute_query(request(requested)).await;
+        assert!(!next.is_error.unwrap_or(false), "{}", result_text(&next));
+        server.close_session(Parameters(CloseSessionRequest { session_id })).await;
+    }
+
+    #[tokio::test]
+    async fn sqlserver_batch_reports_its_own_state_when_rollback_follows_the_last_statement() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("sqlserver", "sqlserver", "sqlserver", "app")],
+            policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+            metadata_notification: Some((entered.clone(), release.clone())),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+        let opened = server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                enable_transactions: true,
+            }))
+            .await;
+        let session_id = opened_session_id(&opened);
+        let transaction = || Parameters(TransactionSessionRequest { session_id: session_id.clone() });
+        let begun = server.begin_transaction(transaction()).await;
+        assert!(!begun.is_error.unwrap_or(false), "{}", result_text(&begun));
+        let request = serde_json::from_value(json!({
+            "connection_id": "sqlserver", "session_id": session_id,
+            "sql": "ALTER TABLE dbo.test_table ADD test_col INT NULL"
+        }))
+        .unwrap();
+        let batch = server.execute_batch(Parameters(request));
+        let rollback = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.unwrap();
+            let rolled_back = server.rollback_transaction(transaction()).await;
+            release.notify_one();
+            assert_eq!(rolled_back.structured_content.as_ref().unwrap()["transaction_outcome"], "rolled_back");
+        };
+        let (response, ()) = tokio::join!(batch, rollback);
+        let result = response.structured_content.as_ref().unwrap();
+        assert_eq!(result["transaction_state"], "active");
+        assert_eq!(result["results"][0]["transaction_state"], "active");
+        assert!(result["transaction_outcome"].is_null());
+        server.close_session(Parameters(CloseSessionRequest { session_id })).await;
+    }
+
+    #[tokio::test]
+    async fn sqlserver_rejects_ambiguous_statements_before_io_even_when_read_only() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("sqlserver", "sqlserver", "sqlserver", "app")],
+            policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let opened = server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                enable_transactions: true,
+            }))
+            .await;
+        let session_id = opened_session_id(&opened);
+        let query = |sql: &str| {
+            Parameters(ExecuteQueryRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                sql: Some(sql.to_owned()),
+                cursor: None,
+                session_id: Some(session_id.clone()),
+                max_rows: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                timeout_secs: None,
+            })
+        };
+        let allowed = server.execute_query(query("SELECT 1 AS result")).await;
+        assert!(!allowed.is_error.unwrap_or(false), "{}", result_text(&allowed));
+        for sql in ["SELECT 1 SHUTDOWN", "SELECT 1 CHECKPOINT", "SELECT 1 RECONFIGURE", r#"SELECT 1 FETCH "c""#] {
+            let result = server.execute_query(query(sql)).await;
+            assert!(result.is_error.unwrap_or(false), "{sql}");
+            let batch_request = serde_json::from_value(json!({
+                "connection_id": "sqlserver", "sql": sql, "session_id": session_id
+            }))
+            .unwrap();
+            let batch = server.execute_batch(Parameters(batch_request)).await;
+            assert!(batch.is_error.unwrap_or(false), "{sql}");
+        }
+        assert_eq!(*backend.transaction_owner_sql.lock().unwrap(), ["SELECT 1 AS result"]);
+        server.close_session(Parameters(CloseSessionRequest { session_id })).await;
+    }
+
+    #[tokio::test]
+    async fn sqlserver_transaction_session_keeps_ddl_and_inspection_on_one_owner() {
+        let policy = McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() };
+        let mut sqlserver = connection("sqlserver", "sqlserver", "sqlserver", "app");
+        sqlserver.driver_profile = Some("sqlserver-jtds".into());
+        assert!(!transaction_connection_supported(&sqlserver));
+        sqlserver.driver_profile = Some("sqlserver".into());
+        let backend = Arc::new(FakeBackend { connections: vec![sqlserver], policy, ..Default::default() });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let opened = server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                enable_transactions: true,
+            }))
+            .await;
+        let session_id = opened_session_id(&opened);
+        let request = |sql: &str| {
+            Parameters(ExecuteQueryRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                sql: Some(sql.to_owned()),
+                cursor: None,
+                session_id: Some(session_id.clone()),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            })
+        };
+        let transaction = || Parameters(TransactionSessionRequest { session_id: session_id.clone() });
+        let alter = "ALTER TABLE dbo.test_table ADD test_col INT NULL";
+        let inspect = "SELECT name, max_length FROM sys.columns WHERE object_id = OBJECT_ID('dbo.test_table')";
+        let state = "SELECT @@SPID, @@TRANCOUNT, XACT_STATE()";
+        let blocked = server.execute_query(request(alter)).await;
+        assert!(result_text(&blocked).contains("TRANSACTION_SQL_BLOCKED"), "{}", result_text(&blocked));
+        let begun = server.begin_transaction(transaction()).await;
+        assert!(!begun.is_error.unwrap_or(false), "{}", result_text(&begun));
+        for sql in [state, alter, inspect] {
+            let result = server.execute_query(request(sql)).await;
+            assert!(!result.is_error.unwrap_or(false), "{}", result_text(&result));
+            assert_eq!(result.structured_content.as_ref().unwrap()["transaction_state"], "active");
+        }
+        for sql in ["COMMIT TRANSACTION", "USE master", "SELECT 1; ROLLBACK"] {
+            assert!(server.execute_query(request(sql)).await.is_error.unwrap_or(false));
+        }
+        *backend.policy_override.lock().unwrap() = Some(McpGlobalPolicy { read_only: true, ..Default::default() });
+        assert!(server.execute_query(request(alter)).await.is_error.unwrap_or(false));
+        let blocked = server.commit_transaction(transaction()).await;
+        assert!(result_text(&blocked).contains("MCP_READ_ONLY"), "{}", result_text(&blocked));
+        let rolled_back = server.rollback_transaction(transaction()).await;
+        assert_eq!(rolled_back.structured_content.as_ref().unwrap()["transaction_outcome"], "rolled_back");
+        let closed = server.close_session(Parameters(CloseSessionRequest { session_id })).await;
+        assert!(!closed.is_error.unwrap_or(false));
+        assert_eq!(
+            *backend.transaction_owner_sql.lock().unwrap(),
+            ["BEGIN TRANSACTION", state, alter, inspect, "ROLLBACK"]
+        );
+    }
+
+    #[tokio::test]
     async fn opted_in_session_exposes_transaction_tools_and_structured_state() {
         let policy = McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() };
         let backend = Arc::new(FakeBackend {
@@ -15183,7 +15539,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transaction_opt_in_rejects_non_mysql_external_profiles_and_unsupported_backends() {
+    async fn transaction_opt_in_rejects_external_profiles_and_unsupported_backends() {
         let postgres_backend = Arc::new(FakeBackend {
             connections: vec![connection("pg", "pg", "postgres", "app")],
             ..Default::default()
@@ -17060,6 +17416,7 @@ mod tests {
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: 0,
@@ -17095,6 +17452,7 @@ mod tests {
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: 2,
@@ -17131,6 +17489,7 @@ mod tests {
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![vec![serde_json::Value::String(value)]],
                 affected_rows: 1,

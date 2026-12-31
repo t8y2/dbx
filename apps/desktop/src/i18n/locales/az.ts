@@ -1820,6 +1820,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "Standart icra mühitini burada quraşdırın və ya silin: ",
     phoenixDriverManagerHintSuffix: ". Əl ilə seçilmiş uyğun drayver yolları üstünlük təşkil edir.",
     phoenixDocs: "Phoenix sənədlərinə bax",
+    jdbcUrlBuilder: "JDBC URL yarat",
     jdbcUrl: "JDBC URL-i",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Drayver sinfi (istəyə bağlı)",

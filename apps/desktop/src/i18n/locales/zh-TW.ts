@@ -2033,6 +2033,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "請在",
     phoenixDriverManagerHintSuffix: "中安裝或解除安裝預設執行環境；手動選取的相容驅動程式路徑優先。",
     phoenixDocs: "檢視 Phoenix 文件",
+    jdbcUrlBuilder: "產生 JDBC URL",
     jdbcUrl: "JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "驅動程式類別（可選）",

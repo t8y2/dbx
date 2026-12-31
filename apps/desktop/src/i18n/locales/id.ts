@@ -2081,6 +2081,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "Pasang atau copot runtime default di ",
     phoenixDriverManagerHintSuffix: ". Jalur driver kompatibel yang dipilih manual lebih diutamakan.",
     phoenixDocs: "Lihat dokumentasi Phoenix",
+    jdbcUrlBuilder: "Buat URL JDBC",
     jdbcUrl: "URL JDBC",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Driver Class (opsional)",

@@ -2253,6 +2253,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "기본 런타임은 ",
     phoenixDriverManagerHintSuffix: "에서 설치하거나 제거할 수 있습니다. 수동으로 선택한 호환 드라이버 경로가 우선합니다.",
     phoenixDocs: "Phoenix 문서 보기",
+    jdbcUrlBuilder: "JDBC URL 생성",
     jdbcUrl: "JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "드라이버 클래스 (선택)",

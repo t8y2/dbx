@@ -8903,7 +8903,7 @@ async fn read_mysql_browser<T, F: Future<Output = Result<T, String>> + Send>(
     {
         return Err(error);
     }
-    let key = state.get_or_create_pool(connection_id, Some(database)).await?;
+    let key = Box::pin(state.get_or_create_pool(connection_id, Some(database))).await?;
     let Some(PoolKind::Mysql(scoped, MysqlMode::Normal | MysqlMode::Bare)) = clone_metadata_pool(state, &key).await
     else {
         return Err(error);

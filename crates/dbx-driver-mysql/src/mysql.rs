@@ -10048,6 +10048,7 @@ pub async fn table_open_metadata(
         );
         match read_table_metadata_sets(&mut conn, sql).await {
             Ok(Some(results)) => paired = Some(results),
+            Err(error) if pool.record_admin_rejection(&error.to_string()) => return Err(error.to_string()),
             Ok(None) | Err(mysql_async::Error::Server(_)) => {
                 // Gateways may reject a batch or silently return one result.
                 // Never interpret a missing result as an empty index list.

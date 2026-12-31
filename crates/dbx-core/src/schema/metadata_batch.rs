@@ -69,7 +69,12 @@ pub(crate) async fn load_with_concurrency(
             let Some(PoolKind::Mysql(pool, MysqlMode::Normal)) = clone_metadata_pool(state, &key).await else {
                 return Ok(Vec::new());
             };
-            let (columns, indexes) = db::mysql::table_open_metadata(&pool, &database, &table.name).await?;
+            let database = database.as_str();
+            let (columns, indexes) =
+                read_mysql_browser(state, &connection_id, database, &key, &pool, |pool| async move {
+                    db::mysql::table_open_metadata(&pool, database, &table.name).await
+                })
+                .await?;
             Ok(vec![Metadata {
                 table: table.clone(),
                 columns: deduplicate_column_infos(columns),

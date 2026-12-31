@@ -12112,7 +12112,8 @@ pub async fn list_invalid_indexes(pool: &Pool, schema: &str, table: &str) -> Res
 }
 
 fn postgres_foreign_keys_sql() -> &'static str {
-    "SELECT con.conname AS constraint_name, \
+    concat!(
+        "SELECT con.conname AS constraint_name, \
      a.attname AS column_name, \
      ref_n.nspname AS ref_schema, \
      ref_c.relname AS ref_table, \
@@ -12120,16 +12121,16 @@ fn postgres_foreign_keys_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
      JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS fk(attnum, ord) ON true \
-     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = fk.attnum AND NOT a.attisdropped \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = fk.attnum AND NOT a.attisdropped \
      JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS pk(attnum, ord) ON pk.ord = fk.ord \
      JOIN pg_catalog.pg_attribute ref_a ON ref_a.attrelid = ref_c.oid AND ref_a.attnum = pk.attnum AND NOT ref_a.attisdropped \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname, fk.ord"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname, fk.ord"
+    )
 }
 
 // Pre-9.4 sibling of `postgres_foreign_keys_sql`: WITH ORDINALITY requires
@@ -12139,7 +12140,8 @@ fn postgres_foreign_keys_sql() -> &'static str {
 // (implicit LATERAL), so bound the series by INDEX_MAX_KEYS (32, stable across
 // PostgreSQL 9–18) and cap the ordinal with a join-condition guard instead.
 fn postgres_foreign_keys_compat_sql() -> &'static str {
-    "SELECT con.conname AS constraint_name, \
+    concat!(
+        "SELECT con.conname AS constraint_name, \
      a.attname AS column_name, \
      ref_n.nspname AS ref_schema, \
      ref_c.relname AS ref_table, \
@@ -12147,15 +12149,15 @@ fn postgres_foreign_keys_compat_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
      JOIN generate_series(1, 32) AS fk(ord) ON fk.ord <= array_length(con.conkey, 1) \
-     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = (con.conkey)[fk.ord] AND NOT a.attisdropped \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = (con.conkey)[fk.ord] AND NOT a.attisdropped \
      JOIN pg_catalog.pg_attribute ref_a ON ref_a.attrelid = ref_c.oid AND ref_a.attnum = (con.confkey)[fk.ord] AND NOT ref_a.attisdropped \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname, fk.ord"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname, fk.ord"
+    )
 }
 
 async fn list_foreign_keys_with_sql(
@@ -12199,7 +12201,6 @@ pub async fn list_opengauss_foreign_keys(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ForeignKeyInfo>, String> {
-    let schema = if schema.is_empty() { "public" } else { schema };
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
     let rows = postgres_query_cached(client, opengauss_foreign_keys_sql(), &[&schema, &table])
@@ -12250,18 +12251,19 @@ pub async fn list_opengauss_foreign_keys(
 }
 
 fn opengauss_foreign_keys_sql() -> &'static str {
-    "SELECT con.conname, \
+    concat!(
+        "SELECT con.conname, \
             ref_n.nspname, ref_c.relname, \
             COALESCE(con.conkey::text, ''), COALESCE(con.confkey::text, ''), \
             con.confupdtype::text, con.confdeltype::text, \
             con.conrelid::oid, con.confrelid::oid \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname"
+    )
 }
 
 fn postgres_table_dependencies_sql() -> &'static str {
@@ -16385,7 +16387,9 @@ cat >&3"#,
         assert!(sql.contains("confdeltype"));
         assert!(sql.contains("ref_n.nspname"));
         assert!(sql.contains("unnest(con.conkey) WITH ORDINALITY"));
-        assert!(sql.contains("n.nspname = $1 AND c.relname = $2"));
+        for sql in [sql, postgres_foreign_keys_compat_sql(), opengauss_foreign_keys_sql()] {
+            assert!(sql.contains(concat!("con.conrelid = ", postgres_relation_oid_lookup_sql!())), "{sql}");
+        }
         assert!(sql.contains("con.contype = 'f'"));
         assert!(sql.contains("NOT a.attisdropped"));
         assert!(sql.contains("JOIN LATERAL"));

@@ -70,7 +70,7 @@ func (s *tableStructure) declareForeignKeys() {
 }
 
 func (s *tableStructure) declareForeignKey(key *foreignKeyDraft) {
-	enabled := !key.Dropped && !s.saving
+	enabled := !key.Dropped && !s.saving && s.limits().foreignKeys
 	card := ui.Column().FillWidth().Pad(6).Gap(6).Radius(6).Border(1, hairline)
 	if key.Dropped {
 		card.Background(danger.WithAlpha(0.05)).Opacity(0.6)
@@ -96,7 +96,7 @@ func (s *tableStructure) declareForeignKey(key *foreignKeyDraft) {
 			case key.Dropped:
 				label = "Restore"
 			}
-			if s.rowCommand(label, icon).Clicked() {
+			if s.limits().foreignKeys && s.rowCommand(label, icon).Clicked() {
 				ui.After(func() { s.dropForeignKey(key) })
 			}
 		})

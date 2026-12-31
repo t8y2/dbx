@@ -12,6 +12,8 @@ type tableInfo struct {
 	Names   []columnName `json:"names"`
 	Quote   string       `json:"quote"`
 	Filters []string     `json:"filters"`
+	// Keyless is a table whose rows are only found by all of their values.
+	Keyless bool `json:"keyless"`
 }
 
 // columnName is how a column is written in a statement: quoted only when it has to be,
@@ -38,23 +40,34 @@ type tableQuery struct {
 	OrderBy string `json:"orderBy"`
 }
 
-func (core *coreSession) openTable(object objectRequest) (*tableInfo, error) {
+// openTable looks a table up. identifier is the columns the user said tell its rows apart.
+func (core *coreSession) openTable(object objectRequest, identifier []string) (*tableInfo, error) {
 	info := new(tableInfo)
-	if err := core.call("table.open", object, info); err != nil {
+	err := core.call("table.open", struct {
+		objectRequest
+		Identifier []string `json:"identifier,omitempty"`
+	}{object, identifier}, info)
+	if err != nil {
 		return nil, locateError(err)
 	}
 	return info, nil
 }
 
 func (core *coreSession) tableRows(at target, table *resultTable, query tableQuery, page resultPage) (queryPageReply, error) {
+	return core.rowsOf(at, table, query, page, nil)
+}
+
+// rowsOf reads a page of a table, or of it only the rows with keys.
+func (core *coreSession) rowsOf(at target, table *resultTable, query tableQuery, page resultPage, keys [][]value) (queryPageReply, error) {
 	var reply queryPageReply
 	err := core.call("table.rows", struct {
 		target
 		Table json.RawMessage `json:"table"`
 		tableQuery
-		Size   int `json:"pageSize"`
-		Offset int `json:"offset"`
-	}{at, table.raw, query, page.Size, page.Offset}, &reply)
+		Size   int       `json:"pageSize"`
+		Offset int       `json:"offset"`
+		Keys   [][]value `json:"keys,omitempty"`
+	}{at, table.raw, query, page.Size, page.Offset, keys}, &reply)
 	if err != nil {
 		return reply, locateError(err)
 	}

@@ -71,6 +71,8 @@ type resultSource struct {
 	Indexes []tableIndex `json:"indexes"`
 	// Addressed says that the core can find the rows, whichever columns are in the result.
 	Addressed bool `json:"addressed"`
+	// Unkeyed is a table without a key of its own. The user can have named one.
+	Unkeyed bool `json:"unkeyed"`
 }
 
 // resultTable is the table of a result. DBX core takes it back as it gave it to
@@ -186,6 +188,11 @@ func (set *resultSet) describe(source resultSource) {
 	for _, column := range source.Table.Columns {
 		if column.PrimaryKey {
 			mark(column.Name, primaryIndex)
+		}
+	}
+	if source.Unkeyed {
+		for _, name := range source.Table.PrimaryKeys {
+			mark(name, primaryIndex) // which the user named
 		}
 	}
 	for _, index := range source.Indexes {

@@ -49,6 +49,7 @@ type workspace struct {
 	metadata       metadata
 	conditions     conditionHistory
 	parameters     parameterHistory
+	rowKeys        map[string][]string // the columns that tell rows apart, by rowKeyOf
 	sidebar        sidebar
 	tabs           []tabPage // of all groups
 	groups         []*editorGroup

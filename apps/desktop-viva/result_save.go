@@ -60,12 +60,15 @@ func (p *resultPane) saveAll(done func(saved bool)) {
 // reread shows the rows after a save, and drops the drafts even when it cannot: they are
 // in the database.
 func (p *resultPane) reread(result *statementResult, then func()) {
-	p.readAgain(result, func() {
+	done := func() {
 		result.grid.set.discard()
 		if then != nil {
 			then()
 		}
-	})
+	}
+	if table := p.tab.table; table == nil || !table.rereadSaved(result, done) {
+		p.readAgain(result, done)
+	}
 }
 
 // write saves the drafts of a result, once the user has agreed to change a production

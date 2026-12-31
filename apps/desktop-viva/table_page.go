@@ -31,6 +31,7 @@ type tablePage struct {
 	room   float32 // the width of the bar with the conditions
 	fill   fullValues
 	drawer tableDrawer
+	key    virtualKey
 	// structure is set when the tab changes the table in place of showing its rows.
 	structure *tableStructure
 }
@@ -73,12 +74,12 @@ func (t *tablePage) firstPage() resultPage { return resultPage{Size: t.tab.resul
 // which may have changed since. then is called once the rows are here, or are not.
 func (t *tablePage) read(query tableQuery, page resultPage, again bool, then func()) {
 	pane := &t.tab.results
-	core, at, info := t.tab.workspace.core, t.at(), t.info
+	core, at, info, identifier := t.tab.workspace.core, t.at(), t.info, t.tab.workspace.rowKeys[rowKeyOf(t.object)]
 	again = again || info == nil || t.stale
 	pane.load(func() func() {
 		var err error
 		if again {
-			info, err = core.openTable(t.object)
+			info, err = core.openTable(t.object, identifier)
 		}
 		var reply queryPageReply
 		if err == nil {
@@ -321,6 +322,7 @@ func (t *tablePage) declareConditions() {
 		ui.Row().FillHeight().Shrink(0).PadX(4).Gap(4).Items(ui.Center).Children(func() {
 			if current != nil {
 				current.grid.declareConditions()
+				t.key.declare(t)
 				pane.declareActions(current)
 			} else if pane.actionButton("Refresh", lucide.RefreshCcw, faint(ink, !pane.loading)).Disabled(pane.loading).Clicked() {
 				pane.refresh()

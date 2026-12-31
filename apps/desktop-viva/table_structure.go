@@ -20,7 +20,9 @@ type tableStructure struct {
 	columns     []*columnDraft
 	indexes     []*indexDraft
 	foreignKeys []*foreignKeyDraft
+	triggers    []*triggerDraft
 	comment     string
+	options     tableOptions // of a table of MySQL
 
 	loading, saving bool
 	reads           int    // tells the reply of the last read from one it replaced
@@ -67,7 +69,66 @@ type structureInfo struct {
 	Partitioned bool               `json:"partitioned"`
 	Foreign     bool               `json:"foreign"`
 	// Mysql is for the core alone, and is there for a table of MySQL.
-	Mysql json.RawMessage `json:"mysql,omitempty"`
+	Mysql    json.RawMessage `json:"mysql,omitempty"`
+	Options  tableOptions    `json:"options"`
+	Choices  tableChoices    `json:"choices"`
+	Triggers []*triggerDraft `json:"triggers"`
+}
+
+// tableOptions is what is said of a whole table of MySQL.
+type tableOptions struct {
+	Engine    string `json:"engine"`
+	Charset   string `json:"charset"`
+	Collation string `json:"collation"`
+	Counter   string `json:"counter"` // the next number, or "" when it is not known
+}
+
+type tableChoices struct {
+	Engines  []string `json:"engines"`
+	Charsets []struct {
+		Name       string   `json:"name"`
+		Collations []string `json:"collations"`
+	} `json:"charsets"`
+}
+
+// collations are those of a character set, its default first.
+func (c *tableChoices) collations(charset string) []string {
+	for _, set := range c.Charsets {
+		if strings.EqualFold(set.Name, charset) {
+			return set.Collations
+		}
+	}
+	return nil
+}
+
+func (c *tableChoices) charsets() []string {
+	names := make([]string, len(c.Charsets))
+	for i, set := range c.Charsets {
+		names[i] = set.Name
+	}
+	return names
+}
+
+// structureLimits is what a database lets be changed of a table that is there.
+type structureLimits struct {
+	name        string
+	columns     bool // whether a column may be empty, its default and the key, not only its name and type
+	comments    bool
+	moves       bool // columns have an order that can be changed
+	foreignKeys bool
+	triggers    bool
+	constraints bool // they are listed
+	// Of an index: what it can be, what PostgreSQL has beyond that, and its condition.
+	indexTypes  []string
+	indexExtras bool
+	indexFilter bool
+	presets     [][2]string // for the default of a column
+}
+
+var limitsOf = map[string]*structureLimits{
+	"postgres": {name: "PostgreSQL", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, indexFilter: true, presets: defaultPresets},
+	"mysql":    {name: "MySQL", columns: true, comments: true, moves: true, foreignKeys: true, triggers: true, indexTypes: mysqlIndexTypes, presets: timePresets},
+	"sqlite":   {name: "SQLite", indexTypes: []string{"BTREE"}, indexFilter: true, presets: timePresets},
 }
 
 type dataType struct {
@@ -137,13 +198,16 @@ type indexDraft struct {
 type changePlan struct {
 	Statements []string `json:"statements"`
 	Warnings   []string `json:"warnings"`
+	// Rebuilds is set when SQLite makes the table anew, which takes the drafts.
+	Rebuilds string `json:"rebuilds"`
 }
 
 // changesStructure reports whether the structure of the table can be changed here.
 func (t *tablePage) changesStructure() bool {
-	kind := t.tab.databaseType()
-	return (kind == "postgres" || kind == "mysql") && t.object.Kind == "TABLE"
+	return limitsOf[t.tab.databaseType()] != nil && t.object.Kind == "TABLE"
 }
+
+func (s *tableStructure) limits() *structureLimits { return limitsOf[s.page.tab.databaseType()] }
 
 func (s *tableStructure) mysql() bool { return s.page.tab.databaseType() == "mysql" }
 
@@ -190,6 +254,7 @@ func (s *tableStructure) load() {
 
 func (s *tableStructure) take(info *structureInfo) {
 	s.was, s.columns, s.indexes, s.foreignKeys, s.comment = info, info.Columns, info.Indexes, info.ForeignKeys, info.Comment
+	s.options, s.triggers = info.Options, info.Triggers
 	s.plan, s.chosen, s.lists.open = changePlan{}, 0, ""
 	for _, c := range s.columns {
 		c.number = s.number()
@@ -201,6 +266,9 @@ func (s *tableStructure) take(info *structureInfo) {
 	}
 	for _, key := range s.foreignKeys {
 		key.number = s.number()
+	}
+	for _, trigger := range s.triggers {
+		trigger.number = s.number()
 	}
 	s.page.drawer.forget()
 	s.planned = s.draft()
@@ -224,7 +292,9 @@ func (s *tableStructure) draft() string {
 		Partitioned     bool               `json:"partitioned"`
 		Foreign         bool               `json:"foreign"`
 		Mysql           json.RawMessage    `json:"mysql,omitempty"`
-	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql})
+		Options         tableOptions       `json:"options"`
+		Triggers        []*triggerDraft    `json:"triggers"`
+	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql, s.options, s.triggers})
 	return string(draft)
 }
 
@@ -275,25 +345,31 @@ func (s *tableStructure) changed() bool {
 // apply runs the statements on screen once the user has agreed to them, and calls done
 // with whether they all ran.
 func (s *tableStructure) apply(done func(applied bool)) {
-	tab, statements := s.page.tab, s.plan.Statements
+	tab, plan, draft := s.page.tab, s.plan, s.planned
 	if !s.ready() || tab.editor.safety.asking {
 		s.folded = false // what is wrong with the drafts is there
 		done(false)
 		return
 	}
-	tab.editor.safety.ask(tab, s.page.object.target, strings.Join(statements, "\n"), func() { s.run(statements, done) })
+	tab.editor.safety.ask(tab, s.page.object.target, strings.Join(plan.Statements, "\n"), func() { s.run(plan, draft, done) })
 }
 
 // run changes the table and reads it again.
-func (s *tableStructure) run(statements []string, done func(applied bool)) {
+func (s *tableStructure) run(plan changePlan, draft string, done func(applied bool)) {
 	s.saving, s.problem = true, ""
 	w, object := s.page.tab.workspace, s.page.object
 	w.background.run(func() func() {
 		var nothing any
+		var source json.RawMessage
+		if plan.Rebuilds != "" {
+			source = json.RawMessage(draft)
+		}
 		err := w.core.call("table.alter", struct {
 			objectRequest
-			Statements []string `json:"statements"`
-		}{object, statements}, &nothing)
+			Statements []string        `json:"statements"`
+			Rebuilds   string          `json:"rebuilds,omitempty"`
+			Draft      json.RawMessage `json:"draft,omitempty"`
+		}{object, plan.Statements, plan.Rebuilds, source}, &nothing)
 		return func() {
 			s.saving = false
 			w.historyChanged()
@@ -342,6 +418,9 @@ func (w *workspace) tableChanged(object objectRequest) {
 
 func (s *tableStructure) addColumn() {
 	c := &columnDraft{DataType: "varchar(255)", Nullable: true, length: "255"}
+	if s.page.tab.databaseType() == "sqlite" {
+		c.DataType, c.length = "text", ""
+	}
 	at := len(s.columns)
 	if i := s.columnAt(s.chosen); i >= 0 && !s.columns[i].Dropped {
 		at = i + 1

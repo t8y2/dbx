@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,13 +49,16 @@ const (
 	draftKey
 	draftDefault
 	draftComment
+	draftCharset
+	draftCollation
 	draftExtended
 )
 
 var columnTable = []structureColumn{
 	draftPlace: {"#", 38, true}, draftActions: {"Actions", 86, true}, draftName: {"Column", 168, false}, draftType: {"Type", 136, false},
 	draftLength: {"Length", 82, false}, draftNotNull: {"Not null", 60, true}, draftKey: {"Primary Key", 52, true},
-	draftDefault: {"Default", 108, false}, draftComment: {"Comment", 220, false}, draftExtended: {"Extended", 144, false},
+	draftDefault: {"Default", 108, false}, draftComment: {"Comment", 220, false},
+	draftCharset: {"Charset", 92, false}, draftCollation: {"Collation", 150, false}, draftExtended: {"Extended", 144, false},
 }
 
 func (s *tableStructure) declareColumns() {
@@ -70,7 +74,9 @@ func (s *tableStructure) declareColumns() {
 		columns[draftExtended].width = 252 // the start and the step are beside the choice
 	}
 	if s.mysql() {
-		columns[draftActions].width, columns[draftLength].width, columns[draftExtended].width = 92, 94, 240
+		columns[draftActions].width, columns[draftLength].width, columns[draftExtended].width = 92, 94, 270
+	} else {
+		columns = slices.Delete(columns, draftCharset, draftCollation+1)
 	}
 	s.declareTable(columns, 41, len(shown), func(i int, cell func(int) ui.Box) {
 		s.declareColumn(shown[i], cell)
@@ -79,8 +85,9 @@ func (s *tableStructure) declareColumns() {
 
 func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 	key, enabled := s.keyOf(c), !c.Dropped && !s.saving
+	free := enabled && (c.Original == nil || s.limits().columns)
 	name := func(part string) string { return part + strconv.Itoa(c.number) }
-	row, movable := s.structureRow(c.number, key, c.Dropped), s.mysql() && s.search.Text() == ""
+	row, movable := s.structureRow(c.number, key, c.Dropped), s.limits().moves && s.search.Text() == ""
 	if movable {
 		s.declareDrop(row, c)
 	}
@@ -96,7 +103,7 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			s.chosen = c.number
 		}
 		cell(draftActions).Gap(2).Children(func() {
-			if s.mysql() {
+			if s.limits().moves {
 				s.declareGrip(c, movable && enabled)
 			}
 			if structureIcon("Copy Column", lucide.Copy, enabled).Clicked() {
@@ -136,21 +143,30 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			}
 		})
 		cell(draftNotNull).Justify(ui.Center).Children(func() {
-			if notNull := !c.Nullable; structureCheck(&notNull, "Not null", enabled && !c.Key) {
+			if notNull := !c.Nullable; structureCheck(&notNull, "Not null", free && !c.Key) {
 				c.Nullable = !notNull
 			}
 		})
 		cell(draftKey).Justify(ui.Center).Children(func() {
-			if structureCheck(&c.Key, "Primary Key", enabled) && c.Key {
+			if structureCheck(&c.Key, "Primary Key", enabled && s.limits().columns) && c.Key {
 				c.Nullable = false
 			}
 		})
-		cell(draftDefault).Gap(4).Children(func() { s.declareDefault(c, name("default"), enabled) })
-		cell(draftComment).Gap(4).Children(func() { s.declareComments(c, name("comment"), enabled) })
-		cell(draftExtended).Gap(4).Children(func() {
-			if s.mysql() {
-				declareMysqlExtra(c, enabled)
-			} else {
+		cell(draftDefault).Gap(4).Children(func() { s.declareDefault(c, name("default"), free) })
+		cell(draftComment).Gap(4).Children(func() { s.declareComments(c, name("comment"), enabled && s.limits().comments) })
+		extended := draftExtended
+		if s.mysql() {
+			s.declareCharset(c, name, enabled, cell)
+		} else {
+			extended = draftCharset // which are left out
+		}
+		cell(extended).Gap(4).Children(func() {
+			switch s.page.tab.databaseType() {
+			case "mysql":
+				s.declareMysqlExtra(c, name("counter"), enabled)
+			case "sqlite":
+				s.declareCounts(c, enabled)
+			default:
 				s.declareIdentity(c, name("identity"), enabled)
 			}
 		})
@@ -215,7 +231,8 @@ var defaultPresets = [][2]string{
 	{"now()", "timestamp"}, {"gen_random_uuid()", "uuid"},
 }
 
-var mysqlPresets = append(slices.Clone(defaultPresets[:6]), [2]string{"CURRENT_TIME", "time"})
+// timePresets are those of MySQL and SQLite.
+var timePresets = append(slices.Clone(defaultPresets[:6]), [2]string{"CURRENT_TIME", "time"})
 
 func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled bool) {
 	field := structureField(&c.Default, "Default", "", enabled)
@@ -223,13 +240,9 @@ func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled boo
 		field.Color(faint(structureInk(c.DataType), enabled))
 	}
 	s.follow(field, c)
-	presets := defaultPresets
-	if s.mysql() {
-		presets = mysqlPresets
-	}
 	button := structureIcon("Default value presets", lucide.ChevronDown, enabled)
 	s.lists.declareList(button, name, ui.PopoverSpec{Width: 190, Align: ui.End, Padding: 4}, func() {
-		for i, preset := range presets {
+		for i, preset := range s.limits().presets {
 			ui.KeyInt(i)
 			color := mutedInk
 			if preset[1] != "" {
@@ -289,7 +302,7 @@ func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bo
 
 // declareMysqlExtra is what MySQL can fill a column with by itself. A computed column has
 // neither, and keeps how it is computed.
-func declareMysqlExtra(c *columnDraft, enabled bool) {
+func (s *tableStructure) declareMysqlExtra(c *columnDraft, name string, enabled bool) {
 	if len(c.Extra.Generated) > 0 {
 		structureText("Virtual")
 		return
@@ -300,6 +313,9 @@ func declareMysqlExtra(c *columnDraft, enabled bool) {
 	}{{&c.Extra.AutoIncrement, "Auto Increment"}, {&c.Extra.OnUpdate, "Auto Update Time"}} {
 		structureCheck(option.on, option.label, enabled)
 		ui.Text(option.label).FontSize(11).Color(faint(ink, enabled)).Shrink(0).MarginRight(4)
+		if option.on == &c.Extra.AutoIncrement && *option.on && s.was.Options.Counter != "" {
+			s.declareCounter(name, enabled)
+		}
 	}
 }
 
@@ -361,5 +377,47 @@ func (s *tableStructure) declareDrop(row ui.Box, c *columnDraft) {
 			edge.Y += d.Rect.Height - 2
 		}
 		d.Canvas.Fill(edge, ring)
+	})
+}
+
+// declareCounter is the button for the next number a table of MySQL counts on with.
+func (s *tableStructure) declareCounter(name string, enabled bool) {
+	button := structureIcon("Next auto-increment value: "+s.options.Counter, lucide.Pencil, enabled)
+	s.lists.declareList(button, name, ui.PopoverSpec{Width: 320, Align: ui.Start, Padding: 12}, func() {
+		ui.Text("Next auto-increment value").FontSize(12).Weight(gfx.WeightMedium)
+		ui.Row().FillWidth().MarginY(8).Children(func() {
+			structureField(&s.options.Counter, "Next auto-increment value", "", true).Mono().Border(1, hairline)
+		})
+		ui.Wrap("For a nonempty table, do not set the counter below the maximum existing auto-increment value plus 1; compatible databases may ignore or reject a lower value.").
+			FontSize(12).LineHeight(18).Color(mutedInk)
+	})
+}
+
+var countingType = regexp.MustCompile(`(?i)^(?:integer|int|tinyint|smallint|mediumint|bigint)\s*(?:\(|$)`)
+
+// declareCounts is whether SQLite counts a column, which can be the only key alone.
+func (s *tableStructure) declareCounts(c *columnDraft, enabled bool) {
+	fits := c.Key && countingType.MatchString(strings.TrimSpace(c.DataType))
+	taken := slices.ContainsFunc(s.columns, func(other *columnDraft) bool { return other != c && other.Key && other.Extra.AutoIncrement })
+	on := fits && c.Extra.AutoIncrement
+	if structureCheck(&on, "Auto Increment", enabled && fits && !taken) {
+		c.Extra.AutoIncrement = on
+	}
+	ui.Text("Auto Increment").FontSize(11).Color(faint(ink, enabled && fits)).Shrink(0)
+}
+
+// declareCharset is the character set and the collation of a column with text.
+func (s *tableStructure) declareCharset(c *columnDraft, name func(string) string, enabled bool, cell func(int) ui.Box) {
+	enabled = enabled && mysqlText.MatchString(c.DataType)
+	cell(draftCharset).PadX(4).Children(func() {
+		s.nameChoice(name("charset"), "Charset", c.CharacterSet, "Charset", s.was.Choices.charsets(), enabled, func(charset string) {
+			c.CharacterSet = charset
+			if !slices.Contains(s.was.Choices.collations(charset), c.Collation) {
+				c.Collation = ""
+			}
+		})
+	})
+	cell(draftCollation).PadX(4).Children(func() {
+		s.nameChoice(name("collation"), "Collation", c.Collation, "Collation", s.was.Choices.collations(c.CharacterSet), enabled, func(collation string) { c.Collation = collation })
 	})
 }

@@ -252,7 +252,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 	view := &current.grid
 	set := &view.set
 	idle := !p.loading && !p.saving
-	if !set.editable && current.source != nil {
+	if !set.editable && current.source != nil && p.tab.table == nil {
 		ui.Row().Height(20).PadX(6).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).Children(func() {
 			ui.Text("Read-only result").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})

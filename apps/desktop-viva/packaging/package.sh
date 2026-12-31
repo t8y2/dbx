@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the client and its Rust library for the computer this runs on, and packages them in
-# target/viva-packages: see "Packages" in ../README.md. Nothing is signed or published.
+# target/viva-packages: see "Packages" in ../README.md. Nothing is published, and signed only with
+# a certificate from the environment (on macOS ad hoc without one).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 library=../../target/viva
@@ -26,6 +27,11 @@ appimage_runtime() {
 
 case $(go env GOOS) in
 darwin)
+	# Without a certificate the bundle is sealed ad hoc: the signature of the linker alone does
+	# not cover its files, and macOS calls such a bundle damaged.
+	if [ -z "${APPLE_SIGNING_IDENTITY:-}${APPLE_CERTIFICATE:-}" ]; then
+		export APPLE_SIGNING_IDENTITY=-
+	fi
 	package --format app,dmg --file "$library/libdbx_viva_ffi.dylib=Frameworks/libdbx_viva_ffi.dylib"
 	;;
 windows)

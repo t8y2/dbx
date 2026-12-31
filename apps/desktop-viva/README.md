@@ -42,9 +42,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Data tools of the sidebar's menu | `transfer_menu.go` | |
 | What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
 | Packages | `viva.toml`, `packaging/` | |
-| The rows of a table, WHERE and ORDER BY | `table_page.go`, `table_condition.go`, `table_suggest.go`, `table_filter*.go`, `table_sort.go`, `table_values.go` | `table.*` in `table.rs`, `table_filter.rs` |
+| The rows of a table, WHERE and ORDER BY | `table_page.go`, `table_condition.go`, `table_suggest.go`, `table_filter*.go`, `table_sort.go`, `table_values.go`, `table_saved.go`, `table_key.go` | `table.*` in `table.rs`, `table_filter.rs` |
 | What a table is made of, beside its rows | `table_info*.go`, `table_ddl.go` | `table.overview`, `tree.*` |
-| Changing a table | `table_structure*.go` | `table.structure`, `table.planChange`, `table.alter` in `table_structure.rs` |
+| Changing a table | `table_structure*.go` | `table.structure`, `table.planChange`, `table.alter` in `table_structure*.rs` |
 | Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |
 | Explain plan | `result_plan.go`, `result_plan_*.go` | `explain.*` in `explain.rs` |
 | Chart of a result | `result_chart.go`, `result_chart_data.go`; drawn by Viva's `ui/plot` | |
@@ -130,9 +130,9 @@ target/debug/dbx-viva -check
 
 `-check` loads the library, opens a temporary state directory, asks the core for its settings and paints one frame with the text engine of the system. It needs no display and does not touch your data.
 
-The packages are neither signed nor published. For that, `viva package` takes what it needs from the environment (`viva help package` lists all of it):
+The packages are not published, and not signed with a certificate. For that, `viva package` takes what it needs from the environment (`viva help package` lists all of it):
 
-- macOS: a Developer ID certificate (`APPLE_SIGNING_IDENTITY`, or `APPLE_CERTIFICATE` with its password) and credentials for notarization. The library is signed with the bundle. Until then a downloaded app opens only after `xattr -dr com.apple.quarantine "DBX Viva.app"`. Do not sign ad hoc: the hardened runtime then refuses the library.
+- macOS: a Developer ID certificate (`APPLE_SIGNING_IDENTITY`, or `APPLE_CERTIFICATE` with its password) and credentials for notarization. The library is signed with the bundle. Until then a downloaded app opens only after `xattr -dr com.apple.quarantine "DBX Viva.app"`. `package.sh` signs ad hoc when there is no certificate, which seals the bundle but tells macOS nothing about who made it.
 - Windows: a certificate (`WINDOWS_CERTIFICATE_FILE`) or a signing command (`WINDOWS_SIGN_COMMAND`). SmartScreen warns about the installer until then. `dbx_viva_ffi.dll` is packaged as it is and has to be signed before `package.sh` packages it.
 - Linux: the packages run on Ubuntu 22.04 and what is newer, the glibc of the system they are built on.
 

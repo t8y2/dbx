@@ -2,22 +2,24 @@
 //! `TableStructureEditor.vue`, and the statements that turn it into what was drafted.
 //!
 //! `dbx-core` makes the statements. How a column becomes a draft follows
-//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL and MySQL.
+//! `tableStructureEditorState.ts`; change both sides together. PostgreSQL,
+//! MySQL and SQLite.
 
 use std::collections::HashSet;
 use std::time::Instant;
 
 use dbx_core::connection::AppState;
-use dbx_core::db::{ColumnInfo, ForeignKeyInfo, IndexInfo};
-use dbx_core::models::connection::DatabaseType;
+use dbx_core::db::{ColumnInfo, ForeignKeyInfo, IndexInfo, TriggerInfo};
+use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::execute_statements_with_transaction_option;
 use dbx_core::schema::{
     get_columns_core, get_table_comment_core, get_table_owner_core, list_data_types_core, list_foreign_keys_core,
-    list_indexes_core, list_invalid_indexes_core, table_partition_status_core,
+    list_indexes_core, list_invalid_indexes_core, list_triggers_core, table_partition_status_core,
 };
 use dbx_core::table_structure_sql::{
     ColumnExtra, ColumnIdentity, EditableStructureColumn, EditableStructureForeignKey, EditableStructureIndex,
-    TableStructureSqlOptions, TableStructureSqlResult, build_table_structure_change_sql_plan,
+    EditableStructureTrigger, TableStructureSqlOptions, apply_sqlite_table_structure_change,
+    build_table_structure_change_sql_plan, preview_sqlite_table_structure_change,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,7 @@ use serde_json::json;
 
 use crate::history::record_structure;
 use crate::session::{Session, Target, configured};
-use crate::table_structure_mysql::{self as mysql, MysqlTable};
+use crate::table_structure_mysql::{self as mysql, MysqlOptions, MysqlTable};
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
 #[derive(Serialize)]
@@ -34,6 +36,8 @@ pub(crate) struct Structure {
     columns: Vec<EditableStructureColumn>,
     indexes: Vec<EditableStructureIndex>,
     foreign_keys: Vec<EditableStructureForeignKey>,
+    /// Those that can be changed.
+    triggers: Vec<EditableStructureTrigger>,
     comment: String,
     owner: Option<String>,
     types: Vec<DataType>,
@@ -43,6 +47,10 @@ pub(crate) struct Structure {
     /// Comes back with the drafts.
     #[serde(skip_serializing_if = "Option::is_none")]
     mysql: Option<MysqlTable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<MysqlOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choices: Option<mysql::Choices>,
 }
 
 /// A type a column can have.
@@ -62,12 +70,26 @@ pub(crate) struct Draft {
     columns: Vec<EditableStructureColumn>,
     indexes: Vec<EditableStructureIndex>,
     foreign_keys: Vec<EditableStructureForeignKey>,
+    #[serde(default)]
+    triggers: Vec<EditableStructureTrigger>,
     comment: String,
     original_comment: String,
     partitioned: bool,
     foreign: bool,
     #[serde(default)]
     mysql: Option<MysqlTable>,
+    #[serde(default)]
+    options: Option<MysqlOptions>,
+}
+
+/// The statements that make a change, and what is wrong with it.
+#[derive(Serialize)]
+pub(crate) struct Plan {
+    statements: Vec<String>,
+    warnings: Vec<String>,
+    /// SQLite rebuilds the table, from the drafts and only while it is as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rebuilds: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +98,11 @@ pub(crate) struct AlterTableRequest {
     object: ObjectRequest,
     /// The statements of the plan the user has seen.
     statements: Vec<String>,
+    /// What to rebuild the table from, and `rebuilds` of the plan.
+    #[serde(default)]
+    draft: Option<Draft>,
+    #[serde(default)]
+    rebuilds: Option<String>,
 }
 
 impl Session {
@@ -84,15 +111,20 @@ impl Session {
         self.run(move |state| async move {
             let config = configured(&state, &target.connection_id).await?;
             let database_type = config.db_type;
-            if !matches!(database_type, DatabaseType::Postgres | DatabaseType::Mysql) {
-                return Err("Editing the structure of a table is only available for PostgreSQL and MySQL".into());
+            if !matches!(database_type, DatabaseType::Postgres | DatabaseType::Mysql | DatabaseType::Sqlite) {
+                return Err(
+                    "Editing the structure of a table is only available for PostgreSQL, MySQL and SQLite".into()
+                );
             }
             let schema = query_schema_of(&config, &target);
             let (id, database) = (&target.connection_id, &target.database);
             let columns = get_columns_core(&state, id, database, &schema, &name).await?;
             let indexes = list_indexes_core(&state, id, database, &schema, &name).await?;
             let foreign_keys = list_foreign_keys_core(&state, id, database, &schema, &name).await?;
-            let comment = get_table_comment_core(&state, id, database, &schema, &name).await?;
+            let comment = match get_table_comment_core(&state, id, database, &schema, &name).await {
+                Err(_) if database_type == DatabaseType::Sqlite => None, // it has none
+                comment => comment?,
+            };
             let owner = get_table_owner_core(&state, id, database, &schema, &name).await.ok().flatten();
             // Without its own list the server still takes the types everyone has.
             let types = list_data_types_core(&state, id, database).await.unwrap_or_default();
@@ -100,19 +132,27 @@ impl Session {
                 columns: Vec::with_capacity(columns.len()),
                 indexes: indexes.into_iter().map(index_draft).collect::<Result<_, _>>()?,
                 foreign_keys: foreign_key_drafts(foreign_keys)?,
+                triggers: Vec::new(),
                 comment: comment.unwrap_or_default(),
                 owner,
                 types: data_types(database_type, types),
                 partitioned: false,
                 foreign: false,
                 mysql: None,
+                options: None,
+                choices: None,
             };
             for (position, column) in columns.into_iter().enumerate() {
                 structure.columns.push(column_draft(database_type, position, column)?);
             }
             if database_type == DatabaseType::Mysql {
-                structure.mysql = Some(MysqlTable::read(&state, &target, &schema, &name).await);
-            } else {
+                let triggers = list_triggers_core(&state, id, database, &schema, &name).await?;
+                structure.triggers = triggers.into_iter().map(trigger_draft).collect::<Result<_, _>>()?;
+                let table = MysqlTable::read(&state, &target, &schema, &name).await;
+                structure.options = Some(table.options());
+                structure.choices = Some(mysql::Choices::read(&state, &target).await);
+                structure.mysql = Some(table);
+            } else if database_type == DatabaseType::Postgres {
                 let status = table_partition_status_core(&state, id, database, &schema, &name).await.ok();
                 structure.partitioned = status.as_ref().is_none_or(|status| status.is_partitioned_parent);
                 structure.foreign = status.is_some_and(|status| status.is_foreign);
@@ -122,49 +162,40 @@ impl Session {
     }
 
     /// The statements that make the change, or what is wrong with it.
-    pub(crate) fn plan_table_change(&self, draft: Draft) -> Result<TableStructureSqlResult, String> {
+    pub(crate) fn plan_table_change(&self, draft: Draft) -> Result<Plan, String> {
         self.run(move |state| async move {
-            let target = &draft.object.target;
+            let target = draft.object.target.clone();
             let config = configured(&state, &target.connection_id).await?;
-            let (mut columns, mut indexes) = (draft.columns, draft.indexes);
-            if let Some(table) = &draft.mysql {
-                table.keep_directions(&mut indexes);
-                columns.iter_mut().for_each(mysql::leave_computed);
+            if config.db_type == DatabaseType::Sqlite && changes_type(&draft.columns) {
+                let options = change_options(&config, draft)?;
+                let (id, database) = (&target.connection_id, &target.database);
+                let plan = preview_sqlite_table_structure_change(&state, id, database, options).await?;
+                return Ok(Plan {
+                    statements: plan.statements,
+                    warnings: plan.warnings,
+                    rebuilds: Some(plan.schema_revision),
+                });
             }
-            for column in &mut columns {
-                // A name that was typed ends where its last letter does.
-                if column.original.as_ref().is_none_or(|original| original.name != column.name) {
-                    column.name.truncate(column.name.trim_end().len());
-                }
+            let after = match (&draft.mysql, &draft.options) {
+                (Some(table), Some(options)) => Some((table.clone(), options.clone(), draft.columns.clone())),
+                _ => None,
+            };
+            let options = change_options(&config, draft)?;
+            let mut more = Plan { statements: Vec::new(), warnings: Vec::new(), rebuilds: None };
+            if let Some((table, changed, columns)) = after {
+                let made = table.option_statements(&options, &target.database, &changed, &columns);
+                (more.statements, more.warnings) = made?;
             }
-            let kept = |column: &&EditableStructureColumn| column.is_primary_key && !column.marked_for_drop;
-            let keys: Vec<_> = columns.iter().filter(kept).map(|column| column.name.clone()).collect();
-            let original_key = indexes.iter().find(|index| index.is_primary).map(|index| index.columns.clone());
-            let keys = key_order(&columns, keys, original_key);
-            let options: TableStructureSqlOptions = serde_json::from_value(json!({
-                "databaseType": config.db_type,
-                "driverProfile": config.driver_profile,
-                "schema": statement_schema(&config, target),
-                "tableName": draft.object.name,
-                "columns": columns,
-                "indexes": indexes,
-                "foreignKeys": draft.foreign_keys,
-                "tableComment": draft.comment,
-                "originalTableComment": draft.original_comment,
-                "tableCollation": draft.mysql.and_then(|table| table.collation),
-                "partitioned": draft.partitioned,
-                "foreignTable": draft.foreign,
-                "primaryKeyColumns": Some(keys).filter(|keys| !keys.is_empty()),
-            }))
-            .map_err(|error| error.to_string())?;
-            let plan = build_table_structure_change_sql_plan(options, None);
-            Ok(plan.sql)
+            let mut plan = build_table_structure_change_sql_plan(options, None).sql;
+            plan.statements.append(&mut more.statements);
+            plan.warnings.append(&mut more.warnings);
+            Ok(Plan { statements: plan.statements, warnings: plan.warnings, rebuilds: None })
         })
     }
 
     /// Run the statements of a plan. The user has answered the questions about them.
     pub(crate) fn alter_table(&self, request: AlterTableRequest) -> Result<(), String> {
-        let AlterTableRequest { object, statements } = request;
+        let AlterTableRequest { object, statements, draft, rebuilds } = request;
         self.run(move |state| async move {
             let target = &object.target;
             let config = configured(&state, &target.connection_id).await?;
@@ -173,21 +204,79 @@ impl Session {
             let started = Instant::now();
             // Not one transaction: an index that is built concurrently cannot be in one.
             let (id, database) = (&target.connection_id, &target.database);
-            let result = execute_statements_with_transaction_option(
-                &state,
-                id,
-                database,
-                &statements,
-                Some(&schema),
-                false,
-                None,
-            )
-            .await
-            .map(|result| result.affected_rows);
+            let result = if let (Some(draft), Some(revision)) = (draft, rebuilds) {
+                let options = change_options(&config, draft)?;
+                apply_sqlite_table_structure_change(&state, id, database, options, &revision).await
+            } else {
+                let schema = Some(schema.as_str());
+                execute_statements_with_transaction_option(&state, id, database, &statements, schema, false, None).await
+            };
+            let result = result.map(|result| result.affected_rows);
             record_structure(&state, target, object.name.clone(), statements.join("\n"), started, result.clone()).await;
             result.map(|_| ())
         })
     }
+}
+
+/// What `dbx-core` makes the statements from.
+fn change_options(config: &ConnectionConfig, draft: Draft) -> Result<TableStructureSqlOptions, String> {
+    let (mut columns, mut indexes) = (draft.columns, draft.indexes);
+    if let Some(table) = &draft.mysql {
+        table.keep_directions(&mut indexes);
+        columns.iter_mut().for_each(mysql::leave_computed);
+    }
+    for column in &mut columns {
+        // A name that was typed ends where its last letter does.
+        if column.original.as_ref().is_none_or(|original| original.name != column.name) {
+            column.name.truncate(column.name.trim_end().len());
+        }
+    }
+    let kept = |column: &&EditableStructureColumn| column.is_primary_key && !column.marked_for_drop;
+    let keys: Vec<_> = columns.iter().filter(kept).map(|column| column.name.clone()).collect();
+    let original_key = indexes.iter().find(|index| index.is_primary).map(|index| index.columns.clone());
+    let keys = key_order(&columns, keys, original_key);
+    let engine =
+        draft.mysql.as_ref().zip(draft.options.as_ref()).and_then(|(table, options)| table.new_engine(options));
+    serde_json::from_value(json!({
+        "databaseType": config.db_type,
+        "driverProfile": config.driver_profile,
+        "schema": statement_schema(config, &draft.object.target),
+        "tableName": draft.object.name,
+        "columns": columns,
+        "indexes": indexes,
+        "foreignKeys": draft.foreign_keys,
+        "triggers": draft.triggers,
+        "tableComment": draft.comment,
+        "originalTableComment": draft.original_comment,
+        "tableCollation": draft.mysql.as_ref().and_then(|table| table.collation.clone()),
+        "mysqlEngine": engine,
+        "originalMysqlEngine": draft.mysql.map(|table| table.engine).filter(|engine| !engine.is_empty()),
+        "partitioned": draft.partitioned,
+        "foreignTable": draft.foreign,
+        "primaryKeyColumns": Some(keys).filter(|keys| !keys.is_empty()),
+    }))
+    .map_err(|error| error.to_string())
+}
+
+/// SQLite can rename a column, but to give it another type it needs another table.
+fn changes_type(columns: &[EditableStructureColumn]) -> bool {
+    let changed = |column: &EditableStructureColumn| {
+        !column.marked_for_drop
+            && column.original.as_ref().is_some_and(|original| original.data_type != column.data_type)
+    };
+    columns.iter().any(changed)
+}
+
+fn trigger_draft(trigger: TriggerInfo) -> Result<EditableStructureTrigger, String> {
+    serde_json::from_value(json!({
+        "id": format!("existing:{}", trigger.name),
+        "name": trigger.name,
+        "timing": trigger.timing,
+        "event": trigger.event,
+        "statement": trigger.statement,
+        "original": trigger,
+    }))
+    .map_err(|error| error.to_string())
 }
 
 /// An index whose concurrent build was stopped is left behind, invalid, and has the name
@@ -241,6 +330,10 @@ fn column_draft(
     let extra = if database_type == DatabaseType::Mysql {
         mysql::as_drafted(&mut column);
         mysql::column_extra(column.extra.as_deref())
+    } else if database_type == DatabaseType::Sqlite {
+        let extra = column.extra.as_deref().unwrap_or_default().to_lowercase();
+        let counts = extra.contains("auto_increment") || extra.contains("autoincrement");
+        ColumnExtra { auto_increment: Some(counts), ..Default::default() }
     } else {
         column.column_default =
             column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
@@ -469,6 +562,10 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
     if database_type == DatabaseType::Mysql {
         let draft = |name: &&str| DataType { name: name.to_string(), length: mysql::starting_length(name) };
         return mysql::TYPES.iter().map(draft).collect();
+    }
+    if database_type == DatabaseType::Sqlite {
+        let names = ["integer", "real", "text", "blob", "numeric"];
+        return names.into_iter().map(|name| DataType { name: name.into(), length: Some("") }).collect();
     }
     let arrays = COMMON_TYPES.iter().filter(|name| !name.ends_with("serial")).map(|name| format!("{name}[]"));
     let common = COMMON_TYPES.iter().map(|name| name.to_string());

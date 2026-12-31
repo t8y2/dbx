@@ -181,10 +181,8 @@ func (s *tableStructure) declareIndexes() {
 
 func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) {
 	enabled := !index.Dropped && !index.Primary && !s.saving
-	types, whole := indexTypes, enabled // whole is with all that an index of PostgreSQL has
-	if s.mysql() {
-		types, whole = mysqlIndexTypes, false
-	}
+	limits := s.limits()
+	whole := enabled && limits.indexExtras
 	name := func(part string) string { return part + strconv.Itoa(index.number) }
 	color := keyInks[index.key()]
 	s.structureRow(index.number, noKey, index.Dropped).Children(func() {
@@ -226,8 +224,8 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			if kind == "" {
 				kind = "BTREE"
 			}
-			s.structureChoice(name("type"), "Type", kind, "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
-				for i, option := range types {
+			s.structureChoice(name("type"), "Type", kind, "", 1, ink, enabled && len(limits.indexTypes) > 1, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
+				for i, option := range limits.indexTypes {
 					ui.KeyInt(i)
 					if s.lists.listItem(option, ink, option == kind) {
 						index.Type = option
@@ -249,10 +247,10 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 				}
 			})
 		})
-		cell(indexFilter).Children(func() { structureField(&index.Filter, "Filter", "", whole).Mono() })
-		cell(indexComment).Children(func() { structureField(&index.Comment, "Comment", "", enabled) })
+		cell(indexFilter).Children(func() { structureField(&index.Filter, "Filter", "", enabled && limits.indexFilter).Mono() })
+		cell(indexComment).Children(func() { structureField(&index.Comment, "Comment", "", enabled && limits.comments) })
 		cell(indexConcurrent).Justify(ui.Center).Children(func() {
-			if s.mysql() {
+			if !limits.indexExtras {
 				structureText("—")
 				return
 			}

@@ -92,7 +92,7 @@ func (s *tableStructure) declareHeading() {
 		ui.Icon(lucide.Database).Size(14, 14).Color(mutedInk)
 		ui.Text(strings.Join(path, " / ")).FontSize(11).Weight(gfx.WeightMedium).Ellipsis().Basis(0).Grow(1)
 		ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
-			ui.Text(map[bool]string{false: "PostgreSQL", true: "MySQL"}[s.mysql()]).FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(s.limits().name).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		enabled := !s.loading && !s.saving
 		refresh := ui.ButtonBase("Refresh Structure").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!enabled)
@@ -110,9 +110,12 @@ func (s *tableStructure) declareComment() {
 	ui.Row().Height(structureControl).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
 		ui.Text("Comment").FontSize(11).Color(mutedInk).Shrink(0)
 		ui.Row().Width(320).FillHeight().Children(func() {
-			structureField(&s.comment, "Comment", "Enter table comment...", s.was != nil).Border(1, hairline)
+			structureField(&s.comment, "Comment", "Enter table comment...", s.was != nil && s.limits().comments).Border(1, hairline)
 		})
 	})
+	if s.was != nil && s.mysql() {
+		s.declareOptions()
+	}
 	if s.was != nil && s.was.Owner != "" {
 		ui.Row().Height(structureControl).Shrink(0).Gap(4).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.UserRound).Size(12, 12).Color(mutedInk)
@@ -120,6 +123,60 @@ func (s *tableStructure) declareComment() {
 			ui.Text(s.was.Owner).FontSize(11).Mono().MarginLeft(8)
 		})
 	}
+}
+
+// declareOptions is how MySQL keeps the table.
+func (s *tableStructure) declareOptions() {
+	choices := &s.was.Choices
+	row := func(label string, width float32, choice func()) {
+		ui.Row().Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(label).FontSize(11).Color(mutedInk).Shrink(0)
+			ui.Row().Width(width).Radius(6).Border(1, hairline).Children(choice)
+		})
+	}
+	ui.Row().Height(structureControl).Shrink(0).Gap(16).Items(ui.Center).Children(func() {
+		row("Storage engine", 180, func() {
+			s.nameChoice("engine", "Storage engine", s.options.Engine, "Select a storage engine", choices.Engines, !s.saving, func(engine string) { s.options.Engine = engine })
+		})
+		row("Charset", 130, func() {
+			s.nameChoice("charset", "Charset", s.options.Charset, "Charset", choices.charsets(), !s.saving, func(charset string) {
+				if s.options.Charset = charset; !slices.Contains(choices.collations(charset), s.options.Collation) {
+					s.options.Collation = ""
+				}
+			})
+		})
+		row("Collation", 220, func() {
+			s.nameChoice("collation", "Collation", s.options.Collation, "Collation", choices.collations(s.options.Charset), !s.saving, func(collation string) { s.options.Collation = collation })
+		})
+	})
+}
+
+// nameChoice is a cell with a list of names behind it, which can be searched.
+func (s *tableStructure) nameChoice(name, label, chosen, hint string, names []string, enabled bool, choose func(string)) {
+	s.structureChoice(name, label, chosen, hint, 1, ink, enabled, ui.PopoverSpec{Width: 240, Align: ui.Start, Padding: 4}, func() {
+		field := ui.TextField(&s.lists.query, label, "Search...").Icon(lucide.Search).FillWidth().Height(26).FontSize(11).AutoFocus()
+		search, first, picked := strings.ToLower(strings.TrimSpace(s.lists.query.Text())), "", ""
+		ui.Scroll().FillWidth().MaxHeight(260).MarginTop(4).Children(func() {
+			for i, option := range names {
+				if !strings.Contains(strings.ToLower(option), search) {
+					continue
+				}
+				if first == "" {
+					first = option
+				}
+				ui.KeyInt(i)
+				if s.lists.listItem(option, ink, option == chosen) {
+					picked = option
+				}
+			}
+		})
+		if field.Submitted() && first != "" {
+			picked, s.lists.open = first, ""
+		}
+		if picked != "" {
+			choose(picked)
+		}
+	})
 }
 
 // structureField is a line of text in a cell or a bar.
@@ -141,7 +198,7 @@ var structureTabs = [...]struct {
 	structureIndexes:     {"Indexes", "Add Index", "Search index"},
 	structureForeignKeys: {"Foreign Keys", "Add Foreign Key", ""},
 	structureConstraints: {"Constraints", "", ""},
-	structureTriggers:    {"Triggers", "", ""},
+	structureTriggers:    {"Triggers", "Add Trigger", ""},
 	structureDDL:         {"DDL", "", ""},
 }
 
@@ -157,7 +214,7 @@ func (s *tableStructure) declareBar() {
 	bar().Children(func() {
 		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
 			for _, tab := range structureTabOrder {
-				if tab == structureConstraints && s.mysql() {
+				if tab == structureConstraints && !s.limits().constraints {
 					continue
 				}
 				about := structureTabs[tab]
@@ -193,7 +250,11 @@ func (s *tableStructure) declareBarTools() {
 			ui.TextFieldBase(&s.search, about.hint, about.hint).Basis(0).Grow(1).FontSize(11)
 		})
 	}
-	if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving).Clicked() {
+	able := s.tab != structureForeignKeys || s.limits().foreignKeys
+	if s.tab == structureTriggers {
+		able = s.limits().triggers
+	}
+	if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving && able).Clicked() {
 		s.search.SetText("")
 		switch s.tab {
 		case structureColumns:
@@ -202,6 +263,8 @@ func (s *tableStructure) declareBarTools() {
 			s.addIndex()
 		case structureForeignKeys:
 			s.addForeignKey()
+		case structureTriggers:
+			s.addTrigger()
 		}
 	}
 }
@@ -221,6 +284,8 @@ func (s *tableStructure) declareTab() {
 		s.declareForeignKeys()
 	case s.tab == structureConstraints:
 		s.declareSeen(constraintsTab)
+	case s.tab == structureTriggers && s.limits().triggers:
+		s.declareTriggers()
 	case s.tab == structureTriggers:
 		s.declareSeen(triggersTab)
 	case s.tab == structureDDL:
@@ -410,6 +475,13 @@ func (s *tableStructure) declarePlan() {
 							})
 						}
 					})
+				})
+			}
+			if s.plan.Rebuilds != "" {
+				ui.Row().FillWidth().Shrink(0).PadX(6).PadY(5).Gap(6).Radius(6).Border(1, hairline).Background(muted).Children(func() {
+					ui.Icon(lucide.Info).Size(14, 14).Color(ink)
+					ui.Wrap("SQLite retains an inert data snapshot as a backup, then rebuilds the table in one transaction and forcibly CASTs changed columns. Unrepresentable values may become 0/0.0; failures roll back.").
+						Basis(0).Grow(1).FontSize(11).LineHeight(14.85)
 				})
 			}
 			if len(statements) > 0 {

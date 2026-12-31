@@ -99,6 +99,8 @@ jobs:
         working-directory: target/viva-packages
         run: |
           mkdir image && hdiutil attach -nobrowse -readonly -mountpoint image ./*.dmg
+          codesign --verify --deep --strict --verbose=2 image/*.app
+          codesign --display --verbose=2 image/*.app 2>&1 | grep -Fx "Identifier=com.dbx.viva"
           image/*.app/Contents/MacOS/dbx-viva -version
           image/*.app/Contents/MacOS/dbx-viva -check
           hdiutil detach image && rmdir image && rm -r ./*.app

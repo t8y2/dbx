@@ -123,8 +123,14 @@ func (v *ruleValues) onPage(column string) []filterOption {
 	var values valueFilter
 	values.begin(&current.grid, at)
 	search := strings.ToLower(strings.TrimSpace(v.builder.lists.query.Text()))
+	started := map[value]bool{} // those of which only the start was read find nothing
+	for cell := range current.result.shortened {
+		if cell.Column == at {
+			started[current.result.Rows[cell.Row][at]] = true
+		}
+	}
 	return slices.DeleteFunc(values.options, func(option filterOption) bool {
-		return !strings.Contains(strings.ToLower(option.value.String()), search)
+		return started[option.value] || !strings.Contains(strings.ToLower(option.value.String()), search)
 	})
 }
 

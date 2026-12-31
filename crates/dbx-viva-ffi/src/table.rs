@@ -58,6 +58,15 @@ pub(crate) struct Table {
     columns: Vec<ColumnInfo>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct OpenRequest {
+    #[serde(flatten)]
+    object: ObjectRequest,
+    /// The columns the user said tell the rows apart, for a table without a key.
+    #[serde(default)]
+    identifier: Vec<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TablePage {
@@ -65,6 +74,10 @@ pub(crate) struct TablePage {
     editability: Value,
     /// The rows can be told apart, with a key or without.
     addressed: bool,
+    /// It has no key of its own, and the user can name one.
+    unkeyed: bool,
+    /// A row is only found by all of its values.
+    keyless: bool,
     table: Table,
     indexes: Vec<IndexInfo>,
     names: Vec<ColumnName>,
@@ -96,6 +109,9 @@ pub(crate) struct RowsRequest {
     page_size: usize,
     #[serde(default)]
     offset: usize,
+    /// Read the rows with these keys and no others, which were on a page of that size.
+    #[serde(default)]
+    keys: Vec<Vec<Value>>,
 }
 
 /// A page in the form of the reply to `query.run`, which the result area shows.
@@ -137,8 +153,8 @@ pub(crate) struct ValuesRequest {
 }
 
 impl Session {
-    pub(crate) fn open_table(&self, request: ObjectRequest) -> Result<TablePage, String> {
-        let ObjectRequest { target, name, kind, table_type, .. } = request;
+    pub(crate) fn open_table(&self, request: OpenRequest) -> Result<TablePage, String> {
+        let OpenRequest { object: ObjectRequest { target, name, kind, table_type, .. }, identifier } = request;
         self.run(move |state| async move {
             let config = configured(&state, &target.connection_id).await?;
             let schema = query_schema_of(&config, &target);
@@ -148,7 +164,11 @@ impl Session {
             let indexes = list_indexes_core(&state, id, database, &schema, &name).await.unwrap_or_default();
             let database_type = config.db_type;
             let view = kind != "TABLE";
-            let primary_keys = row_key(database_type, &columns, &indexes, view);
+            let mut primary_keys = row_key(database_type, &columns, &indexes, view);
+            let unkeyed = primary_keys.is_empty();
+            if unkeyed && identifier.iter().all(|name| columns.iter().any(|column| column.name == *name)) {
+                primary_keys = identifier; // one that names a column that is gone is forgotten
+            }
             let addressed =
                 !view && !decodes(&config) && (!primary_keys.is_empty() || matches_whole_rows(database_type));
             let names = columns
@@ -169,21 +189,30 @@ impl Session {
             };
             let editability =
                 json!({ "editable": addressed, "analysis": { "selectStar": true, "multiSource": false } });
-            Ok(TablePage { editability, addressed, table, indexes, names, quote, filters: filter_modes(database_type) })
+            let keyless = addressed && table.primary_keys.is_empty() && !has_locator(database_type, &table);
+            let filters = filter_modes(database_type);
+            Ok(TablePage { editability, addressed, unkeyed, keyless, table, indexes, names, quote, filters })
         })
     }
 
     pub(crate) fn table_rows(&self, request: RowsRequest) -> Result<TableRows, String> {
         self.run(move |state| async move {
-            let RowsRequest { target, table, condition, order_by, page_size, offset } = request;
+            let RowsRequest { target, table, mut condition, order_by, page_size, offset, keys } = request;
             let config = configured(&state, &target.connection_id).await?;
+            let mut limit = page_size;
+            if !keys.is_empty() {
+                limit = keys.len() + 1; // one more shows that a key is of several rows
+                let rows = keys.into_iter().map(|key| key_condition(config.db_type, &table, key));
+                let rows = rows.collect::<Result<Vec<_>, _>>()?;
+                condition = if let [row] = &rows[..] { row.clone() } else { format!("({})", rows.join(") OR (")) };
+            }
             let whole = TableDataSelectSqlOptions {
                 where_input: Some(condition.clone()).filter(|text| !text.trim().is_empty()),
                 order_by: Some(order_by).filter(|text| !text.trim().is_empty()),
                 ..select(&config, &table)
             };
             let shown = TableDataSelectSqlOptions {
-                limit: Some(page_size),
+                limit: Some(limit),
                 offset: Some(offset),
                 guard_unbounded_scan: true,
                 ..whole.clone()
@@ -203,8 +232,8 @@ impl Session {
                 read.large_value_preview_size = preview;
             }
             let options = QueryExecutionOptions {
-                max_rows: Some(page_size),
-                fetch_size: Some(page_size),
+                max_rows: Some(limit),
+                fetch_size: Some(limit),
                 max_result_bytes: Some(RESULT_MAX_BYTES),
                 result_key_columns: table.primary_keys.clone(),
                 table_data_preview: preview.is_some(),
@@ -504,7 +533,7 @@ fn key_condition(database_type: DatabaseType, table: &Table, key: Vec<Value>) ->
             identifier_quote: None,
             compatibility_mode: None,
             column_name: name.clone(),
-            mode: DataGridContextFilterMode::Equals,
+            mode: if value.is_null() { DataGridContextFilterMode::IsNull } else { DataGridContextFilterMode::Equals },
             value,
             values: Vec::new(),
             end_value: None,

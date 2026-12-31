@@ -13824,9 +13824,18 @@ async fn get_postgres_table_dependency_selection(
     ) else {
         return Ok(PostgresTableDependencySelection::default());
     };
-    let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
+    let result = execute_on_pool(state, pool_key, &sql).await?;
+    postgres_table_dependency_selection_from_result(result)
+}
+
+fn postgres_table_dependency_selection_from_result(
+    result: db::QueryResult,
+) -> Result<PostgresTableDependencySelection, String> {
+    if result.truncated {
+        return Err("PostgreSQL table dependencies exceeded the result limit. Select fewer tables and retry.".into());
+    }
     let mut selection = PostgresTableDependencySelection::default();
-    for row in rows {
+    for row in result.rows {
         let (Some(kind), Some(name)) = (json_string_cell(&row, 0), json_string_cell(&row, 1)) else {
             continue;
         };
@@ -18418,14 +18427,6 @@ where
     .await?;
     let (source_quote, target_quote) = (source_quote.as_deref(), target_quote.as_deref());
 
-    ensure_postgres_transfer_schema_exists(
-        state,
-        target_pool_key,
-        &request.target_schema,
-        &target_db_type,
-        target_quote,
-    )
-    .await?;
     let source_capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
 
     let selection_mode = request.object_selection_mode();
@@ -18443,6 +18444,14 @@ where
             .await?,
         )
     };
+    ensure_postgres_transfer_schema_exists(
+        state,
+        target_pool_key,
+        &request.target_schema,
+        &target_db_type,
+        target_quote,
+    )
+    .await?;
     let extensions = get_postgres_extension_sources_for_transfer(
         state,
         source_pool_key,
@@ -21973,6 +21982,31 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 assert!(names.contains("UNION ALL SELECT 'DOMAIN'::text"));
                 assert_eq!(names.contains("UNION ALL SELECT 'EXTENSION'::text"), has_extension);
             }
+        }
+
+        #[test]
+        fn postgres_table_dependency_selection_rejects_truncated_results() {
+            let mut result = test_query_result(vec![vec!["ENUM".into(), "status".into()]]);
+            result.truncated = true;
+
+            let error = postgres_table_dependency_selection_from_result(result).unwrap_err();
+            assert!(error.contains("table dependencies exceeded the result limit"));
+        }
+
+        #[test]
+        fn postgres_table_dependency_selection_groups_complete_results() {
+            let result = test_query_result(vec![
+                vec!["DOMAIN".into(), "positive".into()],
+                vec!["ENUM".into(), "status".into()],
+                vec!["EXTENSION".into(), "hstore".into()],
+                vec!["ENUM".into(), "access".into()],
+                vec!["ENUM".into(), "status".into()],
+            ]);
+
+            let selection = postgres_table_dependency_selection_from_result(result).unwrap();
+            assert_eq!(selection.domain_names, ["positive"]);
+            assert_eq!(selection.enum_type_names, ["access", "status"]);
+            assert_eq!(selection.extension_names, ["hstore"]);
         }
 
         #[test]

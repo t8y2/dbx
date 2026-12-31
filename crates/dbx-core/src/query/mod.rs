@@ -551,6 +551,7 @@ const SERVER_LARGE_VALUE_UNKNOWN_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServerLargeValuePreviewKind {
     Text,
+    OracleText,
     Binary,
     Vector,
     Deferred,
@@ -617,6 +618,7 @@ fn server_large_value_marker(value: &serde_json::Value) -> Option<ServerLargeVal
     let preview_size = parts.next()?;
     let kind = match kind {
         "T" => ServerLargeValuePreviewKind::Text,
+        "O" => ServerLargeValuePreviewKind::OracleText,
         "B" => ServerLargeValuePreviewKind::Binary,
         "V" => ServerLargeValuePreviewKind::Vector,
         "D" => ServerLargeValuePreviewKind::Deferred,
@@ -636,6 +638,7 @@ fn truncate_server_large_value_preview(
     value: &mut serde_json::Value,
     kind: ServerLargeValuePreviewKind,
     preview_size: usize,
+    source_length: Option<usize>,
 ) -> bool {
     let serde_json::Value::String(text) = value else {
         return false;
@@ -662,6 +665,16 @@ fn truncate_server_large_value_preview(
     }
     let truncate_at = match kind {
         ServerLargeValuePreviewKind::Text => text.char_indices().nth(preview_size).map(|(index, _)| index),
+        ServerLargeValuePreviewKind::OracleText => {
+            // DBMS_LOB.SUBSTR may return fewer Unicode scalars than requested:
+            // supplementary characters can consume two Oracle LOB units. The
+            // length marker can still prove a suffix is missing. Preserve the
+            // normal +1 check for databases using one unit per character.
+            text.char_indices()
+                .nth(preview_size)
+                .map(|(index, _)| index)
+                .or_else(|| source_length.filter(|&length| length > text.encode_utf16().count()).map(|_| text.len()))
+        }
         ServerLargeValuePreviewKind::Binary => text
             .strip_prefix("0x")
             .or_else(|| text.strip_prefix("0X"))
@@ -753,7 +766,7 @@ fn extract_server_large_value_markers_with_charset(
                 });
             let truncated = marker_value.is_some_and(|value| {
                 row.get_mut(source_result_index)
-                    .is_some_and(|source| truncate_server_large_value_preview(source, value.0, value.1))
+                    .is_some_and(|source| truncate_server_large_value_preview(source, value.0, value.1, value.2))
             });
             if pending_decode {
                 // An empty payload cannot accidentally masquerade as a decoded
@@ -17497,6 +17510,30 @@ for line in sys.stdin:
                 value_ref: None
             }]
         );
+    }
+
+    #[test]
+    fn oracle_clob_short_prefix_still_requires_full_value_for_copy_and_export() {
+        let preview = "📚".repeat(500);
+        let mut result = db::QueryResult {
+            columns: vec!["BODY".into(), "__DBX_LARGE_VALUE_BYTES_T_0".into()],
+            column_types: vec!["varchar2".into(), "varchar2".into()],
+            rows: vec![
+                vec![serde_json::json!(preview), serde_json::json!("O:999:5000")],
+                vec![serde_json::json!(preview), serde_json::json!("O:999:1000")],
+                vec![serde_json::json!("code"), serde_json::json!("O:999:4")],
+                vec![serde_json::json!("中文"), serde_json::json!("T:999:6")],
+                vec![serde_json::Value::Null, serde_json::Value::Null],
+            ],
+            ..empty_query_result(0)
+        };
+        let cells = extract_server_large_value_markers(&mut result);
+        assert_eq!(cells.len(), 1);
+        assert_eq!((cells[0].row_index, cells[0].column_index), (0, 0));
+        assert_eq!(result.rows[0][0], format!("{preview}..."));
+        assert_eq!(result.rows[1][0], preview);
+        assert_eq!(result.rows[3][0], "中文");
+        assert!(result.rows[4][0].is_null());
     }
 
     #[test]

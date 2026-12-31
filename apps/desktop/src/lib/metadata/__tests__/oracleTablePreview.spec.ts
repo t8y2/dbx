@@ -192,3 +192,15 @@ describe.each(Object.entries(openers))("PostgreSQL %s", (_, open) => {
     expect(mocks.execute.mock.calls[0]?.[2].tablePreviewMetadata).toBeUndefined();
   });
 });
+
+it("only previews unfiltered native PostgreSQL tables with no requested sort", () => {
+  const postgres = { db_type: "postgres" };
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none")).toBe(true);
+  expect(canPreviewNativeTable({ ...postgres, driver_profile: "opengauss" }, "postgres", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable({ db_type: "jdbc" }, "postgres", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "kingbase", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "VIEW", "none")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "database")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none", "id > 0")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none", undefined, "id DESC")).toBe(false);
+});

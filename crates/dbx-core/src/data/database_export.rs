@@ -12872,6 +12872,33 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_database_export_preserves_bytea_in_standard_insert_batches() {
+        let mut output = Vec::new();
+        write_database_export_rows(
+            &mut output,
+            &[
+                vec![json!("0x00ff"), json!("0x00ff")],
+                vec![json!(r"\x00ff"), json!(r"\x00ff")],
+                vec![json!("0x"), Value::Null],
+                vec![Value::Null, json!("0x")],
+            ],
+            &["payload".into(), "note".into()],
+            &[Some("bytea".into()), Some("text".into())],
+            &[],
+            "binary_probe",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Standard,
+        )
+        .unwrap();
+        let sql = String::from_utf8(output).unwrap();
+        assert!(sql.contains(r"('\x00ff', '0x00ff')"), "{sql}");
+        assert!(sql.contains(r"('\x00ff', '\x00ff')"), "{sql}");
+        assert!(sql.contains(r"('\x', NULL)"), "{sql}");
+        assert!(sql.contains("(NULL, '0x')"), "{sql}");
+    }
+
+    #[test]
     fn standard_sql_insert_writes_postgres_arrays_as_array_literals() {
         let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
             "databaseType": "postgres",

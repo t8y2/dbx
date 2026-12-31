@@ -342,6 +342,26 @@ describe("template draft Save handler", () => {
     expect(replacement.some((sql) => sql.includes("new_procedure"))).toBe(false);
   });
 
+  it("keeps procedure bodies intact and preserves the dirty tab without replaying a failed batch", async () => {
+    const draft = openTemplateDraft(template.replace("new_procedure", "new_customer_report"));
+    createsReport();
+    await draft.save();
+    const edited = created.replace("  SELECT 1;", "  SELECT 'a;b';\n".repeat(1000));
+    draft.queryStore.updateSql(draft.tab.id, edited);
+    const cleanup = "DROP PROCEDURE IF EXISTS shop.dbx_routine_check_1;";
+    const plan = [cleanup, edited.replace("new_customer_report", "dbx_routine_check_1"), cleanup, "DROP PROCEDURE IF EXISTS shop.new_customer_report;", edited];
+    vi.mocked(api.buildExecutableObjectSourceStatements).mockResolvedValueOnce(plan);
+    vi.mocked(api.executeBatch).mockRejectedValueOnce(new Error("Statement 2 failed: 1064"));
+
+    await expect(draft.save()).resolves.toBe(false);
+
+    expect(api.executeBatch).toHaveBeenCalledExactlyOnceWith("template-draft-mysql", "shop", plan, "shop", undefined, false);
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual([created]);
+    expect(draft.toast).toHaveBeenLastCalledWith("objects.sourceSaveFailed:Statement 2 failed: 1064", 5000);
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.tab.sql).toBe(edited);
+  });
+
   // The tab only binds itself to an object it can place in its own schema. Anything else keeps
   // it a draft, so the next save still creates and cannot drop a guessed name.
   it.each([

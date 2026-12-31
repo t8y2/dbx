@@ -123,3 +123,63 @@ test(
   },
   process.env.DBX_RESULT_ROWS ? 120000 : 10000,
 );
+
+test("large local sorts only transfer the selected column and discard superseded, edited or replaced results", async () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const jobs: FakeWorker[] = [];
+  class FakeWorker {
+    input!: { values: number[] };
+    onmessage!: (e: { data: Uint32Array }) => void;
+    onerror!: () => void;
+    terminate = vi.fn();
+    postMessage(input: FakeWorker["input"]) {
+      this.input = input;
+      jobs.push(this);
+    }
+    complete() {
+      this.onmessage({ data: Uint32Array.from(this.input.values, (_, i) => this.input.values.length - 1 - i) });
+    }
+  }
+  try {
+    const store = useQueryStore();
+    const id = store.createTab("conn", "db");
+    const tab = store.tabs.find((t) => t.id === id)!;
+    const large = { ...fixture(0), columns: ["n", "note"], rows: Array.from({ length: 25000 }, (_, i) => [i, "note"]) };
+    store.updateTabPageResult(id, "query", large);
+    vi.stubGlobal("Worker", FakeWorker);
+    const sort = () => store.sortTabResultLocally(id, "n", 0, "desc");
+    const a = sort();
+    const b = sort();
+    assert.equal(jobs[0]!.input.values[0], 0);
+    assert.ok(!("rows" in jobs[0]!.input));
+    assert.equal(jobs[0]!.terminate.mock.calls.length, 1);
+    jobs[1]!.complete();
+    await Promise.all([a, b]);
+    assert.equal(tab.result!.rows[0]![0], 24999);
+    await store.sortTabResultLocally(id, "n", 0, null);
+    assert.equal(tab.result!.rows[0]![0], 0);
+    const edited = sort();
+    tab.resultGridRevision = "edited";
+    jobs[2]!.complete();
+    await edited;
+    assert.equal(tab.result!.rows[0]![0], 0);
+    const fallback = sort();
+    jobs[3]!.onerror();
+    await fallback;
+    assert.equal(tab.result!.rows[0]![0], 24999);
+    const mutated = sort();
+    tab.result!.rows[0]![0] = 123;
+    jobs[4]!.complete();
+    await mutated;
+    assert.equal(tab.result!.rows[0]![0], 123);
+    const old = sort();
+    store.updateTabPageResult(id, "query", fixture(3));
+    jobs[5]!.complete();
+    await old;
+    assert.equal(tab.result!.rows.length, 3);
+  } finally {
+    vi.unstubAllGlobals();
+    disposePinia(pinia);
+  }
+});

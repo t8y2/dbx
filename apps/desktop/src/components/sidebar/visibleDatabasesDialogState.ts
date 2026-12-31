@@ -13,7 +13,7 @@ export function visibleDatabasePatternsWithoutMatchAll(patterns: readonly string
 }
 
 /**
- * 弹窗把命中通配符的库画成锁定的勾选行，所以这里只返回用户手动勾选的库。
+ * 弹窗单独展示通配符命中项，所以这里只返回用户手动选择的库。
  * 如果把命中项也算进勾选，改掉或删掉通配符后，它们仍会被当成手动勾选保存下来。
  */
 export function initialVisibleDatabaseDialogSelection(databaseNames: string[], connection: Pick<ConnectionConfig, "db_type" | "driver_profile" | "visible_databases" | "visible_database_patterns"> | undefined): string[] {
@@ -23,7 +23,7 @@ export function initialVisibleDatabaseDialogSelection(databaseNames: string[], c
   return normalizeVisibleDatabaseSelection(connection?.visible_databases ?? [], databaseNames);
 }
 
-/** 命中通配符的库：无论是否勾选都会显示，弹窗里画成锁定的勾选行。 */
+/** 命中通配符的库：无论是否手动选择都会显示。 */
 export function visibleDatabasePatternMatches(databaseNames: readonly string[], patterns: readonly string[]): Set<string> {
   return new Set(databaseNames.filter((name) => databaseNameMatchesVisiblePatterns(name, [...patterns])));
 }

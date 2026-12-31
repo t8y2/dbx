@@ -5,6 +5,7 @@ import {
   WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
   WEB_DAV_AUTO_UPLOAD_STORAGE_KEYS,
   WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
+  WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY,
   WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY,
   clearWebDavConfig,
   clearWebDavLastUploadAt,
@@ -14,10 +15,12 @@ import {
   readWebDavBackupSelection,
   readWebDavLastSuccessfulSync,
   readWebDavLastUploadAt,
+  readWebDavPasswordTargets,
   recordWebDavSyncSuccess,
   writeWebDavAutoUploadFields,
   writeWebDavBackupSelection,
   writeWebDavLastUploadAt,
+  writeWebDavPasswordTargets,
 } from "./webdavAutoUploadConfig";
 
 const zhCnUnits = { minute: "分钟", hour: "小时", day: "天" };
@@ -170,6 +173,7 @@ describe("WebDAV last upload timestamp storage", () => {
     recordWebDavSyncSuccess(config, "2026-12-26T00:00:00.000Z");
     writeWebDavBackupSelection({ connections: ["conn-1"], editorSettings: ["theme"], includeSecrets: false, syncCredentials: false });
     values.set(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY, "true");
+    writeWebDavPasswordTargets([config]);
     dispatchEvent.mockClear();
 
     clearWebDavConfig();
@@ -178,6 +182,7 @@ describe("WebDAV last upload timestamp storage", () => {
       expect(values.has(key)).toBe(false);
     }
     expect(values.has(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY)).toBe(false);
+    expect(values.has(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY)).toBe(false);
     expect(values.has(WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY)).toBe(false);
     expect(readWebDavAutoUploadConfig()).toEqual({
       enabled: false,
@@ -188,6 +193,37 @@ describe("WebDAV last upload timestamp storage", () => {
     expect(readWebDavBackupSelection()).toBeUndefined();
     expect(dispatchEvent).toHaveBeenCalledTimes(1);
     expect(dispatchEvent.mock.calls[0]?.[0]?.type).toBe(WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT);
+  });
+
+  it("persists sanitized password targets and ignores malformed entries", () => {
+    writeWebDavPasswordTargets([{ endpoint: " https://dav.example.com ", username: " alice ", password: "secret", remotePath: " custom.json " }, { endpoint: "https://dav.example.com", username: "alice", remotePath: "custom.json" }, { endpoint: "" }]);
+
+    expect(readWebDavPasswordTargets()).toEqual([
+      {
+        endpoint: "https://dav.example.com",
+        username: "alice",
+        remotePath: "custom.json",
+      },
+    ]);
+    expect(values.get(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY)).not.toContain("secret");
+
+    values.set(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY, "not-json");
+    expect(readWebDavPasswordTargets()).toEqual([]);
+  });
+
+  it("keeps saved password targets available after the active WebDAV config is cleared", () => {
+    const target = {
+      endpoint: "https://dav.example.com/remote.php/dav/files/alice/",
+      username: "alice",
+      remotePath: "DBX/sync/snapshot.json",
+    };
+
+    writeWebDavPasswordTargets([target]);
+    writeWebDavAutoUploadFields({ endpoint: "", username: "", userAgent: "", remotePath: "" }, { enabled: false, intervalMinutes: 30 });
+
+    // A settings dialog opened after this write must still recover the target
+    // so clearWebDavSettings can delete the backend credential.
+    expect(readWebDavPasswordTargets()).toEqual([target]);
   });
 
   it("persists an emptied WebDAV endpoint so reload stays cleared", () => {

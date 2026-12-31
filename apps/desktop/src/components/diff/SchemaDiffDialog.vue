@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
-import { areDdlTextPreferencesEqual, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { areDdlTextPreferencesEqual, ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { useToast } from "@/composables/useToast";
@@ -62,6 +62,7 @@ import {
   detectDestructiveSchemaDiffStatements,
   groupDiffObjects,
   injectColumnRenameSql,
+  mergeSchemaDiffCompatibilityWarnings,
   schemaDiffDeployTargetSchema,
   normalizeDialectKind,
   canRefreshSchemaSyncDatabaseName,
@@ -322,11 +323,7 @@ const generatedRollbackSql = ref("");
 const selectedPlanCurrent = ref(false);
 const selectedGenerationIssues = computed(() => selectedRawPlan.value?.generationIssues.filter((issue) => issue.direction === deploySqlMode.value) ?? []);
 const focusedGenerationIssues = computed(() => focusedRawPlan.value?.generationIssues.filter((issue) => issue.direction === deploySqlMode.value) ?? []);
-const tableDdlPreferences = ref({
-  includeDdlStorage: settingsStore.editorSettings.includeDdlStorage,
-  compactDdlSql: settingsStore.editorSettings.compactDdlSql,
-  separateDdlIndexes: settingsStore.editorSettings.separateDdlIndexes,
-});
+const tableDdlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings));
 const ddlPreferences = computed({
   get: () => (isOracleRoutineDeploy.value ? routineDeployment.value?.ddlPreferences : undefined) ?? tableDdlPreferences.value,
   set: (preferences) => {
@@ -408,10 +405,11 @@ watch([deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], 
 // returns every other engine's script unchanged.
 const ignoreForeignKeyChecks = ref(false);
 const continueOnError = ref(false);
+const clickHouseAutocommitConfirmed = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
 
-const canRefreshDatabaseName = computed(
+const canRefreshTargetPlan = computed(
   () =>
     !!lastDiffResult.value &&
     !isOracleRoutineDeploy.value &&
@@ -422,14 +420,13 @@ const canRefreshDatabaseName = computed(
     }),
 );
 
-watch(
-  () => settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-  () => {
-    if (!canRefreshDatabaseName.value) return;
-    void regenerateSelectedDeploySql({ preferenceOnly: true });
-    void regenerateFocusedDeploySql();
-  },
-);
+function refreshTargetPlan() {
+  if (!canRefreshTargetPlan.value) return;
+  void regenerateSelectedDeploySql({ preferenceOnly: true });
+  void regenerateFocusedDeploySql();
+}
+
+watch(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName, refreshTargetPlan);
 
 // Ticking the box rewrites the script through the plan generator, so the header
 // and trailer come from the same backend implementation the copy, export and
@@ -815,6 +812,9 @@ function applySchemaDiffSession(session: SchemaDiffSession | undefined): void {
   if (!session.result) return;
 
   step.value = "result";
+  if (session.targetServerVersion) {
+    targetDbVersion.value = session.targetServerVersion;
+  }
   if (appliedSessionResult === session.result) return;
   appliedSessionResult = session.result;
   rollbackSql.value = session.result.rollbackSyncSql ?? "";
@@ -993,8 +993,16 @@ watch(targetDbType, (dbType, previousDbType) => {
 // Auto-fetch target database version when connection/database changes
 watch(
   () => [targetConnectionId.value, targetDatabase.value, targetSchema.value, targetDbType.value] as const,
-  async ([connId, db, schema, dbType]) => {
+  async ([connId, db, schema, dbType], previous) => {
+    const previousConnId = previous?.[0];
     if (connId && db) {
+      const cachedVersion = store.getConfig(connId)?.database_info?.productVersion?.trim();
+      if (connId !== previousConnId) {
+        const sessionVersion = comparisonSession.value?.config.targetConnectionId === connId ? comparisonSession.value.targetServerVersion?.trim() : undefined;
+        targetDbVersion.value = sessionVersion || cachedVersion || null;
+      } else if (cachedVersion && !targetDbVersion.value) {
+        targetDbVersion.value = cachedVersion;
+      }
       const effectiveSchema = isSchemaAware(dbType as DatabaseType) ? schema : "";
       await fetchDbVersion(connId, db, effectiveSchema);
     } else {
@@ -1002,6 +1010,12 @@ watch(
     }
   },
 );
+
+watch(targetDbVersion, (nextVersion, previousVersion) => {
+  if (!nextVersion || nextVersion === previousVersion || comparisonSession.value?.targetServerVersion) return;
+  if (step.value !== "result" && step.value !== "deploy-review") return;
+  refreshTargetPlan();
+});
 
 function getDbType(): DatabaseType {
   const targetConfig = store.getConfig(targetConnectionId.value);
@@ -1139,6 +1153,7 @@ function handleCompare(): SchemaDiffSession | undefined {
       targetDriverProfile: targetConfig?.driver_profile ?? undefined,
       sourceEngineDbType: sourceEngineDbType.value,
       targetEngineDbType: targetEngineDbType.value,
+      targetServerVersion: targetDbVersion.value?.trim() || targetConfig?.database_info?.productVersion?.trim() || undefined,
       options,
       ignoreComments: ignoreComments.value,
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, source)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, target)}`,
@@ -1201,12 +1216,22 @@ function rebuildDiffGroups() {
   routineDiffGroups.value = preserveExpanded(routineDiffGroups.value, routineObjects);
 }
 
+function getResolvedTargetServerVersion(): string | undefined {
+  const fromSession = comparisonSession.value?.targetServerVersion?.trim();
+  if (fromSession) return fromSession;
+  const fromQuery = targetDbVersion.value?.trim();
+  if (fromQuery) return fromQuery;
+  return store.getConfig(targetConnectionId.value)?.database_info?.productVersion?.trim() || undefined;
+}
+
 function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
   const engineDbType = targetEngineDbType.value ?? getDbType();
+  const targetServerVersion = getResolvedTargetServerVersion();
   return {
     databaseType: engineDbType,
     compareCharset: options.compareCharset,
-    targetSchema: schemaDiffDeployTargetSchema(getDbType(), targetDatabase.value, targetSchema.value),
+    ...(targetServerVersion ? { targetServerVersion } : {}),
+    targetSchema: schemaDiffDeployTargetSchema(engineDbType, targetDatabase.value, targetSchema.value),
     cascadeDelete: options.cascadeDelete,
     sourceDialect: options.sourceDialect ? normalizeDialectKind(options.sourceDialect) : sourceEngineDbType.value ? databaseTypeToDialectKind(sourceEngineDbType.value) : undefined,
     fieldMappings: options.fieldMappings,
@@ -1233,7 +1258,14 @@ function formatSchemaSyncPlan(plan: Awaited<ReturnType<typeof api.generateSchema
     forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold);
     if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true);
   }
-  return { forwardSql, rollbackSql: nextRollbackSql, forwardCompleteness: plan.forwardCompleteness ?? "complete", rollbackCompleteness: plan.rollbackCompleteness ?? "complete", generationIssues: plan.generationIssues ?? [] };
+  return {
+    forwardSql,
+    rollbackSql: nextRollbackSql,
+    forwardCompleteness: plan.forwardCompleteness ?? "complete",
+    rollbackCompleteness: plan.rollbackCompleteness ?? "complete",
+    generationIssues: plan.generationIssues ?? [],
+    versionCompatibilityWarnings: plan.versionCompatibilityWarnings ?? [],
+  };
 }
 
 function clearSelectedDeploySql() {
@@ -1270,7 +1302,7 @@ async function regenerateSelectedDeploySql({ preferenceOnly = false } = {}) {
     return;
   }
   if (componentUnmounted || generation !== selectedDeploySqlGeneration) return;
-  if (preferenceOnly && !canRefreshDatabaseName.value) return;
+  if (preferenceOnly && !canRefreshTargetPlan.value) return;
 
   const formatted = formatSchemaSyncPlan(plan, input, options);
   rollbackCompleteness.value = plan.rollbackCompleteness ?? "complete";
@@ -1445,12 +1477,17 @@ async function executeDeploySql() {
       source: t("production.sourceSchemaDiff"),
       execute: async () => {
         if (!targetIsCurrent()) throw new Error(t("processList.oracleConnectionChanged"));
-        if (confirmed.continueOnError) {
+        if (confirmed.continueOnError || confirmed.connection?.db_type === "clickhouse") {
           const results = await api.executeMulti(confirmed.connectionId, confirmed.database, confirmed.sql, confirmed.schema || undefined, undefined, {
-            continueOnError: true,
+            continueOnError: confirmed.continueOnError,
             maxRows: 1,
           });
-          return buildContinueOnErrorDeployLog(results);
+          const log = buildContinueOnErrorDeployLog(results);
+          if (!confirmed.continueOnError && log.error) {
+            const failed = log.metadata.failures.length;
+            throw new Error(`${t("diff.syncSummary", { success: results.length - failed, failed })}\n${log.error}`);
+          }
+          return log;
         }
         const txLog = await api.executeScriptWith2pc(confirmed.connectionId, confirmed.database, [confirmed.sql], confirmed.schema, confirmed.destructive);
         return txLog;
@@ -1665,7 +1702,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
   try {
     await store.ensureConnected(connectionId);
     const config = store.getConfig(connectionId);
-    const dbType = config?.db_type;
+    const dbType = schemaDiffEngineDatabaseType(config) ?? config?.db_type;
     let sql = "";
     switch (dbType) {
       case "postgres":
@@ -1673,6 +1710,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         sql = "SELECT version()";
         break;
       case "mysql":
+      case "goldendb":
         sql = "SELECT VERSION()";
         break;
       case "sqlite":
@@ -1682,14 +1720,17 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         return;
     }
     const result = await api.executeQuery(connectionId, database, sql, schema || undefined);
+    if (targetConnectionId.value !== connectionId) return;
     if (result.rows && result.rows.length > 0) {
       targetDbVersion.value = String(result.rows[0][0]);
     } else {
       console.warn("[fetchDbVersion] No rows returned");
     }
   } catch (e) {
+    if (targetConnectionId.value !== connectionId) return;
     console.error("[fetchDbVersion] Failed to fetch version:", e);
-    targetDbVersion.value = null;
+    const cachedVersion = store.getConfig(connectionId)?.database_info?.productVersion?.trim();
+    targetDbVersion.value = cachedVersion || null;
   }
 }
 
@@ -1713,6 +1754,7 @@ async function handleDeployReview() {
 
 async function handleDeploy() {
   confirmedDeploy = null;
+  clickHouseAutocommitConfirmed.value = false;
   if (isOracleRoutineDeploy.value) {
     if (!canExecuteDeploy.value) return;
     routineConfirmRevision = routineDeployment.value?.revision ?? null;
@@ -1742,6 +1784,7 @@ async function handleDeploy() {
 }
 
 async function onConfirmDeploy() {
+  if (confirmedDeploy?.connection?.db_type === "clickhouse" && !clickHouseAutocommitConfirmed.value) return;
   showConfirmDialog.value = false;
   if (!isOracleRoutineDeploy.value && confirmedDeploy) confirmedDeploy.continueOnError = continueOnError.value;
   if (isOracleRoutineDeploy.value && (routineConfirmRevision !== routineDeployment.value?.revision || !canExecuteDeploy.value)) return;
@@ -1771,7 +1814,9 @@ const selectedCompatibilityWarnings = computed(() => {
   if (!lastDiffResult.value) return [];
   const input = selectSchemaDiffInput(lastDiffResult.value, diffObjects.value);
   const selectedColumns = new Set(input.diffs.flatMap((diff) => (diff.columns ?? []).map((column) => `${diff.name}\u0000${column.name}`)));
-  return compatibilityWarnings.value.filter((warning) => selectedColumns.has(`${warning.table}\u0000${warning.column}`));
+  const columnWarnings = compatibilityWarnings.value.filter((warning) => selectedColumns.has(`${warning.table}\u0000${warning.column}`));
+  const versionWarnings = deploySqlMode.value === "rollback" ? [] : (selectedRawPlan.value?.versionCompatibilityWarnings ?? lastDiffResult.value.versionCompatibilityWarnings ?? []);
+  return mergeSchemaDiffCompatibilityWarnings(columnWarnings, versionWarnings);
 });
 
 const targetConnectionInfo = computed(() => {
@@ -2073,7 +2118,14 @@ const targetConnectionInfo = computed(() => {
 
         <!-- Deploy Review Step -->
         <template v-else-if="step === 'deploy-review'">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
+          <DdlStorageToggle
+            :database-type="targetEngineDbType"
+            :show-schema-toggle="false"
+            :preferences="ddlPreferences"
+            @update:preferences="applyDdlPreferences"
+            :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked"
+            class="px-3 py-2"
+          />
           <ul v-if="!isOracleRoutineDeploy && selectedGenerationIssues.length" role="alert" class="max-h-32 shrink-0 overflow-auto px-3 py-2 text-sm text-destructive">
             <li v-for="(issue, index) in selectedGenerationIssues" :key="index">{{ issue.table ? `${issue.table} / ` : "" }}{{ issue.name }}: {{ issue.reason }}</li>
           </ul>
@@ -2119,7 +2171,7 @@ const targetConnectionInfo = computed(() => {
       <!-- Footer -->
       <DialogFooter class="flex items-center justify-between">
         <div v-if="step === 'result'" class="flex items-center gap-2">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :show-schema-toggle="false" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
           <Button variant="outline" size="sm" @click="step = 'config'">
             <ArrowLeft class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.prevStep") }}
@@ -2191,6 +2243,11 @@ const targetConnectionInfo = computed(() => {
               </ul>
             </div>
 
+            <label v-if="targetDbType === 'clickhouse'" class="flex cursor-pointer items-start gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200">
+              <input v-model="clickHouseAutocommitConfirmed" type="checkbox" data-clickhouse-autocommit class="mt-0.5 accent-primary" :disabled="executing" />
+              <span>{{ t("grid.nonTransactionalSaveHint", { count: deployStats.total }) }}</span>
+            </label>
+
             <label v-if="!isOracleRoutineDeploy" class="flex items-start gap-2 rounded border border-yellow-300 bg-yellow-50 p-3 text-xs text-yellow-800 dark:border-yellow-700 dark:bg-yellow-950/30 dark:text-yellow-200" :class="executing ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'">
               <input v-model="continueOnError" type="checkbox" class="mt-0.5 accent-primary" :disabled="executing" />
               <span>
@@ -2202,7 +2259,7 @@ const targetConnectionInfo = computed(() => {
 
           <DialogFooter>
             <Button variant="outline" @click="showConfirmDialog = false">{{ t("diff.cancel") }}</Button>
-            <Button variant="destructive" :disabled="deployIsBusy || (isOracleRoutineDeploy && !canExecuteDeploy)" @click="onConfirmDeploy">
+            <Button variant="destructive" :disabled="deployIsBusy || (isOracleRoutineDeploy && !canExecuteDeploy) || (targetDbType === 'clickhouse' && !clickHouseAutocommitConfirmed)" @click="onConfirmDeploy">
               <Loader2 v-if="deployIsBusy" class="w-3.5 h-3.5 mr-1 animate-spin" />
               {{ t("diff.confirmDeploy") }}
             </Button>

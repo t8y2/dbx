@@ -67,6 +67,15 @@ describe("settingsTransfer", () => {
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
   });
 
+  it("keeps grid connection colors opt-in and transfers the preference with grid settings", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors).toBe(false);
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridConnectionColors");
+    expect(transferCategoryForKey("dataGridConnectionColors")).toBe("data");
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridConnectionColors: true }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { dataGridConnectionColors: true } } });
+    expect(parseSettingsTransferFile(fileWith({ dataGridConnectionColors: "false" })).ok).toBe(false);
+  });
+
   it("round-trips data grid row padding and rejects values outside the supported choices", () => {
     expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
     for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {
@@ -756,6 +765,22 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("imports older formatter backups missing caseWhenLayout and preserves explicit values", () => {
+    const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
+    delete legacy.caseWhenLayout;
+    const legacyResult = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
+    expect(legacyResult.ok).toBe(true);
+    if (legacyResult.ok) expect(legacyResult.value.editorSettings.sqlFormatter?.caseWhenLayout).toBe("auto");
+
+    const inlineFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "inline" as const };
+    const inlineResult = parseSettingsTransferFile(fileWith({ sqlFormatter: inlineFormatter }));
+    expect(inlineResult.ok).toBe(true);
+    if (inlineResult.ok) expect(inlineResult.value.editorSettings.sqlFormatter).toEqual(inlineFormatter);
+
+    const invalidResult = parseSettingsTransferFile(fileWith({ sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "compact" } }));
+    expect(invalidResult.ok).toBe(false);
   });
 
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {

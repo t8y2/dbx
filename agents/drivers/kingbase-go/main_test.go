@@ -81,9 +81,10 @@ type modeDetectionConn struct {
 }
 
 type metadataDriverState struct {
-	mu      sync.Mutex
-	queries []string
-	query   func(string) (driver.Rows, error)
+	sysBitOID uint32
+	mu        sync.Mutex
+	queries   []string
+	query     func(string) (driver.Rows, error)
 }
 
 type metadataDriver struct{}
@@ -4676,6 +4677,11 @@ func TestConnectionInfoReportsCompatibilityIdentifierQuote(t *testing.T) {
 			}
 			if info["identifierQuote"] != testCase.expectedQuote {
 				t.Fatalf("unexpected identifier quote: %#v", info["identifierQuote"])
+			}
+			connected := server.connectedResult()
+			if connected["ok"] != true || connected["compatibilityMode"] != info["compatibilityMode"] ||
+				connected["identifierQuote"] != info["identifierQuote"] {
+				t.Fatalf("unexpected connect response: %#v", connected)
 			}
 		})
 	}

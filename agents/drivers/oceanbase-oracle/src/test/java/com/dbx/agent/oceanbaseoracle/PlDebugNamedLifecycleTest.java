@@ -11,6 +11,7 @@ import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.sql.CallableStatement;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.ArrayList;
@@ -299,6 +300,12 @@ class PlDebugNamedLifecycleTest {
         int resumesBeforeEntry;
         int breakpointStop;
         int businessContinues;
+        PlDebugFrameSourcesTest.Fixture calleeMetadata;
+        boolean inCallee;
+        boolean anonymous;
+        int calleeLine = 2;
+        Runnable afterBusinessContinue = () -> {};
+        int variableFrame;
 
         Fixture() {
             metadata.arguments.put(1, List.of(PlDebugTargetTest.arg(null, 0, "OUT", "NUMBER", "N"),
@@ -320,7 +327,19 @@ class PlDebugNamedLifecycleTest {
         Connection connection(boolean debuggee) {
             Connection delegate = base.connection(debuggee);
             return proxy(Connection.class, (method, args) -> {
-                if (method.getName().equals("prepareStatement") && ((String) args[0]).contains("SYS.ALL_")) return metadata.query((String) args[0]);
+                if (method.getName().equals("prepareStatement") && ((String) args[0]).contains("SYS.ALL_")) {
+                    String sql = (String) args[0];
+                    PreparedStatement ordinary = metadata.query(sql);
+                    if (calleeMetadata == null) return ordinary;
+                    PreparedStatement callee = calleeMetadata.connection().prepareStatement(sql);
+                    Map<Integer, String> binds = new LinkedHashMap<>();
+                    return proxy(PreparedStatement.class, (call, values) -> {
+                        if (call.getName().equals("setString")) binds.put((int) values[0], (String) values[1]);
+                        if (call.getName().startsWith("set")) invoke(callee, call, values);
+                        if (call.getName().equals("executeQuery") && "OTHER".equals(binds.get(1)) && "CALLEE".equals(binds.get(2))) return callee.executeQuery();
+                        return invoke(ordinary, call, values);
+                    });
+                }
                 if (method.getName().equals("prepareCall")) return call((String) args[0], debuggee);
                 return invoke(delegate, method, args);
             });
@@ -335,6 +354,10 @@ class PlDebugNamedLifecycleTest {
             int[] flag = {0};
             return proxy(CallableStatement.class, (method, args) -> {
                 int index = args.length > 0 && args[0] instanceof Integer n ? n : 0;
+                if (!debuggee && sql.contains("get_values")) {
+                    if (method.getName().equals("setInt") && index == 1) variableFrame = (int) args[1];
+                    if (method.getName().equals("getString") && index == 3) return "{\"L_N\":\"14\"}";
+                }
                 if (target) {
                     if (method.getName().equals("getInt")) return switch (index) {
                         case 4 -> phase;
@@ -355,31 +378,43 @@ class PlDebugNamedLifecycleTest {
                     if (sync || bootstrapCall) return invoke(delegate, method, args);
                     if (method.getName().equals("setInt") && index == 1) flag[0] = (int) args[1];
                     if (method.getName().equals("execute") && !sync) {
-                        if (flag[0] == PlDebugNative.STEP_IN) { entered = true; return false; }
+                        if (flag[0] == PlDebugNative.STEP_IN) {
+                            if (calleeMetadata != null && (entered || anonymous)) inCallee = true;
+                            entered = true;
+                            return false;
+                        }
+                        if (inCallee && flag[0] == PlDebugNative.STEP_OVER) { calleeLine++; return false; }
                         if (!entered && flag[0] == PlDebugNative.CONTINUE) {
                             if (!base.cancelled) resumesBeforeEntry++;
                             return false;
                         }
                         if (entered && flag[0] == PlDebugNative.CONTINUE) {
                             businessContinues++;
+                            afterBusinessContinue.run();
                             if (breakpointStop > 0) return false;
                         }
                         ended = true;
                     }
                     if (method.getName().equals("getInt")) return switch (index - (sync ? 0 : 1)) {
                         case 1 -> 0;
-                        case 2 -> entered ? 3 : base.nativeBreakpoints.lastSet == null ? base.rootLine : base.nativeBreakpoints.lastSet.line();
+                        case 2 -> inCallee ? calleeLine : entered ? 3 : base.nativeBreakpoints.lastSet == null ? base.rootLine : base.nativeBreakpoints.lastSet.line();
                         case 3 -> ended ? 1 : 0;
                         case 4 -> ended ? 15 : breakpointStop > 0 ? 3 : 9;
-                        case 5 -> entered ? 2 : 1;
+                        case 5 -> inCallee ? anonymous ? 2 : 3 : entered ? 2 : 1;
                         case 6 -> breakpointStop;
-                        case 9 -> entered ? 2 : 1;
+                        case 9 -> inCallee ? 1 : entered ? 2 : 1;
                         default -> 0;
                     };
-                    if (method.getName().equals("getString")) return index == (sync ? 7 : 8) ? entered ? enteredProgram : "__anonymous_block__" : "SCOTT";
+                    if (method.getName().equals("getString")) return index == (sync ? 7 : 8) ? inCallee ? "CALLEE" : entered ? enteredProgram : "__anonymous_block__" : inCallee ? "OTHER" : "SCOTT";
                 }
                 if (!debuggee && sql.contains("backtrace_table") && method.getName().equals("getClob")) {
+                    if (inCallee) return new SerialClob(("[{\"name\":\"CALLEE\",\"owner\":\"OTHER\",\"namespace\":1},"
+                        + (anonymous ? "" : "{\"name\":\"P_TEST.RUN\",\"owner\":\"SCOTT\",\"namespace\":2},")
+                        + "{\"name\":\"__anonymous_block__\",\"owner\":\"SCOTT\",\"namespace\":1}]").toCharArray());
                     return new SerialClob("[{\"name\":\"P_TEST.RUN\",\"owner\":\"SCOTT\",\"namespace\":2},{\"name\":\"__anonymous_block__\",\"owner\":\"SCOTT\",\"namespace\":1}]".toCharArray());
+                }
+                if (!debuggee && inCallee && sql.contains("print_backtrace(listing)") && method.getName().equals("getString")) {
+                    return "[Line " + calleeLine + "] CALLEE\n" + (anonymous ? "" : "[Line 3] P_TEST.RUN\n") + "[Line " + base.rootLine + "] __anonymous_block__";
                 }
                 return invoke(delegate, method, args);
             });

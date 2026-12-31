@@ -33,6 +33,11 @@ function upperUnquoted(identifier: string, quoted?: boolean): string {
   return quoted ? identifier : identifier.toUpperCase();
 }
 
+/** After parsing, a second case fold would conflate quoted names with unquoted ones. */
+export function foldsUnquotedIdentifiers(dialect: SqlSemanticDialectAdapter): boolean {
+  return dialect.normalizeIdentifier === lowerUnquoted || dialect.normalizeIdentifier === upperUnquoted;
+}
+
 const defaultProjectionAliasVisibility: SqlSemanticProjectionAliasVisibility = {
   where: false,
   groupBy: false,

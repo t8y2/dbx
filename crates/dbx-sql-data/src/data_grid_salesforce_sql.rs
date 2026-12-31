@@ -196,6 +196,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Salesforce),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 database: None,
@@ -236,6 +237,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Salesforce),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 database: None,

@@ -262,7 +262,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 let x11ClipboardTextLimit: Promise<number | null> | undefined;
 
-async function checkX11ClipboardTextSize(...flavors: string[]): Promise<void> {
+async function tryWriteX11Clipboard(text: string, html?: string): Promise<boolean> {
   x11ClipboardTextLimit ??= import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke<number | null>("get_x11_clipboard_text_limit"))
     .catch(() => {
@@ -270,13 +270,23 @@ async function checkX11ClipboardTextSize(...flavors: string[]): Promise<void> {
       return null;
     });
   const limit = await x11ClipboardTextLimit;
-  if (limit === null) return;
+  if (limit === null) return false;
 
+  // Keep the X11 limit even when GTK is unavailable and we fall back to arboard.
   // Each UTF-16 code unit contributes at most three UTF-8 bytes.
+  const flavors = html === undefined ? [text] : [text, html];
   const encoder = new TextEncoder();
   if (flavors.some((flavor) => flavor.length * 3 > limit && encoder.encode(flavor).byteLength > limit)) {
     const { default: i18n } = await import("@/i18n");
     throw new Error(i18n.global.t("common.x11ClipboardTextTooLarge"));
+  }
+
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<boolean>("write_x11_clipboard", { text, html });
+  } catch {
+    // Older desktop hosts only expose the clipboard plugin.
+    return false;
   }
 }
 
@@ -285,7 +295,10 @@ export async function copyToClipboard(text: string, env: ClipboardEnvironment = 
   text = clipboardLineEndings(text, platform);
 
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
-    if (platform === "linux") await checkX11ClipboardTextSize(text);
+    if (platform === "linux" && (await tryWriteX11Clipboard(text))) {
+      recordClipboardWrite();
+      return;
+    }
     try {
       const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeText(text);
@@ -349,8 +362,8 @@ export async function copyToClipboard(text: string, env: ClipboardEnvironment = 
  * same copy works everywhere.
  *
  * Order of attempts:
- * 1. Tauri `clipboard-manager` `writeHtml`, whose `altText` argument is the
- *    plain-text flavor.
+ * 1. GTK for the Linux X11 path, then Tauri `clipboard-manager` `writeHtml`
+ *    with the plain-text flavor in `altText`.
  * 2. Web `navigator.clipboard.write` with a two-flavor `ClipboardItem`.
  * 3. Plain text via {@link copyToClipboard}. Rich writes need a secure
  *    context, and a non-secure web deployment should still copy something
@@ -360,7 +373,10 @@ export async function copyRichTextToClipboard(html: string, text: string, env: C
   const platform = getPlatform();
   text = clipboardLineEndings(text, platform);
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
-    if (platform === "linux") await checkX11ClipboardTextSize(html, text);
+    if (platform === "linux" && (await tryWriteX11Clipboard(text, html))) {
+      recordClipboardWrite();
+      return;
+    }
     try {
       const { writeHtml } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeHtml(html, text);

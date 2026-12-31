@@ -1,4 +1,5 @@
 import { createGridRowModel } from "@/lib/dataGrid/gridDisplayRows";
+import { captureRowTokens } from "@/lib/dataGrid/dataGridSelectionRows";
 import { describe, expect, it } from "vitest";
 import { captureDataGridSelection, restoreDataGridSelection, type CaptureDataGridSelectionOptions } from "@/lib/dataGrid/dataGridSelectionPersistence";
 
@@ -331,6 +332,19 @@ describe("selection work on large results", () => {
     expect(snapshot.state).toMatchObject({ kind: "rows", rows: [{ occurrence: 2 }, { occurrence: 1 }], anchorRow: { key: "number:2" } });
     expect(restoreDataGridSelection({ ...options, displayItems: view([2, 0, 1, 3]), snapshot })).toEqual({ kind: "rows", rowIds: [3, 2], anchorRowIndex: 2, scrollRowIndex: 3 });
     expect(restoreDataGridSelection({ ...options, displayItems: view([0, 1]), snapshot })).toBeNull();
+  });
+
+  it("counts duplicate endpoints by typed value before filtering", () => {
+    const rows = [[-0, "a\0b"], [0, "a\0b"], [NaN, null], [NaN], [-0, "a\0b"]];
+    expect([...captureRowTokens(rows, [0, 1], [4, 3]).keys()]).toEqual([3, 4]);
+    const displayItems = [
+      { id: 4, sourceIndex: 4 },
+      { id: 3, sourceIndex: 3 },
+    ];
+    const opts = baseOptions({ rows, columns: ["a", "b"], primaryKeys: [], visibleColumnIndexes: [0, 1], displayItems, selectionAnchor: { rowIndex: 0, colIndex: 0 }, selectionFocus: { rowIndex: 1, colIndex: 1 } });
+    const snapshot = captureDataGridSelection(opts)!;
+    expect(snapshot.state).toMatchObject({ kind: "range", anchor: { row: { occurrence: 1 } }, focus: { row: { occurrence: 1 } } });
+    expect(restoreDataGridSelection({ ...opts, snapshot })).toMatchObject({ kind: "range", anchor: opts.selectionAnchor, focus: opts.selectionFocus });
   });
 
   it("keeps typed identities, embedded separators, repeated cells and sparse visibility", () => {

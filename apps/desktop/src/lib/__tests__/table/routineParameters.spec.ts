@@ -41,40 +41,145 @@ describe("Oracle routine parameter SQL", () => {
 });
 
 describe("GaussDB routine parameter metadata", () => {
+  const columns = ["name", "data_type", "mode", "ordinal", "has_default", "signature_count"];
+
   beforeEach(() => {
     apiMocks.executeQuery.mockReset();
   });
 
-  it("recognizes GaussDB as supporting routine parameters", () => {
-    expect(supportsRoutineParameterMetadata("gaussdb")).toBe(true);
+  it.each(["gaussdb", "opengauss"] as const)("recognizes %s as supporting routine parameters", (databaseType) => {
+    expect(supportsRoutineParameterMetadata(databaseType)).toBe(true);
   });
 
-  it("uses the PostgreSQL pg_proc query for GaussDB", () => {
-    const gaussdbSql = routineParametersQuery({ databaseType: "gaussdb", schema: "public", routineName: "p_event_data_archive" });
-    expect(gaussdbSql).toBe(routineParametersQuery({ databaseType: "postgres", schema: "public", routineName: "p_event_data_archive" }));
-    expect(gaussdbSql).toContain("p.prokind = 'p'");
+  it("uses a GaussDB-compatible query without LATERAL, FILTER or prodefaultargpos", () => {
+    const gaussdbSql = routineParametersQuery({ databaseType: "gaussdb", schema: "db_jxh_cust", routineName: "p_event_data_archive" });
+    expect(gaussdbSql).toContain("WITH routines AS");
+    expect(gaussdbSql).toContain("pg_catalog.row_to_json(p)->>'prokind' = 'p'");
+    expect(gaussdbSql).toContain("pg_catalog.generate_series(1, greatest(arg_count, 1))");
+    expect(gaussdbSql).toContain("SUM(CASE WHEN COALESCE(g.proargmodes[g.ordinal], 'i') IN ('i', 'b', 'v') THEN 1 ELSE 0 END) OVER (ORDER BY g.ordinal)");
+    expect(gaussdbSql).not.toMatch(/\bLATERAL\b/i);
+    expect(gaussdbSql).not.toMatch(/\bFILTER\s*\(/i);
+    expect(gaussdbSql).not.toContain("prodefaultargpos");
+    expect(gaussdbSql).toContain("n.nspname = E'db_jxh_cust'");
+    expect(gaussdbSql).toContain("p.proname = E'p_event_data_archive'");
   });
 
-  it("loads GaussDB IN/OUT parameters for the execution dialog", async () => {
-    apiMocks.executeQuery.mockResolvedValue(
-      queryResult(
-        ["name", "data_type", "mode", "ordinal", "has_default"],
-        [
-          ["in_date", "integer", "IN", "1", "N"],
-          ["in_param", "character varying", "IN", "2", "N"],
-          ["code", "character varying", "OUT", "3", "N"],
-          ["msg", "character varying", "OUT", "4", "N"],
-        ],
-      ),
+  it.each(["gaussdb", "opengauss"] as const)("loads the selected %s overload with unnamed array and OUT parameters", async (databaseType) => {
+    apiMocks.executeQuery.mockResolvedValueOnce(
+      queryResult(columns, [
+        [null, "integer[]", "IN", 1, false, 1],
+        [null, "integer", "OUT", 2, false, 1],
+      ]),
     );
 
-    await expect(loadRoutineParameters({ connectionId: "connection-1", database: "dbx_test", databaseType: "gaussdb", schema: "public", routineName: "p_event_data_archive" })).resolves.toEqual([
+    const parameters = await loadRoutineParameters({
+      connectionId: "gauss",
+      database: "app",
+      databaseType,
+      schema: "dbx_review",
+      routineName: "review_overload",
+      routineSignature: "integer[], OUT integer",
+    });
+    const query = apiMocks.executeQuery.mock.calls[0][2] as string;
+    expect(query).toContain("pg_catalog.pg_get_function_identity_arguments(p.oid) = E'integer[], OUT integer'");
+    expect(apiMocks.executeQuery).toHaveBeenCalledWith("gauss", "app", query, "dbx_review", undefined, { maxRows: 1024, pageSize: 1024 });
+    expect(parameters.map(({ name, mode, dataType, isUnnamed }) => [name, mode, dataType, isUnnamed])).toEqual([
+      ["arg1", "IN", "integer[]", true],
+      ["arg2", "OUT", "integer", true],
+    ]);
+
+    const input = { ...parameters[0], value: "{17,29}" };
+    const output = { ...parameters[1], value: "ignored" };
+    const callSql = (value = input) => buildProcedureExecutionSqlFromValues({ databaseType, schema: "dbx_review", routineName: "review_overload", parameters: [value, output] });
+    expect(callSql()).toBe(`CALL "dbx_review"."review_overload"(CAST(E'{17,29}' AS integer[]), NULL);`);
+    expect(callSql({ ...input, useNull: true })).toBe(`CALL "dbx_review"."review_overload"(CAST(NULL AS integer[]), NULL);`);
+  });
+
+  it("keeps named GaussDB parameters and maps defaults", async () => {
+    apiMocks.executeQuery.mockResolvedValueOnce(
+      queryResult(columns, [
+        ["in_date", "integer", "IN", 1, false, 1],
+        ["in_param", "character varying", "IN", 2, false, 1],
+        ["code", "character varying", "OUT", 3, false, 1],
+        ["msg", "character varying", "OUT", 4, false, 1],
+      ]),
+    );
+    const parameters = await loadRoutineParameters({
+      connectionId: "connection-1",
+      database: "dbx_test",
+      databaseType: "gaussdb",
+      schema: "public",
+      routineName: "p_event_data_archive",
+    });
+    expect(parameters).toEqual([
       { name: "in_date", dataType: "integer", mode: "IN", ordinal: 1, hasDefault: false },
       { name: "in_param", dataType: "character varying", mode: "IN", ordinal: 2, hasDefault: false },
       { name: "code", dataType: "character varying", mode: "OUT", ordinal: 3, hasDefault: false },
       { name: "msg", dataType: "character varying", mode: "OUT", ordinal: 4, hasDefault: false },
     ]);
-    expect(apiMocks.executeQuery).toHaveBeenCalledTimes(1);
+    expect(apiMocks.executeQuery.mock.calls[0][2]).not.toContain("pg_get_function_identity_arguments(p.oid) =");
+    expect(
+      buildProcedureExecutionSqlFromValues({
+        databaseType: "gaussdb",
+        schema: "public",
+        routineName: "p_event_data_archive",
+        parameters: parameters.map((parameter) => ({
+          ...parameter,
+          value: parameter.name === "in_date" ? "17" : parameter.name === "in_param" ? "o'clock" : "",
+        })),
+      }),
+    ).toBe(`CALL "public"."p_event_data_archive"(CAST(E'17' AS integer), CAST(E'o''clock' AS character varying), NULL, NULL);`);
+  });
+
+  it("omits trailing defaults only when later GaussDB arguments have real names", () => {
+    const base = { databaseType: "gaussdb" as const, schema: "dbx_review", routineName: "review_overload" };
+    const positional = { name: "arg1", dataType: "integer", mode: "IN" as const, ordinal: 1, isUnnamed: true, value: "17" };
+    const defaulted = { name: "offset", dataType: "integer", mode: "IN" as const, ordinal: 2, hasDefault: true, useDefault: true, value: "" };
+    const namedOutput = { name: "total", dataType: "integer", mode: "OUT" as const, ordinal: 3, value: "" };
+    const unnamedOutput = { ...namedOutput, name: "arg3", isUnnamed: true };
+    expect(buildProcedureExecutionSqlFromValues({ ...base, parameters: [positional, defaulted, namedOutput] })).toBe(`CALL "dbx_review"."review_overload"(CAST(E'17' AS integer), "total" => NULL);`);
+    expect(buildProcedureExecutionSqlFromValues({ ...base, parameters: [positional, defaulted, unnamedOutput] })).toBe("");
+  });
+
+  it("selects a zero-argument GaussDB procedure without falling back to another overload", async () => {
+    apiMocks.executeQuery.mockResolvedValueOnce(queryResult(columns, [[null, null, "IN", 1, false, 1]]));
+    const options = { connectionId: "gauss", database: "app", databaseType: "gaussdb" as const, schema: "dbx_review", routineName: "no_args" };
+    await expect(loadRoutineParameters({ ...options, routineSignature: "" })).resolves.toEqual([]);
+    expect(apiMocks.executeQuery.mock.calls[0][2]).toContain("length(pg_catalog.pg_get_function_identity_arguments(p.oid)) = 0");
+
+    apiMocks.executeQuery.mockResolvedValueOnce(queryResult(columns, [[null, "integer", "IN", 1, false, 2]]));
+    await expect(loadRoutineParameters(options)).rejects.toThrow("Could not identify the selected procedure signature");
+  });
+
+  it("matches the legacy GaussDB signature when the identity formatter is unavailable", async () => {
+    apiMocks.executeQuery.mockRejectedValueOnce(new Error("function pg_catalog.pg_get_function_identity_arguments(oid) does not exist")).mockResolvedValueOnce(queryResult(columns, [["items", "text[]", "IN", 1, false, 1]]));
+    const options = {
+      connectionId: "gauss",
+      database: "app",
+      databaseType: "gaussdb" as const,
+      schema: "dbx_review",
+      routineName: "review_overload",
+      routineSignature: "items text[]",
+    };
+    await expect(loadRoutineParameters(options)).resolves.toMatchObject([{ name: "items", dataType: "text[]", mode: "IN" }]);
+    expect(apiMocks.executeQuery.mock.calls[1][2]).toContain("pg_catalog.pg_get_function_arguments(p.oid) = E'items text[]'");
+  });
+
+  it("surfaces GaussDB parameter query errors instead of treating them as an empty signature", async () => {
+    apiMocks.executeQuery.mockResolvedValueOnce({
+      ...queryResult(columns, [['column "prodefaultargpos" does not exist']]),
+      execution_error: true,
+      error: { code: "42601", detail: 'column "prodefaultargpos" does not exist' } as never,
+    });
+    await expect(
+      loadRoutineParameters({
+        connectionId: "gauss",
+        database: "app",
+        databaseType: "gaussdb",
+        schema: "public",
+        routineName: "p_event_data_archive",
+      }),
+    ).rejects.toThrow('column "prodefaultargpos" does not exist');
   });
 });
 

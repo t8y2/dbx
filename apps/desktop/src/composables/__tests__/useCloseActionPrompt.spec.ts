@@ -29,6 +29,8 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () =>
 const message = "database disk image is malformed";
 const persist = vi.fn<() => Promise<void>>();
 const beforeQuit = vi.fn<() => Promise<void>>();
+const settleWorkspaces = vi.fn<(isCurrent: () => boolean) => Promise<boolean>>();
+const canClose = vi.fn<() => boolean>();
 const onCloseError = vi.fn();
 let flow: ReturnType<typeof useCloseActionPrompt>;
 let app: ReturnType<typeof createApp>;
@@ -54,11 +56,15 @@ beforeEach(async () => {
   vi.clearAllMocks();
   persist.mockResolvedValue(undefined);
   beforeQuit.mockResolvedValue(undefined);
+  settleWorkspaces.mockResolvedValue(true);
+  canClose.mockReturnValue(true);
   flow = useCloseActionPrompt({
     requestClose: (action) => {
       pending = flow.finishCloseWithRequiredPersist(action);
     },
     persist,
+    settleWorkspaces,
+    canClose,
     beforeQuit,
     onQuitCancelled: vi.fn(),
     onReset: vi.fn(),
@@ -82,6 +88,66 @@ afterEach(() => {
 });
 
 describe("draft persistence during close", () => {
+  it.each([
+    ["quit", en.settings.appCloseDiscardDraftsQuit],
+    ["window", en.settings.appCloseDiscardDraftsWindow],
+  ] as const)("does not bypass a busy routine when discarding drafts on %s", async (target, label) => {
+    persist.mockRejectedValueOnce(message);
+    settleWorkspaces.mockResolvedValueOnce(false);
+    await request(target, "first");
+    expect(settleWorkspaces).not.toHaveBeenCalled();
+    await click(label);
+    expect(settleWorkspaces).toHaveBeenCalledTimes(1);
+    expect(beforeQuit).not.toHaveBeenCalled();
+    expect(native.completeAppClose).not.toHaveBeenCalled();
+    expect(native.completeWindowClose).not.toHaveBeenCalled();
+    expect(flow.pendingAppCloseAction.value).toBeNull();
+    expect(flow.isQuitPrepared.value).toBe(false);
+    if (target === "quit") expect(native.invoke).toHaveBeenCalledWith("cancel_app_quit", { quitRequestId: "first" });
+    await request(target, "second");
+    if (target === "quit") expect(native.completeAppClose).toHaveBeenCalledWith("quit", "second");
+    else expect(native.completeWindowClose).toHaveBeenCalledOnce();
+  });
+
+  it("does not settle workspaces or block hiding to the tray", async () => {
+    canClose.mockReturnValue(false);
+    await request("settings");
+    expect(settleWorkspaces).not.toHaveBeenCalled();
+    expect(canClose).not.toHaveBeenCalled();
+    expect(native.completeAppClose).toHaveBeenCalledWith("hide", undefined);
+  });
+
+  it("checks for newly opened routines after quit cleanup", async () => {
+    beforeQuit.mockImplementationOnce(async () => {
+      canClose.mockReturnValue(false);
+    });
+    await request("quit", "first");
+    expect(persist).toHaveBeenCalledBefore(settleWorkspaces);
+    expect(settleWorkspaces).toHaveBeenCalledBefore(beforeQuit);
+    expect(beforeQuit).toHaveBeenCalledBefore(canClose);
+    expect(native.completeAppClose).not.toHaveBeenCalled();
+    expect(native.invoke).toHaveBeenCalledWith("cancel_app_quit", { quitRequestId: "first" });
+  });
+
+  it("ignores an old routine veto after another window cancels quit and starts a new attempt", async () => {
+    const deferred = Promise.withResolvers<boolean>();
+    settleWorkspaces.mockReturnValueOnce(deferred.promise);
+    const first = request("quit", "first");
+    await vi.waitFor(() => expect(settleWorkspaces).toHaveBeenCalled());
+    const [isCurrent] = settleWorkspaces.mock.calls[0];
+    expect(isCurrent()).toBe(true);
+    externalCancel();
+    persist.mockRejectedValueOnce(message);
+    await request("quit", "second");
+    expect(isCurrent()).toBe(false);
+    deferred.resolve(false);
+    await first;
+    expect(flow.draftPersistFailure.value?.message).toBe(message);
+    expect(native.invoke).not.toHaveBeenCalledWith("cancel_app_quit", expect.anything());
+    await flow.discardDraftsAndClose();
+    expect(native.completeAppClose).toHaveBeenCalledExactlyOnceWith("quit", "second");
+  });
+
   it("persists before cleanup and keeps a successful quit prepared for other windows", async () => {
     await request("quit", "first");
     expect(persist).toHaveBeenCalledBefore(beforeQuit);

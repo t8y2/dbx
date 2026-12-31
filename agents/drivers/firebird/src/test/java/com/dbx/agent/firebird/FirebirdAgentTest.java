@@ -311,6 +311,84 @@ class FirebirdAgentTest {
     }
 
     @Test
+    void readsFirebird25ProcedureWithoutWindowsOrPackageColumns() {
+        List<String> sql = new ArrayList<>();
+        List<String> parameters = new ArrayList<>();
+        FirebirdAgent agent = agentWithRows(2, sql, parameters,
+            row("PROCEDURE_SOURCE", "BEGIN\n  O_Z = I_Z;\n  O_A = I_A;\nEND",
+                "PARAMETER_NAME", "I_Z", "PARAMETER_TYPE", 0, "PARAMETER_NUMBER", 0,
+                "FIELD_SOURCE", "RDB$1", "FIELD_TYPE", 8, "PARAMETER_NULL_FLAG", 1),
+            row("PARAMETER_NAME", "I_A", "PARAMETER_TYPE", 0, "PARAMETER_NUMBER", 1,
+                "FIELD_SOURCE", "RDB$2", "FIELD_TYPE", 8, "FIELD_DEFAULT", "DEFAULT 7"),
+            row("PARAMETER_NAME", "O_Z", "PARAMETER_TYPE", 1, "PARAMETER_NUMBER", 0,
+                "FIELD_SOURCE", "RDB$3", "FIELD_TYPE", 8, "FIELD_DEFAULT", "DEFAULT 9"),
+            row("PARAMETER_NAME", "O_A", "PARAMETER_TYPE", 1, "PARAMETER_NUMBER", 1,
+                "FIELD_SOURCE", "RDB$4", "FIELD_TYPE", 8)
+        );
+
+        ObjectSource source = agent.getObjectSource(null, "P_17332", "PROCEDURE");
+
+        Assertions.assertEquals(1, sql.size());
+        String query = sql.get(0);
+        Assertions.assertFalse(query.contains("ROW_NUMBER"));
+        Assertions.assertFalse(query.contains("RDB$PACKAGE_NAME"));
+        Assertions.assertTrue(query.contains("F.RDB$DEFAULT_SOURCE AS FIELD_DEFAULT"));
+        Assertions.assertTrue(query.contains("LEFT JOIN RDB$PROCEDURE_PARAMETERS"));
+        Assertions.assertTrue(query.contains("WHERE P.RDB$PROCEDURE_NAME = ?"));
+        Assertions.assertTrue(query.endsWith("ORDER BY PP.RDB$PARAMETER_TYPE, PP.RDB$PARAMETER_NUMBER"));
+        Assertions.assertEquals(List.of("1=P_17332"), parameters);
+        Assertions.assertFalse(source.isEditable());
+        Assertions.assertEquals("""
+            CREATE OR ALTER PROCEDURE "P_17332" (
+              "I_Z" INTEGER NOT NULL,
+              "I_A" INTEGER DEFAULT 7
+            )
+            RETURNS (
+              "O_Z" INTEGER,
+              "O_A" INTEGER
+            )
+            AS
+            BEGIN
+              O_Z = I_Z;
+              O_A = I_A;
+            END
+            """, source.getSource());
+    }
+
+    @Test
+    void firebird25PrefersParameterDefaultsAndDoesNotCopyNamedDomainDefaults() {
+        FirebirdAgent agent = agentWithRows(2, new ArrayList<>(), new ArrayList<>(),
+            row("PROCEDURE_SOURCE", "BEGIN END", "PARAMETER_NAME", "I_DOMAIN", "PARAMETER_TYPE", 0,
+                "FIELD_SOURCE", "D_COUNT", "FIELD_DEFAULT", "DEFAULT 1"),
+            row("PARAMETER_NAME", "I_VALUE", "PARAMETER_TYPE", 0, "FIELD_SOURCE", "RDB$12", "FIELD_TYPE", 8,
+                "PARAMETER_DEFAULT", "DEFAULT 2", "FIELD_DEFAULT", "DEFAULT 3")
+        );
+
+        Assertions.assertEquals("""
+            CREATE OR ALTER PROCEDURE "P_DOM" (
+              "I_DOMAIN" "D_COUNT",
+              "I_VALUE" INTEGER DEFAULT 2
+            )
+            AS
+            BEGIN END
+            """, agent.getObjectSource(null, "P_DOM", "PROCEDURE").getSource());
+    }
+
+    @Test
+    void firebird25KeepsBodyWithoutInputParameters() {
+        FirebirdAgent none = agentWithRows(2, new ArrayList<>(), new ArrayList<>(),
+            row("PROCEDURE_SOURCE", "BEGIN END", "PARAMETER_NAME", null));
+        FirebirdAgent outputs = agentWithRows(2, new ArrayList<>(), new ArrayList<>(),
+            row("PROCEDURE_SOURCE", "BEGIN END", "PARAMETER_NAME", "O_ID", "PARAMETER_TYPE", 1,
+                "PARAMETER_NUMBER", 0, "FIELD_SOURCE", "RDB$9", "FIELD_TYPE", 8));
+
+        Assertions.assertEquals("CREATE OR ALTER PROCEDURE \"P_NONE\"\nAS\nBEGIN END\n",
+            none.getObjectSource(null, "P_NONE", "PROCEDURE").getSource());
+        Assertions.assertEquals("CREATE OR ALTER PROCEDURE \"P_OUT\"\nRETURNS (\n  \"O_ID\" INTEGER\n)\nAS\nBEGIN END\n",
+            outputs.getObjectSource(null, "P_OUT", "PROCEDURE").getSource());
+    }
+
+    @Test
     void quotesMixedCaseIdentifiersAndBindsRoutineName() {
         List<String> sql = new ArrayList<>();
         List<String> parameters = new ArrayList<>();
@@ -459,6 +537,7 @@ class FirebirdAgentTest {
         FirebirdAgent agent = new FirebirdAgent();
         SQLException failure = new SQLException("metadata unavailable", "HY000");
         TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) -> {
+            if ("getMetaData".equals(method.getName())) return databaseVersion(3);
             if ("prepareStatement".equals(method.getName())) {
                 throw failure;
             }
@@ -593,6 +672,23 @@ class FirebirdAgentTest {
         List<String> parameters,
         Map<String, Object>... rows
     ) {
+        return agentWithRows(3, sql, parameters, rows);
+    }
+
+    private static DatabaseMetaData databaseVersion(int majorVersion) {
+        return proxy(DatabaseMetaData.class, (method, args) -> {
+            if ("getDatabaseMajorVersion".equals(method.getName())) return majorVersion;
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @SafeVarargs
+    private static FirebirdAgent agentWithRows(
+        int majorVersion,
+        List<String> sql,
+        List<String> parameters,
+        Map<String, Object>... rows
+    ) {
         ResultSet resultSet = resultSet(List.of(rows));
         PreparedStatement statement = proxy(PreparedStatement.class, (method, args) -> {
             if ("setString".equals(method.getName())) {
@@ -605,6 +701,7 @@ class FirebirdAgentTest {
             return defaultValue(method.getReturnType());
         });
         Connection connection = proxy(Connection.class, (method, args) -> {
+            if ("getMetaData".equals(method.getName())) return databaseVersion(majorVersion);
             if ("prepareStatement".equals(method.getName())) {
                 sql.add(String.valueOf(args[0]));
                 return statement;

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { compactLocalTimestamp, saveTextFile } from "@/lib/export/saveTextFile";
 import { useI18n } from "vue-i18n";
 import { FocusScope } from "reka-ui";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -367,6 +368,37 @@ const canImport = computed(() => {
     return task.preview.rows.length > 0 && !!task.tableName.trim() && validateImportMappings(mappings).valid;
   });
 });
+const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | undefined>(() => {
+  const connection = selectedConnection.value;
+  const currentPreview = preview.value;
+  if (wizardStep.value !== "review" || targetMode.value !== "existing" || !canImport.value || !currentPreview || !connection) return;
+  if (connection.db_type !== "mysql" && connection.db_type !== "postgres" && connection.db_type !== "sqlite") return;
+  return {
+    connectionId: connection.id,
+    database: props.prefillDatabase || "",
+    filePath: currentPreview.filePath,
+    sourceFormat: sourceFormat.value,
+    parseOptions: importParseOptions(sourceFormat.value, currentPreview, selectedSheet.value),
+    schema: targetSchema.value,
+    table: targetTableName.value,
+    mappings: mappedColumns.value,
+    targetColumnTypes: targetColumns.value.map((column) => [column.name, column.data_type]),
+    primaryKeyColumns: primaryKeyColumns.value.map((column) => column.name),
+    mode: importMode.value,
+    conflictPolicy: conflictPolicy.value,
+    batchSize: importBatchSize.value,
+    dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
+  };
+});
+const importWritePreviewSql = ref("");
+const importWritePreviewError = ref("");
+const importWritePreviewLoading = ref(false);
+watch(importWritePreviewRequest, () => {
+  importWritePreviewSql.value = "";
+  importWritePreviewError.value = "";
+  importWritePreviewLoading.value = false;
+});
+
 const canGoBack = computed(() => wizardStep.value !== "source" && wizardStep.value !== "execution" && !running.value);
 const canGoNext = computed(() => {
   if (wizardStep.value === "source") return !!selectedSource.value && !!sourceFormat.value;
@@ -479,6 +511,24 @@ const failedRowListText = computed(() =>
 
 function importSummaryMessage(imported: number, failed: number): string {
   return failed > 0 ? t("tableImport.successWithFailures", { count: imported, failed }) : t("tableImport.success", { count: imported });
+}
+
+async function exportFailedRows() {
+  const current = progress.value;
+  if (!terminalStatus.value || !current?.failures?.length) return;
+  // 仅导出失败明细，保留总数和截断标记，避免将部分记录当作完整列表。
+  const report = {
+    status: current.status,
+    rowsImported: current.rowsImported,
+    rowsFailed: current.rowsFailed,
+    failuresTruncated: current.failuresTruncated === true,
+    failures: current.failures.map(({ table, row, error }) => ({ table, row, error })),
+  };
+  try {
+    await saveTextFile(JSON.stringify(report, null, 2), `import-failures-${compactLocalTimestamp()}.json`, "JSON", "json");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
 }
 
 async function copyFailedRows() {
@@ -1772,6 +1822,29 @@ async function importTableFileAndRefresh(request: api.TableImportRequest, onProg
   }
 }
 
+async function previewImportWriteSql() {
+  const request = importWritePreviewRequest.value;
+  if (!request || importWritePreviewLoading.value) return;
+  importWritePreviewLoading.value = true;
+  importWritePreviewError.value = "";
+  try {
+    const { sql, sampleRows } = await api.previewTableImportWriteSql(request);
+    if (request !== importWritePreviewRequest.value) return;
+    importWritePreviewSql.value = `-- ${t("tableImport.importWriteSqlSample", { rows: sampleRows })}\n\n${sql}`;
+  } catch (error: unknown) {
+    if (request !== importWritePreviewRequest.value) return;
+    importWritePreviewError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (request === importWritePreviewRequest.value) importWritePreviewLoading.value = false;
+  }
+}
+
+function openImportWriteSqlQuery() {
+  if (!importWritePreviewSql.value || !props.prefillConnectionId) return;
+  useQueryStore().createTab(props.prefillConnectionId, props.prefillDatabase || "", t("tableImport.previewImportWriteSql"), "query", targetSchema.value, importWritePreviewSql.value, undefined, { forceNew: true });
+  minimizeImport();
+}
+
 async function startImport() {
   saveActiveBatchTask();
   if (!canImport.value) return;
@@ -2941,6 +3014,21 @@ watch(rawProgressPercent, (percent) => {
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{{ t("tableImport.truncateWarning") }}</span>
           </div>
+          <div v-if="importWritePreviewRequest" class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" :disabled="importWritePreviewLoading" @click="previewImportWriteSql">
+                <Loader2 v-if="importWritePreviewLoading" class="h-3.5 w-3.5 animate-spin" />
+                <FileCode v-else class="h-3.5 w-3.5" />
+                {{ t("tableImport.previewImportWriteSql") }}
+              </Button>
+              <template v-if="importWritePreviewSql">
+                <Button variant="ghost" size="sm" @click="copyToClipboard(importWritePreviewSql)">{{ t("tableImport.copyImportWriteSql") }}</Button>
+                <Button variant="ghost" size="sm" @click="openImportWriteSqlQuery">{{ t("tableImport.openImportWriteSql") }}</Button>
+              </template>
+            </div>
+            <pre v-if="importWritePreviewSql" class="max-h-48 overflow-auto rounded-md border bg-muted/30 p-3 text-xs">{{ importWritePreviewSql }}</pre>
+            <p v-if="importWritePreviewError" class="text-xs text-destructive" role="alert">{{ importWritePreviewError }}</p>
+          </div>
         </div>
 
         <div v-else class="space-y-4">
@@ -2984,6 +3072,9 @@ watch(rawProgressPercent, (percent) => {
             <div class="flex items-center gap-2 border-b border-amber-200 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-800 dark:text-amber-200">
               <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
               <span class="flex-1">{{ t("tableImport.failedRowsTitle") }}</span>
+              <Button variant="outline" size="sm" class="h-6 px-2 text-xs" @click="exportFailedRows">
+                {{ t("grid.exportJson") }}
+              </Button>
               <Button variant="outline" size="sm" class="h-6 px-2 text-xs" data-testid="table-import-copy-failures" @click="copyFailedRows">
                 {{ t("tableImport.copyFailedRows") }}
               </Button>

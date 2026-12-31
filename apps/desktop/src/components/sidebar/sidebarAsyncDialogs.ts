@@ -25,6 +25,7 @@ export const SidebarDatabaseDdlDialog = lazySidebarDialog(() => import("@/compon
 export const SidebarObjectSourceDialog = lazySidebarDialog(() => import("@/components/objects/ObjectSourceDialog.vue"));
 export const SidebarSundbSequenceDialog = lazySidebarDialog(() => import("@/components/objects/SundbSequenceDialog.vue"));
 export const SidebarPostgresSequenceDialog = lazySidebarDialog(() => import("@/components/objects/PostgresSequenceDialog.vue"));
+export const SidebarElasticsearchCreateIndexDialog = lazySidebarDialog(() => import("@/components/objects/ElasticsearchCreateIndexDialog.vue"));
 export const SidebarElasticsearchIndexMetadataDialog = lazySidebarDialog(() => import("@/components/objects/ElasticsearchIndexMetadataDialog.vue"));
 export const SidebarProcedureExecutionDialog = lazySidebarDialog(() => import("@/components/objects/ProcedureExecutionDialog.vue"));
 export const SidebarMongoIndexManagerDialog = lazySidebarDialog(() => import("@/components/sidebar/MongoIndexManagerDialog.vue"));

@@ -32,6 +32,10 @@ pub(super) fn compare_table_defaults(source: Option<&str>, target: Option<&str>)
     .then_some(TableCharsetDiff { source, target })
 }
 
+pub(super) fn table_default_collation(sql: &str) -> Option<String> {
+    table_defaults(sql)?.collation
+}
+
 fn table_defaults(sql: &str) -> Option<MysqlTableCharset> {
     let tokens = Tokenizer::new(&MySqlDialect {}, sql).tokenize().ok()?;
     let tokens: Vec<_> = tokens.iter().filter(|t| !matches!(t, Token::Whitespace(_))).collect();

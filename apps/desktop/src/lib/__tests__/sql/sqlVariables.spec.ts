@@ -65,6 +65,26 @@ describe("expandSqlVariables", () => {
     expect(expandSqlVariables(sql).sql).toBe("select 1, @b, @@version");
   });
 
+  it("expands $name references for DuckDB by default", () => {
+    const sql = "@set my_var = 30;\nSELECT 20 + $my_var AS total;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT 20 + 30 AS total;");
+  });
+
+  it("can disable $name expansion independently", () => {
+    const sql = "@set my_var = 30;\nSELECT 20 + $my_var AS total;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb", dollarReferencesEnabled: false }).sql).toBe("SELECT 20 + $my_var AS total;");
+  });
+
+  it("does not expand $name in strings, comments, quoted identifiers, or dollar quotes", () => {
+    const sql = "@set my_var = 30;\nSELECT '$my_var', \"$my_var\", ` $my_var `, $$ $my_var $$; -- $my_var";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT '$my_var', \"$my_var\", ` $my_var `, $$ $my_var $$; -- $my_var");
+  });
+
+  it("does not expand undeclared $name references", () => {
+    const sql = "@set my_var = 30;\nSELECT $my_var, $missing;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT 30, $missing;");
+  });
+
   it("does not expand references inside strings, comments, or quoted identifiers", () => {
     const sql = ["@set a = 1;", "select '@a' as s, \"@a\" as q, `@a` as b -- @a"].join("\n");
     expect(expandSqlVariables(sql).sql).toBe("select '@a' as s, \"@a\" as q, `@a` as b -- @a");

@@ -23,6 +23,8 @@ use tauri::{
 mod commands;
 mod config;
 mod error;
+#[cfg(any(windows, test))]
+mod nsis;
 mod updater;
 
 pub use config::Config;

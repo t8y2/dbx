@@ -10,6 +10,12 @@ export function isElasticsearchProtocolIndex(nodeType: string, dbType: DatabaseT
   return nodeType === "elasticsearch-index" && (dbType === "elasticsearch" || dbType === "easysearch");
 }
 
+// Sidebar-generated PUT and DELETE requests must address one ordinary index.
+// Keep patterns, hidden indices and URL syntax in the manual REST editor.
+export function isElasticsearchIndexRequestName(name: string): boolean {
+  return /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(name) && name === name.toLowerCase() && new TextEncoder().encode(name).length <= 255;
+}
+
 export function elasticsearchIndexAliasLabel(node: Pick<TreeNode, "searchAliases">): string | undefined {
   const aliases = node.searchAliases?.filter((alias) => alias.trim()) ?? [];
   return aliases.length ? aliases.join(", ") : undefined;

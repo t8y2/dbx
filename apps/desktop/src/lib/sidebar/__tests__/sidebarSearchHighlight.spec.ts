@@ -11,6 +11,12 @@ function highlightedTexts(text: string, ranges: readonly SidebarSearchHighlightR
 }
 
 describe("sidebar search highlight ranges", () => {
+  it("highlights the original characters selected by pinyin initials, skipping symbols and gaps", () => {
+    expect(highlightedTexts("本地测试库", matchSidebarHighlightRanges("本地测试库", "bdk"))).toEqual(["本地", "库"]);
+    expect(highlightedTexts("📦生产_MySQL", matchSidebarHighlightRanges("📦生产_MySQL", "SCMy"))).toEqual(["生产", "My"]);
+    expect(matchSidebarHighlightRanges("订单中心", "ddzx", { matchMode: "contains" })).toEqual([]);
+  });
+
   it("highlights all non-overlapping literal occurrences in fuzzy and contains modes", () => {
     expect(highlightedTexts("member_item", matchSidebarHighlightRanges("member_item", "m"))).toEqual(["m", "m", "m"]);
     expect(highlightedTexts("sys_user_to_user", matchSidebarHighlightRanges("sys_user_to_user", "user"))).toEqual(["user", "user"]);
@@ -117,6 +123,15 @@ describe("hidden prefix projection and alias highlight mapping", () => {
 });
 
 describe("createSidebarSearchHighlightResolver", () => {
+  it("limits pinyin highlights to connection and group results", () => {
+    const resolve = createSidebarSearchHighlightResolver({ globalQuery: "ddzx", regexMode: false, matchMode: "fuzzy", qualifiedGlobalSearch: null, scopedTableQueries: null, scopedIndexQueries: null })!;
+    const label = "订单中心";
+    const expected = [label];
+    expect(highlightedTexts(label, resolve({ id: "g", type: "connection-group", label })!.matchLabel(label))).toEqual(expected);
+    expect(highlightedTexts(label, resolve({ id: "c", type: "connection", label })!.matchComment!(label))).toEqual(expected);
+    expect(resolve({ id: "t", type: "table", label })?.matchLabel(label)).toEqual([]);
+  });
+
   it("returns null when no global or scoped search is active", () => {
     const resolver = createSidebarSearchHighlightResolver({
       globalQuery: "",

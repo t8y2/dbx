@@ -7,6 +7,7 @@ export interface ParameterSyntax {
   mixedSeparators?: boolean;
   encoding: "percent" | "literal" | "sqlserver" | "teradata";
   leadingColon?: boolean;
+  splitSections?: (source: string) => { session: string; suffix: string };
 }
 
 export interface ParameterEntry {
@@ -28,6 +29,7 @@ interface ParameterToken {
 export interface ParameterDocument {
   source: string;
   prefix: string;
+  suffix: string;
   syntax: ParameterSyntax;
   entries: ParameterEntry[];
   /** An invalid escape or an unclosed SQL Server value stays available in raw mode. */
@@ -59,9 +61,10 @@ function decode(value: string, syntax: ParameterSyntax, isValue: boolean): strin
 
 /** A parser is chosen by the actual transport; semicolons inside query values are not separators. */
 export function parseConnectionParameters(source: string, syntax: ParameterSyntax = QUERY_PARAMETER_SYNTAX): ParameterDocument {
-  const prefix = source.startsWith("?") ? "?" : syntax.leadingColon && source.startsWith(":") ? ":" : "";
-  const text = source.slice(prefix.length);
-  const document: ParameterDocument = { source, prefix, syntax, entries: [], issues: [], tokens: [] };
+  const { session, suffix } = syntax.splitSections?.(source) ?? { session: source, suffix: "" };
+  const prefix = session.startsWith("?") ? "?" : syntax.leadingColon && session.startsWith(":") ? ":" : "";
+  const text = session.slice(prefix.length);
+  const document: ParameterDocument = { source, prefix, suffix, syntax, entries: [], issues: [], tokens: [] };
   let start = 0;
   let separator = "";
   let inBraces = false;
@@ -180,7 +183,7 @@ export function writeConnectionParameters(document: ParameterDocument, entries: 
     const hasTrailingSeparator = body.endsWith(document.syntax.separator) || (!!document.syntax.mixedSeparators && /[;&]$/.test(body));
     body += (body && !hasTrailingSeparator ? document.syntax.separator : "") + encodeEntry(entry);
   }
-  return { value: errors.length ? document.source : document.prefix + body, errors };
+  return { value: errors.length ? document.source : document.prefix + body + document.suffix, errors };
 }
 
 /** Display summaries must never disclose secrets or entire connection strings. */

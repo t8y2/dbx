@@ -76,7 +76,7 @@ function close() {
   emit("close");
 }
 
-defineExpose({ close, menuRef, subRef, onContextMenu });
+defineExpose({ close, menuRef, subRef, onContextMenu, updateItems });
 
 function onPointerDownOutside(e: PointerEvent) {
   // Only respond to primary (left) button presses. This avoids a macOS
@@ -177,23 +177,43 @@ function adjustMenuPosition() {
   y.value = Math.max(8, Math.min(y.value, window.innerHeight - rect.height - 8));
 }
 
+// Refresh in place. Inserting plugin entries can move a submenu trigger, so
+// restore it by its stable action ID rather than reusing the previous row index.
+function updateItems(items: ContextMenuItem[], focusActionId?: string) {
+  if (!show.value) return;
+  const revision = menuRevision;
+  const index = activeSubIndex.value;
+  const actionId = focusActionId ?? (index === null ? undefined : activeItems.value[index]?.sidebarActionId);
+  hoveredRow = null;
+  subAnchorRect = null;
+  closeSubmenu();
+  activeItems.value = items;
+  nextTick(() => {
+    if (!show.value || revision !== menuRevision) return;
+    adjustMenuPosition();
+    if (!actionId) return;
+    const button = [...(menuRef.value?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((entry) => entry.dataset.menuAction === actionId);
+    if (!button || button.disabled) return;
+    if (focusActionId) {
+      button.focus({ preventScroll: true });
+      button.scrollIntoView?.({ block: "nearest" });
+    } else {
+      const nextIndex = items.findIndex((item) => item.sidebarActionId === actionId);
+      if (items[nextIndex]?.children?.length) openSubmenu(nextIndex, button);
+    }
+  });
+}
+
 function runItemAction(item: ContextMenuItem) {
   const revision = menuRevision;
   const result = item.action?.() as unknown;
   if (item.closeOnSelect !== false || !item.refreshItems) return;
   const refresh = () => {
     if (!show.value || revision !== menuRevision) return;
-    hoveredRow = null;
-    subAnchorRect = null;
-    closeSubmenu();
-    activeItems.value = item.refreshItems!();
-    nextTick(() => {
-      if (!show.value || revision !== menuRevision) return;
-      adjustMenuPosition();
-      const button = [...(menuRef.value?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((entry) => entry.dataset.menuAction === item.sidebarActionId);
-      button?.focus({ preventScroll: true });
-      button?.scrollIntoView?.({ block: "nearest" });
-    });
+    // Dynamic entries may have arrived while the layout setting was saving.
+    const current = item.sidebarActionId ? activeItems.value.find((entry) => entry.sidebarActionId === item.sidebarActionId) : undefined;
+    const buildItems = current?.refreshItems ?? item.refreshItems!;
+    updateItems(buildItems(), item.sidebarActionId);
   };
   if (result && typeof (result as PromiseLike<unknown>).then === "function") void Promise.resolve(result).then(refresh, refresh);
   else refresh();

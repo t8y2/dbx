@@ -5,11 +5,78 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.sql.Types;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlDebugResultCacheTest {
+    private static javax.sql.rowset.CachedRowSet cursor(int columns, int count, String text) throws Exception {
+        var meta = new javax.sql.rowset.RowSetMetaDataImpl();
+        meta.setColumnCount(columns);
+        for (int column = 1; column <= columns; column++) {
+            meta.setColumnLabel(column, "C" + column);
+            meta.setColumnType(column, Types.VARCHAR);
+            meta.setColumnTypeName(column, "VARCHAR");
+        }
+        var cursor = javax.sql.rowset.RowSetProvider.newFactory().createCachedRowSet();
+        cursor.setMetaData(meta);
+        for (int index = count - 1; index >= 0; index--) {
+            cursor.moveToInsertRow();
+            for (int column = 1; column <= columns; column++) cursor.updateString(column, text + index);
+            cursor.insertRow();
+            cursor.moveToCurrentRow();
+        }
+        cursor.beforeFirst();
+        return cursor;
+    }
+
+    @Test
+    void cursorPagesRespectUtf8BytesAndAdvanceByDeliveredRows() throws Exception {
+        var cache = new PlDebugResultCache();
+        String value = "汉".repeat(300);
+        var ref = cache.rows(cursor(1, 100, value), 100, "OUT");
+        assertEquals(true, ref.get("complete"));
+        assertEquals(3, page(cache, ref, 0, 3).get("nextOffset"));
+        int offset = 0;
+        while (offset < 100) {
+            var result = page(cache, ref, offset, 100);
+            var rows = (List<?>) result.get("rows");
+            assertFalse(rows.isEmpty());
+            assertTrue(new com.google.gson.Gson().toJson(rows).getBytes(StandardCharsets.UTF_8).length <= 65536);
+            for (Object row : rows) {
+                var cell = (Map<?, ?>) ((List<?>) row).get(0);
+                assertEquals(value + offset, cell.get("value"));
+                offset++;
+            }
+            assertEquals(offset, result.get("nextOffset"));
+            assertEquals(offset == 100, result.get("eof"));
+        }
+        assertEquals(100, offset);
+        assertEquals(List.of(), page(cache, ref, 100, 100).get("rows"));
+    }
+
+    @Test
+    void wideRowsUseReferencesOnlyForDebugPages() throws Exception {
+        String value = "汉".repeat(1000);
+        var cache = new PlDebugResultCache();
+        var ref = cache.rows(cursor(24, 1, value), 1, "OUT");
+        assertEquals(true, ref.get("complete"));
+        var result = page(cache, ref, 0, 1);
+        assertEquals(1, result.get("nextOffset"));
+        var row = (List<?>) ((List<?>) result.get("rows")).get(0);
+        var child = (Map<?, ?>) ((Map<?, ?>) row.get(0)).get("resultRef");
+        assertEquals(value + "0", cache.page((String) child.get("generation"),
+            (String) child.get("resultId"), 0, 1024).get("data"));
+
+        var ordinary = PlDebugResultCache.ordinary();
+        ordinary.rows(cursor(24, 1, value), 1, "OUT");
+        var original = (List<?>) ((List<?>) ordinary.snapshotData().get(0).get("rows")).get(0);
+        assertEquals(value + "0", ((Map<?, ?>) original.get(0)).get("value"));
+    }
+
     @Test void normalizedPartialJsonFitsRemainingBudgetAndEofDoesNotClearItsError() throws Exception {
         var cache=new PlDebugResultCache(4608);
         String source="{\"kind\":\"record\",\"fields\":{\"N\":{\"kind\":\"number\",\"value\":\"17\"},\"large\":{\"kind\":\"text\",\"value\":\""+"中🙂".repeat(1000)+"\"}},\"complete\":true}";

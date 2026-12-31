@@ -114,6 +114,9 @@ mod tests {
                     None,
                 ] {
                     assert!(!sql_may_change_object_metadata(&sql, db));
+                    let read = format!("SELECT {}", vec!["'x'"; 256].join("||"));
+                    assert!(!sql_may_change_object_metadata(&read, db));
+                    assert!(sql_may_change_object_metadata(&format!("{read}; DROP TABLE records;"), db));
                     assert!(sql_may_change_object_metadata(&format!("{sql} ALTER TABLE records ADD n INT;"), db));
                     assert!(sql_may_change_object_metadata(&format!("{sql} COMMIT;"), db));
                 }

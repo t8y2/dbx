@@ -683,30 +683,82 @@ fn query_calls_known_side_effect_function(query: &Query) -> bool {
     .is_break()
 }
 
-/// Repeated concatenation (e.g. generated TO_CLOB chunks) produces a
-/// left-deep tree. Even dropping a *successfully* parsed tree can exhaust
-/// a worker stack, so bound the number of operators before building any AST.
-/// Skip tokenization on ordinary SQL and ignore quoted and commented pipes.
-fn exceeds_concat_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
+/// Repeated infix operators (including generated TO_CLOB concatenations)
+/// build a left-deep expression. Even dropping a successfully parsed AST
+/// can exhaust a worker stack. Consult the dialect's precedence table while
+/// scanning tokens only, before constructing or visiting any statements.
+fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
     const LIMIT: usize = 128;
-    if sql.match_indices("||").nth(LIMIT - 1).is_none() {
+    if sql.len() < LIMIT {
         return false;
     }
-    let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() else {
-        return true;
+    let Ok(mut parser) = Parser::new(dialect).try_with_sql(sql) else {
+        // A tokenizer error cannot construct an AST. Keep the usual
+        // dialect-specific parse-error fallback for unsupported syntax.
+        return false;
     };
-    tokens.iter().filter(|token| matches!(token, Token::StringConcat)).nth(LIMIT - 1).is_some()
+    let mut operators = 0;
+    loop {
+        let token = &parser.peek_token_ref().token;
+        match token {
+            Token::EOF => return false,
+            Token::SemiColon => operators = 0,
+            _ => {
+                // Set expressions have their own precedence in sqlparser.
+                let set_operation = matches!(token, Token::Word(word) if matches!(word.keyword,
+                    sqlparser::keywords::Keyword::UNION | sqlparser::keywords::Keyword::INTERSECT
+                        | sqlparser::keywords::Keyword::EXCEPT));
+                if set_operation || parser.get_next_precedence().is_ok_and(|value| value > 0) {
+                    operators += 1;
+                    if operators >= LIMIT {
+                        return true;
+                    }
+                }
+            }
+        }
+        parser.advance_token();
+    }
 }
 
-/// Preserve the ordinary UPDATE classification used by object caching.
-/// Keep opaque statements at high risk and respect transaction boundaries
-/// across the entire batch, including statements after the large update.
-fn long_concat_risk(sql: &str, database_type: Option<DatabaseType>) -> SqlRisk {
+/// An oversized SELECT still has to pass the normal lexical write checks.
+/// Cover side-effect functions and locks that usually require an AST walk;
+/// do not infer read-only status from the leading keyword alone.
+fn oversized_select_is_read_only(
+    sql: &str,
+    dialect: &dyn sqlparser::dialect::Dialect,
+    db: Option<DatabaseType>,
+) -> bool {
+    let is_write = db.map_or_else(
+        || crate::query_execution_sql::is_write_sql(sql),
+        |db| crate::query_execution_sql::is_write_sql_for_database(sql, db),
+    );
+    if is_write || sql_contains_locking_clause(sql, dialect) {
+        return false;
+    }
+    Tokenizer::new(dialect, sql).tokenize().is_ok_and(|tokens| {
+        !tokens.iter().any(|token| match token {
+            Token::Word(word) => {
+                word.value.eq_ignore_ascii_case("INTO")
+                    || SIDE_EFFECT_SELECT_FUNCTIONS.iter().any(|name| word.value.eq_ignore_ascii_case(name))
+            }
+            Token::Assignment => true,
+            _ => false,
+        })
+    })
+}
+
+/// Preserve the highest risk in a script. Opaque mutations still need
+/// high-risk approval, but are not schema changes merely due to their size.
+fn oversized_sql_risk(
+    sql: &str,
+    dialect: &dyn sqlparser::dialect::Dialect,
+    database_type: Option<DatabaseType>,
+) -> SqlRisk {
     let statements = match database_type {
         Some(db) => crate::sql::split_sql_statements_for_database(sql, db),
         None => crate::sql::split_sql_statements(sql),
     };
-    let mut risk = SqlRisk::Write;
+    let mut risk = SqlRisk::ReadOnly;
     for statement in &statements {
         let starts_with = |keywords: &[&str]| match database_type {
             Some(db) => crate::sql::starts_with_executable_sql_keyword_for_database(statement, keywords, db),
@@ -715,8 +767,12 @@ fn long_concat_risk(sql: &str, database_type: Option<DatabaseType>) -> SqlRisk {
         if starts_with(&["BEGIN", "COMMIT", "ROLLBACK", "START", "END", "SAVEPOINT", "RELEASE", "ABORT"]) {
             return SqlRisk::Transaction;
         }
-        if !starts_with(&["UPDATE"]) {
+        if starts_with(&["CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "RENAME", "COMMENT"]) {
             risk = SqlRisk::Ddl;
+        } else if risk == SqlRisk::ReadOnly
+            && (!starts_with(&["SELECT"]) || !oversized_select_is_read_only(statement, dialect, database_type))
+        {
+            risk = SqlRisk::Write;
         }
     }
     risk
@@ -784,8 +840,8 @@ pub fn is_dangerous_sql_for_database(sql: &str, database_type: DatabaseType) -> 
     let normalized = normalize_dialect(&database_type_name);
     let parser_dialect = resolve_dialect(normalized);
     // An oversized mutation has no AST proof of an effective predicate.
-    if exceeds_concat_budget(sql, parser_dialect.as_ref()) {
-        return true;
+    if exceeds_expression_budget(sql, parser_dialect.as_ref()) {
+        return oversized_sql_risk(sql, parser_dialect.as_ref(), Some(database_type)) != SqlRisk::ReadOnly;
     }
     let detect_select_into = supports_select_into_table_creation(database_type);
     let has_locking_clause = sql_contains_locking_clause(sql, parser_dialect.as_ref());
@@ -841,7 +897,7 @@ pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseT
 }
 
 fn sql_has_use_statement(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
-    let oversized = exceeds_concat_budget(sql, dialect);
+    let oversized = exceeds_expression_budget(sql, dialect);
     if !oversized {
         if let Ok(statements) = Parser::parse_sql(dialect, sql) {
             return statements.iter().any(|statement| matches!(statement, Statement::Use(_)));
@@ -893,8 +949,8 @@ fn classify_sql_risk_with_database(
     database_type: Option<DatabaseType>,
 ) -> Result<SqlRisk, String> {
     let parser_dialect = resolve_dialect(normalized_dialect);
-    if exceeds_concat_budget(sql, parser_dialect.as_ref()) {
-        return Ok(long_concat_risk(sql, database_type));
+    if exceeds_expression_budget(sql, parser_dialect.as_ref()) {
+        return Ok(oversized_sql_risk(sql, parser_dialect.as_ref(), database_type));
     }
     let detect_select_into = database_type.is_none();
     let has_locking_clause = sql_contains_locking_clause(sql, parser_dialect.as_ref());
@@ -1421,7 +1477,7 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType)
         return ReadProof::Unproven;
     }
 
-    if exceeds_concat_budget(sql, &OracleDialect {}) {
+    if exceeds_expression_budget(sql, &OracleDialect {}) {
         return ReadProof::Unproven;
     }
     let Ok(statements) = Parser::parse_sql(&OracleDialect {}, sql) else {
@@ -1470,7 +1526,7 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     }
     // The strict proof has NO keyword fallback: parse failure is Unproven, and
     // the API stays fail-closed even for callers that skipped pre-splitting.
-    if exceeds_concat_budget(sql, parser_dialect.as_ref()) {
+    if exceeds_expression_budget(sql, parser_dialect.as_ref()) {
         return ReadProof::Unproven;
     }
     let Ok(statements) = Parser::parse_sql(parser_dialect.as_ref(), sql) else {
@@ -2209,6 +2265,44 @@ mod tests {
         assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::ReadOnly));
         let update = "UPDATE t SET body = TO_CLOB('a') || TO_CLOB('b') WHERE id = 7";
         assert!(!is_dangerous_sql_for_database(update, DatabaseType::Oracle));
+    }
+
+    #[test]
+    fn oversized_expressions_keep_read_write_and_schema_changes_distinct() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let db = DatabaseType::Postgres;
+                for (item, op) in [("'x'", "||"), ("1", "+"), ("TRUE", " AND "), ("FALSE", " OR ")] {
+                    let expression = vec![item; 4_096].join(op);
+                    let read = format!("SELECT {expression}");
+                    assert!(exceeds_expression_budget(&read, &PostgreSqlDialect {}));
+                    assert_eq!(classify_sql_risk_for_database(&read, db), Ok(SqlRisk::ReadOnly));
+                    assert!(!is_dangerous_sql_for_database(&read, db));
+                    assert!(!mcp_sql_has_forbidden_database_switch(&read, db));
+                    assert_eq!(
+                        classify_sql_risk(&format!("INSERT INTO t VALUES ({expression})"), "generic"),
+                        Ok(SqlRisk::Write)
+                    );
+                    assert_eq!(classify_sql_risk(&format!("CREATE VIEW v AS {read}"), "generic"), Ok(SqlRisk::Ddl));
+                }
+                let read = format!("SELECT {}", vec!["'x'"; 256].join("||"));
+                for suffix in [
+                    " INTO new_table FROM t",
+                    " FROM t FOR UPDATE",
+                    ", nextval('s')",
+                    "; DELETE FROM t",
+                    "; DROP TABLE t",
+                    "; USE other_db",
+                ] {
+                    let sql = format!("{read}{suffix}");
+                    assert_ne!(classify_sql_risk_for_database(&sql, db), Ok(SqlRisk::ReadOnly), "{suffix}");
+                    assert!(is_dangerous_sql_for_database(&sql, db), "{suffix}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

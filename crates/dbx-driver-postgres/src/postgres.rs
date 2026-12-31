@@ -15648,15 +15648,22 @@ cat >&3"#,
             .unwrap()
             .batch_execute(
                 r#"CREATE SCHEMA "Sales";
-               CREATE SCHEMA "SALES";
-               CREATE TABLE "Sales"."Items" (local_id int PRIMARY KEY);
-               CREATE TABLE "SALES"."ITEMS" (other_id int PRIMARY KEY);"#,
+                   CREATE SCHEMA "SALES";
+                   CREATE TABLE "Sales"."Items" (local_id int PRIMARY KEY);
+                   CREATE TABLE "SALES"."ITEMS" (other_id int PRIMARY KEY);
+                   CREATE TABLE public."Batches" (local_id int PRIMARY KEY);
+                   CREATE TABLE public."BATCHES" (other_id int PRIMARY KEY);
+                   CREATE SCHEMA postgres;
+                   CREATE TABLE postgres."Invoices" (local_id int PRIMARY KEY);
+                   CREATE TABLE public."INVOICES" (other_id int PRIMARY KEY);"#,
             )
             .await
             .unwrap();
 
-        let columns = get_columns(&pool, "sales", "items").await.unwrap();
-        assert!(columns.is_empty(), "{columns:?}");
+        for (schema, table) in [("sales", "items"), ("public", "batches"), ("", "invoices")] {
+            let columns = get_columns(&pool, schema, table).await.unwrap();
+            assert!(columns.is_empty(), "{schema}.{table}: {columns:?}");
+        }
         assert_eq!(get_columns(&pool, "Sales", "Items").await.unwrap()[0].name, "local_id");
         assert_eq!(get_columns(&pool, "SALES", "ITEMS").await.unwrap()[0].name, "other_id");
     }

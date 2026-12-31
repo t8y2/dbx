@@ -49,6 +49,8 @@ const fieldTypes = ["keyword", "text", "integer", "long", "float", "double", "bo
 const fieldName = ref("");
 const fieldType = ref("keyword");
 const mappingFields = shallowRef<Set<string> | null>(null);
+// Elasticsearch parses index.number_of_replicas as a non-negative Java int.
+const MAX_REPLICA_COUNT = 2_147_483_647;
 const currentReplicas = ref<number>();
 const replicas = ref<number | string>("");
 const name = computed(() => fieldName.value.trim());
@@ -60,7 +62,11 @@ const canPrepareRequest = computed(() => {
 });
 const canPrepareField = computed(() => !!mappingFields.value && canPrepareRequest.value);
 const canPrepareReplicas = computed(() => currentReplicas.value !== undefined && canPrepareRequest.value);
-const validReplicas = computed(() => typeof replicas.value === "number" && Number.isSafeInteger(replicas.value) && replicas.value >= 0 && replicas.value !== currentReplicas.value);
+const validReplicas = computed(() => isReplicaCount(replicas.value) && replicas.value !== currentReplicas.value);
+
+function isReplicaCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_REPLICA_COUNT;
+}
 const validField = computed(() => /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*$/u.test(name.value) && !duplicate.value);
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -113,7 +119,7 @@ function fixedReplicaCount(metadata: Record<string, unknown>, index: string): nu
   if (auto !== undefined && auto !== false && auto !== "false") return;
   if (typeof count !== "number" && !(typeof count === "string" && /^\d+$/.test(count))) return;
   const value = Number(count);
-  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return isReplicaCount(value) ? value : undefined;
 }
 
 function openRequest(path: string, body: Record<string, unknown>) {
@@ -234,7 +240,7 @@ function onClose() {
         <form v-else-if="canPrepareReplicas" class="shrink-0 space-y-1.5 border-t p-3" @submit.prevent="prepareReplicas">
           <div class="flex flex-wrap items-center gap-2">
             <label class="text-sm font-medium" for="es-replicas">{{ t("contextMenu.elasticsearchReplicas") }}</label>
-            <Input id="es-replicas" v-model.number="replicas" class="h-8 min-w-20 flex-1" type="number" required min="0" step="1" />
+            <Input id="es-replicas" v-model.number="replicas" class="h-8 min-w-20 flex-1" type="number" required min="0" :max="MAX_REPLICA_COUNT" step="1" />
             <Button size="sm" type="submit" :disabled="!validReplicas">{{ t("contextMenu.openInSqlEditor") }}</Button>
           </div>
           <p class="text-xs text-muted-foreground">{{ t("contextMenu.elasticsearchReplicaDraftHint") }}</p>

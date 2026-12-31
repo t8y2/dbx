@@ -48,11 +48,11 @@ it("opens a replica-only draft for the selected index and never executes it", as
   await vi.waitFor(() => expect(input()?.value).toBe("1"));
   const field = input()!;
   const button = field.closest("form")!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  for (const value of ["1", "", "-1", "1.5", "0"]) {
+  for (const value of ["1", "", "-1", "1.5", "2147483648", "2147483647", "0"]) {
     field.value = value;
     field.dispatchEvent(new Event("input", { bubbles: true }));
     await nextTick();
-    expect(button.disabled).toBe(value !== "0");
+    expect(button.disabled).toBe(value !== "0" && value !== "2147483647");
   }
   expect(mocks.createTab).not.toHaveBeenCalled();
   button.click();
@@ -69,6 +69,7 @@ it.each([
   ["events", settings("events", "1", "0-all")],
   ["events", settings("events", null)],
   ["events", settings("events", "1.5")],
+  ["events", settings("events", "2147483648")],
   ["events", settings("events", "")],
 ] as const)("keeps unsafe or ambiguous settings for %s view-only", async (index, metadata) => {
   mocks.metadata.mockResolvedValue(metadata);

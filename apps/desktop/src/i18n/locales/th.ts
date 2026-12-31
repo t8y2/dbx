@@ -1977,6 +1977,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "ที่อยู่ NameServer",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "ต้องระบุที่อยู่ RocketMQ NameServer",
+    rocketmqNamesrvInvalidEntry: "ที่อยู่ลำดับ {position} ไม่ถูกต้อง ระบุโฮสต์และพอร์ต (1–65535) โดยไม่ต้องใส่โพรโทคอลหรือพาธ แยกที่อยู่ด้วยอัฒภาค เช่น ns1:9876;[::1]:9876",
     rocketmqNamesrvAddrInvalid: "ที่อยู่ RocketMQ NameServer ไม่ถูกต้อง",
     rocketmqClusterName: "ชื่อ Cluster",
     rocketmqClusterNamePlaceholder: "ไม่บังคับ เช่น DefaultCluster",

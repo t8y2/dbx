@@ -2383,6 +2383,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "NameServer アドレス",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "RocketMQ NameServer アドレスは空にできません",
+    rocketmqNamesrvInvalidEntry: "{position} 番目のアドレスが無効です。スキームやパスを付けずにホストとポート（1–65535）を指定し、複数のアドレスはセミコロンで区切ってください。例 ns1:9876;[::1]:9876",
     rocketmqNamesrvAddrInvalid: "RocketMQ NameServer アドレスが無効です",
     rocketmqClusterName: "クラスター名",
     rocketmqClusterNamePlaceholder: "オプション、例: DefaultCluster",

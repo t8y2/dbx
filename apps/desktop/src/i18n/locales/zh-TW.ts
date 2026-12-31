@@ -2195,6 +2195,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "NameServer 地址",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "RocketMQ NameServer 地址不能為空",
+    rocketmqNamesrvInvalidEntry: "第 {position} 個位址無效。請填寫主機和連接埠（1–65535），不要加協定或路徑。多個位址請用分號分隔，例如 ns1:9876;[::1]:9876。",
     rocketmqNamesrvAddrInvalid: "RocketMQ NameServer 地址無效",
     rocketmqClusterName: "集群名稱",
     rocketmqClusterNamePlaceholder: "可選，例如 DefaultCluster",

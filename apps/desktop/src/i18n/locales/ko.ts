@@ -1844,6 +1844,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "NameServer 주소",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "RocketMQ NameServer 주소는 필수입니다",
+    rocketmqNamesrvInvalidEntry: "{position}번째 주소가 잘못되었습니다. 프로토콜과 경로를 제외하고 호스트와 포트(1–65535)를 입력하세요. 여러 주소는 세미콜론으로 구분하세요. 예시 ns1:9876;[::1]:9876",
     rocketmqNamesrvAddrInvalid: "RocketMQ NameServer 주소가 잘못되었습니다",
     rocketmqClusterName: "클러스터 이름",
     rocketmqClusterNamePlaceholder: "선택, 예: DefaultCluster",

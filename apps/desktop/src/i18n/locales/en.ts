@@ -2192,6 +2192,7 @@ export default {
     rocketmqNamesrvAddr: "NameServer Address",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "RocketMQ NameServer address is required",
+    rocketmqNamesrvInvalidEntry: "Address {position} is invalid. Enter a host and port (1–65535) without a scheme or path. Separate addresses with semicolons, e.g. ns1:9876;[::1]:9876.",
     rocketmqNamesrvAddrInvalid: "RocketMQ NameServer address is invalid",
     rocketmqClusterName: "Cluster Name",
     rocketmqClusterNamePlaceholder: "Optional, e.g. DefaultCluster",

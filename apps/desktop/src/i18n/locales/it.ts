@@ -2203,6 +2203,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "Indirizzo NameServer",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "L'indirizzo NameServer di RocketMQ non può essere vuoto",
+    rocketmqNamesrvInvalidEntry: "Indirizzo {position} non valido. Inserisci host e porta (1–65535) senza protocollo o percorso. Separa gli indirizzi con un punto e virgola, ad es. ns1:9876;[::1]:9876.",
     rocketmqNamesrvAddrInvalid: "L'indirizzo NameServer di RocketMQ non è valido",
     rocketmqClusterName: "Nome cluster",
     rocketmqClusterNamePlaceholder: "Opzionale, es. DefaultCluster",

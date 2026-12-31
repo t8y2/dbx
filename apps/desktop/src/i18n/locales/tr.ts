@@ -1319,6 +1319,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "NameServer Adresi",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "RocketMQ NameServer adresi zorunludur",
+    rocketmqNamesrvInvalidEntry: "{position}. adres geçersiz. Protokol veya yol olmadan ana makineyi ve bağlantı noktasını (1–65535) girin. Adresleri noktalı virgülle ayırın, örneğin ns1:9876;[::1]:9876.",
     rocketmqNamesrvAddrInvalid: "RocketMQ NameServer adresi geçersiz",
     rocketmqClusterName: "Küme Adı",
     rocketmqClusterNamePlaceholder: "İsteğe bağlı, örn. DefaultCluster",

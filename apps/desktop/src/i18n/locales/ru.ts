@@ -1821,6 +1821,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "Адрес NameServer",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "Требуется адрес NameServer RocketMQ",
+    rocketmqNamesrvInvalidEntry: "Адрес № {position} неверен. Укажите хост и порт (1–65535) без протокола и пути. Разделяйте адреса точкой с запятой, например ns1:9876;[::1]:9876.",
     rocketmqNamesrvAddrInvalid: "Адрес NameServer RocketMQ недействителен",
     rocketmqClusterName: "Имя кластера",
     rocketmqClusterNamePlaceholder: "Необязательно, например DefaultCluster",

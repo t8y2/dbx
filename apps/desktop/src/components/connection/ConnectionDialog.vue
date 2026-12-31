@@ -166,6 +166,7 @@ import { assertCompleteDatabaseCategories, databaseSelectionForCategory } from "
 import { loadConnectionPickerView, saveConnectionPickerView, type DbPickerView } from "@/lib/connection/connectionPickerViewPreference";
 import { loadConnectionPickerFavorites, saveConnectionPickerFavorites, toggleConnectionPickerFavorite } from "@/lib/connection/connectionPickerFavorites";
 import { buildRocketMqConfig, hydrateRocketMqConfig, isRocketMqConfigValid, rocketMqConnectionTarget } from "@/lib/connection/rocketmqConfig";
+import { inspectRocketmqNamesrvAddr } from "@/lib/connection/rocketmqNamesrv";
 import { normalizeRabbitmqAddresses, parseRabbitmqAddress } from "@/lib/connection/rabbitmqAddresses";
 import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pluginFieldIsVisible } from "@/lib/plugins/pluginFieldConditions";
 import { buildRabbitMqManagementAuth, detectMqUiAuthKind, isMqAuthKindAllowedForSystem, rabbitMqTestResults, type MqUiAuthKind } from "@/lib/connection/mqAuth";
@@ -1123,6 +1124,12 @@ const mqRocketmqConnectionMode = ref<"remoting" | "proxy">("remoting");
 const mqRocketmqProxyEndpoint = ref("");
 const mqRocketmqProxyTls = ref(true);
 const mqRocketmqManagementEnabled = ref(false);
+const mqRocketmqNamesrvError = computed(() => {
+  if (form.value.db_type !== "mq" || mqSystemKind.value !== "rocketmq" || (mqRocketmqConnectionMode.value === "proxy" && !mqRocketmqManagementEnabled.value)) return "";
+  const { servers, invalidIndex } = inspectRocketmqNamesrvAddr(mqRocketmqNamesrvAddr.value);
+  if (!servers.length) return t("connection.rocketmqNamesrvAddrRequired");
+  return invalidIndex < 0 ? "" : t("connection.rocketmqNamesrvInvalidEntry", { position: invalidIndex + 1 });
+});
 const rocketMqFormFields = () => ({
   connectionMode: mqRocketmqConnectionMode.value,
   proxyEndpoint: mqRocketmqProxyEndpoint.value,
@@ -8826,8 +8833,11 @@ function openExternalUrl(url: string) {
                         <p class="text-xs text-muted-foreground">{{ t("connection.rocketmqProxyHint") }}</p>
                       </template>
                       <div v-if="mqRocketmqConnectionMode === 'remoting' || mqRocketmqManagementEnabled" class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ t("connection.rocketmqNamesrvAddr") }}</Label>
-                        <Input v-model="mqRocketmqNamesrvAddr" class="col-span-3" :placeholder="t('connection.rocketmqNamesrvAddrPlaceholder')" />
+                        <Label for="rocketmq-namesrv" :class="connectionLabelClass">{{ t("connection.rocketmqNamesrvAddr") }}</Label>
+                        <div class="col-span-3 space-y-1">
+                          <Input id="rocketmq-namesrv" v-model="mqRocketmqNamesrvAddr" :aria-invalid="!!mqRocketmqNamesrvError" :aria-describedby="mqRocketmqNamesrvError ? 'rocketmq-namesrv-error' : undefined" :placeholder="t('connection.rocketmqNamesrvAddrPlaceholder')" />
+                          <p v-if="mqRocketmqNamesrvError" id="rocketmq-namesrv-error" role="alert" class="text-xs text-destructive">{{ mqRocketmqNamesrvError }}</p>
+                        </div>
                       </div>
                       <div v-if="mqRocketmqConnectionMode === 'remoting' || mqRocketmqManagementEnabled" class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.rocketmqClusterName") }}</Label>
@@ -12196,7 +12206,7 @@ function openExternalUrl(url: string) {
               <ListFilter v-else class="mr-1.5 h-4 w-4" />
               {{ visibleSchemaSummary }}
             </Button>
-            <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || !!sqlServerAuthError" @click="testConnection">
+            <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || !!sqlServerAuthError || !!mqRocketmqNamesrvError" @click="testConnection">
               {{ isTesting ? t("connection.testing") : t("connection.test") }}
             </Button>
             <Button class="shrink-0" @click="save()" :disabled="isSaving || isTestingSshTunnel || !hasRequiredConnectionTarget || !!sqlServerAuthError">

@@ -1570,6 +1570,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "Alamat NameServer",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "Alamat NameServer RocketMQ wajib diisi",
+    rocketmqNamesrvInvalidEntry: "Alamat ke-{position} tidak valid. Masukkan host dan port (1–65535) tanpa skema atau jalur. Pisahkan alamat dengan titik koma, misalnya ns1:9876;[::1]:9876.",
     rocketmqNamesrvAddrInvalid: "Alamat NameServer RocketMQ tidak valid",
     rocketmqClusterName: "Nama Cluster",
     rocketmqClusterNamePlaceholder: "Opsional, mis. DefaultCluster",

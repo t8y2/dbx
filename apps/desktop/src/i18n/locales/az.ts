@@ -1319,6 +1319,7 @@ export default withEnglishFallback({
     rocketmqNamesrvAddr: "NameServer ünvanı",
     rocketmqNamesrvAddrPlaceholder: "127.0.0.1:9876",
     rocketmqNamesrvAddrRequired: "RocketMQ NameServer ünvanı tələb olunur",
+    rocketmqNamesrvInvalidEntry: "{position} nömrəli ünvan yanlışdır. Protokol və yol olmadan host və portu (1–65535) yazın. Ünvanları nöqtəli vergüllə ayırın, məsələn ns1:9876;[::1]:9876.",
     rocketmqNamesrvAddrInvalid: "RocketMQ NameServer ünvanı etibarsızdır",
     rocketmqClusterName: "Klasterin adı",
     rocketmqClusterNamePlaceholder: "İstəyə bağlı, məsələn, DefaultCluster",

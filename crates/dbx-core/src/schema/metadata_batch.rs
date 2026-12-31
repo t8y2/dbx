@@ -61,11 +61,20 @@ pub(crate) async fn load_with_concurrency(
             return Ok(Vec::new());
         }
         return retry_metadata_connection(state, &connection_id, Some(&database), || async {
-            let key = state.mysql_table_read_pool(&connection_id).await?;
+            let key = if config.as_ref().is_some_and(mysql_browser_can_share_database_list_pool) {
+                state.mysql_table_read_pool(&connection_id, &database).await?
+            } else {
+                state.get_or_create_metadata_pool_for_session(&connection_id, Some(&database), None).await?
+            };
             let Some(PoolKind::Mysql(pool, MysqlMode::Normal)) = clone_metadata_pool(state, &key).await else {
                 return Ok(Vec::new());
             };
-            let (columns, indexes) = db::mysql::table_open_metadata(&pool, &database, &table.name).await?;
+            let database = database.as_str();
+            let (columns, indexes) =
+                read_mysql_browser(state, &connection_id, database, &key, &pool, |pool| async move {
+                    db::mysql::table_open_metadata(&pool, database, &table.name).await
+                })
+                .await?;
             Ok(vec![Metadata {
                 table: table.clone(),
                 columns: deduplicate_column_infos(columns),

@@ -70,7 +70,9 @@ fn is_batchable_insert(sql: &str) -> bool {
         let qualified = format!(r"{name}(?:\.{name})?");
         let columns = format!(r"\(\s*{name}(?:\s*,\s*{name})*\s*\)");
         let target = format!(r"insert\s+(?:ignore\s+)?into\s+{qualified}\s*(?:{columns}\s*)?");
-        let values = format!(r"values\s*\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+        // 转储文件常把多行写在同一条 INSERT 中，每组值都须符合相同的字面量限制。
+        let tuple = format!(r"\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+        let values = format!(r"values\s*{tuple}(?:\s*,\s*{tuple})*");
 
         // Only simple filtered lookups. Keep each SELECT intact so zero or
         // multiple matches and ignored duplicates have their own OK packet.
@@ -328,6 +330,11 @@ mod tests {
             assert!(is_batchable_insert(sql), "{sql}");
         }
         for sql in [
+            "INSERT INTO t VALUES (1), (LAST_INSERT_ID())",
+            "INSERT INTO t VALUES (1), (@counter)",
+            "INSERT INTO t VALUES (1), (2) ON DUPLICATE KEY UPDATE id = 1",
+            "INSERT INTO t VALUES (1), (2); COMMIT",
+            "INSERT INTO t VALUES (1), ('a;b')",
             "INSERT INTO t VALUES (LAST_INSERT_ID())",
             "INSERT INTO t VALUES (@id)",
             "INSERT INTO t VALUES (1) RETURNING id",
@@ -342,7 +349,6 @@ mod tests {
             "INSERT INTO t SELECT id FROM u WHERE id = 1 /*! UNION SELECT 2 */",
             "INSERT INTO t SELECT id FROM u WHERE id = (SELECT 1)",
             "INSERT IGNORE INTO t SELECT id FROM u WHERE id = 'x; y'",
-            "INSERT INTO t VALUES (1),(2)",
             "INSERT INTO t VALUES (1); DELETE FROM t",
             "INSERT INTO t VALUES (1) -- trailing comment",
             "INSERT INTO t VALUES ('unterminated)",
@@ -365,6 +371,25 @@ mod tests {
         let plan = plan_sql_file_statements(&input, Some(DatabaseType::Mysql), None, false, None);
         assert_eq!(plan_packet(&plan, usize::MAX), Some((format!("{lookup}{SEPARATOR}{ignored}"), 2)));
         assert_eq!(plan_packet(&plan[2..], usize::MAX), None);
+    }
+
+    #[test]
+    fn multi_row_dump_uses_bounded_packets_without_merging_statements() {
+        let sql = "INSERT INTO t VALUES (1),(2)";
+        let other = "INSERT IGNORE INTO `log` VALUES (42, 'a,b'),\n (43, 'it''s ok'), (44, NULL)";
+        let input = [sql, other, "INSERT INTO t VALUES (3), (@id)"]
+            .map(|s| SqlStatementWithControl { sql: s.into(), stop_on_error: true });
+        let plan = plan_sql_file_statements(&input, Some(DatabaseType::Mysql), None, false, None);
+        let pair = format!("{sql}{SEPARATOR}{other}");
+        assert_eq!(plan_packet(&plan, pair.len() - 1), None);
+        assert_eq!(plan_packet(&plan, pair.len()), Some((pair.clone(), 2)));
+        assert_eq!(plan_packet(&plan, usize::MAX), Some((pair, 2)));
+        let dump = vec![input[0].clone(); MAX_STATEMENTS * 10];
+        let plan = plan_sql_file_statements(&dump, Some(DatabaseType::Mysql), None, false, None);
+        assert_eq!(plan.len(), dump.len());
+        for chunk in plan.chunks(MAX_STATEMENTS) {
+            assert_eq!(plan_packet(chunk, usize::MAX).unwrap().1, MAX_STATEMENTS);
+        }
     }
 
     #[test]

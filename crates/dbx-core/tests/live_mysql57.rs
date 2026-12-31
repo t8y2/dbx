@@ -1688,6 +1688,61 @@ async fn live_sql_file_mysql_disable_autocommit() {
 
 #[tokio::test]
 #[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* with permission to create a scratch database"]
+async fn live_sql_file_mysql_multi_row_packet_tracks_statements_and_rows() {
+    use dbx_core::sql::SqlFileStatus;
+
+    let config = live_mysql_sql_file_config("file-multi-row-packets");
+    let (state, storage) = app_state_with_config(config.clone()).await;
+    let database = format!("dbx_multi_{}", uuid::Uuid::new_v4().simple());
+    execute_sql_statement(&state, &config.id, "", &format!("CREATE DATABASE `{database}`"), None, None).await.unwrap();
+    execute_sql_statement(
+        &state,
+        &config.id,
+        &database,
+        "CREATE TABLE t(id INT PRIMARY KEY) ENGINE=InnoDB",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("multi.sql");
+    let duplicate = "INSERT INTO t VALUES (5), (1)";
+    std::fs::write(&path, format!("INSERT INTO t VALUES (1), (2);\nINSERT INTO t VALUES (3), (4);\n{duplicate};\nINSERT INTO t VALUES (6), (7);")).unwrap();
+    let request: SqlFileRequest = serde_json::from_value(serde_json::json!({
+        "executionId": uuid::Uuid::new_v4().to_string(),
+        "connectionId": config.id,
+        "database": database,
+        "filePath": path,
+        "mysqlDisableAutocommit": true,
+        "continueOnError": true
+    }))
+    .unwrap();
+    let mut failed = Vec::new();
+    let mut last = None;
+    execute_sql_file_path(&state, &request, &path, CancellationToken::new(), Instant::now(), |event| {
+        if event.status == SqlFileStatus::StatementFailed {
+            failed.push((event.statement_index, event.failure_sql.clone()));
+        }
+        last = Some(event);
+    })
+    .await
+    .unwrap();
+    let last = last.unwrap();
+    let result =
+        execute_sql_statement(&state, &config.id, &database, "SELECT id FROM t ORDER BY id", None, None).await.unwrap();
+    execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE `{database}`"), None, None).await.unwrap();
+    let _ = std::fs::remove_file(storage);
+    assert_eq!(failed, vec![(3, Some(duplicate.to_string()))]);
+    assert_eq!((last.statement_index, last.success_count, last.failure_count, last.affected_rows), (4, 3, 1, 6));
+    assert_eq!(
+        result.rows.iter().map(|row| json_cell_text(&row[0])).collect::<Vec<_>>(),
+        ["1", "2", "3", "4", "6", "7"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* with permission to create a scratch database"]
 async fn live_sql_file_mysql_insert_packet_error_boundaries() {
     use dbx_core::sql::SqlFileStatus;
 

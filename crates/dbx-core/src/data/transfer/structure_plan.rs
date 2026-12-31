@@ -97,9 +97,11 @@ pub(super) async fn build_structure_preview(
 
     let pg_compat_transfer = is_postgres_compat_transfer(source_db_type, target_db_type);
     let source_quote =
-        opengauss_pool_identifier_quote(state, &request.source_connection_id, source_pool_key, source_db_type).await?;
+        transfer_pool_identifier_quote(state, &request.source_connection_id, source_pool_key, source_db_type, None)
+            .await?;
     let target_quote =
-        opengauss_pool_identifier_quote(state, &request.target_connection_id, target_pool_key, target_db_type).await?;
+        transfer_pool_identifier_quote(state, &request.target_connection_id, target_pool_key, target_db_type, None)
+            .await?;
     let index_if_not_exists = pg_compat_transfer && target_supports_if_not_exists_ddl(state, target_pool_key).await;
     let pg_capabilities = if pg_compat_transfer {
         postgres_transfer_catalog_capabilities(state, source_pool_key).await?

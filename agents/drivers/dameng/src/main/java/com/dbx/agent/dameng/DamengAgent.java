@@ -1399,8 +1399,17 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             // JDBC 的模式名是匹配串，必须先核对当前模式，再按补全规则过滤和截断。
             MetadataListConstraints constraints = new MetadataListConstraints(null, null, null, objectTypes);
+            List<TableInfo> tables = executeJdbcMetadataTables(owner, constraints, true);
+            // 会话当前模式已经是实际名称，只有显式传入的非精确标识符可以再按大写查找。
+            if (tables.isEmpty() && !caseSensitive && firstNonBlank(request.getParent_schema(), request.getSchema()) != null) {
+                String upperOwner = owner.toUpperCase(Locale.ROOT);
+                if (!upperOwner.equals(owner)) {
+                    owner = upperOwner;
+                    tables = executeJdbcMetadataTables(owner, constraints, true);
+                }
+            }
             List<CompletionAssistantCandidate> candidates = new ArrayList<>();
-            for (TableInfo table : executeJdbcMetadataTables(owner, constraints, true)) {
+            for (TableInfo table : tables) {
                 if (!matchesCompletionMask(table.getName(), mask, matchMode, caseSensitive)) continue;
                 if (candidates.size() == limit) return new CompletionAssistantResponse(candidates, true, false);
                 CompletionAssistantCandidateKind kind = "TABLE".equals(table.getTable_type())
@@ -1586,13 +1595,25 @@ public final class DamengAgent extends AbstractJdbcAgent {
             );
         } catch (RuntimeException error) {
             if (!completionDictionaryUnavailable(error, true)) throw error;
+            String rowOwner = owner;
+            String rowTable = parentName;
             List<ColumnInfo> columns = unchecked(() -> columnsFromJdbcMetadata(owner, parentName, Set.of(), Set.of()));
+            if (columns.isEmpty() && !caseSensitive) {
+                String upperOwner = firstNonBlank(request.getParent_schema(), request.getSchema()) == null
+                    ? owner : owner.toUpperCase(Locale.ROOT);
+                String upperTable = parentName.toUpperCase(Locale.ROOT);
+                if (!upperOwner.equals(owner) || !upperTable.equals(parentName)) {
+                    columns = unchecked(() -> columnsFromJdbcMetadata(upperOwner, upperTable, Set.of(), Set.of()));
+                    rowOwner = upperOwner;
+                    rowTable = upperTable;
+                }
+            }
             List<CompletionAssistantCandidate> candidates = new ArrayList<>();
             for (ColumnInfo column : columns) {
                 if (!matchesCompletionMask(column.getName(), mask, matchMode, caseSensitive)) continue;
                 if (candidates.size() == limit) return new CompletionAssistantResponse(candidates, true, false);
                 candidates.add(new CompletionAssistantCandidate(column.getName(), CompletionAssistantCandidateKind.COLUMN,
-                    database, owner, owner, parentName, column.getComment(), column.getData_type()));
+                    database, rowOwner, rowOwner, rowTable, column.getComment(), column.getData_type()));
             }
             return new CompletionAssistantResponse(candidates, false, false);
         }

@@ -364,6 +364,39 @@ class DamengAgentCompletionAssistantTest {
     }
 
     @Test
+    void jdbcFallbackResolvesUnquotedNamesButNeverChangesQuotedOrCurrentOwners() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("APP", "ORDERS", "TABLE", "orders")
+        ), List.of(
+            columnRow("APP", "ORDERS", 1, "ID", "INT", null, null, 4, null, null, null)
+        ), List.of("app", "APP"), new SQLException("权限不足", "28000", -5669)));
+
+        String tables = """
+            {"schema":"app","object_kinds":["table"],"mask":"ord","match_mode":"prefix","case_sensitive":%s}
+            """;
+        String columns = """
+            {"parent_schema":"app","parent_name":"orders","object_kinds":["column"],"case_sensitive":%s}
+            """;
+        CompletionAssistantCandidate table = invokeDirect(agent, tables.formatted(false)).getCandidates().getFirst();
+        CompletionAssistantCandidate column = invokeDirect(agent, columns.formatted(false)).getCandidates().getFirst();
+
+        Assertions.assertEquals("APP", table.getSchema());
+        Assertions.assertEquals("ORDERS", table.getName());
+        Assertions.assertEquals("APP", column.getParent_schema());
+        Assertions.assertEquals("ORDERS", column.getParent_name());
+        Assertions.assertEquals("ID", column.getName());
+        Assertions.assertTrue(invokeDirect(agent, tables.formatted(true)).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, columns.formatted(true)).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"object_kinds":["table"],"mask":"ORD"}
+            """).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"parent_name":"orders","object_kinds":["column"]}
+            """).getCandidates().isEmpty());
+    }
+
+    @Test
     void columnCompletionKeepsTimeoutDisconnectAndUnrelatedFunctionFailures() {
         SQLException disconnected = new SQLException("权限不足", "28000", -5669);
         disconnected.setNextException(new SQLException("unavailable", "08006"));

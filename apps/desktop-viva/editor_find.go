@@ -286,7 +286,7 @@ func (e *sqlEditor) goToKey(event gfx.KeyEvent) gfx.EventResult {
 			break
 		}
 		if err != nil || number < 1 || number > lines {
-			e.goTo.failed = fmt.Sprintf("Enter a line number between 1 and %d", lines)
+			e.goTo.failed = trf("Enter a line number between 1 and %d", lines)
 			break
 		}
 		at := textedit.OffsetAt(e.text(), textedit.Position{Line: number - 1})

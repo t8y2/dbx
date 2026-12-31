@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -23,7 +22,9 @@ const (
 	expiresAt    expiryMode = "at"
 )
 
-var expiryModes = options{{string(neverExpires), "No expiry"}, {string(expiresAfter), "TTL (seconds)"}, {string(expiresAt), "Expiration time (local)"}}
+func expiryModes() options {
+	return options{{string(neverExpires), tr("No expiry")}, {string(expiresAfter), tr("TTL (seconds)")}, {string(expiresAt), tr("Expiration time (local)")}}
+}
 
 // expiryFields are the fields for how long a key lives.
 type expiryFields struct {
@@ -103,12 +104,12 @@ func (f *expiryFields) setTime(at time.Time) {
 
 // declareInline are the fields in a row, without labels.
 func (f *expiryFields) declareInline(busy bool) (submitted bool) {
-	mode, box := choose("Expiration", string(f.mode), expiryModes)
+	mode, box := choose("Expiration", string(f.mode), expiryModes())
 	enabled(box.FontSize(11), !busy)
 	f.mode = expiryMode(mode)
 	switch f.mode {
 	case expiresAfter:
-		submitted = ui.TextField(&f.seconds, "TTL (seconds)", "positive whole seconds").Width(112).Height(24).FontSize(12).AutoFocus().Disabled(busy).Submitted()
+		submitted = ui.TextField(&f.seconds, tr("TTL (seconds)"), tr("positive whole seconds")).Width(112).Height(24).FontSize(12).AutoFocus().Disabled(busy).Submitted()
 	case expiresAt:
 		f.days.View("Day", &f.day).Width(130).Disabled(busy)
 		f.clocks.View("Time", &f.clock).Width(126).Disabled(busy)
@@ -122,7 +123,7 @@ func (f *expiryFields) declareInline(busy bool) (submitted bool) {
 func (f *expiryFields) declare(busy bool) (submitted bool) {
 	keyField("Expiration", func() {
 		ui.Row().Children(func() {
-			mode, box := choose("Expiration", string(f.mode), expiryModes)
+			mode, box := choose("Expiration", string(f.mode), expiryModes())
 			enabled(box.FontSize(12), !busy)
 			f.mode = expiryMode(mode)
 		})
@@ -130,7 +131,7 @@ func (f *expiryFields) declare(busy bool) (submitted bool) {
 	switch f.mode {
 	case expiresAfter:
 		keyField("TTL (seconds)", func() {
-			field := ui.TextField(&f.seconds, "TTL (seconds)", "positive whole seconds").FillWidth().Mono().FontSize(12).Disabled(busy)
+			field := ui.TextField(&f.seconds, tr("TTL (seconds)"), tr("positive whole seconds")).FillWidth().Mono().FontSize(12).Disabled(busy)
 			submitted = field.Submitted()
 		})
 	case expiresAt:
@@ -150,7 +151,7 @@ func (f *expiryFields) declare(busy bool) (submitted bool) {
 // keyField is a control below its label, as in the small forms about keys.
 func keyField(label string, control func()) {
 	ui.Column().FillWidth().Gap(6).Children(func() {
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		control()
 	})
 }
@@ -174,9 +175,9 @@ func (d *batchExpiry) declare(p *redisPage) {
 		return
 	}
 	cancelled, applied := false, false
-	dismissed, closed := dialog{title: "Batch expiration", width: 420}.declare(func() {
+	dismissed, closed := dialog{title: tr("Batch expiration"), width: 420}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Text(fmt.Sprintf("Selected %d keys", len(d.keys))).FontSize(12).Color(mutedInk)
+			ui.Text(trf("Selected %d keys", len(d.keys))).FontSize(12).Color(mutedInk)
 			applied = d.fields.declare(d.saving)
 		})
 	}, func() {
@@ -199,8 +200,20 @@ func (d *batchExpiry) apply(p *redisPage) {
 		w.report(err)
 		return
 	}
+	commands := ""
+	if w.redisProduction(p.at) {
+		lines := make([]string, len(d.keys))
+		for i, raw := range d.keys {
+			lines[i] = redisChangeCommands(raw, []map[string]any{policy.change()})
+		}
+		commands = p.selecting() + strings.Join(lines, "\n")
+	}
+	w.guardRedis(p.at, fromRedisKeys, commands, func() { d.write(p, policy) }, nil)
+}
+
+func (d *batchExpiry) write(p *redisPage, policy expiry) {
 	d.saving = true
-	place, keys, epoch := redisPlaceOf(p.at), d.keys, p.keys.epoch
+	w, place, keys, epoch := p.workspace, redisPlaceOf(p.at), d.keys, p.keys.epoch
 	w.background.run(func() func() {
 		applied, failed, err := w.core.expireRedis(place, keys, policy)
 		return func() {
@@ -209,9 +222,9 @@ func (d *batchExpiry) apply(p *redisPage) {
 				p.keys.expired(keys, failed, policy)
 			}
 			if len(failed) > 0 {
-				w.toast(fmt.Sprintf("%d applied, %d not applied", applied, len(failed)))
+				w.toast(trf("%d applied, %d not applied", applied, len(failed)))
 			} else {
-				w.toast(fmt.Sprintf("Expiration applied to %d keys", applied))
+				w.toast(trf("Expiration applied to %d keys", applied))
 			}
 			w.report(err)
 		}

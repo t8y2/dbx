@@ -230,7 +230,7 @@ var (
 func (p *dashboardPage) lines(names []string, of ...func(now, before serverSample) float64) []plot.Series {
 	series := make([]plot.Series, len(names))
 	for i, name := range names {
-		series[i].Name = name
+		series[i].Name = tr(name)
 		for n := 1; n < len(p.samples); n++ {
 			series[i].Points = append(series[i].Points, plot.Point{X: float64(p.samples[n].at.UnixMilli()), Y: of[i](p.samples[n], p.samples[n-1])})
 		}

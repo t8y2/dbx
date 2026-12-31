@@ -64,6 +64,7 @@ type safetyGate struct {
 	shown     safetyQuestion
 	focus     bool // the next paint gives the answer the keyboard, also after another question
 	proceed   func()
+	cancelled func() // after the user did not agree; it may be nil
 
 	preview   sqlPreview
 	unlock    int  // for how many seconds
@@ -183,6 +184,10 @@ func (g *safetyGate) declare() {
 		}
 		details = trf("Connection: %s\nDatabase: %s\nSource: %s", name, database, tr(g.source))
 	}
+	redis := g.tab.speaksRedis()
+	if redis && g.shown == dangerQuestion {
+		message = redisCommandMessage
+	}
 	cancelID, agreeID := dialogPart(title, "cancel"), dialogPart(title, "agree")
 	question := dialog{title: tr(title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID, stays: g.shown == dangerQuestion}
 	if action == "" || g.confirmed {
@@ -199,7 +204,7 @@ func (g *safetyGate) declare() {
 				declareUnlockDuration(&g.unlock)
 			}
 			g.preview.declare()
-			if g.shown == dangerQuestion {
+			if g.shown == dangerQuestion && !redis { // the shield of its toolbar stands for this
 				ui.Row().FillWidth().MinHeight(38).PadX(12).PadY(8).Gap(16).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 					const label = "Do not ask again for dangerous SQL (all connections)"
 					ui.Wrap(tr(label)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Basis(0).Grow(1)
@@ -226,6 +231,9 @@ func (g *safetyGate) declare() {
 		g.agree()
 	case (cancelled || dismissed || closed) && !g.unlocking:
 		g.asking, g.shown = false, noQuestion
+		if g.cancelled != nil {
+			ui.After(g.cancelled)
+		}
 		if settings {
 			w := g.tab.workspace
 			w.settings.section = editorSettings

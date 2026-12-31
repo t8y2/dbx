@@ -87,6 +87,23 @@ func (s *serverSession) matches(search string) bool {
 	})
 }
 
+// activeSessions leaves only the sessions that run something now.
+type activeSessions struct {
+	on      bool
+	seconds string // the least they run, as typed
+	locks   bool   // only those that wait for a lock
+}
+
+func (a activeSessions) shows(s *serverSession) bool {
+	if !a.on {
+		return true
+	}
+	least, _ := strconv.ParseInt(strings.TrimSpace(a.seconds), 10, 64) // nothing is typed at first
+	query := strings.TrimSpace(s.Query)
+	return !s.Own && s.State == "active" && query != "" && query != "<insufficient privilege>" && s.Seconds >= least &&
+		(!a.locks || s.Wait == "Lock" || strings.HasPrefix(s.Wait, "Lock:"))
+}
+
 // sessionsPage lists the sessions of a server and ends them. It follows
 // ProcessListPanel.vue for PostgreSQL.
 type sessionsPage struct {
@@ -100,13 +117,15 @@ type sessionsPage struct {
 
 	search    ui.Field
 	searching bool
-	query     string // what shown was made for
+	query     string // what shown was made for, as with
+	with      activeSessions
 	order     sessionOrder
 	list      ui.ListState
 	widths    []float32
 	chosen    map[int64]bool
 	anchor    int64 // where a range of choices starts, or 0
 
+	active  activeSessions
 	auto    bool
 	every   string // seconds, as typed
 	clock   pageClock
@@ -136,7 +155,7 @@ func newSessionsPage(w *workspace, at target, state sessionsState) *sessionsPage
 	}
 	page := &sessionsPage{serverPage: w.serverPage(at), order: sessionOrder{state.Column, state.Descending}, auto: state.Auto, every: cmp.Or(state.Every, "5"), chosen: map[int64]bool{}}
 	page.search.SetText(state.Search)
-	page.list.Label = func(i int) string { return fmt.Sprintf("Session %d", page.shown[i].PID) }
+	page.list.Label = func(i int) string { return trf("Session %d", page.shown[i].PID) }
 	return page
 }
 
@@ -187,11 +206,11 @@ func (p *sessionsPage) seconds() int {
 
 func (p *sessionsPage) follow() {
 	query := strings.ToLower(strings.TrimSpace(p.search.Text()))
-	if !p.stale && query == p.query {
+	if !p.stale && query == p.query && p.active == p.with {
 		return
 	}
-	p.stale, p.query = false, query
-	p.shown = slices.DeleteFunc(slices.Clone(p.rows), func(s serverSession) bool { return !s.matches(query) })
+	p.stale, p.query, p.with = false, query, p.active
+	p.shown = slices.DeleteFunc(slices.Clone(p.rows), func(s serverSession) bool { return !s.matches(query) || !p.active.shows(&s) })
 	slices.SortStableFunc(p.shown, func(a, b serverSession) int { return p.order.compare(&a, &b) })
 	// Only what is seen can be chosen.
 	seen := map[int64]bool{}
@@ -306,6 +325,7 @@ func (p *sessionsPage) declare() {
 			p.load()
 		}
 		p.declareBar()
+		p.declareActive()
 		if p.failure != "" {
 			ui.Row().FillWidth().Shrink(0).PadX(12).PadY(8).Background(danger.WithAlpha(0.1)).DrawOver(drawLowerEdge).Children(func() {
 				ui.Wrap(p.failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
@@ -316,7 +336,7 @@ func (p *sessionsPage) declare() {
 			declareNotice(tr("Loading..."), mutedInk, true)
 		case len(p.shown) > 0:
 			p.declareTable()
-		case p.failure == "" && p.query != "":
+		case p.failure == "" && (p.query != "" || p.active.on && len(p.rows) > 0):
 			declareNotice(tr("No matching rows"), mutedInk, false)
 		case p.failure == "":
 			declareNotice(tr("No active sessions."), mutedInk, false)
@@ -355,6 +375,23 @@ func (p *sessionsPage) declareBar() {
 	})
 }
 
+// declareActive has what the list is narrowed to besides the search.
+func (p *sessionsPage) declareActive() {
+	a := &p.active
+	ui.Flow().FillWidth().PadX(12).PadY(5).PadBottom(6).Gap(12).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
+		smallCheck(&a.on, "Active SQL only")
+		if !a.on {
+			return
+		}
+		ui.Row().Gap(6).Items(ui.Center).Children(func() {
+			ui.Text(tr("Query duration") + " ≥").FontSize(12).Color(mutedInk)
+			ui.TextField(&a.seconds, tr("Query duration"), "0").Width(80).Height(24).FontSize(12)
+			ui.Text(tr("s")).FontSize(12).Color(mutedInk)
+		})
+		smallCheck(&a.locks, "Lock waits only")
+	})
+}
+
 const (
 	sessionRowHeight = 37
 	sessionCheck     = 38 // the width of the column with the check boxes
@@ -367,7 +404,7 @@ func (p *sessionsPage) measure() {
 	canvas := ui.Canvas()
 	p.widths = make([]float32, len(sessionColumns))
 	for column := range sessionColumns {
-		width := canvas.TextWidthWeight(sessionColumns[column].name, 12, gfx.WeightMedium) + 16
+		width := canvas.TextWidthWeight(tr(sessionColumns[column].name), 12, gfx.WeightMedium) + 16
 		for i := range p.shown {
 			text := sessionColumns[column].text(&p.shown[i])
 			size := canvas.TextWidth(text, 12)

@@ -104,7 +104,7 @@ func segments(label, value string, from options) string {
 			} else if segment.State().Hovered {
 				tint = ink
 			}
-			segment.Children(func() { ui.Text(tr(option.name)).FontSize(14).Color(tint).Ellipsis() })
+			segment.Children(func() { ui.Text(option.name).FontSize(14).Color(tint).Ellipsis() })
 		}
 	})
 	return value
@@ -429,7 +429,7 @@ func (d *connectionDialog) declareOracle() {
 	}
 	grid.row(tr("Connection Mode"), func() {
 		mode := config.oracleMode()
-		if chosen := segments("Connection Mode", mode, options{{oracleService, "Service Name"}, {oracleSID, "SID"}, {oracleTNS, "TNS"}}); chosen != mode {
+		if chosen := segments("Connection Mode", mode, options{{oracleService, tr("Service Name")}, {oracleSID, "SID"}, {oracleTNS, "TNS"}}); chosen != mode {
 			config.OracleType = chosen
 		}
 	})
@@ -493,7 +493,9 @@ func (d *connectionDialog) declareSpanner() {
 			d.spanner = path
 		}
 	}
-	grid.row(tr("Connection Mode"), func() { d.spanner = segments("Connection Mode", d.spanner, options{{names, names}, {path, path}}) })
+	grid.row(tr("Connection Mode"), func() {
+		d.spanner = segments("Connection Mode", d.spanner, options{{names, tr(names)}, {path, tr(path)}})
+	})
 	if d.spanner == path {
 		grid.row(tr(path), func() {
 			lineField(&config.Database, path, "projects/my-project/instances/my-instance/databases/my-database")
@@ -529,9 +531,9 @@ func (d *connectionDialog) declareHive() {
 		mode = password
 	}
 	grid.row(tr("Auth"), func() {
-		from := options{{none, none}, {kerberos, kerberos}}
+		from := options{{none, tr(none)}, {kerberos, tr(kerberos)}}
 		if impala {
-			from = options{{none, none}, {password, password}, {kerberos, kerberos}}
+			from = options{{none, tr(none)}, {password, password}, {kerberos, tr(kerberos)}}
 		}
 		chosen := segments("Auth", mode, from)
 		if chosen == mode {
@@ -606,7 +608,7 @@ func (w *workspace) declareFileDatabase() {
 			if config.DriverProfile == duckdbPreview {
 				profile = duckdbPreview
 			}
-			if chosen := choices(profile, "", options{{"duckdb", "DuckDB 1.5.6"}, {duckdbPreview, "DuckDB 2.0.1"}}); chosen != profile {
+			if chosen := choices(profile, "", options{{"duckdb", tr("DuckDB 1.5.6")}, {duckdbPreview, tr("DuckDB 2.0.1")}}); chosen != profile {
 				config.DriverProfile = chosen
 			}
 			if profile == duckdbPreview {
@@ -650,13 +652,13 @@ func (w *workspace) declareH2() {
 	file := config.isH2File()
 	mode := map[bool]string{true: "file", false: "tcp"}[file]
 	grid.row(tr("Connection Mode"), func() {
-		if chosen := choices(mode, "", options{{"file", "File"}, {"tcp", "TCP"}}); chosen != mode {
+		if chosen := choices(mode, "", options{{"file", tr("File")}, {"tcp", "TCP"}}); chosen != mode {
 			config.setH2File(chosen == "file")
 		}
 	})
 	grid.row(tr("Driver"), func() {
 		profile := map[string]string{"h2-v1": "h2-v1", "h2-v2": "h2-v2", "h2-legacy": "h2-v2", "h2-v3": "h2-v3", h2Custom: h2Custom}[config.DriverProfile]
-		chosen := choices(profile, "", options{{"", "Auto"}, {"h2-v1", "H2 1.x"}, {"h2-v2", "H2 2.0–2.1"}, {"h2-v3", "H2 2.2+"}, {h2Custom, "Custom JAR"}})
+		chosen := choices(profile, "", options{{"", tr("Auto")}, {"h2-v1", tr("H2 1.x")}, {"h2-v2", "H2 2.0–2.1"}, {"h2-v3", "H2 2.2+"}, {h2Custom, tr("Custom JAR")}})
 		if chosen != profile {
 			address := config.ConnectionString
 			config.useDriver(firstText(chosen, "h2"), map[string]string{h2Custom: h2Class}[chosen])

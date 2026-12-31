@@ -124,7 +124,7 @@ func (r *documentReader) save(done func(saved bool)) {
 		return
 	}
 	if !r.adding && r.row == 0 {
-		r.failure = "This document is not on the page any more. Copy your changes and open it again."
+		r.failure = tr("This document is not on the page any more. Copy your changes and open it again.")
 		done(false)
 		return
 	}
@@ -173,7 +173,7 @@ func (r *documentReader) remove(row int) {
 	p.workspace.mongo.question.ask(mongoQuestion{
 		title: "Dangerous Operation", action: "Delete",
 		message: "This action permanently deletes data and cannot be undone.",
-		detail:  fmt.Sprintf("Collection: %s\nDocument _id: %s", p.object.Name, id),
+		detail:  trf("Collection: %s\nDocument _id: %s", p.object.Name, id),
 		agreed: func() {
 			change := mongoSave{target: p.at, Name: p.object.Name, Kind: "grid", Confirmed: true,
 				Changes: mongoChanges{mongoSource: source, Collection: p.object.Name, Columns: p.shown.Columns, Cells: []mongoCellDraft{}, Deleted: []int{0}, Added: []mongoAddition{}}}
@@ -198,22 +198,22 @@ func (r *documentReader) declare() {
 		ui.Column().Width(r.split.Pos).Shrink(0).FillHeight().Children(func() {
 			switch {
 			case p.shown == nil && pane.loading:
-				declareNotice("Loading...", mutedInk, true)
+				declareNotice(tr("Loading..."), mutedInk, true)
 			case p.shown == nil || len(p.shown.IDs) == 0:
 				emptyNote("Empty collection", 32)
 			default:
-				ui.List(&r.list, len(p.shown.IDs), r.declareRow).Label("Documents").FillWidth().Basis(0).Grow(1)
+				ui.List(&r.list, len(p.shown.IDs), r.declareRow).Label(tr("Documents")).FillWidth().Basis(0).Grow(1)
 				if row := r.list.Selected(); r.list.Changed() && row >= 0 && row+1 != r.row && !r.editing {
 					ui.After(func() { r.open(row) })
 				}
 			}
 		})
-		ui.SplitterBase(&r.split).Mins(120, 240).Label("Resize the list of documents").SplitterThickness(7).Draw(func(d *ui.DrawContext) {
+		ui.SplitterBase(&r.split).Mins(120, 240).Label(tr("Resize the list of documents")).SplitterThickness(7).Draw(func(d *ui.DrawContext) {
 			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, hairline)
 		})
 		ui.Column().Basis(0).Grow(1).FillHeight().Children(func() {
 			if r.row == 0 && !r.editing {
-				declareNotice("Select a document", mutedInk, false)
+				declareNotice(tr("Select a document"), mutedInk, false)
 			} else {
 				r.declareHeading()
 				if r.editing {
@@ -247,7 +247,7 @@ func (r *documentReader) declareRow(listed ui.ListRow) {
 		ui.Text(p.shown.Previews[row]).FontSize(12).Mono().Color(ink).Ellipsis().Basis(0).Grow(1)
 		if p.object.TableType != "VIEW" && !r.editing {
 			// Always there, as a press on it ends the hover of the row, and only seen on the row pointed at.
-			bin := ui.ButtonBase("Delete document").Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+			bin := ui.ButtonBase(tr("Delete document")).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 			color := ui.Color{}
 			if state := bin.State(); hovered || state.Hovered || state.Pressed || state.FocusVisible {
 				color = danger
@@ -266,7 +266,7 @@ func (r *documentReader) declareRow(listed ui.ListRow) {
 func (r *documentReader) declareHeading() {
 	id := r.id
 	if r.adding {
-		id = "New"
+		id = tr("New")
 	}
 	ui.Row().FillWidth().Height(36).Shrink(0).PadX(16).Gap(8).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
 		ui.Row().Height(20).MaxWidthPercent(50).PadX(8).Radius(4).Items(ui.Center).Background(muted).Children(func() {
@@ -295,7 +295,7 @@ func (r *documentReader) declareHeading() {
 	})
 	if r.editing && !r.adding {
 		ui.Row().FillWidth().Height(26).Shrink(0).PadX(16).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
-			ui.Text("JSON save replaces the whole document. Changing _id creates a new document and deletes the old one.").FontSize(11).Color(mutedInk).Ellipsis()
+			ui.Text(tr("JSON save replaces the whole document. Changing _id creates a new document and deletes the old one.")).FontSize(11).Color(mutedInk).Ellipsis()
 		})
 	}
 }
@@ -306,9 +306,9 @@ func primaryAction(label string, icon gfx.Icon, on bool) bool {
 	if !on {
 		fill.Alpha = 0.5
 	}
-	return ui.ButtonBase(label).Height(22).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Background(fill).Disabled(!on).Children(func() {
+	return ui.ButtonBase(tr(label)).Height(22).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Background(fill).Disabled(!on).Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(onPrimary)
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
 	}).Clicked()
 }
 
@@ -404,9 +404,9 @@ func (t *pageText) declare(p *documentsPage) {
 	case p.rows.results.err != "":
 		p.rows.results.declareError(p.rows.results.err)
 	case p.shown == nil || t.text == "":
-		declareNotice("Loading...", mutedInk, true)
+		declareNotice(tr("Loading..."), mutedInk, true)
 	case t.text == "[]":
-		declareNotice("Empty collection", mutedInk, false)
+		declareNotice(tr("Empty collection"), mutedInk, false)
 	default:
 		shown := t.text
 		if len(shown) > mostPageText {
@@ -416,7 +416,7 @@ func (t *pageText) declare(p *documentsPage) {
 		if len(shown) < len(t.text) {
 			rule()
 			ui.Row().FillWidth().Height(24).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
-				ui.Text(fmt.Sprintf("Only the first %d characters are shown. Copy JSON has all of it.", mostPageText)).FontSize(12).Color(mutedInk)
+				ui.Text(trf("Only the first %d characters are shown. Copy JSON has all of it.", mostPageText)).FontSize(12).Color(mutedInk)
 			})
 		}
 	}

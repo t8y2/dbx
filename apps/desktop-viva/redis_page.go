@@ -27,13 +27,18 @@ type redisPage struct {
 	stored string // what looked was read from
 	looked redisLook
 
-	viewer  keyViewer
-	console redisConsole
-	side    redisSide
-	create  newKeyDialog
-	expiry  batchExpiry
-	grid    keyGrid
-	groups  groupingDialog
+	viewer   keyViewer
+	console  redisConsole
+	pubsub   redisPubSub
+	slow     redisSlowLog
+	details  redisDetails
+	transfer redisTransfer
+	moving   bool // the menu of the selection is open
+	side     redisSide
+	create   newKeyDialog
+	expiry   batchExpiry
+	grid     keyGrid
+	groups   groupingDialog
 }
 
 // The room of the keys, as shares of the page and in pixels.
@@ -56,6 +61,8 @@ func newRedisPage(w *workspace, at target) *redisPage {
 	page.keys = newKeyList(page)
 	page.viewer.page = page
 	page.console = redisConsole{page: page, db: redisPlaceOf(at).DB}
+	page.pubsub = newRedisPubSub(page)
+	page.slow = redisSlowLog{page: page, count: "100"}
 	page.keys.setScope(page.look().Filter)
 	page.keys.compact = w.panes.layout.RedisCompact
 	return page
@@ -89,7 +96,14 @@ func (p *redisPage) baseTitle() string {
 	return label
 }
 
-func (p *redisPage) focusSearch()       { p.seeking = true }
+// focusSearch searches the keys, or the text of a value that has the keyboard.
+func (p *redisPage) focusSearch() {
+	if text := &p.viewer.text; p.side == detailSide && text.focused {
+		text.openFind()
+		return
+	}
+	p.seeking = true
+}
 func (p *redisPage) takeKeyboard() bool { p.seeking = true; return true }
 func (p *redisPage) load()              { p.asked = true; p.keys.load() }
 func (p *redisPage) drafted() bool      { return p.viewer.changed() }
@@ -104,21 +118,28 @@ func (p *redisPage) discardDrafts() {
 	}
 }
 
-func (p *redisPage) closed() { p.keys.abandon(); p.console.closed() }
+func (p *redisPage) closed() {
+	p.keys.abandon()
+	p.console.closed()
+	p.pubsub.disconnect()
+	p.transfer.stop()
+}
 
 // redisState is what comes back with the tab: the search, but none of the keys.
 type redisState struct {
-	Search     string    `json:"searchPattern,omitempty"`
-	Mode       keySearch `json:"searchMode,omitempty"`
-	Fuzzy      bool      `json:"fuzzyKeySearch,omitempty"`
-	Persistent bool      `json:"noExpiryOnly,omitempty"`
-	Type       string    `json:"keyTypeFilter,omitempty"`
-	Scope      string    `json:"defaultKeyFilter,omitempty"`
+	Search     string        `json:"searchPattern,omitempty"`
+	Mode       keySearch     `json:"searchMode,omitempty"`
+	Fuzzy      bool          `json:"fuzzyKeySearch,omitempty"`
+	Persistent bool          `json:"noExpiryOnly,omitempty"`
+	Type       string        `json:"keyTypeFilter,omitempty"`
+	Scope      string        `json:"defaultKeyFilter,omitempty"`
+	Details    []redisDetail `json:"keyDetailTabs,omitempty"`
+	Detail     string        `json:"activeKeyDetailTab,omitempty"`
 }
 
 func (p *redisPage) snapshot() savedTab {
 	l := p.keys
-	state, _ := json.Marshal(redisState{l.field.Text(), l.mode, l.fuzzy, l.persistent, l.kind, l.scope})
+	state, _ := json.Marshal(redisState{l.field.Text(), l.mode, l.fuzzy, l.persistent, l.kind, l.scope, p.details.tabs, p.details.active})
 	return savedTab{State: state}
 }
 
@@ -132,6 +153,9 @@ func (w *workspace) reopenRedis(saved savedTab) tabPage {
 		l.mode = state.Mode
 	}
 	l.fuzzy, l.persistent, l.kind = state.Fuzzy, state.Persistent, state.Type
+	if page.details.tabs = state.Details; page.details.has(state.Detail) {
+		page.details.active = state.Detail
+	}
 	if state.Scope != "" {
 		l.setScope(state.Scope)
 	}
@@ -143,12 +167,14 @@ func (w *workspace) redisFlushed(at target) {
 	for _, tab := range w.tabs {
 		if page, ok := tab.(*redisPage); ok && redisPlaceOf(page.at) == redisPlaceOf(at) {
 			page.keys.empty()
+			page.details.close(func(redisDetail) bool { return true })
 		}
 	}
 }
 
 // keyGone closes what is open about a key that is not there any more.
 func (p *redisPage) keyGone(raw string) {
+	p.details.close(func(tab redisDetail) bool { return tab.Raw == raw })
 	if p.keys.selected == raw {
 		p.keys.selected = ""
 	}
@@ -220,7 +246,7 @@ func (p *redisPage) declare() {
 	}
 	page.Children(func() {
 		ui.Column().Width(p.split.Pos).Shrink(0).FillHeight().Children(p.keys.declare)
-		ui.SplitterBase(&p.split).Mins(least, p.area.Width*detailsMin).Label("Resize keys").SplitterThickness(1).Draw(func(d *ui.DrawContext) {
+		ui.SplitterBase(&p.split).Mins(least, p.area.Width*detailsMin).Label(tr("Resize keys")).SplitterThickness(1).Draw(func(d *ui.DrawContext) {
 			line := hairline
 			if d.State.Hovered || d.State.Pressed {
 				line = primaryInk
@@ -233,6 +259,7 @@ func (p *redisPage) declare() {
 	p.expiry.declare(p)
 	p.grid.declare(p)
 	p.groups.declare(p)
+	p.transfer.declare(p)
 	if p.area.Width == 0 {
 		ui.Canvas().RequestFrame()
 	}
@@ -244,17 +271,19 @@ type redisSide uint8
 const (
 	detailSide redisSide = iota
 	consoleSide
+	pubsubSide
+	slowLogSide
 )
 
 func (p *redisPage) declareDetails() {
-	p.viewer.show(p.keys.selected)
+	p.viewer.show(p.details.follow(p.keys.selected))
 	ui.Row().FillWidth().Height(36).Shrink(0).PadX(12).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
 		ui.Row().Height(28).Pad(2).Gap(4).Radius(8).Background(muted).Items(ui.Center).Children(func() {
 			for i, side := range []struct {
 				name string
 				icon gfx.Icon
-			}{detailSide: {"Key detail", lucide.KeyRound}, consoleSide: {"Command line", lucide.SquareTerminal}} {
-				button := ui.ButtonBase(side.name).Height(24).PadX(8).Gap(6).Shrink(1).MinWidth(0).Center().Radius(6).Focus(focusLook())
+			}{detailSide: {"Key detail", lucide.KeyRound}, consoleSide: {"Command line", lucide.SquareTerminal}, pubsubSide: {"Pub/Sub", lucide.Radio}, slowLogSide: {"Slow Log", lucide.Clock}} {
+				button := ui.ButtonBase(tr(side.name)).Height(24).PadX(8).Gap(6).Shrink(1).MinWidth(0).Center().Radius(6).Focus(focusLook())
 				tint := mutedInk
 				if p.side == redisSide(i) {
 					button.Background(paper).Shadow(gfx.ShadowSM)
@@ -262,7 +291,7 @@ func (p *redisPage) declareDetails() {
 				}
 				button.Children(func() {
 					ui.Icon(side.icon).Size(14, 14).Shrink(0).Color(tint)
-					ui.Text(side.name).FontSize(12).Weight(gfx.WeightMedium).Color(tint).Ellipsis()
+					ui.Text(tr(side.name)).FontSize(12).Weight(gfx.WeightMedium).Color(tint).Ellipsis()
 				})
 				if button.Clicked() {
 					ui.After(func() { p.showSide(redisSide(i)) })
@@ -279,15 +308,23 @@ func (p *redisPage) declareDetails() {
 		switch p.side {
 		case consoleSide:
 			p.console.declare()
+		case pubsubSide:
+			p.pubsub.declare()
+		case slowLogSide:
+			p.slow.declare()
 		default:
+			p.declareDetailTabs()
 			p.viewer.declare()
 		}
 	})
 }
 
 func (p *redisPage) showSide(side redisSide) {
-	if p.side = side; side == consoleSide {
+	switch p.side = side; side {
+	case consoleSide:
 		p.console.show()
+	case slowLogSide:
+		p.slow.show()
 	}
 }
 

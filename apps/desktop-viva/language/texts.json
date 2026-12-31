@@ -1,5 +1,28 @@
 {
-  "choose": {},
+  "choose": {
+    "Channels": "redis.pubsubChannels",
+    "Messages": "redis.pubsubMessages",
+    "Delete group": "redis.deleteGroup",
+    "Cost": "explain.cost",
+    "Search schemas...": "editor.searchSchema",
+    "Select schema": "editor.selectSchema",
+    "Tree": "explain.tree",
+    "Mode": "dataGenerate.imageMode",
+    "More actions": "toolbar.moreActions",
+    "Enable rule": "grid.filterBuilderEnableRule",
+    "Add rule": "grid.filterBuilderAddRule",
+    "Discard": "grid.discard",
+    "Batch size": "transfer.batchSize",
+    "Storage": "driverStore.storageTab",
+    "Values": "dataGenerate.values",
+    "Keep editing": "settings.unsavedChangesCloseCancel",
+    "Foreign key": "diagram.relationshipKindFk",
+    "Disabled": "grid.tableInfoConstraintDisabled",
+    "Revoke": "userAdmin.revoke",
+    "Read Only": "userAdmin.presetReadOnly",
+    "Review": "tableImport.stepReview",
+    "Run": "tableImport.stepExecution"
+  },
   "add": {
     "\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in {log}": {
       "zh-CN": "\n\n你的 SQL 已保留，下次启动 DBX 时会恢复。详细信息在 {log}",
@@ -732,6 +755,246 @@
     "… {count} more": {
       "zh-CN": "… 还有 {count} 项",
       "zh-TW": "… 還有 {count} 項"
+    },
+    "Redis command completions": {
+      "zh-CN": "Redis 命令补全",
+      "zh-TW": "Redis 命令補全"
+    },
+    "Redis console": {
+      "zh-CN": "Redis 控制台",
+      "zh-TW": "Redis 主控台"
+    },
+    "Block dangerous Redis commands": {
+      "zh-CN": "阻止危险的 Redis 命令",
+      "zh-TW": "阻止危險的 Redis 命令"
+    },
+    "{count}+ keys": {
+      "zh-CN": "{count}+ 个键",
+      "zh-TW": "{count}+ 個鍵"
+    },
+    "The changes of this entry were not saved. Discard them?": {
+      "zh-CN": "此条目的更改尚未保存。要放弃吗？",
+      "zh-TW": "此項目的變更尚未儲存。要捨棄嗎？"
+    },
+    "The changes of this key were not saved. Discard them?": {
+      "zh-CN": "此键的更改尚未保存。要放弃吗？",
+      "zh-TW": "此鍵的變更尚未儲存。要捨棄嗎？"
+    },
+    "Resize keys": {
+      "zh-CN": "调整键列表宽度",
+      "zh-TW": "調整鍵列表寬度"
+    },
+    "Resize column": {
+      "zh-CN": "调整列宽",
+      "zh-TW": "調整欄寬"
+    },
+    "Unsubscribe from {channel}": {
+      "zh-CN": "取消订阅 {channel}",
+      "zh-TW": "取消訂閱 {channel}"
+    },
+    "New member": {
+      "zh-CN": "新成员",
+      "zh-TW": "新成員"
+    },
+    "New value": {
+      "zh-CN": "新值",
+      "zh-TW": "新值"
+    },
+    "Browse Keys": {
+      "zh-CN": "浏览键",
+      "zh-TW": "瀏覽鍵"
+    },
+    "Newest first": {
+      "zh-CN": "最新在前",
+      "zh-TW": "最新在前"
+    },
+    "Oldest first": {
+      "zh-CN": "最旧在前",
+      "zh-TW": "最舊在前"
+    },
+    "Open {name}": {
+      "zh-CN": "打开 {name}",
+      "zh-TW": "開啟 {name}"
+    },
+    "View {name}": {
+      "zh-CN": "查看 {name}",
+      "zh-TW": "檢視 {name}"
+    },
+    "Delete selected keys": {
+      "zh-CN": "删除所选键",
+      "zh-TW": "刪除所選鍵"
+    },
+    "Refreshing the folder...": {
+      "zh-CN": "正在刷新文件夹...",
+      "zh-TW": "正在重新整理資料夾..."
+    },
+    "Scan remaining unloaded keys and select all ({key})": {
+      "zh-CN": "扫描剩余未加载的键并全选（{key}）",
+      "zh-TW": "掃描剩餘未載入的鍵並全選（{key}）"
+    },
+    "Search keys": {
+      "zh-CN": "搜索键",
+      "zh-TW": "搜尋鍵"
+    },
+    "Select all keys ({key})": {
+      "zh-CN": "选择全部键（{key}）",
+      "zh-TW": "選擇全部鍵（{key}）"
+    },
+    "Redis export exceeds 64 MiB": {
+      "zh-CN": "Redis 导出超过 64 MiB",
+      "zh-TW": "Redis 匯出超過 64 MiB"
+    },
+    "Redis key browser": {
+      "zh-CN": "Redis 键浏览器",
+      "zh-TW": "Redis 鍵瀏覽器"
+    },
+    "Run in the command line": {
+      "zh-CN": "在命令行中运行",
+      "zh-TW": "在命令列中執行"
+    },
+    " / {count} selected": {
+      "zh-CN": " / 已选择 {count} 个",
+      "zh-TW": " / 已選取 {count} 個"
+    },
+    "{done} / {count} files": {
+      "zh-CN": "{done} / {count} 个文件",
+      "zh-TW": "{done} / {count} 個檔案"
+    },
+    "{count} files / {size}": {
+      "zh-CN": "{count} 个文件 / {size}",
+      "zh-TW": "{count} 個檔案 / {size}"
+    },
+    "{buckets} buckets / {files} files / {size}": {
+      "zh-CN": "{buckets} 个存储桶 / {files} 个文件 / {size}",
+      "zh-TW": "{buckets} 個儲存桶 / {files} 個檔案 / {size}"
+    },
+    "{database} / GridFS": {
+      "zh-CN": "{database} / GridFS",
+      "zh-TW": "{database} / GridFS"
+    },
+    "Select all files": {
+      "zh-CN": "选择所有文件",
+      "zh-TW": "選取所有檔案"
+    },
+    "Fields of {name}": {
+      "zh-CN": "{name} 的字段",
+      "zh-TW": "{name} 的欄位"
+    },
+    "Value type": {
+      "zh-CN": "值类型",
+      "zh-TW": "值類型"
+    },
+    "Connection string": {
+      "zh-CN": "连接字符串",
+      "zh-TW": "連線字串"
+    },
+    "{host} looks like a MongoDB Atlas cluster name, which only has SRV DNS records. Switch to URL mode and connect with mongodb+srv://{name} instead of host:port.": {
+      "zh-CN": "{host} 看起来是 MongoDB Atlas 集群名称，它只有 SRV DNS 记录。请切换到 URL 模式，使用 mongodb+srv://{name} 连接，而不是 host:port。",
+      "zh-TW": "{host} 看起來是 MongoDB Atlas 叢集名稱，它只有 SRV DNS 記錄。請切換到 URL 模式，使用 mongodb+srv://{name} 連線，而不是 host:port。"
+    },
+    "DBX uses the Rust MongoDB driver (rustls), which does not accept tlsAllowInvalidHostnames in the connection string. Use tlsAllowInvalidCertificates=true instead. This is commonly required for AWS DocumentDB over an SSH tunnel because the local endpoint is 127.0.0.1 while the server certificate is issued for the DocumentDB hostname.": {
+      "zh-CN": "DBX 使用 Rust MongoDB 驱动（rustls），它不接受连接字符串中的 tlsAllowInvalidHostnames。请改用 tlsAllowInvalidCertificates=true。通过 SSH 隧道连接 AWS DocumentDB 时通常需要这样做，因为本地端点是 127.0.0.1，而服务器证书是为 DocumentDB 主机名签发的。",
+      "zh-TW": "DBX 使用 Rust MongoDB 驅動程式（rustls），它不接受連線字串中的 tlsAllowInvalidHostnames。請改用 tlsAllowInvalidCertificates=true。透過 SSH 通道連線 AWS DocumentDB 時通常需要這樣做，因為本機端點是 127.0.0.1，而伺服器憑證是為 DocumentDB 主機名稱簽發的。"
+    },
+    "MongoDB SRV URLs require a DNS hostname with SRV records. For an IP address or normal host:port endpoint, use mongodb://host:port instead of mongodb+srv://host.": {
+      "zh-CN": "MongoDB SRV URL 需要带有 SRV 记录的 DNS 主机名。如果是 IP 地址或普通的 host:port 端点，请使用 mongodb://host:port，而不是 mongodb+srv://host。",
+      "zh-TW": "MongoDB SRV URL 需要帶有 SRV 記錄的 DNS 主機名稱。如果是 IP 位址或一般的 host:port 端點，請使用 mongodb://host:port，而不是 mongodb+srv://host。"
+    },
+    "MongoDB URL mode requires reserved characters in usernames and passwords to be percent-encoded. For example, @ becomes %40, # becomes %23, / becomes %2F, : becomes %3A, and % becomes %25.": {
+      "zh-CN": "MongoDB URL 模式要求对用户名和密码中的保留字符进行百分号编码。例如，@ 写成 %40，# 写成 %23，/ 写成 %2F，: 写成 %3A，% 写成 %25。",
+      "zh-TW": "MongoDB URL 模式要求對使用者名稱和密碼中的保留字元進行百分號編碼。例如，@ 寫成 %40，# 寫成 %23，/ 寫成 %2F，: 寫成 %3A，% 寫成 %25。"
+    },
+    "MongoDB directConnection=true can only be used with a single host. Remove directConnection=true when using a multi-host replica set URL, or keep only one reachable host if you need a direct connection.": {
+      "zh-CN": "MongoDB 的 directConnection=true 只能用于单个主机。使用多主机副本集 URL 时请移除 directConnection=true；如果需要直连，请只保留一个可访问的主机。",
+      "zh-TW": "MongoDB 的 directConnection=true 只能用於單一主機。使用多主機複本集 URL 時請移除 directConnection=true；如果需要直接連線，請只保留一個可存取的主機。"
+    },
+    "TLS hostname verification failed because the SSH tunnel connects to 127.0.0.1, but the DocumentDB certificate is issued for the cluster hostname. Add tlsAllowInvalidCertificates=true to URL params. Keep tlsCAFile configured so the certificate chain is still trusted when possible.": {
+      "zh-CN": "TLS 主机名验证失败：SSH 隧道连接的是 127.0.0.1，而 DocumentDB 证书是为集群主机名签发的。请在 URL 参数中添加 tlsAllowInvalidCertificates=true，并保留 tlsCAFile 配置，以便尽可能继续信任证书链。",
+      "zh-TW": "TLS 主機名稱驗證失敗：SSH 通道連線的是 127.0.0.1，而 DocumentDB 憑證是為叢集主機名稱簽發的。請在 URL 參數中加入 tlsAllowInvalidCertificates=true，並保留 tlsCAFile 設定，以便盡可能繼續信任憑證鏈。"
+    },
+    "The replica set is advertising 127.0.0.1:27017, which points back to this app machine instead of the MongoDB server. Add directConnection=true for a single reachable endpoint, or reconfigure the replica set members to advertise addresses reachable from this app.": {
+      "zh-CN": "副本集公布的地址是 127.0.0.1:27017，它指向运行本应用的机器，而不是 MongoDB 服务器。如果只有一个可访问的端点，请添加 directConnection=true；或者重新配置副本集成员，让它们公布本应用可以访问的地址。",
+      "zh-TW": "複本集公布的位址是 127.0.0.1:27017，它指向執行本應用程式的機器，而不是 MongoDB 伺服器。如果只有一個可存取的端點，請加入 directConnection=true；或者重新設定複本集成員，讓它們公布本應用程式可以存取的位址。"
+    },
+    "This MongoDB user can authenticate but does not have permission to run listDatabases on admin. Grant listDatabases/cluster monitor privileges, or set a specific default database that the user can access.": {
+      "zh-CN": "该 MongoDB 用户可以通过认证，但没有在 admin 上执行 listDatabases 的权限。请授予 listDatabases 或集群监控权限，或者设置该用户可以访问的默认数据库。",
+      "zh-TW": "該 MongoDB 使用者可以通過驗證，但沒有在 admin 上執行 listDatabases 的權限。請授予 listDatabases 或叢集監控權限，或者設定該使用者可以存取的預設資料庫。"
+    },
+    "{task} completed": {
+      "zh-CN": "{task} 已完成",
+      "zh-TW": "{task} 已完成"
+    },
+    "{task} failed: {error}": {
+      "zh-CN": "{task} 失败：{error}",
+      "zh-TW": "{task} 失敗：{error}"
+    },
+    "Dump: {database}": {
+      "zh-CN": "转储：{database}",
+      "zh-TW": "傾印：{database}"
+    },
+    "Format JSON of {name}": {
+      "zh-CN": "格式化 {name} 的 JSON",
+      "zh-TW": "格式化 {name} 的 JSON"
+    },
+    "BSON dump": {
+      "zh-CN": "BSON 转储",
+      "zh-TW": "BSON 傾印"
+    },
+    "BSON dump (gzip)": {
+      "zh-CN": "BSON 转储（gzip）",
+      "zh-TW": "BSON 傾印（gzip）"
+    },
+    "Name contains": {
+      "zh-CN": "名称包含",
+      "zh-TW": "名稱包含"
+    },
+    "0 documents": {
+      "zh-CN": "0 个文档",
+      "zh-TW": "0 個文件"
+    },
+    "≈{count} documents": {
+      "zh-CN": "约 {count} 个文档",
+      "zh-TW": "約 {count} 個文件"
+    },
+    "Resize document filter and sort": {
+      "zh-CN": "调整文档筛选和排序的宽度",
+      "zh-TW": "調整文件篩選和排序的寬度"
+    },
+    "Collection: {name}\nDocument _id: {id}": {
+      "zh-CN": "集合：{name}\n文档 _id：{id}",
+      "zh-TW": "集合：{name}\n文件 _id：{id}"
+    },
+    "Delete document": {
+      "zh-CN": "删除文档",
+      "zh-TW": "刪除文件"
+    },
+    "Only the first {count} characters are shown. Copy JSON has all of it.": {
+      "zh-CN": "仅显示前 {count} 个字符。“复制 JSON”包含全部内容。",
+      "zh-TW": "僅顯示前 {count} 個字元。「複製 JSON」包含全部內容。"
+    },
+    "Resize the list of documents": {
+      "zh-CN": "调整文档列表的宽度",
+      "zh-TW": "調整文件清單的寬度"
+    },
+    "This action permanently deletes data and cannot be undone.": {
+      "zh-CN": "此操作将永久删除数据，无法撤销。",
+      "zh-TW": "此操作將永久刪除資料，無法復原。"
+    },
+    "This document is not on the page any more. Copy your changes and open it again.": {
+      "zh-CN": "该文档已不在当前页上。请复制你的更改，然后重新打开它。",
+      "zh-TW": "該文件已不在目前頁面上。請複製你的變更，然後重新開啟它。"
+    },
+    "Columns {shown}/{count}": {
+      "zh-CN": "字段 {shown}/{count}",
+      "zh-TW": "欄位 {shown}/{count}"
+    },
+    "Session {pid}": {
+      "zh-CN": "会话 {pid}",
+      "zh-TW": "工作階段 {pid}"
+    },
+    "Client private key": {
+      "zh-CN": "客户端私钥",
+      "zh-TW": "用戶端私密金鑰"
     }
   }
 }

@@ -153,7 +153,7 @@ func (g *keyGrid) declareMemory(p *redisPage) {
 			for _, bytes := range g.measured {
 				total += bytes
 			}
-			ui.Text(fmt.Sprintf("This page: about %s bytes for %d keys", grouped(int(total)), len(g.measured))).FontSize(12).Color(mutedInk)
+			ui.Text(trf("This page: about %s bytes for %d keys", grouped(int(total)), len(g.measured))).FontSize(12).Color(mutedInk)
 		}
 	})
 }
@@ -172,9 +172,9 @@ func (g *keyGrid) declare(p *redisPage) {
 	if !g.open {
 		return
 	}
-	dismissed, closed := dialog{title: "Key-value grid", width: 896, height: min(p.workspace.height*0.85, 700)}.declare(func() {
+	dismissed, closed := dialog{title: tr("Key-value grid"), width: 896, height: min(p.workspace.height*0.85, 700)}.declare(func() {
 		ui.Column().FillWidth().FillHeight().Gap(12).PadBottom(16).Children(func() {
-			ui.Wrap("Only loaded keys matching the filter are shown. Previews read the start of up to 20 strings per page. Open key details for other types.").
+			ui.Wrap(tr("Only loaded keys matching the filter are shown. Previews read the start of up to 20 strings per page. Open key details for other types.")).
 				FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if !p.readOnly() && !p.keys.cluster() {
 				g.declareMemory(p)
@@ -188,12 +188,12 @@ func (g *keyGrid) declare(p *redisPage) {
 					ui.After(func() { g.load(p) })
 				}
 				ui.Spacer()
-				ui.Text(fmt.Sprintf("%d keys loaded", len(g.keys))).FontSize(12).Color(mutedInk)
-				if enabled(squareButton("Previous page", lucide.ChevronLeft).Size(28, 28), g.page > 0).Clicked() {
+				ui.Text(trf("%d keys loaded", len(g.keys))).FontSize(12).Color(mutedInk)
+				if enabled(squareButton(tr("Previous page"), lucide.ChevronLeft).Size(28, 28), g.page > 0).Clicked() {
 					ui.After(func() { g.turn(p, -1) })
 				}
 				ui.Text(fmt.Sprintf("%d / %d", g.page+1, g.pages())).FontSize(12).Color(ink)
-				if enabled(squareButton("Next page", lucide.ChevronRight).Size(28, 28), g.page+1 < g.pages()).Clicked() {
+				if enabled(squareButton(tr("Next page"), lucide.ChevronRight).Size(28, 28), g.page+1 < g.pages()).Clicked() {
 					ui.After(func() { g.turn(p, 1) })
 				}
 			})
@@ -217,10 +217,13 @@ func (g *keyGrid) declareTable() {
 	}
 	ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).Radius(6).Border(1, hairline).Children(func() {
 		heading := func(text string) func() {
-			return func() { ui.Text(text).FontSize(12).Weight(gfx.WeightSemibold).Color(mutedInk) }
+			return func() { ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightSemibold).Color(mutedInk) }
+		}
+		bytes := func() {
+			ui.Text(tr("Est. bytes") + " ↓").FontSize(12).Weight(gfx.WeightSemibold).Color(mutedInk)
 		}
 		ui.Row().FillWidth().Height(32).Shrink(0).Items(ui.Center).Background(muted).Children(func() {
-			line(heading("Key"), heading("Type"), heading("Value"), heading("Est. bytes ↓"), heading("TTL (seconds)"))
+			line(heading("Key"), heading("Type"), heading("Value"), bytes, heading("TTL (seconds)"))
 		})
 		ui.KeyInt(g.page)
 		ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
@@ -243,7 +246,7 @@ func (g *keyGrid) declareTable() {
 					case entry.Preview != nil:
 						value, tint = onOneLine(displayBytes(entry.Preview.bytes())), ink
 						if value == "" {
-							value, tint = "Empty string", mutedInk
+							value, tint = tr("Empty string"), mutedInk
 						}
 					}
 					expiry := "—"
@@ -251,7 +254,7 @@ func (g *keyGrid) declareTable() {
 					case entry.Type == "none":
 						expiry = "expired"
 					case known && entry.TTL == noExpiry:
-						expiry = "no expiry"
+						expiry = tr("no expiry")
 					case known && entry.TTL >= 0:
 						expiry = fmt.Sprint(entry.TTL)
 					}

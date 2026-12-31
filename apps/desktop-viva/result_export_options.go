@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -37,6 +38,27 @@ type exportOptions struct {
 	single  bool // one INSERT for each row
 	columns []insertColumn
 	chosen  []bool
+	source  *insertTarget // the table of a result, and
+	into    insertTarget  // what the statements are to name
+}
+
+// insertTarget is the table INSERT statements name.
+type insertTarget struct{ schema, table string }
+
+func insertTargetOf(source *resultTable) insertTarget {
+	return insertTarget{source.Schema, source.Name}
+}
+
+// simpleName is a name without dots and quotes: those are for the core to add.
+var simpleName = regexp.MustCompile(`^[\pL_][\pL\pN_$]*$`)
+
+// valid reports whether the target can be used. Names the table has already are always fine.
+func (t insertTarget) valid(source insertTarget) bool {
+	return (t.table == source.table || simpleName.MatchString(t.table)) && (t.schema == source.schema || t.schema == "" || simpleName.MatchString(t.schema))
+}
+
+func (o *exportOptions) target() insertTarget {
+	return insertTarget{strings.TrimSpace(o.into.schema), strings.TrimSpace(o.into.table)}
 }
 
 func (o *exportOptions) ask(job exportJob) {
@@ -44,6 +66,10 @@ func (o *exportOptions) ask(job exportJob) {
 	if job.format.id == "sql" {
 		o.columns = job.insertable()
 		o.chosen = slices.Repeat([]bool{true}, len(o.columns))
+		if source := job.result.grid.set.source; source != nil && job.result.grid.pane.tab.table == nil {
+			o.into = insertTargetOf(source)
+			o.source = &insertTarget{o.into.schema, o.into.table}
+		}
 	}
 }
 
@@ -106,6 +132,10 @@ func (o *exportOptions) request() exportRequest {
 	if o.single {
 		request.InsertMode = "single"
 	}
+	if o.source != nil {
+		into := o.target()
+		request.into = &into
+	}
 	for i, column := range o.columns {
 		if o.chosen[i] {
 			request.Selected = append(request.Selected, column)
@@ -140,7 +170,7 @@ func (p *resultPane) declareExportOptions() {
 	}, func() {
 		ui.Spacer()
 		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
-		ready := !sql || slices.Contains(o.chosen, true)
+		ready := !sql || slices.Contains(o.chosen, true) && (o.source == nil || o.target().valid(*o.source))
 		confirmed = enabled(textButton(tr("Confirm"), primaryButton, nil).Hit(question.focus, tr("Confirm")), ready).Clicked()
 	})
 	if confirmed {
@@ -204,6 +234,23 @@ func (o *exportOptions) declareInsert() {
 		}
 		mode(false, "Batch append", "Combine multiple rows into each INSERT statement for smaller files and faster execution.")
 		mode(true, "One row per statement", "Write one complete INSERT statement per row for easier individual execution and troubleshooting.")
+		if o.source != nil {
+			ui.Row().FillWidth().Gap(12).Children(func() {
+				name := func(label string, value *string) {
+					ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+						ui.Text(tr(label)).FontSize(14)
+						ui.TextField(value, tr(label), "").FillWidth().Height(36).FontSize(14)
+					})
+				}
+				name("Target schema", &o.into.schema)
+				name("Target table", &o.into.table)
+			})
+			hint := mutedInk
+			if !o.target().valid(*o.source) {
+				hint = danger
+			}
+			ui.Wrap(tr("Applies only to this INSERT export. Enter names without quotes. Leave the schema blank for just the table name.")).FontSize(12).LineHeight(16).Color(hint).FillWidth()
+		}
 		ui.Column().FillWidth().Pad(12).Gap(8).Radius(6).Border(1, hairline).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Children(func() {
 				ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {

@@ -20,7 +20,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::watch;
 
-use crate::history::record_command;
+use crate::history::{self, record_command};
 use crate::methods::with;
 use crate::session::{Session, Target, configured};
 use crate::tasks::Task;
@@ -342,6 +342,8 @@ impl<T: Serialize> Batch<T> {
 struct Classified {
     name: String,
     safety: RedisCommandSafety,
+    /// The command as it may be shown and remembered: without a password.
+    shown: String,
 }
 
 #[derive(Deserialize)]
@@ -442,10 +444,44 @@ async fn ensure_writable(state: &AppState, connection_id: &str, action: &str) ->
     }
 }
 
-fn classify(command: &str) -> Result<Classified, String> {
+pub(crate) fn name_and_safety(command: &str) -> Result<(String, RedisCommandSafety), String> {
     let argv = redis_driver::parse_command_argv(command).map_err(|error| format!("Invalid Redis command: {error}"))?;
     let name = argv.first().map(|name| String::from_utf8_lossy(name).to_ascii_uppercase()).unwrap_or_default();
-    Ok(Classified { safety: redis_driver::classify_command(&name), name })
+    let safety = redis_driver::classify_command(&name);
+    Ok((name, safety))
+}
+
+/// A command as it may be shown and remembered: without a password.
+pub(crate) fn shown(command: &str) -> String {
+    match name_and_safety(command) {
+        Ok((name, _)) if history::has_password(&name) => format!("{name} {}", history::MASK),
+        _ => command.to_owned(),
+    }
+}
+
+fn classify(command: &str) -> Result<Classified, String> {
+    let (name, safety) = name_and_safety(command)?;
+    Ok(Classified { name, safety, shown: shown(command) })
+}
+
+/// Whether the settings keep dangerous commands from running.
+pub(crate) async fn guarded(state: &AppState) -> Result<bool, String> {
+    let settings = state.storage.load_editor_settings().await?.unwrap_or_default();
+    Ok(settings["blockDangerousRedisCommands"].as_bool().unwrap_or(true))
+}
+
+pub(crate) async fn execute(
+    state: &AppState,
+    connection_id: &str,
+    db: u32,
+    command: &str,
+    unsafe_mode: bool,
+) -> Result<RedisCommandResult, String> {
+    let (name, safety) = name_and_safety(command)?;
+    if safety != RedisCommandSafety::Allowed {
+        ensure_writable(state, connection_id, &format!("Command '{name}'")).await?;
+    }
+    redis::redis_execute_command_core(state, connection_id, db, command, unsafe_mode).await
 }
 
 fn retune(change: Retune) -> Result<(), String> {
@@ -469,7 +505,7 @@ async fn listen(state: &AppState, task: &Task, at: &Place, wanted: &mut watch::R
             changed = wanted.changed() => {
                 changed.map_err(|_| "Not connected")?;
                 let topics = wanted.borrow_and_update().clone();
-                                for channel in topics.channels.iter().filter(|channel| !heard.channels.contains(channel)) {
+                for channel in topics.channels.iter().filter(|channel| !heard.channels.contains(channel)) {
                     sink.subscribe(channel).await.map_err(|error| error.to_string())?;
                 }
                 for channel in heard.channels.iter().filter(|channel| !topics.channels.contains(channel)) {
@@ -751,19 +787,10 @@ impl Session {
     /// refuses a blocked one unless the user turned the protection off.
     fn redis_run(&self, request: Command) -> Result<RedisCommandResult, String> {
         let Command { at, command, unsafe_mode, record } = request;
-        let Classified { name, safety } = classify(&command)?;
+        let (name, _) = name_and_safety(&command)?;
         self.run(move |state| async move {
             let started = Instant::now();
-            let writable = match safety {
-                RedisCommandSafety::Allowed => Ok(()),
-                _ => ensure_writable(&state, &at.connection_id, &format!("Command '{name}'")).await,
-            };
-            let result = match writable {
-                Ok(()) => {
-                    redis::redis_execute_command_core(&state, &at.connection_id, at.db, &command, unsafe_mode).await
-                }
-                Err(error) => Err(error),
-            };
+            let result = execute(&state, &at.connection_id, at.db, &command, unsafe_mode).await;
             if record {
                 let target = Target { connection_id: at.connection_id, database: at.db.to_string(), schema: None };
                 record_command(&state, &target, name, command, started, &result).await;
@@ -860,8 +887,13 @@ mod tests {
             ("FLUSHALL", "FLUSHALL", RedisCommandSafety::Blocked),
             ("nosuchcommand", "NOSUCHCOMMAND", RedisCommandSafety::Blocked),
         ] {
-            assert_eq!(classify(command), Ok(Classified { name: name.into(), safety }), "{command}");
+            assert_eq!(
+                classify(command),
+                Ok(Classified { name: name.into(), safety, shown: command.into() }),
+                "{command}"
+            );
         }
+        assert_eq!(classify("config set requirepass hunter2").unwrap().shown, "CONFIG ***");
         assert!(classify("\"").is_err());
     }
 

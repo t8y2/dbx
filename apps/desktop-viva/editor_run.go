@@ -164,7 +164,7 @@ func (e *sqlEditor) run(sql string, start int) {
 		})
 	}
 	switch {
-	case e.shell():
+	case e.shell(), e.tab.speaksRedis():
 		run(sql) // which has no parameters
 	case e.tab.speaksMongo():
 		e.translate(sql, run)

@@ -203,7 +203,7 @@ func (core *coreSession) runStatement(at target, sql, subject string) error {
 }
 
 // toast tells that something was done.
-func (w *workspace) toast(text string) { w.toaster.Show(text, "", ui.ToastDefault) }
+func (w *workspace) toast(text string) { w.toaster.Show(tr(text), "", ui.ToastDefault) }
 
 // reportOperation tells why a change failed.
 func (w *workspace) reportOperation(err error) {

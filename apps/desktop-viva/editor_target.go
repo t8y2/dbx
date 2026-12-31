@@ -74,7 +74,7 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 		tab.retarget(target{ConnectionID: at.ConnectionID})
 	}
 
-	if narrow > 2 || tab.speaksMongo() {
+	if narrow > 2 || tab.speaksMongo() || tab.speaksRedis() {
 		return
 	}
 	b.schema.load(tab, target{ConnectionID: at.ConnectionID, Database: at.Database}, w.core.schemas)

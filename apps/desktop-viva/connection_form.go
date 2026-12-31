@@ -99,14 +99,14 @@ func compactButton(label string, icon *gfx.Icon) ui.Box {
 // choiceButton is one of a few buttons of which one is pressed.
 func choiceButton(label string, chosen bool) ui.Box {
 	tint := ink
-	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).Focus(focusLook())
+	button := ui.ButtonBase(label).Height(28).Shrink(0).PadX(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).Focus(focusLook())
 	if chosen {
 		tint = onPrimary
 		button.Background(primaryInk).Border(1, primaryInk)
 	} else {
 		button.Hover(ui.Look{}.Background(muted))
 	}
-	return button.Children(func() { ui.Text(tr(label)).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
+	return button.Children(func() { ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
 }
 
 // lineField is a line of text of the form.

@@ -273,6 +273,9 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 				tab.at.Database = reply.Database
 			}
 			tab.results.show(at, sql, reply)
+			if tab.speaksRedis() {
+				w.redisRan(at, reply.Statements)
+			}
 			tab.results.keepRun()
 			if again {
 				tab.results.showAgain(shown)

@@ -76,7 +76,7 @@ func (d *newKeyDialog) use(p *redisPage, kind string) {
 			if err != nil || !there {
 				d.json = jsonMissing
 				if d.kind == "json" {
-					d.failure = "ReJSON module is not loaded on this Redis server"
+					d.failure = tr("ReJSON module is not loaded on this Redis server")
 				}
 			}
 		}
@@ -179,8 +179,14 @@ func (d *newKeyDialog) save(p *redisPage) {
 		d.failure = err.Error()
 		return
 	}
-	d.saving, d.failure = true, ""
-	w, place, key := p.workspace, redisPlaceOf(p.at), rawKey(name)
+	d.failure = ""
+	key := rawKey(name)
+	p.guard(key, append(slices.Clone(changes), policy.change()), func() { d.write(p, key, changes, of, policy) }, nil)
+}
+
+func (d *newKeyDialog) write(p *redisPage, key string, changes []map[string]any, of []int, policy expiry) {
+	d.saving = true
+	w, place := p.workspace, redisPlaceOf(p.at)
 	w.background.run(func() func() {
 		wrote, err := 0, error(nil)
 		for _, change := range changes {
@@ -217,7 +223,7 @@ func (d *newKeyDialog) save(p *redisPage) {
 				}
 			}
 			d.entries, d.written = left, true
-			d.failure = err.Error() + " Some entries were written. Fix the error and create again to write the remaining entries."
+			d.failure = err.Error() + " " + tr("Some entries were written. Fix the error and create again to write the remaining entries.")
 		}
 	})
 }
@@ -228,10 +234,10 @@ func (d *newKeyDialog) declare(p *redisPage) {
 	}
 	cancelled, submitted := false, false
 	fixed := d.saving || d.written // the name and the type are on the server
-	dismissed, closed := dialog{title: "Create key", width: 448, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: tr("Create key"), width: 448, fills: true}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			keyField("Key", func() {
-				submitted = ui.TextField(&d.name, "Key", "user:1").FillWidth().Mono().Disabled(fixed).AutoFocus().Submitted()
+				submitted = ui.TextField(&d.name, tr("Key"), tr("user:1")).FillWidth().Mono().Disabled(fixed).AutoFocus().Submitted()
 			})
 			keyField("Type", func() {
 				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
@@ -271,13 +277,13 @@ func (d *newKeyDialog) declare(p *redisPage) {
 }
 
 func (d *newKeyDialog) text(value *string, label, hint string) ui.Box {
-	return ui.TextField(value, label, hint).Mono().FontSize(12).Disabled(d.saving)
+	return ui.TextField(value, tr(label), tr(hint)).Mono().FontSize(12).Disabled(d.saving)
 }
 
 func (d *newKeyDialog) declareValue() {
 	if d.kind != "string" && d.kind != "stream" && d.kind != "json" {
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Justify(ui.End).Children(func() {
-			ui.Text("Raw input").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Raw input")).FontSize(12).Color(mutedInk)
 			settingSwitch("Raw input", &d.raw, 28, 16).Disabled(d.saving || d.written)
 		})
 	}
@@ -286,7 +292,9 @@ func (d *newKeyDialog) declareValue() {
 		if d.kind == "set" || d.kind == "zset" {
 			label = "Member"
 		}
-		keyField(label, func() { ui.TextArea(&d.value, label, "value").Mono().FillWidth().Height(112).Disabled(d.saving) })
+		keyField(label, func() {
+			ui.TextArea(&d.value, tr(label), tr("value")).Mono().FillWidth().Height(112).Disabled(d.saving)
+		})
 		return
 	}
 	if d.kind == "stream" {
@@ -294,7 +302,7 @@ func (d *newKeyDialog) declareValue() {
 	}
 	ui.Column().FillWidth().Gap(8).Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Children(func() {
-			ui.Text("Entries").FontSize(12).Color(ink)
+			ui.Text(tr("Entries")).FontSize(12).Color(ink)
 			ui.Spacer()
 			if enabled(xsButton("Add entry", &lucide.Plus).Height(24), !d.saving).Clicked() {
 				d.entries = append(d.entries, newEntry{score: "0"})
@@ -358,7 +366,7 @@ func (p *redisPage) keyWritten(raw string) {
 			entry := found[0]
 			if entry.Type == "none" {
 				l.remove(func(key *redisKey) bool { return key.Raw == raw })
-				w.toast("The key expired before it could be displayed.")
+				w.toast(tr("The key expired before it could be displayed."))
 				return
 			}
 			key := &redisKey{Raw: raw, Display: displayName(nameOfRaw(raw)), Type: entry.Type, TTL: entry.TTL, seen: entry.seen}

@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 
 	"github.com/vivaui/viva/ui/datagrid"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/language"
 )
+
+// scriptText shows a complaint of the script, which has the texts of the web client.
+func scriptText(text string) string { return language.Text(text) }
 
 // mongoQuery is which documents to read, with the conditions as they are typed.
 type mongoQuery struct {

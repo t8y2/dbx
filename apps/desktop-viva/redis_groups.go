@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -177,7 +176,7 @@ func (l *keyList) treeTooLarge() bool {
 
 func (l *keyList) declareTooLarge() {
 	ui.Column().FillWidth().Basis(0).Grow(1).Pad(12).Gap(8).Children(func() {
-		ui.Wrap("This search exceeds the existing tree resource limit. Choose List to browse the loaded matches, or narrow the search to use Tree.").FontSize(12).Color(mutedInk).FillWidth()
+		ui.Wrap(tr("This search exceeds the existing tree resource limit. Choose List to browse the loaded matches, or narrow the search to use Tree.")).FontSize(12).Color(mutedInk).FillWidth()
 		if enabled(xsButton("Use List", nil), !l.page.groups.saving).Clicked() {
 			grouping := l.page.look().grouping()
 			grouping.Inside = groupList
@@ -194,7 +193,7 @@ func (l *keyList) declareGroup(n *keyNode) {
 	}
 	ui.Icon(chevron).Size(12, 12).Shrink(0).Color(ink)
 	ui.Text(n.label).FontSize(12).Color(ink).Ellipsis().EllipsisTooltip(true).Shrink(1).MinWidth(0)
-	ui.Text(fmt.Sprintf("(%d loaded)", n.count)).FontSize(12).Color(mutedInk).Shrink(0)
+	ui.Text(trf("(%d loaded)", n.count)).FontSize(12).Color(mutedInk).Shrink(0)
 }
 
 // groupingDialog edits the rules of the groups (RedisKeyGroupingDialog.vue).
@@ -250,9 +249,9 @@ func (d *groupingDialog) declare(p *redisPage) {
 	if !d.open {
 		return
 	}
-	dismissed, closed := dialog{title: "Grouping rules", width: 672}.declare(func() {
+	dismissed, closed := dialog{title: tr("Grouping rules"), width: 672}.declare(func() {
 		ui.Column().FillWidth().Gap(16).PadBottom(8).Children(func() {
-			ui.Wrap("Connection-wide rules, first match wins. One case-sensitive Redis glob per line (*, ?, [a-z], backslash escape). Includes are OR; exclusions veto. Empty includes match all. Counts cover loaded keys only. Groups are not deletion boundaries.").
+			ui.Wrap(tr("Connection-wide rules, first match wins. One case-sensitive Redis glob per line (*, ?, [a-z], backslash escape). Includes are OR; exclusions veto. Empty includes match all. Counts cover loaded keys only. Groups are not deletion boundaries.")).
 				FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			if len(d.draft.Rules) > 0 {
 				ui.Scroll().FillWidth().MaxHeight(p.workspace.height * 0.5).Children(func() {
@@ -295,11 +294,11 @@ func (d *groupingDialog) declareRule(i int) {
 	ui.Key(rule.ID)
 	ui.Column().FillWidth().Shrink(0).Pad(12).Gap(8).Radius(4).Border(1, hairline).Children(func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			if enabled(checkSquare("Enable rule", rule.Enabled, rule.Enabled), !d.saving).Clicked() {
+			if enabled(checkSquare(tr("Enable rule"), rule.Enabled, rule.Enabled), !d.saving).Clicked() {
 				rule.Enabled = !rule.Enabled
 				ui.Canvas().RequestFrame()
 			}
-			enabled(ui.TextField(&rule.Name, "Group name", "Group name").Basis(0).Grow(1).MinWidth(0), !d.saving)
+			enabled(ui.TextField(&rule.Name, tr("Group name"), tr("Group name")).Basis(0).Grow(1).MinWidth(0), !d.saving)
 			if enabled(namedButton("Move up", "↑", nil), !d.saving && i > 0).Clicked() {
 				ui.After(func() { d.swap(i, i-1) })
 			}
@@ -318,8 +317,8 @@ func (d *groupingDialog) declareRule(i int) {
 				value *string
 			}{{"Include patterns", &texts.includes}, {"Exclude patterns", &texts.excludes}} {
 				ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(field.label).FontSize(12).Color(ink)
-					enabled(ui.TextArea(field.value, field.label, "").FillWidth().Height(56), !d.saving)
+					ui.Text(tr(field.label)).FontSize(12).Color(ink)
+					enabled(ui.TextArea(field.value, tr(field.label), "").FillWidth().Height(56), !d.saving)
 				})
 			}
 		})

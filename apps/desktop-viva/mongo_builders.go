@@ -84,11 +84,11 @@ func (p *mongoPaths) choice(l *lists, name, chosen, hint string, width float32, 
 	}
 	l.choice(name, "Column", shown, hint, width, enabled, ui.PopoverSpec{Width: 288, Align: ui.Start, NoPadding: true}, func() {
 		ui.Row().FillWidth().PadX(8).PadY(6).Background(muted.WithAlpha(0.4 * muted.Alpha)).DrawOver(drawLowerEdge).Children(func() {
-			ui.Text("Column").FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(tr("Column")).FontSize(12).Weight(gfx.WeightMedium)
 		})
 		var field ui.Box
 		ui.Row().FillWidth().Pad(8).DrawOver(drawLowerEdge).Children(func() {
-			field = ui.TextField(&l.query, "Search columns...", "Search columns...").Icon(lucide.Search).FillWidth().Height(28).FontSize(12).AutoFocus()
+			field = ui.TextField(&l.query, tr("Search columns..."), tr("Search columns...")).Icon(lucide.Search).FillWidth().Height(28).FontSize(12).AutoFocus()
 		})
 		search := strings.ToLower(strings.TrimSpace(l.query.Text()))
 		rows := p.rows(search)
@@ -101,7 +101,7 @@ func (p *mongoPaths) choice(l *lists, name, chosen, hint string, width float32, 
 				}
 			}
 			if len(rows) == 0 {
-				ui.Row().FillWidth().PadY(24).Justify(ui.Center).Children(func() { smallText("No search results") })
+				ui.Row().FillWidth().PadY(24).Justify(ui.Center).Children(func() { smallText(tr("No matches")) })
 			}
 		})
 		if i := slices.IndexFunc(rows, func(path mongoPath) bool { return path.Selectable }); field.Submitted() && i >= 0 {
@@ -120,7 +120,7 @@ func (p *mongoPaths) declareRow(path mongoPath, parent, chosen bool) (picked boo
 			if p.open[path.Path] {
 				icon = lucide.ChevronDown
 			}
-			arrow := ui.ButtonBase("Fields of "+path.Label).Size(20, 28).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent))
+			arrow := ui.ButtonBase(trf("Fields of %s", path.Label)).Size(20, 28).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(accent))
 			arrow.Children(func() { ui.Icon(icon).Size(14, 14).Color(mutedInk) })
 			if arrow.Clicked() {
 				if p.open == nil {
@@ -265,7 +265,7 @@ func (b *documentBuilders) declareFilter() {
 	})
 }
 
-var mongoValueTypes = options{
+var mongoValueTypes = words{
 	{"auto", "Auto"}, {"string", "String"}, {"number", "Number"}, {"boolean", "Boolean"}, {"object-id", "ObjectId"}, {"date", "Date"},
 	{"int32", "Int32"}, {"int64", "Int64"}, {"decimal128", "Decimal128"}, {"json", "JSON"},
 }
@@ -285,7 +285,7 @@ func (f *mongoFilter) declareDocuments(b *documentBuilders) {
 	}
 	f.declareList(func(rule *mongoRule) bool { return f.declareDocumentRule(b, rule) }, 20)
 	if f.problem != "" {
-		ui.Wrap(f.problem).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+		ui.Wrap(scriptText(f.problem)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 	}
 	added, reset, applied := builderFooter("Add rule", "Reset rules", "Apply Filter", true)
 	if added {
@@ -313,13 +313,13 @@ func (f *mongoFilter) declareDocumentRule(b *documentBuilders, rule *mongoRule) 
 		label := ""
 		for _, option := range mongoValueTypes {
 			if option.value == rule.Type {
-				label = option.name
+				label = option.text
 			}
 		}
-		f.lists.choice(name("type"), "Value type", label, "", 88, !rule.takesNothing(), ui.PopoverSpec{Width: 150, Align: ui.Start, Padding: 4}, func() {
+		f.lists.choice(name("type"), "Value type", tr(label), "", 88, !rule.takesNothing(), ui.PopoverSpec{Width: 150, Align: ui.Start, Padding: 4}, func() {
 			for _, option := range mongoValueTypes {
 				ui.Key(option.value)
-				if f.lists.listItem(option.name, ink, option.value == rule.Type) {
+				if f.lists.listItem(tr(option.text), ink, option.value == rule.Type) {
 					rule.Type, f.focus = option.value, rule.number
 				}
 			}
@@ -372,7 +372,7 @@ func (b *documentBuilders) applySort() {
 	}
 	ask(b, "mongo.sortOf", map[string]any{"rules": rules}, &b.sort, func(text *string) {
 		if text == nil || *text == "{}" {
-			b.page.workspace.toast("Select a field for every enabled sort rule.")
+			b.page.workspace.toast(tr("Select a field for every enabled sort rule."))
 			return
 		}
 		b.sort, b.ordering = false, *text

@@ -302,7 +302,7 @@ func (w *workspace) declareTransferChoice() {
 	}, func() {
 		label := "Next"
 		if t.importing {
-			label = fmt.Sprintf("Import %d", len(ids))
+			label = trf("Import %d", len(ids))
 		}
 		ui.Spacer()
 		next = enabled(textButton(label, primaryButton, nil), len(ids) > 0 && !t.busy).Clicked()

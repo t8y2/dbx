@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -142,7 +141,7 @@ func (f savedFile) sharesPlace(other savedFile) bool {
 type nameTaken struct{ name, free string }
 
 func (e nameTaken) Error() string {
-	return fmt.Sprintf("An SQL named %q already exists in this location", e.name)
+	return trf("An SQL named %q already exists in this location", e.name)
 }
 
 // checkName fails when another file has the name, and tells the next free one.

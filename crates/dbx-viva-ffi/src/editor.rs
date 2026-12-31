@@ -6,6 +6,7 @@ use dbx_core::sql_dialect::quote_table_identifier;
 use serde::{Deserialize, Serialize};
 
 use crate::mongo_shell;
+use crate::redis_editor;
 use crate::session::{Session, Target};
 use crate::statements::{StatementRange, statement_ranges};
 
@@ -164,6 +165,9 @@ impl Session {
         let database_type = self.database_type(&script.target.connection_id)?;
         if database_type == DatabaseType::MongoDb && !script.plain {
             return mongo_shell::ranges(&script.sql);
+        }
+        if database_type == DatabaseType::Redis {
+            return Ok(redis_editor::ranges(&script.sql));
         }
         Ok(statement_ranges(&script.sql, database_type))
     }

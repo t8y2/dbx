@@ -63,6 +63,9 @@ pub(crate) struct ExportRequest {
     workbook: WorkbookOptions,
     #[serde(default)]
     insert_mode: SqlInsertMode,
+    /// The schema their table is named with, if any.
+    #[serde(default)]
+    insert_schema: Option<String>,
     /// The columns of INSERT statements, when not all of them are wanted.
     #[serde(default)]
     selected_columns: Option<Vec<SqlExportColumnSelection>>,
@@ -196,6 +199,7 @@ async fn write_query(
         "keysetOptimizationEnabled": true,
         "clientSessionId": task_client_session_id("query-result-export", &id),
         "executionId": id,
+        "exportSchema": request.insert_schema,
         "exportTableName": (request.format == Format::Sql).then_some(request.table),
         "exportColumnTypes": matches!(request.format, Format::Sql | Format::Xlsx).then_some(request.column_types),
         "selectedColumns": request.selected_columns,
@@ -276,7 +280,7 @@ fn write_rows(request: ExportRequest, path: &Path, database_type: DatabaseType) 
                 rows,
                 batch_size: mode,
                 identifier_quote: None,
-                schema: None,
+                schema: request.insert_schema,
                 qualified_table_name: None,
                 column_extras: Vec::new(),
                 spatial_columns: Vec::new(),

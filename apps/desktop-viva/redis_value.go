@@ -14,14 +14,13 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-const stringPreviewBytes = 1024 * 1024 // of a string that are read at once
-
 // keyViewer shows the key that is chosen in the list: what it is, how long it lives and
 // what is in it, to read and to change (RedisValueViewer.vue).
 type keyViewer struct {
 	page    *redisPage
 	raw     string // the key that is shown, "" for none
 	loads   int
+	limit   int // bytes of a string that were asked for
 	loading bool
 	failure string
 	value   *redisValue
@@ -81,12 +80,12 @@ func (v *keyViewer) show(raw string) {
 		return
 	}
 	if v.saving || v.changed() {
-		v.page.keys.selected = v.raw
+		v.page.showKey(v.raw)
 		if !v.saving && raw != "" {
 			ui.After(func() {
 				v.page.workspace.redis.question.ask(redisQuestion{
 					title: "Unsaved changes", message: "The changes of this key were not saved. Discard them?", details: v.value.Display, action: "Discard",
-					proceed: func() { v.page.keys.selected = raw; v.open(raw) },
+					proceed: func() { v.page.showKey(raw); v.open(raw) },
 				})
 			})
 		}
@@ -113,13 +112,14 @@ func (v *keyViewer) load(then func()) {
 	v.loads++
 	v.loading, v.failure = true, ""
 	w, load, ref := v.page.workspace, v.loads, v.ref()
-	descending, newest := v.rows.descending, v.stream.newest
+	descending, newest, limit := v.rows.descending, v.stream.newest, prefs.RedisPreview<<10
+	v.limit = limit
 	w.background.run(func() func() {
 		value := &redisValue{}
 		err := w.core.call("redis.value", struct {
 			redisKeyRef
 			Limit int `json:"limit"`
-		}{ref, stringPreviewBytes}, value)
+		}{ref, limit}, value)
 		data := &value.Data
 		var facts *valueFacts
 		switch {
@@ -205,7 +205,16 @@ func (v *keyViewer) failed(err error) {
 
 // change writes to the key and reads it again. done tells whether it was written.
 func (v *keyViewer) change(done func(ok bool), changes ...map[string]any) {
-	w, place, raw := v.page.workspace, redisPlaceOf(v.page.at), v.raw
+	raw := v.raw
+	v.page.guard(raw, changes, func() { v.write(raw, done, changes) }, func() {
+		if done != nil {
+			done(false)
+		}
+	})
+}
+
+func (v *keyViewer) write(raw string, done func(ok bool), changes []map[string]any) {
+	w, place := v.page.workspace, redisPlaceOf(v.page.at)
 	v.saving = true
 	w.background.run(func() func() {
 		var err error
@@ -223,7 +232,7 @@ func (v *keyViewer) change(done func(ok bool), changes ...map[string]any) {
 			v.saving = false
 			w.report(err)
 			if unchecked {
-				w.toast("The change was saved using ACL compatibility mode; concurrent score changes could not be checked.")
+				w.toast(tr("The change was saved using ACL compatibility mode; concurrent score changes could not be checked."))
 			}
 			if v.raw != raw {
 				return
@@ -301,7 +310,7 @@ func (v *keyViewer) declare() {
 	ui.Key(v.raw)
 	switch {
 	case v.raw == "":
-		declareSmallNotice("Select a key to view details")
+		declareSmallNotice(tr("Select a key to view details"))
 	case v.value == nil && v.failure != "":
 		ui.Column().Fill().Pad(24).Gap(12).Center().Children(func() {
 			ui.Wrap(v.failure).FontSize(14).Color(danger).TextCenter()
@@ -310,9 +319,12 @@ func (v *keyViewer) declare() {
 			}
 		})
 	case v.value == nil:
-		ui.Row().Fill().Center().Children(func() { ui.Text("Loading...").FontSize(14).Color(mutedInk) })
+		ui.Row().Fill().Center().Children(func() { ui.Text(tr("Loading...")).FontSize(14).Color(mutedInk) })
 	default:
 		v.refreshNow()
+		if v.value != nil && v.limit != prefs.RedisPreview<<10 && !v.loading && !v.saving && !v.changed() { // the setting was changed
+			v.load(nil)
+		}
 		ui.Column().Fill().Children(func() {
 			v.declareHeader()
 			v.declareValue()
@@ -339,7 +351,7 @@ func (v *keyViewer) declareHeader() {
 			tool := func(label string, icon gfx.Icon) ui.Box {
 				button := headerIcon(label, icon, ink)
 				if !whole {
-					button.Tooltip(refused)
+					button.Tooltip(tr(refused))
 				}
 				return enabled(button, whole)
 			}
@@ -370,22 +382,22 @@ func (v *keyViewer) declareHeader() {
 				ui.Text(strings.ToUpper(v.value.Type)).FontSize(12).Weight(gfx.WeightMedium).Mono().Color(ink)
 			})
 			if size := v.value.Data.Bytes; size != nil {
-				valueBadge(func() { badgeText("Size: " + redisSize(*size)) })
+				valueBadge(func() { badgeText(trf("Size: %s", redisSize(*size))) })
 			} else if total := v.value.Data.Total; total != nil {
-				valueBadge(func() { badgeText(fmt.Sprintf("Size: %d", *total)) })
+				valueBadge(func() { badgeText(trf("Size: %d", *total)) })
 			}
 			if v.timing {
 				v.declareExpiry()
 				return
 			}
-			text := "no expiry"
+			text := tr("no expiry")
 			if v.value.TTL != noExpiry {
-				text = "TTL: " + firstText(ttlText(v.left()), "expired")
+				text = trf("TTL: %s", firstText(ttlText(v.left()), tr("expired")))
 				if v.left() > 0 {
 					ui.Canvas().RequestFrameIn(time.Second)
 				}
 			}
-			badge := ui.ButtonBase("Expiration").Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Shrink(0).Hover(ui.Look{}.Background(accent)).Focus(focusLook())
+			badge := ui.ButtonBase(tr("Expiration")).Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Shrink(0).Hover(ui.Look{}.Background(accent)).Focus(focusLook())
 			badge.Children(func() { badgeText(text) })
 			if enabled(badge, writes).Clicked() {
 				v.expiry, v.timing = expiryFieldsOf(v.left()), true
@@ -421,9 +433,9 @@ func (v *keyViewer) declareRefresh() {
 		}
 		label := "Auto refresh"
 		if p.Refresh {
-			label = fmt.Sprintf("Auto refresh: %ds", v.every())
+			label = fmt.Sprintf("%s: %ds", tr("Auto refresh"), v.every())
 		}
-		menu := ui.ButtonBase(label).Height(28).PadX(3).Gap(2).Shrink(0).Center().Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label)
+		menu := ui.ButtonBase(tr(label)).Height(28).PadX(3).Gap(2).Shrink(0).Center().Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 		menu.Children(func() {
 			if p.Refresh {
 				ui.Text(fmt.Sprintf("%ds", v.every())).FontSize(11).Color(primaryInk)
@@ -442,7 +454,7 @@ func (v *keyViewer) declareRefresh() {
 					}
 				})
 			}
-			if menu.Item("Off").Checked(!p.Refresh).Clicked() {
+			if menu.Item(tr("Off")).Checked(!p.Refresh).Clicked() {
 				ui.After(func() { use(0) })
 			}
 			for _, every := range []int{1, 3, 5, 10} {
@@ -455,14 +467,14 @@ func (v *keyViewer) declareRefresh() {
 }
 
 func headerIcon(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
-	return toolIcon(label, icon, tint).Size(28, 28)
+	return toolIcon(tr(label), icon, tint).Size(28, 28)
 }
 
 func valueBadge(content func()) {
 	ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Shrink(0).Children(content)
 }
 
-func badgeText(text string) { ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk) }
+func badgeText(text string) { ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk) }
 
 // redisSize is a number of bytes in the units of the web client's server metrics.
 func redisSize(size uint64) string {
@@ -484,10 +496,10 @@ func (v *keyViewer) declareExpiry() {
 	if v.expiry.mode == expiresAt && mode != expiresAt && v.left() > 0 { // start from what is left now
 		v.expiry.setTime(time.Now().Add(time.Duration(v.left()) * time.Second))
 	}
-	if enabled(toolIcon("Save", lucide.Save, ink), !v.saving).Clicked() || submitted {
+	if enabled(toolIcon(tr("Save"), lucide.Save, ink), !v.saving).Clicked() || submitted {
 		ui.After(v.saveExpiry)
 	}
-	if enabled(toolIcon("Cancel", lucide.X, ink), !v.saving).Clicked() || ui.Shortcut(0, "escape") {
+	if enabled(toolIcon(tr("Cancel"), lucide.X, ink), !v.saving).Clicked() || ui.Shortcut(0, "escape") {
 		v.timing = false
 	}
 }
@@ -499,8 +511,13 @@ func (v *keyViewer) saveExpiry() {
 		w.report(err)
 		return
 	}
+	raw := v.raw
+	v.page.guard(raw, []map[string]any{policy.change()}, func() { v.writeExpiry(raw, policy) }, nil)
+}
+
+func (v *keyViewer) writeExpiry(raw string, policy expiry) {
+	w, place := v.page.workspace, redisPlaceOf(v.page.at)
 	v.saving = true
-	place, raw := redisPlaceOf(v.page.at), v.raw
 	w.background.run(func() func() {
 		err := w.core.changeRedis(place, raw, policy.change())
 		ttl := int64(noExpiry)
@@ -544,12 +561,12 @@ func (v *keyViewer) declareValue() {
 				count = fmt.Sprint(*data.Count)
 			}
 			ui.Text(count).FontSize(24).Weight(gfx.WeightSemibold).Mono().Color(ink)
-			ui.Wrap("kvrocks HyperLogLog: the value above is the PFCOUNT cardinality estimate; raw data is not readable").FontSize(12).Color(mutedInk).TextCenter()
+			ui.Wrap(tr("kvrocks HyperLogLog: the value above is the PFCOUNT cardinality estimate; raw data is not readable")).FontSize(12).Color(mutedInk).TextCenter()
 		})
 	default:
 		ui.Column().FillWidth().Basis(0).Grow(1).Pad(24).Gap(8).Center().Children(func() {
-			ui.Wrap("Viewing this Redis type is not supported yet: " + firstText(v.value.Type, "?")).FontSize(14).Color(ink).TextCenter()
-			ui.Wrap("This is a proprietary type of kvrocks-compatible servers; DBX has not adapted it yet").FontSize(12).Color(mutedInk).TextCenter()
+			ui.Wrap(trf("Viewing this Redis type is not supported yet: %s", firstText(v.value.Type, "?"))).FontSize(14).Color(ink).TextCenter()
+			ui.Wrap(tr("This is a proprietary type of kvrocks-compatible servers; DBX has not adapted it yet")).FontSize(12).Color(mutedInk).TextCenter()
 		})
 	}
 }
@@ -559,9 +576,9 @@ func (v *keyViewer) declareTextFooter() {
 	switch {
 	case data.Truncated:
 		loaded := redisSize(uint64(len(v.text.facts.data)))
-		hint := fmt.Sprintf("This value is large. Only the first %s is loaded, and the preview is read-only.", loaded)
+		hint := trf("This value is large. Only the first %s is loaded, and the preview is read-only.", loaded)
 		if data.Bytes != nil {
-			hint = fmt.Sprintf("This value is large. Only the first %s of %s is loaded, and the preview is read-only.", loaded, redisSize(*data.Bytes))
+			hint = trf("This value is large. Only the first %s of %s is loaded, and the preview is read-only.", loaded, redisSize(*data.Bytes))
 		}
 		ui.Row().FillWidth().Shrink(0).PadX(16).PadY(8).Gap(8).Items(ui.Center).DrawOver(drawUpperEdge).Children(func() {
 			ui.Icon(lucide.Eye).Size(14, 14).Shrink(0).Color(mutedInk)
@@ -584,7 +601,7 @@ func (v *keyViewer) declareTextFooter() {
 		if data.Bytes != nil {
 			size = fmt.Sprint(*data.Bytes)
 		}
-		valueFooter(fmt.Sprintf("kvrocks bitmap · %s bits set · %s bytes", bits, size))
+		valueFooter(trf("kvrocks bitmap · %s bits set · %s bytes", bits, size))
 	}
 	if v.text.changed() || v.text.editable() {
 		discarded, saved := declareSaveBar(v.text.changed(), v.saving)
@@ -608,7 +625,7 @@ func declareSaveBar(changed, saving bool) (discarded, saved bool) {
 
 func valueFooter(text string) {
 	ui.Row().FillWidth().Shrink(0).PadX(16).PadY(8).DrawOver(drawUpperEdge).Children(func() {
-		ui.Wrap(text).FontSize(12).Color(mutedInk).FillWidth()
+		ui.Wrap(tr(text)).FontSize(12).Color(mutedInk).FillWidth()
 	})
 }
 
@@ -653,10 +670,10 @@ func (d *renameDialog) declare(v *keyViewer) {
 		return
 	}
 	cancelled, submitted := false, false
-	dismissed, closed := dialog{title: "Rename Key", width: 448}.declare(func() {
+	dismissed, closed := dialog{title: tr("Rename Key"), width: 448}.declare(func() {
 		ui.Column().FillWidth().Gap(12).PadY(8).Children(func() {
 			keyField("Key name", func() {
-				field := ui.TextField(&d.name, "Key name", "").FillWidth().Mono().AutoFocus().Disabled(d.saving)
+				field := ui.TextField(&d.name, tr("Key name"), "").FillWidth().Mono().AutoFocus().Disabled(d.saving)
 				if submitted = field.Submitted(); d.again && !d.saving {
 					d.again = false
 					field.RequestFocus()
@@ -681,25 +698,30 @@ func (d *renameDialog) declare(v *keyViewer) {
 
 func (d *renameDialog) save(v *keyViewer) {
 	if d.name == "" {
-		d.failure = "Enter a key name"
+		d.failure = tr("Enter a key name")
 		return
 	}
 	if d.name == d.first {
 		d.open = false
 		return
 	}
+	change := map[string]any{"kind": "rename", "to": rawKey(d.name)}
+	v.page.guard(v.raw, []map[string]any{change}, func() { d.write(v, change) }, nil)
+}
+
+func (d *renameDialog) write(v *keyViewer, change map[string]any) {
 	d.saving, d.failure = true, ""
 	v.saving = true
 	w, place, from, to := v.page.workspace, redisPlaceOf(v.page.at), v.raw, rawKey(d.name)
 	w.background.run(func() func() {
-		err := w.core.changeRedis(place, from, map[string]any{"kind": "rename", "to": to})
+		err := w.core.changeRedis(place, from, change)
 		return func() {
 			d.saving, v.saving = false, false
 			if err != nil {
 				d.failure, d.again = err.Error(), true
 				return
 			}
-			w.toast(fmt.Sprintf("Renamed %q to %q", v.value.Display, d.name))
+			w.toast(trf("Renamed %q to %q", v.value.Display, d.name))
 			d.open = false
 			v.page.keys.renamed(from, to)
 		}
@@ -708,6 +730,7 @@ func (d *renameDialog) save(v *keyViewer) {
 
 // renamed puts a key in the list under its new name, where the old one was.
 func (l *keyList) renamed(from, to string) {
+	l.page.details.rename(from, to)
 	old := l.known[from]
 	if old == nil || l.limited() { // it can be out of what was searched for
 		l.selected = ""

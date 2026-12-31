@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/window"
 )
 
 // Presses at random what a page of Redis has, as TestRandomPressesOnANewClient does in a
@@ -31,6 +32,12 @@ func TestRandomPressesOnARedisPage(t *testing.T) {
 
 func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) {
 	random := rand.New(rand.NewPCG(seed, 7))
+	if seed%4 == 1 { // where two texts of English can be one
+		defer func() { _ = speak("en") }()
+		if err := speak("zh-CN"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var path []string
 	defer func() {
 		if failure := recover(); failure != nil {
@@ -50,7 +57,41 @@ func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 		t.Fatal(err)
 	}
 	page := w.openRedis(target{ConnectionID: "r", Database: "0"})
+	var dashboard *redisDashboard
+	if seed%5 == 4 {
+		w.openRedisDashboard("r")
+		dashboard = w.tabs[len(w.tabs)-1].(*redisDashboard)
+	}
+	var editor *queryTab
+	if seed%5 == 3 {
+		editor = w.openQuery("", target{ConnectionID: "r", Database: "0"}, "# note\nget a\ndel b\nflushall")
+		docs := map[string]*commandDoc{}
+		for _, name := range []string{"GET", "GETDEL", "CONFIG", "CONFIG GET", "SET"} {
+			docs[name] = &commandDoc{name: name}
+		}
+		w.redis.docs = map[string]*commandDocs{"r": newCommandDocs(docs)}
+	}
 	fill := func() {
+		if editor != nil && random.IntN(4) == 0 {
+			text := []string{"g", "ge", " ", "\n", "config", "a:1", "\"", ";"}[random.IntN(8)]
+			if _, err := editor.editor.textEvent(window.TextEvent{Kind: window.TextInsert, Text: text}); err != nil { // as between paints
+				panic(err)
+			}
+		}
+		if dashboard != nil && len(dashboard.info) == 0 && !dashboard.loading {
+			dashboard.info, dashboard.answered = parseRedisInfo("# Server\nredis_version:7\nos:Linux\n# Keyspace\ndb0:keys=3,expires=0\n"), true
+		}
+		if page.side == slowLogSide && len(page.slow.entries) == 0 && !page.slow.loading {
+			client := "10.0.0.1:1"
+			page.slow.entries = []slowLogEntry{{ID: 1, Time: 1700000000, Command: "KEYS *", Client: &client}, {ID: 2}}
+		}
+		if s := &page.pubsub; page.side == pubsubSide && s.stop == nil && !s.connected && random.IntN(3) == 0 {
+			s.connected = true
+			s.topics = redisTopics{[]string{"news"}, []string{"n*"}}
+			s.hear([]redisMessage{{Channel: "news", Pattern: &s.topics.Patterns[0], Payload: "one"}, {Channel: "news", Payload: "two\nlines"}}, time.Now())
+			page.rememberChannel("channel", "news")
+			page.rememberChannel("pattern", "n*")
+		}
 		if l := page.keys; len(l.all) == 0 && !l.busy() {
 			l.failure, l.known, l.more = "", map[string]*redisKey{}, seed%2 == 0
 			l.append(testKeys("a:1", "a:2", "a:b:3", "plain", "x:1"))

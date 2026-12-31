@@ -125,7 +125,7 @@ func (b *mongoFilter) declareRules(fields mongoFilterFields, first string, apply
 	}
 	b.next = func() { b.add(first) }
 	ui.Row().FillWidth().Height(builderControl).Items(ui.Center).Children(func() {
-		ui.Text("Filter").FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+		ui.Text(tr("Filter")).FontSize(12).Weight(gfx.WeightMedium).Basis(0).Grow(1)
 		if builderCommand("Add rule", &lucide.Plus).Clicked() {
 			b.add(first)
 		}
@@ -157,10 +157,14 @@ func (b *mongoFilter) declareList(declare func(rule *mongoRule) bool, join float
 			ui.Column().FillWidth().Gap(8).Children(func() {
 				if i > 0 {
 					ui.Row().FillWidth().Justify(ui.Center).Children(func() {
-						word := ui.ButtonBase("AND or OR").Height(join).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent))
+						word := ui.ButtonBase(tr("AND or OR")).Height(join).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent))
 						word.Children(func() { ui.Text(rule.Conjunction).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk) })
 						if word.Clicked() {
-							rule.Conjunction = map[string]string{"AND": "OR", "OR": "AND"}[rule.Conjunction]
+							if rule.Conjunction == "AND" {
+								rule.Conjunction = "OR"
+							} else {
+								rule.Conjunction = "AND"
+							}
 						}
 					})
 				}
@@ -196,11 +200,11 @@ func (b *mongoFilter) declareRule(rule *mongoRule, fields mongoFilterFields) (re
 }
 
 func (b *mongoFilter) declareMode(rule *mongoRule, name string, width float32) {
-	b.lists.choice(name, "Comparison", filterModes[rule.Mode], "", width, true, ui.PopoverSpec{Width: 220, Align: ui.Start, Padding: 4}, func() {
+	b.lists.choice(name, "Comparison", tr(filterModes[rule.Mode]), "", width, true, ui.PopoverSpec{Width: 220, Align: ui.Start, Padding: 4}, func() {
 		ui.Scroll().FillWidth().MaxHeight(320).Children(func() {
 			for i, mode := range mongoModes {
 				ui.KeyInt(i)
-				if b.lists.listItem(filterModes[mode], ink, mode == rule.Mode) {
+				if b.lists.listItem(tr(filterModes[mode]), ink, mode == rule.Mode) {
 					rule.setMode(mode)
 					b.focus = rule.number
 				}
@@ -211,7 +215,7 @@ func (b *mongoFilter) declareMode(rule *mongoRule, name string, width float32) {
 
 func (b *mongoFilter) declareValues(rule *mongoRule) {
 	value := func(text *string, label string, first bool) {
-		field := ui.TextFieldBase(text, label, label).Basis(0).Grow(1).MinWidth(0).Height(builderControl).PadX(10).Radius(6).FontSize(12).
+		field := ui.TextFieldBase(text, tr(label), tr(label)).Basis(0).Grow(1).MinWidth(0).Height(builderControl).PadX(10).Radius(6).FontSize(12).
 			Border(1, hairline).Focused(ui.Look{}.Border(ring)).OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 			if event.Key != gfx.KeyEnter || event.Release {
 				return gfx.EventResult{}
@@ -231,12 +235,12 @@ func (b *mongoFilter) declareValues(rule *mongoRule) {
 	ui.Row().Basis(0).Grow(1).MinWidth(0).Gap(6).Items(ui.Center).Children(func() {
 		switch {
 		case rule.takesNothing():
-			ui.Text("No value needed").FontSize(12).Color(mutedInk).PadX(4).Ellipsis()
+			ui.Text(tr("No value needed")).FontSize(12).Color(mutedInk).PadX(4).Ellipsis()
 		case rule.takesRange():
 			value(&rule.Value, "Start value", true)
 			value(&rule.End, "End value", false)
 		case rule.takesList():
-			ui.TextArea(&rule.Value, "Values", "Values (comma or newline separated)").Basis(0).Grow(1).MinWidth(0).Height(44).FontSize(12)
+			ui.TextArea(&rule.Value, tr("Values"), tr("Values (comma or newline separated)")).Basis(0).Grow(1).MinWidth(0).Height(44).FontSize(12)
 		default:
 			value(&rule.Value, "Value", true)
 		}

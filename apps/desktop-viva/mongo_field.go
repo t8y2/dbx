@@ -365,10 +365,10 @@ func (f *documentField) declare(before func()) {
 			if f.blank() {
 				return
 			}
-			if smallIcon("Format JSON of "+f.name, lucide.Braces) {
+			if smallIcon(trf("Format JSON of %s", f.name), lucide.Braces) {
 				f.format()
 			}
-			if smallIcon("Clear "+f.name, lucide.X) {
+			if smallIcon(trf("Clear %s", f.name), lucide.X) {
 				f.set("{}")
 				f.page.apply()
 			}
@@ -378,7 +378,7 @@ func (f *documentField) declare(before func()) {
 }
 
 func (f *documentField) declareHistory() {
-	button := ui.ButtonBase("Filter history").Size(20, 20).Shrink(0).Center().Tooltip("Filter history")
+	button := ui.ButtonBase(tr("Filter history")).Size(20, 20).Shrink(0).Center().Tooltip(tr("Filter history"))
 	button.Children(func() { ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk) })
 	if button.Clicked() {
 		f.history = !f.history
@@ -389,7 +389,7 @@ func (f *documentField) declareHistory() {
 		menu.FontSize(12)
 		entries := f.page.workspace.conditions.matching(f.scope(), "")
 		if len(entries) == 0 {
-			menu.Label("No history yet")
+			menu.Label(tr("No history yet"))
 		}
 		for _, entry := range entries {
 			if menu.Item(fitMono(entry, 48)).Clicked() {

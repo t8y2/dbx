@@ -256,17 +256,17 @@ func (r *valueRows) findOn() {
 func (s *rowSearch) status() string {
 	switch {
 	case s.failure != "":
-		return "Search failed: " + s.failure
+		return trf("Search failed: %s", s.failure)
 	case s.running && !s.stopped:
-		return "Searching…"
+		return tr("Searching…")
 	case s.stalled:
-		return "Search did not advance; you can retry"
+		return tr("Search did not advance; you can retry")
 	case s.cursor == "" && len(s.items) == 0:
-		return "No matches found"
+		return tr("No matches found")
 	case s.cursor == "":
-		return "Search complete"
+		return tr("Search complete")
 	}
-	return "Stopped; results and progress kept"
+	return tr("Stopped; results and progress kept")
 }
 
 func (r *valueRows) cancelSearch() {
@@ -319,7 +319,7 @@ func (r *valueRows) declareSearch() {
 			box := ui.Row().Basis(0).Grow(1).MinWidth(100).MaxWidth(384).Height(28).Radius(6).Border(1, hairline).PadX(8).Gap(6).Items(ui.Center)
 			box.Children(func() {
 				ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk)
-				field := ui.TextFieldBase(&r.field, hint, hint).Basis(0).Grow(1).MinWidth(0).FillHeight().FontSize(12).PlaceholderColor(mutedInk).OnKey(r.searchKey)
+				field := ui.TextFieldBase(&r.field, tr(hint), tr(hint)).Basis(0).Grow(1).MinWidth(0).FillHeight().FontSize(12).PlaceholderColor(mutedInk).OnKey(r.searchKey)
 				if field.State().Focused {
 					box.Border(1, ring).Ring(3, ring.WithAlpha(0.5))
 				}
@@ -343,7 +343,7 @@ func (r *valueRows) declareSearch() {
 				}
 			}
 			if s != nil || r.field.Text() != "" {
-				if plainButton("Cancel search", mutedInk).Clicked() {
+				if plainButton(tr("Cancel search"), mutedInk).Clicked() {
 					ui.After(r.cancelSearch)
 				}
 			}
@@ -360,11 +360,16 @@ func (r *valueRows) declareSearch() {
 }
 
 func (r *valueRows) countText() string {
-	noun := firstText(map[string]string{"hash": "fields", "zset": "members"}[r.kind], "items")
-	if n := len(r.entries()); r.search != nil || r.total == uint64(n) {
-		return fmt.Sprintf("%d %s", n, noun)
+	n := len(r.entries())
+	switch {
+	case r.search == nil && r.total != uint64(n):
+		return trf("%d / %d loaded", len(r.items), r.total)
+	case r.kind == "hash":
+		return trf("%d fields", n)
+	case r.kind == "zset":
+		return trf("%d members", n)
 	}
-	return fmt.Sprintf("%d of %d %s loaded", len(r.items), r.total, noun)
+	return trf("%d items", n)
 }
 
 // declareAdd is the count of the entries, and the fields for a new one.
@@ -377,20 +382,20 @@ func (r *valueRows) declareAdd() {
 		}
 		submitted := false
 		field := func(value *string, label, hint string, width float32) {
-			if ui.TextField(value, label, hint).Width(width).Height(26).FontSize(12).Shrink(1).MinWidth(60).Disabled(v.saving).Submitted() {
+			if ui.TextField(value, tr(label), tr(hint)).Width(width).Height(26).FontSize(12).Shrink(1).MinWidth(60).Disabled(v.saving).Submitted() {
 				submitted = true
 			}
 		}
 		action := "Add"
 		switch r.kind {
 		case "hash":
-			action = "Set"
+			action = trIn("redis.setAction", "Set")
 			field(&r.newField, "Field", "field", 96)
 			field(&r.newValue, "New value", "value", 128)
 		case "list":
 			action = "Push"
 			field(&r.newValue, "New value", "value", 160)
-			side, box := choose("Push position", map[bool]string{true: "left"}[r.left], options{{"", "Tail (RPUSH)"}, {"left", "Head (LPUSH)"}})
+			side, box := choose("Push position", map[bool]string{true: "left"}[r.left], options{{"", tr("Tail (RPUSH)")}, {"left", tr("Head (LPUSH)")}})
 			enabled(box.FontSize(12), !v.saving)
 			r.left = side == "left"
 		case "zset":
@@ -532,7 +537,7 @@ func (r *valueRows) declare() {
 			ui.Column().Width(1).FillHeight().Shrink(0).Draw(draw)
 			return
 		}
-		ui.SplitterBase(state).Mins(80, 200).Label("Resize column").SplitterThickness(1).Draw(draw)
+		ui.SplitterBase(state).Mins(80, 200).Label(tr("Resize column")).SplitterThickness(1).Draw(draw)
 	}
 	// Each row is laid out as the headings are.
 	line := func(first, second, value, expiry, end func()) {
@@ -554,7 +559,7 @@ func (r *valueRows) declare() {
 		ui.Row().Width(tools).Shrink(0).Gap(4).Center().Children(end)
 	}
 	heading := func(text string) func() {
-		return func() { ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk) }
+		return func() { ui.Text(tr(text)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk) }
 	}
 	sorting := func(text, by string) func() {
 		return func() {
@@ -565,7 +570,7 @@ func (r *valueRows) declare() {
 					icon = lucide.ArrowDown
 				}
 			}
-			button := ui.ButtonBase("Sort by " + text).Height(24).Gap(4).Items(ui.Center)
+			button := ui.ButtonBase(trf("Sort by %s", tr(text))).Height(24).Gap(4).Items(ui.Center)
 			button.Children(func() {
 				heading(text)()
 				ui.Icon(icon).Size(12, 12).Color(mutedInk)
@@ -596,7 +601,7 @@ func (r *valueRows) declare() {
 		if r.declareRow(listed, &entries[r.order[listed.Index]], line) {
 			under = listed.Index + 1
 		}
-	}).Label("Entries").FillWidth().Basis(0).Grow(1)
+	}).Label(tr("Entries")).FillWidth().Basis(0).Grow(1)
 	if r.under != under {
 		r.under = under
 		ui.Canvas().RequestFrame() // its buttons show now
@@ -661,7 +666,7 @@ func (r *valueRows) declareRow(listed ui.ListRow, item *valueItem, line func(fir
 			ui.Text("-").FontSize(12).Color(mutedInk)
 			return
 		}
-		text := "no expiry"
+		text := tr("no expiry")
 		if *item.TTL != noExpiry {
 			left := (&redisKey{TTL: *item.TTL, seen: v.seen}).left(time.Now())
 			text = firstText(ttlText(left), "expired")
@@ -724,13 +729,13 @@ func (r *valueRows) declareCopies(i int, item *valueItem, shown bool) {
 	}
 	ui.Menu(more, &open, func(menu *ui.MenuItems) {
 		menu.Align(ui.End)
-		if menu.Item("Copy field").Clicked() {
+		if menu.Item(tr("Copy field")).Clicked() {
 			copy(item.Field)
 		}
-		if menu.Item("Copy value").Clicked() {
+		if menu.Item(tr("Copy value")).Clicked() {
 			copy(item.Value)
 		}
-		if menu.Item("Copy field + value").Clicked() {
+		if menu.Item(tr("Copy field + value")).Clicked() {
 			copy(item.Field, item.Value)
 		}
 	})
@@ -747,7 +752,7 @@ func (r *valueRows) declareScoreEdit(i int, line func(first, second, value, expi
 	saved := false
 	field := func(value *string, label string) func() {
 		return func() {
-			if ui.TextField(value, label, "").FillWidth().Height(26).FontSize(12).Mono().Disabled(v.saving).Submitted() {
+			if ui.TextField(value, tr(label), "").FillWidth().Height(26).FontSize(12).Mono().Disabled(v.saving).Submitted() {
 				saved = true
 			}
 		}
@@ -802,40 +807,33 @@ func (r *valueRows) saveScore(done func(ok bool)) {
 // askDelete asks before an entry is taken out, and shows the command.
 func (r *valueRows) askDelete(item *valueItem) {
 	v := r.viewer
-	key, name := rawArgument(v.raw), ""
-	var lines []string
-	if place := redisPlaceOf(v.page.at); place.DB > 0 && !v.page.keys.cluster() {
-		lines = append(lines, fmt.Sprintf("SELECT %d", place.DB))
-	}
+	name := ""
 	var change map[string]any
 	details := ""
 	switch r.kind {
 	case "list":
-		const placeholder = `"__DELETED_PLACEHOLDER__"` // the core uses one of its own
-		lines = append(lines, fmt.Sprintf("LSET %s %d %s", key, item.Index, placeholder), fmt.Sprintf("LREM %s 1 %s", key, placeholder))
-		details = fmt.Sprintf("Redis list: %s\nIndex: %d", v.value.Display, item.Index)
+		details = trf("Redis list: %s\nIndex: %d", v.value.Display, item.Index)
 		change = map[string]any{"kind": "removeItem", "index": item.Index}
 	case "hash":
 		name, _ = blobText(item.Field)
-		lines = append(lines, "HDEL "+key+" "+redisArgument([]byte(name)))
-		details = fmt.Sprintf("Redis hash: %s\nField: %s", v.value.Display, name)
+		details = trf("Redis hash: %s\nField: %s", v.value.Display, name)
 		change = map[string]any{"kind": "removeField", "field": name}
 	default:
 		name, _ = blobText(item.Member)
-		command, kind := "SREM ", "removeMember"
+		kind := "removeMember"
 		if r.kind == "zset" {
-			command, kind = "ZREM ", "removeScored"
+			kind = "removeScored"
 		}
-		lines = append(lines, command+key+" "+redisArgument([]byte(name)))
-		details = fmt.Sprintf("Redis set: %s\nMember: %s", v.value.Display, name)
+		details = trf("Redis set: %s\nMember: %s", v.value.Display, name)
 		change = map[string]any{"kind": kind, "member": name}
 	}
 	raw := v.raw
-	v.page.workspace.redis.question.ask(redisQuestion{
-		message: redisDeleteMessage, details: details, action: "Confirm Delete", commands: strings.Join(lines, "\n"),
+	v.page.workspace.askRedis(v.page.at, fromRedisKeys, redisQuestion{
+		message: redisDeleteMessage, details: details, action: "Confirm Delete",
+		commands: v.page.selecting() + redisChangeCommands(raw, []map[string]any{change}),
 		proceed: func() {
 			if v.raw == raw && v.writable() {
-				v.change(nil, change)
+				v.write(raw, nil, []map[string]any{change}) // it is agreed to
 			}
 		},
 	})
@@ -872,7 +870,7 @@ func (d *fieldExpiry) declare(r *valueRows) {
 	}
 	cancelled, saved := false, false
 	mode := d.fields.mode
-	dismissed, closed := dialog{name: "Field expiration", title: "Expiration: " + onOneLine(firstPart(d.field)), width: 460}.declare(func() {
+	dismissed, closed := dialog{name: "Field expiration", title: trf("Expiration: %s", onOneLine(firstPart(d.field))), width: 460}.declare(func() {
 		ui.Column().FillWidth().Gap(12).PadY(8).Children(func() { saved = d.fields.declare(d.saving) })
 	}, func() {
 		ui.Spacer()

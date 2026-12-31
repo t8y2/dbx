@@ -52,6 +52,10 @@ func (e *sqlEditor) afterEdit(before editMark, event window.TextEvent) {
 		e.afterShellEdit(before, event)
 		return
 	}
+	if e.tab != nil && e.tab.speaksRedis() {
+		e.afterRedisEdit(before, event)
+		return
+	}
 	list := &e.completion
 	deleted := event.Kind == window.TextCommandEvent && event.Command == window.TextDeleteBackward
 	if event.Kind != window.TextInsert && !deleted || e.text() == before.text {
@@ -104,6 +108,10 @@ func (e *sqlEditor) opensCompletion(typed string) bool {
 func (e *sqlEditor) startCompletion() {
 	if e.shell() {
 		e.suggestShell(true, false)
+		return
+	}
+	if e.tab != nil && e.tab.speaksRedis() {
+		e.suggestRedis(true)
 		return
 	}
 	e.suggest(e.beforeEdit())
@@ -249,7 +257,7 @@ func (e *sqlEditor) declareCompletion() {
 	if !list.active {
 		return
 	}
-	if metadata := &e.tab.workspace.metadata; metadata.version != list.version && !e.shell() {
+	if metadata := &e.tab.workspace.metadata; metadata.version != list.version && !e.shell() && !e.tab.speaksRedis() {
 		// What was being read has arrived.
 		if context, ok := readContext(e.dialect, e.text(), e.caret()); ok {
 			e.fillCompletion(context)

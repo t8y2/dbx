@@ -221,7 +221,7 @@ func decodeView(data []byte, codec valueCodec) decodedView {
 	case codec.compressed():
 		text, err := decompress(data, codec)
 		if err != nil {
-			d.failure, d.limit = "Unable to decompress with the selected format", err == errDecompressed
+			d.failure, d.limit = tr("Unable to decompress with the selected format"), err == errDecompressed
 			if d.limit {
 				d.failure = err.Error()
 			}
@@ -246,7 +246,7 @@ func decodeView(data []byte, codec valueCodec) decodedView {
 			return d
 		}
 	}
-	d.failure = "Unable to decode with the selected codec; showing the original content"
+	d.failure = tr("Unable to decode with the selected codec; showing the original content")
 	return d
 }
 
@@ -273,6 +273,10 @@ type valueText struct {
 	input window.TextInput
 	read  sqlView
 	style components.CodeEditorStyle
+
+	find    findBar
+	focused bool // the text has the keyboard
+	refocus bool // it takes it in the next paint
 }
 
 func (t *valueText) prefs() *valuePrefs { return &t.workspace.panes.layout.RedisValues }
@@ -283,7 +287,8 @@ func (t *valueText) keepPrefs(change func(*valuePrefs)) {
 
 // show takes a value that was examined. Edits of the one before are gone.
 func (t *valueText) show(facts *valueFacts, writable, part, document bool) {
-	*t = valueText{workspace: t.workspace, facts: facts, writable: writable, part: part, document: document, codec: noCodec, format: facts.plain(), runs: t.runs + 1}
+	*t = valueText{workspace: t.workspace, facts: facts, writable: writable, part: part, document: document, codec: noCodec, format: facts.plain(), runs: t.runs + 1, find: t.find}
+	t.find.keys, t.find.replaceKeys = nil, nil
 	p := t.prefs()
 	switch {
 	case document:
@@ -463,7 +468,7 @@ func (t *valueText) shown() (text string, asJSON bool, notice string) {
 	switch {
 	case t.codec == noCodec:
 		if t.format == jsonFormat && t.facts.json == nil && t.facts.loose != "" {
-			return t.facts.loose, true, "Not standard JSON. Shown indented only and read-only here; switch to UTF-8 to edit."
+			return t.facts.loose, true, tr("Not standard JSON. Shown indented only and read-only here; switch to UTF-8 to edit.")
 		}
 		return t.facts.in(t.format), (t.format == jsonFormat || t.format == unicodeFormat) && t.facts.json != nil, ""
 	case t.decoded != nil && !t.decoded.ok && !(raw && t.codec.compressed()):
@@ -515,7 +520,7 @@ func (t *valueText) declareTools(inset float32) {
 			if label == "" {
 				ui.Spacer()
 			} else {
-				ui.Text(label).FontSize(12).Color(mutedInk).Shrink(0)
+				ui.Text(tr(label)).FontSize(12).Color(mutedInk).Shrink(0)
 			}
 			content()
 		})
@@ -524,11 +529,18 @@ func (t *valueText) declareTools(inset float32) {
 		ui.Scroll().Sideways().Basis(0).Grow(1).MinWidth(0).Height(24).Children(func() {
 			ui.Row().Gap(2).Children(func() {
 				for _, option := range all {
-					button := ui.ButtonBase(option.name).Height(24).PadX(8).Shrink(0).Center().Radius(5).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+					name := option.name // but for these two they are called so in every language
+					switch option.value {
+					case string(noCodec):
+						name = trIn("redis.codecNone", "None")
+					case string(jsonFormat):
+						name = tr("JSON view")
+					}
+					button := ui.ButtonBase(name).Height(24).PadX(8).Shrink(0).Center().Radius(5).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 					if option.value == current {
 						button.Background(paper).Shadow(gfx.ShadowSM).Border(1, hairline)
 					}
-					button.Children(func() { ui.Text(option.name).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
+					button.Children(func() { ui.Text(name).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
 					if enabled(button, on(option.value)).Clicked() && option.value != current {
 						ui.After(func() { use(option.value) })
 					}
@@ -539,7 +551,7 @@ func (t *valueText) declareTools(inset float32) {
 	wrap := func() {
 		ui.Row().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
 			ui.Icon(EditorWrapText).Size(14, 14).Color(mutedInk)
-			ui.Text("Word wrap").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Word wrap")).FontSize(12).Color(mutedInk)
 			on := !p.NoWrap
 			if settingSwitch("Word wrap", &on, 24, 14).Changed() {
 				ui.After(func() { t.keepPrefs(func(p *valuePrefs) { p.NoWrap = !on }) })
@@ -568,11 +580,11 @@ func (t *valueText) declareTools(inset float32) {
 	row("Decode", func() {
 		choices(valueCodecs, string(t.codec), func(value string) bool { return !t.part || value == string(noCodec) }, func(value string) { t.useCodec(valueCodec(value)) })
 		if t.facts.label != "" {
-			ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Shrink(0).Children(func() { badgeText(t.facts.label) })
+			ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Shrink(0).Children(func() { badgeText(tr(t.facts.label)) })
 		}
 		if isGzip(t.facts.data) && t.codec == noCodec && !t.part {
-			badge := ui.ButtonBase("Gzip compressed — click to view decompressed content").Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(muted)).
-				Tooltip("Gzip compressed — click to view decompressed content")
+			badge := ui.ButtonBase(tr("Gzip compressed — click to view decompressed content")).Size(20, 20).Shrink(0).Radius(4).Center().Hover(ui.Look{}.Background(muted)).
+				Tooltip(tr("Gzip compressed — click to view decompressed content"))
 			badge.Children(func() { ui.Icon(lucide.FileArchive).Size(14, 14).Color(mutedInk) })
 			if badge.Clicked() {
 				ui.After(func() { t.useCodec(gzipCodec) })
@@ -593,14 +605,14 @@ func (t *valueText) declare(size float32, save func()) {
 	if t.codec != noCodec && t.decoded == nil {
 		ui.Row().FillWidth().Basis(0).Grow(1).Gap(8).Center().Children(func() {
 			ui.Spinner().Size(16, 16)
-			ui.Text("Decompressing…").FontSize(14).Color(mutedInk)
+			ui.Text(tr("Decompressing…")).FontSize(14).Color(mutedInk)
 		})
 		return
 	}
 	t.style = codeStyle
 	t.style.ScrollPastEnd, t.style.GutterBorder, t.style.CurrentLine, t.style.Background = false, ui.Color{}, ui.Color{}, paper
 	wrap := !t.prefs().NoWrap
-	pane := ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).PadY(8)
+	pane := func() ui.Box { return ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).PadY(8) }
 	if t.editable() {
 		if t.made != "edit" {
 			t.edit()
@@ -609,20 +621,27 @@ func (t *valueText) declare(size float32, save func()) {
 		snapshot := &t.view.Snapshot
 		snapshot.FontSize, snapshot.Wrap, snapshot.CaretColor = size, wrap, caretInk
 		t.dress(snapshot, t.asJSON)
-		pane.Children(func() {
-			if codeeditor.View("Value", &t.view).Fill().Shortcut(ui.Primary, "s") && save != nil {
+		t.declareFind()
+		pane().Children(func() {
+			box := codeeditor.View("Value", &t.view).Fill()
+			if box.Shortcut(ui.Primary, "s") && save != nil {
 				ui.After(save)
 			}
+			t.keyboard(box)
 		})
 		return
 	}
 	text, asJSON, notice := t.shown()
-	pane.Children(func() {
+	if t.read.document == nil || t.read.sql != text {
+		t.read.fill(text) // before it is searched
+	}
+	t.declareFind()
+	pane().Children(func() {
 		box := t.read.show("Value", text, components.CodeEditorSnapshot{TabWidth: 2, Style: &t.style, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown})
 		snapshot := &t.read.view.Snapshot
 		snapshot.FontSize, snapshot.Wrap = size, wrap
 		t.dress(snapshot, asJSON)
-		box.Fill()
+		t.keyboard(box.Fill())
 	})
 	if notice == "" {
 		return
@@ -636,6 +655,18 @@ func (t *valueText) declare(size float32, save func()) {
 			})
 		}
 	})
+}
+
+// keyboard follows whether the text has the keyboard, and what it finds with that.
+func (t *valueText) keyboard(box ui.Box) {
+	t.focused = box.State().Focused
+	if box.Shortcut(ui.Primary, "f") {
+		t.openFind()
+	}
+	if t.refocus {
+		t.refocus = false
+		box.RequestFocus()
+	}
 }
 
 // dress gives JSON its colors, the numbers of its lines and the marks to fold it.

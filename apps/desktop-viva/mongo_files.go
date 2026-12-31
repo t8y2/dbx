@@ -55,7 +55,7 @@ func (w *workspace) exportDocuments(request mongoExport, format mongoExportForma
 		Read  int `json:"documentsRead"`
 		Total int `json:"totalDocuments"`
 	}) {
-		task.counts = grouped(progress.Read) + " documents"
+		task.counts = trf("%s documents", grouped(progress.Read))
 		if progress.Total > 0 {
 			task.share = float32(progress.Read) / float32(progress.Total)
 			task.counts = grouped(progress.Read) + " / " + grouped(progress.Total)
@@ -65,9 +65,9 @@ func (w *workspace) exportDocuments(request mongoExport, format mongoExportForma
 		case taskDone:
 			w.tasks.say(w, "Exported", path)
 		case taskFailed:
-			w.toaster.Show("Export failed: "+task.failure, "", ui.ToastError)
+			w.toaster.Show(trf("Export failed: %s", task.failure), "", ui.ToastError)
 		case taskCancelled:
-			task.detail = func() { smallText("No file was written.") }
+			task.detail = func() { smallText(tr("No file was written.")) }
 		}
 	})
 }
@@ -218,13 +218,13 @@ func (d *mongoImport) start(w *workspace) {
 	}{object.target, "", object.Name, d.path, d.format, d.options, d.batchSize()}
 	w.gate.ask(w, object.target, "MongoDB import", about, func() {
 		d.step, d.progress = mongoRunStep, mongoImportProgress{Phase: "preparing"}
-		task := &backgroundTask{icon: lucide.FileUp, title: "Import: " + object.Name}
+		task := &backgroundTask{icon: lucide.FileUp, title: trf("Import: %s", object.Name)}
 		d.task = task
 		runTask(w, task, "mongo.import", request, func(progress mongoImportProgress) {
 			if d.task == task {
 				d.progress = progress
 			}
-			task.counts = grouped(progress.Inserted) + " documents"
+			task.counts = trf("%s documents", grouped(progress.Inserted))
 			if progress.Total > 0 {
 				task.share = float32(progress.Read) / float32(progress.Total)
 			}
@@ -233,7 +233,7 @@ func (d *mongoImport) start(w *workspace) {
 			if task.state != taskDone {
 				return
 			}
-			w.toast(fmt.Sprintf("Imported %d documents", d.progress.Inserted))
+			w.toast(trf("Imported %d documents", d.progress.Inserted))
 			if d.task == task && d.progress.Failed == 0 {
 				d.open = false
 			}
@@ -255,11 +255,9 @@ func (w *workspace) documentsChanged(at target, collection string) {
 
 var mongoImportTypes = []string{"string", "boolean", "integer", "decimal", "date", "objectId", "object", "array", "mixed"}
 
-func mongoTypeName(kind string) string {
-	if kind == "objectId" {
-		return "ObjectId"
-	}
-	return strings.ToUpper(kind[:1]) + kind[1:]
+var mongoTypeNames = map[string]string{
+	"string": "String", "boolean": "Boolean", "integer": "Integer", "decimal": "Decimal", "date": "Date", "objectId": "ObjectId",
+	"object": "Object", "array": "Array", "mixed": "Mixed",
 }
 
 var mongoImportFormatNames = map[string]string{"csv": "CSV", "json": "JSON", "ndjson": "NDJSON", "bson": "BSON dump"}
@@ -277,7 +275,7 @@ func (d *mongoImport) declare(w *workspace) {
 	_, closed := workDialog{title: "Import data", icon: lucide.FileUp, width: 980, busy: running, page: int(d.step), compact: true}.declare(func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Row().Basis(0).Grow(1).Height(40).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Children(func() {
-				smallText("Target collection").Shrink(0)
+				smallText(tr("Target collection")).Shrink(0)
 				ui.Text(d.object.Database + "." + d.object.Name).FontSize(14).Weight(gfx.WeightMedium).Ellipsis()
 			})
 			label := "Select File"
@@ -294,10 +292,10 @@ func (d *mongoImport) declare(w *workspace) {
 		case mongoConfirmStep:
 			ui.Column().FillWidth().Gap(8).Children(func() {
 				for _, line := range []string{
-					"Documents will be appended. Existing documents are not truncated or upserted.", fmt.Sprintf("Batch size: %d", d.batchSize()),
+					"Documents will be appended. Existing documents are not truncated or upserted.", trf("Batch size: %d", d.batchSize()),
 					"Duplicate _id values stop the import. Already committed batches are not rolled back.",
 				} {
-					ui.Wrap(line).FontSize(14).LineHeight(20).FillWidth()
+					ui.Wrap(tr(line)).FontSize(14).LineHeight(20).FillWidth()
 				}
 			})
 		default:
@@ -342,23 +340,23 @@ func (d *mongoImport) declareSource() {
 	panel().Gap(12).Children(func() {
 		ui.Row().FillWidth().Gap(12).Children(func() {
 			option("Source format", func() ui.Box {
-				return ui.Select(&d.format, []string{"csv", "json", "ndjson", "bson"}, func(f string) string { return mongoImportFormatNames[f] }).Label("Source format")
+				return ui.Select(&d.format, []string{"csv", "json", "ndjson", "bson"}, func(f string) string { return tr(mongoImportFormatNames[f]) }).Label(tr("Source format"))
 			})
 			if d.format != "bson" {
 				option("Encoding", func() ui.Box {
-					return ui.Select(&o.Encoding, []string{"auto", "utf8", "gbk", "windows1252", "utf16Le", "utf16Be"}, func(e string) string { return encodingNames[e] }).Label("Encoding")
+					return ui.Select(&o.Encoding, []string{"auto", "utf8", "gbk", "windows1252", "utf16Le", "utf16Be"}, func(e string) string { return tr(encodingNames[e]) }).Label(tr("Encoding"))
 				})
 				option("Type mode", func() ui.Box {
-					return ui.Select(&o.TypeMode, []string{"string", "auto", "extendedJson"}, func(m string) string { return typeModeNames[m] }).Label("Type mode")
+					return ui.Select(&o.TypeMode, []string{"string", "auto", "extendedJson"}, func(m string) string { return tr(typeModeNames[m]) }).Label(tr("Type mode"))
 				})
 			}
 		})
 		ui.Row().FillWidth().Gap(12).Children(func() {
 			if d.format == "csv" {
-				option("Delimiter", func() ui.Box { return ui.TextField(&o.Delimiter, "Delimiter", "").Mono() })
+				option("Delimiter", func() ui.Box { return ui.TextField(&o.Delimiter, tr("Delimiter"), "").Mono() })
 			}
-			option("Batch size", func() ui.Box { return ui.TextField(&d.batch, "Batch size", "") })
-			titled("Source file", func() { shownValue(cmp.Or(name, "No file selected")) }).Basis(0).Grow(1)
+			option("Batch size", func() ui.Box { return ui.TextField(&d.batch, tr("Batch size"), "") })
+			titled("Source file", func() { shownValue(cmp.Or(name, tr("No file selected"))) }).Basis(0).Grow(1)
 		})
 	})
 	if !slices.Equal(before, []any{d.format, o.Header, o.TypeMode}) {
@@ -385,13 +383,13 @@ func (d *mongoImport) declareSource() {
 	case d.preview != nil:
 		d.declarePreview()
 	case d.loading:
-		smallText("Refreshing preview…")
+		smallText(tr("Refreshing preview…"))
 	}
 }
 
 func (d *mongoImport) declarePreview() {
 	preview := d.preview
-	smallText(fmt.Sprintf("%d documents estimated", preview.Estimated))
+	smallText(trf("%d documents estimated", preview.Estimated))
 	width := max(170, (938-44)/float32(max(len(preview.Columns), 1))) // few of them share the room
 	typed := d.format == "csv" && d.options.TypeMode != "extendedJson"
 	ui.Scroll().FillWidth().MaxHeight(224).Radius(6).Border(1, hairline).Sideways().Children(func() {
@@ -416,7 +414,7 @@ func (d *mongoImport) declarePreview() {
 				switch {
 				case typed:
 					chosen := kind
-					ui.Select(&chosen, mongoImportTypes, mongoTypeName).Label("Type for " + column.Name).FillWidth().Height(26).FontSize(11)
+					ui.Select(&chosen, mongoImportTypes, func(kind string) string { return tr(mongoTypeNames[kind]) }).Label(trf("Type for %s", column.Name)).FillWidth().Height(26).FontSize(11)
 					if chosen != kind {
 						types := map[string]string{column.Name: chosen}
 						for name, kind := range d.options.ColumnTypes {
@@ -467,7 +465,7 @@ func (d *mongoImport) declareRun() {
 		state = "Import failed"
 	}
 	ui.Column().FillWidth().Gap(8).Children(func() {
-		ui.Text(state).FontSize(14).Weight(gfx.WeightMedium)
+		ui.Text(tr(state)).FontSize(14).Weight(gfx.WeightMedium)
 		for _, line := range []struct {
 			name  string
 			count int

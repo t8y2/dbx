@@ -17,10 +17,11 @@ var redisDatabaseInk = gfx.RGB(255, 100, 103) // red-400
 
 // redisLabel is a database as the tree and its tab name it.
 func redisLabel(database string, aliases map[string]string) string {
+	label := "db" + database
 	if alias := strings.TrimSpace(aliases[database]); alias != "" {
-		return "db" + database + " · " + alias
+		label += " · " + alias
 	}
-	return "db" + database
+	return label
 }
 
 // redisNodes are the databases of a connection, which labelRedis gives their aliases.
@@ -103,18 +104,32 @@ func (s *sidebar) declareRedisMenu(row ui.Box, n *treeNode) {
 		}
 		menu.RowHeight(24)
 		menu.FontSize(13)
-		if menu.Item("Browse Keys").Icon(lucide.KeyRound).Clicked() {
+		if menu.Item(tr("Browse Keys")).Icon(lucide.KeyRound).Clicked() {
 			ui.After(func() { w.openRedis(n.at) })
 		}
-		if menu.Item("Refresh").Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
+		if menu.Item(tr("Refresh")).Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
 			ui.After(func() { s.refresh(n) })
 		}
+		if menu.Item(tr("New Query")).Icon(lucide.FilePlus2).Clicked() {
+			ui.After(func() { s.newQuery(n) })
+		}
+		if connection := w.connection(n.at.ConnectionID); connection != nil {
+			label, database := "Set as Default Database", n.at.Database
+			if connection.Database == database {
+				label, database = "Clear Default Database", ""
+			}
+			if menu.Item(tr(label)).Icon(lucide.Database).Clicked() {
+				ui.After(func() {
+					w.saveRedisLook(n.at.ConnectionID, map[string]any{"database": database}, func(err error) { w.report(err) })
+				})
+			}
+		}
 		menu.Separator()
-		if menu.Item("Set Database Alias").Icon(lucide.Pencil).Clicked() {
+		if menu.Item(tr("Set Database Alias")).Icon(lucide.Pencil).Clicked() {
 			ui.After(func() { w.redis.alias.begin(w, n.at) })
 		}
 		menu.Separator()
-		if menu.Item("Clear current DB").Icon(lucide.Eraser).Destructive().Clicked() {
+		if menu.Item(tr("Clear current DB")).Icon(lucide.Eraser).Destructive().Clicked() {
 			ui.After(func() { w.askFlushRedis(n.at) })
 		}
 	})
@@ -125,9 +140,9 @@ func (w *workspace) askFlushRedis(at target) {
 	if connection := w.connection(at.ConnectionID); connection != nil && connection.redisLook().Mode == clusterRedis {
 		commands = "FLUSHDB" // a cluster has no SELECT
 	}
-	w.redis.question.ask(redisQuestion{
+	w.askRedis(at, fromSidebar, redisQuestion{
 		title: "Clear current DB", message: "This will delete every key in the current Redis database and cannot be undone. Continue?",
-		details: fmt.Sprintf("Target: Redis db%s\nScope: all keys in the current DB", at.Database), commands: commands, action: "Clear DB",
+		details: trf("Target: Redis db%s\nScope: all keys in the current DB", at.Database), commands: commands, action: "Clear DB",
 		proceed: func() {
 			place := redisPlaceOf(at)
 			w.background.run(func() func() {
@@ -139,7 +154,7 @@ func (w *workspace) askFlushRedis(at target) {
 					}
 					w.sidebar.redisCount(place, new(uint64), 0)
 					w.redisFlushed(at)
-					w.toast(fmt.Sprintf("Redis db%d cleared", place.DB))
+					w.toast(trf("Redis db%d cleared", place.DB))
 				}
 			})
 		},
@@ -170,10 +185,10 @@ func (d *aliasDialog) save(w *workspace, name string) {
 		aliases = map[string]string{}
 	}
 	at, name := d.at, strings.TrimSpace(name)
-	message := fmt.Sprintf("Alias for db%s set to %s", at.Database, name)
+	message := trf("Alias for db%s set to %s", at.Database, name)
 	if aliases[at.Database] = name; name == "" {
 		delete(aliases, at.Database)
-		message = fmt.Sprintf("Alias for db%s cleared", at.Database)
+		message = trf("Alias for db%s cleared", at.Database)
 	}
 	d.saving = true
 	w.saveRedisLook(at.ConnectionID, map[string]any{"redis_database_aliases": aliases}, func(err error) {
@@ -194,11 +209,11 @@ func (d *aliasDialog) declare(w *workspace) {
 		return
 	}
 	cancelled, cleared, saved := false, false, false
-	dismissed, closed := dialog{title: "Alias for db" + d.at.Database, width: 420, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: trf("Alias for db%s", d.at.Database), width: 420, fills: true}.declare(func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
-			field := ui.TextField(&d.name, "Alias", "e.g. orders, cache, development").FillWidth().AutoFocus()
+			field := ui.TextField(&d.name, tr("Alias"), tr("e.g. orders, cache, development")).FillWidth().AutoFocus()
 			saved = field.Submitted()
-			hint("The alias is for display and search only. Redis commands continue to use the numeric database index.")
+			hint(tr("The alias is for display and search only. Redis commands continue to use the numeric database index."))
 		})
 	}, func() {
 		ui.Spacer()

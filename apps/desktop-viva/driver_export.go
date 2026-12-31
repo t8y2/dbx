@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"path/filepath"
 
 	"github.com/vivaui/viva/app"
@@ -187,7 +186,7 @@ func (w *workspace) declareDriverExport() {
 	}, func() {
 		ui.Spacer()
 		cancel = enabled(textButton("Cancel", outlineButton, nil), !busy).Clicked()
-		label := fmt.Sprintf("Export %d driver(s)", len(e.chosen))
+		label := trf("Export %d driver(s)", len(e.chosen))
 		if busy {
 			label = "Exporting..."
 		}

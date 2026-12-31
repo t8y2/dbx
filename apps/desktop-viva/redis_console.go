@@ -126,14 +126,7 @@ func (c *redisConsole) learn() {
 	c.learning = true
 	w, at := c.page.workspace, redisPlace{redisPlaceOf(c.page.at).ConnectionID, c.db}
 	w.background.run(func() func() {
-		all := map[string]*commandDoc{}
-		if value, err := w.core.runRedis(at, "COMMAND DOCS", false, false); err == nil {
-			readDocs(value, all)
-		}
-		if value, err := w.core.runRedis(at, "COMMAND", false, false); err == nil {
-			readCatalog(value, all)
-		}
-		docs := newCommandDocs(all) // without any, nothing is guessed
+		docs, _ := w.core.redisCommands(at) // without any, nothing is guessed
 		return func() { c.docs, c.learning, c.typed = docs, false, "\x00" }
 	})
 }
@@ -360,10 +353,7 @@ func (c *redisConsole) run(command string) {
 	}
 	c.running = true
 	w.background.run(func() func() {
-		var kind struct {
-			Name   string        `json:"name"`
-			Safety commandSafety `json:"safety"`
-		}
+		var kind redisCommandKind
 		err := w.core.call("redis.classify", command, &kind)
 		return func() {
 			c.running = false
@@ -371,30 +361,30 @@ func (c *redisConsole) run(command string) {
 				c.say(&consoleEntry{command: command, output: err.Error(), failed: true})
 				return
 			}
-			c.decide(command, kind.Name, kind.Safety)
+			c.decide(command, kind)
 		}
 	})
 }
 
-func (c *redisConsole) decide(command, name string, safety commandSafety) {
-	w := c.page.workspace
-	connection := w.connection(c.page.at.ConnectionID)
-	production := false
-	if connection != nil {
-		production, _ = connection.production(strconv.Itoa(c.db))
-	}
+// redisCommandKind is how the core classifies a command.
+type redisCommandKind struct {
+	Name   string        `json:"name"`
+	Safety commandSafety `json:"safety"`
+	Shown  string        `json:"shown"` // the command without a password in it
+}
+
+func (c *redisConsole) decide(command string, kind redisCommandKind) {
+	w, safety := c.page.workspace, kind.Safety
+	at := target{ConnectionID: c.page.at.ConnectionID, Database: strconv.Itoa(c.db)}
 	switch {
 	case safety == blockedCommand && c.guarded():
-		c.say(&consoleEntry{command: command, output: fmt.Sprintf("Command %s is blocked for safety. Disable the shield icon in the toolbar to allow.", name), failed: true})
+		c.say(&consoleEntry{command: command, output: fmt.Sprintf("Command %s is blocked for safety. Disable the shield icon in the toolbar to allow.", kind.Name), failed: true})
 	case safety != safeCommand && c.page.readOnly():
 		c.send(command, safety) // the core tells why it does not
-	case safety != safeCommand && production:
-		w.redis.question.ask(redisQuestion{
-			title: "Confirm production write", message: "This operation changes a production database and requires explicit confirmation.",
-			commands: command, action: "Execute in production", proceed: func() { c.send(command, safety) },
-		})
+	case safety != safeCommand && w.redisProduction(at):
+		w.guardRedis(at, fromRedisConsole, kind.Shown, func() { c.send(command, safety) }, nil)
 	case safety == confirmCommand && c.guarded():
-		w.redis.question.ask(redisQuestion{message: redisCommandMessage, commands: command, action: "Execute", proceed: func() { c.send(command, safety) }})
+		w.redis.question.ask(redisQuestion{message: redisCommandMessage, commands: kind.Shown, action: "Execute", proceed: func() { c.send(command, safety) }})
 	default:
 		c.send(command, safety)
 	}
@@ -525,22 +515,10 @@ func (c *redisConsole) highlight(_ string, i int, line string, runs []components
 
 // declareTools are the buttons at the end of the bar above the console.
 func (c *redisConsole) declareTools() {
-	const label = "Block dangerous Redis commands"
-	guard := ui.ButtonBase(label).Size(24, 24).Shrink(0).Radius(6).Center().Focus(focusLook()).Tooltip(label)
-	tint := mutedInk.WithAlpha(mutedInk.Alpha * 0.5)
-	if c.guarded() {
-		guard.Background(consolePrompt.WithAlpha(0.15))
-		tint = consolePrompt
-	} else {
-		guard.Hover(ui.Look{}.Background(muted))
-	}
-	guard.Children(func() { ui.Icon(lucide.Shield).Size(14, 14).Color(tint) })
-	if guard.Clicked() {
+	if c.page.workspace.declareRedisGuard() {
 		c.focus = true
-		on := !c.guarded()
-		c.page.workspace.keepPreferences(func(p *preferences) { p.BlockRedis = on })
 	}
-	if toolIcon("Clear command history", lucide.Trash2, ink).Clicked() {
+	if toolIcon(tr("Clear command history"), lucide.Trash2, ink).Clicked() {
 		ui.After(c.clear)
 	}
 }
@@ -574,7 +552,7 @@ func (c *redisConsole) declareInput() {
 		ui.Text(c.prompt()).FontSize(13).Mono().Color(consolePrompt).Shrink(0)
 		box := ui.Row().Basis(0).Grow(1).MinWidth(0).Items(ui.Center)
 		box.Children(func() {
-			field := ui.TextFieldBase(&c.field, "Redis command", "Redis command, e.g. GET user:1").Basis(0).Grow(1).MinWidth(0).Height(20).FontSize(13).Mono().PlaceholderColor(mutedInk).OnKey(c.key)
+			field := ui.TextFieldBase(&c.field, tr("Redis command"), tr("Redis command, e.g. GET user:1")).Basis(0).Grow(1).MinWidth(0).Height(20).FontSize(13).Mono().PlaceholderColor(mutedInk).OnKey(c.key)
 			if c.running && c.stop == nil {
 				field.Opacity(0.5)
 			}
@@ -639,7 +617,7 @@ func (c *redisConsole) declareCompletions(anchor ui.Box) {
 			if element.Clicked() {
 				accepted = listed.Index
 			}
-		}).Label("Redis command completions").FillWidth().Height(min(height, 240))
+		}).Label(tr("Redis command completions")).FillWidth().Height(min(height, 240))
 	})
 	switch {
 	case accepted >= 0:

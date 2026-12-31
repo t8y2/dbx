@@ -165,9 +165,9 @@ func (p *bucketPage) declare() {
 	for _, file := range p.rows {
 		bytes += file.Length
 	}
-	about := fmt.Sprintf("%d files / %s", len(p.rows), gridFSSize(bytes))
+	about := trf("%d files / %s", len(p.rows), gridFSSize(bytes))
 	if len(p.checked) > 0 {
-		about += fmt.Sprintf(" / %d selected", len(p.checked))
+		about += trf(" / %d selected", len(p.checked))
 	}
 	if ui.Shortcut(0, "f5") {
 		p.load()
@@ -207,7 +207,7 @@ func (p *bucketPage) declarePaging() {
 		if !slices.Contains(sizes, size) {
 			sizes = append([]int{size}, sizes...)
 		}
-		ui.Select(&size, sizes, func(size int) string { return fmt.Sprintf("%d rows", size) }).Label("Rows per page").Width(106).Height(28).FontSize(12)
+		ui.Select(&size, sizes, func(size int) string { return trf("%d rows", size) }).Label(tr("Rows per page")).Width(106).Height(28).FontSize(12)
 		if size != prefs.PageSize {
 			p.workspace.keepPreferences(func(prefs *preferences) { prefs.PageSize = size })
 			p.page = 0
@@ -252,7 +252,7 @@ func (p *bucketPage) declareRows() {
 		ui.Column().FillHeight().MinWidth(least).Grow(1).Children(func() {
 			column := p.declareStoredHeader(fileColumns, func() {
 				all := len(p.checked) == len(p.rows)
-				if check(&all, "Select all files") {
+				if check(&all, tr("Select all files")) {
 					clear(p.checked)
 					for _, file := range p.rows {
 						if all {
@@ -274,7 +274,7 @@ func (p *bucketPage) declareRows() {
 					storedLook(row, p.selected == file.ID, p.checked[file.ID])
 					row.Children(func() {
 						on := p.checked[file.ID]
-						if check(&on, "Select "+file.title()) {
+						if check(&on, trf("Select %s", file.title())) {
 							if delete(p.checked, file.ID); on {
 								p.checked[file.ID] = true
 							}
@@ -313,7 +313,7 @@ func (p *bucketPage) declareFile(file *storedFile) {
 func (p *bucketPage) declareFacts() {
 	file := p.chosen()
 	if file == nil {
-		ui.Wrap("Select a GridFS file to inspect or manage it.").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		ui.Wrap(tr("Select a GridFS file to inspect or manage it.")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 		return
 	}
 	facts := [][2]string{{"Size", gridFSSize(file.Length)}, {"Chunk Size", gridFSSize(file.Chunk)}, {"Upload Date", file.uploaded()}, {"Content Type", cmp.Or(file.Type, "-")}}
@@ -325,7 +325,7 @@ func (p *bucketPage) declareFacts() {
 		return
 	}
 	metadata, _ := indented(string(file.Metadata)) // which the core has read
-	ui.Text("Metadata").FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(16)
+	ui.Text(tr("Metadata")).FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(16)
 	ui.Scroll().FillWidth().MaxHeight(176).MarginTop(4).PadX(12).PadY(8).Radius(4).Background(muted).Children(func() {
 		ui.Wrap(metadata).FontSize(12).LineHeight(16).Mono().FillWidth()
 	})
@@ -347,7 +347,7 @@ func (p *bucketPage) upload() {
 		Type   string `json:"contentType"`
 	}{p.at, p.bucket, path, kind}
 	name := filepath.Base(path)
-	task := &backgroundTask{icon: lucide.FileUp, title: "Upload File: " + name}
+	task := &backgroundTask{icon: lucide.FileUp, title: trf("Upload File: %s", name)}
 	p.uploading = true
 	runTask(w, task, "mongo.uploadFile", request, func(stored struct {
 		ID string `json:"id"`
@@ -359,7 +359,7 @@ func (p *bucketPage) upload() {
 		case taskDone:
 			p.selected = id
 			p.load()
-			w.toast(fmt.Sprintf("Uploaded %s.", name))
+			w.toast(trf("Uploaded %s.", name))
 		case taskFailed:
 			w.toaster.Show(task.failure, "", ui.ToastError)
 		}
@@ -400,7 +400,7 @@ func (p *bucketPage) download(files []storedFile) {
 		Done  int `json:"done"`
 		Total int `json:"total"`
 	}) {
-		task.counts = fmt.Sprintf("%d / %d files", progress.Done, progress.Total)
+		task.counts = trf("%d / %d files", progress.Done, progress.Total)
 		task.share = float32(progress.Done) / float32(progress.Total)
 	}, func() {
 		p.downloading = false
@@ -436,7 +436,7 @@ func (p *bucketPage) remove(file storedFile) {
 					p.selected = ""
 					delete(p.checked, file.ID)
 					p.load()
-					w.toast(fmt.Sprintf("Deleted %s.", file.title()))
+					w.toast(trf("Deleted %s.", file.title()))
 				}
 			})
 		},

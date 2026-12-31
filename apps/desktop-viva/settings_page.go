@@ -371,6 +371,10 @@ func (w *workspace) declareAppearanceSettings() {
 		}
 	})
 	ui.Column().Gap(8).Children(func() {
+		settingLabel("Main window title (leave blank for DBX)")
+		ui.TextField(&w.settings.draft.WindowTitle, tr("Main window title (leave blank for DBX)"), tr("DBX")).Width(320).Height(32).FontSize(14)
+	})
+	ui.Column().Gap(8).Children(func() {
 		settingLabel("Theme")
 		ui.Row().Gap(8).Children(func() {
 			for _, choice := range []struct {

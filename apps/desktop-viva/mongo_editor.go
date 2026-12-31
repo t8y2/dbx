@@ -75,6 +75,8 @@ func plainRows(cells [][]mongoCell) [][]value {
 // describe finds out about the table a result reads.
 func (r *statementResult) describe(core *coreSession) (resultSource, error) {
 	switch {
+	case r.grid.databaseType == "redis":
+		return resultSource{}, nil // no table is behind it
 	case r.Cells == nil:
 		return core.describe(r.at, r.SQL)
 	case r.Documents == nil:
@@ -141,18 +143,18 @@ func (e *sqlEditor) translate(sql string, proceed func(commands string)) {
 // declareLanguage chooses between the shell and SQL.
 func (e *sqlEditor) declareLanguage() {
 	shell := &e.tab.mongo
-	ui.Row().Height(24).Shrink(0).PadX(2).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Label("MongoDB query language").Children(func() {
+	ui.Row().Height(24).Shrink(0).PadX(2).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Label(tr("MongoDB query language")).Children(func() {
 		for _, choice := range []struct {
 			label string
 			sql   bool
 		}{{"Shell", false}, {"SQL", true}} {
-			button := ui.ButtonBase(choice.label).Height(20).PadX(6).Radius(4).Center()
+			button := ui.ButtonBase(tr(choice.label)).Height(20).PadX(6).Radius(4).Center()
 			color := mutedInk
 			if shell.sql == choice.sql {
 				button.Background(paper)
 				color = ink
 			}
-			button.Children(func() { ui.Text(choice.label).FontSize(11).Weight(gfx.WeightMedium).Color(color) })
+			button.Children(func() { ui.Text(tr(choice.label)).FontSize(11).Weight(gfx.WeightMedium).Color(color) })
 			if button.Clicked() && shell.sql != choice.sql {
 				shell.sql, e.script, e.outcome = choice.sql, script{}, outcome{}
 				e.closeCompletion()
@@ -163,7 +165,7 @@ func (e *sqlEditor) declareLanguage() {
 	})
 	if shell.sql && shell.generated != "" && (toolButton{icon: &lucide.Copy, label: "Copy generated shell", tip: "Copy generated shell", color: mutedInk, hover: muted}).clicked() {
 		if err := ui.SetClipboardText(shell.generated); err == nil {
-			e.tab.workspace.toaster.Show("Mongo shell command copied", "", ui.ToastDefault)
+			e.tab.workspace.toaster.Show(tr("Mongo shell command copied"), "", ui.ToastDefault)
 		}
 	}
 }

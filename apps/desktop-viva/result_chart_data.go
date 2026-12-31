@@ -201,7 +201,7 @@ func (c chartChoice) plotted(result *queryResult) (plot.Spec, chartProblem) {
 		return spec, nothingChosen
 	}
 	if c.named {
-		line := plot.Series{Name: "Value"}
+		line := plot.Series{Name: tr("Value")}
 		for i, column := range slices.Sorted(slices.Values(c.ys)) {
 			spec.Categories = append(spec.Categories, chartLabel(columns, column))
 			line.Points = append(line.Points, plot.Point{X: float64(i), Y: chartNumber(rows[0][column])})

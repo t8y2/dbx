@@ -70,8 +70,11 @@ type exportRequest struct {
 	BigintAsText bool      `json:"bigintAsText"`
 	IncludeSQL   bool      `json:"includeSql"`
 
-	InsertMode string         `json:"insertMode"`
-	Selected   []insertColumn `json:"selectedColumns"`
+	InsertMode   string         `json:"insertMode"`
+	InsertSchema string         `json:"insertSchema,omitempty"`
+	Selected     []insertColumn `json:"selectedColumns"`
+
+	into *insertTarget // that the user gave, in place of the table of the result
 }
 
 // insertColumn is a column of a result that INSERT statements are to have.
@@ -234,8 +237,11 @@ func (job exportJob) request(path string, request exportRequest) exportRequest {
 	request.target, request.Path, request.Format, request.SQL = r.at, path, job.format.id, r.SQL
 	request.IncludeSQL = job.format.withSQL
 	request.Sheet, request.Table = job.label, "Query Result"
-	if source := r.grid.set.source; source != nil {
-		request.Table = source.Name
+	if target := request.into; target != nil {
+		request.InsertSchema, request.Table = target.schema, target.table
+	} else if source := r.grid.set.source; source != nil {
+		target := insertTargetOf(source)
+		request.InsertSchema, request.Table = target.schema, target.table
 	} else if job.format.id == "sql" {
 		request.Table = job.label
 	}

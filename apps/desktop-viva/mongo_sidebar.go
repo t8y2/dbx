@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -53,7 +52,7 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 		menu.RowHeight(24)
 		menu.FontSize(13)
 		item := func(name string, icon gfx.Icon, act func()) ui.MenuItem {
-			item := menu.Item(name).Icon(icon)
+			item := menu.Item(tr(name)).Icon(icon)
 			if item.Clicked() {
 				ui.After(act)
 			}
@@ -92,11 +91,11 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			if n.object.TableType != "VIEW" {
 				item("Import Data", lucide.Download, func() { w.importDocuments(n.request()) })
 			}
-			menu.Sub("Export Data", func(formats *ui.MenuItems) {
+			menu.Sub(tr("Export Data"), func(formats *ui.MenuItems) {
 				formats.RowHeight(24)
 				formats.FontSize(13)
 				for _, format := range mongoExportFormats {
-					if formats.Item(format.label).Clicked() {
+					if formats.Item(tr(format.label)).Clicked() {
 						ui.After(func() { w.exportDocuments(mongoExport{target: n.at, Collection: n.object.Name}, format) })
 					}
 				}
@@ -104,13 +103,13 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			refresh()
 			if writes {
 				menu.Separator()
-				menu.Sub("More", func(more *ui.MenuItems) {
+				menu.Sub(tr("More"), func(more *ui.MenuItems) {
 					more.RowHeight(24)
 					more.FontSize(13)
-					if n.object.TableType == "TABLE" && more.Item("Clear collection").Icon(lucide.Eraser).Destructive().Clicked() {
+					if n.object.TableType == "TABLE" && more.Item(tr("Clear collection")).Icon(lucide.Eraser).Destructive().Clicked() {
 						ui.After(func() { w.clearCollection(n.request()) })
 					}
-					if more.Item("Drop Collection").Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+					if more.Item(tr("Drop Collection")).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
 						ui.After(func() { s.drop(n) })
 					}
 				}).Icon(lucide.ListTree).Destructive()
@@ -265,11 +264,11 @@ func (q *mongoQuestion) declare() {
 	}
 	cancelID := dialogPart("mongo question", "cancel")
 	cancel, agreed := false, false
-	dismissed, closed := dialog{title: q.title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
+	dismissed, closed := dialog{title: tr(q.title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
-			ui.Wrap(q.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(q.message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if q.detail != "" {
-				ui.Wrap(q.detail).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+				ui.Wrap(tr(q.detail)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			}
 			if q.shell != "" {
 				q.preview.declare()
@@ -277,7 +276,7 @@ func (q *mongoQuestion) declare() {
 		})
 	}, func() {
 		ui.Spacer()
-		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
+		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
 		agreed = textButton(q.action, dangerButton, nil).Clicked()
 	})
 	if agreed {
@@ -308,7 +307,7 @@ func (w *workspace) createMongoDatabase(connectionID string) {
 				return
 			}
 			form.open = false
-			w.changedCollections(target{ConnectionID: connectionID}, fmt.Sprintf(`Database "%s" created`, name), nil)
+			w.changedCollections(target{ConnectionID: connectionID}, trf(`Database "%s" created`, name), nil)
 		})
 	}}
 }
@@ -316,13 +315,13 @@ func (w *workspace) createMongoDatabase(connectionID string) {
 func (w *workspace) dropMongoDatabase(at target) {
 	w.mongo.question.ask(mongoQuestion{
 		title: "Drop Database", action: "Drop Database",
-		message: fmt.Sprintf(`Are you sure you want to drop database "%s"? This will permanently delete the database and all its data.`, at.Database),
+		message: trf(`Are you sure you want to drop database "%s"? This will permanently delete the database and all its data.`, at.Database),
 		agreed: func() {
 			changeMongo(w, mongoChange{target: at, Action: "dropDatabase"}, func(_ any, err error) {
 				if err == nil {
 					w.closeTabsAt(at)
 				}
-				w.changedCollections(target{ConnectionID: at.ConnectionID}, fmt.Sprintf(`Database "%s" dropped`, at.Database), err)
+				w.changedCollections(target{ConnectionID: at.ConnectionID}, trf(`Database "%s" dropped`, at.Database), err)
 			})
 		},
 	})
@@ -338,7 +337,7 @@ func (w *workspace) renameCollection(object objectRequest) {
 				return
 			}
 			form.open = false
-			w.changedCollections(object.target, fmt.Sprintf(`"%s" renamed to "%s"`, object.Name, name), nil)
+			w.changedCollections(object.target, trf(`"%s" renamed to "%s"`, object.Name, name), nil)
 		})
 	}}
 }
@@ -357,7 +356,7 @@ func (w *workspace) cloneCollection(object objectRequest) {
 				return
 			}
 			form.open = false
-			w.changedCollections(object.target, fmt.Sprintf(`Collection "%s" cloned with %d documents and %d indexes`, name, copied.Documents, copied.Indexes), nil)
+			w.changedCollections(object.target, trf(`Collection "%s" cloned with %d documents and %d indexes`, name, copied.Documents, copied.Indexes), nil)
 		})
 	}}
 }
@@ -365,10 +364,10 @@ func (w *workspace) cloneCollection(object objectRequest) {
 func (w *workspace) clearCollection(object objectRequest) {
 	w.mongo.question.ask(mongoQuestion{
 		title: "Clear collection", action: "Clear collection", detail: "This operation cannot be undone.",
-		message: fmt.Sprintf(`Clear all documents from collection "%s"? The collection and indexes will be preserved.`, object.Name),
+		message: trf(`Clear all documents from collection "%s"? The collection and indexes will be preserved.`, object.Name),
 		agreed: func() {
 			changeMongo(w, mongoChange{target: object.target, Action: "clearCollection", Collection: object.Name}, func(_ any, err error) {
-				w.changedCollections(object.target, fmt.Sprintf(`Collection "%s" cleared`, object.Name), err)
+				w.changedCollections(object.target, trf(`Collection "%s" cleared`, object.Name), err)
 			})
 		},
 	})
@@ -377,10 +376,10 @@ func (w *workspace) clearCollection(object objectRequest) {
 func (w *workspace) dropCollection(object objectRequest) {
 	w.mongo.question.ask(mongoQuestion{
 		title: "Drop Collection", action: "Drop Collection",
-		message: fmt.Sprintf(`Are you sure you want to drop collection "%s"? This will permanently delete the collection and all its documents.`, object.Name),
+		message: trf(`Are you sure you want to drop collection "%s"? This will permanently delete the collection and all its documents.`, object.Name),
 		agreed: func() {
 			changeMongo(w, mongoChange{target: object.target, Action: "dropCollection", Collection: object.Name}, func(_ any, err error) {
-				w.changedCollections(object.target, fmt.Sprintf(`Collection "%s" dropped`, object.Name), err)
+				w.changedCollections(object.target, trf(`Collection "%s" dropped`, object.Name), err)
 			})
 		},
 	})
@@ -396,8 +395,8 @@ func (w *workspace) dropMongoIndex(object objectRequest, name string) {
 	change := mongoChange{target: object.target, Action: "dropIndexes", Collection: object.Name, Name: &name}
 	w.mongo.question.ask(mongoQuestion{
 		title: "Drop Index", action: "Drop Index", shell: change.shell(),
-		message: fmt.Sprintf(`Are you sure you want to drop index "%s" from collection "%s"?`, name, object.Name),
-		agreed:  func() { w.dropMongoIndexes(change, fmt.Sprintf(`"%s" dropped`, name)) },
+		message: trf(`Are you sure you want to drop index "%s" from collection "%s"?`, name, object.Name),
+		agreed:  func() { w.dropMongoIndexes(change, trf(`"%s" dropped`, name)) },
 	})
 }
 
@@ -405,7 +404,7 @@ func (w *workspace) dropAllMongoIndexes(object objectRequest) {
 	change := mongoChange{target: object.target, Action: "dropIndexes", Collection: object.Name}
 	w.mongo.question.ask(mongoQuestion{
 		title: "Drop All Indexes", action: "Drop All Indexes", shell: change.shell(),
-		message: fmt.Sprintf(`Are you sure you want to drop all removable indexes from collection "%s"?`, object.Name),
+		message: trf(`Are you sure you want to drop all removable indexes from collection "%s"?`, object.Name),
 		detail:  `MongoDB keeps the "_id_" index. Additional shard-key-required indexes may also remain; the result will list only the indexes actually dropped.`,
 		agreed:  func() { w.dropMongoIndexes(change, "") },
 	})
@@ -421,11 +420,11 @@ func (w *workspace) dropMongoIndexes(change mongoChange, message string) {
 		case err != nil:
 			w.reportOperation(err)
 		case len(dropped.Failures) > 0:
-			w.toaster.Show(fmt.Sprintf("Dropped %d indexes; %d failed.", len(dropped.Names), len(dropped.Failures)), "", ui.ToastWarning)
+			w.toaster.Show(trf("Dropped %d indexes; %d failed.", len(dropped.Names), len(dropped.Failures)), "", ui.ToastWarning)
 		case message != "":
 			w.toast(message)
 		default:
-			w.toast(fmt.Sprintf(`Dropped %d indexes from "%s"`, len(dropped.Names), change.Collection))
+			w.toast(trf(`Dropped %d indexes from "%s"`, len(dropped.Names), change.Collection))
 		}
 	})
 }

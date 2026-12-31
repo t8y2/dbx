@@ -141,14 +141,14 @@ func (p *storedPage) declareConditions(find, order storedField, preview string, 
 				field.before()
 			}
 			ui.Text(field.label).FontSize(12).Weight(gfx.WeightMedium).Color(field.tint)
-			input := ui.TextFieldBase(text, field.label, field.hint).Basis(0).Grow(1).MinWidth(0).Height(28).FontSize(12).PlaceholderColor(mutedInk.WithAlpha(0.6 * mutedInk.Alpha))
+			input := ui.TextFieldBase(text, field.label, tr(field.hint)).Basis(0).Grow(1).MinWidth(0).Height(28).FontSize(12).PlaceholderColor(mutedInk.WithAlpha(0.6 * mutedInk.Alpha))
 			if field.mono {
 				input.Mono()
 			}
 			if input.Submitted() {
 				ui.After(apply)
 			}
-			if *text != "" && smallIcon("Clear "+field.label, lucide.X) {
+			if *text != "" && smallIcon(trf("Clear %s", field.label), lucide.X) {
 				*text = ""
 				ui.After(apply)
 			}
@@ -192,7 +192,7 @@ func (p *storedPage) declareStoredHeader(columns []storedColumn, before func()) 
 				cell.Width(column.width).Shrink(0)
 			}
 			cell.Children(func() {
-				button := ui.ButtonBase(column.label).Gap(4).Items(ui.Center).Radius(2).Focus(focusLook())
+				button := ui.ButtonBase(tr(column.label)).Gap(4).Items(ui.Center).Radius(2).Focus(focusLook())
 				icon, tint, text := ArrowUpDown, mutedInk.WithAlpha(0.6*mutedInk.Alpha), mutedInk
 				if by := p.conditions.By; by != nil && by.Column == column.name {
 					if icon, tint = lucide.ArrowUp, ink; by.Descending {
@@ -203,7 +203,7 @@ func (p *storedPage) declareStoredHeader(columns []storedColumn, before func()) 
 					text = ink
 				}
 				button.Children(func() {
-					ui.Text(column.label).FontSize(12).Weight(gfx.WeightMedium).Color(text)
+					ui.Text(tr(column.label)).FontSize(12).Weight(gfx.WeightMedium).Color(text)
 					ui.Icon(icon).Size(14, 14).Color(tint)
 				})
 				if button.Clicked() {
@@ -240,9 +240,9 @@ func (p *storedPage) declareBody(count int, empty string, aside float32, rows, f
 	case p.failure != "":
 		ui.Column().FillWidth().PadX(16).PadY(12).Children(func() { failureLine(p.failure, &p.text) })
 	case !p.loaded:
-		declareNotice("Executing...", mutedInk, false)
+		declareNotice(tr("Executing..."), mutedInk, false)
 	case count == 0:
-		declareNotice(empty, mutedInk, false)
+		declareNotice(tr(empty), mutedInk, false)
 	default:
 		beside := ui.PageBounds().Width >= 1280
 		room := ui.Column()
@@ -268,7 +268,7 @@ func (p *storedPage) declareBody(count int, empty string, aside float32, rows, f
 
 // storedFacts are the lines about the chosen row.
 func storedFacts(name, id string, facts [][2]string) {
-	ui.Text("GRIDFS").FontSize(12).Weight(gfx.WeightSemibold).Color(mutedInk)
+	ui.Text(tr("GRIDFS")).FontSize(12).Weight(gfx.WeightSemibold).Color(mutedInk)
 	ui.Wrap(name).FontSize(18).LineHeight(28).Weight(gfx.WeightSemibold).MarginTop(8).FillWidth()
 	if id != "" {
 		ui.Wrap(id).FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(4).FillWidth()
@@ -276,7 +276,7 @@ func storedFacts(name, id string, facts [][2]string) {
 	ui.Column().FillWidth().MarginTop(20).Gap(16).Children(func() {
 		for _, fact := range facts {
 			ui.Column().FillWidth().Gap(4).Children(func() {
-				ui.Text(fact[0]).FontSize(12).LineHeight(16).Color(mutedInk)
+				ui.Text(tr(fact[0])).FontSize(12).LineHeight(16).Color(mutedInk)
 				ui.Wrap(fact[1]).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).FillWidth()
 			})
 		}
@@ -310,7 +310,7 @@ func (p *bucketsPage) baseTitle() string { return cmp.Or(p.title, "GridFS") }
 func (*bucketsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Archive, cyan500 }
 
 func (p *bucketsPage) facts() [][2]string {
-	return append(p.serverPage.facts()[:2], [2]string{"GridFS:", "GridFS"})
+	return append(p.serverPage.facts()[:2], [2]string{"GridFS:", tr("GridFS")})
 }
 
 // storedState is what the session keeps of either page.
@@ -383,14 +383,14 @@ func (p *bucketsPage) declare() {
 	}
 	ui.Column().Fill().Background(paper).Children(func() {
 		ui.Column().FillWidth().Shrink(0).PadX(16).PadY(12).Gap(12).DrawOver(drawLowerEdge).Children(func() {
-			declareStoredHeading(p.at.Database+" / GridFS", fmt.Sprintf("%d buckets / %d files / %s", len(p.rows), files, gridFSSize(bytes)), p.declareCommands)
-			p.declareConditions(storedField{label: "Filter", hint: "example_bucket", tint: whereInk, before: p.declareBuilder},
-				storedField{label: "Sort", hint: `{"name":1}`, tint: orderInk, mono: true}, "", p.load)
+			declareStoredHeading(trf("%s / GridFS", p.at.Database), trf("%d buckets / %d files / %s", len(p.rows), files, gridFSSize(bytes)), p.declareCommands)
+			p.declareConditions(storedField{label: tr("Filter"), hint: "example_bucket", tint: whereInk, before: p.declareBuilder},
+				storedField{label: tr("Sort"), hint: `{"name":1}`, tint: orderInk, mono: true}, "", p.load)
 		})
 		p.declareBody(len(p.rows), "No GridFS buckets found. Create one to start storing files.", 288, p.declareRows, func() {
 			bucket := p.chosen()
 			if bucket == nil {
-				ui.Wrap("Select a GridFS bucket to inspect or open it.").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+				ui.Wrap(tr("Select a GridFS bucket to inspect or open it.")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 				return
 			}
 			storedFacts(bucket.Name, "", [][2]string{{"files", strconv.Itoa(bucket.Files)}, {"Size", gridFSSize(bucket.Bytes)}})
@@ -429,15 +429,15 @@ func (p *bucketsPage) declareBuilder() {
 	}
 	ui.Popover(button, &p.builder, ui.PopoverSpec{Width: 420, Align: ui.Start, Offset: 4, Padding: 12, Instant: true}, func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Text("Filter").FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(tr("Filter")).FontSize(12).Weight(gfx.WeightMedium)
 			ui.Row().FillWidth().Gap(6).Children(func() {
 				for _, fixed := range []struct {
 					text string
 					tint gfx.Color
 				}{{"Name", ink}, {"Contains", mutedInk}} {
-					ui.Row().Basis(0).Grow(1).Height(32).PadX(8).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() { ui.Text(fixed.text).FontSize(12).Color(fixed.tint) })
+					ui.Row().Basis(0).Grow(1).Height(32).PadX(8).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() { ui.Text(tr(fixed.text)).FontSize(12).Color(fixed.tint) })
 				}
-				if ui.TextField(&p.find, "Name contains", "example_bucket").Basis(0).Grow(1).Height(32).FontSize(12).AutoFocus().Submitted() {
+				if ui.TextField(&p.find, tr("Name contains"), tr("example_bucket")).Basis(0).Grow(1).Height(32).FontSize(12).AutoFocus().Submitted() {
 					apply()
 				}
 			})
@@ -464,7 +464,7 @@ func storedBuilderButton(active bool, count int) ui.Box {
 	if active {
 		tint = primaryInk
 	}
-	button := ui.ButtonBase("Filter").Size(28, 28).Shrink(0).Radius(6).Border(1, hairline).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook())
+	button := ui.ButtonBase(tr("Filter")).Size(28, 28).Shrink(0).Radius(6).Border(1, hairline).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook())
 	if active {
 		button.Border(1, primaryInk.WithAlpha(0.4)).Background(primaryInk.WithAlpha(0.1))
 	}
@@ -531,7 +531,7 @@ func (p *bucketsPage) create() {
 			}
 			form.open, p.selected = false, name
 			p.load()
-			p.workspace.toast(fmt.Sprintf("Bucket %s created.", name))
+			p.workspace.toast(trf("Bucket %s created.", name))
 		})
 	}}
 }
@@ -549,7 +549,7 @@ func (p *bucketsPage) remove() {
 				}
 				p.selected = ""
 				p.load()
-				p.workspace.toast(fmt.Sprintf("Bucket %s deleted.", name))
+				p.workspace.toast(trf("Bucket %s deleted.", name))
 			})
 		},
 	})

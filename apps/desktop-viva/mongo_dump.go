@@ -194,7 +194,7 @@ func (d *mongoDump) start(w *workspace) {
 			Gzip        bool     `json:"gzip"`
 			Collections []string `json:"collections"`
 		}{d.at, "", d.path, d.format, d.gzip, d.chosen()}
-		d.run(w, "mongo.dump", "Dump: "+d.at.Database, d.path, request, func() {})
+		d.run(w, "mongo.dump", trf("Dump: %s", d.at.Database), d.path, request, func() {})
 		return
 	}
 	at := target{ConnectionID: d.at.ConnectionID, Database: strings.TrimSpace(d.into)}
@@ -217,7 +217,7 @@ func (d *mongoDump) start(w *workspace) {
 		about = "DROP selected collections; " + about
 	}
 	w.gate.ask(w, at, "MongoDB Database Restore", about, func() {
-		d.run(w, "mongo.restore", "Restore: "+at.Database, "", request, func() {
+		d.run(w, "mongo.restore", trf("Restore: %s", at.Database), "", request, func() {
 			w.metadata.forget(at.ConnectionID)
 			w.sidebar.schemaChanged(target{ConnectionID: at.ConnectionID})
 			for _, name := range names {
@@ -235,7 +235,7 @@ func (d *mongoDump) run(w *workspace, method, title, path string, request any, t
 		if d.task == task {
 			d.progress = progress
 		}
-		task.object, task.counts = progress.Collection, grouped(progress.Read)+" documents"
+		task.object, task.counts = progress.Collection, trf("%s documents", grouped(progress.Read))
 		if progress.Total > 0 {
 			task.share = float32(progress.Done) / float32(progress.Total)
 		}
@@ -245,9 +245,9 @@ func (d *mongoDump) run(w *workspace, method, title, path string, request any, t
 		switch {
 		case d.task == task && d.open: // it tells how it went
 		case task.state == taskDone:
-			w.toast(title + " completed")
+			w.toast(trf("%s completed", title))
 		case task.state == taskFailed:
-			w.toaster.Show(title+" failed: "+task.failure, "", ui.ToastError)
+			w.toaster.Show(trf("%s failed: %s", title, task.failure), "", ui.ToastError)
 		}
 	})
 }
@@ -313,7 +313,7 @@ func (d *mongoDump) declareForm(w *workspace) {
 	ui.Row().FillWidth().Gap(12).Items(ui.End).Children(func() {
 		titled("Format", func() {
 			names := map[string]string{dumpArchive: "MongoDB archive", dumpDirectory: "MongoDB dump directory"}
-			ui.Select(&d.format, []string{dumpArchive, dumpDirectory}, func(f string) string { return names[f] }).Label("Format").FillWidth().Height(32)
+			ui.Select(&d.format, []string{dumpArchive, dumpDirectory}, func(f string) string { return tr(names[f]) }).Label(tr("Format")).FillWidth().Height(32)
 		}).Basis(0).Grow(1)
 		ui.Row().Basis(0).Grow(1).Height(32).Items(ui.Center).Children(func() { checkLine(&d.gzip, "Gzip") })
 	})
@@ -330,7 +330,7 @@ func (d *mongoDump) declareForm(w *workspace) {
 	}
 	titled(label, func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Row().Basis(0).Grow(1).Children(func() { shownValue(cmp.Or(d.path, "No file selected")) })
+			ui.Row().Basis(0).Grow(1).Children(func() { shownValue(cmp.Or(d.path, tr("No file selected"))) })
 			if d.restoring {
 				if enabled(textButton("Select File", outlineButton, &lucide.FolderOpen), !d.loading).Clicked() {
 					ui.After(func() { d.choose(w) })
@@ -353,12 +353,12 @@ func (d *mongoDump) declareForm(w *workspace) {
 					names = d.catalog.Databases
 				}
 				chosen := d.source
-				ui.Select(&chosen, names, func(name string) string { return name }).Label("Source database").FillWidth().Height(32).Disabled(len(names) == 0)
+				ui.Select(&chosen, names, func(name string) string { return name }).Label(tr("Source database")).FillWidth().Height(32).Disabled(len(names) == 0)
 				if chosen != d.source {
 					d.take(chosen)
 				}
 			}).Basis(0).Grow(1)
-			titled("Target database", func() { ui.TextField(&d.into, "Target database", "").FillWidth().Height(32) }).Basis(0).Grow(1)
+			titled("Target database", func() { ui.TextField(&d.into, tr("Target database"), "").FillWidth().Height(32) }).Basis(0).Grow(1)
 		})
 	}
 	if d.loading {
@@ -366,7 +366,7 @@ func (d *mongoDump) declareForm(w *workspace) {
 		if d.restoring {
 			note = "Reading backup..."
 		}
-		smallText(note)
+		smallText(tr(note))
 	}
 	if d.catalog != nil {
 		d.declareCollections()
@@ -385,14 +385,14 @@ func (d *mongoDump) declareForm(w *workspace) {
 			})
 		})
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			fieldLabel("Batch size")
-			ui.TextField(&d.batch, "Batch size", "").Width(96).Height(32)
+			fieldLabel(tr("Batch size"))
+			ui.TextField(&d.batch, tr("Batch size"), "").Width(96).Height(32)
 		})
 	}
 }
 
 func (d *mongoDump) declareCollections() {
-	smallText(fmt.Sprintf("%d collections selected", len(d.chosen())))
+	smallText(trf("%d collections selected", len(d.chosen())))
 	ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
 		line := func(name, kind, documents, indexes string, color gfx.Color, tick func()) {
 			ui.Row().FillWidth().Height(30).PadX(8).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
@@ -403,9 +403,9 @@ func (d *mongoDump) declareCollections() {
 				ui.Row().Width(70).Justify(ui.End).Children(func() { ui.Text(indexes).FontSize(12).Color(color) })
 			})
 		}
-		line("Collection", "Type", "Documents", "Indexes", mutedInk, func() {
+		line(tr("Collection"), tr("Type"), tr("Documents"), tr("Indexes"), mutedInk, func() {
 			all := len(d.picked) > 0 && !slices.Contains(d.picked, false)
-			if ui.Checkbox(&all, "Select all collections").Size(14, 14).Shrink(0).Changed() {
+			if ui.Checkbox(&all, tr("Select all collections")).Size(14, 14).Shrink(0).Changed() {
 				for i := range d.picked {
 					d.picked[i] = all
 				}
@@ -422,16 +422,16 @@ func (d *mongoDump) declareCollections() {
 			}
 		})
 		if len(d.entries) == 0 {
-			ui.Row().FillWidth().Pad(16).Justify(ui.Center).Children(func() { smallText("No collections") })
+			ui.Row().FillWidth().Pad(16).Justify(ui.Center).Children(func() { smallText(tr("No collections")) })
 		}
 	})
 }
 
 func (d *mongoDump) declareReview() {
 	names := d.chosen()
-	message := fmt.Sprintf("Dump %d collections from %s.", len(names), d.at.Database)
+	message := trf("Dump %d collections from %s.", len(names), d.at.Database)
 	if d.restoring {
-		message = fmt.Sprintf("Restore %d collections into %s.", len(names), strings.TrimSpace(d.into))
+		message = trf("Restore %d collections into %s.", len(names), strings.TrimSpace(d.into))
 	}
 	ui.Wrap(message).FontSize(14).LineHeight(20).FillWidth()
 	if d.restoring {
@@ -439,7 +439,7 @@ func (d *mongoDump) declareReview() {
 		if d.drop {
 			about, color = "The selected target collections will be deleted and recreated.", danger
 		}
-		ui.Wrap(about).FontSize(14).LineHeight(20).Color(color).FillWidth()
+		ui.Wrap(tr(about)).FontSize(14).LineHeight(20).Color(color).FillWidth()
 	}
 	ui.Scroll().FillWidth().MaxHeight(224).Pad(8).Gap(8).Radius(6).Border(1, hairline).Children(func() {
 		for i, name := range names {
@@ -465,18 +465,18 @@ func (d *mongoDump) declareRun() {
 			turning(16, primaryInk)
 			state = cmp.Or(dumpPhases[p.Phase], "Preparing")
 		}
-		ui.Text(state).FontSize(14).Weight(gfx.WeightMedium)
+		ui.Text(tr(state)).FontSize(14).Weight(gfx.WeightMedium)
 	})
 	if task.running() {
 		smallText(p.Collection)
 	}
 	share := float32(p.Done) / float32(max(p.Total, 1))
 	progressBar(share, primaryInk, 8)
-	smallText(fmt.Sprintf("Collections: %d / %d", p.Done, p.Total))
+	smallText(trf("Collections: %d / %d", p.Done, p.Total))
 	panel().Gap(8).Children(func() {
 		count := func(name string, count int) {
 			ui.Row().FillWidth().Children(func() {
-				ui.Text(name).FontSize(12)
+				ui.Text(tr(name)).FontSize(12)
 				ui.Spacer()
 				ui.Text(grouped(count)).FontSize(12)
 			})

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"reflect"
+	"strings"
+	"unicode"
 
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/datagrid"
@@ -31,6 +34,7 @@ type preferences struct {
 	ConfirmDangerous bool `json:"confirmDangerousSqlExecution"`
 	BlockDDL         bool `json:"blockDdlExecution"` // only while it asks at all
 	BlockRedis       bool `json:"blockDangerousRedisCommands"`
+	RedisPreview     int  `json:"redisValuePreviewLimitKiB"`
 
 	Formatter    rawSetting `json:"sqlFormatter"`
 	Substitution bool       `json:"sqlVariableSubstitutionEnabled"`
@@ -40,6 +44,7 @@ type preferences struct {
 	ConfirmClose bool   `json:"confirmUnsavedSqlClose"`
 
 	RestoreTabs string `json:"openTabsRestoreMode"`
+	WindowTitle string `json:"mainWindowTitle"`
 
 	TablePageSize   int  `json:"tableOpenPageSize"`
 	PageSize        int  `json:"pageSize"`
@@ -87,7 +92,7 @@ const (
 var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
-	ConfirmDangerous: true, BlockRedis: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
+	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, PlanView: string(planCanvas),
 	ObjectView: listView, ObjectDetails: true,
 }
@@ -96,6 +101,7 @@ var defaultPreferences = preferences{
 const (
 	minFontSize, maxFontSize     = 10, 24
 	minLineHeight, maxLineHeight = 1.2, 2.4
+	maxRedisPreview              = 65536
 )
 
 // prefs are the settings in use. They belong to the UI thread, as the theme's colors do.
@@ -122,10 +128,12 @@ func (p preferences) normal() preferences {
 	default:
 		p.PlanView = string(planCanvas)
 	}
+	p.WindowTitle = windowTitle(p.WindowTitle)
 	p.BlockDDL = p.BlockDDL && p.ConfirmDangerous
 	p.Formatter, p.Variables = p.Formatter.sparse(), p.Variables.sparseVariables()
 	p.TablePageSize = min(max(p.TablePageSize, minPageSize), maxPageSize)
 	p.PageSize = min(max(p.PageSize, minPageSize), maxPageSize)
+	p.RedisPreview = min(max(p.RedisPreview, 1), maxRedisPreview)
 	if p.ObjectView != gridView && p.ObjectView != compactView {
 		p.ObjectView = listView
 	}
@@ -230,6 +238,9 @@ func (w *workspace) usePreferences(p preferences) {
 	if p == prefs {
 		return
 	}
+	if p.WindowTitle != prefs.WindowTitle && w.native != nil {
+		w.report(w.native.SetTitle(cmp.Or(p.WindowTitle, defaultTitle)))
+	}
 	keep := p.KeepResults != prefs.KeepResults
 	if p.GroupDigits != prefs.GroupDigits {
 		themeRevision++ // the columns of every grid are laid out again
@@ -245,18 +256,21 @@ func (w *workspace) usePreferences(p preferences) {
 
 // keepPreferences changes settings after this paint and stores what changed.
 func (w *workspace) keepPreferences(change func(*preferences)) {
-	ui.After(func() {
-		p := prefs
-		change(&p)
-		changed := p.normal().changed(prefs)
-		if len(changed) == 0 {
-			return
-		}
-		w.usePreferences(p.normal())
-		w.background.run(func() func() {
-			err := w.core.updateSettings(settingsPatch{Editor: changed})
-			return func() { w.report(err) }
-		})
+	ui.After(func() { w.changePreferences(change) })
+}
+
+// changePreferences is keepPreferences between paints.
+func (w *workspace) changePreferences(change func(*preferences)) {
+	p := prefs
+	change(&p)
+	changed := p.normal().changed(prefs)
+	if len(changed) == 0 {
+		return
+	}
+	w.usePreferences(p.normal())
+	w.background.run(func() func() {
+		err := w.core.updateSettings(settingsPatch{Editor: changed})
+		return func() { w.report(err) }
 	})
 }
 
@@ -283,4 +297,17 @@ func hideInHeader(column *datagrid.Column) {
 	if !prefs.IndexIndicators {
 		column.Icon = nil
 	}
+}
+
+// windowTitle is a title as mainWindowTitle.ts of the web client takes it: in one line, not
+// too long, and without marks that turn the direction of text.
+func windowTitle(typed string) string {
+	line := strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
+			return ' '
+		}
+		return r
+	}, typed)
+	letters := []rune(strings.TrimSpace(line))
+	return string(letters[:min(len(letters), 96)])
 }

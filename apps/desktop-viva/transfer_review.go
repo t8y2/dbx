@@ -102,15 +102,15 @@ func (r *transferReview) confirm(w *workspace) {
 	sql, plan := r.preview.sql(), r.preview.plan(q)
 	lines := []string{r.summary(w)}
 	if sql == "" {
-		lines = append(lines, "Target table handling: "+r.handling())
+		lines = append(lines, trf("Target table handling: %s", tr(r.handling())))
 		for _, selection := range q.Objects {
 			lines = append(lines, strings.Join(selection.Names, ", "))
 		}
 	} else {
-		lines = append([]string{r.handling(), ""}, append(append(lines, plan...), "", sql)...)
+		lines = append([]string{tr(r.handling()), ""}, append(append(lines, plan...), "", sql)...)
 	}
 	if r.job.SkipChecks {
-		lines = append([]string{"Temporarily disable foreign key checks on the target", foreignKeyRisk, ""}, lines...)
+		lines = append([]string{tr("Temporarily disable foreign key checks on the target"), tr(foreignKeyRisk), ""}, lines...)
 	}
 	r.step = noReview
 	at := target{ConnectionID: q.TargetConnection, Database: q.TargetDatabase, Schema: q.TargetSchema}

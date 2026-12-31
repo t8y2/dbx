@@ -209,11 +209,11 @@ func (p *transferPreview) plan(request *transferRequest) []string {
 	if p.Rebuild != nil {
 		tables := p.Rebuild.Tables
 		if p.Structure == nil {
-			lines = append(lines, fmt.Sprintf("Rebuild %d table(s): existing target tables are renamed to backups first, then rebuilt from the source structure and populated; backups are removed after all steps succeed.", len(tables)))
+			lines = append(lines, trf("Rebuild %d table(s): existing target tables are renamed to backups first, then rebuilt from the source structure and populated; backups are removed after all steps succeed.", len(tables)))
 		}
 		for _, table := range tables {
 			if table.Backup == "" {
-				lines = append(lines, "Some target tables do not exist yet and will be created without a backup.")
+				lines = append(lines, tr("Some target tables do not exist yet and will be created without a backup."))
 				break
 			}
 		}
@@ -221,15 +221,15 @@ func (p *transferPreview) plan(request *transferRequest) []string {
 	if p.Structure == nil {
 		return lines
 	}
-	lines = append(lines, "Structure transfer plan")
+	lines = append(lines, tr("Structure transfer plan"))
 	lines = append(lines, planCounts(p.Structure.Operations)...)
 	if len(p.Structure.Operations) > 0 {
-		lines = append(lines, "Planned operations")
+		lines = append(lines, tr("Planned operations"))
 		for _, operation := range p.Structure.Operations {
 			lines = append(lines, "• "+operation.String())
 		}
 	}
-	lines = append(lines, "SQL Preview")
+	lines = append(lines, tr("SQL Preview"))
 	if !p.Structure.ObjectsExpanded {
 		var names []string
 		for _, selection := range request.Objects {
@@ -238,10 +238,10 @@ func (p *transferPreview) plan(request *transferRequest) []string {
 			}
 		}
 		if len(names) > 0 {
-			lines = append(lines, fmt.Sprintf("Selected non-table objects (%s) are transferred during execution; their generated DDL is not expanded in this preview.", strings.Join(names, "; ")))
+			lines = append(lines, trf("Selected non-table objects (%s) are transferred during execution; their generated DDL is not expanded in this preview.", strings.Join(names, "; ")))
 		}
 	}
-	return append(lines, "Preview only: DBX re-validates the current target structure before executing.")
+	return append(lines, tr("Preview only: DBX re-validates the current target structure before executing."))
 }
 
 // planCounts sums up what a plan creates, skips and rebuilds.
@@ -270,13 +270,13 @@ func planCounts(operations []structureOperation) []string {
 	}
 	var lines []string
 	if len(created) > 0 {
-		lines = append(lines, "Created: "+strings.Join(created, " · "))
+		lines = append(lines, tr("Created: ")+strings.Join(created, " · "))
 	}
 	if n := counts["skipExistingTable"]; n > 0 {
-		lines = append(lines, fmt.Sprintf("Skipped: %d %s", n, plural(n, "table")))
+		lines = append(lines, trf("Skipped: %s", trf("%d "+plural(n, "table"), n)))
 	}
 	if n := counts["rebuildTable"]; n > 0 {
-		lines = append(lines, fmt.Sprintf("Rebuilt: %d %s", n, plural(n, "table")))
+		lines = append(lines, trf("Rebuilt: %s", trf("%d "+plural(n, "table"), n)))
 	}
 	return lines
 }

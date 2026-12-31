@@ -131,6 +131,8 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		}
 	case redisKind:
 		tab = w.reopenRedis(saved)
+	case redisDashboardKind:
+		tab = w.reopenRedisDashboard(saved)
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
 		tab = w.reopenPage(saved)
 	default:

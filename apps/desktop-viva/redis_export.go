@@ -27,7 +27,7 @@ func (v *keyViewer) unloaded() bool {
 // copied is the value as text: the text itself, or its entries as JSON.
 func (v *keyViewer) copied() string {
 	data := &v.value.Data
-	text := func(blob redisBlob) string { return displayText(blob.bytes()) }
+	text := redisBlob.text
 	var items []any
 	for _, item := range v.rows.entries() {
 		switch data.Kind {
@@ -47,7 +47,7 @@ func (v *keyViewer) copied() string {
 			return v.text.facts.in(jsonFormat)
 		}
 		if v.text.codec == noCodec {
-			return printableText(displayText(v.text.facts.data))
+			return printableText(data.Content.text())
 		}
 		return v.text.copied()
 	case "stream":
@@ -60,14 +60,6 @@ func (v *keyViewer) copied() string {
 		}
 	}
 	return docJSON(append([]any{}, items...))
-}
-
-// displayText is a value as it reads: text as it is, and other bytes with escapes.
-func displayText(data []byte) string {
-	if text := string(data); strings.ToValidUTF8(text, "") == text {
-		return text
-	}
-	return displayBytes(data)
 }
 
 // insertStatements are the commands that make the key again from what was read, or false
@@ -141,7 +133,7 @@ func (v *keyViewer) copyInsert() {
 	w := v.page.workspace
 	text, ok := v.insertStatements()
 	if !ok {
-		w.toast("Cannot generate insert statement for binary data")
+		w.toast(tr("Cannot generate insert statement for binary data"))
 		return
 	}
 	w.copyText(text)
@@ -174,16 +166,16 @@ func (d *keyExport) declare(v *keyViewer) {
 	count, total := d.loaded(v)
 	tooMany := total != nil && *total > keyExportMost
 	cancelled, applied := false, false
-	dismissed, closed := dialog{title: "Download key", width: 420}.declare(func() {
+	dismissed, closed := dialog{title: tr("Download key"), width: 420}.declare(func() {
 		ui.Column().FillWidth().Gap(12).PadY(8).Children(func() {
 			keyField("Format", func() {
-				format, box := choose("Format", map[bool]string{true: "csv", false: "json"}[d.csv], options{{"json", "JSON (structured)"}, {"csv", "CSV (flat table)"}})
+				format, box := choose("Format", map[bool]string{true: "csv", false: "json"}[d.csv], options{{"json", tr("JSON (structured)")}, {"csv", tr("CSV (flat table)")}})
 				enabled(box.FillWidth().FontSize(12), !d.running)
 				d.csv = format == "csv"
 			})
 			if partial {
 				keyField("Scope", func() {
-					scopes := options{{"loaded", fmt.Sprintf("Loaded items (%s)", grouped(count))}, {"full", "Full value"}}
+					scopes := options{{"loaded", trf("Loaded items (%s)", grouped(count))}, {"full", tr("Full value")}}
 					if tooMany {
 						scopes = scopes[:1]
 					}
@@ -191,21 +183,21 @@ func (d *keyExport) declare(v *keyViewer) {
 					enabled(box.FillWidth().FontSize(12), !d.running)
 					d.whole = scope == "full"
 				})
-				hint := fmt.Sprintf("Only the %s items loaded so far will be exported; more are not loaded yet. The file name is marked with loaded.", grouped(count))
+				hint := trf("Only the %s items loaded so far will be exported; more are not loaded yet. The file name is marked with loaded.", grouped(count))
 				if total != nil {
-					hint = fmt.Sprintf("Only the %s of %s items loaded so far will be exported, not the full value. The file name is marked with loaded.", grouped(count), grouped(int(*total)))
+					hint = trf("Only the %s of %s items loaded so far will be exported, not the full value. The file name is marked with loaded.", grouped(count), grouped(int(*total)))
 				}
 				if d.whole {
-					hint = fmt.Sprintf("Reads the whole value from the server page by page, up to %s items.", grouped(keyExportMost))
+					hint = trf("Reads the whole value from the server page by page, up to %s items.", grouped(keyExportMost))
 				}
 				if tooMany {
-					hint += fmt.Sprintf(" The full value is unavailable: this key has %s items, more than the %s-item limit.", grouped(int(*total)), grouped(keyExportMost))
+					hint += trf(" The full value is unavailable: this key has %s items, more than the %s-item limit.", grouped(int(*total)), grouped(keyExportMost))
 				}
 				if v.rows.search != nil {
 					hint += " The export ignores the current search filter."
 				}
 				ui.Column().FillWidth().PadX(10).PadY(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(func() {
-					ui.Wrap(hint).FontSize(12).LineHeight(18).Color(mutedInk).FillWidth()
+					ui.Wrap(tr(hint)).FontSize(12).LineHeight(18).Color(mutedInk).FillWidth()
 				})
 			}
 		})
@@ -214,7 +206,7 @@ func (d *keyExport) declare(v *keyViewer) {
 		cancelled = textButton("Cancel", quietButton, nil).Clicked()
 		label := "Download"
 		if d.running && d.whole {
-			label = fmt.Sprintf("Read %s items…", grouped(d.count))
+			label = trf("Read %s items…", grouped(d.count))
 		}
 		applied = enabled(textButton(label, primaryButton, &lucide.Download), !d.running && !v.loading).Clicked()
 	})
@@ -223,7 +215,7 @@ func (d *keyExport) declare(v *keyViewer) {
 		ui.After(func() { d.start(v) })
 	case cancelled || dismissed || closed:
 		if d.running {
-			v.page.workspace.toast("Export cancelled")
+			v.page.workspace.toast(tr("Export cancelled"))
 		}
 		*d = keyExport{loads: d.loads + 1}
 	}
@@ -339,7 +331,7 @@ func (w *workspace) writeFile(path string, data []byte, done string) bool {
 		w.report(err)
 		return false
 	}
-	w.toast(done)
+	w.toast(tr(done))
 	return true
 }
 
@@ -449,7 +441,7 @@ func csvNumber(text string) string {
 }
 
 func (data *valueData) csv() string {
-	blob := func(blob redisBlob) string { return csvField(displayText(blob.bytes())) }
+	blob := func(blob redisBlob) string { return csvField(blob.text()) }
 	var lines []string
 	switch data.Kind {
 	case "hash":

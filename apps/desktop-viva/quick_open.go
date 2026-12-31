@@ -33,8 +33,9 @@ type quickOpen struct {
 	counts  [quickCategories]int
 
 	remote    []quickItem
-	search    int // tells the replies of the last search from those before it
-	searching int // the replies it waits for, and one before it has asked
+	search    int      // tells the replies of the last search from those before it
+	searching int      // the replies it waits for, and one before it has asked
+	rest      []target // the databases that are not searched yet
 }
 
 // quickShown is what results were made from.
@@ -95,16 +96,21 @@ func (q *quickOpen) matching() []quickResult {
 	return results[:min(len(results), quickMaxResults)]
 }
 
+// term is what the servers are asked for.
+func (q quickQuery) term() string {
+	if q.text != "" {
+		return q.text
+	}
+	return q.filter("comment")
+}
+
 // askServers looks for tables and columns in the databases of the connections in use,
 // after a pause in typing. It opens no connection.
 func (q *quickOpen) askServers(w *workspace) {
 	q.search++
-	q.searching = 0
+	q.searching, q.rest = 0, nil
 	query, search := parseQuickQuery(q.field.Text()), q.search
-	term := query.text
-	if term == "" {
-		term = query.filter("comment")
-	}
+	term := query.term()
 	places := w.quickPlaces(query, q.scope)
 	if len([]rune(term)) < quickMinimum || len(places) == 0 {
 		return
@@ -116,26 +122,35 @@ func (q *quickOpen) askServers(w *workspace) {
 			if q.search != search {
 				return
 			}
-			q.searching = 2 * len(places)
-			slots := make(chan struct{}, 2) // searches at once
-			for _, at := range places {
-				for _, method := range []string{"quick.tables", "quick.columns"} {
-					w.background.run(func() func() {
-						slots <- struct{}{}
-						defer func() { <-slots }()
-						// A server that cannot be searched has nothing to show.
-						found, _ := w.core.quickSearch(method, at, term, quickPerDatabase)
-						return func() {
-							if q.search == search {
-								q.searching--
-								q.remote = append(q.remote, found...)
-							}
-						}
-					})
-				}
-			}
+			q.rest = places
+			q.askNext(w, term)
 		}
 	})
+}
+
+// askNext searches the next of the databases. There can be hundreds, so the user asks for
+// each batch but the first.
+func (q *quickOpen) askNext(w *workspace, term string) {
+	search, places := q.search, q.rest[:min(len(q.rest), quickMaxSearches)]
+	q.rest = q.rest[len(places):]
+	q.searching = 2 * len(places)
+	slots := make(chan struct{}, 2) // searches at once
+	for _, at := range places {
+		for _, method := range []string{"quick.tables", "quick.columns"} {
+			w.background.run(func() func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				// A server that cannot be searched has nothing to show.
+				found, _ := w.core.quickSearch(method, at, term, quickPerDatabase)
+				return func() {
+					if q.search == search {
+						q.searching--
+						q.remote = append(q.remote, found...)
+					}
+				}
+			})
+		}
+	}
 }
 
 // quickPlaces are the databases to search: those that the tree has of the connections in
@@ -170,7 +185,7 @@ func (w *workspace) quickPlaces(query quickQuery, scope string) []target {
 			}
 		}
 	}
-	return places[:min(len(places), quickMaxSearches)]
+	return places
 }
 
 // quickSearch asks the core for the tables or the columns with term in them.

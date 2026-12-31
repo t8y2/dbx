@@ -76,6 +76,7 @@ type workspace struct {
 	renaming     tabRename
 	switcher     tabSwitcher
 	quick        quickOpen
+	native       *app.Window // once it is open
 	recents      recents
 	groupEditor  tabGroupEditor
 	menuEditor   menuEditor

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -59,7 +58,8 @@ type connectionDialog struct {
 	urls     map[string]string // of the other modes of a product
 	builder  urlBuilder
 
-	deleting []connection // asked about
+	deleting     []connection // asked about
+	redisPreview *string      // the limit as it is typed, nil until the field was there
 }
 
 type connectionTab string
@@ -276,6 +276,7 @@ func (w *workspace) saveConnection() {
 		return func() {
 			w.putConnection(saved)
 			w.showNotes(w.dialog.showNotes)
+			w.keepRedisPreview(w.dialog.redisPreview)
 			if connect { // the storage does not keep the order without a layout
 				w.sidebar.putInGroup(w.dialog.group, saved.ID)
 			}
@@ -485,7 +486,7 @@ func (w *workspace) declareDeleteQuestion() {
 	asked := w.dialog.deleting
 	title, about := "Delete Connection", trf("Are you sure you want to delete %q? This cannot be undone.", asked[0].Name)
 	if n := len(asked); n > 1 {
-		title = fmt.Sprintf("Delete Selected %d Connections", n)
+		title = trf("Delete Selected %d Connections", n)
 		about = trf("Are you sure you want to delete the selected %d connections? This cannot be undone.", n)
 	}
 	ui.Key("delete connection")

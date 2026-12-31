@@ -120,6 +120,14 @@ func productionBadge() {
 	})
 }
 
+// productionMark is the badge where there is no room for its word.
+func productionMark() {
+	ui.Part("production")
+	ui.Row().Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Hit(ui.ID(), tr("Production safeguards")).Tooltip(tr("Production safeguards")).Children(func() {
+		ui.Icon(lucide.ShieldAlert).Size(12, 12).Color(productionInk)
+	})
+}
+
 // declareMarks are the badges at the end of a row.
 func (s *sidebar) declareMarks(n *treeNode) {
 	marked := s.marksProduction(n)
@@ -128,10 +136,7 @@ func (s *sidebar) declareMarks(n *treeNode) {
 	case n.kind == connectionNode:
 		productionBadge()
 	case n.kind != databaseNode && n.kind != schemaNode:
-		ui.Part("production")
-		ui.Row().Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Hit(ui.ID(), tr("Production safeguards")).Tooltip(tr("Production safeguards")).Children(func() {
-			ui.Icon(lucide.ShieldAlert).Size(12, 12).Color(productionInk)
-		})
+		productionMark()
 	}
 	if c := s.workspace.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && (c.ReadOnly || c.Decoded) {
 		s.workspace.declareLock(c.ID)

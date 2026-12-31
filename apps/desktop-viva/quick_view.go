@@ -86,7 +86,7 @@ func (q *quickOpen) declare(w *workspace) {
 				}
 			}
 		})
-		q.declareFooter(len(items))
+		q.declareFooter(w, len(items))
 		shut := ui.ButtonBase(tr("Close")).Hit(closing, tr("Close")).Absolute().Top(8).Right(8).Size(28, 28).Center().Radius(6).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		shut.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
@@ -205,7 +205,7 @@ func (q *quickOpen) declareScope(w *workspace) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X + d.Rect.Width - 1, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, hairline)
 	}).Children(func() {
 		ui.Row().FillWidth().Height(16).PadX(4).Items(ui.Center).Children(func() {
-			quickHeading("SEARCH SCOPE").Bold()
+			quickHeading(strings.ToUpper(tr("Search scope"))).Bold()
 			ui.Spacer()
 			ui.Icon(lucide.Server).Size(14, 14).Color(mutedInk)
 		})
@@ -556,7 +556,7 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 	return picked
 }
 
-func (q *quickOpen) declareFooter(count int) {
+func (q *quickOpen) declareFooter(w *workspace, count int) {
 	if !q.home() {
 		count = q.counts[q.category]
 	}
@@ -564,6 +564,14 @@ func (q *quickOpen) declareFooter(count int) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, hairline)
 	}).Children(func() {
 		ui.Text(trf("%s results", strconv.Itoa(count))).FontSize(12).Color(mutedInk)
+		if len(q.rest) > 0 && !q.home() && (q.category == allQuick || q.category == quickObjects || q.category == quickFields) {
+			next := trf("Search next batch (%d scopes left)", len(q.rest))
+			if ui.ButtonBase(next).Disabled(q.searching > 0).Children(func() {
+				ui.Text(next).FontSize(12).Weight(gfx.WeightMedium).Color(faint(primaryInk, q.searching == 0))
+			}).Clicked() {
+				ui.After(func() { q.askNext(w, parseQuickQuery(q.field.Text()).term()) })
+			}
+		}
 		ui.Spacer()
 		quickHint("↑↓", "Navigate", 12)
 		quickHint("⏎", "Select", 12)

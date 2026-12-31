@@ -13,6 +13,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::query::{QueryRequest, QueryRun};
+use crate::redis_editor;
 use crate::session::{Session, Target};
 
 #[derive(Deserialize)]
@@ -55,6 +56,7 @@ impl Session {
         };
         let results: Vec<_> =
             result.iter().flat_map(|run| &run.statements).filter_map(|run| run.query.as_ref()).collect();
+        let sql = if self.is_redis(&target.connection_id)? { redis_editor::without_passwords(&sql) } else { sql };
         let entry = HistoryEntry {
             execution_time_ms: match results.as_slice() {
                 [] => elapsed,
@@ -179,6 +181,11 @@ pub(crate) async fn record_structure(
     record(state, entry).await;
 }
 
+/// Whether a Redis command can have a password in it.
+pub(crate) fn has_password(name: &str) -> bool {
+    matches!(name, "AUTH" | "HELLO" | "ACL" | "CONFIG" | "MIGRATE")
+}
+
 /// Remember a command of the Redis console as RedisKeyBrowser.vue does, but none that has a
 /// password in it.
 pub(crate) async fn record_command<T: serde::Serialize>(
@@ -190,7 +197,7 @@ pub(crate) async fn record_command<T: serde::Serialize>(
     result: &Result<T, String>,
 ) {
     const MOST_DETAILS: usize = 256 * 1024;
-    let secret = matches!(name.as_str(), "AUTH" | "HELLO" | "ACL" | "CONFIG" | "MIGRATE");
+    let secret = has_password(&name);
     let entry = HistoryEntry {
         execution_time_ms: started.elapsed().as_millis(),
         success: result.is_ok(),
@@ -281,7 +288,7 @@ fn operation(sql: &str) -> String {
 const SECRET: &str = r"[\w-]*(?:password|passwd|passphrase|secret|token|api_?key|access_?key|private_?key|credential|authorization|bearer)[\w-]*|pwd";
 /// A string of SQL. A backslash may escape its quote or not, by the database.
 const STRING: &str = r"'(?:\\.|''|[^'])*'|\$\w*\$.*?\$\w*\$";
-const MASK: &str = "***";
+pub(crate) const MASK: &str = "***";
 
 /// `text` without the passwords and connection strings that SQL can have in it. dbx-core
 /// stores an entry as it is given, and what it redacts for its log has no values left to run

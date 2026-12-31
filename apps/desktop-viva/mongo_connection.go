@@ -167,14 +167,14 @@ func (c *connectionConfig) completeMongo(byURL bool) {
 func (d *connectionDialog) declareMongo() {
 	config, grid := &d.config, basicGrid
 	const browserLogin = "Authentication opens in your system browser. No database password is required."
-	grid.row("Connection Mode", func() {
+	grid.row(tr("Connection Mode"), func() {
 		ui.Row().Gap(8).Children(func() {
 			for _, mode := range []struct {
 				byURL bool
 				label string
 			}{{false, "Form"}, {true, "URL"}} {
 				ui.Key(mode.label)
-				if choiceButton(mode.label, d.byURL == mode.byURL).Clicked() {
+				if choiceButton(tr(mode.label), d.byURL == mode.byURL).Clicked() {
 					d.byURL = mode.byURL
 				}
 			}
@@ -182,23 +182,23 @@ func (d *connectionDialog) declareMongo() {
 	})
 	if d.byURL {
 		grid.tall("URL", func() {
-			ui.TextArea(&config.ConnectionString, "Connection string", "mongodb+srv://user:pass@cluster.mongodb.net/mydb").FillWidth().Height(80)
+			ui.TextArea(&config.ConnectionString, tr("Connection string"), tr("mongodb+srv://user:pass@cluster.mongodb.net/mydb")).FillWidth().Height(80)
 			if config.mongoBrowserLogin(true) {
 				hint(tr(browserLogin))
 			}
 		})
 		return
 	}
-	grid.row("Host", func() {
+	grid.row(tr("Host"), func() {
 		ui.Row().FillWidth().Gap(16).Children(func() {
-			ui.TextField(&config.Host, "Host", "").Basis(0).Grow(2.11)
+			ui.TextField(&config.Host, tr("Host"), "").Basis(0).Grow(2.11)
 			d.number("port", "Port", &config.Port).Basis(0).Grow(1)
 		})
 	})
 	if namesCluster(config.Host) {
 		grid.row("", func() {
 			ui.Column().FillWidth().Gap(8).Items(ui.Start).Children(func() {
-				hint("This looks like a MongoDB Atlas cluster name, which only has SRV DNS records and cannot be reached as host:port.")
+				hint(tr("This looks like a MongoDB Atlas cluster name, which only has SRV DNS records and cannot be reached as host:port."))
 				if compactButton("Use mongodb+srv:// URL", nil).Clicked() {
 					config.ConnectionString, d.byURL = config.mongoClusterURL(), true
 				}
@@ -207,8 +207,8 @@ func (d *connectionDialog) declareMongo() {
 	}
 	grid.row("", func() {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			on := ui.Checkbox(&config.SSL, "Enable encrypted connection").Size(14, 14)
-			ui.Text("Enable encrypted connection").FontSize(14).Color(ink).LabelFor(on.N().ID)
+			on := ui.Checkbox(&config.SSL, tr("Enable encrypted connection")).Size(14, 14)
+			ui.Text(tr("Enable encrypted connection")).FontSize(14).Color(ink).LabelFor(on.N().ID)
 		})
 	})
 	if config.SSL {
@@ -216,24 +216,24 @@ func (d *connectionDialog) declareMongo() {
 	}
 	mechanism := config.mongoOption("authMechanism")
 	browser := config.mongoBrowserLogin(false)
-	grid.row("User", func() { lineField(&config.Username, "User", "") })
+	grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
 	if !browser {
-		grid.row("Password", func() { d.secret(&config.Password, "Password", "") })
+		grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 		d.declareSavePassword()
 	}
-	grid.row("Default DB", func() { lineField(&config.Database, "Default DB", "Optional") })
-	grid.row("Auth DB", func() {
+	grid.row(tr("Default DB"), func() { lineField(&config.Database, "Default DB", tr("Optional")) })
+	grid.row(tr("Auth DB"), func() {
 		source, placeholder := config.mongoOption("authSource"), "Optional, often admin"
 		if browser {
 			placeholder = "$external"
 		}
 		before := source
-		lineField(&source, "Auth DB", placeholder).Disabled(browser)
+		lineField(&source, "Auth DB", tr(placeholder)).Disabled(browser)
 		if source != before {
 			config.setMongoOption("authSource", source)
 		}
 	})
-	grid.row("Auth Mechanism", func() {
+	grid.row(tr("Auth Mechanism"), func() {
 		chosen, box := choose("Auth Mechanism", mechanism, mongoMechanisms)
 		box.FillWidth()
 		if chosen == mechanism {
@@ -250,7 +250,7 @@ func (d *connectionDialog) declareMongo() {
 	if browser {
 		grid.row("", func() { hint(tr(browserLogin)) })
 	}
-	grid.row("URL Params", func() { lineField(&config.URLParams, "URL Params", "replicaSet=rs0&authSource=admin") })
+	grid.row(tr("URL Params"), func() { lineField(&config.URLParams, "URL Params", "replicaSet=rs0&authSource=admin") })
 }
 
 func (d *connectionDialog) declareMongoTLS() {
@@ -269,7 +269,7 @@ func (d *connectionDialog) declareMongoTLS() {
 	flag("Disable TLS certificate verification", "Maps to tlsAllowInvalidCertificates=true and disables all certificate validation, not just hostname checks. This increases MITM risk. Commonly required for AWS DocumentDB over an SSH tunnel.",
 		"tlsAllowInvalidCertificates", false)
 	flag("Retry writes", "Maps to retryWrites. Disable for AWS DocumentDB, which does not support retryable writes.", "retryWrites", true)
-	grid.row("CA Certificate", func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", true) })
+	grid.row(tr("CA Certificate"), func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", true) })
 }
 
 var unreachableHost = regexp.MustCompile(`Address:\s*([^\s,:]+):\d+`)
@@ -284,21 +284,21 @@ func mongoAdvice(message string) string {
 	}
 	switch {
 	case strings.Contains(strings.ToLower(message), "tlsallowinvalidhostnames is an invalid option"):
-		return "DBX uses the Rust MongoDB driver (rustls), which does not accept tlsAllowInvalidHostnames in the connection string. Use tlsAllowInvalidCertificates=true instead. This is commonly required for AWS DocumentDB over an SSH tunnel because the local endpoint is 127.0.0.1 while the server certificate is issued for the DocumentDB hostname."
+		return tr("DBX uses the Rust MongoDB driver (rustls), which does not accept tlsAllowInvalidHostnames in the connection string. Use tlsAllowInvalidCertificates=true instead. This is commonly required for AWS DocumentDB over an SSH tunnel because the local endpoint is 127.0.0.1 while the server certificate is issued for the DocumentDB hostname.")
 	case has(`certificate not valid for name "127.0.0.1"`), has("invalid peer certificate") && has("127.0.0.1") && has("docdb"):
-		return "TLS hostname verification failed because the SSH tunnel connects to 127.0.0.1, but the DocumentDB certificate is issued for the cluster hostname. Add tlsAllowInvalidCertificates=true to URL params. Keep tlsCAFile configured so the certificate chain is still trusted when possible."
+		return tr("TLS hostname verification failed because the SSH tunnel connects to 127.0.0.1, but the DocumentDB certificate is issued for the cluster hostname. Add tlsAllowInvalidCertificates=true to URL params. Keep tlsCAFile configured so the certificate chain is still trusted when possible.")
 	case has("cannot specify multiple seeds with directConnection=true"):
-		return "MongoDB directConnection=true can only be used with a single host. Remove directConnection=true when using a multi-host replica set URL, or keep only one reachable host if you need a direct connection."
+		return tr("MongoDB directConnection=true can only be used with a single host. Remove directConnection=true when using a multi-host replica set URL, or keep only one reachable host if you need a direct connection.")
 	case has("no records found") && has("_mongodb._tcp."):
-		return "MongoDB SRV URLs require a DNS hostname with SRV records. For an IP address or normal host:port endpoint, use mongodb://host:port instead of mongodb+srv://host."
+		return tr("MongoDB SRV URLs require a DNS hostname with SRV records. For an IP address or normal host:port endpoint, use mongodb://host:port instead of mongodb+srv://host.")
 	case namesCluster(host):
-		return host + " looks like a MongoDB Atlas cluster name, which only has SRV DNS records. Switch to URL mode and connect with mongodb+srv://" + host + " instead of host:port."
+		return trf("%s looks like a MongoDB Atlas cluster name, which only has SRV DNS records. Switch to URL mode and connect with mongodb+srv://%s instead of host:port.", host, host)
 	case has("ReplicaSetNoPrimary") && has("127.0.0.1:27017"):
-		return "The replica set is advertising 127.0.0.1:27017, which points back to this app machine instead of the MongoDB server. Add directConnection=true for a single reachable endpoint, or reconfigure the replica set members to advertise addresses reachable from this app."
+		return tr("The replica set is advertising 127.0.0.1:27017, which points back to this app machine instead of the MongoDB server. Add directConnection=true for a single reachable endpoint, or reconfigure the replica set members to advertise addresses reachable from this app.")
 	case has("must be URL encoded"), has("cannot contain unescaped %"):
-		return "MongoDB URL mode requires reserved characters in usernames and passwords to be percent-encoded. For example, @ becomes %40, # becomes %23, / becomes %2F, : becomes %3A, and % becomes %25."
+		return tr("MongoDB URL mode requires reserved characters in usernames and passwords to be percent-encoded. For example, @ becomes %40, # becomes %23, / becomes %2F, : becomes %3A, and % becomes %25.")
 	case has("not authorized") && has("listDatabases"):
-		return "This MongoDB user can authenticate but does not have permission to run listDatabases on admin. Grant listDatabases/cluster monitor privileges, or set a specific default database that the user can access."
+		return tr("This MongoDB user can authenticate but does not have permission to run listDatabases on admin. Grant listDatabases/cluster monitor privileges, or set a specific default database that the user can access.")
 	}
 	return ""
 }

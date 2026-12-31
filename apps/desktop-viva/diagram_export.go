@@ -222,4 +222,4 @@ func (t *diagramTable) refers(column string) bool {
 	return false
 }
 
-func moreFields(count int) string { return fmt.Sprintf("Show %d more fields", count) }
+func moreFields(count int) string { return trf("Show %d more fields", count) }

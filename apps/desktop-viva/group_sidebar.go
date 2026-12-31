@@ -10,12 +10,13 @@ import (
 
 // connectionGroups are the groups the sidebar has the connections in.
 type connectionGroups struct {
-	layout connectionLayout
-	pins   []string             // the IDs of what is pinned, in the order it was
-	nodes  map[string]*treeNode // of the groups, by their ID
-	colors map[string]string    // that connections have of their group, by their ID
-	saving bool
-	stale  bool // the layout changed since it was last saved
+	layout  connectionLayout
+	pins    []string             // the IDs of what is pinned, in the order it was
+	nodes   map[string]*treeNode // of the groups, by their ID
+	colors  map[string]string    // that connections have of their group, by their ID
+	saving  bool
+	cloning bool
+	stale   bool // the layout changed since it was last saved
 
 	renaming  *treeNode
 	returning *treeNode // renamed, whose row gets the keyboard back

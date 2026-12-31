@@ -81,6 +81,8 @@ func (e *sqlEditor) declareBar() {
 		}
 		if e.tab.speaksMongo() {
 			// Its find() explains itself.
+		} else if e.tab.speaksRedis() {
+			e.tab.workspace.declareRedisGuard() // there are no plans
 		} else if e.tab.results.plan.loading {
 			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: tr("Stop explain"), color: danger, background: danger.WithAlpha(0.1)}).clicked() {
 				e.tab.stopPlan()
@@ -98,7 +100,7 @@ func (e *sqlEditor) declareBar() {
 			e.toggleComment()
 			e.focus = true
 		}
-		if narrow < 2 {
+		if narrow < 2 && !e.tab.speaksRedis() {
 			layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: trf("Format SQL (%s)", keyHint("Shift+Mod+F")), color: amberInk, disabled: busy || empty}
 			if e.formatting.slow() {
 				layOut = toolButton{label: "Cancel", tip: tr("Cancel"), color: amberInk, running: true}
@@ -156,7 +158,7 @@ func (e *sqlEditor) narrowness() int {
 	)
 	pickers := float32(0)
 	for _, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, tr("Select database")), cmp.Or(at.Schema, tr("Select schema"))} {
-		if e.tab.speaksMongo() && label == tr("Select schema") {
+		if (e.tab.speaksMongo() || e.tab.speaksRedis()) && label == tr("Select schema") {
 			continue
 		}
 		pickers += 52 + ui.Canvas().TextWidthStyle(label, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})

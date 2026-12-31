@@ -30,6 +30,7 @@ mod prompts;
 mod query;
 mod quick;
 mod redis;
+mod redis_editor;
 mod result_filter;
 mod roles;
 mod routines;

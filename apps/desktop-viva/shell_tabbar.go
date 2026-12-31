@@ -200,6 +200,11 @@ func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tab
 			w.declareTabName()
 		} else {
 			declareTabTitle(tab, 12)
+			if connection != nil {
+				if on, _ := connection.production(tab.place().Database); on {
+					productionMark()
+				}
+			}
 		}
 		if tab.head().pinned {
 			unpin := tabButton("Unpin Tab").Tooltip(tr("Unpin Tab"))

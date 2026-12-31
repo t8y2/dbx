@@ -11,6 +11,7 @@ import (
 type redisDialogs struct {
 	question redisQuestion
 	alias    aliasDialog
+	docs     map[string]*commandDocs // of each connection, for the editors
 }
 
 func (d *redisDialogs) declare(w *workspace) {
@@ -48,9 +49,9 @@ func (q *redisQuestion) declare() {
 	}
 	cancelled, agreed := false, false
 	agreeID := dialogPart("redis question", "agree")
-	dismissed, closed := dialog{title: q.title, icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID}.declare(func() {
+	dismissed, closed := dialog{title: tr(q.title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: agreeID}.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
-			ui.Wrap(q.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(tr(q.message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if q.details != "" {
 				ui.Scroll().FillWidth().MaxHeight(160).Children(func() {
 					ui.Wrap(q.details).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().OverflowWrap(ui.OverflowWrapAnywhere)
@@ -63,7 +64,7 @@ func (q *redisQuestion) declare() {
 	}, func() {
 		ui.Spacer()
 		cancelled = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = textButton(q.action, dangerButton, nil).Hit(agreeID, q.action).Clicked()
+		agreed = textButton(q.action, dangerButton, nil).Hit(agreeID, tr(q.action)).Clicked()
 	})
 	if agreed {
 		ui.After(q.proceed)

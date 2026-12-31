@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::mongo_shell;
+use crate::redis;
+use crate::redis_editor;
 use crate::session::{Session, Target, configured};
 
 const CONFIRM: &str = "confirmDangerousSqlExecution";
@@ -141,6 +143,12 @@ impl Session {
                 let blocks = confirms && settings[BLOCK_DDL] == true;
                 let mut questions =
                     mongo_shell::questions(&connection, &database, &script.sql, script.again, confirms, blocks);
+                questions.read_only &= connection.read_only && !unlocked;
+                return Ok(questions);
+            }
+            if connection.db_type == DatabaseType::Redis {
+                let guards = redis::guarded(&state).await?;
+                let mut questions = redis_editor::questions(&connection, &database, &script.sql, script.again, guards)?;
                 questions.read_only &= connection.read_only && !unlocked;
                 return Ok(questions);
             }

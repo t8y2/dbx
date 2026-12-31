@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"fmt"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -95,11 +94,11 @@ func (r *dumpRun) finish(w *workspace) {
 	case r.task.state != taskDone:
 		// The dialog and the list tell it.
 	case r.whole && r.failed > 0:
-		w.tasks.say(w, fmt.Sprintf("%d databases exported, but %d object(s) failed: %s… See the -- ERROR comments inside the exported files.", len(r.files), r.failed, r.firstFailure), r.files[0])
+		w.tasks.say(w, trf("%d databases exported, but %d object(s) failed: %s… See the -- ERROR comments inside the exported files.", len(r.files), r.failed, r.firstFailure), r.files[0])
 	case r.whole:
-		w.tasks.say(w, fmt.Sprintf("%d databases exported successfully", len(r.files)), r.files[0])
+		w.tasks.say(w, trf("%d databases exported successfully", len(r.files)), r.files[0])
 	case r.failed > 0:
-		w.tasks.say(w, fmt.Sprintf("Export finished with %d failed object(s): %s… See the -- ERROR comments inside the exported file for details.", r.failed, r.firstFailure), r.files[0])
+		w.tasks.say(w, trf("Export finished with %d failed object(s): %s… See the -- ERROR comments inside the exported file for details.", r.failed, r.firstFailure), r.files[0])
 	default:
 		w.tasks.say(w, "Database exported successfully", r.files[0])
 	}

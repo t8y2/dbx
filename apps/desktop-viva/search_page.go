@@ -126,9 +126,9 @@ func (tab *searchTab) takeKeyboard() bool {
 
 func (tab *searchTab) baseTitle() string {
 	if tab.title != "" || !tab.workspace.panes.layout.FullTabTitles {
-		return cmp.Or(tab.title, "Search Database")
+		return cmp.Or(tab.title, tr("Search Database"))
 	}
-	return "Search Database@" + tab.scopeName(".")
+	return tr("Search Database") + "@" + tab.scopeName(".")
 }
 
 func (tab *searchTab) facts() [][2]string {

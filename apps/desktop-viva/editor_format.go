@@ -109,7 +109,7 @@ func (e *sqlEditor) format() {
 	}
 	script := e.text()
 	sql := script[span.Start:span.End]
-	if strings.TrimSpace(sql) == "" {
+	if strings.TrimSpace(sql) == "" || e.tab.speaksRedis() {
 		return
 	}
 	e.focus = true

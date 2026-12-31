@@ -31,6 +31,8 @@ var keptInEnglish = []string{
 	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"sidebar_node.go label",
 	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
+	"redis_console.go db%d>", "redis_form.go insecure", "redis_sidebar.go label",
+	"mongo_field.go f.name", "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",
 	"table_suggest.go label",
 }
 
@@ -40,12 +42,14 @@ var sameEverywhere = []string{
 	"$.user.name", "$name", "${name}", "#{name}", "&name", "<foreach>", "@name", "[${name}]", "@set …;", "ID-${value}", `{"0":"Pending","1":"Paid"}`,
 	"#2563eb", "#7c3aed", "#db2777", "#dc2626",
 	"kind", "kind:column", "kind:file", "kind:table", "source:remote",
-	"%d ms", "%s ms", "%s µs", "%dpx", "%gpx", "px",
+	"%d ms", "%d μs", "%s ms", "%s µs", "KiB", "%dpx", "%gpx", "px",
+	"find", "sort", `{"uploadDate":-1}`, `{"name":1}`, `{ "status": "active" }`, "$external", "mongodb+srv://user:pass@cluster.mongodb.net/mydb", "JavaScript (mongosh)", "en, th, en_US, simple", "example_bucket",
 	"Aa", "Ctrl", "Ctrl+1–%d", "Del", "Esc",
 	"my-database", "my-instance", "my-project", "org.h2.Driver", "sa", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...",
 	"Apache Hive", "Apache Kylin", "ArgoDB (Transwarp)", "Dameng", "DuckDB 1.5.6", "DuckDB 2.0.1", "GBase 8a", "GBase 8c", "GBase 8s", "Ignite 2.x", "Ignite 3.x",
 	"KingbaseES", "Maven Central", "南大通用 GBase 8a",
-	"DbUnit", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
+	"redis-1:6379\nredis-2:6379", "sentinel-1:26379\nsentinel-2:26379", "Redis Pub/Sub",
+	"DbUnit", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
 }
 
 func main() {

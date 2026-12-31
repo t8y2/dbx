@@ -1,11 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -14,11 +18,12 @@ import (
 
 // importRun is an import that runs, or did.
 type importRun struct {
-	task     *backgroundTask
-	path     string
-	create   bool
-	progress importProgress
-	failure  ui.TextSelectionState
+	workspace *workspace
+	task      *backgroundTask
+	path      string
+	create    bool
+	progress  importProgress
+	failure   ui.TextSelectionState
 }
 
 // start begins the import once the user has agreed to what there is to agree to.
@@ -26,7 +31,7 @@ func (d *tableImport) start(w *workspace) {
 	request := d.importRequest(w)
 	request.Prepared = d.file.prepared()
 	w.gate.ask(w, d.at, "Table import", "", func() {
-		run := &importRun{path: d.file.Path, create: d.create, progress: importProgress{Phase: "preparing", Total: d.file.Total, Exact: d.file.Exact}}
+		run := &importRun{workspace: w, path: d.file.Path, create: d.create, progress: importProgress{Phase: "preparing", Total: d.file.Total, Exact: d.file.Exact}}
 		run.task = &backgroundTask{icon: lucide.FileUp, title: trf("Import: %s", request.Table)}
 		d.run, d.step = run, runStep
 		at := d.at
@@ -184,6 +189,9 @@ func (r *importRun) declareFailures() {
 			if workButton("Copy failed rows", outlineButton, nil).Clicked() {
 				_ = ui.SetClipboardText(strings.Join(lines, "\n"))
 			}
+			if workButton("Export JSON", outlineButton, nil).Clicked() {
+				ui.After(r.exportFailures)
+			}
 		})
 		ui.Scroll().FillWidth().MaxHeight(160).PadX(12).PadBottom(8).Gap(4).Lazy().Children(func() {
 			for i, line := range lines {
@@ -192,7 +200,52 @@ func (r *importRun) declareFailures() {
 			}
 		})
 		if r.progress.Truncated {
-			noteText(fmt.Sprintf("Showing the first %d failed rows.", len(failures))).PadX(12).PadBottom(8)
+			noteText(trf("Showing the first %d failed rows.", len(failures))).PadX(12).PadBottom(8)
+		}
+	})
+}
+
+// report is what is known of an import that is over. The core lists only the first of many
+// failures, which it says.
+func (r *importRun) report() ([]byte, error) {
+	status := "done"
+	switch r.task.state {
+	case taskFailed:
+		status = "error"
+	case taskCancelled:
+		status = "cancelled"
+	}
+	return json.MarshalIndent(struct {
+		Status    string          `json:"status"`
+		Imported  int             `json:"rowsImported"`
+		Failed    int             `json:"rowsFailed"`
+		Truncated bool            `json:"failuresTruncated"`
+		Failures  []importFailure `json:"failures"`
+	}{status, r.progress.Rows, r.progress.Failed, r.progress.Truncated, r.progress.Failures}, "", "  ")
+}
+
+func (r *importRun) exportFailures() {
+	w := r.workspace
+	path, err := app.SaveFile(app.SaveFileOptions{
+		SuggestedName: "import-failures-" + time.Now().Format("20060102-150405") + ".json", DefaultExtension: "json", Filters: []app.FileFilter{{Name: "JSON", Pattern: "*.json"}},
+	})
+	if errors.Is(err, app.ErrCanceled) {
+		return
+	}
+	data := []byte(nil)
+	if err == nil {
+		data, err = r.report()
+	}
+	w.background.run(func() func() {
+		if err == nil {
+			err = os.WriteFile(path, data, 0o600)
+		}
+		return func() {
+			if err != nil {
+				w.toaster.Show(trf("Export failed: %s", err.Error()), "", ui.ToastError)
+				return
+			}
+			w.toaster.Show(tr("Exported"), filepath.Base(path), ui.ToastSuccess)
 		}
 	})
 }

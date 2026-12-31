@@ -116,6 +116,9 @@ impl Session {
         if self.is_mongo(&request.target.connection_id)? {
             return self.mongo_query(request);
         }
+        if self.is_redis(&request.target.connection_id)? {
+            return self.redis_query(request);
+        }
         let target = request.target;
         let database_type = self.database_type(&target.connection_id)?;
         let script = request.sql.clone();

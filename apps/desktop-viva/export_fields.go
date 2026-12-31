@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -215,7 +214,7 @@ func (d *databaseExport) declareSplitting() {
 		}
 	})
 	if o.SplitBySize {
-		noteText(fmt.Sprintf("Creates a ZIP archive containing numbered SQL parts and a manifest. Parts are split between complete SQL statements (%d–%d MB).", minPartMegabytes, maxPartMegabytes)).PadLeft(20)
+		noteText(trf("Creates a ZIP archive containing numbered SQL parts and a manifest. Parts are split between complete SQL statements (%d–%d MB).", minPartMegabytes, maxPartMegabytes)).PadLeft(20)
 	}
 	if (d.whole || d.place.Schema != allSchemas) && (o.Structure || o.Data) {
 		if tickLine("Split SQL by table (ZIP)", &o.SplitByTable, true).Changed() && o.SplitByTable {

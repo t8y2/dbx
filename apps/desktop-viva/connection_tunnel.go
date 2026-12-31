@@ -499,7 +499,7 @@ func (f *layerForm) declareHTTP(layer *transportLayer, mysql bool) {
 	grid.row(tr("Tunnel Protocol"), func() {
 		offered := options{{"dbx_tcp", tr("DBX TCP script")}}
 		if mysql {
-			offered = append(offered, options{{"navicat_mysql", "Navicat MySQL HTTP"}, {"sqlyog_mysql", "SQLyog MySQL HTTP"}}...)
+			offered = append(offered, options{{"navicat_mysql", tr("Navicat MySQL HTTP")}, {"sqlyog_mysql", tr("SQLyog MySQL HTTP")}}...)
 		}
 		protocol, box := choose("Tunnel Protocol", firstText(layer.Protocol, "dbx_tcp"), offered)
 		unlessOff(box.FillWidth(), layer)

@@ -67,7 +67,7 @@ func (l *keyList) declareKeys() {
 	default:
 		if l.tree.groups != nil {
 			ui.Row().FillWidth().Shrink(0).PadX(8).PadY(4).Children(func() {
-				ui.Wrap("Groups show loaded matches only; expand does not scan Redis.").FontSize(12).Color(mutedInk).FillWidth()
+				ui.Wrap(tr("Groups show loaded matches only; expand does not scan Redis.")).FontSize(12).Color(mutedInk).FillWidth()
 			})
 		}
 		l.declareRows()
@@ -76,11 +76,11 @@ func (l *keyList) declareKeys() {
 
 func (l *keyList) declareNoKeys() {
 	if !l.more {
-		declareSmallNotice("No keys found")
+		declareSmallNotice(tr("No keys found"))
 		return
 	}
 	ui.Column().FillWidth().Basis(0).Grow(1).Gap(12).Center().Children(func() {
-		ui.Text("No keys found in current scan range").FontSize(12).Color(mutedInk)
+		ui.Text(tr("No keys found in current scan range")).FontSize(12).Color(mutedInk)
 		if enabled(xsButton("Fetch more keys", nil), !l.busy()).Clicked() {
 			ui.After(l.loadMore)
 		}
@@ -97,7 +97,7 @@ func (l *keyList) declareNoMatches() {
 		text = "No keys without expiry in loaded results"
 	}
 	ui.Column().FillWidth().Basis(0).Grow(1).Pad(16).Gap(12).Center().Children(func() {
-		ui.Wrap(text).FontSize(12).Color(mutedInk).TextCenter()
+		ui.Wrap(tr(text)).FontSize(12).Color(mutedInk).TextCenter()
 		if l.narrows() && l.more && enabled(xsButton("Fetch more keys", nil), !l.busy()).Clicked() {
 			ui.After(l.loadMore)
 		}
@@ -109,13 +109,13 @@ func xsButton(label string, icon *gfx.Icon) ui.Box { return namedButton(label, l
 
 // namedButton is one whose text does not say what it does.
 func namedButton(name, label string, icon *gfx.Icon) ui.Box {
-	button := ui.ButtonBase(name).Height(28).Shrink(0).PadX(10).Gap(6).Center().Radius(6).Border(1, hairline).Background(raised).
+	button := ui.ButtonBase(tr(name)).Height(28).Shrink(0).PadX(10).Gap(6).Center().Radius(6).Border(1, hairline).Background(raised).
 		Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	return button.Children(func() {
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(ink)
 		}
-		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
 }
 
@@ -134,7 +134,7 @@ func (l *keyList) declareRows() {
 		if l.declareRow(listed, now, under) {
 			ticking = true
 		}
-	}).Label("Keys").FillWidth().Basis(0).Grow(1).Draw(func(d *ui.DrawContext) { l.area = d.Rect })
+	}).Label(tr("Keys")).FillWidth().Basis(0).Grow(1).Draw(func(d *ui.DrawContext) { l.area = d.Rect })
 	if ticking {
 		ui.Canvas().RequestFrameIn(time.Second)
 	}
@@ -219,7 +219,7 @@ func (l *keyList) declareFolder(row keyRow) (checked bool) {
 	n := row.node
 	open := l.expanded[n.id]
 	all := n.chosen == n.count
-	box := checkSquare(fmt.Sprintf("Select %d loaded keys in this folder", n.count), all, n.chosen > 0)
+	box := checkSquare(trf("Select %d loaded keys in this folder", n.count), all, n.chosen > 0)
 	checked = enabled(box, !l.busy()).Clicked()
 	chevron, folder := lucide.ChevronRight, lucide.FolderClosed
 	if open {
@@ -240,18 +240,18 @@ func (l *keyList) declareLeaf(row keyRow, hovered bool) (checked bool) {
 	n := row.node
 	ui.Row().Size(16, 16).Shrink(0).Center().Children(func() {
 		if on := n.chosen > 0; on || hovered {
-			checked = enabled(checkSquare("Select "+n.key.Display, on, on), !l.busy()).Clicked()
+			checked = enabled(checkSquare(trf("Select %s", n.key.Display), on, on), !l.busy()).Clicked()
 		} else {
 			ui.Icon(lucide.KeyRound).Size(14, 14).Color(mutedInk.WithAlpha(0.7))
 		}
 	})
-	ui.Text(firstText(row.label, "(empty key)")).FontSize(13).Mono().Color(ink).Ellipsis().EllipsisTooltip(true).Shrink(1).MinWidth(0)
+	ui.Text(firstText(row.label, tr("(empty key)"))).FontSize(13).Mono().Color(ink).Ellipsis().EllipsisTooltip(true).Shrink(1).MinWidth(0)
 	return checked
 }
 
 // checkSquare is a check box the size of the text beside it: on, off or in between.
 func checkSquare(label string, all, some bool) ui.Box {
-	return ui.ButtonBase(label).Size(14, 14).Shrink(0).Draw(func(d *ui.DrawContext) {
+	return ui.ButtonBase(tr(label)).Size(14, 14).Shrink(0).Draw(func(d *ui.DrawContext) {
 		r := d.Rect
 		if !some {
 			d.Canvas.RoundedBorder(r, 3, 1, mutedInk, raised)
@@ -268,7 +268,7 @@ func checkSquare(label string, all, some bool) ui.Box {
 
 // rowTool is a button at the end of a row, which shows while the pointer is on the row.
 func rowTool(label string, icon gfx.Icon, tint gfx.Color, shown, on bool) ui.Box {
-	button := ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(label)
+	button := ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 	if enabled(button, on); !shown && !button.State().Focused {
 		button.Opacity(0)
 	}
@@ -303,7 +303,7 @@ func declareKeyFacts(key *redisKey, now time.Time) (ticking bool) {
 	if key.TTL == unknownTTL {
 		return false
 	}
-	text := "no expiry"
+	text := tr("no expiry")
 	color, fill, edge := expiryInk, expiryFill, expiryEdge
 	if key.TTL != noExpiry {
 		left := key.left(now)
@@ -341,6 +341,7 @@ func (l *keyList) click(i int, modifiers gfx.Modifiers) {
 		return
 	}
 	l.selected = n.key.Raw
+	l.page.details.followed = "" // it shows again, also when it was the choice before
 	ui.Canvas().RequestFrame()
 }
 
@@ -443,7 +444,7 @@ func (l *keyList) declareMenu(element ui.Box, n *keyNode) {
 		menu.FontSize(13)
 		idle := !l.busy()
 		item := func(name string, icon gfx.Icon, on bool, act func()) {
-			if menu.Item(name).Icon(icon).Disabled(!on).Clicked() {
+			if menu.Item(tr(name)).Icon(icon).Disabled(!on).Clicked() {
 				ui.After(act)
 			}
 		}
@@ -452,9 +453,14 @@ func (l *keyList) declareMenu(element ui.Box, n *keyNode) {
 				l.selected = n.key.Raw
 				ui.Canvas().RequestFrame()
 			}
-			if menu.Item("Copy key name").Icon(lucide.Copy).Clicked() {
+			if key := n.key; menu.Item(tr("View in a new tab")).Icon(lucide.SquareArrowOutUpRight).Clicked() {
+				ui.After(func() { l.page.openDetail(key) })
+			}
+			if menu.Item(tr("Copy key name")).Icon(lucide.Copy).Clicked() {
 				w.copyText(n.key.Display)
 			}
+			raw := n.key.Raw
+			l.transferItems(menu, func() []string { return []string{raw} }, false)
 			return
 		}
 		path := strings.Join(n.path, l.tree.separator)
@@ -466,12 +472,12 @@ func (l *keyList) declareMenu(element ui.Box, n *keyNode) {
 		})
 		item("Refresh", lucide.RefreshCw, idle, func() { l.refreshFolder(n) })
 		item("Create key", lucide.Plus, !l.page.readOnly(), func() { l.page.create.begin(l.page, path+l.tree.separator) })
-		if menu.Item("Copy key path").Icon(lucide.Copy).Clicked() {
+		if menu.Item(tr("Copy key path")).Icon(lucide.Copy).Clicked() {
 			w.copyText(path)
 		}
 		if l.wholeFolders() {
 			// The web client calls this "Delete loaded keys", but it deletes the others too.
-			if menu.Item("Delete group").Icon(lucide.Trash2).Destructive().Disabled(!idle || l.page.readOnly()).Clicked() {
+			if menu.Item(tr("Delete group")).Icon(lucide.Trash2).Destructive().Disabled(!idle || l.page.readOnly()).Clicked() {
 				ui.After(func() { l.askDeleteFolder(n) })
 			}
 		}

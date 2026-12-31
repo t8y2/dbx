@@ -56,13 +56,13 @@ func (*sessionsPage) kind() tabKind  { return sessionsKind }
 func (*dashboardPage) kind() tabKind { return dashboardKind }
 
 func (p *objectsPage) baseTitle() string   { return cmp.Or(p.title, p.at.Schema, p.at.Database) }
-func (p *databasesPage) baseTitle() string { return cmp.Or(p.title, "Databases") }
-func (p *usersPage) baseTitle() string     { return cmp.Or(p.title, "Users & Privileges") }
+func (p *databasesPage) baseTitle() string { return cmp.Or(p.title, tr("Databases")) }
+func (p *usersPage) baseTitle() string     { return cmp.Or(p.title, tr("Users & Privileges")) }
 func (p *sessionsPage) baseTitle() string {
-	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - Process List")
+	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - "+tr("Process List"))
 }
 func (p *dashboardPage) baseTitle() string {
-	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - Server Dashboard")
+	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - "+tr("Server Dashboard"))
 }
 
 func (p *objectsPage) focusSearch()   { p.searching = true }
@@ -138,6 +138,7 @@ var pageKinds = map[tabKind]struct {
 }{
 	objectsKind: {&lucide.TableProperties, "Browse Objects"}, databasesKind: {&lucide.Database, "Browse Databases"},
 	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
+	redisDashboardKind: {&lucide.Info, "Instance Info"},
 }
 
 // sourceState is the object of a tab that edits the source of one.

@@ -122,8 +122,8 @@ func (l *keyList) askDelete(name string, raws []string, found bool) {
 	if found {
 		what = "%s\n%d loaded matching keys"
 	}
-	l.page.workspace.redis.question.ask(redisQuestion{
-		message: redisDeleteMessage, details: fmt.Sprintf(what, name, len(raws)), action: "Confirm Delete",
+	l.page.workspace.askRedis(l.page.at, fromRedisKeys, redisQuestion{
+		message: redisDeleteMessage, details: trf(what, name, len(raws)), action: "Confirm Delete",
 		commands: deleteCommands(redisPlaceOf(l.page.at).DB, l.cluster(), raws),
 		proceed:  func() { l.deleteKeys(raws) },
 	})
@@ -175,9 +175,9 @@ func (l *keyList) askDeleteFolder(n *keyNode) {
 	if l.cluster() {
 		lines = append([]string{"# on every master"}, lines...)
 	}
-	l.page.workspace.redis.question.ask(redisQuestion{
+	l.page.workspace.askRedis(l.page.at, fromRedisKeys, redisQuestion{
 		message: redisDeleteMessage, action: "Confirm Delete", commands: strings.Join(lines, "\n"),
-		details: fmt.Sprintf("%s\nAll keys under this group will be deleted (%d loaded)", strings.Join(n.path, l.tree.separator), n.count),
+		details: trf("%s\nAll keys under this group will be deleted (%d loaded)", strings.Join(n.path, l.tree.separator), n.count),
 		proceed: func() { l.deleteMatching(pattern) },
 	})
 }
@@ -202,7 +202,10 @@ func (l *keyList) deleteMatching(pattern string) {
 			matcher := compileKeyPattern(pattern)
 			l.clearChosen()
 			l.remove(func(key *redisKey) bool { return matcher.matches(key.name()) })
-			w.toast(fmt.Sprintf("Deleted %d keys", deleted))
+			l.page.details.close(func(tab redisDetail) bool {
+				return matcher.matches((&redisKey{Raw: tab.Raw, Display: tab.Display}).name())
+			})
+			w.toast(trf("Deleted %d keys", deleted))
 		}
 	})
 }

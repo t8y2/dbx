@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -86,7 +85,7 @@ func (e *sqlEditor) goToError() {
 // declareLocate offers to go to the place of the error in the editor.
 func (p *resultPane) declareLocate(button func(label string, icon gfx.Icon, ink gfx.Color) ui.Box) {
 	line, column, ok := p.tab.editor.errorPlace()
-	if ok && button(fmt.Sprintf("Locate error (line %d, col %d)", line, column), lucide.LocateFixed, ink).Clicked() {
+	if ok && button(trf("Locate error (line %d, col %d)", line, column), lucide.LocateFixed, ink).Clicked() {
 		p.tab.editor.goToError()
 	}
 }

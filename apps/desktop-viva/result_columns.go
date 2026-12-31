@@ -118,7 +118,7 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 	panels, shown, all := &p.columns, view.set.width(), len(view.set.result.Columns)
 	label := "Columns"
 	if shown < all {
-		label = fmt.Sprintf("Columns %d/%d", shown, all)
+		label = trf("Columns %d/%d", shown, all)
 	}
 	trigger := p.actionButton(label, lucide.ListChecks, ink)
 	if panels.open || shown < all {

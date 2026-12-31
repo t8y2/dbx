@@ -200,12 +200,12 @@ func (c *connectionConfig) visibleSummary(names []databaseChoice) string {
 		if !ok && c.VisibleDatabases == nil {
 			return "Visible Object Filter"
 		}
-		return fmt.Sprintf("%d/%d selected", max(len(chosen), len(c.VisibleDatabases)), len(names))
+		return trf("%d/%d selected", max(len(chosen), len(c.VisibleDatabases)), len(names))
 	}
 	if c.VisibleDatabases == nil && (len(c.VisiblePatterns) == 0 || slices.Equal(c.VisiblePatterns, everyDatabase)) {
 		return "Select Visible Databases"
 	}
-	return fmt.Sprintf("%d/%d selected", len(c.VisibleDatabases), len(names))
+	return trf("%d/%d selected", len(c.VisibleDatabases), len(names))
 }
 
 func (p *databasePicker) declare(d *connectionDialog) {

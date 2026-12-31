@@ -1041,30 +1041,35 @@ func (l *keyList) countText() string {
 	count := len(l.all)
 	switch {
 	case l.sweeping():
-		count = len(l.job.kept)
-		if !l.job.afresh {
-			count += len(l.all)
-		}
+		count = l.swept()
 	case l.filters():
 		count = len(l.shown)
 	case l.job != nil && count == 0:
 		return l.loadingText()
 	}
 	if !l.limited() && l.kind == "" && l.total > 0 {
-		return fmt.Sprintf("%d / %d keys loaded", count, l.total)
+		return trf("%d / %d keys loaded", count, l.total)
 	}
 	if (l.limited() || l.kind != "") && l.more {
-		return fmt.Sprintf("%d+ keys", count)
+		return trf("%d+ keys", count)
 	}
-	return fmt.Sprintf("%d keys", count)
+	return trf("%d keys", count)
+}
+
+// swept is how many keys a read of all has so far.
+func (l *keyList) swept() int {
+	if l.job.afresh {
+		return len(l.job.kept)
+	}
+	return len(l.job.kept) + len(l.all)
 }
 
 func (l *keyList) loadingText() string {
 	switch {
 	case !l.searchesValues():
-		return "Loading keys..."
+		return tr("Loading keys...")
 	case l.mode == searchBoth:
-		return "Searching keys and values..."
+		return tr("Searching keys and values...")
 	}
-	return "Searching values..."
+	return tr("Searching values...")
 }

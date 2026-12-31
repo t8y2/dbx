@@ -33,7 +33,7 @@ func (d *memberDialog) begin(r *valueRows, item *valueItem) {
 	case "zset":
 		blob, title = item.Member, item.Score
 	default:
-		blob, title = item.Member, "Member"
+		blob, title = item.Member, tr("Member")
 	}
 	d.start(v, r.kind, title, blob.bytes(), writable && !v.page.readOnly())
 	d.item, d.field, d.named = *item, name, name
@@ -65,7 +65,7 @@ func (d *memberDialog) declare(v *keyViewer) {
 	w := v.page.workspace
 	discarded, saved := false, false
 	changed := d.changed()
-	dismissed, closed := dialog{name: "Redis member", title: firstText(onOneLine(firstPart(d.title)), "Member detail"), width: 960, height: min(760, w.height*0.85), stays: true}.declare(func() {
+	dismissed, closed := dialog{name: "Redis member", title: firstText(onOneLine(firstPart(d.title)), tr("Member detail")), width: 960, height: min(760, w.height*0.85), stays: true}.declare(func() {
 		ui.Column().FillWidth().FillHeight().Children(func() {
 			if d.text.facts == nil {
 				ui.Row().Fill().Center().Children(func() { ui.Spinner().Size(16, 16) })
@@ -73,8 +73,8 @@ func (d *memberDialog) declare(v *keyViewer) {
 			}
 			if d.kind == "hash" && d.text.writable {
 				ui.Row().FillWidth().Shrink(0).PadY(8).Gap(8).Items(ui.Center).Children(func() {
-					ui.Text("Field").FontSize(12).Color(mutedInk)
-					ui.TextField(&d.field, "Field", "").Basis(0).Grow(1).Height(28).FontSize(13).Mono().Disabled(v.saving)
+					ui.Text(tr("Field")).FontSize(12).Color(mutedInk)
+					ui.TextField(&d.field, tr("Field"), "").Basis(0).Grow(1).Height(28).FontSize(13).Mono().Disabled(v.saving)
 				})
 			}
 			d.text.declareTools(0)

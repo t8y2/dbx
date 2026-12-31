@@ -558,7 +558,16 @@ func (p *program) pour(to *place, e ast.Expr, file string) {
 	}
 }
 
+// isDrawn is a field of another package that Viva draws: the name of a line in a chart.
+func (p *program) isDrawn(field types.Object) bool {
+	return field != nil && field.Pkg() != nil && field.Pkg().Name() == "plot" && field.Name() == "Name"
+}
+
 func (p *program) set(to, e ast.Expr, file string) {
+	if p.isDrawn(p.object(to)) {
+		p.shown = append(p.shown, shown{e, file})
+		return
+	}
 	if item, ok := ast.Unparen(to).(*ast.IndexExpr); ok {
 		if in := p.items(item.X); in != nil && isString(p.info.TypeOf(e)) {
 			in.from = append(in.from, origin{expr: e, file: file})
@@ -637,6 +646,9 @@ func (p *program) literal(n *ast.CompositeLit, file string) {
 		var field *types.Var
 		if pair, ok := e.(*ast.KeyValueExpr); ok {
 			field, e = p.variable(pair.Key), pair.Value
+			if p.isDrawn(p.object(pair.Key)) {
+				p.shown = append(p.shown, shown{e, file})
+			}
 		} else if field = fields.Field(i).Origin(); field.Pkg() != p.pkg {
 			continue
 		}

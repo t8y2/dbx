@@ -213,6 +213,12 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 		}
 		return
 	}
+	if n.kind == connectionNode && s.workspace.databaseType(n.at) == "redis" && s.connected(n) {
+		if menu.Item(tr("Instance Info")).Icon(lucide.Info).Clicked() {
+			ui.After(func() { s.workspace.openRedisDashboard(n.at.ConnectionID) })
+		}
+		return
+	}
 	if !s.administered(n) {
 		return
 	}

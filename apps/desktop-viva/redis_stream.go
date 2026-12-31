@@ -60,7 +60,7 @@ func (c streamCount) span() string {
 	case err != nil:
 		return "-"
 	case n < 1000:
-		return fmt.Sprintf("%d ms", n)
+		return trf("%d ms", n)
 	case seconds < 10:
 		return fmt.Sprintf("%.1f s", float64(n)/1000)
 	case seconds < 60:
@@ -277,11 +277,11 @@ func (s *streamPane) declare() {
 			button.Children(func() { ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(tint).Ellipsis() })
 			return button.Clicked()
 		}
-		if tab("Stream Data", !s.readers) {
+		if tab(tr("Stream Data"), !s.readers) {
 			s.readers = false
 			ui.Canvas().RequestFrame()
 		}
-		if tab("Consumer Groups", s.readers && s.group == nil) {
+		if tab(tr("Consumer Groups"), s.readers && s.group == nil) {
 			ui.After(func() {
 				s.readers = true
 				s.openGroup(nil)
@@ -296,10 +296,10 @@ func (s *streamPane) declare() {
 			if s.newest {
 				label, icon, hint = "Newest first", lucide.ArrowDown, "Sort ascending"
 			}
-			button := ui.ButtonBase(label).Height(28).PadX(8).Gap(4).Shrink(0).Center().Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(hint)
+			button := ui.ButtonBase(tr(label)).Height(28).PadX(8).Gap(4).Shrink(0).Center().Radius(6).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(hint))
 			button.Children(func() {
 				ui.Icon(icon).Size(12, 12).Color(ink)
-				ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 			})
 			if enabled(button, !s.viewer.loading && !s.more).Clicked() {
 				ui.After(func() {
@@ -349,7 +349,7 @@ func (s *streamPane) declareEntries() {
 				}
 			})
 		})
-	}).Label("Entries").FillWidth().Basis(0).Grow(1)
+	}).Label(tr("Entries")).FillWidth().Basis(0).Grow(1)
 	if s.next != "" {
 		ui.Row().FillWidth().Shrink(0).Pad(8).DrawOver(drawUpperEdge).Children(func() {
 			if enabled(xsButton("Load more entries", nil), !s.more && !s.viewer.loading).FillWidth().Clicked() {
@@ -361,7 +361,7 @@ func (s *streamPane) declareEntries() {
 
 func (s *streamPane) declareField(field *streamField) {
 	v := s.viewer
-	row := ui.ButtonBase("View " + field.Field).FillWidth().Height(24).Gap(12).Items(ui.Center).Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.6)))
+	row := ui.ButtonBase(trf("View %s", field.Field)).FillWidth().Height(24).Gap(12).Items(ui.Center).Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.6)))
 	hovered := s.under == field
 	view := false
 	row.Children(func() {
@@ -395,8 +395,8 @@ func (s *streamPane) declareField(field *streamField) {
 func declarePart[T any](p *streamPart[T], failed, empty string, retry func(), rows func()) {
 	if p.failure != "" {
 		ui.Row().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(8).Items(ui.Center).Background(danger.WithAlpha(0.05)).Children(func() {
-			ui.Wrap(failed + ": " + p.failure).FontSize(12).Color(danger).Basis(0).Grow(1)
-			if plainButton("Retry", danger).Clicked() {
+			ui.Wrap(tr(failed) + ": " + p.failure).FontSize(12).Color(danger).Basis(0).Grow(1)
+			if plainButton(tr("Retry"), danger).Clicked() {
 				ui.After(retry)
 			}
 		})
@@ -407,10 +407,10 @@ func declarePart[T any](p *streamPart[T], failed, empty string, retry func(), ro
 	case p.loading:
 		ui.Row().FillWidth().PadY(24).Gap(8).Center().Children(func() {
 			ui.Spinner().Size(14, 14)
-			ui.Text("Loading...").FontSize(12).Color(mutedInk)
+			ui.Text(tr("Loading...")).FontSize(12).Color(mutedInk)
 		})
 	case p.failure == "":
-		ui.Row().FillWidth().PadY(24).Center().Children(func() { ui.Text(empty).FontSize(12).Color(mutedInk) })
+		ui.Row().FillWidth().PadY(24).Center().Children(func() { ui.Text(tr(empty)).FontSize(12).Color(mutedInk) })
 	}
 }
 
@@ -445,7 +445,7 @@ func declareStreamHeadings(cells []streamCell) {
 			if cell.right {
 				box.Justify(ui.End)
 			}
-			box.Children(func() { ui.Text(cell.heading).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Ellipsis() })
+			box.Children(func() { ui.Text(tr(cell.heading)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk).Ellipsis() })
 		}
 	})
 }
@@ -464,7 +464,7 @@ func (s *streamPane) declareGroups() {
 				ui.KeyInt(i)
 				group := &s.groups.items[i]
 				name := displayBytes(group.Name.bytes())
-				row := ui.ButtonBase("Open " + name).DrawOver(drawLowerEdge).Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.5)))
+				row := ui.ButtonBase(trf("Open %s", name)).DrawOver(drawLowerEdge).Hover(ui.Look{}.Background(accent.WithAlpha(accent.Alpha * 0.5)))
 				texts := []string{name, group.Consumers.text(), group.Pending.text(), group.Last, group.Read.text(), group.Lag.text()}
 				if declareStreamRow(groupCells, texts, row).Clicked() {
 					ui.After(func() { s.openGroup(group) })
@@ -479,7 +479,7 @@ func declareFigures(figures [3][2]string) {
 	ui.Row().FillWidth().Shrink(0).Radius(8).Border(1, hairline).Clip().Background(paper).Children(func() {
 		for _, figure := range figures {
 			ui.Column().Basis(0).Grow(1).PadX(12).PadY(10).Gap(4).Children(func() {
-				ui.Text(figure[0]).FontSize(12).Color(mutedInk)
+				ui.Text(tr(figure[0])).FontSize(12).Color(mutedInk)
 				ui.Text(figure[1]).FontSize(18).Weight(gfx.WeightSemibold).Color(ink)
 			})
 		}
@@ -490,7 +490,7 @@ func (s *streamPane) declareGroup() {
 	section := func(title string, count int, loading bool, content func()) {
 		ui.Column().FillWidth().Shrink(0).Radius(8).Border(1, hairline).Clip().Background(paper).Children(func() {
 			ui.Row().FillWidth().Height(40).PadX(12).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-				ui.Text(title).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+				ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 				if count > 0 {
 					ui.Row().Height(20).PadX(6).Radius(10).Background(muted).Items(ui.Center).Children(func() { ui.Text(grouped(count)).FontSize(10).Color(ink) })
 				}
@@ -535,7 +535,7 @@ func (s *streamPane) declareGroup() {
 						ui.KeyInt(i)
 						consumer := &s.members.items[i]
 						name := displayBytes(consumer.Name.bytes())
-						row := ui.ButtonBase("Open consumer details: " + name).DrawOver(drawLowerEdge).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4)))
+						row := ui.ButtonBase(trf("Open consumer details: %s", name)).DrawOver(drawLowerEdge).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4)))
 						if declareStreamRow(consumerCells, []string{name, consumer.Pending.text(), consumer.Idle.span(), consumer.Inactive.span()}, row).Clicked() {
 							ui.After(func() { s.openConsumer(consumer) })
 						}

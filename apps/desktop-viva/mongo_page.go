@@ -354,9 +354,9 @@ func (p *documentsPage) countLabel() string {
 	case p.shown == nil || current == nil:
 		return "0 documents"
 	case !current.counted:
-		return fmt.Sprintf("≈%d documents", current.estimate)
+		return trf("≈%d documents", current.estimate)
 	}
-	return fmt.Sprintf("%d documents", current.total)
+	return trf("%d documents", current.total)
 }
 
 func (p *documentsPage) declareHeading() {
@@ -376,7 +376,7 @@ func (p *documentsPage) declareHeading() {
 				ui.Text(p.object.Name).FontSize(12).Weight(gfx.WeightMedium).Ellipsis()
 			})
 		})
-		quiet(p.countLabel()).MarginLeft(4).Shrink(0)
+		quiet(tr(p.countLabel())).MarginLeft(4).Shrink(0)
 		if p.view != documentGrid {
 			p.declarePaging()
 		}
@@ -399,7 +399,7 @@ func (p *documentsPage) declareViews() {
 	busy := p.rows.results.saving || p.rows.draftedRows() > 0 || p.reader.editing
 	ui.Row().Height(22).Shrink(0).MarginRight(8).Radius(6).Border(1, hairline).Clip().Items(ui.Center).Children(func() {
 		view := func(view documentsView, label string, width float32, content func(tint gfx.Color)) {
-			button := ui.ButtonBase(label).Size(width, 20).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label)
+			button := ui.ButtonBase(tr(label)).Size(width, 20).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr(label))
 			tint := ink
 			if p.view == view {
 				button.Background(accent)
@@ -416,7 +416,7 @@ func (p *documentsPage) declareViews() {
 		}
 		view(documentList, "Document View", 20, func(tint gfx.Color) { ui.Icon(lucide.Braces).Size(12, 12).Color(tint) })
 		view(documentGrid, "Table View", 20, func(tint gfx.Color) { ui.Icon(lucide.Table2).Size(12, 12).Color(tint) })
-		view(documentJSON, "JSON Preview", 37, func(tint gfx.Color) { ui.Text("JSON").FontSize(11).Mono().Color(tint) })
+		view(documentJSON, "JSON Preview", 37, func(tint gfx.Color) { ui.Text(tr("JSON")).FontSize(11).Mono().Color(tint) })
 	})
 }
 
@@ -440,7 +440,7 @@ func (p *documentsPage) showView(view documentsView) {
 func (p *documentsPage) declarePaging() {
 	pane := &p.rows.results
 	small := func(label string, icon gfx.Icon, on bool) bool {
-		return ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Center().Disabled(!on).Hover(ui.Look{}.Background(accent)).Tooltip(label).
+		return ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Center().Disabled(!on).Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).
 			Children(func() { ui.Icon(icon).Size(12, 12).Color(faint(ink, on)) }).Clicked()
 	}
 	if p.view == documentList && small("Add Document", lucide.Plus, p.object.TableType != "VIEW" && !p.reader.editing) {
@@ -493,12 +493,12 @@ func (p *documentsPage) declareConditions() {
 			ui.Row().Width(p.split.Pos).Shrink(0).FillHeight().Clip().Children(func() {
 				p.find.declare(func() {
 					p.builders.declareFilter()
-					if ui.Checkbox(&p.filters, "Apply Filter").Size(14, 14).Shrink(0).Changed() {
+					if ui.Checkbox(&p.filters, tr("Apply Filter")).Size(14, 14).Shrink(0).Changed() {
 						ui.After(p.apply)
 					}
 				})
 			})
-			ui.SplitterBase(&p.split).Mins(90, 90).Label("Resize document filter and sort").SplitterThickness(8).Draw(drawConditionSplitter)
+			ui.SplitterBase(&p.split).Mins(90, 90).Label(tr("Resize document filter and sort")).SplitterThickness(8).Draw(drawConditionSplitter)
 			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(func() { p.order.declare(p.builders.declareSort) })
 		})
 		ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)

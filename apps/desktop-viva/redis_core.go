@@ -82,6 +82,27 @@ func (b redisBlob) bytes() []byte {
 	return data
 }
 
+// text is what the bytes are in a file or on the clipboard: text as it is, and escapes for
+// all that is not ASCII where they are none.
+func (b redisBlob) text() string {
+	data := b.bytes()
+	if b.Encoding != "binary" && utf8.Valid(data) {
+		return string(data)
+	}
+	var out strings.Builder
+	for _, c := range data {
+		switch {
+		case c == '\\':
+			out.WriteString(`\\`)
+		case c >= 0x20 && c <= 0x7e:
+			out.WriteByte(c)
+		default:
+			fmt.Fprintf(&out, `\x%02x`, c)
+		}
+	}
+	return out.String()
+}
+
 func rawKey(name string) string { return base64.StdEncoding.EncodeToString([]byte(name)) }
 
 type scanRequest struct {

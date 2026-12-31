@@ -191,7 +191,12 @@ func (m *marking) parts(e ast.Expr, file string) {
 		return
 	case *ast.CallExpr:
 		switch o, name := m.callee(e); {
-		case name == "tr", name == "trf", name == "trIn":
+		case name == "tr": // a sentence that is put together before is not in the tables
+			if from := m.place(e.Args[0]); from != nil {
+				m.formats(from, map[*place]bool{})
+			}
+			return
+		case name == "trf", name == "trIn":
 			return
 		case name == "fmt.Sprintf":
 			m.format(e, file)

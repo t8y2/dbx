@@ -73,8 +73,55 @@ func (s *sidebar) declareGroupMenu(row ui.Box, n *treeNode) {
 				}
 			}
 		}).Icon(lucide.Palette)
+		do(item("Clone group", lucide.CopyPlus).Disabled(s.groups.cloning), func() { s.cloneGroup(n) })
 		menu.Separator()
 		do(item("Delete Group", lucide.Trash2).Keys(0, "delete").Destructive(), func() { s.askDeleteGroup(n) })
+	})
+}
+
+// cloneGroup copies all connections in a group, and in those in it, to one new group.
+func (s *sidebar) cloneGroup(n *treeNode) {
+	layout, w := &s.groups.layout, s.workspace
+	group := layout.group(n.group)
+	if group == nil || s.groups.cloning {
+		return
+	}
+	s.groups.cloning = true
+	taken := func(name string) bool {
+		return slices.ContainsFunc(layout.Groups, func(g connectionGroup) bool { return g.Name == name })
+	}
+	name := group.Name + " (Copy)"
+	for i := 2; taken(name); i++ {
+		name = fmt.Sprintf("%s (Copy %d)", group.Name, i)
+	}
+	_, _, parent := layout.find(n.group)
+	ids := layout.connections(n.group)
+	w.background.run(func() func() {
+		var copies []connection
+		var err error
+		for _, id := range ids {
+			var copied connection
+			if err = w.core.call("connections.duplicate", connectionRef{id}, &copied); err != nil {
+				break
+			}
+			copies = append(copies, copied)
+		}
+		return func() {
+			s.groups.cloning = false
+			if err == nil || len(copies) > 0 { // what was copied before a failure is kept
+				into := layout.create(name, parent)
+				for _, copied := range copies {
+					w.putConnection(copied)
+					layout.put(copied.ID, into)
+				}
+				s.arranged()
+			}
+			if err != nil {
+				w.report(err)
+				return
+			}
+			w.toaster.Show(trf("Group cloned with %d connections", len(copies)), "", ui.ToastSuccess)
+		}
 	})
 }
 
@@ -117,16 +164,16 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 	if menu.Item(tr(name)).Icon(lucide.FolderPlus).Clicked() {
 		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
-	if menu.Item(tr(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids)))).Icon(lucide.CopyPlus).Clicked() {
+	if menu.Item(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids))).Icon(lucide.CopyPlus).Clicked() {
 		ui.After(func() { s.duplicate(ids) })
 	}
 }
 
 func ofSeveral(one, several string, n int) string {
 	if n > 1 {
-		return fmt.Sprintf(several, n)
+		return trf(several, n)
 	}
-	return one
+	return tr(one)
 }
 
 // duplicate adds copies of connections, each to the group of the one it is of.
@@ -154,7 +201,7 @@ func (s *sidebar) duplicate(ids []string) {
 				w.report(err)
 				return
 			}
-			w.toaster.Show(tr(ofSeveral("Connection duplicated", "%d connections duplicated", len(ids))), "", ui.ToastSuccess)
+			w.toaster.Show(ofSeveral("Connection duplicated", "%d connections duplicated", len(ids)), "", ui.ToastSuccess)
 		}
 	})
 }

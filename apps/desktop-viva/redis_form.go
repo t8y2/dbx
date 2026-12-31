@@ -2,7 +2,7 @@ package main
 
 import (
 	"errors"
-	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -35,7 +35,7 @@ const (
 	defaultScanPageSize = 1000
 )
 
-var redisModes = options{{standaloneRedis, "Standalone"}, {sentinelRedis, "Sentinel"}, {clusterRedis, "Cluster"}}
+var redisModes = words{{standaloneRedis, "Standalone"}, {sentinelRedis, "Sentinel"}, {clusterRedis, "Cluster"}}
 
 var redisPageSizes = []int{200, 1000, 2000, 5000, 10000}
 
@@ -56,42 +56,42 @@ func (d *connectionDialog) declareRedis() {
 	if *mode == "" {
 		*mode = standaloneRedis
 	}
-	grid.row("Connection Mode", func() {
+	grid.row(tr("Connection Mode"), func() {
 		ui.Row().Gap(8).Children(func() {
 			for _, option := range redisModes {
 				ui.Key(option.value)
-				if choiceButton(option.name, *mode == option.value).Clicked() {
+				if choiceButton(tr(option.text), *mode == option.value).Clicked() {
 					*mode = option.value
 				}
 			}
 		})
 	})
 	host := map[string]string{sentinelRedis: "First Sentinel", clusterRedis: "First Seed Node"}[*mode]
-	grid.row(firstText(host, "Host"), func() {
+	grid.row(firstText(tr(host), tr("Host")), func() {
 		ui.Row().FillWidth().Gap(16).Children(func() {
-			ui.TextField(&config.Host, "Host", "").Basis(0).Grow(2.11)
+			ui.TextField(&config.Host, tr("Host"), "").Basis(0).Grow(2.11)
 			d.number("port", "Port", &config.Port).Basis(0).Grow(1)
 		})
 	})
 	switch *mode {
 	case sentinelRedis:
 		grid.tall("Sentinel Nodes", func() { nodeList(&config.SentinelNodes, "Sentinel Nodes", "sentinel-1:26379\nsentinel-2:26379") })
-		grid.row("Master Name", func() { lineField(&config.SentinelMaster, "Master Name", "mymaster") })
-		grid.row("Sentinel User", func() { lineField(&config.SentinelUser, "Sentinel User", "") })
-		grid.row("Sentinel Password", func() { d.secret(&config.SentinelPassword, "Sentinel Password", "") })
-		grid.row("Sentinel TLS", func() {
+		grid.row(tr("Master Name"), func() { lineField(&config.SentinelMaster, "Master Name", "mymaster") })
+		grid.row(tr("Sentinel User"), func() { lineField(&config.SentinelUser, "Sentinel User", "") })
+		grid.row(tr("Sentinel Password"), func() { d.secret(&config.SentinelPassword, "Sentinel Password", "") })
+		grid.row(tr("Sentinel TLS"), func() {
 			ui.Row().Gap(8).Items(ui.Center).Children(func() {
-				on := ui.Checkbox(&config.SentinelTLS, "Sentinel TLS").Size(14, 14)
-				ui.Text("Use TLS when connecting to Sentinel nodes").FontSize(14).Color(mutedInk).LabelFor(on.N().ID)
+				on := ui.Checkbox(&config.SentinelTLS, tr("Sentinel TLS")).Size(14, 14)
+				ui.Text(tr("Use TLS when connecting to Sentinel nodes")).FontSize(14).Color(mutedInk).LabelFor(on.N().ID)
 			})
 		})
 	case clusterRedis:
 		grid.tall("Cluster Seed Nodes", func() { nodeList(&config.ClusterNodes, "Cluster Seed Nodes", "redis-1:6379\nredis-2:6379") })
 	}
-	grid.row("User", func() { lineField(&config.Username, "User", "default") })
-	grid.row("Password", func() { d.secret(&config.Password, "Password", "Optional") })
+	grid.row(tr("User"), func() { lineField(&config.Username, "User", "default") })
+	grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "Optional") })
 	d.declareSavePassword()
-	grid.row("Key Namespace Separator", func() { lineField(&config.KeySeparator, "Key Namespace Separator", defaultKeySeparator) })
+	grid.row(tr("Key Namespace Separator"), func() { lineField(&config.KeySeparator, "Key Namespace Separator", defaultKeySeparator) })
 	grid.tall("Default Key filter", func() {
 		filter := ""
 		if config.KeyFilter != nil {
@@ -100,19 +100,19 @@ func (d *connectionDialog) declareRedis() {
 		if lineField(&filter, "Default Key filter", "order:*").Changed() {
 			config.KeyFilter = &filter
 		}
-		hint("Redis glob pattern, e.g. order:*. Leave blank to show all keys. New tabs use this as their browsing scope without filling the search box; searches stay within this scope. Existing tabs keep their scope.")
+		hint(tr("Redis glob pattern, e.g. order:*. Leave blank to show all keys. New tabs use this as their browsing scope without filling the search box; searches stay within this scope. Existing tabs keep their scope."))
 	})
 	grid.tall("Key search templates", func() {
 		text := strings.Join(config.KeyTemplates, "\n")
 		if nodeList(&text, "Key search templates", "Example:\nuser:{$userId}\nv3:adui:{$positionID}").Changed() {
 			config.KeyTemplates = strings.Split(text, "\n")
 		}
-		hint("One template per line. When set, these replace the global Redis key templates for this connection.")
+		hint(tr("One template per line. When set, these replace the global Redis key templates for this connection."))
 	})
 }
 
 func nodeList(value *string, label, placeholder string) ui.Box {
-	return ui.TextArea(value, label, placeholder).FillWidth().Height(76)
+	return ui.TextArea(value, tr(label), tr(placeholder)).FillWidth().Height(76)
 }
 
 func (d *connectionDialog) declareRedisTLS() {
@@ -121,29 +121,40 @@ func (d *connectionDialog) declareRedisTLS() {
 		skip := config.boolParameter("insecure")
 		row := checkRow(&skip, "Skip certificate verification", "Equivalent to redis-cli --tls --insecure, for self-signed certificates or private CAs.")
 		if enabled(row, config.SSL).Changed() {
-			config.URLParams = setQueryParameter(config.URLParams, "insecure", map[bool]string{true: "true"}[skip])
+			insecure := ""
+			if skip {
+				insecure = "true"
+			}
+			config.URLParams = setQueryParameter(config.URLParams, "insecure", insecure)
 		}
 	})
-	grid.row("CA certificate (optional)", func() { d.path(&config.CACert, "CA certificate", "Path to a PEM CA certificate", config.SSL) })
-	grid.row("Client certificate (optional)", func() {
+	grid.row(tr("CA certificate (optional)"), func() { d.path(&config.CACert, "CA certificate", "Path to a PEM CA certificate", config.SSL) })
+	grid.row(tr("Client certificate (optional)"), func() {
 		d.path(&config.ClientCert, "Client certificate", "Path to a PEM client certificate", config.SSL)
 	})
-	grid.row("Client private key (optional)", func() {
+	grid.row(tr("Client private key (optional)"), func() {
 		d.path(&config.ClientKey, "Client private key", "Path to a PEM client private key", config.SSL)
 	})
 	grid.row("", func() {
-		hint("Leave the CA certificate empty to use the system trust store. Configure both the client certificate and key when the server requires mutual TLS (tls-auth-clients yes).")
+		hint(tr("Leave the CA certificate empty to use the system trust store. Configure both the client certificate and key when the server requires mutual TLS (tls-auth-clients yes)."))
 	})
 }
 
 // declareRedisBrowsing is the part of the advanced settings about browsing keys.
 func (w *workspace) declareRedisBrowsing() {
 	config := &w.dialog.config
-	advancedGrid.row("Redis scan count", func() {
+	advancedGrid.row(tr("Redis scan count"), func() {
+		if config.ScanPageSize == 0 { // it was saved before there was a choice
+			config.ScanPageSize = defaultScanPageSize
+		}
 		chosen := strconv.Itoa(config.ScanPageSize)
-		sizes := make(options, len(redisPageSizes))
-		for i, size := range redisPageSizes {
-			sizes[i].value, sizes[i].name = strconv.Itoa(size), fmt.Sprintf("%d keys", size)
+		offered := redisPageSizes
+		if !slices.Contains(offered, config.ScanPageSize) {
+			offered = append([]int{config.ScanPageSize}, offered...)
+		}
+		sizes := make(options, len(offered))
+		for i, size := range offered {
+			sizes[i].value, sizes[i].name = strconv.Itoa(size), trf("%d keys", size)
 		}
 		ui.Row().FillWidth().Children(func() {
 			var box ui.Box
@@ -153,8 +164,30 @@ func (w *workspace) declareRedisBrowsing() {
 		if size, err := strconv.Atoi(chosen); err == nil {
 			config.ScanPageSize = size
 		}
-		hint("Keys requested per Redis SCAN page when browsing keys.")
+		hint(tr("Keys requested per Redis SCAN page when browsing keys."))
 	})
+	if w.dialog.redisPreview == nil {
+		text := strconv.Itoa(prefs.RedisPreview)
+		w.dialog.redisPreview = &text
+	}
+	advancedGrid.row(tr("Value preview limit"), func() {
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			ui.TextField(w.dialog.redisPreview, tr("Value preview limit"), "").Width(128).Height(32).FontSize(12)
+			ui.Text(tr("KiB")).FontSize(14).Color(mutedInk)
+		})
+		hint(tr("Maximum String and Bitmap value size loaded in the editor. Default: 1 MiB; range: 1–65536 KiB (64 MiB). Larger values can be downloaded in full. Changing this refreshes open details without unsaved edits."))
+	})
+}
+
+// keepRedisPreview stores the limit that was set in the form of a connection. It is one
+// for all connections.
+func (w *workspace) keepRedisPreview(typed *string) {
+	if typed == nil {
+		return
+	}
+	if limit, err := strconv.ParseFloat(strings.TrimSpace(*typed), 64); err == nil && !math.IsNaN(limit) {
+		w.changePreferences(func(p *preferences) { p.RedisPreview = int(math.Round(min(max(limit, 1), maxRedisPreview))) })
+	}
 }
 
 var nodeSeparators = regexp.MustCompile(`[\n,;]+`)

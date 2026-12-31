@@ -77,7 +77,7 @@ func (f *collectionForm) submit(w *workspace) {
 			return
 		}
 		f.open = false
-		w.changedCollections(f.at, "Created collection "+name, nil)
+		w.changedCollections(f.at, trf("Created collection %s", name), nil)
 	})
 }
 
@@ -85,8 +85,8 @@ func (f *collectionForm) submit(w *workspace) {
 func smallField(value *string, name, hint string, on bool) ui.Box {
 	var field ui.Box
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		ui.Text(name).FontSize(12).Width(184).Shrink(0)
-		field = ui.TextField(value, name, hint).Basis(0).Grow(1).Height(32).FontSize(12).Disabled(!on)
+		ui.Text(tr(name)).FontSize(12).Width(184).Shrink(0)
+		field = ui.TextField(value, tr(name), tr(hint)).Basis(0).Grow(1).Height(32).FontSize(12).Disabled(!on)
 	})
 	return field
 }
@@ -94,9 +94,9 @@ func smallField(value *string, name, hint string, on bool) ui.Box {
 func smallChoice(value *string, name string, choices []string, on bool) {
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		if name != "" {
-			ui.Text(name).FontSize(12).Width(184).Shrink(0)
+			ui.Text(tr(name)).FontSize(12).Width(184).Shrink(0)
 		}
-		ui.Select(value, choices, func(choice string) string { return cmp.Or(choice, "(not set)") }).Label(name).Basis(0).Grow(1).Height(32).FontSize(12).Disabled(!on)
+		ui.Select(value, choices, func(choice string) string { return cmp.Or(choice, tr("(not set)")) }).Label(tr(name)).Basis(0).Grow(1).Height(32).FontSize(12).Disabled(!on)
 	})
 }
 
@@ -115,7 +115,7 @@ func (f *collectionForm) declare(w *workspace) {
 		}
 	}
 	cancel, create := false, false
-	dismissed, closed := dialog{title: "Add New Collection", width: 600, fills: true}.declare(func() {
+	dismissed, closed := dialog{title: tr("Add New Collection"), width: 600, fills: true}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Row().Gap(4).Items(ui.Center).Children(func() {
 				ui.Icon(lucide.Server).Size(12, 12).Color(mutedInk)
@@ -125,18 +125,18 @@ func (f *collectionForm) declare(w *workspace) {
 				ui.Text(f.at.Database).FontSize(12).Weight(gfx.WeightMedium)
 			})
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text("Collection name").FontSize(12).Weight(gfx.WeightMedium)
-				create = ui.TextField(&f.fields.Name, "Collection name", "Collection name").Basis(0).Grow(1).Height(32).AutoFocus().Submitted()
+				ui.Text(tr("Collection name")).FontSize(12).Weight(gfx.WeightMedium)
+				create = ui.TextField(&f.fields.Name, tr("Collection name"), tr("Collection name")).Basis(0).Grow(1).Height(32).AutoFocus().Submitted()
 			})
 			ui.Row().Height(36).Pad(3).Radius(8).Background(muted).Children(func() {
 				for _, page := range []string{"Options", "Validator", "Collation"} {
-					tab := ui.ButtonBase(page).FillHeight().PadX(8).Radius(6).Center().Focus(focusLook())
+					tab := ui.ButtonBase(tr(page)).FillHeight().PadX(8).Radius(6).Center().Focus(focusLook())
 					color := mutedInk
 					if f.page == page {
 						tab.Background(raised)
 						color = ink
 					}
-					tab.Children(func() { ui.Text(page).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
+					tab.Children(func() { ui.Text(tr(page)).FontSize(14).Weight(gfx.WeightMedium).Color(color) })
 					if tab.Clicked() {
 						f.page = page
 					}
@@ -153,7 +153,7 @@ func (f *collectionForm) declare(w *workspace) {
 				}
 			})
 			if f.request.Problem != "" {
-				ui.Wrap(f.request.Problem).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+				ui.Wrap(scriptText(f.request.Problem)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 			}
 			if f.request.Preview != "" {
 				ui.Scroll().FillWidth().MaxHeight(112).Radius(4).Background(muted).Children(func() {
@@ -179,7 +179,7 @@ func (f *collectionForm) declare(w *workspace) {
 
 func (f *collectionForm) declareOptions() {
 	kind := func(kind, label string) bool {
-		ui.Radio(&f.fields.Kind, kind, label).FontSize(14).Height(20).Justify(ui.Start)
+		ui.Radio(&f.fields.Kind, kind, tr(label)).FontSize(14).Height(20).Justify(ui.Start)
 		return f.fields.Kind == kind
 	}
 	below := func(on bool, content func()) {
@@ -210,20 +210,20 @@ func (f *collectionForm) declareValidator() {
 		labelled("Validation level", func() { smallChoice(&f.fields.ValidationLevel, "", []string{"strict", "moderate", "off"}, true) }).Basis(0).Grow(1)
 		labelled("Validation action", func() { smallChoice(&f.fields.ValidationAction, "", []string{"error", "warn"}, true) }).Basis(0).Grow(1)
 	})
-	hint("Validator document for this collection. Leave it empty for no validation.")
+	hint(tr("Validator document for this collection. Leave it empty for no validation."))
 	ui.Column().FillWidth().Height(192).Radius(4).Border(1, hairline).Clip().Children(func() { f.validator.declare("Validator", false) })
 }
 
 func (f *collectionForm) declareCollation() {
-	ui.Checkbox(&f.fields.UseCollation, "Use custom collation").FontSize(14)
+	ui.Checkbox(&f.fields.UseCollation, tr("Use custom collation")).FontSize(14)
 	on := f.fields.UseCollation
 	box := ui.Column().FillWidth().Gap(8).Children(func() {
 		smallField(&f.fields.CollationLocale, "Locale", "en, th, en_US, simple", on)
 		smallChoice(&f.fields.CollationStrength, "Strength", []string{"", "1", "2", "3", "4", "5"}, on)
 		smallChoice(&f.fields.CollationCaseFirst, "Case first", []string{"", "upper", "lower", "off"}, on)
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Text("Numeric ordering").FontSize(12).Width(184).Shrink(0)
-			ui.Checkbox(&f.fields.CollationNumericOrd, "Compare numeric strings as numbers").FontSize(12).Disabled(!on)
+			ui.Text(tr("Numeric ordering")).FontSize(12).Width(184).Shrink(0)
+			ui.Checkbox(&f.fields.CollationNumericOrd, tr("Compare numeric strings as numbers")).FontSize(12).Disabled(!on)
 		})
 	})
 	if !on {
@@ -419,9 +419,9 @@ func (m *indexManager) save(w *workspace) {
 					m.problem = err.Error()
 					return
 				}
-				message := fmt.Sprintf(`Index "%s" created on "%s"`, name, object.Name)
+				message := trf(`Index "%s" created on "%s"`, name, object.Name)
 				if original != nil {
-					message = fmt.Sprintf(`Index "%s" rebuilt as "%s" on "%s"`, original.Name, name, object.Name)
+					message = trf(`Index "%s" rebuilt as "%s" on "%s"`, original.Name, name, object.Name)
 				}
 				w.toast(message)
 				if m.writing, m.original, m.selected = false, nil, name; m.alone {
@@ -441,9 +441,9 @@ func (m *indexManager) declare(w *workspace) {
 	if m.writing {
 		m.follow(w)
 	}
-	title, footer := `Indexes: "`+m.object.Name+`"`, func() { m.declareAnswer(w) }
+	title, footer := trf("Indexes: \"%s\"", m.object.Name), func() { m.declareAnswer(w) }
 	if m.alone {
-		title = `Create Index: "` + m.object.Name + `"`
+		title = trf("Create Index: \"%s\"", m.object.Name)
 	}
 	spec := dialog{name: "indexes", title: title, width: 760, stays: m.writing}
 	if m.alone {
@@ -464,7 +464,7 @@ func (m *indexManager) declare(w *workspace) {
 			case m.writing:
 				m.declareForm()
 			case index == nil:
-				hint("Select an index to see its properties.")
+				hint(tr("Select an index to see its properties."))
 			default:
 				index.declare()
 			}
@@ -498,18 +498,18 @@ func (m *indexManager) declareCommands(w *workspace) {
 func (m *indexManager) declareList() {
 	ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
 		ui.Row().FillWidth().Height(29).PadX(12).Gap(8).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
-			ui.Text("Index").FontSize(12).Color(mutedInk).Basis(0).Grow(1)
-			ui.Text("Keys").FontSize(12).Color(mutedInk).Basis(0).Grow(1)
+			ui.Text(tr("Index")).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
+			ui.Text(tr("Keys")).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
 		})
 		ui.Scroll().FillWidth().Height(160).Children(func() {
 			switch {
 			case m.loading && len(m.indexes) == 0:
-				ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Text("Loading...").FontSize(14).Color(mutedInk) })
+				ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Text(tr("Loading...")).FontSize(14).Color(mutedInk) })
 			case m.failure != "":
 				ui.Wrap(m.failure).FontSize(14).LineHeight(20).Color(danger).FillWidth().Pad(12)
 			case len(m.indexes) == 0:
 				ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() {
-					ui.Text("This collection has no indexes yet.").FontSize(14).Color(mutedInk)
+					ui.Text(tr("This collection has no indexes yet.")).FontSize(14).Color(mutedInk)
 				})
 			}
 			for i := range m.indexes {
@@ -535,14 +535,14 @@ func (m *indexManager) declareList() {
 func (i *mongoIndex) declare() {
 	fact := func(name, value string) {
 		ui.Column().FillWidth().Gap(4).Children(func() {
-			ui.Text(name).FontSize(12).Color(mutedInk)
+			ui.Text(tr(name)).FontSize(12).Color(mutedInk)
 			ui.Wrap(value).FontSize(13).LineHeight(18).Mono().OverflowWrap(ui.OverflowWrapAnywhere).FillWidth()
 		})
 	}
 	flag := func(name string, on bool) {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			ui.Switch(&on, "").Label(name).Size(32, 18).Disabled(true)
-			ui.Text(name).FontSize(14).Color(mutedInk)
+			ui.Switch(&on, "").Label(tr(name)).Size(32, 18).Disabled(true)
+			ui.Text(tr(name)).FontSize(14).Color(mutedInk)
 		})
 	}
 	fact("Index", i.Name)
@@ -558,7 +558,7 @@ func (i *mongoIndex) declare() {
 		}
 	})
 	if i.Complete {
-		expiry := "Never"
+		expiry := tr("Never")
 		if i.ExpireAfter != nil {
 			expiry = fmt.Sprint(*i.ExpireAfter)
 		}
@@ -574,9 +574,9 @@ func (i *mongoIndex) declare() {
 		fact("Other options", i.ExtraOptions)
 	}
 	if !i.Complete {
-		hint("The MongoDB Legacy driver cannot report sparse, expiry, background or bucket size. Connect with the native driver to see them.")
+		hint(tr("The MongoDB Legacy driver cannot report sparse, expiry, background or bucket size. Connect with the native driver to see them."))
 	}
-	hint("MongoDB cannot alter an existing index. Drop it and create a new one to change its properties.")
+	hint(tr("MongoDB cannot alter an existing index. Drop it and create a new one to change its properties."))
 }
 
 var mongoIndexTypes = []string{"1", "-1", "text", "hashed", "2dsphere", "2d"}
@@ -584,9 +584,9 @@ var mongoIndexTypes = []string{"1", "-1", "text", "hashed", "2dsphere", "2d"}
 func mongoIndexType(kind string) string {
 	switch kind {
 	case "1":
-		return "Ascending (1)"
+		return tr("Ascending (1)")
 	case "-1":
-		return "Descending (-1)"
+		return tr("Descending (-1)")
 	}
 	return kind
 }
@@ -594,14 +594,14 @@ func mongoIndexType(kind string) string {
 func (m *indexManager) declareForm() {
 	flag := func(name string, on *bool) {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			ui.Switch(on, "").Label(name).Size(32, 18)
-			ui.Text(name).FontSize(14)
+			ui.Switch(on, "").Label(tr(name)).Size(32, 18)
+			ui.Text(tr(name)).FontSize(14)
 		})
 	}
 	m.declareProblem()
 	filled := !slices.ContainsFunc(m.keys, func(row *indexKeyRow) bool { return strings.TrimSpace(row.path.Text()) == "" })
 	ui.Row().FillWidth().Items(ui.Center).Children(func() {
-		ui.Text("Index fields").FontSize(14).Weight(gfx.WeightMedium)
+		ui.Text(tr("Index fields")).FontSize(14).Weight(gfx.WeightMedium)
 		ui.Spacer()
 		if enabled(textButton("Add Field", outlineButton, &lucide.Plus).Height(28), filled).Clicked() {
 			m.keys = append(m.keys, newIndexKeyRow(mongoIndexKey{Type: "1"}))
@@ -611,8 +611,8 @@ func (m *indexManager) declareForm() {
 	for i, row := range m.keys {
 		ui.KeyInt(i)
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			row.known.View(&row.path, "Field", "Field name", autocomplete.Spec{Options: m.names, MaxRows: 8}).Basis(0).Grow(1).Height(32)
-			ui.Select(&row.kind, mongoIndexTypes, mongoIndexType).Label("Type").Width(150).Height(32)
+			row.known.View(&row.path, tr("Field"), tr("Field name"), autocomplete.Spec{Options: m.names, MaxRows: 8}).Basis(0).Grow(1).Height(32)
+			ui.Select(&row.kind, mongoIndexTypes, mongoIndexType).Label(tr("Type")).Width(150).Height(32)
 			if enabled(glyphButton("Remove", 32, lucide.Trash2, 16), len(m.keys) > 1).Clicked() {
 				gone = i
 			}
@@ -621,9 +621,9 @@ func (m *indexManager) declareForm() {
 	if gone >= 0 {
 		m.keys = slices.Delete(m.keys, gone, gone+1)
 	}
-	labelled("Index", func() { ui.TextField(&m.form.Name, "Index", "Generated automatically").FillWidth().Height(32) }).FillWidth()
+	labelled("Index", func() { ui.TextField(&m.form.Name, tr("Index"), tr("Generated automatically")).FillWidth().Height(32) }).FillWidth()
 	if m.alone {
-		hint("Leave blank to let MongoDB generate the name from the fields and types.")
+		hint(tr("Leave blank to let MongoDB generate the name from the fields and types."))
 	}
 	ui.Row().Gap(24).Children(func() {
 		flag("Unique", &m.form.Unique)
@@ -635,41 +635,43 @@ func (m *indexManager) declareForm() {
 	if m.alone {
 		return
 	}
-	labelled("Expire after (seconds)", func() { ui.TextField(&m.form.ExpireAfter, "Expire after (seconds)", "Never").Width(260).Height(32) })
-	hint("Single-field indexes only. MongoDB removes documents once the indexed date passes this age.")
+	labelled("Expire after (seconds)", func() {
+		ui.TextField(&m.form.ExpireAfter, tr("Expire after (seconds)"), tr("Never")).Width(260).Height(32)
+	})
+	hint(tr("Single-field indexes only. MongoDB removes documents once the indexed date passes this age."))
 	labelled("Partial filter", func() {
-		ui.TextField(&m.form.PartialFilter, "Partial filter", `{ "status": "active" }`).FillWidth().Height(32).Mono().FontSize(13)
+		ui.TextField(&m.form.PartialFilter, tr("Partial filter"), tr(`{ "status": "active" }`)).FillWidth().Height(32).Mono().FontSize(13)
 	}).FillWidth()
 	ui.Column().FillWidth().Pad(8).Gap(10).Radius(6).Border(1, hairline).Children(func() {
 		icon := lucide.ChevronRight
 		if m.older {
 			icon = lucide.ChevronDown
 		}
-		more := ui.ButtonBase("Compatibility options").FillWidth().Gap(6).Items(ui.Center).Justify(ui.Start).Radius(4).Focus(focusLook()).Children(func() {
+		more := ui.ButtonBase(tr("Compatibility options")).FillWidth().Gap(6).Items(ui.Center).Justify(ui.Start).Radius(4).Focus(focusLook()).Children(func() {
 			ui.Icon(icon).Size(14, 14).Color(mutedInk)
-			ui.Text("Compatibility options").FontSize(14).Weight(gfx.WeightMedium)
+			ui.Text(tr("Compatibility options")).FontSize(14).Weight(gfx.WeightMedium)
 		})
 		if more.Clicked() {
 			m.older = !m.older
 		}
 		if m.older {
-			hint("Only useful on older servers: background is ignored from MongoDB 4.2, and bucket size stopped applying when geoHaystack indexes were removed in 4.4.")
+			hint(tr("Only useful on older servers: background is ignored from MongoDB 4.2, and bucket size stopped applying when geoHaystack indexes were removed in 4.4."))
 			flag("Background", &m.form.Background)
-			labelled("Bucket size", func() { ui.TextField(&m.form.BucketSize, "Bucket size", "").Width(260).Height(32) })
+			labelled("Bucket size", func() { ui.TextField(&m.form.BucketSize, tr("Bucket size"), "").Width(260).Height(32) })
 		}
 	})
 	if m.original != nil {
 		if m.original.ExtraOptions != "" {
-			hint("Server-reported options (collation, wildcardProjection, weights, …) are preserved on rebuild.")
+			hint(tr("Server-reported options (collation, wildcardProjection, weights, …) are preserved on rebuild."))
 		}
-		hint("Saving rebuilds the index: the old index is dropped and a new one is created.")
+		hint(tr("Saving rebuilds the index: the old index is dropped and a new one is created."))
 	}
 }
 
 func (m *indexManager) declareProblem() {
 	// A form nobody has filled in is not wrong yet.
 	if problem := cmp.Or(m.problem, m.request.Problem); problem != "" && m.keys[0].path.Text() != "" {
-		ui.Wrap(problem).FontSize(14).LineHeight(20).Color(danger).OverflowWrap(ui.OverflowWrapAnywhere).FillWidth()
+		ui.Wrap(scriptText(problem)).FontSize(14).LineHeight(20).Color(danger).OverflowWrap(ui.OverflowWrapAnywhere).FillWidth()
 	}
 }
 

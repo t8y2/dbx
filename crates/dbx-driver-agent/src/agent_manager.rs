@@ -1228,7 +1228,9 @@ impl AgentManager {
     }
 
     pub fn is_jre_installed(&self, jre_key: &str) -> bool {
-        std::fs::metadata(self.jre_java_path(jre_key)).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        // 离线复制可能丢失执行位，版本相同也需要通过现有安装流程修复运行时。
+        std::fs::metadata(self.jre_java_path(jre_key))
+            .is_ok_and(|metadata| metadata.len() > 0 && is_executable_metadata(&metadata))
     }
 
     pub fn is_driver_installed(&self, db_type: &str) -> bool {
@@ -1466,6 +1468,12 @@ impl AgentManager {
         let java = match state.java_runtime.mode {
             JavaRuntimeMode::Managed => {
                 if !self.is_jre_installed(jre_key) {
+                    #[cfg(unix)]
+                    if self.jre_java_path(jre_key).metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+                        return Err(format!(
+                            "Managed JRE {jre_key} has no execute permission. Please reinstall it from the Driver Manager."
+                        ));
+                    }
                     return Err(format!(
                         "JRE {jre_key} runtime is not installed. Please install it from the Driver Manager."
                     ));
@@ -1907,14 +1915,18 @@ fn system_java_missing_error(java_home: Option<&OsStr>, path_var: Option<&OsStr>
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
+    path.metadata().is_ok_and(|metadata| is_executable_metadata(&metadata))
+}
+
+fn is_executable_metadata(metadata: &std::fs::Metadata) -> bool {
+    if !metadata.is_file() {
         return false;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        path.metadata().map(|meta| meta.permissions().mode() & 0o111 != 0).unwrap_or(false)
+        metadata.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {

@@ -45,6 +45,7 @@ use crate::models::connection::{
 use crate::models::observability::{cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED};
 use crate::mongo_oidc::MongoOidcBrowserOpener;
 use crate::nacos::config::{NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD};
+#[cfg(feature = "duckdb-sidecar")]
 use crate::path_utils::expand_tilde;
 use crate::plugins::{
     PluginConnectionActionResult, PluginConnectionHandle, PluginDriverSession, PluginHost, PluginRegistry,
@@ -361,6 +362,7 @@ enum ConnectionDatabaseInfoSource {
         session: Arc<PluginDriverSession>,
     },
     NativeMysql(db::mysql::MySqlPool),
+    NativeSqlite(db::sqlite::SqliteHandle),
     NativeGaussdbDws(deadpool_postgres::Pool),
     NativePostgres(deadpool_postgres::Pool),
     NativeSqlServer(Arc<tokio::sync::Mutex<db::sqlserver::SqlServerClient>>),
@@ -4567,30 +4569,7 @@ impl AppState {
                     let worker = self.connect_sqlite_worker_with_transport(connection_id, &db_config, &transport_stamp).await?;
                     PoolKind::Sqlite(db::sqlite::SqliteHandle::from_worker(worker))
                 } else {
-                    let sqlite_path = expand_tilde(&db_config.host);
-                    db::sqlite::validate_persistent_attachments(
-                        &sqlite_path,
-                        &db_config.password,
-                        !db_config.attached_databases.is_empty(),
-                    )?;
-                    let extensions =
-                        db::sqlite::sqlite_extension_specs_from_url_params(db_config.url_params.as_deref())
-                            .into_iter()
-                            .map(|mut extension| {
-                                extension.path = expand_tilde(&extension.path);
-                                extension
-                            })
-                            .collect();
-                    let pool = db::sqlite::connect_path_with_cipher_key_and_extensions(
-                        &sqlite_path,
-                        &db_config.password,
-                        extensions,
-                    )
-                    .await?;
-                    for attached in &db_config.attached_databases {
-                        db::sqlite::attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
-                    }
-                    PoolKind::Sqlite(pool)
+                    PoolKind::Sqlite(db::sqlite::connect_local(&db_config).await?)
                 }
             }
             DatabaseType::Rqlite => {
@@ -8057,6 +8036,7 @@ impl AppState {
                 }
                 Some(PoolKind::Postgres(pool)) => Some(ConnectionDatabaseInfoSource::NativePostgres(pool.clone())),
                 Some(PoolKind::Mysql(pool, _)) => Some(ConnectionDatabaseInfoSource::NativeMysql(pool.clone())),
+                Some(PoolKind::Sqlite(pool)) => Some(ConnectionDatabaseInfoSource::NativeSqlite(pool.clone())),
                 Some(PoolKind::SqlServer(client)) => {
                     Some(ConnectionDatabaseInfoSource::NativeSqlServer(client.clone()))
                 }
@@ -8107,6 +8087,7 @@ impl AppState {
                     .await?;
                 Ok(database_info_from_protocol_value(&response))
             }
+            Some(ConnectionDatabaseInfoSource::NativeSqlite(pool)) => db::sqlite::database_connection_info(&pool).await,
             Some(ConnectionDatabaseInfoSource::NativeMysql(pool)) => {
                 db::mysql::database_connection_info(&pool, db::mysql::protocol_product_name(&config)).await.map(Some)
             }
@@ -15195,6 +15176,7 @@ sleep 30
         // credentials, and a SQLite password intentionally opts into SQLCipher.
         config.username.clear();
         config.password.clear();
+        config.url_params = Some("dbx_sqlite_encoding=UTF-16BE".to_string());
 
         state.configs.write().await.insert(config.id.clone(), config);
 
@@ -15204,6 +15186,15 @@ sleep 30
         let databases = schema::list_databases_core(&state, "sqlite-conn").await.unwrap();
         assert_eq!(databases.len(), 1);
         assert_eq!(databases[0].name, "main");
+        let info = state.connection_database_info("sqlite-conn", None).await.unwrap().unwrap();
+        assert_eq!(info.server_charset, None);
+        assert_eq!(db_path.metadata().unwrap().len(), 0);
+        let Some(PoolKind::Sqlite(pool)) = state.pool_handle(&pool_key).await else {
+            panic!("expected the local SQLite pool");
+        };
+        db::sqlite::execute_query(&pool, "CREATE TABLE t(x)").await.unwrap();
+        let info = state.connection_database_info("sqlite-conn", None).await.unwrap().unwrap();
+        assert_eq!(info.server_charset.as_deref(), Some("UTF-16BE"));
 
         let _ = std::fs::remove_dir_all(dir);
     }

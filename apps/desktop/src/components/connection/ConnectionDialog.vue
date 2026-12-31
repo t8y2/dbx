@@ -14,7 +14,7 @@ import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
-import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, SQLITE_ENCODINGS, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
 import type { ProductionBadgeScope } from "@/types/database";
@@ -4312,6 +4312,12 @@ const filePathPlaceholder = computed(() => {
 const supportsMemoryDatabasePath = computed(() => form.value.db_type === "sqlite" || form.value.db_type === "duckdb");
 const defaultDuckdbEngineVersion = "1.5.6";
 const duckdbUsesPreviewEngine = computed(() => form.value.db_type === "duckdb" && form.value.driver_profile === "duckdb-2");
+const sqliteEncoding = computed({
+  get: () => getUrlParam(form.value.url_params, "dbx_sqlite_encoding").trim().toUpperCase() || "default",
+  set: (value: string) => {
+    form.value.url_params = setUrlParam(form.value.url_params, "dbx_sqlite_encoding", value === "default" ? "" : value);
+  },
+});
 const sqliteExtensionPaths = computed({
   get: () => sqliteExtensionPathsFromParams(form.value.url_params),
   set: (value: string) => {
@@ -7957,13 +7963,12 @@ async function createSqliteFilePath() {
   if (!selected) return;
 
   const path = ensureSqliteFileExtension(selected);
-  form.value.host = path;
-
   try {
     const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-    await writeTextFile(path, "");
+    await writeTextFile(path, "", { createNew: true });
+    form.value.host = path;
   } catch (e) {
-    console.error("Failed to create SQLite file:", e);
+    showConnectionError(errorMessage(e));
   }
 }
 
@@ -8710,6 +8715,20 @@ function openExternalUrl(url: string) {
                           {{ t("connection.driverInstallHintPrefix") }}<a class="underline cursor-pointer text-primary hover:text-primary/80" @click="emit('openDriverStore', agentDriverFocus)">{{ t("toolbar.driverManager") }}</a
                           >{{ t("connection.driverInstallHintSuffix") }}
                         </p>
+                      </div>
+                    </div>
+                    <div v-if="form.db_type === 'sqlite' && !sqliteUsesSsh" class="grid grid-cols-4 items-start gap-4">
+                      <Label for="sqlite-encoding" :class="connectionLabelTopClass">{{ t("connection.sqliteEncoding") }}</Label>
+                      <div class="col-span-3 space-y-1.5">
+                        <Input v-if="visibleDatabaseInfo?.serverCharset" id="sqlite-encoding" :model-value="visibleDatabaseInfo.serverCharset" readonly />
+                        <Select v-else v-model="sqliteEncoding" :disabled="form.read_only">
+                          <SelectTrigger id="sqlite-encoding" class="h-9"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="default">{{ t("common.default") }} (UTF-8)</SelectItem>
+                            <SelectItem v-for="encoding in SQLITE_ENCODINGS" :key="encoding" :value="encoding">{{ encoding }}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p class="text-xs leading-5 text-muted-foreground">{{ visibleDatabaseInfo?.serverCharset ? t("connection.sqliteEncodingFixed") : t("connection.sqliteEncodingHint") }}</p>
                       </div>
                     </div>
                     <div v-if="form.db_type === 'sqlite' && !sqliteUsesSsh" class="grid grid-cols-4 items-center gap-4">

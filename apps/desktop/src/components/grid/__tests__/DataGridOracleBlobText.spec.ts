@@ -50,9 +50,11 @@ it.each([null, "0x00ff"])("encodes literal Base64 text only on request without w
   state.detailEditValue = "JVBERi0= 中😃";
   await nextTick();
   convert!.click();
+  convert!.click();
   await nextTick();
   const hex = "0x4a5642455269303d20e4b8adf09f9883";
   expect(state.detailEditValue).toBe(hex);
+  expect(convert!.disabled).toBe(true);
   expect(state.dirtyRows.size).toBe(0);
   state.commitValueEditorEdit();
   expect(state.dirtyRows.get(0)?.get(1)).toBe(hex);

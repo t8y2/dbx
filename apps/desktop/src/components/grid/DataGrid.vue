@@ -14120,6 +14120,15 @@ function canImportDetailBinaryValue(detail: DataGridCellDetail | null): boolean 
   return !!detail?.isEditable && canImportBinaryCellFile(resolvedDatabaseType.value, detail.type);
 }
 
+const encodedBlobDraft = ref<string>();
+watch(
+  [detailCell, detailEditValue],
+  () => {
+    encodedBlobDraft.value = undefined;
+  },
+  { flush: "sync" },
+);
+
 const canEncodeBlobText = computed(() => {
   const detail = activeCellDetail.value;
   if (!detail?.isEditable || detail.isSourceTruncated || !isOracleBlobCell(resolvedDatabaseType.value, detail.type)) return false;
@@ -14127,8 +14136,10 @@ const canEncodeBlobText = computed(() => {
   return binaryCellUtf8Text(detail.value, detail.type, resolvedDatabaseType.value) === null;
 });
 
+const hasUnconvertedBlobDraft = computed(() => hasPendingDetailEditorDraft.value && detailEditValue.value !== encodedBlobDraft.value);
+
 function encodeBlobText() {
-  if (!canEncodeBlobText.value || !hasPendingDetailEditorDraft.value) return;
+  if (!canEncodeBlobText.value || !hasUnconvertedBlobDraft.value) return;
   const text = detailEditValue.value;
   const bytes = text.length <= MAX_BINARY_CELL_IMPORT_BYTES ? new TextEncoder().encode(text) : null;
   if (!bytes || bytes.length > MAX_BINARY_CELL_IMPORT_BYTES) {
@@ -14136,8 +14147,10 @@ function encodeBlobText() {
     return;
   }
   // 只改草稿，保留值编辑器的取消、还原和提交语义。
-  detailEditValue.value = binaryCellBytesToHexValue(bytes);
+  const hex = binaryCellBytesToHexValue(bytes);
+  detailEditValue.value = hex;
   syncEditorFromDetailEdit();
+  encodedBlobDraft.value = hex;
 }
 
 async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
@@ -20076,7 +20089,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <DropdownMenuItem @click="openGenerateIncrementDialog('detail')">{{ t("grid.generateIncrementId") }}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Button v-if="canEncodeBlobText" data-blob-text-to-hex variant="outline" size="sm" class="h-6 text-xs" :disabled="!hasPendingDetailEditorDraft" @mousedown.prevent @click="encodeBlobText">
+                  <Button v-if="canEncodeBlobText" data-blob-text-to-hex variant="outline" size="sm" class="h-6 text-xs" :disabled="!hasUnconvertedBlobDraft" @mousedown.prevent @click="encodeBlobText">
                     {{ t("grid.blobTextToHex") }}
                   </Button>
                   <Button v-if="activeValueEditorActions.includes('formatJson')" variant="outline" size="sm" class="h-6 text-xs" @mousedown.prevent @click="formatValueEditorJson">

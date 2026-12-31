@@ -4619,7 +4619,7 @@ pub async fn execute_multi_core_with_options_for_client_and_progress_typed(
     // reconnection for a cold pool happens outside the statement dispatcher and
     // would otherwise be invisible while the loading indicator counts it.
     let request_start = std::time::Instant::now();
-    let result = execute_multi_core_with_options_for_client_and_progress_typed_inner(
+    let result = Box::pin(execute_multi_core_with_options_for_client_and_progress_typed_inner(
         state,
         connection_id,
         database,
@@ -4628,7 +4628,7 @@ pub async fn execute_multi_core_with_options_for_client_and_progress_typed(
         cancel_token,
         options,
         progress,
-    )
+    ))
     .await;
     if invalidate {
         crate::object_cache::invalidate_connection_object_cache(&state.storage, connection_id).await;

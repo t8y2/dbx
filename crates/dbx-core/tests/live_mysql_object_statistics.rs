@@ -111,7 +111,10 @@ async fn live_mysql_browser_reuses_the_connection_pool_across_databases() {
 async fn live_mysql_browser_selects_the_database_for_mysql_ads_metadata() {
     use dbx_core::connection::PoolKind;
     use dbx_core::models::connection::DatabaseConnectionInfo;
-    use dbx_core::schema::{list_databases_core, list_objects_core_with_loading_options};
+    use dbx_core::schema::{
+        list_database_metadata_core, list_database_storage_core, list_databases_core,
+        list_objects_core_with_loading_options,
+    };
     use mysql_async::prelude::Queryable;
 
     let database = std::env::var("DBX_LIVE_MYSQL_DATABASE").unwrap();
@@ -143,6 +146,11 @@ async fn live_mysql_browser_selects_the_database_for_mysql_ads_metadata() {
     .await
     .unwrap();
 
+    let metadata = list_database_metadata_core(&state, id).await.unwrap();
+    let named = metadata.iter().find(|db| db.name == database).unwrap();
+    assert!(named.default_charset.is_none());
+    let sizes = list_database_storage_core(&state, id, std::slice::from_ref(&database)).await.unwrap();
+    assert_eq!(sizes[0].name, database);
     let pools = state.connection_pools_snapshot().await;
     assert!(pools.contains_key(id));
     let Some(PoolKind::Mysql(pool, _)) = pools.get(&format!("{id}:{database}")) else {

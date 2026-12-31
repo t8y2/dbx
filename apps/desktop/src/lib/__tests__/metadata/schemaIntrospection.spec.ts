@@ -1,32 +1,75 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createOracleIntrospection, readOracleScope, saveOracleScope } from "@/lib/metadata/oracleIntrospection";
+import { createSchemaIntrospection, readIntrospectionScope, saveIntrospectionScope } from "@/lib/metadata/schemaIntrospection";
 
-function setup() {
+function setup(engine = "oracle") {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) });
   const disk = new Map<string, unknown>();
   const deps = {
+    engine: () => engine,
     fingerprint: () => "server",
     connected: () => true,
     load: vi.fn(async (key: string) => disk.get(key)),
     save: vi.fn((key: string, value: unknown) => disk.set(key, value)),
-    tables: vi.fn(async (_id: string, _db: string, schema: string) => Array.from({ length: 601 }, (_, i) => ({ name: "T" + i, schema }))),
+    tables: vi.fn(async (_id: string, _db: string, schema: string) => Array.from({ length: 601 }, (_, i) => ({ name: "T" + i, schema: engine === "mysql" ? undefined : schema }))),
     query: vi.fn(async (_id: string, _db: string, sql: string) => ({ rows: sql.includes("SYS_CONTEXT") ? [["APP"]] : [["T600", "ID", "NUMBER", "N", 1, sql.includes("m.comments") ? "key" : null]] })),
   };
-  return { deps, service: createOracleIntrospection(deps) };
+  return { deps, service: createSchemaIntrospection(deps) };
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("MySQL and PostgreSQL introspection", () => {
+  it.each(["mysql", "postgres"])("warms the primary scope, preserves levels and restores %s after restart", async (engine) => {
+    const { service, deps } = setup(engine);
+    const main = engine === "mysql" ? "db" : "public";
+    if (engine === "postgres") deps.query.mockResolvedValueOnce({ rows: [["public"]] });
+    saveIntrospectionScope("c", "db", { main: 3, extra: [["finance", 1]] });
+    await service.warm("c", "db");
+    expect(deps.tables.mock.calls.map((args) => args[2])).toEqual([main, "finance"]);
+    expect(service.lookup("c", "db", "finance")?.columns.size).toBe(0);
+    expect(service.lookup("c", "db", "other")).toBeUndefined();
+    expect(service.lookup("c", "db")?.columns.get("T600")?.[0]?.name).toBe("ID");
+    const last = deps.query.mock.calls.at(-1)?.[2];
+    expect(last).toContain(engine === "mysql" ? "column_comment" : "pg_catalog.col_description");
+    expect(last).toContain(engine === "mysql" ? "X'6462'" : "E'public'");
+    deps.query.mockClear();
+    deps.tables.mockClear();
+    const restored = createSchemaIntrospection(deps);
+    await restored.warm("c", "db");
+    expect(restored.lookup("c", "db")?.columns.get("T600")?.[0]?.name).toBe("ID");
+    expect(deps.tables).not.toHaveBeenCalled();
+    expect(deps.query).not.toHaveBeenCalled();
+  });
+  it("bypasses valid disk snapshots on explicit refresh", async () => {
+    const { service, deps } = setup("mysql");
+    await service.warm("c", "db");
+    await service.warm("c", "db", true);
+    expect(deps.tables).toHaveBeenCalledTimes(2);
+  });
+  it("does not use snapshots older than one day", async () => {
+    const { service, deps } = setup("mysql");
+    await service.warm("c", "db");
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 86400001);
+    try {
+      await createSchemaIntrospection(deps).warm("c", "db");
+    } finally {
+      clock.mockRestore();
+    }
+    expect(deps.tables).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("Oracle completion metadata", () => {
   it("shares a default-schema load across tabs and restores both indexes after restart", async () => {
     const { service, deps } = setup();
     await Promise.all([service.warm("c", "db"), service.warm("c", "db")]);
-    expect(deps.tables.mock.calls).toEqual([["c", "db", "APP"]]);
+    expect(deps.tables.mock.calls).toEqual([["c", "db", "APP", "oracle"]]);
     expect(deps.query).toHaveBeenCalledTimes(2);
     expect(service.lookup("c", "db")?.tables).toHaveLength(601);
     expect(service.lookup("c", "db", "OTHER")).toBeUndefined();
-    const restarted = createOracleIntrospection(deps);
+    const restarted = createSchemaIntrospection(deps);
     await restarted.warm("c", "db");
     expect(restarted.lookup("c", "db", "app", false)?.columns.get("T600")).toMatchObject([{ name: "ID", dataType: "NUMBER", isNullable: false }]);
     expect(restarted.lookup("c", "db", "app", true)).toBeUndefined();
@@ -35,14 +78,14 @@ describe("Oracle completion metadata", () => {
   });
   it("supports custom-only scopes, independently chosen depth and quoted owners", async () => {
     const { service, deps } = setup();
-    saveOracleScope("c", "db", {
+    saveIntrospectionScope("c", "db", {
       main: 0,
       extra: [
         ["REPORT", 1],
         ["O'Brien", 3],
       ],
     });
-    expect(readOracleScope("another", "db").main).toBe(2);
+    expect(readIntrospectionScope("another", "db").main).toBe(2);
     await service.warm("c", "db");
     expect(service.lookup("c", "db")).toBeUndefined();
     expect(service.lookup("c", "db", "REPORT")?.columns.size).toBe(0);
@@ -52,7 +95,7 @@ describe("Oracle completion metadata", () => {
   });
   it("continues a full page using the last table and column position", async () => {
     const { service, deps } = setup();
-    saveOracleScope("c", "db", { main: 0, extra: [["APP", 2]] });
+    saveIntrospectionScope("c", "db", { main: 0, extra: [["APP", 2]] });
     deps.query.mockResolvedValueOnce({ rows: Array.from({ length: 2000 }, (_, i) => ["T'1", "C" + i, "NUMBER", "Y", i + 1]) });
     await service.warm("c", "db");
     expect(deps.query.mock.calls[1]?.[2]).toContain("c.table_name = 'T''1' AND c.column_id > 2000");

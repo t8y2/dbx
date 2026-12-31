@@ -1,6 +1,6 @@
-export const oracleIntrospectionMessages = {
+export const schemaIntrospectionMessages = {
   en: {
-    title: "Oracle introspection",
+    title: "{engine} introspection",
     main: "Default schema",
     demand: "On demand",
     tables: "Tables and views",
@@ -10,7 +10,7 @@ export const oracleIntrospectionMessages = {
     error: "Introspection incomplete. On-demand lookup remains available.",
   },
   "zh-CN": {
-    title: "Oracle 内省",
+    title: "{engine} 内省",
     main: "主 Schema",
     demand: "按需加载",
     tables: "表和视图",
@@ -20,7 +20,7 @@ export const oracleIntrospectionMessages = {
     error: "内省未完成，仍可按需查询。",
   },
   "zh-TW": {
-    title: "Oracle 內省",
+    title: "{engine} 內省",
     main: "主 Schema",
     demand: "按需載入",
     tables: "資料表和檢視表",
@@ -30,7 +30,7 @@ export const oracleIntrospectionMessages = {
     error: "內省未完成，仍可按需查詢。",
   },
   ja: {
-    title: "Oracle イントロスペクション",
+    title: "{engine} イントロスペクション",
     main: "既定のスキーマ",
     demand: "オンデマンド",
     tables: "テーブルとビュー",
@@ -40,7 +40,7 @@ export const oracleIntrospectionMessages = {
     error: "未完了です。オンデマンドで取得できます。",
   },
   ko: {
-    title: "Oracle 메타데이터 로드",
+    title: "{engine} 메타데이터 로드",
     main: "기본 스키마",
     demand: "요청 시",
     tables: "테이블 및 뷰",
@@ -50,7 +50,7 @@ export const oracleIntrospectionMessages = {
     error: "일부가 누락되었습니다. 요청 시 조회할 수 있습니다.",
   },
   fr: {
-    title: "Introspection Oracle",
+    title: "Introspection {engine}",
     main: "Schéma par défaut",
     demand: "À la demande",
     tables: "Tables et vues",
@@ -60,7 +60,7 @@ export const oracleIntrospectionMessages = {
     error: "Introspection incomplète. Recherche à la demande disponible.",
   },
   es: {
-    title: "Introspección de Oracle",
+    title: "Introspección de {engine}",
     main: "Esquema predeterminado",
     demand: "Bajo demanda",
     tables: "Tablas y vistas",
@@ -70,7 +70,7 @@ export const oracleIntrospectionMessages = {
     error: "Introspección incompleta. Consulta bajo demanda disponible.",
   },
   it: {
-    title: "Introspezione Oracle",
+    title: "Introspezione {engine}",
     main: "Schema predefinito",
     demand: "Su richiesta",
     tables: "Tabelle e viste",
@@ -80,7 +80,7 @@ export const oracleIntrospectionMessages = {
     error: "Introspezione incompleta. Ricerca su richiesta disponibile.",
   },
   "pt-BR": {
-    title: "Introspecção do Oracle",
+    title: "Introspecção do {engine}",
     main: "Esquema padrão",
     demand: "Sob demanda",
     tables: "Tabelas e visões",
@@ -90,7 +90,7 @@ export const oracleIntrospectionMessages = {
     error: "Introspecção incompleta. Consulta sob demanda disponível.",
   },
   ru: {
-    title: "Интроспекция Oracle",
+    title: "Интроспекция {engine}",
     main: "Основная схема",
     demand: "По запросу",
     tables: "Таблицы и представления",
@@ -100,7 +100,7 @@ export const oracleIntrospectionMessages = {
     error: "Загружено не всё. Доступен поиск по запросу.",
   },
   pl: {
-    title: "Introspekcja Oracle",
+    title: "Introspekcja {engine}",
     main: "Schemat domyślny",
     demand: "Na żądanie",
     tables: "Tabele i widoki",
@@ -110,7 +110,7 @@ export const oracleIntrospectionMessages = {
     error: "Niepełna introspekcja. Dostępne wyszukiwanie na żądanie.",
   },
   tr: {
-    title: "Oracle iç gözlemi",
+    title: "{engine} iç gözlemi",
     main: "Varsayılan şema",
     demand: "İstek üzerine",
     tables: "Tablolar ve görünümler",
@@ -120,7 +120,7 @@ export const oracleIntrospectionMessages = {
     error: "Eksik yükleme. İstek üzerine arama kullanılabilir.",
   },
   id: {
-    title: "Introspeksi Oracle",
+    title: "Introspeksi {engine}",
     main: "Skema utama",
     demand: "Sesuai kebutuhan",
     tables: "Tabel dan tampilan",
@@ -130,7 +130,7 @@ export const oracleIntrospectionMessages = {
     error: "Introspeksi belum selesai. Pencarian sesuai kebutuhan tersedia.",
   },
   az: {
-    title: "Oracle introspeksiyası",
+    title: "{engine} introspeksiyası",
     main: "Əsas sxem",
     demand: "Tələb üzrə",
     tables: "Cədvəllər və görünüşlər",
@@ -140,7 +140,7 @@ export const oracleIntrospectionMessages = {
     error: "İntrospeksiya natamamdır. Tələb üzrə axtarış mümkündür.",
   },
   th: {
-    title: "การตรวจสอบ Oracle",
+    title: "การตรวจสอบ {engine}",
     main: "สคีมาหลัก",
     demand: "ตามต้องการ",
     tables: "ตารางและวิว",

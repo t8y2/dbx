@@ -280,7 +280,7 @@ describe("connection completion cache", () => {
     expect(changed.metadata.getCachedColumnsForTable({ name: "orders" })).toBeUndefined();
     expect(changed.metadata.getCachedColumnsForTable({ name: "orders", schema: "APP" })?.[0]?.name).toBe("ID");
     store.invalidateCompletionCache("c", "db");
-    expect(store.oracleIntrospection.lookup("c", "db", "APP")).toBeUndefined();
+    expect(store.schemaIntrospection.lookup("c", "db", "APP")).toBeUndefined();
   });
 
   it.each(["mysql", "oracle", "sqlserver"] as const)("keeps %s disconnected when a draft editor remounts after a user close", async (databaseType) => {

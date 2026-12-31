@@ -17,6 +17,7 @@ let vimClipboardConfigured = false;
 </script>
 
 <script setup lang="ts">
+import { supportsSchemaIntrospection } from "@/lib/metadata/schemaIntrospection";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { recordSqlDocumentChange } from "@/lib/sql/sqlWorkerDocument";
 import { recordSqlRegionDocumentChange } from "@/lib/editor/sqlRegionFoldRanges";
@@ -3433,7 +3434,7 @@ watch(
     if (!invalidated) return;
     completion.invalidateRequests();
     refreshCompletionCache();
-    if (props.databaseType === "oracle" && props.connectionId && connectionStore.connectedIds.has(props.connectionId)) prefetchCompletionTablesIfEnabled();
+    if (supportsSchemaIntrospection(props.databaseType) && props.connectionId && connectionStore.connectedIds.has(props.connectionId)) prefetchCompletionTablesIfEnabled();
     setSemanticDiagnostics([]);
     scheduleSemanticDiagnostics();
   },

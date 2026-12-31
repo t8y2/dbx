@@ -8,12 +8,19 @@ import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "oracle" | "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
+function editor(databaseType: "oracle" | "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0, introspected = databaseType === "oracle") {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
   const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" || databaseType === "oracle" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
-    oracleIntrospection: { lookup: (_id: string, _db: string, owner?: string) => (!owner || owner === "APP" ? { tables: local, columns: new Map([["ORDERS", [{ name: "ORDER_ID", table: "ORDERS", schema: "APP" }]]]) } : undefined) },
+    schemaIntrospection: !introspected
+      ? undefined
+      : {
+          lookup: (_id: string, _db: string, owner?: string) =>
+            !owner || owner === "APP" || owner === "public" || owner === "db"
+              ? { tables: local, columns: new Map([[databaseType === "oracle" ? "ORDERS" : "orders", [{ name: "ORDER_ID", table: databaseType === "oracle" ? "ORDERS" : "orders", schema: databaseType === "oracle" ? "APP" : schema }]]]) }
+              : undefined,
+        },
     rankCompletionTables: (tables: SqlCompletionTable[]) => tables,
     getConfig: () => ({ db_type: databaseType }),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
@@ -79,7 +86,15 @@ function editor(databaseType: "oracle" | "mysql" | "postgres" | "sqlserver" | "s
   return { list, suggest, settings, accept, props, completion, view, runtime };
 }
 
-describe("Oracle introspection (#16694)", () => {
+describe("Schema introspection (#16694)", () => {
+  it.each(["mysql", "postgres"] as const)("uses %s local table and field metadata in the active scope", async (databaseType) => {
+    const { list, suggest, completion } = editor(databaseType, [{ name: "orders", type: "table", schema: databaseType === "postgres" ? "public" : undefined }], [], 0, true);
+    expect(await suggest("select * from ord")).toContain("orders");
+    expect(list).not.toHaveBeenCalled();
+    const state = EditorState.create({ doc: "SELECT o. FROM orders o", selection: { anchor: 9 } });
+    const result = await completion.provideSqlCompletions(new CompletionContext(state, 9, false));
+    expect(result?.options.map((item) => item.label)).toContain("ORDER_ID");
+  });
   it("serves main and selected tables locally, fetching other owners on demand", async () => {
     const { suggest, list } = editor("oracle", [{ name: "ORDERS", schema: "APP", type: "table" }]);
     expect(await suggest("SELECT * FROM ORD")).toContain("ORDERS");

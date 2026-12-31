@@ -38,6 +38,7 @@ import {
   BookOpen,
   Braces,
   Database,
+  DatabaseZap,
   ChevronsDown,
   ChevronsUp,
   FolderOpen,
@@ -143,6 +144,9 @@ import { loadSidebarObjectGroup } from "@/lib/sidebar/sidebarObjectGroupRouting"
 import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { isXuguTypeMemberContainer } from "@/lib/sidebar/xuguTypeMembers";
 import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
+import { useSchemaOptions } from "@/composables/useSchemaOptions";
+import { supportsSchemaIntrospection, engineNames, type IntrospectionEngine } from "@/lib/metadata/schemaIntrospection";
+import { schemaIntrospectionMessages } from "@/i18n/locales/schemaIntrospection";
 import { canBatchForceRefreshTreeNode } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import { buildXuguSchedulerJobSql, type XuguSchedulerJobAction } from "@/lib/database/xuguSchedulerJobSql";
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
@@ -554,6 +558,38 @@ const { highlight } = useSqlHighlighter();
 const { openData } = useSidebarDataOpenRuntime();
 
 const { getDatabaseOptions } = useDatabaseOptions();
+const { loadSchemaOptions, getSchemaOptionsForDb } = useSchemaOptions();
+const { t: introspectionText } = useI18n({ useScope: "local", messages: schemaIntrospectionMessages });
+const SchemaIntrospection = defineAsyncComponent(() => import("@/components/layout/SchemaIntrospection.vue"));
+const introspectionTarget = shallowRef<{ id: string; engine: IntrospectionEngine; database: string; schemas: string[]; selectedSchema?: string } | null>(null);
+function appendIntrospection(items: ContextMenuItem[], node: TreeNode) {
+  const id = node.connectionId;
+  const engine = databaseTypeForNode(node);
+  if (!id || !supportsSchemaIntrospection(engine)) return;
+  const selectedSchema = node.type === "schema" ? node.schema || node.label : undefined;
+  const targetDatabase = node.type === "connection" ? undefined : node.database;
+  items.push({
+    sidebarActionId: "contextMenu.schemaIntrospection",
+    label: introspectionText("title", { engine: engineNames[engine] }),
+    icon: DatabaseZap,
+    action: async () => {
+      try {
+        await connectionStore.ensureConnected(id);
+        const config = connectionStore.getConfig(id);
+        if (!config) return;
+        const databases = engine === "mysql" ? await getDatabaseOptions(id) : [];
+        const database = targetDatabase ?? resolveDefaultDatabase(config, databases);
+        const schemaKey = database || (engine === "oracle" ? "_" : "");
+        if (engine !== "mysql") await loadSchemaOptions(id, schemaKey).catch(() => {});
+        const schemas = engine === "mysql" ? databases : getSchemaOptionsForDb(id, schemaKey);
+        introspectionTarget.value = { id, engine, database, schemas, selectedSchema };
+        void connectionStore.schemaIntrospection.warm(id, database);
+      } catch (error) {
+        toastConnectFailed(id, error);
+      }
+    },
+  });
+}
 
 const props = defineProps<{
   node: TreeNode;
@@ -8490,6 +8526,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     const supportsQueryActions = supportsConnectionQueryActions(currentDatabaseType());
     const supportsAiContext = supportsAiAssistantContext(currentDatabaseType());
     if (supportsQueryActions) {
+      appendIntrospection(items, node);
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
       items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare, shortcut: settingsStore.editorSettings.shortcuts.executeSql });
       if (supportsAiContext) {
@@ -8833,6 +8870,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "contextMenu.viewPostgresRowLevelSecurity", label: t("contextMenu.viewPostgresRowLevelSecurity"), action: () => openPostgresRowLevelSecurity(node), icon: ShieldCheck });
     }
     if (canCreateOracleTriggerAt(node)) items.push({ sidebarActionId: "contextMenu.createTrigger", label: t("contextMenu.createTrigger"), action: createOracleTrigger, icon: Plus });
+    if (node.type === "database" || node.type === "schema") appendIntrospection(items, node);
     if (supportsConnectionQueryActions(currentDatabaseType())) {
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
       items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare, shortcut: settingsStore.editorSettings.shortcuts.executeSql });
@@ -10519,6 +10557,7 @@ defineExpose({
     @confirm="cloneDialog.confirm"
   />
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
+  <SchemaIntrospection v-if="introspectionTarget" v-bind="introspectionTarget" standalone @close="introspectionTarget = null" />
   <SidebarBatchForceRefreshStructuresDialog v-if="batchForceRefreshStructuresTarget" :key="batchForceRefreshStructuresTarget.id" :node="batchForceRefreshStructuresTarget" @close="batchForceRefreshStructuresTarget = null" />
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />

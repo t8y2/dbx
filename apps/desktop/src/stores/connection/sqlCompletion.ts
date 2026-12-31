@@ -1,5 +1,5 @@
 import { connectionIsDorisFamilyCatalogCapable, isDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
-import { createOracleIntrospection } from "@/lib/metadata/oracleIntrospection";
+import { createSchemaIntrospection, supportsSchemaIntrospection, introspectionCachePrefix } from "@/lib/metadata/schemaIntrospection";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -181,17 +181,20 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     completionCacheRevisions.value[key] = (completionCacheRevisions.value[key] ?? 0) + 1;
   }
 
-  const oracleIntrospection = createOracleIntrospection({
+  const schemaIntrospection = createSchemaIntrospection({
+    engine: (id) => effectiveDatabaseTypeForConnection(getConfig(id)),
+    defaultSchema: (id) => getConfig(id)?.default_schema || undefined,
     fingerprint: completionConnectionFingerprint,
     connected: (id) => connectedIds.value.has(id),
-    load: loadSchemaCacheOptional,
+    // Schema snapshots can be several MB. This background read never blocks a keystroke.
+    load: (key) => loadSchemaCacheOptional(key, 5000),
     save: saveSchemaCacheOptional,
-    tables: async (id, database, owner) => tableInfosToCompletionTables(await api.listTables(id, database, owner), owner),
+    tables: async (id, database, owner, engine) => (engine === "mysql" ? tableInfosToCompletionTables(await api.listTables(id, owner, owner)).map((table) => ({ ...table, database: owner })) : tableInfosToCompletionTables(await api.listTables(id, database, owner), owner)),
     query: (id, database, sql, limit) => api.executeQuery(id, database, sql, undefined, undefined, { maxRows: limit, pageSize: limit, fetchSize: limit }),
   });
 
   function invalidateCompletionCache(connectionId: string, database?: string, options: { preservePersisted?: boolean } = {}) {
-    oracleIntrospection.invalidate(connectionId, database);
+    schemaIntrospection.invalidate(connectionId, database);
     bumpCompletionCacheRevision(connectionId, database);
     invalidateMetadataCaches({ connectionId, database });
     if (database == null) {
@@ -432,9 +435,11 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   function invalidateCompletionTableCache(connectionId: string, database: string, tableName: string, schema?: string, catalog?: string): number {
-    oracleIntrospection.invalidate(connectionId, database);
+    schemaIntrospection.invalidate(connectionId, database);
     bumpCompletionCacheRevision(connectionId, database);
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+    // A table-level DDL change also invalidates the schema-wide snapshot containing it.
+    if (supportsSchemaIntrospection(databaseType)) void deleteSchemaCachePrefixBestEffort(introspectionCachePrefix(connectionId, database, databaseType));
     const exactScope = databaseType === "postgres" && schema ? completionTableScopeKey(connectionId, database, schema, catalog, true) : undefined;
     const matches = (key: string) => {
       if (exactScope && !key.startsWith(exactScope + ":")) return false;
@@ -535,7 +540,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return config ? quickOpenMetadataConnectionFingerprint(config) : "";
   }
 
-  async function loadSchemaCacheOptional<T>(cacheKey: string): Promise<T | null> {
+  async function loadSchemaCacheOptional<T>(cacheKey: string, timeoutMs = 150): Promise<T | null> {
     if ([...pendingSchemaCacheDeletes.keys()].some((prefix) => cacheKey.startsWith(prefix))) return null;
     let method: unknown;
     try {
@@ -555,7 +560,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       return await Promise.race([
         read.catch(() => null),
         new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), 150);
+          timer = setTimeout(() => resolve(null), timeoutMs);
         }),
       ]);
     } catch {
@@ -2512,7 +2517,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   return {
-    oracleIntrospection,
+    schemaIntrospection,
     rankCompletionTables,
     invalidateCompletionCache,
     loadPersistedCompletionTables,

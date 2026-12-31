@@ -2,23 +2,39 @@
 import { createApp, nextTick } from "vue";
 import { createI18n } from "vue-i18n";
 import { describe, expect, it, vi } from "vitest";
-import OracleIntrospection from "../OracleIntrospection.vue";
-import { readOracleScope } from "@/lib/metadata/oracleIntrospection";
+import SchemaIntrospection from "../SchemaIntrospection.vue";
+import { readIntrospectionScope } from "@/lib/metadata/schemaIntrospection";
 
 const mocks = vi.hoisted(() => ({ refresh: vi.fn(), invalidate: vi.fn() }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     connectedIds: new Set(["c"]),
     invalidateCompletionCache: mocks.invalidate,
-    oracleIntrospection: { status: () => ({ main: "APP" }), warm: mocks.refresh },
+    schemaIntrospection: { status: () => ({ main: "APP" }), warm: mocks.refresh },
   }),
 }));
 
 describe("Oracle introspection settings", () => {
+  it("opens a sidebar target with the clicked schema selected", async () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = createApp(SchemaIntrospection, { id: "c", database: "db", engine: "postgres", schemas: ["APP", "REPORT", "OTHER"], standalone: true, selectedSchema: "REPORT" });
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en: { editor: { searchSchema: "Search" } } } }));
+    try {
+      app.mount(root);
+      await vi.waitFor(() => expect(document.querySelectorAll("select")).toHaveLength(2));
+      expect(document.querySelector("input")?.value).toBe("REPORT");
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain("PostgreSQL introspection");
+      expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("OTHER");
+    } finally {
+      app.unmount();
+      root.remove();
+    }
+  });
   it("persists the chosen levels and triggers a refresh for this connection", async () => {
     const root = document.createElement("div");
     document.body.appendChild(root);
-    const app = createApp(OracleIntrospection, { id: "c", database: "db", schemas: ["APP", "REPORT", "OTHER"] });
+    const app = createApp(SchemaIntrospection, { id: "c", database: "db", engine: "oracle", schemas: ["APP", "REPORT", "OTHER"] });
     app.use(createI18n({ legacy: false, locale: "en", messages: { en: { editor: { searchSchema: "Search" } } } }));
     try {
       app.mount(root);
@@ -33,9 +49,9 @@ describe("Oracle introspection settings", () => {
       Array.from(document.querySelectorAll("button"))
         .find((b) => b.textContent.includes("Save and refresh"))!
         .click();
-      expect(readOracleScope("c", "db")).toEqual({ main: 2, extra: [["REPORT", 3]] });
+      expect(readIntrospectionScope("c", "db")).toEqual({ main: 2, extra: [["REPORT", 3]] });
       expect(mocks.invalidate).toHaveBeenCalledWith("c", "db");
-      expect(mocks.refresh).toHaveBeenCalledWith("c", "db");
+      expect(mocks.refresh).toHaveBeenCalledWith("c", "db", true);
     } finally {
       app.unmount();
       root.remove();

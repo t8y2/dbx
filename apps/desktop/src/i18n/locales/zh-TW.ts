@@ -4486,6 +4486,8 @@ export default withEnglishFallback({
     categoryCommands: "指令",
     switchCategory: "切換類別",
     openAction: "開啟",
+    procedureSource: "預存程序原始碼",
+    procedureSourceHint: "輸入 SQL 片段，在目前資料庫可讀取的預存程序定義中搜尋，最多顯示 {count} 項。",
     scopePanel: "搜尋範圍",
     currentConnections: "目前連線",
     noConnections: "沒有連線",

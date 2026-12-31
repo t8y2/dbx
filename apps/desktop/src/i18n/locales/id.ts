@@ -3970,6 +3970,8 @@ export default withEnglishFallback({
     categoryCommands: "Perintah",
     switchCategory: "Ganti kategori",
     openAction: "Buka",
+    procedureSource: "Kode prosedur",
+    procedureSourceHint: "Masukkan cuplikan SQL untuk mencari definisi prosedur yang dapat dibaca di basis data ini. Maksimal {count} hasil.",
     scopePanel: "Ruang lingkup pencarian",
     currentConnections: "Koneksi saat ini",
     noConnections: "Tidak ada koneksi",

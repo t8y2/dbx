@@ -4020,6 +4020,8 @@ export default withEnglishFallback({
     categoryCommands: "Polecenia",
     switchCategory: "Zmień kategorię",
     openAction: "Otwórz",
+    procedureSource: "Kod procedur",
+    procedureSourceHint: "Wpisz fragment SQL, aby przeszukać dostępne definicje procedur w tej bazie. Maksymalnie {count} wyników.",
     scopePanel: "Zakres wyszukiwania",
     currentConnections: "Bieżące połączenia",
     noConnections: "Brak połączeń",

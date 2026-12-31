@@ -4833,6 +4833,8 @@ export default withEnglishFallback({
     categoryCommands: "コマンド",
     switchCategory: "カテゴリを切り替え",
     openAction: "開く",
+    procedureSource: "プロシージャのソース",
+    procedureSourceHint: "SQL 断片を入力して、このデータベースで参照できるプロシージャ定義を検索します。最大 {count} 件を表示します。",
     scopePanel: "検索範囲",
     currentConnections: "現在の接続",
     noConnections: "接続なし",

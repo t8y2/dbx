@@ -4459,6 +4459,8 @@ export default withEnglishFallback({
     categoryCommands: "명령",
     switchCategory: "카테고리 전환",
     openAction: "열기",
+    procedureSource: "프로시저 소스",
+    procedureSourceHint: "SQL 조각을 입력하여 이 데이터베이스에서 읽을 수 있는 프로시저 정의를 검색합니다. 최대 {count}건을 표시합니다.",
     scopePanel: "검색 범위",
     currentConnections: "현재 연결",
     noConnections: "연결 없음",

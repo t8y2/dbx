@@ -4500,6 +4500,8 @@ export default withEnglishFallback({
     categoryCommands: "Comandi",
     switchCategory: "Cambia categoria",
     openAction: "Apri",
+    procedureSource: "Codice delle procedure",
+    procedureSourceHint: "Inserisci un frammento SQL per cercare nelle definizioni delle procedure accessibili in questo database. Fino a {count} risultati.",
     scopePanel: "Ambito di ricerca",
     currentConnections: "Connessioni attuali",
     noConnections: "Nessuna connessione",

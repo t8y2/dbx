@@ -4606,6 +4606,8 @@ export default withEnglishFallback({
     categoryCommands: "Команды",
     switchCategory: "Сменить категорию",
     openAction: "Открыть",
+    procedureSource: "Код процедур",
+    procedureSourceHint: "Введите фрагмент SQL для поиска в доступных определениях процедур этой базы. До {count} результатов.",
     scopePanel: "Область поиска",
     currentConnections: "Текущие подключения",
     noConnections: "Нет подключений",

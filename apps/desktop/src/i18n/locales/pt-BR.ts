@@ -4663,6 +4663,8 @@ export default withEnglishFallback({
     categoryCommands: "Comandos",
     switchCategory: "Alternar categoria",
     openAction: "Abrir",
+    procedureSource: "Código de procedimentos",
+    procedureSourceHint: "Digite um trecho SQL para pesquisar nas definições de procedimentos acessíveis neste banco. Até {count} resultados.",
     scopePanel: "Escopo da pesquisa",
     currentConnections: "Conexões atuais",
     noConnections: "Nenhuma conexão",

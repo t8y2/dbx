@@ -3624,6 +3624,8 @@ export default withEnglishFallback({
     categoryCommands: "Komutlar",
     switchCategory: "Kategoriyi değiştir",
     openAction: "Aç",
+    procedureSource: "Yordam kodu",
+    procedureSourceHint: "Bu veritabanındaki okunabilir yordam tanımlarında arama yapmak için bir SQL parçası girin. En fazla {count} sonuç gösterilir.",
     scopePanel: "Arama kapsamı",
     currentConnections: "Mevcut bağlantılar",
     noConnections: "Bağlantı yok",

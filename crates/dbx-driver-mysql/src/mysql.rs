@@ -12087,6 +12087,7 @@ mod tests {
         assert!(!sql.contains("UNION"));
         assert!(sql.contains("'PROCEDURE'"));
         assert!(sql.contains("'FUNCTION'"));
+        assert!(sql.contains("ROUTINE_COMMENT AS object_comment"));
         assert!(sql.contains("CREATED AS created_at"));
         assert!(sql.contains("LAST_ALTERED AS updated_at"));
     }
@@ -12107,6 +12108,8 @@ mod tests {
         let sql =
             list_routines_sql_for_query("app", Some(&object_types), Some(101), Some(200), RoutineMetadataQuery::Legacy);
 
+        assert!(sql.contains("NULL AS object_comment"));
+        assert!(!sql.contains("ROUTINE_COMMENT"));
         assert!(sql.contains("NULL AS created_at, NULL AS updated_at"));
         assert!(!sql.contains("CREATED AS created_at"));
         assert!(sql.contains("ROUTINE_TYPE IN ('FUNCTION')"));

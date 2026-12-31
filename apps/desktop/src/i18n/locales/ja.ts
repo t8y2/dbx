@@ -12617,6 +12617,7 @@ export default withEnglishFallback({
     upgradeAllCancelled: "一括アップグレードはキャンセルされました（{count} 個のドライバーが中止されました）",
     cancelInstall: "インストールをキャンセル",
     cancelUpgradeAll: "一括アップグレードをキャンセル",
+    installBusy: "ドライバーの処理中です。完了後にもう一度お試しください。",
     historyRelease: "指定バージョン",
     releaseNumber: "公式ドライバーパッケージのリリース番号 agents-v",
     confirmRelease: "GitHub 公式リリースパッケージ agents-v{release} 内の {name} ドライバーを使用しますか？旧バージョンのドライバーは現在のアプリと互換性がない可能性があります。現在のドライバーをバックアップとしてエクスポートすることをお勧めします。",

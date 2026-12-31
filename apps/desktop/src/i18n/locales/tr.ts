@@ -10592,6 +10592,7 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Sürücü deposu taşıması başarısız: {error}",
     driverStoreDirDialogTitle: "{target} seçin",
     driverStoreDirSuccess: "{target} değiştirildi, yeniden başlatılıyor…",
+    installBusy: "Başka bir sürücü işlemi devam ediyor. Tamamlandığında tekrar deneyin.",
     historyRelease: "Belirtilen sürüm",
     releaseNumber: "Resmi sürücü paketi sürüm numarası agents-v",
     confirmRelease: "GitHub resmi yayın paketi agents-v{release} içindeki {name} sürücüsü kullanılsın mı? Eski sürücü sürümleri mevcut uygulamayla uyumsuz olabilir. Önce mevcut sürücüyü yedek olarak dışa aktarmanız önerilir.",

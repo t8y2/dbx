@@ -855,9 +855,29 @@ pub async fn install_agent_release(
     let client =
         reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
     let response = open_download_response(&client, &[url], "dbx-agent-manager", &tokens).await?;
-    let mut registry: AgentRegistry = tokio::select! {
-    result=response.json()=>result.map_err(|err|format!("Invalid agent registry: {err}"))?,
-    _=first_cancellation(&tokens)=>return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string()),
+    let registry: AgentRegistry = tokio::select! {
+        result = response.json() => result.map_err(|err| format!("Invalid agent registry: {err}"))?,
+        _ = first_cancellation(&tokens) => return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string()),
+    };
+    install_pinned_registry(am, registry, db_type, release, app_version, &progress, cancellation).await
+}
+
+async fn install_pinned_registry(
+    am: &AgentManager,
+    mut registry: AgentRegistry,
+    db_type: &str,
+    release: &str,
+    app_version: &str,
+    progress: &impl Fn(AgentProgressEvent),
+    cancellation: &AgentInstallCancellation,
+) -> Result<(), String> {
+    let tokens = [cancellation];
+    // Keep the runtime check and the final installation in one operation. Another
+    // install must not replace the shared runtime between the two.
+    let _guard = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string()),
+        guard = am.installation_operation_lock.write() => guard,
     };
     let driver =
         agent_registry_driver(&registry, db_type).ok_or_else(|| "Driver unavailable in this release".to_owned())?;
@@ -867,31 +887,31 @@ pub async fn install_agent_release(
     }
     let artifact =
         driver_download_artifact(driver).ok_or_else(|| "Unsupported platform for this release".to_owned())?;
-    if !artifact.url.starts_with("https://github.com/t8y2/dbx/releases/download/agents-v")
+    let prefix = format!("https://github.com/t8y2/dbx/releases/download/agents-v{release}/");
+    let valid_asset = artifact.url.strip_prefix(&prefix).is_some_and(|name| {
+        !matches!(name, "" | "." | "..") && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
+    });
+    if !valid_asset
+        || artifact.size == 0
         || !artifact.sha256.as_deref().is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err("Release requires an official artifact and SHA-256".into());
+        return Err(format!("Release {release} requires an official artifact and SHA-256"));
     }
-    // Never downgrade a shared runtime to match an older driver.
-    if !driver.native.contains_key(AgentManager::current_platform())
-        && am.load_state().java_runtime.mode == JavaRuntimeMode::Managed
-        && !am.is_jre_installed(&driver.jre)
-    {
-        return Err(format!("Install the required Java runtime first: {}", driver.jre));
+    if !driver.native.contains_key(AgentManager::current_platform()) && jre_needs_install(am, &registry, &driver.jre) {
+        let version = registry.resolve_jre(&driver.jre).map_or("", |jre| jre.version.as_str());
+        return Err(format!("Install the required Java runtime first: {} {version}", driver.jre));
+    }
+    // Only use the checked full asset. Never follow a secondary delta URL or
+    // install a different shared runtime from a historical registry.
+    if let Some(driver) = registry.drivers.get_mut(db_type) {
+        for entry in driver.jar.iter_mut().chain(driver.native.values_mut()) {
+            entry.delta = None;
+        }
     }
     registry.jres.clear();
     registry.jre = None;
-    install_agent_driver_from_registry_locked(
-        am,
-        &registry,
-        DownloadSource::Official,
-        db_type,
-        &progress,
-        None,
-        None,
-        &tokens,
-    )
-    .await
+    install_agent_driver_from_registry(am, &registry, DownloadSource::Official, db_type, progress, None, None, &tokens)
+        .await
 }
 
 #[cfg(test)]
@@ -5150,6 +5170,60 @@ mod agent_registry_install_tests {
         let mut registry = registry_with_jar("mongodb", driver_version, driver_url, driver_size);
         registry.jres = registry_with_jre(DEFAULT_JRE_KEY, jre_version, jre_url, jre_size).jres;
         registry
+    }
+
+    #[tokio::test]
+    async fn pinned_install_requires_exact_release_digest_and_runtime_without_fallback() {
+        let am = test_manager("pinned-release");
+        let token = am.begin_install_cancellation("mongodb").await;
+        let url = "https://github.com/t8y2/dbx/releases/download/agents-v1.2.3/driver.jar";
+        let bytes = test_agent_jar();
+        let digest = sha256_bytes(&bytes);
+        let mut registry = mongodb_registry_with_jre("0.4.0", url, bytes.len() as u64, "21.0.12", "", 0);
+        let install = |registry| install_pinned_registry(&am, registry, "mongodb", "1.2.3", "1.0.0", &|_| {}, &token);
+        let mut missing = registry.clone();
+        missing.drivers.clear();
+        assert!(install(missing).await.unwrap_err().contains("unavailable"));
+        assert!(install(registry.clone()).await.unwrap_err().contains("SHA-256"));
+        registry.drivers.get_mut("mongodb").unwrap().jar.as_mut().unwrap().sha256 = Some(digest.clone());
+        for bad_url in [
+            url.replace("1.2.3", "1.2.30"),
+            url.replace("driver.jar", "../other/driver.jar"),
+            url.replace("github.com", "example.org"),
+            url.replace("driver.jar", "%2e%2e"),
+        ] {
+            let mut bad = registry.clone();
+            bad.drivers.get_mut("mongodb").unwrap().jar.as_mut().unwrap().url = bad_url;
+            assert!(install(bad).await.unwrap_err().contains("official artifact"));
+        }
+        assert!(install(registry.clone()).await.unwrap_err().contains("21.0.12"));
+        let java = am.jre_java_path(DEFAULT_JRE_KEY);
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        std::fs::write(&java, b"java").unwrap();
+        let mut state = am.load_state();
+        state.jre_versions.insert(DEFAULT_JRE_KEY.into(), "21.0.1".into());
+        am.save_state(&state).unwrap();
+        assert!(install(registry.clone()).await.unwrap_err().contains("21.0.12"));
+        assert_eq!(am.load_state().jre_versions[DEFAULT_JRE_KEY], "21.0.1");
+        assert!(!am.is_driver_installed("mongodb"));
+
+        state.jre_versions.insert(DEFAULT_JRE_KEY.into(), "21.0.12".into());
+        am.save_state(&state).unwrap();
+        let cache = cached_download_path(
+            &am,
+            url,
+            bytes.len() as u64,
+            Some(&digest),
+            Some(CacheIdentity::Driver { db_type: "mongodb", version: "0.4.0" }),
+            &am.driver_jar_path("mongodb"),
+        );
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(cache, bytes).unwrap();
+        install(registry.clone()).await.unwrap();
+        assert_eq!(am.load_state().installed_drivers["mongodb"].version, "0.4.0");
+        assert_eq!(std::fs::read(java).unwrap(), b"java");
+        token.cancel();
+        assert_eq!(install(registry).await.unwrap_err(), AGENT_DOWNLOAD_CANCELED_ERROR);
     }
 
     #[tokio::test]

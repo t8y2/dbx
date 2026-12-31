@@ -12596,6 +12596,7 @@ export default withEnglishFallback({
     upgradeAllCancelled: "Atualização em lote cancelada ({count} drivers interrompidos)",
     cancelInstall: "Cancelar instalação",
     cancelUpgradeAll: "Cancelar atualização em lote",
+    installBusy: "Outra operação de driver está em andamento. Tente novamente quando terminar.",
     historyRelease: "Versão especificada",
     releaseNumber: "Número da versão do pacote oficial de driver agents-v",
     confirmRelease: "Usar o driver {name} do pacote oficial de lançamento agents-v{release} do GitHub? Drivers de versões antigas podem ser incompatíveis com o aplicativo atual. Recomenda-se exportar o driver atual como backup primeiro.",

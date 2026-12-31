@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DriverInstallProgressCircle from "@/components/config/DriverInstallProgressCircle.vue";
+import { driverInstallAction, type DriverInstallTarget } from "@/lib/driverStore/agentRelease";
 import DriverStoreAgentRow from "@/components/config/DriverStoreAgentRow.vue";
 import AgentOfflineExportDialog from "@/components/config/AgentOfflineExportDialog.vue";
 import { useToast } from "@/composables/useToast";
@@ -475,17 +476,17 @@ async function chooseCustomJavaPath() {
   }
 }
 
-// A pinned release is explicit and must never fall back to a queued latest install.
-type DriverInstallTarget = string | { dbType: string; release: string };
-
-async function installDriver(dbType: DriverInstallTarget) {
-  if (agentPackageBusy.value) return;
-  if (installing.value !== null || preparingUpgradeAll.value || upgradingAll.value) {
-    if (typeof dbType !== "string") return;
-    queueDriverInstall(dbType);
+async function installDriver(target: DriverInstallTarget) {
+  const action = driverInstallAction(target, agentPackageBusy.value, installing.value !== null || preparingUpgradeAll.value || upgradingAll.value);
+  if (action === "busy") {
+    toast(t("driverStore.installBusy"));
     return;
   }
-  await runDriverInstall(dbType);
+  if (action === "queue" && typeof target === "string") {
+    queueDriverInstall(target);
+    return;
+  }
+  await runDriverInstall(target);
   await runQueuedDriverInstalls();
 }
 

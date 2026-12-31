@@ -13455,6 +13455,7 @@ export default withEnglishFallback({
     changelogSectionRemoved: "移除",
   },
   driverStore: {
+    installBusy: "驱动操作正在进行中，请等待完成后重试。",
     historyRelease: "指定版本",
     releaseNumber: "官方驱动包发布号 agents-v",
     confirmRelease: "使用 GitHub 官方发布包 agents-v{release} 中的 {name} 驱动？旧版驱动可能与当前应用不兼容。建议先导出当前驱动作为备份。",

@@ -13504,6 +13504,7 @@ export default {
     shortcutExPasteSqlInCondition: "ExPaste: paste as IN condition",
   },
   driverStore: {
+    installBusy: "Another driver operation is in progress. Try again when it finishes.",
     historyRelease: "Choose release",
     releaseNumber: "Official agent release agents-v",
     confirmRelease: "Install {name} from the official GitHub release agents-v{release}? Older drivers may be incompatible. Export your current driver first for recovery.",

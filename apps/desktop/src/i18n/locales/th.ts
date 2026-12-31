@@ -14157,6 +14157,7 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "ย้าย Driver Store ล้มเหลว: {error}",
     driverStoreDirDialogTitle: "เลือก {target}",
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
+    installBusy: "กำลังดำเนินการกับไดรเวอร์ โปรดลองอีกครั้งเมื่อเสร็จสิ้น",
     historyRelease: "เวอร์ชันที่ระบุ",
     releaseNumber: "หมายเลขการเผยแพร่แพ็กเกจไดรเวอร์อย่างเป็นทางการ agents-v",
     confirmRelease: "ใช้ไดรเวอร์ {name} จากแพ็กเกจเผยแพร่อย่างเป็นทางการของ GitHub agents-v{release} หรือไม่? ไดรเวอร์เวอร์ชันเก่าอาจไม่เข้ากับแอปพลิเคชันปัจจุบัน แนะนำให้ส่งออกไดรเวอร์ปัจจุบันเพื่อสำรองข้อมูลก่อน",

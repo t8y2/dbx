@@ -6,9 +6,10 @@ import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import MessageBrowser from "./MessageBrowser.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
+import SubscriptionsPanel from "./SubscriptionsPanel.vue";
 import TopicsPanel from "./TopicsPanel.vue";
 
-const api = vi.hoisted(() => ({ mqPeekMessages: vi.fn(), mqListTopicsPage: vi.fn(), mqListTopics: vi.fn(), mqSendMessage: vi.fn() }));
+const api = vi.hoisted(() => ({ mqPeekMessages: vi.fn(), mqListTopicsPage: vi.fn(), mqListTopics: vi.fn(), mqSendMessage: vi.fn(), mqListSubscriptions: vi.fn(), mqClearBacklog: vi.fn(), mqDeleteSubscription: vi.fn() }));
 vi.mock("@/lib/backend/api", () => api);
 vi.mock("@/composables/useMqMutationGuard", () => ({ useMqMutationGuard: () => ({ confirmMqWrite: async () => true }) }));
 vi.mock("@/components/editor/DangerConfirmDialog.vue", () => ({ default: () => null }));
@@ -141,4 +142,31 @@ it("does not keep routing to the previous queue while a different virtual host l
   host.querySelector<HTMLButtonElement>(".message-browser-header button")!.click();
   await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
   expect(api.mqPeekMessages.mock.calls[0]?.[1]).toMatchObject({ namespace: "south", topic: "events" });
+});
+
+it.each(["rabbitmq", "pulsar"] as const)("limits %s subscription actions to the supported scope", async (mqSystemKind) => {
+  const queue = { name: "events", shortName: "events", namespace: "south", persistent: true, partitioned: false };
+  const subscriptions = ["alpha", "beta"].map((name) => ({ name, subType: "consumer", msgBacklog: 0, msgRateOut: 0, consumers: [{ address: "192.0.2.1" }] }));
+  api.mqListSubscriptions.mockResolvedValue(subscriptions);
+  api.mqPeekMessages.mockResolvedValue({ messages: [], incomplete: false });
+  mount(createApp({ render: () => h(SubscriptionsPanel, { connectionId: "mq", topic: queue, tenant: "_rabbitmq", namespace: "south", mqSystemKind, supportsPeekMessages: true, supportsClearBacklog: true }) }));
+  await vi.waitFor(() => expect(host.querySelectorAll("tbody tr")).toHaveLength(2));
+  const actions = Array.from(host.querySelectorAll<HTMLElement>("td.actions"));
+  expect(actions).toHaveLength(2);
+  for (const row of actions) {
+    if (mqSystemKind === "rabbitmq") {
+      expect(row.querySelectorAll("button")).toHaveLength(1);
+      expect(row.textContent).toContain(en.mqSubscriptions.peek);
+    } else {
+      expect(row.textContent).toContain(en.mqSubscriptions.clearBacklog);
+      expect(row.textContent).toContain(en.mqSubscriptions.delete);
+    }
+  }
+  if (mqSystemKind === "rabbitmq") {
+    actions[1]!.querySelector("button")!.click();
+    await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
+    expect(api.mqPeekMessages.mock.calls[0]?.[1]).toMatchObject({ namespace: "south", topic: "events" });
+  }
+  expect(api.mqClearBacklog).not.toHaveBeenCalled();
+  expect(api.mqDeleteSubscription).not.toHaveBeenCalled();
 });

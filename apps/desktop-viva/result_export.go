@@ -110,7 +110,7 @@ func (view *resultGrid) scopes() []exportScope {
 		scopes = append(scopes, selectedCells)
 	}
 	scopes = append(scopes, currentPage)
-	if r := view.pane.current(); (r.Writes || view.pane.tab.documents != nil) && !r.whole() {
+	if r := view.pane.current(); (r.Writes || r.Cells != nil || view.pane.tab.documents != nil) && !r.whole() {
 		return scopes // the rows that are not here are out of reach
 	}
 	return append(scopes, allResults)

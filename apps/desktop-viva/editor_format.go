@@ -20,6 +20,7 @@ type formatRequest struct {
 	Head         int            `json:"head"`
 	Task         uint64         `json:"task"`
 	Settings     scriptSettings `json:"settings"`
+	shell        bool           // it is of the MongoDB shell
 }
 
 type formatReply struct {
@@ -42,7 +43,11 @@ type formatFailure struct {
 
 func (core *coreSession) format(request formatRequest) (formatReply, error) {
 	var reply formatReply
-	err := core.call("editor.format", request, &reply)
+	method := "editor.format"
+	if request.shell {
+		method = "mongo.formatShell"
+	}
+	err := core.call(method, request, &reply)
 	return reply, err
 }
 
@@ -110,7 +115,7 @@ func (e *sqlEditor) format() {
 	e.focus = true
 	w := e.tab.workspace
 	e.formatted, e.formattedAt = script, e.selection()
-	request := formatRequest{target: e.tab.at, SQL: sql, Anchor: anchor, Head: head, Task: e.formatting.start(), Settings: prefs.script()}
+	request := formatRequest{target: e.tab.at, SQL: sql, Anchor: anchor, Head: head, Task: e.formatting.start(), Settings: prefs.script(), shell: e.shell()}
 	w.background.run(func() func() {
 		reply, err := w.core.format(request)
 		return func() {

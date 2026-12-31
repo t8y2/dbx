@@ -120,6 +120,8 @@ type addedRow struct {
 type resultSet struct {
 	result queryResult
 	view   resultView
+	// asText is the text that the bytes of a column are edited as, when they are text.
+	asText func(column int, v value) (string, bool)
 	// order is the place in the result of each row of the grid; nil is all of them as
 	// they came.
 	order []int
@@ -323,7 +325,19 @@ func (set *resultSet) described(column int) *tableColumn {
 }
 
 // editText is what the editor of a cell begins with. A NULL is edited as nothing.
-func (set *resultSet) editText(cell datagrid.Cell) string { return set.at(cell).text }
+func (set *resultSet) editText(cell datagrid.Cell) string {
+	if text, ok := set.bytesText(cell); ok {
+		return text
+	}
+	return set.at(cell).text
+}
+
+func (set *resultSet) bytesText(cell datagrid.Cell) (string, bool) {
+	if set.asText == nil {
+		return "", false
+	}
+	return set.asText(set.column(cell.Column), set.at(cell))
+}
 
 // change runs edit on a copy of the drafts and keeps it, as one step of Undo, when
 // it changed them.
@@ -395,7 +409,12 @@ func (set *resultSet) commit(area datagrid.Area, input string) {
 	if area.Cells() > 1 {
 		set.fill(area, func(cell datagrid.Cell) value { return set.read(cell, input, bulkInput) })
 	} else if input != set.editText(area[0].From) {
-		set.fill(area, func(cell datagrid.Cell) value { return set.read(cell, input, typedInput) })
+		set.fill(area, func(cell datagrid.Cell) value {
+			if _, ok := set.bytesText(cell); ok {
+				return hexValue([]byte(input))
+			}
+			return set.read(cell, input, typedInput)
+		})
 	}
 }
 

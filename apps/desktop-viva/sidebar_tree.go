@@ -98,6 +98,7 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 				} else {
 					t.profiles[n.at.ConnectionID] = profile
 					n.adopt(children)
+					t.labelRedis(n)
 					n.loaded = true
 					t.number(n.children)
 					if then != nil {
@@ -143,6 +144,11 @@ func (t *sidebarTree) tableGroups(connection string) []objectKind {
 func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType string) ([]*treeNode, error) {
 	switch n.kind {
 	case connectionNode:
+		if databaseType == "redis" {
+			var databases []redisDatabase
+			err := t.call("redis.databases", n.at, &databases)
+			return redisNodes(n.at, databases), err
+		}
 		if profile.RootSchemas {
 			var schemas []treeSchema
 			err := t.call("tree.schemas", n.at, &schemas)

@@ -70,6 +70,8 @@ func (p *settingsPage) reset() {
 		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
 		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
 		defaults.IndexIndicators, defaults.StripedRows = draft.IndexIndicators, draft.StripedRows
+		defaults.KeepResults, defaults.PinOnClick, defaults.EmptyOutput = draft.KeepResults, draft.PinOnClick, draft.EmptyOutput
+		defaults.PlanView, defaults.GroupDigits, defaults.FreezeFirst = draft.PlanView, draft.GroupDigits, draft.FreezeFirst
 		defaults.ConnectionNotes, defaults.GroupCounts = draft.ConnectionNotes, draft.GroupCounts
 		draft.preferences = defaults
 	case navigationSettings:
@@ -80,6 +82,8 @@ func (p *settingsPage) reset() {
 		draft.TablePageSize, draft.PageSize = defaults.TablePageSize, defaults.PageSize
 		draft.ColumnComments, draft.ColumnTypes = defaults.ColumnComments, defaults.ColumnTypes
 		draft.IndexIndicators, draft.StripedRows = defaults.IndexIndicators, defaults.StripedRows
+		draft.KeepResults, draft.PinOnClick, draft.EmptyOutput = defaults.KeepResults, defaults.PinOnClick, defaults.EmptyOutput
+		draft.PlanView, draft.GroupDigits, draft.FreezeFirst = defaults.PlanView, defaults.GroupDigits, defaults.FreezeFirst
 		draft.retention, draft.mcpRetention = defaultRetention, defaultRetention
 	}
 	p.edit(draft)
@@ -494,6 +498,24 @@ func (p *settingsPage) declareDataSettings() {
 			func() { declareRows("Default query rows per page", &p.queryRows, &d.PageSize) })
 	})
 	settingRow(func() {
+		switchCard("Auto-keep query results by default", "Applying this setting updates open query tabs and sets the default for new ones. You can still toggle it per tab.", &d.KeepResults)
+	})
+	settingRow(func() {
+		switchCard("Pin a result tab when clicked", "Clicking a result tab keeps that result when the next query runs. Turn this off if every execution should replace the current result; you can still pin results manually from the result tab menu.", &d.PinOnClick)
+	})
+	settingRow(func() {
+		settingCard("Default view without result rows", "For a single SQL statement without a result set, Auto chooses based on the statement and its messages. With no messages, Summary is shown.", func() {
+			settingSelect("Default view without result rows", 128, &d.EmptyOutput, []string{autoOutput, summaryOutput, messagesOutput},
+				map[string]string{autoOutput: "Auto", summaryOutput: "Summary", messagesOutput: "Messages"})
+		})
+	})
+	settingRow(func() {
+		settingCard("Default view for execution plan", "Choose the default view displayed after running an execution plan (canvas, tree, summary, table, or raw).", func() {
+			settingSelect("Default view for execution plan", 128, &d.PlanView, []string{string(planCanvas), string(planTree), string(planSummary), string(planTable), string(planRaw)},
+				map[string]string{string(planCanvas): "Canvas", string(planTree): "Tree", string(planSummary): "Summary", string(planTable): "Table", string(planRaw): "Raw"})
+		})
+	})
+	settingRow(func() {
 		switchCard("Show column comments under names", "Display table column comments directly below grid column names.", &d.ColumnComments)
 	})
 	settingRow(func() {
@@ -504,6 +526,9 @@ func (p *settingsPage) declareDataSettings() {
 	})
 	settingRow(func() {
 		switchCard("Zebra stripes", "When enabled, alternating rows in the data grid display different background colors.", &d.StripedRows)
+	})
+	settingRow(func() {
+		switchCard("Show thousands separators", "Show numbers such as 1,234,567.89 in the grid. Column-specific formatters take precedence.", &d.GroupDigits)
 	})
 }
 

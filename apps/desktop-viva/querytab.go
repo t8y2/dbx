@@ -24,6 +24,7 @@ type queryTab struct {
 	output  bool       // there are results under the editor
 	hidden  bool       // and the user has put them away
 	table   *tablePage // the table the tab is on, which has no editor then
+	mongo   mongoShell
 }
 
 func newQueryTab(w *workspace, id int, title string, at target) *queryTab {
@@ -125,6 +126,9 @@ func (tab *queryTab) snapshot() savedTab {
 	if tab.source != nil {
 		saved.State = tab.source.state()
 	}
+	if tab.mongo.sql {
+		saved.Language = "sql"
+	}
 	if original := tab.saved; original != saved.SQL {
 		saved.Original = &original
 	}
@@ -140,6 +144,7 @@ func (w *workspace) reopenQuery(saved savedTab) *queryTab {
 	tab.editor.view.Code.SetScrollX(saved.Scroll[0])
 	tab.editor.view.Code.SetScrollY(saved.Scroll[1])
 	tab.savedID, tab.editor.path = saved.SavedID, saved.Path
+	tab.mongo.sql = saved.Language == "sql"
 	w.sidebar.remember(tab, saved.Object)
 	if saved.Kind == queryKind {
 		tab.reopenSource(saved.State)
@@ -264,19 +269,22 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 			}
 			shown := tab.results.shown
 			tab.results.imported = false
+			if reply.Database != "" && tab.at == at {
+				tab.at.Database = reply.Database
+			}
 			tab.results.show(at, sql, reply)
 			tab.results.keepRun()
 			if again {
 				tab.results.showAgain(shown)
 			}
-			tab.editor.ran(sql, reply.failure)
+			tab.editor.ran(sql, reply.anyFailure())
 			current := tab.results.current()
 			if !current.hasRows() {
 				tab.busy = false
 				return
 			}
 			w.background.run(func() func() {
-				source, err := w.core.describe(at, current.SQL)
+				source, err := current.describe(w.core)
 				return finish(func() {
 					tab.busy = false
 					tab.results.describe(source, err)

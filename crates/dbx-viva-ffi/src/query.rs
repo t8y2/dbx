@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::connections::decodes;
+use crate::mongo_shell::MongoRun;
 use crate::safety::writes;
 use crate::session::{Session, Target, configured};
 
@@ -34,22 +35,22 @@ pub(crate) struct QueryRequest {
     pub(crate) sql: String,
     /// Rows on a page. Without it the statements run as written.
     #[serde(default)]
-    page_size: Option<usize>,
+    pub(crate) page_size: Option<usize>,
     /// Rows before the page.
     #[serde(default)]
-    offset: usize,
+    pub(crate) offset: usize,
     /// Has the database sort the result by one of its columns.
     #[serde(default)]
-    sort: Option<ResultSort>,
+    pub(crate) sort: Option<ResultSort>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResultSort {
     /// The columns of the result, and the place of the one to sort by.
-    columns: Vec<String>,
-    column: usize,
-    direction: QuerySortDirection,
+    pub(crate) columns: Vec<String>,
+    pub(crate) column: usize,
+    pub(crate) direction: QuerySortDirection,
     /// The primary key, so rows that tie keep their order from page to page.
     #[serde(default)]
     tie_breakers: Vec<usize>,
@@ -66,21 +67,25 @@ pub(crate) struct StatementRequest {
 #[derive(Serialize)]
 pub(crate) struct QueryRun {
     pub(crate) statements: Vec<StatementRun>,
+    /// The database that is used from now on, when a command of the MongoDB shell changed it.
+    pub(crate) database: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StatementRun {
-    sql: String,
+    pub(crate) sql: String,
     /// The statement as it was sent, which pagination may have changed.
-    executed_sql: String,
+    pub(crate) executed_sql: String,
     /// Counts the rows of the whole result; missing when it has no pages.
-    count_sql: Option<String>,
+    pub(crate) count_sql: Option<String>,
     /// It may have changed something, so it must not run again unless the user says so.
-    writes: bool,
+    pub(crate) writes: bool,
     /// Missing for a statement after one that failed.
     pub(crate) query: Option<QueryResult>,
     pub(crate) error: Option<String>,
+    #[serde(flatten)]
+    pub(crate) mongo: Option<MongoRun>,
 }
 
 /// What a result grid needs to know about the table a query reads.
@@ -108,6 +113,9 @@ impl Session {
         if request.sql.trim().is_empty() {
             return Err("Enter a SQL statement".into());
         }
+        if self.is_mongo(&request.target.connection_id)? {
+            return self.mongo_query(request);
+        }
         let target = request.target;
         let database_type = self.database_type(&target.connection_id)?;
         let script = request.sql.clone();
@@ -131,7 +139,15 @@ impl Session {
                 }
                 _ => (statement.clone(), None),
             };
-            runs.push(StatementRun { sql: statement, executed_sql, count_sql, writes, query: None, error: None });
+            runs.push(StatementRun {
+                sql: statement,
+                executed_sql,
+                count_sql,
+                writes,
+                query: None,
+                error: None,
+                mongo: None,
+            });
         }
 
         let single = runs.len() == 1;
@@ -175,12 +191,15 @@ impl Session {
                 item.execution_error.then(|| statement_error(&item) + &error_marker(&item, &script, database_type));
             run.query = Some(item.result);
         }
-        Ok(QueryRun { statements: runs })
+        Ok(QueryRun { statements: runs, database: None })
     }
 
     /// The number a count statement returns.
     pub(crate) fn count(&self, request: StatementRequest) -> Result<u64, String> {
         let StatementRequest { target, sql } = request;
+        if self.is_mongo(&target.connection_id)? {
+            return self.mongo_count_found(target, &sql);
+        }
         let options = QueryExecutionOptions { max_rows: Some(1), ..Default::default() };
         let results = self.run(move |state| async move {
             execute_multi_core_with_options_for_client_typed(

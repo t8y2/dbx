@@ -55,7 +55,8 @@ func (d *resultDialog) confirmDelete(view *resultGrid, rows []int) {
 	*d = resultDialog{
 		open: true, danger: true, title: "Dangerous Operation", message: message, action: deleteLabel(len(rows)),
 		details: view.describeRows(rows),
-		proceed: func() { view.set.deleteRows(rows) },
+		proceed: func() { view.set.deleteRows(rows); view.focus = true },
+		refuse:  func() { view.focus = true },
 	}
 }
 

@@ -33,6 +33,9 @@ func (d *connectionDialog) declareTLS() {
 		if d.kind.isType("clickhouse") {
 			grid.row("CA Certificate", func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", config.SSL) })
 		}
+		if d.kind.isRedis() {
+			d.declareRedisTLS()
+		}
 	}
 }
 

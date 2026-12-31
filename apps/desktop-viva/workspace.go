@@ -35,6 +35,7 @@ type connectionLook struct {
 	Production          bool   `json:"is_production"`
 	ProductionDatabases string `json:"production_databases"` // one on a line
 	BadgeScope          string `json:"production_badge_scope"`
+	Redis               string `json:"redis"` // a redisLook as JSON
 }
 
 // workspace is the window: the connections beside the open tabs. Each area keeps its
@@ -96,6 +97,7 @@ type workspace struct {
 	changes      changes
 	routine      routineDialog
 	mongo        mongoParts
+	redis        redisDialogs
 	admin        adminForms
 	height       float32 // of the window, for dialogs that fill it
 
@@ -105,6 +107,8 @@ type workspace struct {
 	imports      tableImport
 	script       sqlFileRun
 	dataTransfer dataTransfer
+	diagram      schemaDiagram
+	diagrams     *arrangementFile
 	gate         writeGate
 }
 
@@ -209,11 +213,13 @@ func (w *workspace) view() {
 	w.declareImport()
 	w.declareScript()
 	w.declareDataTransfer()
+	w.declareDiagram()
 	w.gate.declare(w)
 	w.admin.declare(w)
 	w.mongo.declare()
 	w.changes.declare(w)
 	w.routine.declare(w)
+	w.redis.declare(w)
 	// What a connection asks is over the dialog that opened it.
 	w.declareServerQuestion()
 	w.declarePasswordQuestion()

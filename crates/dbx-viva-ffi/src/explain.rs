@@ -18,6 +18,8 @@ use serde_json::{Map, Value};
 use crate::query::{query_error, statement_error};
 use crate::session::{Session, Target};
 
+const SPARK_FAILURE: &str = "Error occurred during query planning:";
+
 #[derive(Deserialize)]
 pub(crate) struct ExplainRequest {
     #[serde(flatten)]
@@ -113,7 +115,7 @@ fn explain_sql(database_type: DatabaseType, request: &ExplainRequest, format: Op
 
 fn readable(database_type: DatabaseType) -> bool {
     use DatabaseType::*;
-    matches!(database_type, Postgres | Mysql | Goldendb | OpenGauss | Questdb | Doris | OceanbaseOracle)
+    matches!(database_type, Postgres | Mysql | Goldendb | OpenGauss | Questdb | Doris | Spark | OceanbaseOracle)
 }
 
 /// Runs the statements of one plan, all on a connection of their own.
@@ -215,7 +217,11 @@ fn parse(database_type: DatabaseType, result: &QueryResult) -> Plan {
     let lines = || result.rows.iter().map(|row| row.first().and_then(text).unwrap_or_default());
     match database_type {
         DatabaseType::OpenGauss => Plan { nodes: indented(lines()), ..text_plan(lines()) },
-        DatabaseType::Questdb | DatabaseType::Doris => {
+        // Spark gives the reason why it has no plan as the plan.
+        DatabaseType::Spark if lines().any(|cell| cell.trim_start().starts_with(SPARK_FAILURE)) => {
+            Plan { error: Some(lines().collect::<Vec<_>>().join("\n").trim().into()), ..Plan::default() }
+        }
+        DatabaseType::Questdb | DatabaseType::Doris | DatabaseType::Spark => {
             let nodes = lines().flat_map(|cell| cell.lines().map(line_node).collect::<Vec<_>>());
             Plan { nodes: nodes.filter(|node| !node.title.is_empty()).collect(), ..text_plan(lines()) }
         }
@@ -516,6 +522,16 @@ mod tests {
         let join = &plan.nodes[0].children[0];
         assert_eq!((plan.nodes[0].children.len(), join.children.len()), (2, 2));
         assert_eq!(join.children[1].title, "->  Scan");
+    }
+
+    #[test]
+    fn spark_tells_a_failure_in_the_plan() {
+        let lines = |lines: &str| read(DatabaseType::Spark, &[json!(lines)]);
+        assert_eq!(lines("== Physical Plan ==\n*(1) Scan t\n").nodes[1].title, "*(1) Scan t");
+        assert_eq!(
+            lines("Error occurred during query planning:\nno table t").error.unwrap(),
+            "Error occurred during query planning:\nno table t"
+        );
     }
 
     #[test]

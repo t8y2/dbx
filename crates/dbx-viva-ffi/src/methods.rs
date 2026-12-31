@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 
 use crate::mongo_script;
 use crate::query;
+use crate::redis;
 use crate::roles;
 use crate::server;
 use crate::session::Session;
@@ -21,6 +22,9 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
     match method {
         "query.run" => with(params, |request| session.user_query(request)),
         "query.count" => with(params, |request| session.count(request)),
+        "query.filterDraft" => with(params, |request| session.filter_draft(request)),
+        "query.condition" => with(params, |request| session.value_condition(request)),
+        "export.sheets" => with(params, crate::export::write_sheets),
         "query.describe" => with(params, |request| session.describe(request)),
         "grid.extract" => with(params, query::extract),
         "grid.preview" => with(params, |request| session.preview_save(request)),
@@ -100,6 +104,9 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "quick.tables" => with(params, |search| session.find_tables(search)),
         "quick.columns" => with(params, |search| session.find_columns(search)),
         "search.structure" => with(params, |target| session.searches_structure(target)),
+        "diagram.read" => with(params, |target| session.read_diagram(target)),
+        "diagram.joins" => with(params, |request| session.diagram_joins(request)),
+        "diagram.dbml" => with(params, crate::diagram::dbml),
         "search.tables" => with(params, |request| session.search_tables(request)),
         "search.table" => with(params, |search| session.search_table(search)),
         "search.stop" => with(params, |stop| session.stop_search(stop)),
@@ -153,6 +160,9 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "mongo.format" => with(params, |request: Value| mongo_script::call::<Value>("formatQuery", &request)),
         "mongo.document" => with(params, |request: Value| mongo_script::call::<Value>("document", &request)),
         "mongo.json" => with(params, |request: Value| mongo_script::call::<Value>("pageJson", &request)),
+        "mongo.suggest" => with(params, |request| session.suggest_mongo(request)),
+        "mongo.formatShell" => with(params, |request: Value| mongo_script::call::<Value>("formatShell", &request)),
+        "mongo.translate" => with(params, |request: Value| mongo_script::call::<Value>("translate", &request)),
         "mongo.change" => with(params, |change| session.change_mongo(change)),
         "table.open" => with(params, |request| session.open_table(request)),
         "table.overview" => with(params, |request| session.table_overview(request)),
@@ -163,12 +173,13 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "table.filter" => with(params, |request| session.table_filter(request)),
         "table.distinct" => with(params, |request| session.distinct_values(request)),
         "table.values" => with(params, |request| session.table_values(request)),
+        _ if method.starts_with("redis.") => redis::call(session, method, params),
         _ => Err(format!("Unknown DBX method: {method}")),
     }
 }
 
 /// Decode the parameters of a method, run it and encode what it returns.
-fn with<P: DeserializeOwned, T: Serialize>(
+pub(crate) fn with<P: DeserializeOwned, T: Serialize>(
     params: &str,
     operation: impl FnOnce(P) -> Result<T, String>,
 ) -> Result<Box<RawValue>, String> {

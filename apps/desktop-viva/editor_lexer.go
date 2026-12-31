@@ -36,7 +36,7 @@ func (d *dialect) tokenize(sql string) []token {
 		case unicode.IsSpace(r):
 			at += size
 			continue
-		case strings.HasPrefix(rest, "--") || r == '#' && d.HashComments:
+		case strings.HasPrefix(rest, "--") && !d.slashComments || strings.HasPrefix(rest, "//") && d.slashComments || r == '#' && d.HashComments:
 			kind, at = commentToken, lineEnd(sql, at)
 		case strings.HasPrefix(rest, "/*"):
 			kind, at = commentToken, blockCommentEnd(sql, at)

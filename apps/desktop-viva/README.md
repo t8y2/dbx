@@ -34,6 +34,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
 | Users and privileges | `admin_users.go`, `admin_grants.go` for those on a table | `roles.*` in `roles.rs` |
 | PostgreSQL dashboard, sessions of a server | `admin_dashboard.go`, `admin_sessions.go` | `server.*` in `server.rs` |
+| Redis: databases, keys, the chosen key | `redis_*.go` | `redis.*` in `redis.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
 | Long operations and their list | `task_*.go` | `task.*` in `tasks.rs` |
 | Exporting tables and databases | `export_*.go` | `export.table`, `export.databases` in `export_tables.rs` |
@@ -59,6 +60,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
 - `serverPage` in `objects_tabs.go` is what the tabs have in common that list something of a server. They read it when they are first seen, so a restart asks only for the tab on screen.
 - `roles.rs`, `sequence.rs` and `routines.rs` write SQL that dbx-core has no function for; they follow the web client's TypeScript, which each file names.
+- A tab of a Redis database reads keys with `SCAN`, never with `KEYS`. Opening a folder scans for its prefix, as its keys can be further on than the list is. What takes keys away asks with `workspace.redis.question`, which shows the commands. The groups of the user (`redis_groups.go`) only arrange what was read; `redis.run` leaves it to dbx-core which commands are blocked.
 - A menu or a form that changes a database asks with `workspace.changes.ask`, which shows the statements, asks once more on a production or read-only connection, and runs them with `runChange`.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
 - The connection dialog edits a `connectionConfig`, which has the field names of the core's `ConnectionConfig`. `connections.rs` puts it over the saved connection, so what the dialog does not have stays. A new setting is a field there and a control on one of the tabs. `connectionKinds` in `connection_kinds.go` are the database types it offers and the settings each has.

@@ -45,6 +45,8 @@ pub(crate) struct TreeProfile {
     table_groups: Vec<&'static str>,
     /// Dropping or truncating a table can take what depends on it along.
     cascades: bool,
+    /// A diagram can show its tables and their relations.
+    diagrams: bool,
 }
 
 #[derive(Serialize)]
@@ -246,7 +248,7 @@ impl Session {
 
     pub(crate) fn tree_columns(&self, request: ObjectRequest) -> Result<Vec<ColumnInfo>, String> {
         if self.is_mongo(&request.target.connection_id)? {
-            return self.mongo_fields(request);
+            return self.mongo_fields(request.target, request.name);
         }
         let schema = self.query_schema(&request.target)?;
         let ObjectRequest { target, name, .. } = request;
@@ -635,6 +637,7 @@ fn profile(database_type: &str) -> TreeProfile {
             "postgres" | "gaussdb" | "kwdb" | "opengauss" | "highgo" | "uxdb" | "vastbase" | "kingbase"
         ),
         table_groups,
+        diagrams: has_trait(database_type, "diagramSql"),
         cascades: matches!(
             database_type,
             "postgres" | "gaussdb" | "kwdb" | "kingbase" | "highgo" | "uxdb" | "vastbase" | "opengauss"

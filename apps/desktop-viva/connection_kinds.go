@@ -67,6 +67,8 @@ var connectionKinds = []connectionKind{
 	{"mongodb", "MongoDB", "mongodb", documents, 27017, "", "", "mongodb://user:password@host:port/database"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
 
+	{"redis", "Redis", "redis", documents, 6379, "", "", "redis://:password@host:port/0"},
+
 	{"questdb", "QuestDB", "questdb", timeSeries, 8812, "questdb", "", postgresURL},
 }
 
@@ -109,7 +111,7 @@ func (k *connectionKind) hasPostgresTLS() bool {
 	return k.isType("postgres", "redshift", "kwdb", "opengauss")
 }
 
-func (k *connectionKind) hasPlainTLS() bool { return k.isType("clickhouse", "questdb") }
+func (k *connectionKind) hasPlainTLS() bool { return k.isType("clickhouse", "questdb", "redis") }
 
 func (k *connectionKind) hasTLS() bool {
 	return k.hasMySQLTLS() || k.hasPostgresTLS() || k.hasPlainTLS()
@@ -121,7 +123,7 @@ func (k *connectionKind) hasClearPassword() bool {
 }
 
 func (k *connectionKind) hasParameters() bool {
-	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb")
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis")
 }
 
 // hasDatabase reports whether the form asks for a database.

@@ -12,6 +12,7 @@ use serde::Deserialize;
 use tokio::runtime::Runtime;
 
 use crate::connections::{OWNER, runtime_config};
+use crate::mongo_shell::Names;
 use crate::passwords::Passwords;
 use crate::prompts::Prompts;
 use crate::script::ScriptTasks;
@@ -44,6 +45,7 @@ pub struct Session {
     pub(crate) passwords: Passwords,
     pub(crate) scripts: ScriptTasks,
     pub(crate) tasks: Tasks,
+    pub(crate) mongo_names: Names,
 }
 
 /// The configuration of a connection, without a password the user chose not to save.
@@ -131,6 +133,7 @@ impl Session {
             passwords: Passwords::default(),
             scripts: ScriptTasks::default(),
             tasks: Tasks::default(),
+            mongo_names: Names::default(),
         })
     }
 

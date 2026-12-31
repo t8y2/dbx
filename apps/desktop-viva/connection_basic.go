@@ -84,6 +84,8 @@ func (w *workspace) declareBasics() {
 		d.declareTurso()
 	case kind.isMongo():
 		d.declareMongo()
+	case kind.isRedis():
+		d.declareRedis()
 	default:
 		d.declareServer()
 	}

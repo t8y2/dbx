@@ -151,6 +151,9 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 	w.look.use(mode)
 	w.report(w.conditions.load(stateDir))
 	w.panes.file = newLayoutFile(stateDir)
+	diagrams, err := newArrangementFile(stateDir)
+	w.diagrams = diagrams
+	w.report(err)
 	kept, err := w.panes.file.load()
 	w.report(err)
 	w.panes.restore(kept)

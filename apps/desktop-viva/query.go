@@ -19,6 +19,7 @@ type statementRun struct {
 	Query json.RawMessage `json:"query"`
 	Error string          `json:"error"`
 	rowsOfTable
+	mongoRun
 
 	result  queryResult // Query as it is shown
 	ran     bool
@@ -30,6 +31,8 @@ type statementRun struct {
 type queryPageReply struct {
 	statementRun
 	Statements []statementRun `json:"statements"`
+	// Database is the one a command of the MongoDB shell went over to.
+	Database string `json:"database"`
 }
 
 // resultPage is which rows of a result to read, and their order when the database
@@ -82,6 +85,16 @@ func (core *coreSession) runQuery(at target, sql string, page resultPage, record
 	return reply, nil
 }
 
+// anyFailure is the first error, also of a statement whose result is not the one shown.
+func (reply *queryPageReply) anyFailure() error {
+	for _, run := range reply.Statements {
+		if run.failure != nil {
+			return run.failure
+		}
+	}
+	return reply.failure
+}
+
 func (run *statementRun) read() error {
 	if run.Error != "" {
 		run.failure = locateError(errors.New(run.Error))
@@ -90,7 +103,11 @@ func (run *statementRun) read() error {
 	if run.ran = len(run.Query) > 0 && string(run.Query) != "null"; !run.ran {
 		return nil
 	}
-	return json.Unmarshal(run.Query, &run.result)
+	err := json.Unmarshal(run.Query, &run.result)
+	if len(run.Cells) > 0 {
+		run.result.Rows = plainRows(run.Cells)
+	}
+	return err
 }
 
 func (core *coreSession) count(at target, sql string) (int, error) {

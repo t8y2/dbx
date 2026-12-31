@@ -18,7 +18,7 @@ use crate::session::{Session, configured};
 /// The error of a call whose question the user dismissed.
 const CANCELLED: &str = "Connection attempt cancelled";
 
-/// Methods that open a connection the user is looking at.
+/// Methods that open a connection the user is looking at, as those of Redis do.
 const OPENING: &[&str] = &[
     "query.run",
     "query.count",
@@ -48,6 +48,7 @@ const OPENING: &[&str] = &[
     "roles.list",
     "mongo.change",
     "mongo.page",
+    "mongo.suggest",
     "mongo.count",
     "mongo.save",
     "server.status",
@@ -166,7 +167,7 @@ impl Session {
         params: &str,
         run: impl Fn() -> Result<T, String>,
     ) -> Result<T, String> {
-        let (opening, passive) = (OPENING.contains(&method), PASSIVE.contains(&method));
+        let (opening, passive) = (OPENING.contains(&method) || method.starts_with("redis."), PASSIVE.contains(&method));
         let starting = STARTING.contains(&method);
         let read = || serde_json::from_str::<Value>(params).unwrap_or_default();
         if method == "tree.disconnect" {

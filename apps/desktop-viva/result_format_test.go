@@ -62,7 +62,7 @@ func TestFormatsShowValuesAsTheWebClientDoes(t *testing.T) {
 		}
 	}
 	for _, unusable := range []*columnFormat{
-		nil, {Kind: "binary-hex"}, {Kind: jsonPathFormat, Path: "user"}, {Kind: numberFormat}, {Kind: savedFormat, SavedID: "gone"},
+		nil, {Kind: "foreign-key"}, {Kind: jsonPathFormat, Path: "user"}, {Kind: numberFormat}, {Kind: savedFormat, SavedID: "gone"},
 		{Kind: enumFormat, Labels: map[string]string{"1": " "}},
 	} {
 		if unusable.compile() != nil {

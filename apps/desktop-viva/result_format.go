@@ -152,6 +152,8 @@ func (f *columnFormat) compile() valueFormat {
 			}
 			return plainNumber(v.text, *f.Grouping, f.Places)
 		}
+	case hexFormat, textFormat, uuidFormat, swappedUUIDFormat:
+		return f.Kind.bytesFormat()
 	case enumFormat:
 		if len(f.Labels) == 0 {
 			return nil

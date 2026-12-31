@@ -20,6 +20,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareGroupMenu(row, n)
 		return
 	}
+	if n.kind == redisNode {
+		s.declareRedisMenu(row, n)
+		return
+	}
 	if n.kind == queriesNode || n.kind == queryNode {
 		s.declareQueryMenu(row, n)
 		return
@@ -81,11 +85,14 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.databaseExportMenu(n, item)
 		s.adminItems(n, menu)
 		menu.Separator()
-		if data {
+		if data || s.hasDiagram(n) {
 			menu.Sub("Structure tools", func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)
-				if tools.Item("View DDL").Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
+				if s.hasDiagram(n) && tools.Item("View Diagram").Icon(lucide.Workflow).Clicked() {
+					ui.After(func() { s.openDiagram(n) })
+				}
+				if data && tools.Item("View DDL").Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
 			}).Icon(lucide.ListTree)

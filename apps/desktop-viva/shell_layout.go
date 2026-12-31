@@ -58,6 +58,9 @@ type layout struct {
 	TableInfoWidth float32      `json:"tableInfoWidth"`
 
 	Chart chartLooks `json:"chart"`
+
+	RedisCompact  bool                `json:"redisCompactTree,omitempty"`
+	RedisSearches map[string][]string `json:"redisSearches,omitempty"` // of each database, the last one first
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.

@@ -29,6 +29,7 @@ type completion struct {
 	apply  string
 	score  float64
 	more   bool // accepting it opens the list for what follows
+	over   int  // how much of what follows the caret it takes the place of
 }
 
 const maxCompletions = 200

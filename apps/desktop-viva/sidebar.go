@@ -428,6 +428,10 @@ func (s *sidebar) shortcuts(area ui.Box) {
 // that search only.
 func (s *sidebar) toggle(row treeRow) {
 	s.stale = true
+	if row.node.kind == redisNode { // nothing is in it, but the web client has the arrow too
+		s.workspace.openRedis(row.node.at)
+		return
+	}
 	if row.found {
 		s.folded[row.node] = !s.folded[row.node]
 		return
@@ -457,6 +461,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.stale = true
 	case n.kind == queryNode:
 		s.openQuery(n)
+	case n.kind == redisNode:
+		s.workspace.openRedis(n.at)
 	case n.kind == objectNode && n.of.opensData():
 		s.openData(n, false)
 	case n.kind == objectNode && n.of.hasSource():
@@ -492,7 +498,7 @@ func (s *sidebar) refresh(n *treeNode) {
 		}
 		return
 	}
-	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode {
+	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode {
 		n = n.parent
 	}
 	s.workspace.metadata.forget(n.at.ConnectionID) // completion reads the names again too

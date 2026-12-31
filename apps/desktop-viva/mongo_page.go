@@ -238,30 +238,12 @@ func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongo
 	p.reader.follow()
 }
 
-// source describes the collection as the table of the grid: documents are found by _id.
-func (p *documentsPage) source() (source resultSource) {
-	set := &p.rows.results.current().result
-	table := &resultTable{Database: p.object.Database, Name: p.object.Name, PrimaryKeys: []string{"_id"}, raw: json.RawMessage("null")}
-	for i, name := range set.Columns {
-		column := tableColumn{Name: name, PrimaryKey: name == "_id", Nullable: name != "_id"}
-		if i < len(set.ColumnTypes) {
-			column.DataType = set.ColumnTypes[i]
-		}
-		table.Columns = append(table.Columns, column)
-	}
-	source.Table = table
+func (p *documentsPage) source() resultSource {
+	var indexes []tableIndex
 	for _, index := range p.reader.indexes {
-		source.Indexes = append(source.Indexes, index.tableIndex)
+		indexes = append(indexes, index.tableIndex)
 	}
-	source.Editability.Editable = p.object.TableType != "VIEW"
-	source.Editability.Analysis = &struct {
-		SelectStar  bool `json:"selectStar"`
-		MultiSource bool `json:"multiSource"`
-		Columns     []struct {
-			SourceName string `json:"sourceName"`
-		} `json:"columns"`
-	}{SelectStar: true}
-	return source
+	return documentSource(p.object, &p.rows.results.current().result, indexes)
 }
 
 // apply reads the documents the conditions find, from the first on.
@@ -495,7 +477,7 @@ func (p *documentsPage) declareConditions() {
 	current := pane.current()
 	tight := p.room < narrowBar
 	pane.tight = tight
-	bar := ui.Row().FillWidth().Height(31).Shrink(0).Items(ui.Center).Clip().Background(barFill)
+	bar := ui.Row().FillWidth().Height(11 + max(p.find.height(), p.order.height())).Shrink(0).Items(ui.Start).Clip().Background(barFill)
 	bar.DrawOver(func(d *ui.DrawContext) {
 		before := p.room
 		if p.room = d.Rect.Width; before < narrowBar != (p.room < narrowBar) {

@@ -48,6 +48,8 @@ pub(crate) struct ConnectionSummary {
     is_production: bool,
     production_databases: String,
     production_badge_scope: Option<String>,
+    /// How the keys of a Redis connection are shown, as JSON.
+    redis: Option<String>,
     /// Which databases and schemas are shown, in one word that changes when they do.
     shown: String,
 }
@@ -111,6 +113,7 @@ impl From<&ConnectionConfig> for ConnectionSummary {
             production_badge_scope: config
                 .production_badge_scope
                 .and_then(|scope| serde_json::to_value(scope).ok()?.as_str().map(str::to_owned)),
+            redis: crate::redis::look(config),
             shown: json!([
                 config.visible_databases,
                 config.visible_database_patterns,
@@ -409,7 +412,7 @@ impl Session {
             let hidden = config.clone();
             let databases = probe(&state, config, async |state, id| {
                 state.get_or_create_pool(id, None).await?;
-                dbx_core::schema::list_databases_core(state, id).await
+                crate::redis::list_databases(state, id).await
             })
             .await?;
             Ok(databases

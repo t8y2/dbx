@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"slices"
 	"sort"
@@ -90,6 +92,7 @@ type resultGrid struct {
 	widths  map[int]float32
 	fitting []int // the columns to size to their values
 	last    bool  // the last row is to be selected and shown
+	focus   bool  // the next paint gives it the keyboard
 	// declared is how many rows the grid was last declared with.
 	declared int
 	// unsaved says the last save failed, which shows on the cells it was for.
@@ -112,6 +115,8 @@ type resultGrid struct {
 	at     target // where the result came from
 	// formats show the values of the result's columns in another way, or are nil.
 	formats []valueFormat
+	// natural show the values of a column without a format, where that is not as they are.
+	natural []valueFormat
 	// summed keeps the statistics of a selection while it stays.
 	summed struct {
 		statistics
@@ -123,7 +128,7 @@ type resultGrid struct {
 
 // show shows a result from its top.
 func (view *resultGrid) show(result queryResult) {
-	view.set = resultSet{result: result}
+	view.set = resultSet{result: result, asText: view.asText}
 	view.grid = datagrid.State{}
 	view.widths, view.measured, view.order, view.frozen = nil, false, nil, frozenColumns{}
 	view.marks, view.turned = highlights{}, transposed{}
@@ -188,6 +193,7 @@ func (view *resultGrid) declare() ui.Box {
 		spec.Choices, spec.Choose = view.choices, view.choose
 		spec.DeleteRows = view.askToDelete
 		spec.Below = view.addRow
+		spec.FillFrom, spec.Fill = view.countsFrom, view.countDown
 	}
 	// The grid knows how many rows there are only once it has been declared with them.
 	if set.rows() == 0 {
@@ -204,6 +210,31 @@ func (view *resultGrid) declare() ui.Box {
 	box := view.grid.Declare(spec)
 	view.header.declare(view)
 	return box
+}
+
+// countsFrom reports whether the numbers after that of a cell can be filled in under it.
+func (view *resultGrid) countsFrom(cell datagrid.Cell) bool {
+	set := &view.set
+	v := set.at(cell)
+	return !view.pane.loading && set.added(cell.Row) == nil && set.canEdit(cell) && isNumeric(set.typeName(set.column(cell.Column))) &&
+		(v.kind == numberValue || v.kind == textValue) && wholeText.MatchString(v.text)
+}
+
+// countDown fills them in as far as a row. One row that takes no number keeps all of them
+// out: the others would get numbers meant for another.
+func (view *resultGrid) countDown(from datagrid.Cell, to int) {
+	set := &view.set
+	number, ok := new(big.Int).SetString(set.at(from).text, 10)
+	for row := from.Row + 1; row <= to; row++ {
+		ok = ok && set.added(row) == nil && set.canEdit(datagrid.Cell{Row: row, Column: from.Column})
+	}
+	if !ok {
+		return
+	}
+	selection := &view.grid.Selection
+	selection.Select(datagrid.Cell{Row: from.Row + 1, Column: from.Column})
+	selection.Extend(datagrid.Cell{Row: to, Column: from.Column})
+	view.generate(func(int) string { return number.Add(number, big.NewInt(1)).String() })
 }
 
 const minColumnWidth = 60
@@ -332,6 +363,10 @@ func (view *resultGrid) text(cell datagrid.Cell) string {
 		if text, ok := view.formats[place](v); ok {
 			return text
 		}
+	} else if place < len(view.natural) && view.natural[place] != nil {
+		if text, ok := view.natural[place](v); ok {
+			return text
+		}
 	}
 	switch {
 	case v.shown != "":
@@ -408,9 +443,21 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 	set := &view.set
 	columns := make([]datagrid.Column, set.width())
 	view.columns = columns
-	view.formats = make([]valueFormat, len(set.result.Columns))
+	view.formats, view.natural = make([]valueFormat, len(set.result.Columns)), make([]valueFormat, len(set.result.Columns))
 	for i := range view.formats {
-		view.formats[i] = view.savedFormat(i).compile()
+		view.formats[i], view.natural[i] = view.savedFormat(i).compile(), nil
+		// The rows of a table are read in parts, which changes the type of a long value.
+		switch typeName := cmp.Or(view.set.typeName(i), view.set.typeOf(i)); typeKindOf(typeName) {
+		case binaryType:
+			view.natural[i] = binaryText(typeName, view.databaseType)
+		case integerType, numericType:
+			if prefs.GroupDigits {
+				view.natural[i] = func(v value) (string, bool) {
+					grouped, ok := plainNumber(v.text, true, nil)
+					return grouped, ok && (v.kind == numberValue || v.kind == textValue)
+				}
+			}
+		}
 	}
 	for shown := range columns {
 		column, i := &columns[shown], set.column(shown)

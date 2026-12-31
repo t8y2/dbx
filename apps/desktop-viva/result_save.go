@@ -118,8 +118,7 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 // saver is what writes the drafts of a result to the database. It runs in the background.
 func (p *resultPane) saver(result *statementResult, confirmed bool) func() (saveReply, error) {
 	core := p.tab.workspace.core
-	if documents := p.tab.documents; documents != nil {
-		change := documents.changes(result)
+	if change, ok := p.documentChanges(result); ok {
 		change.Confirmed = confirmed
 		return func() (reply saveReply, err error) {
 			err = core.call("mongo.save", change, &reply)
@@ -133,8 +132,7 @@ func (p *resultPane) saver(result *statementResult, confirmed bool) func() (save
 // previewer is what tells the statements that a save would run.
 func (p *resultPane) previewer(result *statementResult) func() (saveReply, error) {
 	core := p.tab.workspace.core
-	if documents := p.tab.documents; documents != nil {
-		change := documents.changes(result)
+	if change, ok := p.documentChanges(result); ok {
 		return func() (reply saveReply, err error) {
 			err = core.call("mongo.plan", change, &reply)
 			return reply, err

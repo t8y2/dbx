@@ -60,7 +60,7 @@ func (d *cellDetail) declare(p *resultPane, current *statementResult) {
 				ui.Text("Select a cell to view its value.").FontSize(12).Color(mutedInk)
 			})
 		case d.editor && set.canEdit(cell):
-			d.declareEditor(set, cell)
+			d.declareEditor(p, set, cell)
 		default:
 			d.declareDetails(p, view, cell)
 		}
@@ -123,10 +123,13 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 	})
 }
 
-func (d *cellDetail) declareEditor(set *resultSet, cell datagrid.Cell) {
+func (d *cellDetail) declareEditor(p *resultPane, set *resultSet, cell datagrid.Cell) {
 	if set != d.set || cell != d.cell || set.version != d.version {
 		d.set, d.cell, d.version = set, cell, set.version
-		d.filled = readable(set.at(cell), set.typeName(set.column(cell.Column)))
+		text, ok := set.bytesText(cell)
+		if d.filled = text; !ok {
+			d.filled = readable(set.at(cell), set.typeName(set.column(cell.Column)))
+		}
 		if set.at(cell).kind == nullValue {
 			d.filled = ""
 		}
@@ -142,7 +145,30 @@ func (d *cellDetail) declareEditor(set *resultSet, cell datagrid.Cell) {
 		})
 	})
 	d.held = d.held || d.field.HasEditFocus()
-	d.declareCommands(set, cell, nil)
+	d.declareCommands(set, cell, func() { d.declareEncode(p, set, cell) })
+}
+
+// mostEncoded is the most text that is made bytes in one cell.
+const mostEncoded = 16 << 20
+
+// declareEncode turns what was typed for a BLOB of Oracle into hexadecimal digits, which is
+// how it takes bytes. Text over readable bytes becomes bytes by itself.
+func (d *cellDetail) declareEncode(p *resultPane, set *resultSet, cell datagrid.Cell) {
+	_, readable := set.bytesText(cell)
+	if readable || !isOracle(p.current().grid.databaseType) || !set.canEdit(cell) || typeBase(set.typeName(set.column(cell.Column))) != "blob" {
+		return
+	}
+	text := d.field.Text()
+	_, bytes := bytesOf(value{kind: textValue, text: text})
+	if !resultButton("UTF-8 text to hex", lucide.CodeXml, faint(ink, text != "" && !bytes)).Disabled(text == "" || bytes).Clicked() {
+		return
+	}
+	if len(text) > mostEncoded {
+		p.say("The encoded text exceeds " + byteSize(mostEncoded) + " and was not converted.")
+		return
+	}
+	d.held = false
+	set.fill(datagrid.Area{{From: cell, To: cell}}, func(datagrid.Cell) value { return hexValue([]byte(text)) })
 }
 
 // commit drafts what was typed for the cell it was typed for.

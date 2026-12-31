@@ -26,6 +26,7 @@ const (
 	queryNode
 	usersNode           // the users of a server
 	connectionGroupNode // connections the user put together
+	redisNode           // a database of Redis
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -55,6 +56,7 @@ type treeNode struct {
 	offset   int       // where the page starts that a moreNode loads
 	savedID  string    // of a queryNode
 	group    string    // the ID of a connectionGroupNode
+	keys     *uint64   // how many a redisNode has
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty
@@ -89,6 +91,9 @@ type identity struct {
 
 func (n *treeNode) identity() identity {
 	name := n.label
+	if n.kind == redisNode {
+		name = n.at.Database
+	}
 	if n.kind == objectNode {
 		name = n.object.Name
 	}
@@ -105,7 +110,7 @@ func (n *treeNode) adopt(children []*treeNode) {
 	for i, child := range children {
 		if old := before[child.identity()]; old != nil {
 			old.label, old.comment, old.note, old.object = child.label, child.comment, child.note, child.object
-			old.index, old.nullable, old.standard = child.index, child.nullable, child.standard
+			old.index, old.nullable, old.standard, old.keys = child.index, child.nullable, child.standard, child.keys
 			old.adoptPartitions(child)
 			children[i] = old
 		}

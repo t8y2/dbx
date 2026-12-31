@@ -161,8 +161,12 @@ func (d *fieldDialog) declare(p *resultPane) {
 	}
 	ui.Key("field statistics")
 	dismissed, closed := dialog{title: "Field statistics", width: 860}.declare(func() {
-		ui.Wrap(fmt.Sprintf("First %d of %d loaded rows before local filters or edits. Hidden, masked, truncated and oversized columns are excluded.", d.sampled, len(result.Rows))).
-			FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
+			ui.Wrap(fieldScope(d.sampled, len(result.Rows))).FontSize(14).LineHeight(20).Color(mutedInk).Basis(0).Grow(1)
+			if textButton("Save · Data quality report (HTML)", outlineButton, nil).Shrink(0).Disabled(len(d.columns) == 0).Clicked() {
+				ui.After(func() { d.saveReport(p) })
+			}
+		})
 		ui.Row().FillWidth().Height(400).MarginTop(12).Radius(8).Border(1, hairline).Clip().Children(func() {
 			ui.Column().WidthPercent(32).Shrink(0).FillHeight().Background(barFill).Children(func() {
 				ui.Column().FillWidth().Pad(8).Gap(8).Children(func() {

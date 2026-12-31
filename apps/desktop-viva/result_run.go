@@ -68,6 +68,9 @@ func (p *resultPane) runAgain(page resultPage, then func()) {
 				result.grid.grid.Scroll.ScrollTo(0)
 			}
 			result.learnTotal()
+			if result.Cells != nil {
+				p.describe(result.describe(core)) // each page of documents has columns of its own
+			}
 			p.refreshPreview()
 		}
 	})
@@ -132,9 +135,9 @@ func (p *resultPane) open(index int) {
 	if result.source != nil || !result.hasRows() {
 		return
 	}
-	at, sql, core := result.at, result.SQL, p.tab.workspace.core
+	core := p.tab.workspace.core
 	p.load(func() func() {
-		source, err := core.describe(at, sql)
+		source, err := result.describe(core)
 		return func() { p.describe(source, err) }
 	})
 }
@@ -142,6 +145,18 @@ func (p *resultPane) open(index int) {
 // learnTotal takes the size of the whole result from a page that ends it.
 func (r *statementResult) learnTotal() {
 	rows := len(r.result.Rows)
+	if r.Total != nil {
+		r.estimate = 0
+		switch {
+		case r.Exact:
+			r.total, r.counted = *r.Total, true
+		case (rows > 0 || r.page.Offset == 0) && rows < r.page.Size:
+			r.total, r.counted = r.page.Offset+rows, true
+		default:
+			r.estimate = *r.Total
+		}
+		return
+	}
 	switch end := r.page.Offset + rows; {
 	case r.alone && rows > 0 && rows < r.page.Size:
 		r.total, r.counted = end, true

@@ -49,6 +49,11 @@ type preferences struct {
 	FreezeFirst     bool `json:"dataGridFreezeFirstColumn"`
 	PinOnClick      bool `json:"pinResultTabOnClick"`
 	KeepResults     bool `json:"defaultAutoKeepResults"`
+	// EmptyOutput is what shows a single statement without rows: "auto", "summary" or
+	// "messages".
+	EmptyOutput string `json:"nonTabularOutput"`
+	// GroupDigits writes numbers as 1,234,567.
+	GroupDigits bool `json:"globalNumberGrouping"`
 	// PlanView is the view of an explain plan that is shown first.
 	PlanView string `json:"defaultExplainView"`
 
@@ -67,6 +72,10 @@ const (
 	savedTarget   = "saved"
 	currentTarget = "current"
 
+	autoOutput     = "auto"
+	summaryOutput  = "summary"
+	messagesOutput = "messages"
+
 	restoreAll    = "all"
 	restorePinned = "pinned"
 	restoreNone   = "none"
@@ -78,7 +87,7 @@ var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
-	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, PlanView: string(planCanvas),
+	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, PlanView: string(planCanvas),
 	ObjectView: listView, ObjectDetails: true,
 }
 
@@ -103,6 +112,9 @@ func (p preferences) normal() preferences {
 	}
 	if p.RestoreTabs != restorePinned && p.RestoreTabs != restoreNone {
 		p.RestoreTabs = restoreAll
+	}
+	if p.EmptyOutput != summaryOutput && p.EmptyOutput != messagesOutput {
+		p.EmptyOutput = autoOutput
 	}
 	switch planView(p.PlanView) {
 	case planCanvas, planTree, planSummary, planRaw, planTable:
@@ -217,9 +229,16 @@ func (w *workspace) usePreferences(p preferences) {
 	if p == prefs {
 		return
 	}
+	keep := p.KeepResults != prefs.KeepResults
+	if p.GroupDigits != prefs.GroupDigits {
+		themeRevision++ // the columns of every grid are laid out again
+	}
 	p.use()
 	for _, tab := range w.queryTabs() {
 		tab.editor.followPreferences()
+		if keep {
+			tab.results.keeper.on = p.KeepResults
+		}
 	}
 }
 

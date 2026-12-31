@@ -16,6 +16,7 @@ import (
 // completionList is the list of completions under the word that is being typed.
 type completionList struct {
 	active   bool // also while there is nothing to show yet
+	asks     int  // tells the last question to the MongoDB script from ones before it
 	items    []completion
 	prefix   string
 	start    int // where the word starts that a completion replaces
@@ -32,6 +33,7 @@ type completionList struct {
 
 func (e *sqlEditor) closeCompletion() {
 	e.completion.active, e.completion.items = false, nil
+	e.completion.asks++
 }
 
 // editMark is the text before an edit and where the edit starts in it.
@@ -46,6 +48,10 @@ func (e *sqlEditor) beforeEdit() editMark {
 
 // afterEdit opens, narrows or closes the list for what was typed.
 func (e *sqlEditor) afterEdit(before editMark, event window.TextEvent) {
+	if e.shell() {
+		e.afterShellEdit(before, event)
+		return
+	}
 	list := &e.completion
 	deleted := event.Kind == window.TextCommandEvent && event.Command == window.TextDeleteBackward
 	if event.Kind != window.TextInsert && !deleted || e.text() == before.text {
@@ -96,6 +102,10 @@ func (e *sqlEditor) opensCompletion(typed string) bool {
 }
 
 func (e *sqlEditor) startCompletion() {
+	if e.shell() {
+		e.suggestShell(true, false)
+		return
+	}
 	e.suggest(e.beforeEdit())
 }
 
@@ -174,9 +184,9 @@ var placeholder = regexp.MustCompile(`\$\{([^}]*)\}`)
 // accept puts a completion in place of what was typed. The first of the places to fill
 // in is selected, and Tab goes to the next.
 func (e *sqlEditor) accept(item completion) {
-	start, end := e.completion.start, e.caret()
+	start, end := e.completion.start, e.caret()+item.over
 	insert := item.apply
-	if !prefs.SpaceAfterCompletion {
+	if !prefs.SpaceAfterCompletion && !e.shell() {
 		insert = strings.TrimSuffix(insert, " ")
 	}
 	if strings.HasSuffix(insert, " ") && end < len(e.text()) && e.text()[end] == ' ' {
@@ -200,7 +210,9 @@ func (e *sqlEditor) accept(item completion) {
 		e.selectBytes(start+len(plain), start+len(plain))
 	}
 	e.closeCompletion()
-	if item.more {
+	if e.shell() {
+		e.suggestShell(false, true)
+	} else if item.more {
 		e.suggest(before)
 	}
 }
@@ -237,7 +249,7 @@ func (e *sqlEditor) declareCompletion() {
 	if !list.active {
 		return
 	}
-	if metadata := &e.tab.workspace.metadata; metadata.version != list.version {
+	if metadata := &e.tab.workspace.metadata; metadata.version != list.version && !e.shell() {
 		// What was being read has arrived.
 		if context, ok := readContext(e.dialect, e.text(), e.caret()); ok {
 			e.fillCompletion(context)

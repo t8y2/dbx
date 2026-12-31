@@ -80,6 +80,34 @@ struct WorkbookOptions {
     include_sql: bool,
 }
 
+/// The rows of several results, for a workbook with a sheet for each.
+#[derive(Deserialize)]
+pub(crate) struct SheetsRequest {
+    path: String,
+    sheets: Vec<Sheet>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sheet {
+    name: String,
+    columns: Vec<String>,
+    column_types: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+pub(crate) fn write_sheets(request: SheetsRequest) -> Result<(), String> {
+    let stage = StagedExportTarget::new(&request.path)?;
+    let sheets = request.sheets.into_iter().map(|sheet| XlsxWorksheetData {
+        column_types: sheet.column_types,
+        numeric_column_right_align: true,
+        ..XlsxWorksheetData::new(Some(sheet.name), sheet.columns, sheet.rows)
+    });
+    let content = build_xlsx_workbook_multi_with_font_family(&sheets.collect::<Vec<_>>(), false, None, false, None)?;
+    std::fs::write(stage.path(), content).map_err(|error| error.to_string())?;
+    stage.commit()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportProgress {

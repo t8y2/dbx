@@ -42,6 +42,7 @@ var (
 	formatKindNames = map[formatKind]string{
 		dateFormat: "Unix timestamp", jsonPathFormat: "JSON path", maskFormat: "Mask text", numberFormat: "Number",
 		enumFormat: "Enum Mapping", templateFormat: "Custom template",
+		hexFormat: "Binary as hexadecimal", textFormat: "Binary as UTF-8", uuidFormat: "Binary as UUID", swappedUUIDFormat: "Binary as UUID (time-swapped)",
 	}
 	timestampUnits     = []string{"auto", "seconds", "milliseconds"}
 	timestampUnitNames = map[string]string{"auto": "Auto", "seconds": "Seconds", "milliseconds": "Milliseconds"}
@@ -216,8 +217,12 @@ func (d *formatDialog) declarePanel(view *resultGrid) {
 	shown := format.compile()
 	ui.Scroll().FillWidth().MaxHeight(270).Children(func() {
 		ui.Column().FillWidth().Pad(12).Gap(12).Children(func() {
+			kinds := formatKinds
+			if formatsBytes(view.set.typeOf(d.column)) {
+				kinds = append(slices.Clone(kinds), hexFormat, textFormat, uuidFormat, swappedUUIDFormat)
+			}
 			labeled("Type", func() {
-				ui.Select(&d.kind, formatKinds, func(kind formatKind) string { return formatKindNames[kind] }).Label("Type").Height(32).FontSize(12)
+				ui.Select(&d.kind, kinds, func(kind formatKind) string { return formatKindNames[kind] }).Label("Type").Height(32).FontSize(12)
 			})
 			switch d.kind {
 			case dateFormat:

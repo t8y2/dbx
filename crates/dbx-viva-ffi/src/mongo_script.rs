@@ -80,6 +80,21 @@ impl Engine {
     }
 }
 
+/// Call a function of the script in an engine that nothing else uses: it runs code of the
+/// user, which may change what it finds there or never end.
+pub(crate) fn call_alone<T: DeserializeOwned>(function: &'static str, request: &impl Serialize) -> Result<T, String> {
+    const TIMEOUT: Duration = Duration::from_secs(5); // as the web client's MONGO_SCRIPT_TIMEOUT_MS
+    let request = serde_json::to_string(request).map_err(|error| error.to_string())?;
+    let run = move || {
+        let until = Instant::now() + TIMEOUT;
+        let reply = Engine::new(Rc::new(Cell::new(until)))?.call(function, request);
+        if Instant::now() >= until { Err("The script did not finish within 5 s.".into()) } else { reply }
+    };
+    let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(run).map_err(|error| error.to_string())?;
+    let reply = thread.join().map_err(|_| "The script has crashed".to_string())??;
+    serde_json::from_str(&reply).map_err(|error| error.to_string())
+}
+
 /// Call a function of the script.
 pub(crate) fn call<T: DeserializeOwned>(function: &'static str, request: &impl Serialize) -> Result<T, String> {
     let request = serde_json::to_string(request).map_err(|error| error.to_string())?;

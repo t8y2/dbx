@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::session::{Session, Target};
-use crate::tree::{ObjectPage, ObjectRequest, TreeObject, natural_order};
+use crate::tree::{ObjectPage, TreeObject, natural_order};
 
 /// A change of the sidebar's menus.
 #[derive(Deserialize)]
@@ -77,8 +77,7 @@ impl Session {
     }
 
     /// The fields that some of the documents of a collection have.
-    pub(crate) fn mongo_fields(&self, request: ObjectRequest) -> Result<Vec<ColumnInfo>, String> {
-        let ObjectRequest { target, name, .. } = request;
+    pub(crate) fn mongo_fields(&self, target: Target, name: String) -> Result<Vec<ColumnInfo>, String> {
         let sample = self.run(move |state| async move {
             let Target { connection_id: id, database, .. } = target;
             const SAMPLE: &str = r#"[{"$sample":{"size":100}}]"#;
@@ -119,6 +118,7 @@ impl Session {
     }
 
     pub(crate) fn change_mongo(&self, request: MongoChange) -> Result<Value, String> {
+        self.mongo_names.forget();
         let MongoChange { target: Target { connection_id: id, database, .. }, change } = request;
         self.run(move |state| async move {
             if let Some(name) = connection_readonly_name(&state, &id).await {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,16 @@ func (p *resultPane) declareError(message string) {
 				ui.Wrap(message).FontSize(12).Color(errorInk)
 			})
 		})
+		at := p.tab.at
+		if current := p.current(); current != nil {
+			at = current.at
+		}
+		if code, hint := oracleHint(message); hint != "" && isOracle(p.tab.workspace.databaseType(at)) {
+			ui.Column().MaxWidth(512).FillWidth().Pad(12).Gap(4).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+				ui.Text(code).FontSize(12).Weight(gfx.WeightMedium)
+				ui.Wrap(hint).FontSize(12).Color(mutedInk).FillWidth()
+			})
+		}
 		page := ui.CurrentPage()
 		ui.Row().Gap(8).Children(func() {
 			if outlined(resultButton("Copy", lucide.Copy, ink)).Clicked() {
@@ -43,6 +54,26 @@ func (p *resultPane) declareError(message string) {
 			})
 		})
 	})
+}
+
+// oracleErrors tell what to look at after a common error of Oracle.
+var oracleErrors = map[string]string{
+	"ORA-00955": "Another object uses this name. Check the current schema and object name.",
+	"ORA-00942": "Table or view not found or inaccessible. Check the schema, name and permissions.",
+	"ORA-00904": "Invalid identifier. Check column names, aliases and case inside double quotes.",
+	"ORA-00001": "Unique constraint violated. Check for duplicate primary keys or unique column values.",
+}
+
+// oracleError is the error a message begins with. Codes further on can be of the statement
+// or of where it was called from.
+var oracleError = regexp.MustCompile(`^(?:Agent RPC error \(-?\d+\):\s*)?(?:java\.sql\.SQL\w*Exception:\s*)?(ORA-\d{5})[:：]`)
+
+func oracleHint(message string) (code, hint string) {
+	message = strings.TrimSpace(strings.TrimPrefix(message, "Database agent returned an unclassified error."))
+	if found := oracleError.FindStringSubmatch(message); found != nil {
+		code = found[1]
+	}
+	return code, oracleErrors[code]
 }
 
 // declareProblem is what went wrong with the result above it, until it is dismissed.

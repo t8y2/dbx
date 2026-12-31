@@ -26,11 +26,19 @@ func (view *resultGrid) menu(menu *ui.MenuItems) {
 		view.cellItems(menu, at)
 	}
 	menu.Separator()
+	if view.pane.tab.table != nil && at.Row >= 0 && len(view.set.result.Rows) > 0 && menu.Item("Data quality report").Icon(lucide.ChartColumn).Clicked() {
+		view.pane.fields.show(&view.set.result)
+	}
 	menu.Sub("Export", view.exportItems).Icon(lucide.Upload)
 	menu.Separator()
 	idle := !view.pane.loading && !view.pane.saving
 	if menu.Item("Refresh").Icon(lucide.RefreshCcw).Keys(ui.Primary, "r").Disabled(!idle).Clicked() {
 		view.pane.refresh()
+	}
+	if table := view.pane.tab.table; table != nil && table.info != nil && table.object.Kind == tableKind && view.set.pending() == 0 {
+		if menu.Item("Quick refresh (reuse cached schema)").Icon(lucide.RefreshCcw).Disabled(!idle).Clicked() {
+			table.read(table.query, view.pane.current().page, false, nil)
+		}
 	}
 }
 
@@ -61,6 +69,9 @@ func (view *resultGrid) cellItems(menu *ui.MenuItems, at datagrid.Cell) {
 	}
 	if menu.Item("Open Row Details").Icon(lucide.ListTree).Clicked() {
 		view.inFull([]int{at.Row}, func() { view.pane.record.openRow(view, at.Row) })
+	}
+	if inColumn && view.looksUp(at) && menu.Item("Look up this value in another table").Icon(lucide.ArrowUpRight).Clicked() {
+		view.pane.lookup.begin(view, set.column(at.Column), set.at(at))
 	}
 	menu.Separator()
 	menu.Sub("Copy", func(menu *ui.MenuItems) { smallMenu(menu); view.copyItems(menu, at) }).Icon(lucide.Copy)
@@ -172,6 +183,11 @@ func (view *resultGrid) menuColumns(at datagrid.Cell) []int {
 
 func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 	set, page := &view.set, ui.CurrentPage()
+	if table := view.pane.tab.table; table != nil && table.info != nil {
+		if menu.Item("Add rule").Icon(lucide.Funnel).Disabled(set.pending() > 0 || view.pane.loading).Clicked() {
+			table.filter.addFor(set.result.Columns[set.column(column)])
+		}
+	}
 	place, places := set.column(column), view.menuColumns(datagrid.Cell{Column: column})
 	names := make([]string, len(places))
 	for i, place := range places {

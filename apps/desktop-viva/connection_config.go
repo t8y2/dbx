@@ -59,6 +59,8 @@ type connectionConfig struct {
 	VisiblePatterns  []string            `json:"visible_database_patterns"`
 	VisibleSchemas   map[string][]string `json:"visible_schemas"`
 	ShowSystem       bool                `json:"show_system_schemas"`
+
+	redisSettings
 }
 
 // transportLayer is a step on the way to the server. Its type decides which of the
@@ -135,6 +137,7 @@ func (c *connectionConfig) become(kind *connectionKind) {
 		c.DriverLabel = "" // the user gives it
 	}
 	c.Port, c.Username, c.URLParams = kind.port, kind.user, ""
+	c.redisSettings.reset(kind)
 	switch {
 	case kind.isFile() || kind.isType("turso"):
 		c.Host = ""
@@ -145,6 +148,7 @@ func (c *connectionConfig) become(kind *connectionKind) {
 
 // decodeConfig reads a stored connection.
 func decodeConfig(stored json.RawMessage) (config connectionConfig, err error) {
+	config.KeySeparator = defaultKeySeparator // which is not stored
 	if err = json.Unmarshal(stored, &config); err != nil {
 		return config, err
 	}
@@ -282,6 +286,9 @@ func (c *connectionConfig) complete() error {
 	}
 	if c.DatabaseType == "manticoresearch" {
 		c.URLParams = ""
+	}
+	if err := c.completeRedis(); err != nil {
+		return err
 	}
 	last := -1
 	for i, layer := range c.Layers {

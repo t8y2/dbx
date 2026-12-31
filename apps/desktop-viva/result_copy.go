@@ -161,17 +161,43 @@ func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
 		format.id = "raw"
 	}
 	request := view.extraction(rows, columns, format)
+	view.copied.rows = make([][]value, len(request.Rows))
+	for i, row := range request.Rows {
+		view.copied.rows[i] = slices.Clone(row[:len(columns)])
+		for j, column := range columns {
+			// Bytes that are shown as text are copied as text, but pasted here as the bytes.
+			if text, ok := view.copiedBytes(view.set.column(column), row[j]); ok {
+				row[j] = value{kind: textValue, text: text}
+			}
+		}
+	}
 	output, err := view.pane.tab.workspace.core.extract(request)
 	if err != nil {
 		view.pane.say("Copy failed: " + err.Error())
 		return "", false
 	}
-	view.copied.text, view.copied.rows = output.Text, make([][]value, len(request.Rows))
-	for i, row := range request.Rows {
-		view.copied.rows[i] = row[:len(columns)]
-	}
+	view.copied.text = output.Text
 	view.pane.say("Copied")
 	return output.Text, true
+}
+
+func (view *resultGrid) copiedBytes(place int, v value) (string, bool) {
+	if view.databaseType == "mysql" && fixedBinary.MatchString(view.set.typeOf(place)) {
+		return "", false // its text has lost the zeros at the end
+	}
+	return view.asText(place, v)
+}
+
+// cellText is one cell for the clipboard: what it shows, but bytes in full.
+func (view *resultGrid) cellText(cell datagrid.Cell) string {
+	place, v := view.set.column(cell.Column), view.set.at(cell)
+	if _, bytes := bytesOf(v); bytes && !view.formatted(place) {
+		if text, ok := view.copiedBytes(place, v); ok {
+			return text
+		}
+		return v.text
+	}
+	return view.text(cell)
 }
 
 func (view *resultGrid) put(page *ui.Page, text string, err error) {
@@ -228,7 +254,7 @@ func (view *resultGrid) copyItems(menu *ui.MenuItems, cell datagrid.Cell) {
 	}
 	menu.Separator()
 	if cell.Row >= 0 && cell.Column >= 0 && icon(menu.Item("Copy Cell")).Clicked() {
-		view.inFull([]int{cell.Row}, func() { view.put(page, view.text(cell), nil) })
+		view.inFull([]int{cell.Row}, func() { view.put(page, view.cellText(cell), nil) })
 	}
 	records := view.targetRows()
 	label := "Copy Entire Row (JSON Object)"

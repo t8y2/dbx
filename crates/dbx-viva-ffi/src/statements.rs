@@ -13,9 +13,9 @@ use serde::Serialize;
 /// includes it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct StatementRange {
-    start: usize,
-    end: usize,
-    delimited: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) delimited: usize,
 }
 
 pub(crate) fn statement_ranges(sql: &str, database_type: DatabaseType) -> Vec<StatementRange> {

@@ -12,6 +12,7 @@ type treeProfile struct {
 	Extensions  bool         `json:"extensions"`
 	TableGroups []objectKind `json:"tableGroups"`
 	Cascades    bool         `json:"cascades"`
+	Diagrams    bool         `json:"diagrams"`
 }
 
 // objectKind is the core's name of a kind of object, and of a detail of a table.

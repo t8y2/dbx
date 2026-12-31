@@ -32,6 +32,10 @@ func TestRandomPressesOnDocuments(t *testing.T) {
 			prefs.DocumentView = []string{"document", tableDocuments}[seed%2]
 			at := target{ConnectionID: summaries[0].ID, Database: "rsdb"}
 			name := []string{"a", "missing"}[seed/2%2]
+			if seed%4 == 3 {
+				w.newTab("Shell", at, "db.a.find({n: {$gt: 1}}).limit(5)\n// note\ndb.a.deleteMany({})").execute("db.a.find()")
+				return
+			}
 			w.openDocuments(objectRequest{target: at, Name: name, Kind: collectionKind, TableType: "TABLE"}, false)
 		})
 		if !alive {
@@ -119,5 +123,59 @@ func TestTypingIntoADocumentField(t *testing.T) {
 		if got := typeInto(test.text, test.from, test.to, test.keys); got != test.want {
 			t.Errorf("%s typed into %s gives %s, want %s", test.keys, test.text, got, test.want)
 		}
+	}
+}
+
+func TestLinesOfADocumentField(t *testing.T) {
+	for _, test := range []struct {
+		text    string
+		columns int
+		want    int
+	}{{"", 10, 1}, {"{}", 0, 1}, {"{\n  a: 1\n}", 20, 3}, {"aaaa bbbb cccc", 9, 2}, {"aaaaaaaaaaaa", 5, 3}, {"aa bbbbbbb", 5, 3}} {
+		if got := wrappedLines(test.text, test.columns); got != test.want {
+			t.Errorf("%q takes %d lines of %d, want %d", test.text, got, test.columns, test.want)
+		}
+	}
+}
+
+func TestResultsOfTheShell(t *testing.T) {
+	w := &workspace{connections: []connection{{ID: "m", DatabaseType: "mongodb"}}}
+	tab := newQueryTab(w, 1, "Shell", target{ConnectionID: "m", Database: "shop"})
+	if !tab.language().slashComments {
+		t.Error("the shell has no comments of its own")
+	}
+	if tab.mongo.sql = true; tab.language().slashComments {
+		t.Error("SQL has the comments of the shell")
+	}
+	runs := []statementRun{}
+	err := json.Unmarshal([]byte(`[{"sql":"use live","query":{"columns":["database"],"rows":[["live"]]},"cells":[],"database":"shop"},
+		{"sql":"db.a.nope()","error":"no such method","cells":[],"database":"live"},
+		{"sql":"db.a.find()","countSql":"db.a.find()","query":{"columns":["_id","o"],"rows":[]},"cells":[[1,{"text":"{\"k\":1}","shown":"{\"k\": 1}","json":true}]],
+		 "database":"live","total":240,"exact":false,"documents":{"database":"other","collection":"a","documents":[{}],"typed":null}}]`), &runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := queryPageReply{}
+	for i := range runs {
+		if err := runs[i].read(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reply.Statements = runs; reply.anyFailure() == nil || firstShown(runs) != 0 {
+		t.Error("a command that fails is not told, or shown before one that did not")
+	}
+	tab.results.size = 1
+	tab.results.show(tab.at, "", reply)
+	found := tab.results.results[2]
+	if found.at.Database != "live" || found.estimate != 240 || found.counted || found.result.Rows[0][1].shown != `{"k": 1}` {
+		t.Errorf("the documents are %+v of %+v", found.result, found.at)
+	}
+	source, _ := found.describe(nil)
+	found.grid.describe(source)
+	if set := &found.grid.set; !set.editable || set.canEdit(at(0, 0)) || !set.canEdit(at(0, 1)) {
+		t.Error("the documents cannot be changed")
+	}
+	if change, ok := tab.results.documentChanges(found); !ok || change.Database != "other" || change.Name != "a" {
+		t.Errorf("the changes go to %+v", change.target)
 	}
 }

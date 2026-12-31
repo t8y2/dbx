@@ -84,7 +84,9 @@ func (w *workspace) declareAdvanced() {
 		})
 		w.declareProduction()
 	})
-	if !d.kind.singleDatabase() && !d.kind.isType("clickhouse") {
+	if d.kind.isRedis() {
+		section("Object browsing", w.declareRedisBrowsing)
+	} else if !d.kind.singleDatabase() && !d.kind.isType("clickhouse") {
 		section("Object browsing", func() {
 			label, about := "Show System Databases", "Show built-in system databases (information_schema, performance_schema, mysql, sys) in the sidebar and database pickers for this connection."
 			if d.kind.hasSchemas() {

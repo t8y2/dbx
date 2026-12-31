@@ -111,6 +111,7 @@ func (view *resultGrid) filterItems(menu *ui.MenuItems, column int, v value) {
 
 // declareConditions tells in the toolbar that rows are hidden, and shows them again.
 func (view *resultGrid) declareConditions() {
+	view.declareEditWhere()
 	count := len(view.set.view.conditions)
 	if count == 0 {
 		return

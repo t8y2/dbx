@@ -70,7 +70,11 @@ func (e *sqlEditor) setText(sql string) {
 
 // followPreferences gives the document the settings that it keeps itself.
 func (e *sqlEditor) followPreferences() {
-	e.doc().SetCode(textedit.CodeOptions{TabWidth: 2, AutoIndent: true, AutoClose: prefs.AutoClose, LineComment: "--"})
+	comment := "--"
+	if e.shell() {
+		comment = "//"
+	}
+	e.doc().SetCode(textedit.CodeOptions{TabWidth: 2, AutoIndent: true, AutoClose: prefs.AutoClose, LineComment: comment})
 }
 
 func (e *sqlEditor) text() string { return e.doc().String() }
@@ -96,7 +100,10 @@ func (e *sqlEditor) replace(span textedit.Span, value string) {
 // declare shows the editor of tab, which runs the SQL it is asked to.
 func (e *sqlEditor) declare(tab *queryTab) {
 	e.tab = tab
-	e.dialect = dialectFor(tab.databaseType())
+	if language := tab.language(); e.dialect != language {
+		e.dialect = language
+		e.followPreferences()
+	}
 	if e.formatting.running() && e.wentOn() {
 		e.formatting.cancel(tab.workspace)
 	}

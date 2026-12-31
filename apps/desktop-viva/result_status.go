@@ -18,6 +18,10 @@ type pageControls struct {
 	size     ui.Field
 	sizes    bool
 	metrics  bool
+	// row is the one whose page of a loaded view is shown, with the scroll position and
+	// the selected row it was taken from.
+	row, selected int
+	scrolled      float32
 }
 
 // declareStatus is the bar under the grid.
@@ -58,7 +62,7 @@ func (p *resultPane) declareStatus(r *statementResult) {
 		}
 		sql := strings.Join(strings.Fields(r.ExecutedSQL), " ")
 		prefix := ""
-		if r.CountSQL != "" && p.tab.table == nil && p.tab.documents == nil {
+		if r.CountSQL != "" && p.tab.table == nil && r.Cells == nil && p.tab.documents == nil {
 			prefix = "Current page SQL: "
 		}
 		page := ui.CurrentPage()
@@ -160,6 +164,7 @@ func (p *resultPane) declareStatistics(r *statementResult) {
 func (p *resultPane) declarePager(r *statementResult) {
 	idle := !p.loading && !p.saving
 	if r.loaded {
+		p.declareLocalPages(r)
 		ui.Text("all loaded").FontSize(12).Color(mutedInk).Shrink(0)
 		p.declareLoadAll(r)
 		return
@@ -203,6 +208,57 @@ func (p *resultPane) declarePager(r *statementResult) {
 			p.goToLast()
 		}
 		p.declareLoadAll(r)
+	})
+}
+
+// declareLocalPages go through a view whose rows are all here. It has no key to find the
+// rest by, so it is read as a whole.
+func (p *resultPane) declareLocalPages(r *statementResult) {
+	grid, rows := &r.grid.grid, r.grid.set.rows()
+	if table := p.tab.table; table == nil || table.object.Kind != viewKind || p.size <= 0 || rows <= p.size || r.grid.turned.open {
+		return
+	}
+	// The page is that of the selection until the rows are scrolled away from it.
+	top := int(grid.Scroll.Offset / gridStyle.RowHeight)
+	if top > 0 && grid.Scroll.Offset >= grid.Scroll.Max()-1 {
+		top = rows - 1
+	}
+	if p.pages.scrolled != grid.Scroll.Offset {
+		p.pages.scrolled, p.pages.row = grid.Scroll.Offset, top
+	}
+	selected := -1
+	if range_, ok := grid.Selection.Range(); ok {
+		selected = range_.From.Row
+	} else if chosen := grid.Selection.Rows(); len(chosen) > 0 {
+		selected = chosen[0]
+	}
+	if selected != p.pages.selected {
+		if p.pages.selected = selected; selected >= 0 {
+			p.pages.row = selected
+		}
+	}
+	pages, page := (rows+p.size-1)/p.size, min(p.pages.row, rows-1)/p.size
+	show := func(page int) {
+		p.pages.row, p.pages.selected = page*p.size, page*p.size
+		grid.Selection.SelectRows(p.pages.row)
+		grid.Scroll.ScrollTo(min(float32(p.pages.row)*gridStyle.RowHeight, grid.Scroll.Max()))
+		p.pages.scrolled = grid.Scroll.Offset
+	}
+	idle := !p.loading && !p.saving
+	ui.Row().Shrink(0).Gap(4).Items(ui.Center).Children(func() {
+		if stepButton("First page", lucide.ChevronsLeft, idle && page > 0).Clicked() {
+			show(0)
+		}
+		if stepButton("Previous page", lucide.ChevronLeft, idle && page > 0).Clicked() {
+			show(page - 1)
+		}
+		ui.Text(fmt.Sprintf("Local %d/%d", page+1, pages)).FontSize(12).FontFace(gridFace).Color(mutedInk)
+		if stepButton("Next page", lucide.ChevronRight, idle && page < pages-1).Clicked() {
+			show(page + 1)
+		}
+		if stepButton("Last page", lucide.ChevronsRight, idle && page < pages-1).Clicked() {
+			show(pages - 1)
+		}
 	})
 }
 

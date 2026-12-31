@@ -72,11 +72,16 @@ func (e *sqlEditor) declareBar() {
 			color: runInk, background: runTint, hover: runHover, disabled: busy || empty}).clicked() {
 			e.runCurrent()
 		}
+		if e.tab.speaksMongo() {
+			e.declareLanguage()
+		}
 		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: "Execute all SQL (" + keyHint("Alt+X") + ")",
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
-		if e.tab.results.plan.loading {
+		if e.tab.speaksMongo() {
+			// Its find() explains itself.
+		} else if e.tab.results.plan.loading {
 			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: "Stop explain", color: danger, background: danger.WithAlpha(0.1)}).clicked() {
 				e.tab.stopPlan()
 			}
@@ -151,6 +156,9 @@ func (e *sqlEditor) narrowness() int {
 	)
 	pickers := float32(0)
 	for _, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, "Select database"), cmp.Or(at.Schema, "Select schema")} {
+		if e.tab.speaksMongo() && label == "Select schema" {
+			continue
+		}
 		pickers += 52 + ui.Canvas().TextWidthStyle(label, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})
 	}
 	always := float32(padding + 5*tool)
@@ -256,6 +264,9 @@ func (e *sqlEditor) compress() {
 
 // recaseKeywords gives the keywords of the selection or the script the chosen case.
 func (e *sqlEditor) recaseKeywords(lower bool) {
+	if e.shell() {
+		return // its names are what they are
+	}
 	span := e.selection()
 	if span.Start == span.End {
 		span.Start, span.End = 0, len(e.text())

@@ -93,14 +93,7 @@ func (core *coreSession) mongoPage(object objectRequest, query mongoQuery, page 
 
 // result is the page as a result of a query.
 func (d *mongoDocuments) result() queryResult {
-	rows := make([][]value, len(d.Rows))
-	for i, row := range d.Rows {
-		rows[i] = make([]value, len(row))
-		for column, cell := range row {
-			rows[i][column] = cell.value
-		}
-	}
-	return queryResult{Columns: d.Columns, ColumnTypes: d.Types, Rows: rows}
+	return queryResult{Columns: d.Columns, ColumnTypes: d.Types, Rows: plainRows(d.Rows)}
 }
 
 func (core *coreSession) mongoCount(object objectRequest, filter *string) (int, error) {

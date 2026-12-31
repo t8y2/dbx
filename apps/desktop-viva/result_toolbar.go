@@ -50,6 +50,7 @@ func (p *resultPane) declareTabs() {
 		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
 			p.declareColumnButtons(&current.grid)
 		}
+		p.declareViewOptions()
 		p.declareWindowButtons()
 	})
 }
@@ -59,6 +60,9 @@ var tableRead = regexp.MustCompile(`(?i)\bfrom\s+((?:"[^"]+"|[\w$]+)(?:\s*\.\s*(
 
 // title names the result of the statement at index: the table it reads, or its number.
 func (r *statementResult) title(index int) string {
+	if r.Documents != nil {
+		return r.Documents.Database + "." + r.Documents.Collection
+	}
 	if table := tableReadBy(r.SQL); table != "" {
 		return table
 	}

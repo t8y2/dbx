@@ -26,7 +26,7 @@ var urlSchemes = map[string]string{
 	"mysql": "mysql", "oceanbase": "oceanbase", "polardb": "polardb", "polardb-postgres": "polardb-postgres", "mariadb": "mariadb",
 	"postgres": "postgres", "postgresql": "postgres", "cloudberry": "cloudberry", "opentenbase": "opentenbase", "redshift": "redshift",
 	"clickhouse": "clickhouse", "sqlserver": "sqlserver", "mssql": "sqlserver", "kwdb": "kwdb", "opengauss": "opengauss",
-	"questdb": "questdb", "rqlite": "rqlite",
+	"questdb": "questdb", "rqlite": "rqlite", "redis": "redis", "rediss": "redis",
 }
 
 func kindByProfile(profile string) *connectionKind {
@@ -86,6 +86,10 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 	if scheme == "http" || scheme == "https" {
 		rest, _, _ = strings.Cut(rest, "#")
 	}
+	insecure := false
+	if kind.isRedis() {
+		rest, insecure = strings.CutSuffix(rest, "#insecure")
+	}
 	rest, parsed.params, _ = strings.Cut(rest, "?")
 	rest, path, _ := strings.Cut(rest, "/")
 	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
@@ -105,6 +109,9 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 		parsed.port = map[string]int{"http": 80, "https": 443, "rqlite": kind.port}[scheme]
 	}
 	parsed.ssl = scheme == "https" || parsed.asksForTLS() || kind.isType("mysql") && strings.HasSuffix(strings.ToLower(parsed.host), ".tidbcloud.com")
+	if kind.isRedis() {
+		parsed.takeRedisPath(scheme, insecure)
+	}
 	return parsed, nil
 }
 
@@ -241,6 +248,10 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		scheme, tls = "mongodb", "tls=true"
 	case kind.isType("opengauss"):
 		scheme = "jdbc:opengauss"
+	case kind.isRedis():
+		if scheme = "redis"; c.SSL {
+			scheme = "rediss"
+		}
 	default:
 		scheme, tls = "postgresql", "sslmode=require"
 	}

@@ -15,6 +15,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mongo_shell;
 use crate::session::{Session, Target, configured};
 
 const CONFIRM: &str = "confirmDangerousSqlExecution";
@@ -42,11 +43,11 @@ pub(crate) struct Unlock {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Questions {
     /// The user's settings do not let these statements run at all.
-    blocked: Vec<String>,
+    pub(crate) blocked: Vec<String>,
     /// Writes have to be unlocked first.
-    read_only: bool,
-    production: bool,
-    dangerous: bool,
+    pub(crate) read_only: bool,
+    pub(crate) production: bool,
+    pub(crate) dangerous: bool,
 }
 
 /// The end of a SELECT that locks the rows it reads.
@@ -124,7 +125,7 @@ fn is_dangerous(sql: &str, database_type: DatabaseType) -> bool {
         })
 }
 
-fn first_word(sql: &str) -> String {
+pub(crate) fn first_word(sql: &str) -> String {
     sql.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>().to_uppercase()
 }
 
@@ -135,6 +136,14 @@ impl Session {
             let connection = configured(&state, &connection_id).await?;
             let settings = state.storage.load_editor_settings().await?.unwrap_or_default();
             let unlocked = state.write_unlock_windows.is_active(&connection_id).await;
+            if connection.db_type == DatabaseType::MongoDb {
+                let confirms = settings[CONFIRM].as_bool().unwrap_or(true);
+                let blocks = confirms && settings[BLOCK_DDL] == true;
+                let mut questions =
+                    mongo_shell::questions(&connection, &database, &script.sql, script.again, confirms, blocks);
+                questions.read_only &= connection.read_only && !unlocked;
+                return Ok(questions);
+            }
             let mut questions = questions(&connection, &database, &script.sql, &settings, unlocked);
             if script.again && settings[CONFIRM].as_bool().unwrap_or(true) {
                 questions.dangerous |= writes(&script.sql, connection.db_type);

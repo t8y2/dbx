@@ -4,7 +4,7 @@
 //   node crates/dbx-viva-ffi/js/build-mongo.mjs
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const here = import.meta.dirname;
@@ -36,6 +36,12 @@ const bundle = await build({
           }
         });
         build.onResolve({ filter: /^@dbx-app\/mongo-shell$/ }, () => ({ path: path.join(root, "packages/mongo-shell/src/index.ts"), sideEffects: false }));
+        // A script of the shell is checked before it runs.
+        build.onResolve({ filter: /^acorn$/ }, async () => {
+          const store = path.join(modules, "node_modules/.pnpm");
+          const [version] = (await readdir(store)).filter((name) => /^acorn@\d/.test(name));
+          return { path: path.join(store, version, "node_modules/acorn/dist/acorn.mjs"), sideEffects: false };
+        });
         // What the sources around it use of packages is never called here.
         build.onResolve({ filter: /^[^./]/ }, ({ path: name, kind }) => (kind === "entry-point" || name.startsWith("@/") ? undefined : { path: name, namespace: "unused", sideEffects: false }));
         build.onLoad({ filter: /./, namespace: "unused" }, () => ({ contents: "module.exports = new Proxy(Object.assign(function () {}, { default: null }), { get: () => module.exports });" }));
@@ -45,7 +51,7 @@ const bundle = await build({
 });
 
 // A test in mongo_script.rs compares these with the sources, as for web-sql.js.
-const sources = [...Object.keys(bundle.metafile.inputs).filter((file) => !file.startsWith("unused:")).map((file) => path.relative(root, path.resolve(file))), path.relative(root, import.meta.filename)].sort();
+const sources = [...Object.keys(bundle.metafile.inputs).filter((file) => !file.startsWith("unused:") && !file.includes("node_modules/")).map((file) => path.relative(root, path.resolve(file))), path.relative(root, import.meta.filename)].sort();
 const hash = createHash("sha256");
 for (const file of sources) hash.update(await readFile(path.join(root, file)));
 const header = ["Made by build-mongo.mjs.", `sha256 ${hash.digest("hex")}`, ...sources];

@@ -11,7 +11,7 @@ func TestConnectionSubtitleHidesTheAddress(t *testing.T) {
 		{connection{DatabaseType: "mysql", Host: "example.com", Port: 3306}, "MySQL · example.***:****"},
 		{connection{DatabaseType: "mysql", Host: "localhost", Port: 3306}, "MySQL · ***:****"},
 		{connection{DatabaseType: "sqlite", Host: "/data/a.db"}, "SQLite · /data/a.db"},
-		{connection{DatabaseType: "redis", Host: "10.0.0.7", Port: 6379}, "redis · 10.***.***.7:****"},
+		{connection{DatabaseType: "etcd", Host: "10.0.0.7", Port: 6379}, "etcd · 10.***.***.7:****"},
 	} {
 		if got := test.connection.subtitle(); got != test.want {
 			t.Errorf("the subtitle is %q, want %q", got, test.want)

@@ -305,6 +305,9 @@ func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (ac
 			}
 		}
 		menu.Separator()
+		if menu.Item("Close result").Icon(lucide.X).Disabled(p.busy()).Clicked() {
+			ui.After(remove)
+		}
 		others := func(label string, runs []*keptRun) {
 			if menu.Item(label).Icon(lucide.X).Disabled(len(runs) == 0 || p.busy()).Clicked() {
 				ui.After(func() {
@@ -316,6 +319,12 @@ func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (ac
 		others("Close other result tabs", slices.Concat(k.runs[:i], k.runs[i+1:]))
 		others("Close result tabs to the left", slices.Clone(k.runs[:i]))
 		others("Close result tabs to the right", slices.Clone(k.runs[i+1:]))
+		// As with the tabs of the window, pinned ones and the others close apart.
+		if menu.Item("Close all result tabs").Icon(lucide.X).Disabled(p.busy()).Clicked() {
+			ui.After(func() {
+				p.closeRuns(slices.DeleteFunc(slices.Clone(k.runs), func(other *keptRun) bool { return other.pinned != run.pinned }))
+			})
+		}
 	})
 	if act == nil && tab.Clicked() {
 		return func() { p.press(run) }

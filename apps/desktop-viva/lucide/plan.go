@@ -373,3 +373,17 @@ var ZoomOut = gfx.Icon{
 		gfx.LineTo(14.0, 11.0),
 	},
 }
+
+var ArrowUpRight = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(7.0, 7.0),
+		gfx.LineTo(17.0, 7.0),
+		gfx.LineTo(17.0, 17.0),
+		gfx.MoveTo(7.0, 17.0),
+		gfx.LineTo(17.0, 7.0),
+	},
+}

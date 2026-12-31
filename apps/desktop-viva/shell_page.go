@@ -95,6 +95,7 @@ type savedTab struct {
 	Original *string `json:"originalSql,omitempty"`
 	SavedID  string  `json:"savedSqlId,omitempty"`
 	Path     string  `json:"externalSqlPath,omitempty"`
+	Language string  `json:"mongoQueryLanguage,omitempty"` // "sql" in place of the MongoDB shell
 	// Object is what the sidebar opened the tab on.
 	Object *treeObject `json:"object,omitempty"`
 	// Selection is in characters, from where it began to the caret, and Scroll across
@@ -124,6 +125,8 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenSearch(saved)
 	case documentsKind:
 		tab = w.reopenDocuments(saved)
+	case redisKind:
+		tab = w.reopenRedis(saved)
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
 		tab = w.reopenPage(saved)
 	default:
@@ -171,6 +174,8 @@ func kindIcon(kind tabKind) gfx.Icon {
 		return lucide.PencilRuler
 	case searchKind:
 		return lucide.Search
+	case redisKind:
+		return lucide.Database
 	}
 	if page, ok := pageKinds[kind]; ok {
 		return *page.icon
@@ -189,6 +194,8 @@ func kindLabel(kind tabKind) string {
 		return "Edit Structure"
 	case searchKind:
 		return "Search Database"
+	case redisKind:
+		return "Redis"
 	}
 	if page, ok := pageKinds[kind]; ok {
 		return page.label

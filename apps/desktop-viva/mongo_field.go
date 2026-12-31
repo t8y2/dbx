@@ -251,15 +251,22 @@ func (f *documentField) key(event gfx.KeyEvent) gfx.EventResult {
 		f.move(-1)
 	case event.Key == gfx.KeyTab && event.Modifiers == 0 && open:
 		f.accept(f.selected)
-	case event.Key == gfx.KeyEnter && open && event.Modifiers == 0 && !f.items[f.selected].Same:
-		f.accept(f.selected)
-	case event.Key == gfx.KeyEnter && (event.Modifiers == 0 || event.Modifiers == ui.Primary):
-		f.dismiss()
-		f.page.apply()
+	case event.Key == gfx.KeyEnter && (event.Modifiers == 0 || event.Modifiers == ui.Primary): // and with Shift for a new line
+		f.enter()
 	default:
 		return gfx.EventResult{}
 	}
 	return handled
+}
+
+// enter takes the choice from the list, and otherwise applies the conditions.
+func (f *documentField) enter() {
+	if len(f.items) > 0 && !f.items[f.selected].Same {
+		f.accept(f.selected)
+		return
+	}
+	f.dismiss()
+	f.page.apply()
 }
 
 // format lays the document out as the core reads it.
@@ -272,10 +279,42 @@ func (f *documentField) format() {
 			if err != nil {
 				w.report(err)
 			} else if f.input.Text() == text {
-				f.set(strings.Join(strings.Fields(formatted), " "))
+				f.set(formatted)
 			}
 		}
 	})
+}
+
+const (
+	conditionLine  = 20
+	conditionLines = 11 // that show at once
+)
+
+// height is that of the lines the text takes, up to where it scrolls.
+func (f *documentField) height() float32 {
+	cell, _ := ui.Canvas().CellSize(12)
+	return float32(min(wrappedLines(f.input.Text(), int(f.bounds.Width/cell)), conditionLines)) * conditionLine
+}
+
+// wrappedLines counts the lines of a text that is wrapped between words, and in a word that
+// is longer than a line.
+func wrappedLines(text string, columns int) int {
+	lines := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		lines++
+		used := 0
+		for word := range strings.SplitAfterSeq(line, " ") {
+			width := textUnits(strings.TrimSuffix(word, " "))
+			if columns > 0 && used > 0 && used+width > columns {
+				lines, used = lines+1, 0
+			}
+			for columns > 0 && width > columns {
+				lines, width = lines+1, width-columns
+			}
+			used += width + 1
+		}
+	}
+	return lines
 }
 
 func (f *documentField) declare(before func()) {
@@ -287,13 +326,21 @@ func (f *documentField) declare(before func()) {
 		label = mutedInk
 	}
 	ui.Key(f.name)
-	ui.Row().Fill().PadX(8).Gap(4).Items(ui.Center).Children(func() {
-		if before != nil {
-			before()
-		}
-		ui.Text(f.name).FontSize(12).Weight(gfx.WeightMedium).Color(label).Shrink(0)
-		field := ui.TextFieldBase(&f.input, f.name, "{}").Basis(0).Grow(1).Height(24).PadX(0).FontSize(12).Mono().OnKey(f.keys).
-			DrawOver(func(d *ui.DrawContext) { f.bounds = d.Rect })
+	beside := func() ui.Box { return ui.Row().Height(conditionLine).Shrink(0).Gap(4).Items(ui.Center) }
+	ui.Row().Fill().PadX(8).PadTop(5).Gap(4).Items(ui.Start).Children(func() {
+		beside().Children(func() {
+			if before != nil {
+				before()
+			}
+			ui.Text(f.name).FontSize(12).Weight(gfx.WeightMedium).Color(label)
+		})
+		field := ui.TextArea(&f.input, f.name, "{}").Basis(0).Grow(1).Height(f.height()).Pad(0).Border(0, ui.Color{}).Radius(0).Background(ui.Color{}).
+			FontSize(12).LineHeight(conditionLine).Mono().EnterRouting(true).OnKey(f.keys).DrawOver(func(d *ui.DrawContext) {
+			if f.bounds.Width != d.Rect.Width {
+				d.Canvas.RequestFrame() // its lines wrap elsewhere now
+			}
+			f.bounds = d.Rect
+		})
 		if f.focus {
 			f.focus = false
 			ui.Canvas().RequestFocus(field.N().ID)
@@ -311,10 +358,13 @@ func (f *documentField) declare(before func()) {
 			}
 			ui.Canvas().RequestFrame()
 		}
-		if f.name == "find" {
-			f.declareHistory()
-		}
-		if !f.blank() {
+		beside().Children(func() {
+			if f.name == "find" {
+				f.declareHistory()
+			}
+			if f.blank() {
+				return
+			}
 			if smallIcon("Format JSON of "+f.name, lucide.Braces) {
 				f.format()
 			}
@@ -322,7 +372,7 @@ func (f *documentField) declare(before func()) {
 				f.set("{}")
 				f.page.apply()
 			}
-		}
+		})
 	})
 	f.declareList()
 }

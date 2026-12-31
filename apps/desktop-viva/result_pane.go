@@ -1,6 +1,8 @@
 package main
 
 import (
+	"regexp"
+
 	"github.com/vivaui/viva/ui"
 )
 
@@ -21,7 +23,8 @@ type resultPane struct {
 	tab  *queryTab
 	view paneView
 	runOutput
-	keeper keeper
+	keeper  keeper
+	options viewOptions
 	// loading is a page being read or drafts being saved.
 	loading, saving bool
 	size            int // rows on a page
@@ -49,6 +52,7 @@ type resultPane struct {
 	tight     bool    // nor for the names of the commands
 	fields    fieldDialog
 	batch     batchActions
+	lookup    cellLookup
 	archiving bool // the results go to a file
 }
 
@@ -174,18 +178,40 @@ func (p *resultPane) showAgain(index int) {
 
 // chooseView shows the rows of the result on screen, or what there is to say without.
 func (p *resultPane) chooseView() {
-	current, messages := p.current(), 0
-	for _, result := range p.results {
-		messages += len(result.result.Messages)
+	p.view = tableData
+	current := p.current()
+	if current.hasRows() || current.Error != "" {
+		return
 	}
-	if p.view = tableData; !current.hasRows() && current.Error == "" {
-		if p.view = runSummary; messages > 0 {
+	p.view = runSummary
+	if len(p.results) == 1 {
+		if current.speaks(prefs.EmptyOutput) {
+			p.view = runMessages
+		}
+		return
+	}
+	for _, result := range p.results {
+		if len(result.result.Messages) > 0 {
 			p.view = runMessages
 		}
 	}
 }
 
+// ranBlock tells code the user ran, which writes its own messages, from a statement such as
+// INSERT, which the server comments on.
+var ranBlock = regexp.MustCompile(`(?is)^(?:[\s;]|--[^\n]*\n|/\*.*?\*/)*(?:begin|declare|do|call|exec|execute)\b`)
+
+// speaks reports whether the messages of a statement without rows say more than its line
+// in the summary: defaultViewForResult of the web client.
+func (r *statementResult) speaks(preference string) bool {
+	if len(r.result.Messages) == 0 || preference == summaryOutput {
+		return false
+	}
+	return preference == messagesOutput || r.result.AffectedRows == 0 || ranBlock.MatchString(r.SQL)
+}
+
 func (p *resultPane) newResult(at target, run statementRun, alone bool) *statementResult {
+	at = run.target(at)
 	r := &statementResult{statementRun: run, at: at, alone: alone, page: resultPage{Size: p.size}}
 	r.grid.pane, r.grid.at = p, at
 	if connection := p.tab.workspace.connection(at.ConnectionID); connection != nil {
@@ -201,7 +227,8 @@ func (p *resultPane) newResult(at target, run statementRun, alone bool) *stateme
 func firstShown(runs []statementRun) int {
 	rows := -1
 	for i, run := range runs {
-		if run.Error != "" {
+		// The commands of the MongoDB shell go on after one that fails.
+		if run.Error != "" && run.Cells == nil {
 			return i
 		}
 		if rows < 0 && len(run.result.Columns) > 0 {
@@ -263,6 +290,8 @@ func (p *resultPane) declare(*queryTab) {
 	p.fields.declare(p)
 	p.batch.declareComparison()
 	p.keeper.declareName()
+	p.options.comparison.declare(p)
+	p.lookup.declare(p)
 }
 
 func (p *resultPane) declareView() {
@@ -302,6 +331,10 @@ func (p *resultPane) declareView() {
 func (p *resultPane) declareGrid(current *statementResult) {
 	ui.Stack().Basis(0).Grow(1).FillHeight().Children(func() {
 		grid := current.grid.declare().Fill()
+		if current.grid.focus {
+			current.grid.focus = false
+			current.grid.grid.RequestFocus()
+		}
 		if grid.Shortcut(ui.Primary, "delete") && current.grid.set.editable {
 			ui.After(func() { current.grid.askToDelete(current.grid.targetRows()) })
 		}

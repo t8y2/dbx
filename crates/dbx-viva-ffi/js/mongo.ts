@@ -25,14 +25,15 @@ import {
   MONGO_DOCUMENT_GRID_NULL,
   mongoDocumentDisplayText,
   mongoDocumentGridColumnTypes,
-  mongoDocumentGridDisplayText,
-  mongoDocumentGridEditorText,
   mongoDocumentGridValue,
   mongoDocumentIdForGrid,
   serializeMongoDeleteId,
   serializeMongoDocumentId,
   type MongoInputValue,
 } from "@/lib/mongo/mongoDocumentValues";
+import { shownCell, type Cell } from "./mongo-cells";
+
+export * from "./mongo-shell";
 
 type Document = Record<string, unknown>;
 
@@ -41,9 +42,6 @@ interface Documents {
   documents: Document[];
   typed: Document[] | null;
 }
-
-/** A cell with the text its editor starts with, and what it shows when that is another. */
-type Cell = null | number | boolean | string | { text: string; shown?: string; json?: boolean };
 
 /** A cell from the grid. `$null` is a BSON null, and null is no field. */
 type Input = MongoInputValue | { $null: true };
@@ -56,11 +54,7 @@ function cell(document: Document, column: string): Cell {
   if (document[column] === undefined) return "";
   const value = column === "_id" ? mongoDocumentIdForGrid(document[column]) : mongoDocumentGridValue(document[column]);
   if (column === "_id" && typeof document._id === "object") return { text: String(value), shown: mongoDocumentDisplayText(document._id), json: typeof value === "string" && value.startsWith("{") };
-  if (value === null || value === MONGO_DOCUMENT_GRID_NULL) return null;
-  const text = mongoDocumentGridEditorText(value);
-  const shown = mongoDocumentGridDisplayText(value);
-  if (text !== undefined || shown !== undefined) return { text: text ?? String(value), shown, json: text !== undefined && typeof document[column] === "object" };
-  return value as Cell;
+  return shownCell(value, document[column]);
 }
 
 export function page({ documents, typed }: Documents) {

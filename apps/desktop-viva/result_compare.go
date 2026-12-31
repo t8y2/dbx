@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,10 +14,11 @@ import (
 
 // batchActions is what can be done with several results of a script at once.
 type batchActions struct {
-	open   bool
-	search ui.Field
-	left   map[int]bool // results that are not chosen
-	of     *statementResult
+	open    bool
+	copying bool // the list of what to copy is open
+	search  ui.Field
+	left    map[int]bool // results that are not chosen
+	of      *statementResult
 	// compared are copies of the chosen results to look at side by side.
 	compared []*resultPane
 	showing  bool
@@ -62,6 +64,12 @@ func (p *resultPane) declareBatch() {
 	small := func(text string, tint gfx.Color) ui.Box {
 		return ui.Text(text).FontSize(12).FontFace(gridFace).Color(tint)
 	}
+	tick := func(on bool) {
+		mark := ui.Row().Size(14, 14).Shrink(0).Radius(3).Center().Border(1, fieldLine)
+		if on {
+			mark.Background(primaryInk).Border(1, primaryInk).Children(func() { ui.Icon(lucide.Check).Size(10, 10).Color(onPrimary) })
+		}
+	}
 	page := ui.CurrentPage()
 	ui.Popover(button, &b.open, ui.PopoverSpec{Width: 512, Align: ui.End, Padding: 1}, func() {
 		ui.Column().FillWidth().Children(func() {
@@ -71,7 +79,13 @@ func (p *resultPane) declareBatch() {
 				small(fmt.Sprintf("%d/%d selected", len(chosen), len(places)), mutedInk).Shrink(0)
 			})
 			rule()
-			ui.Row().FillWidth().Height(27).PadX(14).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.5)).Children(func() {
+			ui.Row().FillWidth().Height(27).PadX(14).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.5)).Children(func() {
+				all := len(found) > 0 && !slices.ContainsFunc(found, func(i int) bool { return b.left[i] })
+				if ui.ButtonBase("Select all").Size(14, 14).Shrink(0).Children(func() { tick(all) }).Clicked() {
+					for _, i := range found {
+						b.left[i] = all
+					}
+				}
 				small("Result set", mutedInk).FontSize(11)
 				ui.Spacer()
 				small("Loaded rows", mutedInk).FontSize(11)
@@ -84,10 +98,7 @@ func (p *resultPane) declareBatch() {
 					result := p.results[i]
 					on := !b.left[i]
 					row := ui.ButtonBase(result.title(i)).FillWidth().Height(28).PadX(14).Gap(8).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
-						mark := ui.Row().Size(14, 14).Shrink(0).Radius(3).Center().Border(1, fieldLine)
-						if on {
-							mark.Background(primaryInk).Border(1, primaryInk).Children(func() { ui.Icon(lucide.Check).Size(10, 10).Color(onPrimary) })
-						}
+						tick(on)
 						small(result.title(i), ink).Basis(0).Grow(1).Ellipsis()
 						small(grouped(len(result.result.Rows)), mutedInk).Shrink(0)
 					})
@@ -102,30 +113,33 @@ func (p *resultPane) declareBatch() {
 			ui.Key("above buttons")
 			rule()
 			ui.Row().FillWidth().PadX(12).PadY(10).Gap(6).Items(ui.Center).Children(func() {
-				if outlined(resultButton("Compare selected results", lucide.Columns3, faint(ink, len(chosen) > 1))).Disabled(len(chosen) < 2).Clicked() {
+				copies := outlined(resultButton("Copy", lucide.Copy, faint(ink, len(chosen) > 0))).Disabled(len(chosen) == 0)
+				if copies.Clicked() {
+					b.copying = !b.copying
+				}
+				ui.Menu(copies, &b.copying, func(menu *ui.MenuItems) {
+					smallMenu(menu)
+					if menu.Item("Copy queries").Icon(lucide.FileCode).Clicked() {
+						b.open = false
+						p.copyQueries(page, chosen)
+					}
+					if menu.Item("Copy as SQL").Icon(lucide.Copy).Clicked() {
+						b.open = false
+						p.copyInserts(page, chosen)
+					}
+				})
+				ui.Spacer()
+				why := ""
+				if len(chosen) < 2 {
+					why = "Select at least 2 comparable result sets to compare"
+				}
+				if outlined(resultButton("Compare selected results", lucide.Columns3, faint(ink, len(chosen) > 1))).Disabled(len(chosen) < 2).Tooltip(why).Clicked() {
 					b.open = false
 					p.compare(chosen)
 				}
-				mark := func(on bool) {
-					for _, i := range found {
-						b.left[i] = !on
-					}
-				}
-				if ui.ButtonBase("Select all").Height(28).PadX(4).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Children(func() { small("Select all", ink).Weight(gfx.WeightMedium) }).Clicked() {
-					mark(true)
-				}
-				if ui.ButtonBase("Clear").Height(28).PadX(4).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Children(func() { small("Clear", ink).Weight(gfx.WeightMedium) }).Clicked() {
-					mark(false)
-				}
-				ui.Spacer()
-				if outlined(resultButton("Copy queries", lucide.FileCode, faint(ink, len(chosen) > 0))).Disabled(len(chosen) == 0).Clicked() {
-					var queries []string
-					for _, i := range chosen {
-						queries = append(queries, strings.TrimSuffix(strings.TrimSpace(p.results[i].SQL), ";")+";")
-					}
-					_ = page.WriteClipboardText(strings.Join(queries, "\n\n"))
+				if outlined(resultButton("Export XLSX", lucide.Download, faint(ink, len(chosen) > 0))).Disabled(len(chosen) == 0).Clicked() {
 					b.open = false
-					p.say("Copied")
+					ui.After(func() { p.exportSheets(chosen) })
 				}
 			})
 		})

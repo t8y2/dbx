@@ -32,6 +32,8 @@ type dialect struct {
 	Complete         []string          `json:"complete"`  // keywords offered while typing
 	Functions        map[string]string `json:"functions"` // names and the parameters they are completed with
 
+	slashComments bool // // begins a comment, and -- does not
+
 	words    map[string]wordClass
 	builtins map[string]bool
 }
@@ -67,6 +69,11 @@ var loadVocabulary = sync.OnceValue(func() *vocabulary {
 			}
 		}
 	}
+	// The web client colors the MongoDB shell as SQL, but for the comments.
+	shell := v.Dialects[v.ByType["jdbc"]]
+	shell.slashComments = true
+	v.ByType["mongodb"] = len(v.Dialects)
+	v.Dialects = append(v.Dialects, shell)
 	return v
 })
 

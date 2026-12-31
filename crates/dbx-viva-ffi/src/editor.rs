@@ -5,6 +5,7 @@ use dbx_core::schema::{get_columns_core, list_foreign_keys_core, list_tables_cor
 use dbx_core::sql_dialect::quote_table_identifier;
 use serde::{Deserialize, Serialize};
 
+use crate::mongo_shell;
 use crate::session::{Session, Target};
 use crate::statements::{StatementRange, statement_ranges};
 
@@ -13,6 +14,9 @@ pub(crate) struct Script {
     #[serde(flatten)]
     target: Target,
     sql: String,
+    /// It is SQL, also for a server with a language of its own.
+    #[serde(default)]
+    plain: bool,
 }
 
 #[derive(Deserialize)]
@@ -157,7 +161,11 @@ pub(crate) fn applied_name(database_type: DatabaseType, name: &str) -> String {
 
 impl Session {
     pub(crate) fn statements(&self, script: Script) -> Result<Vec<StatementRange>, String> {
-        Ok(statement_ranges(&script.sql, self.database_type(&script.target.connection_id)?))
+        let database_type = self.database_type(&script.target.connection_id)?;
+        if database_type == DatabaseType::MongoDb && !script.plain {
+            return mongo_shell::ranges(&script.sql);
+        }
+        Ok(statement_ranges(&script.sql, database_type))
     }
 
     /// The tables and views of a schema.

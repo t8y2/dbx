@@ -14,12 +14,15 @@ type statement struct {
 	Delimited int `json:"delimited"`
 }
 
-func (core *coreSession) statements(at target, sql string) ([]statement, error) {
+// statements finds the statements of a text. plain is SQL for a server with a language of
+// its own.
+func (core *coreSession) statements(at target, sql string, plain bool) ([]statement, error) {
 	var statements []statement
 	err := core.call("editor.statements", struct {
 		target
-		SQL string `json:"sql"`
-	}{at, sql}, &statements)
+		SQL   string `json:"sql"`
+		Plain bool   `json:"plain,omitempty"`
+	}{at, sql, plain}, &statements)
 	return statements, err
 }
 
@@ -45,17 +48,17 @@ func (s *script) update(tab *queryTab, sql string) {
 		s.read(tab, sql)
 		return
 	}
-	w, at := tab.workspace, tab.at
+	w, at, plain := tab.workspace, tab.at, tab.mongo.sql
 	s.reading, s.statements, s.text = true, nil, ""
 	w.background.run(func() func() {
-		statements, _ := w.core.statements(at, sql)
+		statements, _ := w.core.statements(at, sql, plain)
 		return func() { s.reading, s.text, s.source, s.statements = false, sql, at, statements }
 	})
 }
 
 func (s *script) read(tab *queryTab, sql string) {
 	s.text, s.source = sql, tab.at
-	s.statements, _ = tab.workspace.core.statements(tab.at, sql)
+	s.statements, _ = tab.workspace.core.statements(tab.at, sql, tab.mongo.sql)
 }
 
 // at is the statement the caret is in, or none on a blank line and in a comment
@@ -65,7 +68,7 @@ func (s *script) at(caret int) (statement, bool) {
 	lineStart := strings.LastIndexByte(s.text[:caret], '\n') + 1
 	line := s.text[lineStart:lineEnd(s.text, caret)]
 	code := strings.TrimSpace(line)
-	if code == "" || strings.HasPrefix(code, "--") {
+	if code == "" || strings.HasPrefix(code, "--") || strings.HasPrefix(code, "//") {
 		return statement{}, false
 	}
 	for i, found := range s.statements {
@@ -151,7 +154,7 @@ func (e *sqlEditor) run(sql string, start int) {
 	e.focus = true
 	e.closeCompletion()
 	script, at := e.text(), e.tab.at
-	e.parameters.ask(e.tab, at, sql, script[:start+len(sql)], func(filled string) {
+	run := func(filled string) {
 		e.safety.ask(e.tab, at, filled, func() {
 			e.outcome = outcome{script: script, sql: filled, start: start, at: -1}
 			if filled != sql {
@@ -159,7 +162,15 @@ func (e *sqlEditor) run(sql string, start int) {
 			}
 			e.tab.run(at, filled, false)
 		})
-	})
+	}
+	switch {
+	case e.shell():
+		run(sql) // which has no parameters
+	case e.tab.speaksMongo():
+		e.translate(sql, run)
+	default:
+		e.parameters.ask(e.tab, at, sql, script[:start+len(sql)], run)
+	}
 }
 
 // moveStatement puts the caret at the start of the statement after or before the one

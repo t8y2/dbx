@@ -2971,9 +2971,15 @@ pub fn parse_command_argv_strings(command_text: &str) -> Result<Vec<String>, Str
 }
 
 pub fn classify_command(command: &str) -> RedisCommandSafety {
+    classify_command_with_args(command, &[])
+}
+
+fn classify_command_with_args(command: &str, args: &[Vec<u8>]) -> RedisCommandSafety {
     // Read access is an explicit allowlist. Commands added by a newer Redis
     // version, module, or proxy remain high-risk until DBX reviews them.
     match command.to_ascii_uppercase().as_str() {
+        // 只允许默认采样的单键查询，不能放开整个 MEMORY 命令族或接受 SAMPLES 0 全量遍历。
+        "MEMORY" if matches!(args, [usage, _] if usage.eq_ignore_ascii_case(b"USAGE")) => RedisCommandSafety::Allowed,
         "BITCOUNT"
         | "BITFIELD_RO"
         | "BITPOS"
@@ -3357,7 +3363,7 @@ where
             "MONITOR requires a dedicated streaming connection; run MONITOR alone in the query editor".to_string()
         );
     }
-    let safety = classify_command(&command);
+    let safety = classify_command_with_args(&command, &argv[1..]);
     if !skip_safety_check && safety == RedisCommandSafety::Blocked {
         return Err(format!("Redis command is blocked for safety: {command}"));
     }

@@ -45,6 +45,10 @@ export function databaseTypeToDialectKind(dbType: DatabaseType): string {
   return DIALECT_KIND_MAP[dbType] ?? "unsupported";
 }
 
+export function canRefreshSchemaSyncDatabaseName(target: DatabaseType, state: { dirty: boolean; confirming: boolean; busy: boolean }): boolean {
+  return databaseTypeToDialectKind(target) === "mysql" && !state.dirty && !state.confirming && !state.busy;
+}
+
 /** The connection fields the JDBC product inference reads. */
 export type SchemaDiffDialectConnection = Partial<Pick<ConnectionConfig, "db_type" | "driver_profile" | "driver_label" | "connection_string" | "url_params" | "jdbc_driver_class" | "jdbc_driver_paths" | "database_info" | "external_config" | "username">>;
 
@@ -271,6 +275,7 @@ export interface SchemaDiffPreparationOptions {
   compatibilityThreshold?: number;
   fieldMappings?: FieldMappingEntry[];
   tableMappings?: SchemaDiffTableMapping[];
+  targetServerVersion?: string;
 }
 
 export interface RenameCandidate {
@@ -363,6 +368,7 @@ export interface SchemaDiffPreparation {
   renameCandidates?: RenameCandidate[];
   rollbackGraph?: unknown;
   compatibilityWarnings?: CompatibilityWarning[];
+  versionCompatibilityWarnings?: CompatibilityWarning[];
   permissionDiffs?: PermissionDiff[];
   permissionSyncSql?: string;
   dependencyGraph?: DependencyGraph;
@@ -375,11 +381,13 @@ export interface SchemaSyncSqlPlan {
   missingRollbackObjects: MissingRollbackObject[];
   forwardCompleteness?: RollbackCompleteness;
   generationIssues?: Array<{ direction: "forward" | "rollback"; kind: string; name: string; table?: string; reason: string }>;
+  versionCompatibilityWarnings?: CompatibilityWarning[];
 }
 
 export interface GenerateSchemaSyncPlanOptions {
   databaseType: DatabaseType;
   compareCharset?: boolean;
+  targetServerVersion?: string;
   targetSchema?: string;
   cascadeDelete?: boolean;
   sourceDialect?: string;
@@ -398,6 +406,8 @@ export interface GenerateSchemaSyncPlanOptions {
     target?: { connectionId: string; database: string; schema: string };
     tableMappings?: SchemaDiffTableMapping[];
   };
+  /** Honor "Include database name in generated SQL" for MySQL-like deploy scripts. */
+  includeDatabaseName?: boolean;
 }
 
 const MYSQL_LIKE_SCHEMA_DIFF_TARGET_TYPES = new Set<DatabaseType>(["mysql", "doris", "starrocks", "goldendb", "sundb", "databend", "gbase"]);
@@ -1356,6 +1366,21 @@ export function schemaDiffReviewAlert(destructiveStatementCount: number, compati
   if (destructiveStatementCount > 0) return "destructive";
   if (compatibilityWarningCount > 0) return "compatibility";
   return null;
+}
+
+export function mergeSchemaDiffCompatibilityWarnings(...groups: ReadonlyArray<readonly CompatibilityWarning[] | undefined>): CompatibilityWarning[] {
+  const merged: CompatibilityWarning[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    if (!group) continue;
+    for (const warning of group) {
+      const key = `${warning.table}\u0000${warning.column}\u0000${warning.sourceType}\u0000${warning.targetType}\u0000${warning.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(warning);
+    }
+  }
+  return merged;
 }
 
 export function groupDiffObjects(objects: SchemaDiffObject[]): OperationGroup[] {

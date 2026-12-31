@@ -243,6 +243,7 @@ function canOpenTreeNodeSource(type: TreeNodeType, dbType?: DatabaseType): boole
 
 export function treeNodeRowAction(type: TreeNodeType, canExpand: boolean, activation: SidebarActivation = "single", dbType?: DatabaseType, browseObjectsOnDatabaseActivation = false, canOpenObjectBrowser = false, autoExpandOnDatabaseActivation = true): TreeNodeRowAction {
   if (!shouldActivateTreeNodeOnSingleClick(type, activation)) return "none";
+  if (type === "connection" && dbType === "mqtt") return "toggle";
   if (canOpenObjectBrowser && shouldBrowseObjectsOnDatabaseActivation(type, browseObjectsOnDatabaseActivation)) {
     return canExpand && autoExpandOnDatabaseActivation ? "open-object-browser-and-expand" : "open-object-browser";
   }
@@ -287,11 +288,12 @@ export function treeNodeRowDoubleClickAction(
   // 连接节点不再由双击打开数据库浏览器：该入口改由行内按钮/行尾 Enter 触发，
   // 双击只保留通用的展开/折叠行为。
   if (type === "column" && dbType === "mongodb") return activation === "double" ? "open-mongo-field" : "none";
-  // Field and index rows have an explicit double-click action regardless of
+  // Field, index and constraint rows have an explicit double-click action regardless of
   // the sidebar activation preference. Single-click field navigation remains
   // responsible for locating a column in the data grid.
-  if (type === "column" || type === "index") return "open-structure-editor";
+  if (type === "column" || type === "index" || type === "constraint") return "open-structure-editor";
   if (activation === "double") {
+    if (type === "connection" && dbType === "mqtt") return "toggle";
     if (canOpenObjectBrowser && shouldBrowseObjectsOnDatabaseActivation(type, browseObjectsOnDatabaseActivation)) {
       return canExpand && autoExpandOnDatabaseActivation ? "open-object-browser-and-expand" : "open-object-browser";
     }
@@ -317,6 +319,11 @@ export function copyNameForTreeNode(node: TreeNode): string {
   if (tableChildGroupNodeTypes.has(node.type) && node.tableName) return node.tableName;
   if (databaseChildGroupNodeTypes.has(node.type)) return node.schema || node.database || node.label;
   if (node.type === "column") {
+    if (node.meta && "name" in node.meta) return node.meta.name;
+    return node.label.replace(/\s+\(.+\)$/, "");
+  }
+  if (node.type === "partition" || node.type === "subpartition") {
+    if (node.objectName) return node.objectName;
     if (node.meta && "name" in node.meta) return node.meta.name;
     return node.label.replace(/\s+\(.+\)$/, "");
   }

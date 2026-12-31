@@ -38,6 +38,21 @@ describe("Transwarp driver installation", () => {
   });
 });
 
+describe("etcd driver installation", () => {
+  it("focuses the separate etcd2 driver when only v3 is installed", () => {
+    expect(agentDriverInstallKey("etcd", "etcd-v2")).toBe("etcd2");
+    expect(showAgentDriverInstallHint("etcd", [{ db_type: "etcd", installed: true }], "etcd-v2")).toBe(true);
+    expect(showAgentDriverInstallHint("etcd", [{ db_type: "etcd2", installed: true }], "etcd-v2")).toBe(false);
+    expect(driverStoreFocusForInstallError("etcd2 driver is not installed. Please install it from the Driver Manager.", "etcd", "etcd-v2")).toEqual({ target: "driver", driver: "etcd2" });
+  });
+
+  it("keeps v3 and legacy connections on the default etcd driver", () => {
+    for (const profile of [undefined, "etcd"]) {
+      expect(agentDriverInstallKey("etcd", profile)).toBe("etcd");
+    }
+  });
+});
+
 describe("NebulaGraph driver installation", () => {
   it("routes the v3 profile and legacy connections to the same Agent package", () => {
     for (const profile of [undefined, "nebula", "nebula-v3"]) {
@@ -58,6 +73,15 @@ describe("Oracle driver installation", () => {
     for (const profile of [undefined, "oracle"]) {
       expect(agentDriverInstallKey("oracle", profile)).toBe("oracle");
       expect(showAgentDriverInstallHint("oracle", [{ db_type: "oracle", installed: true }], profile)).toBe(false);
+    }
+  });
+});
+
+describe("GoldenDB driver installation", () => {
+  it("routes both bundled and custom JAR profiles to the goldendb agent", () => {
+    for (const profile of [undefined, "goldendb", "goldendb-custom"]) {
+      expect(agentDriverInstallKey("goldendb", profile)).toBe("goldendb");
+      expect(showAgentDriverInstallHint("goldendb", [{ db_type: "goldendb", installed: true }], profile)).toBe(false);
     }
   });
 });

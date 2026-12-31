@@ -2,10 +2,11 @@
 import { computed, ref, shallowRef, nextTick, watch, onMounted, onBeforeUnmount, toRaw } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
-import { RefreshCw, Trash2, Plus, Save, ChevronDown, ChevronLeft, ChevronRight, Table2, Braces, X, Search, Wrench, Filter, ArrowUpDown, Columns3, Columns3Cog, SquareDashed, Minus, Rows3, AlignLeft, AlignRight, EyeOff, Palette, Copy } from "@lucide/vue";
+import { RefreshCw, Trash2, Plus, Save, ChevronDown, ChevronLeft, ChevronRight, Database, Table2, Braces, X, Search, Wrench, Filter, ArrowUpDown, Columns3, Columns3Cog, SquareDashed, Minus, Rows3, AlignLeft, AlignRight, EyeOff, Palette, Copy, Bookmark } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
@@ -27,14 +28,17 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 import * as api from "@/lib/backend/api";
+import { appendDebugLog } from "@/lib/backend/debugLog";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { databaseDisplayNameForTab } from "@/lib/tabs/tabPresentation";
+import { splitInsertJsonDocumentTexts, type DataGridJsonDocumentEditor } from "@/lib/dataGrid/insertJsonDocument";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { documentQueryMenuPosition } from "@/lib/mongo/documentQueryMenu";
 import type { DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
-import { clampSearchSplitWidth } from "@/lib/dataGrid/dataGridSearchSplit";
+import { clampDocumentQueryManualHeight, clampDocumentQuerySplitWidth, resolveDocumentQueryInputHeight } from "@/lib/document/documentQueryBarLayout";
 import { documentViewerFontStyle } from "@/lib/document/documentViewerFontStyle";
 import { ELASTICSEARCH_DEFAULT_MAX_RESULT_WINDOW, clampDocumentPage, resetElasticsearchDocumentTotals, resolveElasticsearchDocumentTotals } from "@/lib/document/elasticsearchDocumentTotals";
 import { canGoNextDocumentPage, isSameDocumentQueryTotalCountRequest, resolveDocumentQueryTotals, type DocumentQueryTotalCountRequest } from "@/lib/document/documentQueryTotals";
@@ -64,6 +68,7 @@ import {
   elasticsearchStructuredFilter,
   formatDocumentQueryInput,
   searchElasticsearchFieldPathTree,
+  walkDocumentFieldPaths,
   type DocumentFieldPathNode,
   type DocumentFilterMode,
   type DocumentFilterRule,
@@ -121,11 +126,13 @@ import { handleMongoQueryInputBrackets } from "@/lib/mongo/mongoQueryInputBracke
 import type { GridNewRowMeta } from "@/lib/dataGrid/gridNewRowPlacement";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { documentDataGridColumnLayoutScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import type { SerializedDataGridLocalColumnFilters } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
+import { restoreDataGridLocalColumnFilters, rowMatchesDataGridLocalColumnFilters, type SerializedDataGridLocalColumnFilters } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { documentGridColumnVisibilityScopeKey, migrateDocumentGridColumnVisibilityToLayout } from "@/lib/document/documentGridColumnVisibilityStorage";
 import { matchesElasticsearchIndexPattern, subscribeElasticsearchIndexCleared, type ElasticsearchIndexClearedDetail } from "@/lib/sidebar/elasticsearchIndexActions";
 import { TABLE_FONT_SIZE_MAX, TABLE_FONT_SIZE_MIN, useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
+import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { formatMongoPageJson, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DocumentQueryCompletionMenu from "./DocumentQueryCompletionMenu.vue";
 import JsonEditNode from "./JsonEditNode.vue";
@@ -140,6 +147,9 @@ const { t } = useI18n();
 const { toast } = useToast();
 const settingsStore = useSettingsStore();
 const connectionStore = useConnectionStore();
+// Breadcrumb (connection / database > collection), matching the SQL data tab header.
+const breadcrumbConnectionName = computed(() => connectionStore.getConfig(props.connectionId)?.name?.trim() ?? "");
+const breadcrumbDatabaseName = computed(() => (props.database ? databaseDisplayNameForTab(props.connectionId, props.database, t) : ""));
 
 const props = defineProps<{
   connectionId: string;
@@ -152,8 +162,10 @@ const props = defineProps<{
   stateKey?: string;
 }>();
 
+const emit = defineEmits<{ "dismiss-column-reveal": [requestId: number] }>();
+
 type JsonRecord = Record<string, unknown>;
-type ViewMode = "document" | "table";
+type ViewMode = "document" | "table" | "json";
 const DYNAMODB_DEFAULT_EXPORT_ROW_LIMIT = 10_000;
 
 // This component is keyed by tab in ContentArea and unmounted on every tab
@@ -166,7 +178,32 @@ const restoredDocumentBrowserState = props.stateKey ? restoreDocumentBrowserStat
 const skipBasedDocumentStore = ["mongodb", "meilisearch", "solr"].includes(documentStoreProviderFor(props.databaseType).kind);
 const restoresSkipBasedPage = !!restoredDocumentBrowserState && !settingsStore.editorSettings.infiniteScroll && skipBasedDocumentStore;
 
+type CollectionQueryDefaults = { filter?: string; sort?: string; pageSize: number };
+const collectionQueryDefaultsKey = computed(() => {
+  if (documentStoreProviderFor(props.databaseType).kind !== "mongodb" || !props.connectionId || !props.collection) return undefined;
+  return `dbx-mongo-query-defaults:${JSON.stringify([props.connectionId, props.database, props.collection])}`;
+});
+
+function readCollectionQueryDefaults(key: string | undefined): CollectionQueryDefaults | undefined {
+  if (!key) return undefined;
+  const raw = safeLocalStorageGet(key);
+  if (!raw) return undefined;
+  try {
+    const saved = JSON.parse(raw) as Partial<CollectionQueryDefaults> | null;
+    if (typeof saved?.pageSize !== "number" || !Number.isSafeInteger(saved.pageSize) || saved.pageSize <= 0) return undefined;
+    const filter = typeof saved.filter === "string" ? currentDocumentFilterJson(saved.filter, null, "mongodb") : undefined;
+    const sort = typeof saved.sort === "string" ? currentDocumentSortJson(saved.sort) : undefined;
+    return { filter, sort, pageSize: normalizeResultPageSize(saved.pageSize) };
+  } catch {
+    return undefined;
+  }
+}
+
+const collectionQueryDefaults = ref(readCollectionQueryDefaults(collectionQueryDefaultsKey.value));
+const initialCollectionQueryDefaults = restoredDocumentBrowserState ? undefined : collectionQueryDefaults.value;
+
 const documents = ref<JsonRecord[]>([]);
+const pageSourceIndexes = shallowRef<number[]>();
 const copyDocuments = ref<JsonRecord[]>([]);
 const gridRows = shallowRef<QueryResult["rows"]>([]);
 // Set only when the most recent load() appended a continuation segment onto
@@ -191,7 +228,7 @@ const documentLoadExecutionId = ref("");
 const documentLoadCancelling = ref(false);
 const documentLoadingElapsedSeconds = ref("0.0");
 const page = ref(restoresSkipBasedPage ? Math.max(0, Math.trunc(restoredDocumentBrowserState!.page)) : 0);
-const pageSize = ref(normalizeResultPageSize(settingsStore.editorSettings.tableOpenPageSize));
+const pageSize = ref(normalizeResultPageSize(restoredDocumentBrowserState?.pageSize ?? initialCollectionQueryDefaults?.pageSize ?? settingsStore.editorSettings.tableOpenPageSize));
 const selectedIdx = ref<number | null>(null);
 const editJson = ref("");
 const isEditing = ref(false);
@@ -206,16 +243,54 @@ const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridR
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 const numericColumnRightAlign = computed(() => settingsStore.editorSettings.numericColumnRightAlign ?? true);
 const colorizeDataGridCellTypes = computed(() => settingsStore.editorSettings.colorizeDataGridCellTypes);
+// The existing document/table preference is shared with non-MongoDB stores.
+const jsonViewKey = computed(() => (props.databaseType === "mongodb" ? `dbx-mongo-json-view:${JSON.stringify([props.connectionId, props.database, props.collection])}` : undefined));
+const showPageJson = ref(false);
+watch(
+  jsonViewKey,
+  (key) => {
+    showPageJson.value = !!key && safeLocalStorageGet(key) === "json";
+  },
+  { immediate: true },
+);
+const showTableForColumnReveal = ref(false);
+
+function finishColumnReveal(requestId: number, outcome: "handled" | "dismissed") {
+  appendDebugLog("debug", "[DBX][mongo-column-reveal:finish]", { requestId, outcome });
+  emit("dismiss-column-reveal", requestId);
+}
+
 const viewMode = computed<ViewMode>({
-  get: () => settingsStore.editorSettings.mongoViewMode,
-  set: (value) => settingsStore.updateEditorSettings({ mongoViewMode: value }),
+  get: () => (showTableForColumnReveal.value ? "table" : showPageJson.value ? "json" : settingsStore.editorSettings.mongoViewMode),
+  set: (value) => {
+    showTableForColumnReveal.value = false;
+    if (value !== "table" && props.revealColumnRequest) {
+      finishColumnReveal(props.revealColumnRequest.id, "dismissed");
+    }
+    if (jsonViewKey.value) {
+      showPageJson.value = value === "json";
+      if (showPageJson.value) safeLocalStorageSet(jsonViewKey.value, "json");
+      else safeLocalStorageRemove(jsonViewKey.value);
+    }
+    if (value !== "json") settingsStore.updateEditorSettings({ mongoViewMode: value });
+  },
 });
-const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? "");
+watch(
+  () => props.revealColumnRequest?.id,
+  (id) => {
+    if (id === undefined || documentStoreProviderFor(props.databaseType).kind !== "mongodb") return;
+    const switchToTable = viewMode.value === "document";
+    if (switchToTable) showTableForColumnReveal.value = true;
+    appendDebugLog("debug", "[DBX][mongo-column-reveal:start]", { requestId: id, switchToTable });
+  },
+  { immediate: true },
+);
+const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? initialCollectionQueryDefaults?.filter ?? "");
 const filterEnabled = ref(restoredDocumentBrowserState?.filterEnabled ?? true);
 const mongoFilterHistory = ref<string[]>([]);
 const elasticsearchTextSearch = ref(restoredDocumentBrowserState?.elasticsearchTextSearch ?? "");
 const elasticsearchTextInput = ref(elasticsearchTextSearch.value);
-const sortInput = ref(restoredDocumentBrowserState?.sortInput ?? "");
+const sortInput = ref(restoredDocumentBrowserState?.sortInput ?? initialCollectionQueryDefaults?.sort ?? "");
 const localColumnFilters = ref<SerializedDataGridLocalColumnFilters>(restoredDocumentBrowserState?.localColumnFilters ?? {});
 const localColumnFilterColumns = ref<string[] | undefined>(restoredDocumentBrowserState?.localColumnFilterColumns);
 const filterInputRef = ref<HTMLTextAreaElement>();
@@ -263,6 +338,10 @@ const tableFindPaneWidth = ref<number | null>(null);
 const isResizingTableSearchSplit = ref(false);
 let tableSearchSplitStartX = 0;
 let tableSearchSplitStartWidth = 0;
+const documentQueryBarManualHeight = ref<number | null>(null);
+const isResizingDocumentQueryBarHeight = ref(false);
+let documentQueryBarHeightStartY = 0;
+let documentQueryBarHeightStartPx = 0;
 let elasticsearchCountKey: string | null = null;
 let elasticsearchExactTotal: number | undefined;
 let elasticsearchPaginationLowerBound: number | undefined;
@@ -272,6 +351,32 @@ type LoadedDocumentQueryTotalCountRequest = DocumentQueryTotalCountRequest & { s
 let loadedDocumentQueryTotalCountRequest: LoadedDocumentQueryTotalCountRequest | undefined;
 let documentRequestGeneration = 0;
 const documentStoreProvider = computed(() => documentStoreProviderFor(props.databaseType));
+
+// MongoDB's find/sort inputs start from `{}` so the empty state reads as a
+// query you fill in rather than a blank bar.
+const EMPTY_DOCUMENT_QUERY = "{}";
+const usesDefaultDocumentQuery = computed(() => documentStoreProvider.value.kind === "mongodb");
+function isBlankDocumentQuery(text: string): boolean {
+  return text.replace(/\s/g, "") === "" || text.replace(/\s/g, "") === EMPTY_DOCUMENT_QUERY;
+}
+function restoreDefaultDocumentQuery(target: DocumentQueryCompletionTarget) {
+  if (!usesDefaultDocumentQuery.value) return;
+  const input = target === "filter" ? filterInput : sortInput;
+  if (!input.value.trim()) input.value = EMPTY_DOCUMENT_QUERY;
+}
+function clearDocumentQueryInput(target: DocumentQueryCompletionTarget) {
+  const next = usesDefaultDocumentQuery.value ? EMPTY_DOCUMENT_QUERY : "";
+  if (target === "filter") filterInput.value = next;
+  else sortInput.value = next;
+  applyFilter();
+}
+// Focusing an empty `{}` puts the caret between the braces, ready to type.
+function onDocumentQueryFocus(event: FocusEvent) {
+  const el = event.target as HTMLTextAreaElement;
+  if (el.value === EMPTY_DOCUMENT_QUERY) requestAnimationFrame(() => el.setSelectionRange(1, 1));
+}
+restoreDefaultDocumentQuery("filter");
+restoreDefaultDocumentQuery("sort");
 const documentColumnLayoutScopeKey = computed(() =>
   documentDataGridColumnLayoutScopeKey({
     databaseType: props.databaseType ?? "mongodb",
@@ -315,8 +420,12 @@ const documentRequestLimit = computed(() => {
 });
 
 const tableFindPaneStyle = computed(() => {
-  if (tableFindPaneWidth.value == null) return {};
+  if (tableFindPaneWidth.value == null) return { flex: "65 1 0%" };
   return { flex: `0 0 ${tableFindPaneWidth.value}px` };
+});
+const tableSortPaneStyle = computed(() => {
+  if (tableFindPaneWidth.value == null) return { flex: "35 1 0%" };
+  return { flex: "1 1 0%" };
 });
 const documentFontStyle = computed(() => documentViewerFontStyle(settingsStore.editorSettings));
 const documentStoreLabels = computed(() => ({
@@ -381,6 +490,37 @@ const documentLocalColumnFilterRestoreKey = computed(() => documentLocalColumnFi
 
 let loadedDocumentDataSignature: string | undefined;
 
+const canSaveCollectionQueryDefaults = computed(() => {
+  if (!collectionQueryDefaultsKey.value || loading.value || error.value) return false;
+  const signature = documentDataSignature();
+  return !!signature && signature === loadedDocumentDataSignature;
+});
+
+function refreshCollectionQueryDefaults() {
+  collectionQueryDefaults.value = readCollectionQueryDefaults(collectionQueryDefaultsKey.value);
+}
+
+function saveCurrentCollectionQueryDefaults() {
+  const key = collectionQueryDefaultsKey.value;
+  if (!key || !canSaveCollectionQueryDefaults.value) return;
+  const defaults = { filter: currentDocumentFilter(), sort: currentDocumentSortJson(sortInput.value), pageSize: pageSize.value };
+  if (!safeLocalStorageSet(key, JSON.stringify(defaults))) {
+    toast(t("grid.collectionQueryDefaultsSaveFailed"));
+    return;
+  }
+  collectionQueryDefaults.value = defaults;
+  appendDebugLog("debug", "[DBX][mongo-collection-defaults:saved]", { filter: !!defaults.filter, sort: !!defaults.sort, pageSize: defaults.pageSize });
+}
+
+function clearSavedCollectionQueryDefaults() {
+  const key = collectionQueryDefaultsKey.value;
+  if (!key) return;
+  safeLocalStorageRemove(key);
+  refreshCollectionQueryDefaults();
+}
+
+watch(collectionQueryDefaultsKey, refreshCollectionQueryDefaults);
+
 function captureDocumentBrowserData(): DocumentBrowserDataSnapshot | undefined {
   // Cursor stores (DynamoDB/Elasticsearch) drop their cursor stacks on unmount
   // and cannot resume a page without them, so they keep restarting at page 0.
@@ -396,6 +536,7 @@ function captureDocumentBrowserData(): DocumentBrowserDataSnapshot | undefined {
     documents: toRaw(documents.value),
     copyDocuments: toRaw(copyDocuments.value),
     copyDocumentsAvailable: mongoCopyDocumentsAvailable.value,
+    pageSourceIndexes: showPageJson.value ? pageSourceIndexes.value : undefined,
     gridColumns: toRaw(lastGridColumns.value),
     gridColumnTypes: toRaw(lastGridColumnTypes.value),
     total: total.value,
@@ -415,6 +556,7 @@ function persistDocumentBrowserState(options: { includeData?: boolean } = {}) {
     appliedDocumentFilter: appliedDocumentFilter.value,
     documentFilterRules: documentFilterRules.value,
     page: page.value,
+    ...(collectionQueryDefaultsKey.value ? { pageSize: pageSize.value } : {}),
     localColumnFilters: localColumnFilters.value,
     localColumnFilterColumns: localColumnFilterColumns.value,
     // Any condition change drops the payload; only the unmount capture stores
@@ -460,6 +602,7 @@ if (restoredDocumentData) {
   lastGridColumns.value = restoredDocumentData.gridColumns;
   lastGridColumnTypes.value = restoredDocumentData.gridColumnTypes;
   commitLoadedDocuments(restoredDocumentData.documents, restoredDocumentData.copyDocuments, restoredDocumentData.copyDocumentsAvailable, false, documentStoreProvider.value.kind);
+  pageSourceIndexes.value = restoredDocumentData.pageSourceIndexes;
   total.value = restoredDocumentData.total;
   totalIsExact.value = restoredDocumentData.totalIsExact;
   paginationTotal.value = restoredDocumentData.paginationTotal;
@@ -556,6 +699,29 @@ const documentViewerText = computed(() => {
   const document = copyDocuments.value[selectedIdx.value];
   return document ? formatMongoShellLiteral(document, { pretty: true }) : editJson.value;
 });
+// Capture local sorting and filtering before the table unmounts. A new page
+// has different source indexes, so reapply its column filters by name instead.
+function openPageJson() {
+  if (viewMode.value === "table") pageSourceIndexes.value = dataGridRef.value?.visibleSourceIndexes();
+  viewMode.value = "json";
+}
+
+function* pageJsonDocuments() {
+  const source = toRaw(copyDocuments.value);
+  const { columns, rows } = gridResult.value;
+  const filters = restoreDataGridLocalColumnFilters(localColumnFilters.value, columns.length, columns, localColumnFilterColumns.value);
+  const hasFilters = Object.keys(filters).length > 0;
+  for (const index of pageSourceIndexes.value ?? source.keys()) {
+    if (!pageSourceIndexes.value && hasFilters && !rowMatchesDataGridLocalColumnFilters(rows[index], filters)) continue;
+    yield mongoCopyDocumentsAvailable.value ? source[index] : mongoDocumentRelaxedExtendedJson(source[index]);
+  }
+}
+
+const pageJsonPreview = computed(() => {
+  if (viewMode.value !== "json" || loading.value || error.value) return "";
+  return formatMongoPageJson(pageJsonDocuments(), MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH + 1);
+});
+const pageJsonTruncated = computed(() => pageJsonPreview.value.length > MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH);
 const selectedDocumentIdLabel = computed(() => {
   if (isNew.value) return "New";
   return formatDocumentStoreIdLabel(selectedDoc.value?._id, documentStoreProvider.value.kind);
@@ -635,6 +801,7 @@ function commitLoadedDocuments(nextDocuments: JsonRecord[], nextCopyDocuments: J
   const nextColumns = combinedDocuments.length > 0 || !hasEstablishedColumns ? documentGridColumns(combinedDocuments) : lastGridColumns.value;
   const canAppendGridRows = append && gridRows.value.length === previousDocumentCount && sameGridColumns(lastGridColumns.value, nextColumns);
 
+  pageSourceIndexes.value = undefined;
   documents.value = combinedDocuments;
   copyDocuments.value = append ? [...copyDocuments.value, ...nextCopyDocuments] : nextCopyDocuments;
   mongoCopyDocumentsAvailable.value = append ? mongoCopyDocumentsAvailable.value && hasTypePreservingCopyDocuments : hasTypePreservingCopyDocuments;
@@ -1028,12 +1195,11 @@ function handleDocumentFilterValueKeydown(event: KeyboardEvent, ruleId: string) 
 
 function visibleDocumentFilterFieldRows(nodes: readonly DocumentFieldPathNode[], depth = 0): DocumentFilterFieldTreeRow[] {
   const rows: DocumentFilterFieldTreeRow[] = [];
-  for (const node of nodes) {
-    rows.push({ ...node, depth });
-    if (node.children.length > 0 && expandedDocumentFilterFieldPaths.value.has(node.path)) {
-      rows.push(...visibleDocumentFilterFieldRows(node.children, depth + 1));
-    }
-  }
+  walkDocumentFieldPaths(
+    nodes,
+    (node, relativeDepth) => rows.push({ ...node, depth: depth + relativeDepth }),
+    (node) => expandedDocumentFilterFieldPaths.value.has(node.path),
+  );
   return rows;
 }
 
@@ -1198,8 +1364,15 @@ function selectDynamoDbIndex(value: unknown) {
 
 function resizeDocumentQueryInput(el: HTMLTextAreaElement | undefined) {
   if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${Math.min(Math.max(el.scrollHeight, 20), 120)}px`;
+  if (documentQueryBarManualHeight.value !== null) {
+    el.style.height = `${clampDocumentQueryManualHeight(documentQueryBarManualHeight.value)}px`;
+  } else {
+    el.style.height = "auto";
+    el.style.height = `${resolveDocumentQueryInputHeight(el.scrollHeight, null)}px`;
+  }
+  // A one-line box has no room for scrollbars: with "always show scroll bars"
+  // on macOS they covered the whole input. Only scroll when the text overflows.
+  el.style.overflowY = el.scrollHeight > el.clientHeight ? "auto" : "hidden";
 }
 
 function resizeDocumentQueryInputs() {
@@ -1504,6 +1677,7 @@ function onDocumentQueryInput(event: Event, target: DocumentQueryCompletionTarge
  */
 function onDocumentQueryBlur(target: DocumentQueryCompletionTarget) {
   if (documentQueryCompletionTarget.value === null || documentQueryCompletionTarget.value === target) dismissDocumentQueryCompletions();
+  restoreDefaultDocumentQuery(target);
 }
 
 /**
@@ -1578,7 +1752,7 @@ const documentQueryPreview = computed(() => {
   return documentStoreProvider.value.queryPreview({
     collection: props.collection,
     filterJson: filter,
-    sortJson: sortInput.value.trim(),
+    sortJson: isBlankDocumentQuery(sortInput.value) ? "" : sortInput.value.trim(),
     skip: documentStoreProvider.value.kind === "elasticsearch" ? 0 : page.value * pageSize.value,
     limit: documentRequestLimit.value,
   });
@@ -1683,10 +1857,11 @@ function documentRoutingFromGridRow(row: MongoInputValue[] | undefined, columns:
 }
 
 function documentStoreWriteApis(documentType?: string) {
+  const { connectionId, database, collection } = props;
   return {
-    insert: (docJson: string, routing?: string) => api.documentInsertDocument(props.connectionId, props.database, props.collection, docJson, routing),
-    update: (id: string, docJson: string, routing?: string) => api.documentUpdateDocument(props.connectionId, props.database, props.collection, id, docJson, routing),
-    delete: (id: string, routing?: string) => api.documentDeleteDocument(props.connectionId, props.database, props.collection, id, routing, documentType),
+    insert: (docJson: string, routing?: string) => api.documentInsertDocument(connectionId, database, collection, docJson, routing),
+    update: (id: string, docJson: string, routing?: string) => api.documentUpdateDocument(connectionId, database, collection, id, docJson, routing),
+    delete: (id: string, routing?: string) => api.documentDeleteDocument(connectionId, database, collection, id, routing, documentType),
   };
 }
 
@@ -2540,6 +2715,17 @@ function selectDoc(idx: number) {
   error.value = "";
 }
 
+function openDocumentView() {
+  if (viewMode.value === "table" && documentStoreProvider.value.kind === "mongodb") {
+    const index = dataGridRef.value?.selectedStoredRowIndex();
+    if (index !== undefined && documents.value[index] && selectedIdx.value !== index) {
+      selectDoc(index);
+      appendDebugLog("debug", "[DBX][mongo-document-view:selection-transferred]", { sourceIndex: index });
+    }
+  }
+  viewMode.value = "document";
+}
+
 function startNew() {
   if (!documentStoreEditable.value) return;
   selectedIdx.value = null;
@@ -2731,6 +2917,25 @@ function resolveWriteIdentityFromEditor(doc: JsonRecord, currentId: unknown, cur
   return { writeId, writeRouting };
 }
 
+/** Replaces a stored document, moving it when the edited identity changes. Throws on failure. */
+async function replaceStoredDocument(current: JsonRecord | undefined, writeDocument: JsonRecord): Promise<void> {
+  const kind = documentStoreProvider.value.kind;
+  const currentId = current?._id;
+  if (!current || currentId === undefined || currentId === null) throw new Error("No _id field");
+  const deleteId = resolveDocumentStorePathId(currentId);
+  if (!deleteId) throw new Error("No _id field");
+  const currentRouting = documentRoutingFromDocument(current);
+  const apis = documentStoreWriteApis(kind === "elasticsearch" ? documentTypeFromDocument(current) : undefined);
+  const write = resolveWriteIdentityFromEditor(writeDocument, currentId, currentRouting);
+  if (!write) throw new Error(t("mongo.jsonIdRequired"));
+
+  const plan = planDocumentStoreIdentityMigration({
+    write: { id: write.writeId, routing: write.writeRouting },
+    current: { id: deleteId, routing: kind === "elasticsearch" ? currentRouting : undefined },
+  });
+  await applyDocumentStoreIdentityPlan({ kind, plan, document: writeDocument, apis });
+}
+
 async function saveDoc() {
   if (isSavingDocument.value || !documentStoreEditable.value) return;
   error.value = "";
@@ -2753,31 +2958,7 @@ async function saveDoc() {
         apis,
       });
     } else if (selectedIdx.value !== null) {
-      const current = documents.value[selectedIdx.value];
-      const currentId = current?._id;
-      if (currentId === undefined || currentId === null) {
-        error.value = "No _id field";
-        return;
-      }
-
-      const deleteId = resolveDocumentStorePathId(currentId);
-      if (!deleteId) {
-        error.value = "No _id field";
-        return;
-      }
-      const currentRouting = documentRoutingFromDocument(current);
-      const apis = documentStoreWriteApis(kind === "elasticsearch" ? documentTypeFromDocument(current) : undefined);
-      const write = resolveWriteIdentityFromEditor(writeDocument, currentId, currentRouting);
-      if (!write) {
-        error.value = t("mongo.jsonIdRequired");
-        return;
-      }
-
-      const plan = planDocumentStoreIdentityMigration({
-        write: { id: write.writeId, routing: write.writeRouting },
-        current: { id: deleteId, routing: kind === "elasticsearch" ? currentRouting : undefined },
-      });
-      await applyDocumentStoreIdentityPlan({ kind, plan, document: writeDocument, apis });
+      await replaceStoredDocument(documents.value[selectedIdx.value], writeDocument);
     } else {
       return;
     }
@@ -2799,6 +2980,67 @@ async function saveDoc() {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     isSavingDocument.value = false;
+  }
+}
+
+function parseMongoJsonDocumentText(text: string): JsonRecord {
+  const parsed = parseDocumentStoreJsonDocument(text, "mongodb");
+  if (!parsed.ok) throw new Error(documentEditErrorMessage(parsed));
+  return parsed.document;
+}
+
+// Insert JSON Document / Edit Row dialogs on the MongoDB grid. Text goes
+// through the same parser as the side-panel editor, so Extended JSON and
+// large numbers keep their types.
+const openMongoJsonDocument: DataGridJsonDocumentEditor = (sourceIndex) => {
+  if (loading.value || isSavingDocument.value || !documentStoreEditable.value || documentStoreProvider.value.kind !== "mongodb") return;
+  const { connectionId, database, collection } = props;
+  const connectionFingerprint = () => {
+    const config = connectionStore.getConfig(connectionId);
+    return config && connectionConfigFingerprint(config);
+  };
+  const fingerprint = connectionFingerprint();
+  let generation = documentRequestGeneration;
+  const original = sourceIndex === undefined ? undefined : documents.value[sourceIndex];
+  const id = documentIdentity(original);
+  if (sourceIndex !== undefined && (!original || id === null)) return;
+
+  const targetIsCurrent = () => generation === documentRequestGeneration && documentStoreProvider.value.kind === "mongodb" && props.connectionId === connectionId && props.database === database && props.collection === collection && connectionFingerprint() === fingerprint;
+  return {
+    mode: original ? "update" : "insert",
+    breadcrumb: [breadcrumbConnectionName.value, breadcrumbDatabaseName.value, collection].filter(Boolean),
+    initialText: original && stringifyDocumentStoreValue(original, "mongodb", 2),
+    async submit(text) {
+      if (loading.value || isSavingDocument.value || !documentStoreEditable.value || !targetIsCurrent()) throw new Error(t("grid.jsonDocumentReopen"));
+      if (sourceIndex === undefined) {
+        await insertMongoJsonDocumentsFromGrid(text, targetIsCurrent);
+        // "Add another" keeps this dialog open across its own successful reload.
+        generation = documentRequestGeneration;
+        return;
+      }
+      const current = documents.value[sourceIndex];
+      if (!current || current !== original || documentIdentity(current) !== id) throw new Error(t("grid.jsonDocumentReopen"));
+      await replaceStoredDocument(original, parseMongoJsonDocumentText(text));
+      if (targetIsCurrent()) await reloadDocumentsAfterMutationOrRefresh();
+    },
+  };
+};
+
+async function insertMongoJsonDocumentsFromGrid(text: string, targetIsCurrent: () => boolean) {
+  const documentsToInsert = splitInsertJsonDocumentTexts(text).map(parseMongoJsonDocumentText);
+  const apis = documentStoreWriteApis();
+  let inserted = 0;
+  try {
+    for (const document of documentsToInsert) {
+      await insertDocumentStoreDocumentCore({ kind: "mongodb", document, explicitId: null, apis });
+      inserted++;
+    }
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (inserted === 0) throw new Error(message);
+    throw new Error(t("grid.insertJsonPartialFailure", { inserted, total: documentsToInsert.length, message }));
+  } finally {
+    if (inserted > 0 && targetIsCurrent()) await reloadDocumentsAfterMutationOrRefresh();
   }
 }
 
@@ -2849,12 +3091,14 @@ async function confirmDelete() {
 
 function prevPage() {
   if (page.value <= 0) return;
+  if (showPageJson.value) return void load({ page: page.value - 1 });
   page.value--;
   void load();
 }
 
 function nextPage() {
   if (!canGoNextPage.value) return;
+  if (showPageJson.value) return void load({ page: page.value + 1 });
   page.value++;
   void load();
 }
@@ -2870,7 +3114,8 @@ function docPreview(doc: JsonRecord): string {
 
 async function copyDocument() {
   try {
-    await copyToClipboard(editJson.value);
+    const text = viewMode.value === "json" ? (pageJsonTruncated.value ? formatMongoPageJson(pageJsonDocuments()) : pageJsonPreview.value) : editJson.value;
+    await copyToClipboard(text);
     toast(t("grid.copied"), 1500);
   } catch (error: unknown) {
     toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 3000);
@@ -2973,6 +3218,7 @@ onBeforeUnmount(() => {
   resetElasticsearchPagination();
   stopDocumentLoadingTimer();
   endTableSearchSplitResize();
+  endDocumentQueryBarHeightResize();
 });
 
 function tableSearchSplitContainerWidth(): number {
@@ -2985,7 +3231,7 @@ function startTableSearchSplitResize(event: MouseEvent) {
   event.preventDefault();
   isResizingTableSearchSplit.value = true;
   tableSearchSplitStartX = event.clientX;
-  tableSearchSplitStartWidth = clampSearchSplitWidth({
+  tableSearchSplitStartWidth = clampDocumentQuerySplitWidth({
     containerWidth,
     desiredWidth: tableFindPaneWidth.value ?? undefined,
   });
@@ -2999,7 +3245,7 @@ function moveTableSearchSplitResize(event: MouseEvent) {
   if (!isResizingTableSearchSplit.value) return;
   const containerWidth = tableSearchSplitContainerWidth();
   if (containerWidth <= 0) return;
-  tableFindPaneWidth.value = clampSearchSplitWidth({
+  tableFindPaneWidth.value = clampDocumentQuerySplitWidth({
     containerWidth,
     desiredWidth: tableSearchSplitStartWidth + event.clientX - tableSearchSplitStartX,
   });
@@ -3013,8 +3259,38 @@ function endTableSearchSplitResize() {
 }
 
 function resetTableSearchSplitWidth() {
-  const containerWidth = tableSearchSplitContainerWidth();
-  tableFindPaneWidth.value = containerWidth > 0 ? clampSearchSplitWidth({ containerWidth }) : null;
+  tableFindPaneWidth.value = null;
+}
+
+function startDocumentQueryBarHeightResize(event: MouseEvent) {
+  const currentHeight = Math.max(filterInputRef.value?.getBoundingClientRect().height ?? 0, sortInputRef.value?.getBoundingClientRect().height ?? 0, 24);
+  event.preventDefault();
+  isResizingDocumentQueryBarHeight.value = true;
+  documentQueryBarHeightStartY = event.clientY;
+  documentQueryBarHeightStartPx = currentHeight;
+  documentQueryBarManualHeight.value = clampDocumentQueryManualHeight(currentHeight);
+  resizeDocumentQueryInputs();
+  document.body.classList.add("select-none", "cursor-row-resize");
+  window.addEventListener("mousemove", moveDocumentQueryBarHeightResize);
+  window.addEventListener("mouseup", endDocumentQueryBarHeightResize);
+}
+
+function moveDocumentQueryBarHeightResize(event: MouseEvent) {
+  if (!isResizingDocumentQueryBarHeight.value) return;
+  documentQueryBarManualHeight.value = clampDocumentQueryManualHeight(documentQueryBarHeightStartPx + event.clientY - documentQueryBarHeightStartY);
+  resizeDocumentQueryInputs();
+}
+
+function endDocumentQueryBarHeightResize() {
+  isResizingDocumentQueryBarHeight.value = false;
+  document.body.classList.remove("select-none", "cursor-row-resize");
+  window.removeEventListener("mousemove", moveDocumentQueryBarHeightResize);
+  window.removeEventListener("mouseup", endDocumentQueryBarHeightResize);
+}
+
+function resetDocumentQueryBarHeight() {
+  documentQueryBarManualHeight.value = null;
+  void nextTick(resizeDocumentQueryInputs);
 }
 
 defineExpose({ focusSearch });
@@ -3025,15 +3301,53 @@ defineExpose({ focusSearch });
     <!-- Top toolbar: view toggle + document count + pagination + actions -->
     <div class="h-9 flex items-center gap-1 px-3 border-b shrink-0 text-xs text-muted-foreground">
       <div class="flex items-center border rounded-md overflow-hidden mr-2">
-        <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'document' }" :title="t('mongo.documentView')" @click="viewMode = 'document'">
+        <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'document' }" :title="t('mongo.documentView')" @click="openDocumentView">
           <Braces class="h-3 w-3" />
         </Button>
         <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'table' }" :title="t('mongo.tableView')" @click="viewMode = 'table'">
           <Table2 class="h-3 w-3" />
         </Button>
+        <Button
+          v-if="jsonViewKey"
+          variant="ghost"
+          size="sm"
+          class="h-5 rounded-none px-1.5 font-mono text-[11px]"
+          :class="{ 'bg-accent': showPageJson }"
+          :aria-pressed="showPageJson"
+          :title="t('grid.mongoJsonPreview')"
+          :disabled="isEditing || dataGridRef?.isSaving || dataGridRef?.hasPendingChanges || dataGridRef?.hasPendingDataEditorDraft"
+          @click="openPageJson"
+          >JSON</Button
+        >
       </div>
 
+      <nav data-document-breadcrumb class="flex min-w-0 shrink items-center gap-1 overflow-hidden" :aria-label="t('mongo.breadcrumb')">
+        <template v-if="breadcrumbConnectionName">
+          <span data-document-breadcrumb-connection class="inline-flex min-w-[3.5rem] max-w-[13rem] shrink items-center gap-1 px-1 py-0.5" :title="breadcrumbConnectionName">
+            <Database class="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+            <span class="truncate">{{ breadcrumbConnectionName }}</span>
+          </span>
+          <span class="shrink-0 text-muted-foreground/40" aria-hidden="true">/</span>
+        </template>
+        <span v-if="breadcrumbDatabaseName" data-document-breadcrumb-database class="min-w-[2.5rem] max-w-[12rem] shrink truncate px-1 py-0.5" :title="breadcrumbDatabaseName">{{ breadcrumbDatabaseName }}</span>
+        <ChevronRight v-if="breadcrumbDatabaseName" class="h-3 w-3 shrink-0 text-muted-foreground/40" aria-hidden="true" />
+        <span data-document-breadcrumb-collection class="inline-flex min-w-[4rem] items-center rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground" :title="props.collection">
+          <span class="truncate">{{ props.collection }}</span>
+        </span>
+      </nav>
+
       <span class="shrink-0 ml-1">{{ documentStoreLabels.documentsLabel }}</span>
+      <DropdownMenu v-if="collectionQueryDefaultsKey" @update:open="(open) => open && refreshCollectionQueryDefaults()">
+        <DropdownMenuTrigger as-child>
+          <Button type="button" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :class="{ 'text-primary': collectionQueryDefaults }" :title="t('grid.collectionQueryDefaults')" :aria-label="t('grid.collectionQueryDefaults')">
+            <Bookmark class="h-3 w-3" :class="{ 'fill-current': collectionQueryDefaults }" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" class="min-w-52">
+          <DropdownMenuItem :disabled="!canSaveCollectionQueryDefaults" @select="saveCurrentCollectionQueryDefaults">{{ t("grid.collectionQueryDefaultsSave") }}</DropdownMenuItem>
+          <DropdownMenuItem :disabled="!collectionQueryDefaults" @select="clearSavedCollectionQueryDefaults">{{ t("grid.tableQueryDefaultsClear") }}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <div v-if="documentStoreProvider.kind === 'dynamodb' && dynamodbTableDescription" class="ml-1 flex min-w-0 items-center gap-1.5">
         <Select :model-value="dynamodbIndexName" @update:model-value="selectDynamoDbIndex">
@@ -3055,13 +3369,13 @@ defineExpose({ focusSearch });
       </div>
 
       <Button v-if="viewMode === 'document'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!documentStoreEditable" :title="documentStoreEditDisabledReason" @click="startNew"><Plus class="h-3 w-3" /></Button>
-      <Button v-if="viewMode === 'document'" variant="ghost" size="icon" class="h-5 w-5" @click="refreshDocuments"><RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loading }" /></Button>
+      <Button v-if="viewMode !== 'table'" variant="ghost" size="icon" class="h-5 w-5" :title="t('grid.refresh')" @click="refreshDocuments"><RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loading }" /></Button>
 
-      <div v-if="viewMode === 'document'" class="flex items-center gap-1 ml-1">
+      <div v-if="viewMode !== 'table'" class="flex items-center gap-1 ml-1">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="page <= 0" @click="prevPage">
           <ChevronLeft class="h-3 w-3" />
         </Button>
-        <span v-if="documentPageCount !== undefined">{{ page + 1 }} / {{ documentPageCount }}</span>
+        <span v-if="documentPageCount !== undefined && page < documentPageCount">{{ page + 1 }} / {{ documentPageCount }}</span>
         <span v-else>{{ page + 1 }}</span>
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!canGoNextPage" @click="nextPage">
           <ChevronRight class="h-3 w-3" />
@@ -3070,6 +3384,7 @@ defineExpose({ focusSearch });
 
       <div class="flex-1" />
 
+      <Button v-if="showPageJson" variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" :disabled="!pageJsonPreview" @click="copyDocument"> <Copy class="h-3 w-3" />{{ t("grid.copyJson") }} · {{ t("grid.mongoJsonPreviewPage") }} </Button>
       <DataGridColumnLayoutPopover v-if="viewMode === 'table' && gridResult.columns.length" :grid="dataGridRef" />
 
       <Button
@@ -3243,9 +3558,9 @@ defineExpose({ focusSearch });
     <!-- A load that fails before any page lands leaves an empty grid; the error
          used to be visible only in the document pane below, so the table view
          looked like an empty collection instead of a failed request (#16206). -->
-    <ErrorBanner v-if="viewMode === 'table' && error" class="shrink-0" :message="error" />
+    <ErrorBanner v-if="viewMode !== 'document' && error" class="shrink-0" :message="error" />
     <QueryLoadingState
-      v-if="viewMode === 'table' && loading && gridResult.columns.length === 0"
+      v-if="loading && (showPageJson || (viewMode === 'table' && gridResult.columns.length === 0))"
       class="flex-1 min-h-0"
       :label-key="documentLoadingLabelKey"
       :elapsed-seconds="documentLoadingElapsedSeconds"
@@ -3263,6 +3578,7 @@ defineExpose({ focusSearch });
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"
+      @column-reveal-handled="(requestId) => finishColumnReveal(requestId, 'handled')"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"
@@ -3275,6 +3591,7 @@ defineExpose({ focusSearch });
       :mongo-update-target="mongoUpdateTarget"
       :editable="documentStoreEditable"
       :custom-save-handler="customSaveHandler"
+      :json-document-editor="documentStoreProvider.kind === 'mongodb' ? openMongoJsonDocument : undefined"
       :sort-column="documentStoreProvider.kind === 'mongodb' ? documentPrimarySort?.columnName : undefined"
       :sort-column-index="documentStoreProvider.kind === 'mongodb' && documentPrimarySort ? gridResult.columns.indexOf(documentPrimarySort.columnName) : undefined"
       :sort-direction="documentStoreProvider.kind === 'mongodb' ? documentPrimarySort?.direction : undefined"
@@ -3300,382 +3617,387 @@ defineExpose({ focusSearch });
       @local-column-filters-change="handleLocalColumnFiltersChange"
     >
       <template #search-bar="{ localFilterCount, hasLocalColumnFilters, localFilterSummaries, clearLocalFilter }: { localFilterCount: number; hasLocalColumnFilters: boolean; localFilterSummaries: LocalFilterSummary[]; clearLocalFilter: (columnIndex?: number) => void }">
-        <div ref="tableSearchSplitContainerRef" class="flex flex-1 min-w-0">
-          <div class="flex flex-1 items-center gap-1 px-2 py-0.5 min-w-0" :style="tableFindPaneStyle">
-            <Popover v-model:open="documentFilterBuilderOpen">
-              <PopoverTrigger as-child>
-                <button
-                  type="button"
-                  :aria-label="t('grid.filter')"
-                  class="relative flex h-5 w-5 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
-                  :class="hasLocalColumnFilters || appliedDocumentFilter ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
-                  @click="ensureDocumentFilterRule"
-                >
-                  <Filter class="h-3 w-3" />
-                  <span v-if="localFilterCount + documentStructuredFilterCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">
-                    {{ localFilterCount + documentStructuredFilterCount }}
-                  </span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="start" class="max-w-[calc(100vw-32px)] gap-3 p-3" :class="documentStoreProvider.kind === 'elasticsearch' ? 'w-[680px]' : 'w-[468px]'">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="text-xs font-medium text-foreground">{{ t("grid.filter") }}</div>
-                  <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="clearDocumentFilters(clearLocalFilter)">
-                    <Trash2 class="mr-1 h-3.5 w-3.5" />
-                    {{ t("grid.clearFilter") }}
-                  </Button>
-                </div>
-                <div v-if="hasLocalColumnFilters" class="space-y-2 rounded-md border border-primary/20 bg-primary/5 px-2.5 py-2">
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-primary">
-                      <Filter class="h-3.5 w-3.5 shrink-0" />
-                      <span class="truncate">{{ t("grid.localFiltersActive", { count: localFilterCount }) }}</span>
-                    </div>
-                    <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="clearLocalFilter()">
-                      <X class="mr-1 h-3.5 w-3.5" />
-                      {{ t("grid.clearLocalFiltersShort") }}
+        <div class="flex flex-1 min-w-0 flex-col">
+          <div ref="tableSearchSplitContainerRef" class="flex flex-1 min-w-0">
+            <div class="flex items-start gap-1 px-2 py-0.5 min-w-0" :style="tableFindPaneStyle">
+              <Popover v-model:open="documentFilterBuilderOpen">
+                <PopoverTrigger as-child>
+                  <button
+                    type="button"
+                    :aria-label="t('grid.filter')"
+                    class="relative flex h-5 w-5 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
+                    :class="hasLocalColumnFilters || appliedDocumentFilter ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
+                    @click="ensureDocumentFilterRule"
+                  >
+                    <Filter class="h-3 w-3" />
+                    <span v-if="localFilterCount + documentStructuredFilterCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">
+                      {{ localFilterCount + documentStructuredFilterCount }}
+                    </span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="start" class="max-w-[calc(100vw-32px)] gap-3 p-3" :class="documentStoreProvider.kind === 'elasticsearch' ? 'w-[680px]' : 'w-[468px]'">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="text-xs font-medium text-foreground">{{ t("grid.filter") }}</div>
+                    <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="clearDocumentFilters(clearLocalFilter)">
+                      <Trash2 class="mr-1 h-3.5 w-3.5" />
+                      {{ t("grid.clearFilter") }}
                     </Button>
                   </div>
-                  <div class="space-y-1">
-                    <div v-for="summary in localFilterSummaries" :key="summary.columnIndex" class="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.6fr)_auto] items-center gap-2 rounded border border-primary/10 bg-background/70 px-2 py-1 text-xs">
-                      <span class="truncate font-medium text-foreground" :title="summary.columnName">
-                        {{ summary.columnName }}
-                      </span>
-                      <span class="min-w-0 truncate font-mono text-muted-foreground">
-                        <template v-for="(value, valueIndex) in summary.values" :key="valueIndex">
-                          <span v-if="valueIndex > 0">, </span>
-                          <span>{{ value }}</span>
-                        </template>
-                        <span v-if="summary.hiddenValueCount">
-                          {{ t("grid.localFilterMoreValues", { count: summary.hiddenValueCount }) }}
+                  <div v-if="hasLocalColumnFilters" class="space-y-2 rounded-md border border-primary/20 bg-primary/5 px-2.5 py-2">
+                    <div class="flex items-center justify-between gap-3">
+                      <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-primary">
+                        <Filter class="h-3.5 w-3.5 shrink-0" />
+                        <span class="truncate">{{ t("grid.localFiltersActive", { count: localFilterCount }) }}</span>
+                      </div>
+                      <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="clearLocalFilter()">
+                        <X class="mr-1 h-3.5 w-3.5" />
+                        {{ t("grid.clearLocalFiltersShort") }}
+                      </Button>
+                    </div>
+                    <div class="space-y-1">
+                      <div v-for="summary in localFilterSummaries" :key="summary.columnIndex" class="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.6fr)_auto] items-center gap-2 rounded border border-primary/10 bg-background/70 px-2 py-1 text-xs">
+                        <span class="truncate font-medium text-foreground" :title="summary.columnName">
+                          {{ summary.columnName }}
                         </span>
-                      </span>
-                      <Button variant="ghost" size="icon" class="h-6 w-6 text-muted-foreground hover:text-destructive" :title="t('grid.clearFilter')" @click="clearLocalFilter(summary.columnIndex)">
-                        <X class="h-3.5 w-3.5" />
-                      </Button>
+                        <span class="min-w-0 truncate font-mono text-muted-foreground">
+                          <template v-for="(value, valueIndex) in summary.values" :key="valueIndex">
+                            <span v-if="valueIndex > 0">, </span>
+                            <span>{{ value }}</span>
+                          </template>
+                          <span v-if="summary.hiddenValueCount">
+                            {{ t("grid.localFilterMoreValues", { count: summary.hiddenValueCount }) }}
+                          </span>
+                        </span>
+                        <Button variant="ghost" size="icon" class="h-6 w-6 text-muted-foreground hover:text-destructive" :title="t('grid.clearFilter')" @click="clearLocalFilter(summary.columnIndex)">
+                          <X class="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div v-if="documentFilterRules.length" class="space-y-2">
-                  <template v-for="(rule, index) in documentFilterRules" :key="rule.id">
-                    <div v-if="index > 0 && documentStoreProvider.kind !== 'elasticsearch'" class="flex justify-center">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        class="h-5 px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground"
-                        @click="
-                          updateDocumentFilterRule(rule.id, {
-                            conjunction: rule.conjunction === 'AND' ? 'OR' : 'AND',
-                          })
-                        "
-                      >
-                        {{ rule.conjunction }}
-                      </Button>
-                    </div>
-                    <div class="grid items-center gap-1.5" :class="documentStoreProvider.kind === 'elasticsearch' ? 'grid-cols-[minmax(0,0.75fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_88px_minmax(0,1fr)_auto]'">
-                      <Select v-if="documentStoreProvider.kind === 'elasticsearch'" :model-value="rule.elasticsearchClause || 'filter'" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { elasticsearchClause: value as ElasticsearchBoolClause })">
-                        <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper">
-                          <SelectItem v-for="clause in elasticsearchBoolClauseOptions" :key="clause" :value="clause">
-                            {{ clause }}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
+                  <div v-if="documentFilterRules.length" class="space-y-2">
+                    <template v-for="(rule, index) in documentFilterRules" :key="rule.id">
+                      <div v-if="index > 0 && documentStoreProvider.kind !== 'elasticsearch'" class="flex justify-center">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          class="h-5 px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                          @click="
+                            updateDocumentFilterRule(rule.id, {
+                              conjunction: rule.conjunction === 'AND' ? 'OR' : 'AND',
+                            })
+                          "
+                        >
+                          {{ rule.conjunction }}
+                        </Button>
+                      </div>
+                      <div class="grid items-center gap-1.5" :class="documentStoreProvider.kind === 'elasticsearch' ? 'grid-cols-[minmax(0,0.75fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_88px_minmax(0,1fr)_auto]'">
+                        <Select v-if="documentStoreProvider.kind === 'elasticsearch'" :model-value="rule.elasticsearchClause || 'filter'" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { elasticsearchClause: value as ElasticsearchBoolClause })">
+                          <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper">
+                            <SelectItem v-for="clause in elasticsearchBoolClauseOptions" :key="clause" :value="clause">
+                              {{ clause }}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
 
-                      <Popover :open="!!documentFilterFieldPopoverOpen[rule.id]" @update:open="(open) => setDocumentFilterFieldPopoverOpen(rule.id, open)">
-                        <PopoverTrigger as-child>
-                          <button type="button" class="flex h-8 w-full min-w-0 items-center justify-between gap-1 rounded-md border bg-background px-2 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-                            <span class="min-w-0 truncate font-mono" :title="documentFilterFieldLabel(rule.fieldName)">{{ documentFilterFieldLabel(rule.fieldName) || t("grid.filterBuilderColumn") }}</span>
-                            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                          </button>
-                        </PopoverTrigger>
-                        <PopoverContent align="start" class="w-72 max-w-[calc(100vw-32px)] gap-0 overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-lg" @click.stop @keydown.stop>
-                          <div class="border-b bg-muted/40 px-2 py-1.5 text-xs font-medium text-foreground">{{ t("grid.filterBuilderColumn") }}</div>
-                          <div class="relative border-b p-2">
-                            <Search class="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                            <Input :id="documentFilterFieldSearchInputId(rule.id)" v-model="documentFilterFieldSearch[rule.id]" autofocus class="h-7 pl-7 text-xs" :placeholder="t('grid.filterBuilderSearchColumns')" />
-                          </div>
-                          <div class="max-h-72 overflow-auto py-1">
-                            <div v-for="field in documentFilterFieldRowsForRule(rule.id)" :key="field.path" class="flex items-center gap-1 px-1.5">
-                              <button
-                                type="button"
-                                class="flex h-7 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                                :class="{ invisible: field.children.length === 0 || documentFilterFieldSearchActive(rule.id) }"
-                                :style="{ marginLeft: `${field.depth * 14}px` }"
-                                @click.stop="toggleDocumentFilterFieldExpanded(field.path)"
-                              >
-                                <ChevronRight v-if="!expandedDocumentFilterFieldPaths.has(field.path)" class="h-3.5 w-3.5" />
-                                <ChevronDown v-else class="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left text-xs hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent"
-                                :class="rule.fieldName === field.path ? 'bg-accent text-foreground' : ''"
-                                :disabled="!field.selectable"
-                                @click="selectDocumentFilterField(rule.id, field.path)"
-                              >
-                                <span class="min-w-0 flex-1 truncate font-mono" :title="documentStoreProvider.kind === 'elasticsearch' ? field.path : field.displayPath">
-                                  {{ documentFilterFieldSearchActive(rule.id) ? (documentStoreProvider.kind === "elasticsearch" ? field.path : field.displayPath) : field.label }}
-                                </span>
-                                <span v-if="documentStoreProvider.kind === 'elasticsearch' && field.selectable && elasticsearchFieldTypes.get(field.path)" class="shrink-0 text-[10px] text-muted-foreground"> ({{ elasticsearchFieldTypes.get(field.path) }}) </span>
-                                <span v-else-if="documentStoreProvider.kind !== 'elasticsearch' && field.kind !== 'scalar'" class="shrink-0 rounded border px-1 py-0 text-[10px] leading-4 text-muted-foreground">
-                                  {{ documentFilterFieldKindLabel(field.kind) }}
-                                </span>
-                              </button>
+                        <Popover :open="!!documentFilterFieldPopoverOpen[rule.id]" @update:open="(open) => setDocumentFilterFieldPopoverOpen(rule.id, open)">
+                          <PopoverTrigger as-child>
+                            <button type="button" class="flex h-8 w-full min-w-0 items-center justify-between gap-1 rounded-md border bg-background px-2 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+                              <span class="min-w-0 truncate font-mono" :title="documentFilterFieldLabel(rule.fieldName)">{{ documentFilterFieldLabel(rule.fieldName) || t("grid.filterBuilderColumn") }}</span>
+                              <ChevronDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                            </button>
+                          </PopoverTrigger>
+                          <PopoverContent align="start" class="w-72 max-w-[calc(100vw-32px)] gap-0 overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-lg" @click.stop @keydown.stop>
+                            <div class="border-b bg-muted/40 px-2 py-1.5 text-xs font-medium text-foreground">{{ t("grid.filterBuilderColumn") }}</div>
+                            <div class="relative border-b p-2">
+                              <Search class="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                              <Input :id="documentFilterFieldSearchInputId(rule.id)" v-model="documentFilterFieldSearch[rule.id]" autofocus class="h-7 pl-7 text-xs" :placeholder="t('grid.filterBuilderSearchColumns')" />
                             </div>
-                            <div v-if="documentFilterFieldRowsForRule(rule.id).length === 0" class="px-3 py-6 text-center text-xs text-muted-foreground">
-                              {{ t("grid.noSearchResults") }}
+                            <div class="max-h-72 overflow-auto py-1">
+                              <div v-for="field in documentFilterFieldRowsForRule(rule.id)" :key="field.path" class="flex items-center gap-1 px-1.5">
+                                <button
+                                  type="button"
+                                  class="flex h-7 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                                  :class="{ invisible: field.children.length === 0 || documentFilterFieldSearchActive(rule.id) }"
+                                  :style="{ marginLeft: `${field.depth * 14}px` }"
+                                  @click.stop="toggleDocumentFilterFieldExpanded(field.path)"
+                                >
+                                  <ChevronRight v-if="!expandedDocumentFilterFieldPaths.has(field.path)" class="h-3.5 w-3.5" />
+                                  <ChevronDown v-else class="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left text-xs hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent"
+                                  :class="rule.fieldName === field.path ? 'bg-accent text-foreground' : ''"
+                                  :disabled="!field.selectable"
+                                  @click="selectDocumentFilterField(rule.id, field.path)"
+                                >
+                                  <span class="min-w-0 flex-1 truncate font-mono" :title="documentStoreProvider.kind === 'elasticsearch' ? field.path : field.displayPath">
+                                    {{ documentFilterFieldSearchActive(rule.id) ? (documentStoreProvider.kind === "elasticsearch" ? field.path : field.displayPath) : field.label }}
+                                  </span>
+                                  <span v-if="documentStoreProvider.kind === 'elasticsearch' && field.selectable && elasticsearchFieldTypes.get(field.path)" class="shrink-0 text-[10px] text-muted-foreground"> ({{ elasticsearchFieldTypes.get(field.path) }}) </span>
+                                  <span v-else-if="documentStoreProvider.kind !== 'elasticsearch' && field.kind !== 'scalar'" class="shrink-0 rounded border px-1 py-0 text-[10px] leading-4 text-muted-foreground">
+                                    {{ documentFilterFieldKindLabel(field.kind) }}
+                                  </span>
+                                </button>
+                              </div>
+                              <div v-if="documentFilterFieldRowsForRule(rule.id).length === 0" class="px-3 py-6 text-center text-xs text-muted-foreground">
+                                {{ t("grid.noSearchResults") }}
+                              </div>
                             </div>
-                          </div>
-                        </PopoverContent>
-                      </Popover>
+                          </PopoverContent>
+                        </Popover>
 
-                      <Select v-if="documentStoreProvider.kind === 'elasticsearch'" :model-value="rule.elasticsearchQueryType || elasticsearchRuleQueryTypes(rule)[0]" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { elasticsearchQueryType: value as ElasticsearchQueryType })">
-                        <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper">
-                          <SelectItem v-for="queryType in elasticsearchRuleQueryTypes(rule)" :key="queryType" :value="queryType">
-                            {{ elasticsearchQueryTypeLabel(queryType) }}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
+                        <Select
+                          v-if="documentStoreProvider.kind === 'elasticsearch'"
+                          :model-value="rule.elasticsearchQueryType || elasticsearchRuleQueryTypes(rule)[0]"
+                          @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { elasticsearchQueryType: value as ElasticsearchQueryType })"
+                        >
+                          <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper">
+                            <SelectItem v-for="queryType in elasticsearchRuleQueryTypes(rule)" :key="queryType" :value="queryType">
+                              {{ elasticsearchQueryTypeLabel(queryType) }}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
 
-                      <Select v-else :model-value="rule.mode" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { mode: value as DocumentFilterMode })">
-                        <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper">
-                          <SelectItem v-for="option in currentDocumentFilterModeOptions" :key="option.value" :value="option.value">
-                            {{ t(option.labelKey) }}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
+                        <Select v-else :model-value="rule.mode" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { mode: value as DocumentFilterMode })">
+                          <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper">
+                            <SelectItem v-for="option in currentDocumentFilterModeOptions" :key="option.value" :value="option.value">
+                              {{ t(option.labelKey) }}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
 
-                      <Select v-if="documentStoreProvider.kind === 'mongodb'" :model-value="rule.valueType || 'auto'" :disabled="!documentFilterModeNeedsValue(rule.mode)" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { valueType: value as DocumentFilterValueType })">
-                        <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper">
-                          <SelectItem v-for="option in documentFilterValueTypeOptions" :key="option.value" :value="option.value">
-                            {{ t(option.labelKey) }}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
+                        <Select v-if="documentStoreProvider.kind === 'mongodb'" :model-value="rule.valueType || 'auto'" :disabled="!documentFilterModeNeedsValue(rule.mode)" @update:model-value="(value: any) => updateDocumentFilterRule(rule.id, { valueType: value as DocumentFilterValueType })">
+                          <SelectTrigger class="h-8 w-full min-w-0 overflow-hidden text-xs [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper">
+                            <SelectItem v-for="option in documentFilterValueTypeOptions" :key="option.value" :value="option.value">
+                              {{ t(option.labelKey) }}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
 
-                      <div v-if="documentStoreProvider.kind !== 'elasticsearch' && documentFilterModeUsesRange(rule.mode)" class="flex min-w-0 items-center gap-1.5">
+                        <div v-if="documentStoreProvider.kind !== 'elasticsearch' && documentFilterModeUsesRange(rule.mode)" class="flex min-w-0 items-center gap-1.5">
+                          <Input
+                            :model-value="rule.rawValue"
+                            class="h-8 min-w-0 flex-1 text-xs"
+                            :placeholder="t('grid.filterBuilderRangeStart')"
+                            @update:model-value="(value) => updateDocumentFilterRule(rule.id, { rawValue: String(value ?? '') })"
+                            @compositionend="endDocumentFilterImeComposition(`value-start:${rule.id}`)"
+                            @compositionstart="startDocumentFilterImeComposition(`value-start:${rule.id}`)"
+                            @keydown="handleDocumentFilterValueKeydown($event, rule.id)"
+                          />
+                          <span class="shrink-0 text-[10px] text-muted-foreground">—</span>
+                          <Input
+                            :model-value="rule.rawEndValue"
+                            class="h-8 min-w-0 flex-1 text-xs"
+                            :placeholder="t('grid.filterBuilderRangeEnd')"
+                            @update:model-value="(value) => updateDocumentFilterRule(rule.id, { rawEndValue: String(value ?? '') })"
+                            @compositionend="endDocumentFilterImeComposition(`value-end:${rule.id}`)"
+                            @compositionstart="startDocumentFilterImeComposition(`value-end:${rule.id}`)"
+                            @keydown="handleDocumentFilterValueKeydown($event, rule.id)"
+                          />
+                        </div>
+                        <textarea
+                          v-else-if="documentStoreProvider.kind !== 'elasticsearch' && documentFilterModeUsesList(rule.mode)"
+                          :value="rule.rawValue"
+                          rows="2"
+                          class="min-h-8 w-full min-w-0 resize-y rounded-md border bg-background px-2 py-1 text-xs outline-none"
+                          :placeholder="t('grid.filterBuilderValues')"
+                          @input="updateDocumentFilterRule(rule.id, { rawValue: ($event.target as HTMLTextAreaElement).value })"
+                          @keydown.ctrl.enter.prevent="applyDocumentStructuredFilters"
+                          @keydown.meta.enter.prevent="applyDocumentStructuredFilters"
+                        />
                         <Input
+                          v-else-if="documentStoreProvider.kind === 'elasticsearch' ? elasticsearchQueryTypeNeedsValue(rule.elasticsearchQueryType) : documentFilterModeNeedsValue(rule.mode)"
                           :model-value="rule.rawValue"
-                          class="h-8 min-w-0 flex-1 text-xs"
-                          :placeholder="t('grid.filterBuilderRangeStart')"
+                          class="h-8 min-w-0 text-xs"
+                          :placeholder="t('grid.filterBuilderValue')"
                           @update:model-value="(value) => updateDocumentFilterRule(rule.id, { rawValue: String(value ?? '') })"
-                          @compositionend="endDocumentFilterImeComposition(`value-start:${rule.id}`)"
-                          @compositionstart="startDocumentFilterImeComposition(`value-start:${rule.id}`)"
+                          @compositionend="endDocumentFilterImeComposition(`value:${rule.id}`)"
+                          @compositionstart="startDocumentFilterImeComposition(`value:${rule.id}`)"
                           @keydown="handleDocumentFilterValueKeydown($event, rule.id)"
                         />
-                        <span class="shrink-0 text-[10px] text-muted-foreground">—</span>
-                        <Input
-                          :model-value="rule.rawEndValue"
-                          class="h-8 min-w-0 flex-1 text-xs"
-                          :placeholder="t('grid.filterBuilderRangeEnd')"
-                          @update:model-value="(value) => updateDocumentFilterRule(rule.id, { rawEndValue: String(value ?? '') })"
-                          @compositionend="endDocumentFilterImeComposition(`value-end:${rule.id}`)"
-                          @compositionstart="startDocumentFilterImeComposition(`value-end:${rule.id}`)"
-                          @keydown="handleDocumentFilterValueKeydown($event, rule.id)"
-                        />
-                      </div>
-                      <textarea
-                        v-else-if="documentStoreProvider.kind !== 'elasticsearch' && documentFilterModeUsesList(rule.mode)"
-                        :value="rule.rawValue"
-                        rows="2"
-                        class="min-h-8 w-full min-w-0 resize-y rounded-md border bg-background px-2 py-1 text-xs outline-none"
-                        :placeholder="t('grid.filterBuilderValues')"
-                        @input="updateDocumentFilterRule(rule.id, { rawValue: ($event.target as HTMLTextAreaElement).value })"
-                        @keydown.ctrl.enter.prevent="applyDocumentStructuredFilters"
-                        @keydown.meta.enter.prevent="applyDocumentStructuredFilters"
-                      />
-                      <Input
-                        v-else-if="documentStoreProvider.kind === 'elasticsearch' ? elasticsearchQueryTypeNeedsValue(rule.elasticsearchQueryType) : documentFilterModeNeedsValue(rule.mode)"
-                        :model-value="rule.rawValue"
-                        class="h-8 min-w-0 text-xs"
-                        :placeholder="t('grid.filterBuilderValue')"
-                        @update:model-value="(value) => updateDocumentFilterRule(rule.id, { rawValue: String(value ?? '') })"
-                        @compositionend="endDocumentFilterImeComposition(`value:${rule.id}`)"
-                        @compositionstart="startDocumentFilterImeComposition(`value:${rule.id}`)"
-                        @keydown="handleDocumentFilterValueKeydown($event, rule.id)"
-                      />
-                      <div v-else class="flex h-8 min-w-0 items-center overflow-hidden rounded-md border border-dashed px-2 text-xs text-muted-foreground">
-                        <span class="truncate">{{ t("grid.filterBuilderNoValue") }}</span>
-                      </div>
+                        <div v-else class="flex h-8 min-w-0 items-center overflow-hidden rounded-md border border-dashed px-2 text-xs text-muted-foreground">
+                          <span class="truncate">{{ t("grid.filterBuilderNoValue") }}</span>
+                        </div>
 
-                      <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" :disabled="documentFilterRules.length === 1" @click="removeDocumentFilterRule(rule.id)">
-                        <X class="h-3.5 w-3.5" />
+                        <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" :disabled="documentFilterRules.length === 1" @click="removeDocumentFilterRule(rule.id)">
+                          <X class="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </template>
+                  </div>
+                  <div v-else class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+                    {{ t("grid.filterBuilderEmpty") }}
+                  </div>
+
+                  <p v-if="documentFilterBuilderError" data-document-filter-builder-error class="text-xs text-destructive">
+                    {{ documentFilterBuilderError }}
+                  </p>
+
+                  <div class="flex items-center justify-between gap-2">
+                    <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="addDocumentFilterRule">
+                      <Plus class="mr-1 h-3.5 w-3.5" />
+                      {{ t("grid.filterBuilderAddRule") }}
+                    </Button>
+                    <div class="flex items-center gap-1.5">
+                      <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="resetDocumentFilterBuilder">
+                        {{ t("grid.resetFilterBuilder") }}
+                      </Button>
+                      <Button size="sm" class="h-7 px-3 text-xs" @click="applyDocumentStructuredFilters">
+                        {{ t("grid.applyFilter") }}
                       </Button>
                     </div>
-                  </template>
-                </div>
-                <div v-else class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-                  {{ t("grid.filterBuilderEmpty") }}
-                </div>
-
-                <p v-if="documentFilterBuilderError" data-document-filter-builder-error class="text-xs text-destructive">
-                  {{ documentFilterBuilderError }}
-                </p>
-
-                <div class="flex items-center justify-between gap-2">
-                  <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="addDocumentFilterRule">
-                    <Plus class="mr-1 h-3.5 w-3.5" />
-                    {{ t("grid.filterBuilderAddRule") }}
-                  </Button>
-                  <div class="flex items-center gap-1.5">
-                    <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="resetDocumentFilterBuilder">
-                      {{ t("grid.resetFilterBuilder") }}
-                    </Button>
-                    <Button size="sm" class="h-7 px-3 text-xs" @click="applyDocumentStructuredFilters">
-                      {{ t("grid.applyFilter") }}
-                    </Button>
                   </div>
-                </div>
-              </PopoverContent>
-            </Popover>
-            <label class="flex shrink-0 items-center gap-1 text-xs font-medium select-none" :class="filterEnabled ? 'text-blue-600 dark:text-blue-400' : 'text-muted-foreground'">
-              <input v-model="filterEnabled" type="checkbox" class="h-3.5 w-3.5 accent-primary" :aria-label="t('grid.applyFilter')" :disabled="loading" @change="applyFilter" />
-              {{ documentStoreLabels.filterInputLabel }}
-            </label>
-            <textarea
-              ref="filterInputRef"
-              v-model="displayedDocumentFilter"
-              :aria-label="documentStoreLabels.filterInputLabel"
-              autocapitalize="off"
-              autocorrect="off"
-              spellcheck="false"
-              rows="1"
-              class="document-query-input flex-1 min-w-0 text-xs bg-transparent outline-none placeholder:text-muted-foreground/60 font-mono"
-              placeholder="{}"
-              :aria-autocomplete="documentQueryCompletionEnabled ? 'list' : undefined"
-              :aria-controls="documentQueryCompletionTarget === 'filter' ? documentQueryCompletionListboxId : undefined"
-              :aria-activedescendant="documentQueryCompletionTarget === 'filter' ? documentQueryCompletionActiveDescendant : undefined"
-              :aria-expanded="documentQueryCompletionEnabled ? documentQueryCompletionTarget === 'filter' : undefined"
-              @blur="onDocumentQueryBlur('filter')"
-              @click="onDocumentQueryCaretMove('filter')"
-              @input="onDocumentQueryInput($event, 'filter')"
-              @keydown="onDocumentQueryKeydown($event, 'filter')"
-            />
-            <DocumentQueryCompletionMenu
-              v-if="documentQueryCompletionOpen && documentQueryCompletionTarget === 'filter'"
-              :items="documentQueryCompletionItems"
-              :selected-index="documentQueryCompletionIndex"
-              :listbox-id="documentQueryCompletionListboxId"
-              :label="documentStoreLabels.filterInputLabel"
-              :position="documentQueryCompletionPosition"
-              @select="selectDocumentQueryCompletion"
-              @accept="acceptDocumentQueryCompletion"
-            />
-            <MongoFilterHistoryMenu v-if="documentStoreProvider.kind === 'mongodb'" :filters="mongoFilterHistory" @open="onMongoFilterHistoryOpen" @select="applyMongoFilterHistory" />
-            <button v-if="displayedDocumentFilter.trim()" type="button" class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground" title="Format JSON" aria-label="Format JSON" @click="formatFilterInput">
-              <Braces class="w-3 h-3" />
-            </button>
+                </PopoverContent>
+              </Popover>
+              <label
+                class="flex shrink-0 items-center gap-1 text-xs font-medium select-none"
+                :class="filterEnabled ? 'text-blue-600 dark:text-blue-400' : 'text-muted-foreground'"
+                :title="usesDefaultDocumentQuery ? t('mongo.queryPlaceholderExample', { example: '{ &quot;status&quot;: &quot;active&quot; }' }) : undefined"
+              >
+                <input v-model="filterEnabled" type="checkbox" class="h-3.5 w-3.5 accent-primary" :aria-label="t('grid.applyFilter')" :disabled="loading" @change="applyFilter" />
+                {{ documentStoreLabels.filterInputLabel }}
+              </label>
+              <textarea
+                ref="filterInputRef"
+                v-model="displayedDocumentFilter"
+                :aria-label="documentStoreLabels.filterInputLabel"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                rows="1"
+                class="document-query-input flex-1 min-w-0 text-xs bg-transparent outline-none placeholder:text-muted-foreground/60 font-mono"
+                placeholder="{}"
+                :aria-autocomplete="documentQueryCompletionEnabled ? 'list' : undefined"
+                :aria-controls="documentQueryCompletionTarget === 'filter' ? documentQueryCompletionListboxId : undefined"
+                :aria-activedescendant="documentQueryCompletionTarget === 'filter' ? documentQueryCompletionActiveDescendant : undefined"
+                :aria-expanded="documentQueryCompletionEnabled ? documentQueryCompletionTarget === 'filter' : undefined"
+                @focus="onDocumentQueryFocus"
+                @blur="onDocumentQueryBlur('filter')"
+                @click="onDocumentQueryCaretMove('filter')"
+                @input="onDocumentQueryInput($event, 'filter')"
+                @keydown="onDocumentQueryKeydown($event, 'filter')"
+              />
+              <DocumentQueryCompletionMenu
+                v-if="documentQueryCompletionOpen && documentQueryCompletionTarget === 'filter'"
+                :items="documentQueryCompletionItems"
+                :selected-index="documentQueryCompletionIndex"
+                :listbox-id="documentQueryCompletionListboxId"
+                :label="documentStoreLabels.filterInputLabel"
+                :position="documentQueryCompletionPosition"
+                @select="selectDocumentQueryCompletion"
+                @accept="acceptDocumentQueryCompletion"
+              />
+              <MongoFilterHistoryMenu v-if="documentStoreProvider.kind === 'mongodb'" :filters="mongoFilterHistory" @open="onMongoFilterHistoryOpen" @select="applyMongoFilterHistory" />
+              <button v-if="!isBlankDocumentQuery(displayedDocumentFilter)" type="button" class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground" title="Format JSON" aria-label="Format JSON" @click="formatFilterInput">
+                <Braces class="w-3 h-3" />
+              </button>
+              <button v-if="!isBlankDocumentQuery(displayedDocumentFilter)" type="button" class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground" @click="clearDocumentQueryInput('filter')">
+                <X class="w-3 h-3" />
+              </button>
+            </div>
             <button
-              v-if="displayedDocumentFilter.trim()"
               type="button"
-              class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground"
-              @click="
-                displayedDocumentFilter = '';
-                applyFilter();
-              "
+              class="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center border-l border-r border-border/80 bg-muted/15 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+              aria-label="Resize document filter and sort"
+              @mousedown="startTableSearchSplitResize"
+              @dblclick.stop="resetTableSearchSplitWidth"
             >
-              <X class="w-3 h-3" />
+              <span class="h-5 w-px bg-border group-hover:bg-primary/60" />
             </button>
+            <div class="flex items-start gap-1 px-2 py-0.5 min-w-0" :style="tableSortPaneStyle">
+              <Popover v-if="documentStoreProvider.kind === 'mongodb' && documentSortView === 'quick'" v-model:open="documentSortBuilderOpen">
+                <PopoverTrigger as-child>
+                  <button type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded border text-muted-foreground hover:bg-accent" :aria-label="t('grid.sort')" @click="!documentSortRules.length && documentSortBuilder.addRule()">
+                    <ArrowUpDown class="h-3 w-3" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent class="w-[min(90vw,640px)] p-3" align="start">
+                  <DataGridSortBuilder
+                    :rules="documentSortRules"
+                    :columns="documentFilterFieldOptions"
+                    @add="documentSortBuilder.addRule"
+                    @remove="documentSortBuilder.removeRule"
+                    @move="documentSortBuilder.moveRule"
+                    @update-rule="documentSortBuilder.updateRule"
+                    @apply="applyDocumentSortRules"
+                    @apply-only="applyOnlyDocumentSortRule"
+                    @reset="documentSortBuilder.reset"
+                    @clear="clearDocumentSortRules"
+                  />
+                </PopoverContent>
+              </Popover>
+              <button
+                v-else-if="documentStoreProvider.kind === 'mongodb'"
+                type="button"
+                class="flex h-5 w-5 shrink-0 items-center justify-center rounded border text-muted-foreground hover:bg-accent"
+                :aria-label="t('grid.sort')"
+                :aria-expanded="documentSortBuilderOpen"
+                @click="documentSortBuilder.setOpen(!documentSortBuilderOpen)"
+              >
+                <ArrowUpDown class="h-3 w-3" />
+              </button>
+              <span class="text-orange-600 dark:text-orange-400 text-xs font-medium select-none shrink-0" :title="usesDefaultDocumentQuery ? t('mongo.queryPlaceholderExample', { example: '{ &quot;created_at&quot;: -1 }' }) : undefined">{{ documentStoreLabels.sortInputLabel }}</span>
+              <textarea
+                ref="sortInputRef"
+                v-model="sortInput"
+                :aria-label="documentStoreLabels.sortInputLabel"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                rows="1"
+                class="document-query-input flex-1 min-w-0 text-xs bg-transparent outline-none placeholder:text-muted-foreground/60 font-mono"
+                placeholder="{}"
+                :aria-autocomplete="documentQueryCompletionEnabled ? 'list' : undefined"
+                :aria-controls="documentQueryCompletionTarget === 'sort' ? documentQueryCompletionListboxId : undefined"
+                :aria-activedescendant="documentQueryCompletionTarget === 'sort' ? documentQueryCompletionActiveDescendant : undefined"
+                :aria-expanded="documentQueryCompletionEnabled ? documentQueryCompletionTarget === 'sort' : undefined"
+                @focus="onDocumentQueryFocus"
+                @blur="onDocumentQueryBlur('sort')"
+                @click="onDocumentQueryCaretMove('sort')"
+                @input="onDocumentQueryInput($event, 'sort')"
+                @keydown="onDocumentQueryKeydown($event, 'sort')"
+              />
+              <DocumentQueryCompletionMenu
+                v-if="documentQueryCompletionOpen && documentQueryCompletionTarget === 'sort'"
+                :items="documentQueryCompletionItems"
+                :selected-index="documentQueryCompletionIndex"
+                :listbox-id="documentQueryCompletionListboxId"
+                :label="documentStoreLabels.sortInputLabel"
+                :position="documentQueryCompletionPosition"
+                @select="selectDocumentQueryCompletion"
+                @accept="acceptDocumentQueryCompletion"
+              />
+              <button v-if="!isBlankDocumentQuery(sortInput)" type="button" class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground" title="Format JSON" aria-label="Format JSON" @click="formatSortInput">
+                <Braces class="w-3 h-3" />
+              </button>
+              <button v-if="!isBlankDocumentQuery(sortInput)" type="button" class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground" @click="clearDocumentQueryInput('sort')">
+                <X class="w-3 h-3" />
+              </button>
+            </div>
           </div>
           <button
             type="button"
-            class="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center border-l border-r border-border/80 bg-muted/15 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
-            aria-label="Resize document filter and sort"
-            @mousedown="startTableSearchSplitResize"
-            @dblclick.stop="resetTableSearchSplitWidth"
+            class="group relative flex h-1.5 w-full shrink-0 cursor-row-resize items-center justify-center border-t border-border/60 bg-muted/10 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+            aria-label="Resize document filter height"
+            @mousedown="startDocumentQueryBarHeightResize"
+            @dblclick.stop="resetDocumentQueryBarHeight"
           >
-            <span class="h-5 w-px bg-border group-hover:bg-primary/60" />
+            <span class="h-px w-8 bg-border group-hover:bg-primary/60" />
           </button>
-          <div class="flex flex-1 items-center gap-1 px-2 py-0.5 min-w-0">
-            <Popover v-if="documentStoreProvider.kind === 'mongodb' && documentSortView === 'quick'" v-model:open="documentSortBuilderOpen">
-              <PopoverTrigger as-child>
-                <button type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded border text-muted-foreground hover:bg-accent" :aria-label="t('grid.sort')" @click="!documentSortRules.length && documentSortBuilder.addRule()">
-                  <ArrowUpDown class="h-3 w-3" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent class="w-[min(90vw,640px)] p-3" align="start">
-                <DataGridSortBuilder
-                  :rules="documentSortRules"
-                  :columns="documentFilterFieldOptions"
-                  @add="documentSortBuilder.addRule"
-                  @remove="documentSortBuilder.removeRule"
-                  @move="documentSortBuilder.moveRule"
-                  @update-rule="documentSortBuilder.updateRule"
-                  @apply="applyDocumentSortRules"
-                  @apply-only="applyOnlyDocumentSortRule"
-                  @reset="documentSortBuilder.reset"
-                  @clear="clearDocumentSortRules"
-                />
-              </PopoverContent>
-            </Popover>
-            <button
-              v-else-if="documentStoreProvider.kind === 'mongodb'"
-              type="button"
-              class="flex h-5 w-5 shrink-0 items-center justify-center rounded border text-muted-foreground hover:bg-accent"
-              :aria-label="t('grid.sort')"
-              :aria-expanded="documentSortBuilderOpen"
-              @click="documentSortBuilder.setOpen(!documentSortBuilderOpen)"
-            >
-              <ArrowUpDown class="h-3 w-3" />
-            </button>
-            <span class="text-orange-600 dark:text-orange-400 text-xs font-medium select-none shrink-0">{{ documentStoreLabels.sortInputLabel }}</span>
-            <textarea
-              ref="sortInputRef"
-              v-model="sortInput"
-              :aria-label="documentStoreLabels.sortInputLabel"
-              autocapitalize="off"
-              autocorrect="off"
-              spellcheck="false"
-              rows="1"
-              class="document-query-input flex-1 min-w-0 text-xs bg-transparent outline-none placeholder:text-muted-foreground/60 font-mono"
-              placeholder="{}"
-              :aria-autocomplete="documentQueryCompletionEnabled ? 'list' : undefined"
-              :aria-controls="documentQueryCompletionTarget === 'sort' ? documentQueryCompletionListboxId : undefined"
-              :aria-activedescendant="documentQueryCompletionTarget === 'sort' ? documentQueryCompletionActiveDescendant : undefined"
-              :aria-expanded="documentQueryCompletionEnabled ? documentQueryCompletionTarget === 'sort' : undefined"
-              @blur="onDocumentQueryBlur('sort')"
-              @click="onDocumentQueryCaretMove('sort')"
-              @input="onDocumentQueryInput($event, 'sort')"
-              @keydown="onDocumentQueryKeydown($event, 'sort')"
-            />
-            <DocumentQueryCompletionMenu
-              v-if="documentQueryCompletionOpen && documentQueryCompletionTarget === 'sort'"
-              :items="documentQueryCompletionItems"
-              :selected-index="documentQueryCompletionIndex"
-              :listbox-id="documentQueryCompletionListboxId"
-              :label="documentStoreLabels.sortInputLabel"
-              :position="documentQueryCompletionPosition"
-              @select="selectDocumentQueryCompletion"
-              @accept="acceptDocumentQueryCompletion"
-            />
-            <button v-if="sortInput.trim()" type="button" class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground" title="Format JSON" aria-label="Format JSON" @click="formatSortInput">
-              <Braces class="w-3 h-3" />
-            </button>
-            <button
-              v-if="sortInput.trim()"
-              type="button"
-              class="flex h-5 shrink-0 items-center text-muted-foreground hover:text-foreground"
-              @click="
-                sortInput = '';
-                applyFilter();
-              "
-            >
-              <X class="w-3 h-3" />
-            </button>
-          </div>
         </div>
       </template>
       <template #query-workbenches>
@@ -3700,6 +4022,15 @@ defineExpose({ focusSearch });
         />
       </template>
     </DataGrid>
+
+    <div v-else-if="showPageJson" class="flex min-h-0 flex-1 flex-col select-text" data-mongo-page-json>
+      <div v-if="pageJsonPreview === '[]'" class="m-auto text-sm text-muted-foreground">{{ t("mongo.emptyCollection") }}</div>
+      <template v-else-if="pageJsonTruncated">
+        <pre class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 text-xs">{{ pageJsonPreview.slice(0, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH) }}</pre>
+        <p class="border-t px-3 py-1 text-xs text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH }) }}</p>
+      </template>
+      <RedisJsonEditor v-else-if="pageJsonPreview" :model-value="pageJsonPreview" read-only presentation="viewer" class="flex-1" />
+    </div>
 
     <!-- Document view (split pane) -->
     <Splitpanes v-else class="flex-1 min-h-0">
@@ -3784,10 +4115,10 @@ defineExpose({ focusSearch });
 <style scoped>
 .document-query-input {
   min-height: 20px;
-  max-height: 120px;
   line-height: 1.25rem;
   resize: none;
-  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-y: hidden;
   white-space: pre-wrap;
 }
 

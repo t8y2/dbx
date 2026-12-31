@@ -1149,6 +1149,13 @@ impl MqttClient {
         self.message_history_operation.lock().await
     }
 
+    /// Remove expired live messages so a later, longer history window cannot restore them.
+    pub async fn prune_messages_before(&self, cutoff_ms: u64) {
+        if cutoff_ms > 0 {
+            self.message_buffer.write().await.retain(|message| message.received_at_ms >= cutoff_ms);
+        }
+    }
+
     /// 清空消息缓冲区
     pub async fn clear_messages(&self) {
         self.message_buffer.write().await.clear();
@@ -2051,6 +2058,128 @@ mod tests {
         );
     }
 
+    async fn spawn_tls_v5_mock_broker(
+        server_cert_der: Vec<u8>,
+        server_key_pkcs8: Vec<u8>,
+        protocol_version: &'static rustls::SupportedProtocolVersion,
+        client_ca: Option<Vec<u8>>,
+        expect_handshake_success: bool,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use rumqttc::tokio_rustls::TlsAcceptor;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[protocol_version])
+            .unwrap();
+        let builder = if let Some(ca) = client_ca {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(rustls::pki_types::CertificateDer::from(ca)).unwrap();
+            builder.with_client_cert_verifier(
+                rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build().unwrap(),
+            )
+        } else {
+            builder.with_no_client_auth()
+        };
+        let server_config = builder
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(server_cert_der)],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(server_key_pkcs8)),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (tcp_stream, _) = listener.accept().await.unwrap();
+            let tls_result = acceptor.accept(tcp_stream).await;
+            if !expect_handshake_success {
+                assert!(tls_result.is_err(), "预期客户端拒绝证书导致 TLS 握手失败，但握手竟然成功了");
+                return;
+            }
+            let mut stream = tls_result.expect("TLS mock broker 握手应成功");
+            let frame = read_mqtt_frame(&mut stream).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            let packet = rumqttc::v5::mqttbytes::v5::Packet::read(&mut bytes, Some(1024 * 1024)).unwrap();
+            assert!(matches!(packet, rumqttc::v5::mqttbytes::v5::Packet::Connect(_, _, _)));
+
+            let connack = rumqttc::v5::mqttbytes::v5::ConnAck {
+                session_present: false,
+                code: rumqttc::v5::mqttbytes::v5::ConnectReturnCode::Success,
+                properties: None,
+            };
+            let mut connack_bytes = BytesMut::new();
+            connack.write(&mut connack_bytes).unwrap();
+            stream.write_all(&connack_bytes).await.unwrap();
+            stream.flush().await.unwrap();
+
+            let disconnect = read_mqtt_frame(&mut stream).await.unwrap();
+            assert_eq!(disconnect, vec![0xe0, 0x00]);
+        });
+
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn strict_mqtt_tls_rejects_v1_and_accepts_renewed_san_certificates() {
+        use super::super::tls_key::test_helpers::{
+            build_self_signed_ec_cert_der, build_test_certificate, encode_ec_pkcs8_v1_der, encode_pem,
+            generate_ec_key_pair, TestEcCurve,
+        };
+        let curve = TestEcCurve::P256;
+        let dir = tempfile::tempdir().unwrap();
+        let (ca, _, _) = generate_ec_key_pair(curve);
+        let root = build_self_signed_ec_cert_der(curve, &ca, "mqtt-test-ca");
+        let ca_path = dir.path().join("ca.pem");
+        std::fs::write(&ca_path, encode_pem("CERTIFICATE", &root)).unwrap();
+        let (server, scalar, public) = generate_ec_key_pair(curve);
+        let key = encode_ec_pkcs8_v1_der(curve, &scalar, false, Some(&public));
+        let (client, scalar, public) = generate_ec_key_pair(curve);
+        let client_cert = build_test_certificate(curve, &client, "client", &ca, "mqtt-test-ca", true, None);
+        let client_path = dir.path().join("client.pem");
+        let key_path = dir.path().join("client.key");
+        std::fs::write(&client_path, encode_pem("CERTIFICATE", &client_cert)).unwrap();
+        std::fs::write(
+            &key_path,
+            encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(curve, &scalar, false, Some(&public))),
+        )
+        .unwrap();
+
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            for (v3, ip, mutual, accepted) in [
+                (false, None, false, false),
+                (true, None, false, false),
+                (true, Some([127, 0, 0, 2]), false, false),
+                (true, Some([127, 0, 0, 1]), false, true),
+                (true, Some([127, 0, 0, 1]), true, true),
+            ] {
+                let leaf = build_test_certificate(curve, &server, "127.0.0.1", &ca, "mqtt-test-ca", v3, ip);
+                let (port, broker) =
+                    spawn_tls_v5_mock_broker(leaf, key.clone(), version, mutual.then(|| root.clone()), accepted).await;
+                let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+                config.tls = true;
+                config.tls_skip_verify = false;
+                config.auth = MqttAuth::Certificate {
+                    username: String::new(),
+                    password: String::new(),
+                    ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+                    client_cert_path: mutual.then(|| client_path.to_string_lossy().into_owned()),
+                    client_key_path: mutual.then(|| key_path.to_string_lossy().into_owned()),
+                };
+                let result = crate::mqtt::service::test_connection(&config).await;
+                if accepted {
+                    assert_eq!(result.unwrap().protocol_version, "MQTT 5.0");
+                } else {
+                    assert!(result.is_err());
+                }
+                await_broker(broker).await;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn connect_applies_selected_protocol_versions() {
         assert_v4_connect_protocol(crate::mqtt::types::MqttProtocolVersion::V3, Protocol::V3).await;
@@ -2788,7 +2917,7 @@ mod tests {
         assert_eq!(bytes_read, 0, "unexpected MQTT data after client cleanup");
     }
 
-    async fn read_mqtt_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+    async fn read_mqtt_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Vec<u8>> {
         use tokio::io::AsyncReadExt;
 
         let mut first = [0u8; 1];

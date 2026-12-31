@@ -24,6 +24,12 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it("preserves enabled caps from upstream and current exports", () => {
+    const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
+    expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+    expect(parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, ...cap }))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+  });
+
   it("round-trips common column visibility with $names", () => {
     for (const { names } of [{ names: null }, { names: [] }, { names: ["created_at"] }]) {
       const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
@@ -61,6 +67,25 @@ describe("settingsTransfer", () => {
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
   });
 
+  it("keeps grid connection colors opt-in and transfers the preference with grid settings", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors).toBe(false);
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridConnectionColors");
+    expect(transferCategoryForKey("dataGridConnectionColors")).toBe("data");
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridConnectionColors: true }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { dataGridConnectionColors: true } } });
+    expect(parseSettingsTransferFile(fileWith({ dataGridConnectionColors: "false" })).ok).toBe(false);
+  });
+
+  it("round-trips data grid row padding and rejects values outside the supported choices", () => {
+    expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
+    for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridRowPadding }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.dataGridRowPadding).toBe(dataGridRowPadding);
+    }
+    for (const invalid of [-1, 13, 1.5, "0", null]) expect(parseSettingsTransferFile(fileWith({ dataGridRowPadding: invalid })).ok).toBe(false);
+  });
+
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {
     const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarHoverEnabled: false, sidebarHoverDelay: 750 }));
     expect(result.ok).toBe(true);
@@ -69,6 +94,17 @@ describe("settingsTransfer", () => {
     expect(transferCategoryForKey("sidebarHoverDelay")).toBe("navigation");
     expect(parseSettingsTransferFile(fileWith({ sidebarHoverEnabled: "false" })).ok).toBe(false);
     for (const invalid of [0, 99, 2001, 500.5, "500", null]) expect(parseSettingsTransferFile(fileWith({ sidebarHoverDelay: invalid })).ok).toBe(false);
+  });
+
+  it("round-trips duplicateTabTitleMode values including none and rejects invalid values", () => {
+    for (const mode of ["ordinal", "connection", "none"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, duplicateTabTitleMode: mode }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.duplicateTabTitleMode).toBe(mode);
+      expect(transferCategoryForKey("duplicateTabTitleMode")).toBe("navigation");
+    }
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: "hidden" })).ok).toBe(false);
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: false })).ok).toBe(false);
   });
 
   it("does not export or reactivate the retired global user visibility setting", () => {
@@ -729,6 +765,22 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("imports older formatter backups missing caseWhenLayout and preserves explicit values", () => {
+    const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
+    delete legacy.caseWhenLayout;
+    const legacyResult = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
+    expect(legacyResult.ok).toBe(true);
+    if (legacyResult.ok) expect(legacyResult.value.editorSettings.sqlFormatter?.caseWhenLayout).toBe("auto");
+
+    const inlineFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "inline" as const };
+    const inlineResult = parseSettingsTransferFile(fileWith({ sqlFormatter: inlineFormatter }));
+    expect(inlineResult.ok).toBe(true);
+    if (inlineResult.ok) expect(inlineResult.value.editorSettings.sqlFormatter).toEqual(inlineFormatter);
+
+    const invalidResult = parseSettingsTransferFile(fileWith({ sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "compact" } }));
+    expect(invalidResult.ok).toBe(false);
   });
 
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {

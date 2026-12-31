@@ -1,5 +1,5 @@
-import { normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
-import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
+import { normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
+import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
@@ -32,6 +32,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showExecutionTargetPicker",
   "showStatementRunButtons",
   "locateCursorOnGutterExecute",
+  "notifySlowQueryCompletion",
   "showLineNumbers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
@@ -65,15 +66,19 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "blockDdlExecution",
   "confirmUnsavedSqlClose",
   "appCloseUnsavedTabsMode",
+  "disconnectConnectionsOnExit",
   "savedSqlOpenTargetMode",
   "aiSqlApplyTargetMode",
   "welcomePageMode",
   "appLayout",
   "crossWindowTabDragPreviewEnabled",
   "webLogoPosition",
+  "windowControlsStyle",
   "tabLayout",
   "tabWrapMaxRows",
   "tabPlacement",
+  "queryResultsOnRight",
+  "colorizeConnectionSidebar",
   "colorizeConnectionTabs",
   "colorizeConnectionTabsScope",
   "tabGroupMode",
@@ -81,6 +86,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabMaxWidth",
   "tabDoubleClickAction",
   "tabGroupRows",
+  "tabGroupFollowsSidebar",
   "showColumnCommentsInHeader",
   "dataGridColumnCommentsInInfoArea",
   "showColumnTypesInHeader",
@@ -93,8 +99,11 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "colorizeDataGridCellTypes",
   "dataGridTypeColorSchemes",
   "activeDataGridTypeColorSchemeId",
+  "dataGridThemeTypeColorSchemeIds",
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
+  "queryResultHeaderClickOpensFilter",
+  "hideColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridFilterEditorView",
   "dataGridToolbarLayout",
@@ -107,11 +116,15 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "multiStatementDefaultView",
   "defaultExplainView",
   "dataGridAutoTransposeSingleRow",
+  "dataGridAutoLoadTableText",
   "dataGridCellDetailButtonVisible",
   "dataGridCellDetailDialogDefault",
+  "dataGridSqlPreviewDialogDefault",
   "dataGridCrosshairHighlight",
   "dataGridCrosshairRowBg",
   "dataGridCrosshairColBg",
+  "dataGridRowPadding",
+  "dataGridConnectionColors",
   "dataGridStripedRows",
   "dataGridZebraRowBg",
   "dataGridResultBackground",
@@ -149,6 +162,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarPinDefaultDatabase",
   "sidebarBrowseObjectsOnDatabaseActivation",
   "sidebarAutoExpandOnDatabaseActivation",
+  "sidebarPreloadSqlServerLinkedServers",
   "sidebarTableDoubleClickAction",
   "openTabsRestoreMode",
   "autoReloadRestoredDataTabsOnOpen",
@@ -171,6 +185,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "updateNotificationsEnabled",
   "autoDownloadUpdates",
   "autoUpdateApp",
+  "driverUpdateNotificationsEnabled",
   "autoUpdateDrivers",
   "autoUpdateJdbc",
   "autoUpdateMcp",
@@ -179,8 +194,11 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarAllowHorizontalScroll",
   "sidebarShowConnectionEndpoints",
   "sidebarShowGroupConnectionCounts",
+  "sidebarEmacsNavigation",
+  "sidebarShowPinnedObjects",
   "sidebarHoverEnabled",
   "sidebarHoverDelay",
+  "hoverTooltipDelayMs",
   "sidebarShowTooltips",
   "sidebarIndent",
   "sidebarFontSize",
@@ -197,6 +215,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "autoOpenExportFolder",
   "applyColumnFormattersOnExport",
   "csvWithoutBom",
+  "csvLongIntegerAsText",
   "csvQuoteMode",
   "csvNullMode",
   "queryResultExportFileNameSource",
@@ -264,6 +283,7 @@ export function normalizeCompletionAutoActivationDelayDraft(value: unknown): num
 
 function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unknown {
   if (key === "sidebarHoverDelay") return normalizeSidebarHoverDelay(value);
+  if (key === "hoverTooltipDelayMs") return normalizeHoverTooltipDelayMs(value);
   if (key === "completionAutoActivationDelayMs") return normalizeCompletionAutoActivationDelayDraft(value);
   if (key === "pageSize" || key === "tableOpenPageSize") return normalizeTableOpenPageSizeDraft(value);
   if (key === "queryResultMaxRows") return normalizeQueryResultMaxRowsDraft(value);
@@ -278,8 +298,10 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "backgroundImage") return normalizeBackgroundImageSettings(value);
   if (key === "snippetTriggerKey") return value === "space" || value === "both" ? value : "tab";
   if (key === "tabDoubleClickAction") return normalizeTabDoubleClickAction(value);
+  if (key === "duplicateTabTitleMode") return normalizeDuplicateTabTitleMode(value);
   if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
+  if (key === "windowControlsStyle") return value === "traffic-lights" ? "traffic-lights" : "native";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);
   if (key === "colorizeConnectionTabsScope") return value === "active" ? "active" : "all";
   if (key === "ddlDisplayMode") return normalizeDdlDisplayMode(value);

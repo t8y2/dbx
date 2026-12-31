@@ -34,6 +34,8 @@ export interface SchemaDiffSessionConfig {
   targetSchema: string;
   sourceDbType: string;
   targetDbType: DatabaseType;
+  sourceDriverProfile?: string;
+  targetDriverProfile?: string;
   /**
    * Product type behind a JDBC `sourceDbType`/`targetDbType` (see
    * `schemaDiffEngineDatabaseType`). The diff engine and strict Oracle routine
@@ -41,6 +43,8 @@ export interface SchemaDiffSessionConfig {
    */
   sourceEngineDbType?: DatabaseType;
   targetEngineDbType?: DatabaseType;
+  /** Detected target server version string (e.g. from connection metadata or `SELECT VERSION()`). */
+  targetServerVersion?: string;
   options: SchemaDiffCompareOptions;
   ignoreComments: boolean;
   label: string;
@@ -55,6 +59,8 @@ export interface SchemaDiffSession {
   config: SchemaDiffSessionConfig;
   progress: SchemaDiffSessionProgress | null;
   result: SchemaDiffPreparation | null;
+  tableSearchText?: ReadonlyMap<string, string>;
+  targetServerVersion?: string;
   routineSnapshots?: { source?: OracleRoutineSnapshot; target?: OracleRoutineSnapshot };
   oracleRoutineContext?: OracleRoutineCompareContext;
   routineDeployment?: OracleRoutineDeployment;
@@ -95,6 +101,13 @@ function cloneOptions(options: SchemaDiffCompareOptions): SchemaDiffCompareOptio
   };
 }
 
+// Keep only searchable text for objects in the result, not the complete schema snapshots.
+function tableSearchText(tables: TableInfo[], details: Awaited<ReturnType<typeof loadSchemaDetails>>) {
+  const comments = new Map(tables.map((table) => [table.name, table.comment]));
+  const columns = new Map(details.map((detail) => [detail.name, detail.columns]));
+  return (name: string) => [comments.get(name), ...(columns.get(name) ?? []).flatMap((column) => [column.name, column.comment])].filter(Boolean).join("\n");
+}
+
 export function resultObjectCount(result: SchemaDiffPreparation): number {
   return result.diffs.length + (result.functionDiffs?.length ?? 0) + (result.sequenceDiffs?.length ?? 0) + (result.ruleDiffs?.length ?? 0) + (result.ownerDiffs?.length ?? 0);
 }
@@ -122,6 +135,28 @@ function filterFunctionsByRoutineKinds(functions: FunctionInfo[], kinds: OracleR
 
 function isOracleRoutineEngine(databaseType: string): boolean {
   return databaseType === "oracle" || databaseType === "oceanbase-oracle";
+}
+
+function isMysqlVersionAwareEngine(databaseType: string): boolean {
+  return databaseType === "mysql" || databaseType === "goldendb";
+}
+
+async function resolveSessionTargetServerVersion(input: SchemaDiffSessionConfig, signal: AbortSignal): Promise<string | undefined> {
+  const provided = input.targetServerVersion?.trim();
+  if (provided) return provided;
+  const targetEngine = input.targetEngineDbType ?? input.targetDbType;
+  if (!isMysqlVersionAwareEngine(targetEngine)) return undefined;
+  try {
+    if (typeof api.executeQuery !== "function") return undefined;
+    const result = await api.executeQuery(input.targetConnectionId, input.targetDatabase, "SELECT VERSION()", input.targetSchema || undefined);
+    signal.throwIfAborted();
+    const raw = result?.rows?.[0]?.[0];
+    const text = raw === null || raw === undefined ? "" : String(raw).trim();
+    return text || undefined;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
 }
 
 async function loadSessionRoutines(session: SchemaDiffSession, side: "source" | "target", signal: AbortSignal): Promise<FunctionInfo[]> {
@@ -229,6 +264,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
           database: input.sourceDatabase,
           schema: input.sourceSchema,
           dbType: input.sourceDbType,
+          driverProfile: input.sourceDriverProfile,
           options: sessionOptions,
           deferredDdlTables: schemaDiffDeferredDdlTables(input.sourceDbType, sourceTables, targetTables, sessionOptions.tableMappings),
           signal,
@@ -246,6 +282,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
           database: input.targetDatabase,
           schema: input.targetSchema,
           dbType: input.targetDbType,
+          driverProfile: input.targetDriverProfile,
           options: sessionOptions,
           deferredDdlTables: schemaDiffDeferredDdlTables(input.targetDbType, sourceTables, targetTables, sessionOptions.tableMappings),
           signal,
@@ -311,6 +348,9 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     }
 
     publishProgress(session, { phase: "comparing" });
+    const targetEngine = input.targetEngineDbType ?? input.targetDbType;
+    const targetServerVersion = await resolveSessionTargetServerVersion(input, signal);
+    session.targetServerVersion = targetServerVersion;
     const result = await api.prepareSchemaDiff({
       sourceTables,
       targetTables,
@@ -326,8 +366,9 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       sourceOwners,
       targetOwners,
       tableMappings: sessionOptions.selectedTables === undefined ? undefined : sessionOptions.tableMappings,
-      databaseType: input.targetEngineDbType ?? input.targetDbType,
-      targetSchema: schemaDiffDeployTargetSchema(input.targetDbType, input.targetDatabase, input.targetSchema),
+      databaseType: targetEngine,
+      targetSchema: schemaDiffDeployTargetSchema(targetEngine, input.targetDatabase, input.targetSchema),
+      ...(targetServerVersion ? { targetServerVersion } : {}),
       ignoreComments: input.ignoreComments,
       cascadeDelete: sessionOptions.cascadeDelete ?? false,
       compareColumnOrder: sessionOptions.compareColumnOrder,
@@ -381,6 +422,19 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
         if (saved) Object.assign(draft, saved, { identity: { ...saved.identity }, confirmPackagePair: false });
       }
       session.routineDeployment = state;
+    }
+    if (result.diffs.length) {
+      const sourceText = tableSearchText(sourceTables, sourceDetails);
+      const targetText = tableSearchText(targetTables, targetDetails);
+      const renames = new Map(result.renameCandidates?.map((pair) => [pair.sourceName, pair.targetName]));
+      session.tableSearchText = new Map(
+        result.diffs.map((diff) => {
+          const source = diff.type === "removed" ? "" : sourceText(diff.name);
+          const targetName = diff.type === "renamed" ? renames.get(diff.name) : diff.targetName;
+          const target = diff.type === "added" ? "" : targetText(targetName ?? diff.name);
+          return [diff.name, (source === target ? source : source + "\n" + target).toLowerCase()];
+        }),
+      );
     }
     session.result = result;
     session.progress = { phase: "complete" };

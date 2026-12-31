@@ -70,10 +70,12 @@ export function filterDataGridLocalFilterOptions(options: readonly DataGridLocal
   });
 }
 
+const localFilterCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 function compareLocalFilterValues(a: DataGridLocalFilterOption, b: DataGridLocalFilterOption): number {
   if (a.value === null && b.value !== null) return -1;
   if (a.value !== null && b.value === null) return 1;
-  return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" });
+  return localFilterCollator.compare(a.label, b.label);
 }
 
 export function sortDataGridLocalFilterOptions(options: readonly DataGridLocalFilterOption[], sort: DataGridLocalFilterSort): DataGridLocalFilterOption[] {
@@ -97,10 +99,21 @@ export function dataGridLocalFilterLabel(value: CellValue, columnIndex: number, 
   return value === null ? "NULL" : formatValue(value, columnIndex);
 }
 
-export function rowMatchesDataGridLocalColumnFilters(data: readonly CellValue[], filters: Readonly<Record<number, ReadonlySet<string>>>): boolean {
-  const activeEntries = Object.entries(filters).filter(([, selected]) => selected.size > 0);
-  if (activeEntries.length === 0) return true;
-  return activeEntries.every(([columnIndex, selected]) => selected.has(dataGridLocalFilterKey(data[Number(columnIndex)] ?? null)));
+type LocalFilters = Readonly<Record<number, ReadonlySet<string>>>;
+
+// Resolve the active columns once per filter change, not once per row.
+export function createLocalColumnMatcher(filters: LocalFilters) {
+  const active = Object.entries(filters)
+    .filter(([, selected]) => selected.size > 0)
+    .map(([column, selected]) => ({ index: Number(column), selected }));
+  return (data: readonly CellValue[]) => {
+    for (const { index, selected } of active) if (!selected.has(dataGridLocalFilterKey(data[index] ?? null))) return false;
+    return true;
+  };
+}
+
+export function rowMatchesDataGridLocalColumnFilters(data: readonly CellValue[], filters: LocalFilters): boolean {
+  return createLocalColumnMatcher(filters)(data);
 }
 
 export function buildDataGridLocalFilterOptions<TRow>({

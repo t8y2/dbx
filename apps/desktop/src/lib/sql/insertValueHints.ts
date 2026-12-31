@@ -120,12 +120,10 @@ function parseColumnList(tokens: readonly SqlSemanticToken[], openIndex: number)
     if (item.text === ")" && item.depth === open.depth) {
       return { columns, nextIndex: index + 1 };
     }
-    if (tokenIsIdentifier(item) && item.depth === open.depth + 1) {
-      columns.push(unquoteSqlSemanticIdentifier(item));
-      index += 1;
-      continue;
-    }
-    index += 1;
+    // A qualified target like orders.id occupies one position in each row.
+    const column = item.depth === open.depth + 1 ? readQualifiedName(tokens, index) : null;
+    if (column) columns.push(column.name);
+    index = column?.nextIndex ?? index + 1;
   }
   return { columns, nextIndex: index };
 }
@@ -327,6 +325,14 @@ function parseInsertClause(sql: string, tokens: readonly SqlSemanticToken[], spa
     const hintList = parseColumnList(tokens, index + 1);
     if (!hintList) return null;
     index = hintList.nextIndex;
+  }
+
+  // A partition spec sits between the target table and its column list:
+  // Hive `PARTITION (dt = '...')` static partitions and MySQL partition selection.
+  if (tokens[index]?.normalized === "partition" && tokens[index + 1]?.text === "(") {
+    const closeIndex = findClosingParenIndex(tokens, index + 1);
+    if (closeIndex < 0) return null;
+    index = closeIndex + 1;
   }
 
   // Optional alias between table and column list / VALUES / SELECT

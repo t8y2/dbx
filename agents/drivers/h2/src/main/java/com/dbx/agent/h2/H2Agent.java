@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.concurrent.Callable;
 
 public class H2Agent extends AbstractJdbcAgent {
     private static final String QUOTED_IDENTIFIER = "\"(?:\"\"|[^\"])*\"";
@@ -70,6 +71,11 @@ public class H2Agent extends AbstractJdbcAgent {
         return loadedDriver.driver();
     }
 
+    @Override
+    protected String loadedDriverIdentity() {
+        return loadedDriver == null ? null : loadedDriver.identity();
+    }
+
     private void selectDriver(ConnectParams params) throws Exception {
         H2DriverVersion selected = H2DriverVersion.select(params);
         if (selected == H2DriverVersion.CUSTOM) {
@@ -84,18 +90,33 @@ public class H2Agent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected Callable<Connection> capturePoolConnection(ConnectParams params) {
+        H2DriverLoader.LoadedDriver selected = loadedDriver;
+        return () -> openWithSelectedDriver(params, selected);
+    }
+
+    @Override
     protected Connection openConnection(ConnectParams params) throws Exception {
+        // Standalone operations can still resolve the active file driver at open time.
+        return openWithSelectedDriver(params, null);
+    }
+
+    private Connection openWithSelectedDriver(ConnectParams params, H2DriverLoader.LoadedDriver poolDriver) throws Exception {
         String url = buildJdbcUrl(params);
         if (H2FileFormatDetector.localDatabaseBasePath(url) != null) {
             synchronized (H2FileConnections.class) {
-                selectDriver(params);
+                H2DriverLoader.LoadedDriver selected = poolDriver;
+                if (selected == null) {
+                    selectDriver(params);
+                    selected = loadedDriver;
+                }
                 H2DriverLoader.LoadedDriver active = H2FileConnections.find(url);
-                if (active != null && !active.identity().equals(loadedDriver.identity())) {
+                if (active != null && !active.identity().equals(selected.identity())) {
                     throw new SQLException("This H2 file is already open with a different driver; use the same H2 driver profile or disconnect it first");
                 }
-                Connection opened = connectWithDriver(params);
+                Connection opened = connectWithDriver(params, url, selected);
                 try {
-                    H2FileConnections.register(url, opened, loadedDriver);
+                    H2FileConnections.register(url, opened, selected);
                 } catch (Exception error) {
                     try {
                         opened.close();
@@ -107,16 +128,16 @@ public class H2Agent extends AbstractJdbcAgent {
                 return opened;
             }
         }
-        return connectWithDriver(params);
+        return connectWithDriver(params, url, poolDriver == null ? loadedDriver : poolDriver);
     }
 
-    private Connection connectWithDriver(ConnectParams params) throws Exception {
-        if (loadedDriver == null) {
+    private Connection connectWithDriver(ConnectParams params, String url, H2DriverLoader.LoadedDriver selected) throws Exception {
+        if (selected == null) {
             throw new IllegalStateException("H2 JDBC driver was not loaded");
         }
-        Connection opened = loadedDriver.driver().connect(buildJdbcUrl(params), buildConnectionProperties(params));
+        Connection opened = selected.driver().connect(url, buildConnectionProperties(params));
         if (opened == null) {
-            throw new SQLException("H2 JDBC driver rejected URL: " + buildJdbcUrl(params));
+            throw new SQLException("H2 JDBC driver rejected URL: " + url);
         }
         return opened;
     }
@@ -222,7 +243,8 @@ public class H2Agent extends AbstractJdbcAgent {
         }
     }
 
-    private List<TableInfo> queryConstrainedTables(String schema, MetadataListConstraints constraints) {
+    // Package-private for tests: callers fall back to a full listing when it fails.
+    List<TableInfo> queryConstrainedTables(String schema, MetadataListConstraints constraints) {
         return unchecked(() -> {
             String effectiveSchema = resolveSchema(schema);
             List<TableInfo> result = new ArrayList<>();
@@ -232,7 +254,8 @@ public class H2Agent extends AbstractJdbcAgent {
             appendH2TableTypePredicate(sql, args, constraints, isVersion2OrLater());
             MetadataSqlSupport.appendNameFilter(sql, args, "TABLE_NAME", constraints);
             sql.append(" ORDER BY TABLE_NAME");
-            MetadataSqlSupport.appendLiteralLimitOffset(sql, constraints);
+            // H2 2.x rejects LIMIT in its Oracle, MSSQLServer, Derby and STRICT modes.
+            MetadataSqlSupport.appendLiteralOffsetFetch(sql, constraints);
             try (var stmt = requireConnected().prepareStatement(sql.toString())) {
                 MetadataSqlSupport.bind(stmt, args);
                 try (ResultSet rs = stmt.executeQuery()) {
@@ -285,7 +308,8 @@ public class H2Agent extends AbstractJdbcAgent {
         }
     }
 
-    private List<ObjectInfo> queryConstrainedObjects(String schema, MetadataListConstraints constraints) {
+    // Package-private for tests: callers fall back to a full listing when it fails.
+    List<ObjectInfo> queryConstrainedObjects(String schema, MetadataListConstraints constraints) {
         if (!isVersion2OrLater()) {
             return constraints.filterObjects(listObjects(schema));
         }
@@ -314,7 +338,8 @@ public class H2Agent extends AbstractJdbcAgent {
             StringBuilder sql = new StringBuilder("SELECT OBJECT_NAME, OBJECT_TYPE FROM (")
                 .append(String.join(" UNION ALL ", branches))
                 .append(") metadata_objects ORDER BY CASE OBJECT_TYPE WHEN 'BASE TABLE' THEN 0 WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'PROCEDURE' THEN 2 WHEN 'FUNCTION' THEN 3 ELSE 9 END, OBJECT_NAME");
-            MetadataSqlSupport.appendLiteralLimitOffset(sql, constraints);
+            // H2 2.x rejects LIMIT in its Oracle, MSSQLServer, Derby and STRICT modes.
+            MetadataSqlSupport.appendLiteralOffsetFetch(sql, constraints);
             try (var stmt = requireConnected().prepareStatement(sql.toString())) {
                 MetadataSqlSupport.bind(stmt, args);
                 try (ResultSet rs = stmt.executeQuery()) {

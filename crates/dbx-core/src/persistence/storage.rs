@@ -27,13 +27,14 @@ use crate::ai::{
     AiRunStatus,
 };
 use crate::connection_secrets::{
-    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
-    CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY,
-    MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX, MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY,
-    MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX, MQ_AUTH_TOKEN_KEY, MQ_TOKEN_SIGNING_KEY,
-    MQ_TOKEN_SIGNING_SECRET_PREFIX, NACOS_AUTH_PASSWORD_KEY, NACOS_AUTH_SECRET_PREFIX,
-    NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX, SALESFORCE_AUTH_CLIENT_SECRET_KEY,
-    SALESFORCE_AUTH_PASSWORD_KEY, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, SALESFORCE_AUTH_SECRET_PREFIX,
+    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key, rabbitmq_management_auth,
+    rabbitmq_management_auth_mut, scrub_mq_management_secret, CASSANDRA_KEYSTORE_PASSWORD_KEY,
+    CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX,
+    MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX,
+    MQ_AUTH_TOKEN_KEY, MQ_MANAGEMENT_PASSWORD_KEY, MQ_TOKEN_SIGNING_KEY, MQ_TOKEN_SIGNING_SECRET_PREFIX,
+    NACOS_AUTH_PASSWORD_KEY, NACOS_AUTH_SECRET_PREFIX, NACOS_RNACOS_CONSOLE_PASSWORD_KEY,
+    PLUGIN_CONNECTION_SECRET_PREFIX, SALESFORCE_AUTH_CLIENT_SECRET_KEY, SALESFORCE_AUTH_PASSWORD_KEY,
+    SALESFORCE_AUTH_REFRESH_TOKEN_KEY, SALESFORCE_AUTH_SECRET_PREFIX,
 };
 use crate::db::sqlite::{connect_path_create_if_missing, SqliteHandle};
 use crate::history::{
@@ -43,9 +44,7 @@ use crate::history::{
 use crate::models::connection::{
     ConnectionConfig, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant, TransportLayerConfig,
 };
-use crate::persistence::secret_codec::{
-    key_file_candidates, SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource,
-};
+use crate::persistence::secret_codec::{SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource};
 use crate::persistence::task_history::{
     RowCountState, TaskEndpointSnapshot, TaskHistoryStorageError, TaskItemKind, TaskItemStatus, TaskLifecycleOwner,
     TaskRun, TaskRunCursor, TaskRunDetail, TaskRunItem, TaskRunItemsPage, TaskRunItemsQuery, TaskRunListQuery,
@@ -53,7 +52,7 @@ use crate::persistence::task_history::{
     TransferRunMode, TransferRunOwnershipPolicy, TransferRunTargetTableNameCase,
 };
 use crate::prompt_template::PromptTemplate;
-use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
 
 #[path = "credential_reset.rs"]
 mod credential_reset;
@@ -72,9 +71,15 @@ const URL_PARAMS_SECRET_KEY: &str = "url_params";
 const AI_SECRET_NAMESPACE_PREFIX: &str = "ai_config.";
 const TUNNEL_SECRET_NAMESPACE_PREFIX: &str = "tunnel_profile.";
 const CONFIG_SECRET_BLOB_KEY: &str = "config";
+const WEB_SEARCH_SETTINGS_KEY: &str = "web_search";
+const WEB_SEARCH_SECRET_NAMESPACE: &str = "web_search";
+const WEB_SEARCH_TAVILY_API_KEY_SECRET: &str = "tavily.api_key";
+const WEB_SEARCH_EXA_MCP_API_KEY_SECRET: &str = "exa_mcp.api_key";
+const WEB_SEARCH_DEEPSEEK_API_KEY_SECRET: &str = "deepseek.api_key";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+const STARTUP_SSH_FORWARD_KEY_PREFIX: &str = "startup_ssh_forward:";
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
@@ -146,8 +151,11 @@ const APP_STATE_AI_GLOBAL_INSTRUCTIONS_KEY: &str = "ai_global_custom_instruction
 const APP_STATE_AI_CHAT_SELECTION_KEY: &str = "ai_chat_selection_v1";
 // Keep the existing key so previously persisted publish records remain readable.
 const MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX: &str = "mqtt.sent_history.";
+const MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX: &str = "mqtt.message_retention.";
 #[cfg(feature = "mq-admin")]
-const MQTT_MESSAGE_HISTORY_MAX_MESSAGES: usize = 200;
+const MQTT_MESSAGE_RETENTION_MAX_MINUTES: u32 = 10_080;
+#[cfg(feature = "mq-admin")]
+pub const MQTT_MESSAGE_HISTORY_MAX_MESSAGES: usize = 1000;
 #[cfg(feature = "mq-admin")]
 const MQTT_MESSAGE_HISTORY_MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -163,6 +171,56 @@ fn mqtt_history_message_identity(message: &MqttMessage) -> (String, String, Opti
         message.received_at_ms,
     )
 }
+
+#[cfg(feature = "mq-admin")]
+fn read_mqtt_state<T: serde::de::DeserializeOwned + Default>(conn: &Connection, key: &str) -> Result<T, String> {
+    let bytes: Option<Vec<u8>> = conn
+        .query_row("SELECT value FROM state_store WHERE key = ?1", [key], |row| row.get(0))
+        .optional()
+        .map_err(|error| error.to_string())?;
+    bytes
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+#[cfg(feature = "mq-admin")]
+fn write_mqtt_state(conn: &Connection, key: &str, bytes: &[u8]) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO state_store (key, value, content_type, version, payload) \
+         VALUES (?1, ?2, 'application/json', 1, x'') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, content_type = excluded.content_type, \
+         version = version + 1, payload = excluded.payload",
+        params![key, bytes],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "mq-admin")]
+fn mqtt_retention_cutoff_ms(minutes: u32) -> u64 {
+    if minutes == 0 {
+        return 0;
+    }
+    (unix_timestamp_millis() as u64).saturating_sub(u64::from(minutes) * 60_000)
+}
+
+#[cfg(feature = "mq-admin")]
+fn prune_mqtt_history(
+    conn: &Connection,
+    key: &str,
+    messages: &mut Vec<MqttMessage>,
+    cutoff_ms: u64,
+) -> Result<(), String> {
+    let count = messages.len();
+    messages.retain(|message| message.received_at_ms >= cutoff_ms);
+    if messages.len() != count {
+        let bytes = serde_json::to_vec(messages).map_err(|error| error.to_string())?;
+        write_mqtt_state(conn, key, &bytes)?;
+    }
+    Ok(())
+}
+
 const SNIPPET_SYNC_IDS_KEY: &str = "snippet_sync_ids";
 const SNIPPET_PENDING_CLEANUPS_KEY: &str = "snippet_pending_legacy_cleanups";
 const USER_DATA_TABLES: &[&str] = &[
@@ -564,6 +622,8 @@ pub struct TabRuntimeCachePruneResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopSettings {
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub minimize_to_tray_on_start: bool,
     /// Exposed to sync snapshots. The value is stored with app appearance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme_mode: Option<String>,
@@ -1200,6 +1260,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_tray_icon: true,
+            minimize_to_tray_on_start: false,
             app_theme_mode: None,
             linux_floating_frame_enabled: true,
             icon_theme: DesktopIconTheme::Default,
@@ -1519,6 +1580,10 @@ fn migration_error_code(error: &str) -> &'static str {
         "MISSING_MANAGED_KEY"
     } else if error.contains("ENCRYPTED_DATA_KEY_MISSING") {
         "ENCRYPTED_DATA_KEY_MISSING"
+    } else if error.contains("SECRET_RECORD_UNREADABLE") {
+        "SECRET_RECORD_UNREADABLE"
+    } else if error.contains("SECRET_STORE_READ_FAILED") {
+        "SECRET_STORE_READ_FAILED"
     } else if error.contains("SECRET_KEY_MISMATCH") {
         "SECRET_KEY_MISMATCH"
     } else if error.contains("SECRET_KEY_INVALID") {
@@ -1562,7 +1627,17 @@ fn migration_safe_message(code: &str, _error: &str) -> String {
         "MIGRATION_INTERRUPTED" => "The previous migration was interrupted; keep the backup and retry".to_string(),
         "MISSING_MANAGED_KEY" => "A managed data-directory secret key is required".to_string(),
         "ENCRYPTED_DATA_KEY_MISSING" => "The key for existing encrypted data is missing".to_string(),
-        "SECRET_KEY_MISMATCH" => "The configured secret key cannot decrypt existing data".to_string(),
+        "SECRET_RECORD_UNREADABLE" => {
+            "Some credential records are invalid or cannot be decrypted. Keep the original key and database."
+                .to_string()
+        }
+        "SECRET_STORE_READ_FAILED" => {
+            "The credential database could not be read. Check the data directory and retry.".to_string()
+        }
+        "SECRET_KEY_MISMATCH" => {
+            "The configured key could not authenticate any saved credentials. Check the original key and database."
+                .to_string()
+        }
         "SECRET_KEY_INVALID" => "The configured secret key is invalid".to_string(),
         "KEY_FILE_UNAVAILABLE" => "The configured secret key file is unavailable".to_string(),
         "KEYRING_ACCESS_FAILED" => {
@@ -1603,7 +1678,10 @@ impl Storage {
     pub async fn open_with_secret_key_policy(db_path: &Path, policy: SecretKeyPolicy) -> Result<Self, String> {
         let storage = Self::open_unmigrated(db_path).await?.with_secret_key_policy(policy);
         let preflight = storage.inspect_data_migration().await?;
-        if preflight.needs_migration && !preflight.key_provider_available && !preflight.key_creation_allowed {
+        if (preflight.needs_migration || preflight.key_recovery_required)
+            && !preflight.key_provider_available
+            && !preflight.key_creation_allowed
+        {
             return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
         }
         if preflight.database_plaintext_count > 0 || preflight.sync_credential_count > 0 {
@@ -1648,7 +1726,13 @@ impl Storage {
     }
 
     pub fn with_secret_key_policy(mut self, policy: SecretKeyPolicy) -> Self {
-        self.secret_key_policy = policy;
+        if self.secret_key_policy != policy {
+            // A clone can switch profiles without affecting its siblings. Their
+            // successful and failed resolutions belong to the old policy.
+            self.secret_codec_cache = Arc::new(Mutex::new(None));
+            self.secret_key_error_cache = Arc::new(Mutex::new(None));
+            self.secret_key_policy = policy;
+        }
         self
     }
 
@@ -1689,7 +1773,7 @@ impl Storage {
         let Some(codec) = platform_key()? else {
             return Ok(false);
         };
-        self.validate_existing_encrypted_data(codec).await.map_err(|_| "SECRET_KEY_MISMATCH".to_string())?;
+        self.validate_existing_encrypted_data(codec).await?;
         codec.persist_managed_data_dir_key(self.data_dir())?;
         self.invalidate_secret_codec();
         Ok(true)
@@ -1732,8 +1816,9 @@ impl Storage {
     }
 
     fn cache_secret_key_error(&self, error: &str, key_files: Vec<(PathBuf, Option<[u8; 32]>)>) {
+        let missing = matches!(error, "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY");
         *self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(CachedSecretKeyError { error: error.to_string(), key_files });
+            (!missing).then(|| CachedSecretKeyError { error: error.to_string(), key_files });
     }
 
     /// Resolution cost is dominated by the platform credential store, so the
@@ -1791,7 +1876,8 @@ impl Storage {
     /// round trip, and still catches a key file replaced outside DBX.
     fn key_file_digests(&self) -> Vec<(PathBuf, Option<[u8; 32]>)> {
         use sha2::Digest;
-        key_file_candidates(self.data_dir())
+        self.secret_key_policy
+            .key_files(self.data_dir())
             .into_iter()
             .map(|path| {
                 let digest = std::fs::read(&path).ok().map(|contents| sha2::Sha256::digest(contents).into());
@@ -2074,26 +2160,35 @@ impl Storage {
         let key_files_before = self.key_file_digests();
         let key_probe = self.resolve_secret_key_with_error_cache(false, use_cached_key_error);
         if let Err(error) = key_probe.as_ref() {
-            // Keep one startup probe from being repeated by each subsequent
-            // storage read while the desktop keyring is locked or unavailable.
+            *self.secret_codec_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            // A different process can provision a missing platform credential
+            // without changing any local key file. Only cache actual failures,
+            // which may otherwise trigger repeated permission prompts.
             self.cache_secret_key_error(error, key_files_before.clone());
         }
         let mut key_provider_available = key_probe.is_ok();
         let database_plaintext_count = (plaintext + ai + tunnels).max(0) as usize;
         let has_legacy_data =
             database_plaintext_count > 0 || sync_credentials > 0 || files.iter().any(|file| file.exists);
-        let key_creation_allowed = key_probe
-            .as_ref()
-            .err()
-            .is_some_and(|error| matches!(error.as_str(), "MISSING_MANAGED_KEY" | "KEY_PROVIDER_UNAVAILABLE"))
+        let key_creation_allowed = self.secret_key_creation_allowed
+            && key_probe
+                .as_ref()
+                .err()
+                .is_some_and(|error| matches!(error.as_str(), "MISSING_MANAGED_KEY" | "KEY_PROVIDER_UNAVAILABLE"))
             && !matches!(self.secret_key_policy, SecretKeyPolicy::ExternalOnly)
             && encrypted == 0
             && (database_plaintext_count > 0 || sync_credentials > 0 || files.iter().any(|file| file.exists));
         let mut key_error_code = key_probe.as_ref().err().map(|error| migration_error_code(error).to_string());
         if let Ok(resolved) = key_probe.as_ref() {
-            if encrypted > 0 && self.validate_existing_encrypted_data(resolved.codec).await.is_err() {
-                key_provider_available = false;
-                key_error_code = Some("SECRET_KEY_MISMATCH".to_string());
+            if encrypted > 0 {
+                if let Err(code) = self.validate_existing_encrypted_data(resolved.codec).await {
+                    // A failed verification must also retire an earlier successful
+                    // codec. Business writes cannot reuse the rejected key.
+                    self.invalidate_secret_codec();
+                    self.cache_secret_key_error(&code, key_files_before.clone());
+                    key_provider_available = false;
+                    key_error_code = Some(code);
+                }
             }
         } else if encrypted > 0
             && matches!(
@@ -2114,6 +2209,8 @@ impl Storage {
                 code,
                 "SECRET_KEY_INVALID"
                     | "SECRET_KEY_MISMATCH"
+                    | "SECRET_RECORD_UNREADABLE"
+                    | "SECRET_STORE_READ_FAILED"
                     | "KEY_FILE_UNAVAILABLE"
                     | "KEYRING_ACCESS_FAILED"
                     | "KEYRING_WRITE_FAILED"
@@ -2160,20 +2257,12 @@ impl Storage {
         let key_recovery_required =
             !needs_migration && (fatal_key_error || missing_required_key || missing_existing_key);
         let (error_code, error_message) = if let Some(code) = key_error_code.clone() {
-            let message = match code.as_str() {
-                "MISSING_MANAGED_KEY" => {
-                    "A managed data-directory secret key will be created when migration or first secret write starts"
-                }
-                "ENCRYPTED_DATA_KEY_MISSING" => "The key for existing encrypted data is missing",
-                "SECRET_KEY_INVALID" => "The configured secret key is invalid",
-                "SECRET_KEY_MISMATCH" => "The configured secret key cannot decrypt existing data",
-                "KEY_FILE_UNAVAILABLE" => "The configured secret key file is unavailable",
-                "KEYRING_ACCESS_FAILED" => "The platform credential store refused access to the DBX secret-store key",
-                "KEYRING_WRITE_FAILED" => "DBX could not save the secret-store key in the platform credential store",
-                "MISSING_EXTERNAL_KEY" => "An external secret key is required",
-                _ => "The local secret provider is unavailable",
+            let message = if code == "MISSING_MANAGED_KEY" && key_creation_allowed {
+                "A managed data-directory secret key will be created when migration starts".to_string()
+            } else {
+                migration_safe_message(&code, "")
             };
-            (Some(code), Some(message.to_string()))
+            (Some(code), Some(message))
         } else if stored.state == MigrationState::Failed && stored.error_code.is_some() {
             let code = migration_error_code(stored.error_code.as_deref().unwrap()).to_string();
             let message = migration_safe_message(&code, "");
@@ -2240,23 +2329,37 @@ impl Storage {
     }
 
     async fn validate_existing_encrypted_data(&self, codec: SecretCodec) -> Result<(), String> {
+        use crate::persistence::secret_codec::SecretReadError;
+        // Keep database failures separate from authentication failures. One
+        // successful authentication rules out a wholly mismatched key.
         self.with_conn(move |conn| {
             let mut statement = conn
                 .prepare(
                     "SELECT connection_id, key, secret_enc FROM connection_secrets
                      WHERE secret_enc IS NOT NULL AND secret_enc <> ''",
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
             let rows = statement
                 .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
+            let mut authenticated = false;
+            let mut rejected = false;
             for row in rows {
-                let (connection_id, key, envelope) = row.map_err(|error| error.to_string())?;
-                codec.decrypt(&connection_id, &key, &envelope).map_err(|_| "SECRET_KEY_MISMATCH".to_string())?;
+                let (connection_id, key, envelope) = row.map_err(|e| e.to_string())?;
+                match codec.decrypt_classified(&connection_id, &key, &envelope) {
+                    Ok(_) => authenticated = true,
+                    Err(SecretReadError::Authentication) => rejected = true,
+                    Err(SecretReadError::Invalid(_)) => return Ok(Some("SECRET_RECORD_UNREADABLE")),
+                }
+                if authenticated && rejected {
+                    return Ok(Some("SECRET_RECORD_UNREADABLE"));
+                }
             }
-            Ok(())
+            Ok(rejected.then_some("SECRET_KEY_MISMATCH"))
         })
         .await
+        .map_err(|_| "SECRET_STORE_READ_FAILED".to_string())?
+        .map_or(Ok(()), |code| Err(code.to_string()))
     }
 
     fn migration_is_active(&self) -> Result<bool, String> {
@@ -2301,25 +2404,26 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
-        let mut stage = "preflight";
+        // A rejected preflight is not a migration attempt. Preserve the last
+        // durable state, failure stage and backup manifest until work begins.
+        let preflight = self.inspect_data_migration().await?;
+        if !preflight.is_ready() && !preflight.key_provider_available && !preflight.key_creation_allowed {
+            return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
+        }
+        if preflight.is_ready() {
+            return Ok(MigrationReport {
+                migration_id: SECRET_STORE_MIGRATION_ID.to_string(),
+                state: preflight.state,
+                backup_path: preflight.backup_path,
+                database_plaintext_count: 0,
+                legacy_json_files: Vec::new(),
+                verified_secret_count: 0,
+                error_code: None,
+                error_message: None,
+            });
+        }
+        let mut stage = "mark-running";
         let result = async {
-            let preflight = self.inspect_data_migration().await?;
-            if preflight.is_ready() {
-                return Ok(MigrationReport {
-                    migration_id: SECRET_STORE_MIGRATION_ID.to_string(),
-                    state: preflight.state,
-                    backup_path: preflight.backup_path,
-                    database_plaintext_count: 0,
-                    legacy_json_files: Vec::new(),
-                    verified_secret_count: 0,
-                    error_code: None,
-                    error_message: None,
-                });
-            }
-            if !preflight.key_provider_available && !preflight.key_creation_allowed {
-                return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
-            }
-            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -3088,15 +3192,13 @@ fn connection_config_has_inline_secrets(config: &ConnectionConfig) -> bool {
         .and_then(serde_json::Value::as_object)
         .and_then(|signing| signing.get("key"))
         .is_some_and(nonempty_json_value);
-    let nacos_console_secret = external
-        .get("rnacosConsoleAuth")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|auth| auth.get("password"))
-        .is_some_and(nonempty_json_value);
+    let secondary_password = ["rnacosConsoleAuth", "managementAuth"]
+        .iter()
+        .any(|key| external.get(*key).and_then(|auth| auth.get("password")).is_some_and(nonempty_json_value));
     let cassandra_secret = external.get("tls").and_then(serde_json::Value::as_object).is_some_and(|tls| {
         ["truststore_password", "keystore_password"].iter().filter_map(|key| tls.get(*key)).any(nonempty_json_value)
     });
-    auth_secret || signing_secret || nacos_console_secret || cassandra_secret
+    auth_secret || signing_secret || secondary_password || cassandra_secret
 }
 
 fn nonempty_json_value(value: &serde_json::Value) -> bool {
@@ -3337,6 +3439,26 @@ fn migrate_legacy_app_settings_secrets_sync(conn: &mut Connection, codec: &Secre
 fn open_read_only_sqlite(path: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Failed to open db read-only: {e}"))
+}
+
+fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    settings
+        .get("show_tray_icon")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| settings.get("run_in_background").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| DesktopSettings::default().show_tray_icon)
+}
+
+/// Read the opt-in before the window would otherwise become visible.
+pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
+    let read_preference = || -> Result<bool, String> {
+        let conn = open_read_only_sqlite(path)?;
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
+        let settings = app_settings_map_from_conn(&conn)?;
+        Ok(settings.get("minimize_to_tray_on_start").and_then(serde_json::Value::as_bool) == Some(true)
+            && desktop_show_tray_icon(&settings))
+    };
+    read_preference().unwrap_or(false)
 }
 
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
@@ -3766,6 +3888,7 @@ fn scrub_transport_layer_secrets(config: &mut ConnectionConfig) {
 }
 
 fn scrub_mq_auth_secrets(config: &mut ConnectionConfig) {
+    scrub_mq_management_secret(config);
     if config.db_type != DatabaseType::MessageQueue {
         return;
     }
@@ -3998,6 +4121,22 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
     })
 }
 
+fn prune_history_source(conn: &Connection, source: &str, limit: u32) -> Result<u64, String> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    // Use idx_history_source_time for both the cutoff and the older range. An
+    // absent cutoff yields NULL, so a short history is left untouched.
+    conn.execute(
+        "DELETE FROM history WHERE source = ?1 AND (executed_at, id) < \
+         (SELECT executed_at, id FROM history WHERE source = ?1 \
+          ORDER BY executed_at DESC, id DESC LIMIT 1 OFFSET ?2)",
+        rusqlite::params![source, limit - 1],
+    )
+    .map(|count| count as u64)
+    .map_err(|e| e.to_string())
+}
+
 fn history_retention_limit_from_settings(settings: &serde_json::Map<String, serde_json::Value>) -> u32 {
     settings
         .get(HISTORY_RETENTION_LIMIT_KEY)
@@ -4140,14 +4279,7 @@ impl Storage {
             )
             .map_err(|e| e.to_string())?;
 
-            if limit != 0 {
-                tx.execute(
-                    "DELETE FROM history WHERE source = ?2 AND id NOT IN \
-                     (SELECT id FROM history WHERE source = ?2 ORDER BY executed_at DESC, id DESC LIMIT ?1)",
-                    rusqlite::params![i64::from(limit), source],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+            prune_history_source(&tx, source, limit)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -4323,20 +4455,8 @@ impl Storage {
     }
 
     pub async fn cleanup_mcp_history_retention(&self) -> Result<u64, String> {
-        self.with_conn(|conn| {
-            let limit = load_mcp_history_retention_limit_from_conn(conn)?;
-            if limit == 0 {
-                return Ok(0);
-            }
-            conn.execute(
-                "DELETE FROM history WHERE source = 'mcp' AND id NOT IN \
-                 (SELECT id FROM history WHERE source = 'mcp' ORDER BY executed_at DESC, id DESC LIMIT ?1)",
-                [i64::from(limit)],
-            )
-            .map(|count| count as u64)
-            .map_err(|e| e.to_string())
-        })
-        .await
+        self.with_conn(|conn| prune_history_source(conn, "mcp", load_mcp_history_retention_limit_from_conn(conn)?))
+            .await
     }
 
     pub async fn delete_history_entry(&self, id: &str) -> Result<(), String> {
@@ -4880,6 +5000,161 @@ impl Storage {
             }
         }
         Ok(Some(config))
+    }
+
+    /// Loads web search settings. The API key lives in the encrypted secret
+    /// store and is merged back here; the settings JSON never carries it.
+    /// Both rows are read in one connection snapshot so a concurrent save can
+    /// never pair a new endpoint/mode with the previous API key.
+    pub async fn load_web_search_config(&self) -> Result<crate::ai::web_search::WebSearchConfig, String> {
+        // One SELECT keeps every row in a single SQLite snapshot even when
+        // another process writes to the shared database file concurrently.
+        let (settings_json, tavily_secret_row, exa_mcp_secret_row, deepseek_secret_row) = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT \
+                         (SELECT settings_json FROM app_settings WHERE id = 1), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?2), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?2), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?3), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?3), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?4), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?4)",
+                    params![
+                        WEB_SEARCH_SECRET_NAMESPACE,
+                        WEB_SEARCH_TAVILY_API_KEY_SECRET,
+                        WEB_SEARCH_EXA_MCP_API_KEY_SECRET,
+                        WEB_SEARCH_DEEPSEEK_API_KEY_SECRET
+                    ],
+                    |row| {
+                        let settings_json: Option<String> = row.get(0)?;
+                        let secret_row = |legacy: Option<String>, encrypted: Option<String>| match (legacy, encrypted) {
+                            (_, Some(encrypted)) if !encrypted.is_empty() => Some((String::new(), Some(encrypted))),
+                            (Some(legacy), _) if !legacy.is_empty() => Some((legacy, None)),
+                            _ => None,
+                        };
+                        let legacy: Option<String> = row.get(1)?;
+                        let encrypted: Option<String> = row.get(2)?;
+                        let tavily = secret_row(legacy, encrypted);
+                        let legacy: Option<String> = row.get(3)?;
+                        let encrypted: Option<String> = row.get(4)?;
+                        let exa_mcp = secret_row(legacy, encrypted);
+                        let legacy: Option<String> = row.get(5)?;
+                        let encrypted: Option<String> = row.get(6)?;
+                        let deepseek = secret_row(legacy, encrypted);
+                        Ok((settings_json, tavily, exa_mcp, deepseek))
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await?;
+        let raw_settings = settings_json.and_then(|json| match serde_json::from_str::<serde_json::Value>(&json) {
+            Ok(serde_json::Value::Object(map)) => map.get(WEB_SEARCH_SETTINGS_KEY).cloned(),
+            _ => None,
+        });
+        let (mut config, merge_tavily, merge_exa_mcp, merge_deepseek) = match raw_settings {
+            Some(value) => {
+                let providers = value.get("providers").and_then(serde_json::Value::as_object);
+                let has_tavily = providers.is_some_and(|providers| providers.contains_key("tavily"));
+                let has_exa_mcp = providers.is_some_and(|providers| providers.contains_key("exa_mcp"));
+                let has_deepseek = providers.is_some_and(|providers| providers.contains_key("deepseek"));
+                match serde_json::from_value::<crate::ai::web_search::WebSearchConfig>(value) {
+                    Ok(config) => (config, has_tavily, has_exa_mcp, has_deepseek),
+                    Err(error) => {
+                        log::warn!("Ignoring invalid stored web search settings: {error}");
+                        (crate::ai::web_search::WebSearchConfig::default(), false, false, false)
+                    }
+                }
+            }
+            None => (crate::ai::web_search::WebSearchConfig::default(), false, false, false),
+        };
+        let decrypt = |key: &str, row: Option<(String, Option<String>)>| -> Result<Option<String>, String> {
+            if let Some((legacy, encrypted)) = row {
+                if let Some(encrypted) = encrypted.filter(|value| !value.is_empty()) {
+                    let api_key = self.secret_codec(false)?.decrypt(WEB_SEARCH_SECRET_NAMESPACE, key, &encrypted)?;
+                    return Ok(Some(api_key));
+                }
+                if !legacy.is_empty() {
+                    return Ok(Some(legacy));
+                }
+            }
+            Ok(None)
+        };
+        // Only bind a stored secret when the persisted settings explicitly
+        // define that provider object. Missing/corrupt provider entries fall
+        // back to default public endpoints, which must never be paired with an
+        // old key; legacy configs that contain `tavily` keep working.
+        if merge_tavily {
+            if let Some(api_key) = decrypt(WEB_SEARCH_TAVILY_API_KEY_SECRET, tavily_secret_row)? {
+                config.providers.tavily.api_key = api_key;
+            }
+        }
+        if merge_exa_mcp {
+            if let Some(api_key) = decrypt(WEB_SEARCH_EXA_MCP_API_KEY_SECRET, exa_mcp_secret_row)? {
+                config.providers.exa_mcp.api_key = api_key;
+            }
+        }
+        if merge_deepseek {
+            if let Some(api_key) = decrypt(WEB_SEARCH_DEEPSEEK_API_KEY_SECRET, deepseek_secret_row)? {
+                config.providers.deepseek.api_key = api_key;
+            }
+        }
+        Ok(config.normalized())
+    }
+
+    /// Secret-free status used by the chat panel to decide whether the web
+    /// search toggle can be shown.
+    pub async fn load_web_search_status(&self) -> Result<crate::ai::web_search::WebSearchStatus, String> {
+        let config = self.load_web_search_config().await?;
+        Ok(crate::ai::web_search::WebSearchStatus::from_config(&config))
+    }
+
+    /// Validates and persists web search settings, keeping the API key only in
+    /// the encrypted secret store. Non-secret fields go to `app_settings`.
+    /// Settings and key are written in one transaction so a failure or a
+    /// concurrent reader never sees a new key paired with an old endpoint.
+    pub async fn save_web_search_config(&self, config: &crate::ai::web_search::WebSearchConfig) -> Result<(), String> {
+        // Validate the user-supplied values before normalization: an invalid
+        // endpoint must be rejected here, not silently rewritten to default.
+        // Inactive providers are not usability-validated, but every endpoint
+        // is persisted to plaintext settings so credentials embedded in them
+        // must be rejected before normalization or any write happens.
+        config.validate_endpoint_credential_safety()?;
+        config.validate()?;
+        let mut normalized = config.normalized();
+        let tavily_api_key = std::mem::take(&mut normalized.providers.tavily.api_key);
+        let exa_mcp_api_key = std::mem::take(&mut normalized.providers.exa_mcp.api_key);
+        let deepseek_api_key = std::mem::take(&mut normalized.providers.deepseek.api_key);
+        let has_secret = !tavily_api_key.is_empty() || !exa_mcp_api_key.is_empty() || !deepseek_api_key.is_empty();
+        let settings_value = serde_json::to_value(&normalized).map_err(|error| error.to_string())?;
+        let codec = self.secret_codec_for_write(has_secret).await?;
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            update_app_settings_key_in_tx(&tx, WEB_SEARCH_SETTINGS_KEY, settings_value)?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_TAVILY_API_KEY_SECRET,
+                &tavily_api_key,
+            )?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_EXA_MCP_API_KEY_SECRET,
+                &exa_mcp_api_key,
+            )?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_DEEPSEEK_API_KEY_SECRET,
+                &deepseek_api_key,
+            )?;
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn save_ai_provider_config(&self, provider: &str, config: &AiConfig) -> Result<(), String> {
@@ -5548,17 +5823,25 @@ impl Storage {
     ) -> Result<(), String> {
         let mut settings = settings.clone();
         self.with_conn(move |conn| {
+            // Read-merge-write in one immediate transaction: another process
+            // sharing dbx.db must not interleave a dedicated-key save between
+            // our snapshot read and the rewrite, or it would be rolled back to
+            // the stale snapshot while its own secret row stays committed.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
             // Dedicated writers are the only owners of these keys. Keep their
             // latest values across overlapping legacy settings saves.
-            let current: Option<String> = conn
+            let current: Option<String> = tx
                 .query_row("SELECT settings_json FROM app_settings WHERE id = 1", [], |row| row.get(0))
                 .optional()
                 .map_err(|e| e.to_string())?;
             let dedicated_keys = [
+                SNIPPET_SYNC_IDS_KEY,
+                SNIPPET_PENDING_CLEANUPS_KEY,
                 APP_APPEARANCE_SETTINGS_KEY,
                 MCP_GLOBAL_POLICY_KEY,
                 MCP_ACCESS_POLICY_KEY,
                 WEB_MCP_SETTINGS_KEY,
+                WEB_SEARCH_SETTINGS_KEY,
                 MAX_RETRIES_KEY,
                 SQL_FILE_UPLOAD_MAX_MB_KEY,
                 HISTORY_RETENTION_LIMIT_KEY,
@@ -5580,9 +5863,10 @@ impl Storage {
                 }
             }
             let json = serde_json::Value::Object(settings).to_string();
-            conn.execute("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?1)", [json])
+            tx.execute("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?1)", [json])
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
         })
         .await
     }
@@ -6088,6 +6372,10 @@ impl Storage {
         settings.remove("run_in_background");
         settings.insert("show_tray_icon".to_string(), serde_json::Value::Bool(desktop_settings.show_tray_icon));
         settings.insert(
+            "minimize_to_tray_on_start".to_string(),
+            serde_json::Value::Bool(desktop_settings.minimize_to_tray_on_start),
+        );
+        settings.insert(
             "icon_theme".to_string(),
             serde_json::to_value(desktop_settings.icon_theme).map_err(|e| e.to_string())?,
         );
@@ -6184,11 +6472,11 @@ impl Storage {
                 .get("linux_floating_frame_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
-            show_tray_icon: settings
-                .get("show_tray_icon")
-                .and_then(|value| value.as_bool())
-                .or_else(|| settings.get("run_in_background").and_then(|value| value.as_bool()))
-                .unwrap_or_else(|| DesktopSettings::default().show_tray_icon),
+            show_tray_icon: desktop_show_tray_icon(&settings),
+            minimize_to_tray_on_start: settings
+                .get("minimize_to_tray_on_start")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             icon_theme: DesktopIconTheme::from_settings_value(settings.get("icon_theme")),
             quit_on_close: settings
                 .get("quit_on_close")
@@ -6317,6 +6605,42 @@ impl Storage {
             })
             .await?;
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
+    }
+
+    pub async fn load_startup_ssh_forward_ids(&self) -> Result<Vec<String>, String> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare("SELECT substr(key, length(?1) + 1) FROM app_state WHERE key GLOB (?1 || '*') ORDER BY key")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([STARTUP_SSH_FORWARD_KEY_PREFIX], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn set_startup_ssh_forward(&self, connection_id: &str, enabled: bool) -> Result<(), String> {
+        let key = format!("{STARTUP_SSH_FORWARD_KEY_PREFIX}{connection_id}");
+        let connection_id = connection_id.to_owned();
+        self.with_conn(move |conn| {
+            if enabled {
+                let saved = conn
+                    .execute(
+                        "INSERT OR REPLACE INTO app_state (key, value_json)
+                         SELECT ?1, 'true' WHERE EXISTS (SELECT 1 FROM connections WHERE id = ?2)",
+                        params![key, connection_id],
+                    )
+                    .map_err(|error| error.to_string())?;
+                if saved == 0 {
+                    return Err("The saved connection no longer exists.".into());
+                }
+            } else {
+                conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn save_editor_settings(&self, settings: &serde_json::Value) -> Result<(), String> {
@@ -6637,20 +6961,63 @@ impl Storage {
         self.save_app_settings_json(&settings).await
     }
 
+    // Read and write the two per-provider maps in one transaction. A late
+    // cleanup must not restore an ID changed by another settings window.
+    async fn update_snippet_settings<T, F>(&self, provider: &str, update: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut SnippetSyncState) -> Result<T, String> + Send + 'static,
+    {
+        let provider = provider.to_string();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let mut settings = app_settings_map_from_conn(&tx)?;
+            let mut state = Self::snippet_state_from_settings(&settings, &provider)?;
+            let result = update(&mut state)?;
+            let cleanup = state.pending_cleanup.map(serde_json::to_value).transpose().map_err(|e| e.to_string())?;
+            for (key, value) in [
+                (SNIPPET_SYNC_IDS_KEY, state.snippet_id.map(serde_json::Value::String)),
+                (SNIPPET_PENDING_CLEANUPS_KEY, cleanup),
+            ] {
+                let entries = settings
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("invalid snippet settings: {key}"))?;
+                if let Some(value) = value {
+                    entries.insert(provider.clone(), value);
+                } else {
+                    entries.remove(&provider);
+                }
+            }
+            write_app_settings_map(&tx, &settings)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn save_snippet_sync_id(&self, provider: &str, snippet_id: Option<&str>) -> Result<(), String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        match snippet_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => {
-                ids.insert(provider.to_string(), serde_json::Value::String(id.to_string()));
+        let id = snippet_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            state.snippet_id = id;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A first upload can finish after another window has selected a target.
+    /// Check for an empty slot inside the same transaction that fills it.
+    pub async fn initialize_snippet_sync_id(&self, provider: &str, snippet_id: &str) -> Result<bool, String> {
+        let id = required_snippet_state_value(snippet_id, "snippet id")?.to_owned();
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id.is_some() {
+                return Ok(false);
             }
-            None => {
-                ids.remove(provider);
-            }
-        }
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-        self.save_app_settings_json(&settings).await
+            state.snippet_id = Some(id);
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_id(&self, provider: &str) -> Result<Option<String>, String> {
@@ -6663,34 +7030,36 @@ impl Storage {
         replacement_snippet_id: &str,
         legacy_snippet_id: &str,
         expected_content_hash: &str,
+        expected_saved_id: Option<&str>,
     ) -> Result<(), String> {
-        let replacement_snippet_id = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?;
-        let legacy_snippet_id = required_snippet_state_value(legacy_snippet_id, "legacy snippet id")?;
-        let expected_content_hash = required_snippet_state_value(expected_content_hash, "legacy content hash")?;
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        ids.insert(provider.to_string(), serde_json::Value::String(replacement_snippet_id.to_string()));
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        pending_cleanups.insert(
-            provider.to_string(),
-            serde_json::to_value(SnippetPendingCleanup {
-                snippet_id: legacy_snippet_id.to_string(),
-                expected_content_hash: expected_content_hash.to_string(),
-            })
-            .map_err(|e| e.to_string())?,
-        );
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await
+        let replacement = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?.to_string();
+        let pending = validate_snippet_pending_cleanup(SnippetPendingCleanup {
+            snippet_id: legacy_snippet_id.to_string(),
+            expected_content_hash: expected_content_hash.to_string(),
+        })?;
+        let expected = expected_saved_id.map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id != expected {
+                return Err(format!(
+                    "The saved snippet changed during migration. Encrypted snippet {replacement} was created, but the saved ID was not replaced and legacy snippet {} was not deleted.",
+                    pending.snippet_id
+                ));
+            }
+            state.snippet_id = Some(replacement);
+            state.pending_cleanup = Some(pending);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_state(&self, provider: &str) -> Result<SnippetSyncState, String> {
-        let settings = self.load_app_settings_json().await?;
+        Self::snippet_state_from_settings(&self.load_app_settings_json().await?, provider)
+    }
+
+    fn snippet_state_from_settings(
+        settings: &serde_json::Map<String, serde_json::Value>,
+        provider: &str,
+    ) -> Result<SnippetSyncState, String> {
         let snippet_id = settings
             .get(SNIPPET_SYNC_IDS_KEY)
             .and_then(serde_json::Value::as_object)
@@ -6717,31 +7086,15 @@ impl Storage {
         provider: &str,
         expected: &SnippetPendingCleanup,
     ) -> Result<bool, String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let Some(current) = pending_cleanups
-            .get(provider)
-            .cloned()
-            .map(serde_json::from_value::<SnippetPendingCleanup>)
-            .transpose()
-            .map_err(|e| format!("invalid pending snippet cleanup state: {e}"))?
-            .map(validate_snippet_pending_cleanup)
-            .transpose()?
-        else {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        };
-        if current != *expected {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        }
-        pending_cleanups.remove(provider);
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await?;
-        Ok(true)
+        let expected = expected.clone();
+        self.update_snippet_settings(provider, move |state| {
+            if state.pending_cleanup.as_ref() != Some(&expected) {
+                return Ok(false);
+            }
+            state.pending_cleanup = None;
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn save_max_agent_turns(&self, max_agent_turns: u32) -> Result<(), String> {
@@ -8077,29 +8430,49 @@ fn preserve_unreadable_connections_for_replacement(
     Ok(preserved_ids)
 }
 
+fn delete_unreferenced_startup_ssh_forwards(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM app_state
+         WHERE key GLOB (?1 || '*') AND NOT EXISTS (
+             SELECT 1 FROM connections WHERE id = substr(app_state.key, length(?1) + 1)
+         )",
+        [STARTUP_SSH_FORWARD_KEY_PREFIX],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
 ) -> Result<(), String> {
+    // web_search is a synthetic connection_id namespace holding the encrypted
+    // Tavily API key, not a saved connection; pruning must never drop it or
+    // stored web search settings become unusable after sync/metadata updates.
     if retained_ids.is_empty() {
         tx.execute(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'",
-            [],
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?1",
+            params![WEB_SEARCH_SECRET_NAMESPACE],
         )
         .map_err(|e| e.to_string())?;
     } else {
         let placeholders = vec!["?"; retained_ids.len()].join(",");
+        let web_search_namespace = WEB_SEARCH_SECRET_NAMESPACE.to_string();
+        let web_search_param = retained_ids.len() + 1;
         let sql = format!(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT IN ({placeholders})
                AND connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'"
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?{web_search_param}"
         );
-        let ids = retained_ids.iter().map(|id| id as &dyn ToSql);
+        let mut ids = retained_ids.iter().map(|id| id as &dyn ToSql).collect::<Vec<_>>();
+        ids.push(&web_search_namespace);
         tx.execute(&sql, params_from_iter(ids)).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -8230,12 +8603,7 @@ impl Storage {
                     persist_secret_in_tx(&tx, &codec, &config.id, "password", "")?;
                     delete_secret_prefix_in_tx(&tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
                 }
-                if is_rocketmq_connection(&config)
-                    && (!config.save_password
-                        || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
-                {
-                    delete_secret_prefix_in_tx(&tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
-                }
+                clear_disabled_mq_secrets_in_tx(&tx, &codec, &config)?;
                 let sanitized = sanitized_connection_config(&config);
                 let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
 
@@ -8294,8 +8662,14 @@ impl Storage {
                 tx.execute("DELETE FROM connection_secrets WHERE connection_id = ?1", [id])
                     .map_err(|e| e.to_string())?;
                 let mqtt_history_key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{id}");
-                tx.execute("DELETE FROM state_store WHERE key = ?1", [mqtt_history_key]).map_err(|e| e.to_string())?;
+                let mqtt_retention_key = format!("{MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX}{id}");
+                tx.execute(
+                    "DELETE FROM state_store WHERE key IN (?1, ?2)",
+                    params![mqtt_history_key, mqtt_retention_key],
+                )
+                .map_err(|e| e.to_string())?;
             }
+            delete_unreferenced_startup_ssh_forwards(&tx)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -8409,7 +8783,13 @@ impl Storage {
                 tx.execute("DELETE FROM connection_secrets WHERE connection_id = ?1", [&connection_id])
                     .map_err(|e| e.to_string())?;
                 let mqtt_history_key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{connection_id}");
-                tx.execute("DELETE FROM state_store WHERE key = ?1", [mqtt_history_key]).map_err(|e| e.to_string())?;
+                let mqtt_retention_key = format!("{MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX}{connection_id}");
+                tx.execute(
+                    "DELETE FROM state_store WHERE key IN (?1, ?2)",
+                    params![mqtt_history_key, mqtt_retention_key],
+                )
+                .map_err(|e| e.to_string())?;
+                delete_unreferenced_startup_ssh_forwards(&tx)?;
             }
             tx.commit().map_err(|e| e.to_string())?;
             Ok(removed)
@@ -8562,24 +8942,20 @@ impl Storage {
             return Ok(());
         }
         let key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{connection_id}");
+        let retention_key = format!("{MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX}{connection_id}");
         let incoming_messages = incoming_messages.to_vec();
         self.with_conn(move |conn| {
             let tx =
                 conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-            let current: Option<Vec<u8>> = tx
-                .query_row("SELECT value FROM state_store WHERE key = ?1", [&key], |row| row.get(0))
-                .optional()
-                .map_err(|error| error.to_string())?;
-            let mut stored_messages: Vec<MqttMessage> = current
-                .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
-                .transpose()?
-                .unwrap_or_default();
+            let cutoff_ms = mqtt_retention_cutoff_ms(read_mqtt_state(&tx, &retention_key)?);
+            let mut stored_messages: Vec<MqttMessage> = read_mqtt_state(&tx, &key)?;
+            prune_mqtt_history(&tx, &key, &mut stored_messages, cutoff_ms)?;
             let mut message_counts = HashMap::<(String, String, Option<String>, u8, bool, bool, u64), usize>::new();
             for message in &stored_messages {
                 *message_counts.entry(mqtt_history_message_identity(message)).or_default() += 1;
             }
             let mut changed = false;
-            for message in incoming_messages {
+            for message in incoming_messages.into_iter().filter(|message| message.received_at_ms >= cutoff_ms) {
                 let identity = mqtt_history_message_identity(&message);
                 if skip_existing {
                     if let Some(count) = message_counts.get_mut(&identity) {
@@ -8602,43 +8978,84 @@ impl Storage {
                 stored_messages.drain(..stored_messages.len() - MQTT_MESSAGE_HISTORY_MAX_MESSAGES);
             }
 
-            let bytes = loop {
-                let bytes = serde_json::to_vec(&stored_messages).map_err(|error| error.to_string())?;
-                if bytes.len() <= MQTT_MESSAGE_HISTORY_MAX_BYTES {
-                    break bytes;
+            let mut bytes = serde_json::to_vec(&stored_messages).map_err(|error| error.to_string())?;
+            if bytes.len() > MQTT_MESSAGE_HISTORY_MAX_BYTES {
+                // Find the suffix that fits without reserializing the whole history for every dropped message.
+                let mut first = 0;
+                let mut size = bytes.len();
+                while size > MQTT_MESSAGE_HISTORY_MAX_BYTES && first + 1 < stored_messages.len() {
+                    let dropped = serde_json::to_vec(&stored_messages[first]).map_err(|error| error.to_string())?;
+                    size -= dropped.len() + 1; // The JSON object and its separator.
+                    first += 1;
                 }
-                if stored_messages.len() <= 1 {
-                    // Keep the previous history if one message alone is too large.
-                    tx.commit().map_err(|error| error.to_string())?;
-                    return Ok(());
+                if size > MQTT_MESSAGE_HISTORY_MAX_BYTES {
+                    // Keep the previous history if the newest message alone is too large.
+                    return tx.commit().map_err(|error| error.to_string());
                 }
-                stored_messages.remove(0);
-            };
-            tx.execute(
-                "INSERT INTO state_store (key, value, content_type, version, payload) \
-                 VALUES (?1, ?2, 'application/json', 1, x'') \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, content_type = excluded.content_type, \
-                 version = version + 1, payload = excluded.payload",
-                params![key, bytes],
-            )
-            .map_err(|error| error.to_string())?;
+                bytes = serde_json::to_vec(&stored_messages[first..]).map_err(|error| error.to_string())?;
+            }
+            write_mqtt_state(&tx, &key, &bytes)?;
             tx.commit().map_err(|error| error.to_string())
         })
         .await
     }
 
-    /// Load the bounded MQTT message history for one connection.
+    #[cfg(feature = "mq-admin")]
+    pub async fn mqtt_message_retention_minutes(&self, connection_id: &str) -> Result<u32, String> {
+        let key = format!("{MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX}{connection_id}");
+        self.with_conn(move |conn| read_mqtt_state(conn, &key)).await
+    }
+
+    #[cfg(feature = "mq-admin")]
+    pub async fn mqtt_message_history_cutoff_ms(&self, connection_id: &str) -> Result<u64, String> {
+        self.mqtt_message_retention_minutes(connection_id).await.map(mqtt_retention_cutoff_ms)
+    }
+
+    /// Save the limit and discard expired history in the same transaction.
+    /// Return the cutoff so the caller can prune its live buffer under the same history lock.
+    #[cfg(feature = "mq-admin")]
+    pub async fn set_mqtt_message_retention_minutes(&self, connection_id: &str, minutes: u32) -> Result<u64, String> {
+        if minutes > MQTT_MESSAGE_RETENTION_MAX_MINUTES {
+            return Err(format!("MQTT message retention must be 0–{MQTT_MESSAGE_RETENTION_MAX_MINUTES} minutes"));
+        }
+        let history_key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{connection_id}");
+        let retention_key = format!("{MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX}{connection_id}");
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let previous_minutes = read_mqtt_state(&tx, &retention_key)?;
+            // Extending the window must not restore records that already expired under the old setting.
+            let cutoff_ms = mqtt_retention_cutoff_ms(previous_minutes).max(mqtt_retention_cutoff_ms(minutes));
+            if cutoff_ms > 0 {
+                let mut messages = read_mqtt_state(&tx, &history_key)?;
+                prune_mqtt_history(&tx, &history_key, &mut messages, cutoff_ms)?;
+            }
+            let bytes = serde_json::to_vec(&minutes).map_err(|error| error.to_string())?;
+            write_mqtt_state(&tx, &retention_key, &bytes)?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(cutoff_ms)
+        })
+        .await
+    }
+
+    /// Load the bounded MQTT message history and remove any expired records.
     #[cfg(feature = "mq-admin")]
     pub async fn load_mqtt_message_history(&self, connection_id: &str) -> Result<Vec<MqttMessage>, String> {
         let key = format!("{MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX}{connection_id}");
-        let Some((bytes, _)) = self.load_state(&key).await? else {
-            return Ok(Vec::new());
-        };
-        let mut messages: Vec<MqttMessage> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        if messages.len() > MQTT_MESSAGE_HISTORY_MAX_MESSAGES {
-            messages.drain(..messages.len() - MQTT_MESSAGE_HISTORY_MAX_MESSAGES);
-        }
-        Ok(messages)
+        let retention_key = format!("{MQTT_MESSAGE_RETENTION_STATE_KEY_PREFIX}{connection_id}");
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let cutoff_ms = mqtt_retention_cutoff_ms(read_mqtt_state(&tx, &retention_key)?);
+            let mut messages = read_mqtt_state(&tx, &key)?;
+            prune_mqtt_history(&tx, &key, &mut messages, cutoff_ms)?;
+            tx.commit().map_err(|error| error.to_string())?;
+            if messages.len() > MQTT_MESSAGE_HISTORY_MAX_MESSAGES {
+                messages.drain(..messages.len() - MQTT_MESSAGE_HISTORY_MAX_MESSAGES);
+            }
+            Ok(messages)
+        })
+        .await
     }
 
     /// Remove MQTT message history when the user clears the console messages.
@@ -9040,8 +9457,13 @@ impl Storage {
         if config.db_type != DatabaseType::MessageQueue {
             return Ok(false);
         }
+        let management_rewrite = if let Some(auth) = rabbitmq_management_auth_mut(config) {
+            hydrate_mq_json_secret(self, connection_id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password").await?
+        } else {
+            false
+        };
         let Some(auth) = mq_auth_object_mut(config.external_config.as_mut()) else {
-            return Ok(false);
+            return Ok(management_rewrite);
         };
 
         let needs_rewrite = match mq_auth_kind(auth) {
@@ -9058,7 +9480,7 @@ impl Storage {
             _ => false,
         };
 
-        Ok(needs_rewrite)
+        Ok(needs_rewrite || management_rewrite)
     }
 
     async fn hydrate_mqtt_auth_secret(
@@ -9402,38 +9824,39 @@ impl Storage {
 
     pub async fn load_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
         let id = id.to_string();
-        self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
-                     FROM saved_sql_files WHERE id = ?1",
-                )
-                .map_err(|e| e.to_string())?;
-            match stmt.query_row([id], |row| {
-                Ok(SavedSqlFile {
-                    id: row.get(0)?,
-                    connection_id: row.get(1)?,
-                    folder_id: row.get(2)?,
-                    name: row.get(3)?,
-                    database: row.get(4)?,
-                    catalog: row.get(5)?,
-                    schema: row.get(6)?,
-                    sql: row.get(7)?,
-                    sql_loaded: true,
-                    order_index: row.get(8)?,
-                    open_count: row.get(9)?,
-                    opened_at: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
-                    is_default_query: row.get(13)?,
-                })
-            }) {
-                Ok(file) => Ok(Some(file)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(err) => Err(err.to_string()),
-            }
-        })
-        .await
+        self.with_conn(move |conn| Self::select_saved_sql_file(conn, &id)).await
+    }
+
+    fn select_saved_sql_file(conn: &rusqlite::Connection, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
+                 FROM saved_sql_files WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        match stmt.query_row([id], |row| {
+            Ok(SavedSqlFile {
+                id: row.get(0)?,
+                connection_id: row.get(1)?,
+                folder_id: row.get(2)?,
+                name: row.get(3)?,
+                database: row.get(4)?,
+                catalog: row.get(5)?,
+                schema: row.get(6)?,
+                sql: row.get(7)?,
+                sql_loaded: true,
+                order_index: row.get(8)?,
+                open_count: row.get(9)?,
+                opened_at: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
+                is_default_query: row.get(13)?,
+            })
+        }) {
+            Ok(file) => Ok(Some(file)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     pub async fn save_saved_sql_folder(&self, folder: &SavedSqlFolder) -> Result<(), String> {
@@ -9496,44 +9919,153 @@ impl Storage {
 
     pub async fn save_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
         let file = file.clone();
+        self.with_conn(move |conn| Self::write_saved_sql_file(conn, &file, true).map(|_| ())).await
+    }
+
+    pub async fn restore_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
+        let file = file.clone();
         self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO saved_sql_files \
-                 (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                 connection_id = excluded.connection_id, \
-                 folder_id = excluded.folder_id, \
-                 name = excluded.name, \
-                 database_name = excluded.database_name, \
-                 catalog_name = excluded.catalog_name, \
-                 schema_name = excluded.schema_name, \
-                 sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
-                 order_index = excluded.order_index, \
-                 open_count = excluded.open_count, \
-                 opened_at = excluded.opened_at, \
-                 updated_at = excluded.updated_at, \
-                 is_default_query = excluded.is_default_query",
-                params![
-                    file.id,
-                    file.connection_id,
-                    file.folder_id,
-                    file.name,
-                    file.database,
-                    file.catalog,
-                    file.schema,
-                    file.sql,
-                    file.order_index,
-                    file.open_count,
-                    file.opened_at,
-                    file.created_at,
-                    file.updated_at,
-                    file.is_default_query,
-                    file.sql_loaded
-                ],
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, file.folder_id.as_deref())?;
+            if Self::write_saved_sql_file(&tx, &file, false)? == 0 {
+                return Err("This SQL file already exists.".to_string());
+            }
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn check_saved_sql_restore_folder(conn: &rusqlite::Connection, folder_id: Option<&str>) -> Result<(), String> {
+        if let Some(folder_id) = folder_id {
+            let exists: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM saved_sql_folders WHERE id = ?1)", [folder_id], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())?;
+            if !exists {
+                return Err("The original SQL library folder no longer exists.".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn restore_saved_sql_file_location(
+        &self,
+        id: String,
+        from_folder_id: Option<String>,
+        to_folder_id: Option<String>,
+        order_index: i64,
+    ) -> Result<(), String> {
+        if from_folder_id == to_folder_id {
+            return Ok(());
+        }
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, to_folder_id.as_deref())?;
+            let changed = tx
+                .execute(
+                    "UPDATE saved_sql_files SET folder_id = ?3, order_index = ?4 \
+                     WHERE id = ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '')",
+                    params![id, from_folder_id, to_folder_id, order_index],
+                )
+                .map_err(|error| error.to_string())?;
+            if changed != 1 {
+                return Err("The SQL file was moved or deleted in another window.".to_string());
+            }
+            tx.execute(
+                "UPDATE saved_sql_files SET order_index = order_index + 1 \
+                 WHERE id != ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '') AND order_index >= ?3",
+                params![id, to_folder_id, order_index],
             )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn write_saved_sql_file(
+        conn: &rusqlite::Connection,
+        file: &SavedSqlFile,
+        allow_update: bool,
+    ) -> Result<usize, String> {
+        conn.execute(
+            "INSERT INTO saved_sql_files \
+             (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET \
+             connection_id = excluded.connection_id, \
+             folder_id = excluded.folder_id, \
+             name = excluded.name, \
+             database_name = excluded.database_name, \
+             catalog_name = excluded.catalog_name, \
+             schema_name = excluded.schema_name, \
+             sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
+             order_index = excluded.order_index, \
+             open_count = excluded.open_count, \
+             opened_at = excluded.opened_at, \
+             updated_at = excluded.updated_at, \
+             is_default_query = excluded.is_default_query WHERE ?16",
+            params![
+                file.id,
+                file.connection_id,
+                file.folder_id,
+                file.name,
+                file.database,
+                file.catalog,
+                file.schema,
+                file.sql,
+                file.order_index,
+                file.open_count,
+                file.opened_at,
+                file.created_at,
+                file.updated_at,
+                file.is_default_query,
+                file.sql_loaded,
+                allow_update
+            ],
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// One transaction and one prepared statement per selection. A row failure
+    /// belongs to its input index. Never acknowledge a rolled-back transaction.
+    pub async fn update_saved_sql_targets(
+        &self,
+        updates: Vec<SavedSqlTargetUpdate>,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut statement = tx
+                .prepare(
+                    "UPDATE saved_sql_files SET connection_id = ?2, folder_id = ?3, database_name = ?4, \
+                     catalog_name = ?5, schema_name = ?6, order_index = ?7, updated_at = ?8 \
+                     WHERE id = ?1 AND is_default_query = 0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut errors = Vec::with_capacity(updates.len());
+            for update in updates {
+                let result = statement.execute(params![
+                    update.id,
+                    update.connection_id,
+                    update.folder_id,
+                    update.database,
+                    update.catalog,
+                    update.schema,
+                    update.order_index,
+                    update.updated_at,
+                ]);
+                errors.push(match result {
+                    Ok(1) => None,
+                    Ok(_) => Some("Saved SQL file no longer exists or is a default query".to_string()),
+                    Err(error) if tx.is_autocommit() => return Err(error.to_string()),
+                    Err(error) => Some(error.to_string()),
+                });
+            }
+            drop(statement);
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(errors)
         })
         .await
     }
@@ -9553,6 +10085,19 @@ impl Storage {
                 return Err("Default query no longer exists".to_string());
             }
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn take_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let id = id.to_string();
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let file = Self::select_saved_sql_file(&tx, &id)?;
+            tx.execute("DELETE FROM saved_sql_files WHERE id = ?1", [&id]).map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(file)
         })
         .await
     }
@@ -9833,6 +10378,9 @@ fn schema_cache_owner(cache_key: &str) -> &str {
     let mut parts = cache_key.split(':');
     match (parts.next(), parts.next(), parts.next()) {
         (Some("object-ddl" | "object-meta"), Some("v1"), Some(owner)) => owner,
+        // Persistent completion metadata is scoped per connection so one
+        // large connection cannot evict every other connection's cache.
+        (Some("dbx"), Some("completion-v1"), Some(owner)) => owner,
         _ => "",
     }
 }
@@ -10513,12 +11061,7 @@ fn apply_sync_connections_in_tx(
     };
     for config in configs {
         let config = config.canonicalized();
-        if is_rocketmq_connection(&config)
-            && (!config.save_password
-                || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
-        {
-            delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
-        }
+        clear_disabled_mq_secrets_in_tx(tx, codec, &config)?;
         if !config.save_password && !merge_existing {
             persist_secret_in_tx(tx, codec, &config.id, "password", "")?;
             delete_secret_prefix_in_tx(tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
@@ -10537,7 +11080,8 @@ fn apply_sync_connections_in_tx(
     if merge_existing {
         Ok(())
     } else {
-        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)
+        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)?;
+        delete_unreferenced_startup_ssh_forwards(tx)
     }
 }
 
@@ -10825,6 +11369,7 @@ fn apply_desktop_settings_in_tx(
         serde_json::Value::Bool(settings.linux_floating_frame_enabled),
     );
     values.insert("show_tray_icon".to_string(), serde_json::Value::Bool(settings.show_tray_icon));
+    values.insert("minimize_to_tray_on_start".to_string(), serde_json::Value::Bool(settings.minimize_to_tray_on_start));
     values.insert("icon_theme".to_string(), serde_json::to_value(settings.icon_theme).map_err(|e| e.to_string())?);
     values.insert("quit_on_close".to_string(), serde_json::Value::Bool(settings.quit_on_close));
     values.insert("close_action_prompted".to_string(), serde_json::Value::Bool(settings.close_action_prompted));
@@ -10929,11 +11474,36 @@ fn apply_saved_sql_in_tx(tx: &Transaction<'_>, library: &SavedSqlLibrary, merge_
     Ok(())
 }
 
+// Metadata imports preserve redacted passwords only while their auth mode is enabled.
+fn clear_disabled_mq_secrets_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    config: &ConnectionConfig,
+) -> Result<(), String> {
+    if config.db_type == DatabaseType::MessageQueue && rabbitmq_management_auth(config).is_none() {
+        persist_secret_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, "")?;
+    }
+    if is_rocketmq_connection(config)
+        && (!config.save_password
+            || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
+    {
+        delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
+    }
+    Ok(())
+}
+
 fn persist_mq_auth_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
     config: &ConnectionConfig,
 ) -> Result<(), String> {
+    // Preserve scrubbed values on metadata saves. Removing the block explicitly
+    // disables the HTTP override and removes only its own secret.
+    if let Some(auth) = rabbitmq_management_auth(config) {
+        persist_json_secret_if_present_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password")?;
+    } else {
+        persist_secret_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, "")?;
+    }
     if is_rocketmq_connection(config) && !config.save_password {
         return delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX);
     }
@@ -11374,8 +11944,10 @@ mod tests {
         ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, OracleConnectVariant,
         SshTunnelConfig, TransportLayerConfig,
     };
+    #[cfg(feature = "mq-admin")]
+    use crate::mqtt::types::{MqttMessage, MqttMessageDirection};
     use crate::persistence::secret_codec::{managed_key_path, SecretCodec, SecretKeyPolicy};
-    use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+    use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
     use rusqlite::{Connection, TransactionBehavior};
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11534,8 +12106,6 @@ mod tests {
     #[cfg(feature = "mq-admin")]
     #[tokio::test]
     async fn mqtt_history_reconciliation_recovers_sent_message_after_initial_append_failure() {
-        use crate::mqtt::types::{MqttMessage, MqttMessageDirection};
-
         let directory = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
         storage
@@ -11575,6 +12145,79 @@ mod tests {
         let history = storage.load_mqtt_message_history("retry").await.unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(super::mqtt_history_message_identity(&history[0]), super::mqtt_history_message_identity(&message));
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn mqtt_history_test_message(received_at_ms: u64) -> MqttMessage {
+        MqttMessage {
+            topic: "devices/status".to_string(),
+            payload_base64: "b2s=".to_string(),
+            payload_text: Some("ok".to_string()),
+            qos: 0,
+            retain: false,
+            received_at_ms,
+            direction: MqttMessageDirection::Received,
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn mqtt_history_retention_is_persisted_per_connection_and_drops_expired_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("storage.db");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let now = super::unix_timestamp_millis() as u64;
+        let old = mqtt_history_test_message(now - 120_000);
+        let recent = mqtt_history_test_message(now);
+        let snapshot = [old.clone(), recent.clone()];
+        for id in ["limited", "unlimited"] {
+            storage.reconcile_mqtt_message_history(id, &snapshot).await.unwrap();
+        }
+        assert_eq!(storage.mqtt_message_retention_minutes("limited").await.unwrap(), 0);
+        assert!(storage.set_mqtt_message_retention_minutes("limited", 10_081).await.is_err());
+        storage.set_mqtt_message_retention_minutes("limited", 1).await.unwrap();
+        drop(storage);
+
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        assert_eq!(storage.mqtt_message_retention_minutes("limited").await.unwrap(), 1);
+        assert_eq!(storage.load_mqtt_message_history("unlimited").await.unwrap().len(), 2);
+        storage.reconcile_mqtt_message_history("limited", &snapshot).await.unwrap();
+        let history = storage.load_mqtt_message_history("limited").await.unwrap();
+        assert_eq!(history.iter().map(|msg| msg.received_at_ms).collect::<Vec<_>>(), [now]);
+
+        // Simulate a previously stored row aging out while the console was closed.
+        let key = format!("{}limited", super::MQTT_MESSAGE_HISTORY_STATE_KEY_PREFIX);
+        storage.save_state(&key, &serde_json::to_vec(&snapshot).unwrap(), "application/json").await.unwrap();
+        storage.set_mqtt_message_retention_minutes("limited", 0).await.unwrap();
+        let history = storage.load_mqtt_message_history("limited").await.unwrap();
+        assert_eq!(history.iter().map(|msg| msg.received_at_ms).collect::<Vec<_>>(), [now]);
+        storage.clear_mqtt_message_history("limited").await.unwrap();
+        assert!(storage.load_mqtt_message_history("limited").await.unwrap().is_empty());
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn mqtt_history_caps_count_and_serialized_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let limit = super::MQTT_MESSAGE_HISTORY_MAX_MESSAGES as u64;
+        let messages = (0..=limit).map(mqtt_history_test_message).collect::<Vec<_>>();
+        storage.reconcile_mqtt_message_history("count", &messages).await.unwrap();
+        let history = storage.load_mqtt_message_history("count").await.unwrap();
+        assert_eq!(history.len(), limit as usize);
+        assert_eq!(history.first().unwrap().received_at_ms, 1);
+        assert_eq!(history.last().unwrap().received_at_ms, limit);
+
+        let messages = (0..3)
+            .map(|time| MqttMessage {
+                payload_text: Some("x".repeat(super::MQTT_MESSAGE_HISTORY_MAX_BYTES / 3)),
+                ..mqtt_history_test_message(time)
+            })
+            .collect::<Vec<_>>();
+        storage.reconcile_mqtt_message_history("size", &messages).await.unwrap();
+        let history = storage.load_mqtt_message_history("size").await.unwrap();
+        assert_eq!(history.iter().map(|msg| msg.received_at_ms).collect::<Vec<_>>(), [1, 2]);
+        assert!(serde_json::to_vec(&history).unwrap().len() <= super::MQTT_MESSAGE_HISTORY_MAX_BYTES);
     }
 
     #[tokio::test]
@@ -12004,6 +12647,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backup_rechecks_absent_credentials_but_respects_locked_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let desktop = crate::persistence::test_storage::open(&path).await.unwrap();
+        desktop.save_connections(&[plain_connection("backup", "fixture")]).await.unwrap();
+        let worker = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
+        // A platform credential created by the desktop leaves disk digests unchanged.
+        worker.cache_secret_key_error("KEY_PROVIDER_UNAVAILABLE", worker.key_file_digests());
+        assert_eq!(worker.load_connections().await.unwrap()[0].password, "fixture");
+
+        let locked = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
+        cache_locked_keyring_error(&locked);
+        assert_eq!(locked.load_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
+    }
+
+    #[tokio::test]
     async fn cached_secret_key_error_is_served_to_read_only_resolves() {
         // One failed startup probe must not be repeated by every subsequent
         // read-only consumer while the desktop keyring stays locked.
@@ -12076,6 +12735,75 @@ mod tests {
         cache_locked_keyring_error(&storage);
         assert_eq!(storage.resolve_secret_key(false).err().unwrap(), "CACHED_KEYRING_LOCKED");
         storage.start_data_migration().await.unwrap();
+        assert!(storage.secret_codec(false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_never_changes_completed_state_or_backup_on_key_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        storage
+            .set_migration_state(super::MigrationState::Succeeded, Some("original"), None, None, None)
+            .await
+            .unwrap();
+        let path = managed_key_path(dir.path());
+        let key = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(storage.retry_data_migration().await.unwrap_err(), "ENCRYPTED_DATA_KEY_MISSING");
+        let locked = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(locked.state, super::MigrationState::Succeeded);
+        assert_eq!(locked.backup_path.as_deref(), Some("original"));
+        assert!(locked.key_recovery_required && !locked.needs_migration);
+        std::fs::write(path, key).unwrap();
+        assert!(storage.retry_data_migration_inspection().await.unwrap().is_ready());
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_distinguishes_mixed_and_malformed_rows_from_wrong_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        storage.set_secret("b", "password", "other").await.unwrap();
+        storage.with_conn(|conn| {
+            conn.execute("UPDATE connection_secrets SET secret_enc = (SELECT secret_enc FROM connection_secrets WHERE connection_id='a') WHERE connection_id='b'", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }).await.unwrap();
+        let mixed = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(mixed.error_code.as_deref(), Some("SECRET_RECORD_UNREADABLE"));
+        assert!(mixed.key_recovery_required && !mixed.needs_migration && !mixed.credential_reset_allowed);
+        assert!(!mixed.is_ready() && !mixed.key_creation_allowed);
+        assert_eq!(storage.set_secret("a", "password", "replacement").await.unwrap_err(), "SECRET_RECORD_UNREADABLE");
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE connection_secrets SET secret_enc = 'invalid'", []).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let corrupt = storage.retry_data_migration_inspection().await.unwrap();
+        assert_eq!(corrupt.error_code.as_deref(), Some("SECRET_RECORD_UNREADABLE"));
+        assert!(!corrupt.is_ready());
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE connection_secrets SET secret_enc = x'ff'", []).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let unreadable = storage.retry_data_migration_inspection().await.unwrap();
+        assert_eq!(unreadable.error_code.as_deref(), Some("SECRET_STORE_READ_FAILED"));
+        assert!(!unreadable.is_ready() && !unreadable.credential_reset_allowed);
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_policy_switch_does_not_reuse_a_cached_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        let external = storage.clone().with_secret_key_policy(SecretKeyPolicy::ExternalOnly);
+        assert_eq!(external.secret_codec(false).err().as_deref(), Some("MISSING_EXTERNAL_KEY"));
         assert!(storage.secret_codec(false).is_ok());
     }
 
@@ -13397,6 +14125,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_retention_cutoff_handles_ties_and_late_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        storage.save_history_retention_limit(200).await.unwrap();
+        seed_history_backlog(&storage, 199).await;
+        let entry = history_entry("z", "conn", "Main", "app", "select 2", "2026-07-18T12:00:00Z", true);
+        storage.save_history_entry(&entry).await.unwrap();
+        storage.save_history_entry(&entry).await.unwrap();
+        let older = history_entry("old", "conn", "Main", "app", "select 3", "2026-07-17T12:00:00Z", true);
+        storage.save_history_entry(&older).await.unwrap();
+        let rows = storage.load_history_entries(201, 0, None).await.unwrap();
+        assert_eq!(rows.len(), 200);
+        assert!(!rows.iter().any(|r| r.id == "old"));
+        write_source_history(&storage, "sql").await;
+        let rows = storage.load_history_entries(201, 0, None).await.unwrap();
+        assert_eq!(rows.len(), 200);
+        assert!(!rows.iter().any(|r| r.id == "00000"));
+    }
+
+    #[tokio::test]
     async fn history_retention_sources_are_independent_and_unlimited() {
         for (sql_limit, mcp_limit, sql_expected, mcp_expected) in [
             (200, 1000, 200, 1000),
@@ -14223,6 +14971,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 600,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -14309,6 +15058,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 600,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -14882,6 +15632,39 @@ mod tests {
         let loaded = storage.load_connections().await.unwrap();
         assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"], serde_json::json!({"kind":"none"}));
         assert!(!raw_connection_json(&storage, "rocket").await.contains("secretKey"));
+    }
+
+    #[tokio::test]
+    async fn rabbitmq_management_password_survives_amqp_changes_and_is_removed_when_disabled() {
+        let path = temp_db_path("rabbitmq-management");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut config = mq_connection("rabbit", "");
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "rabbitmq", "adminUrl": "",
+            "auth": {"kind": "basic", "username": "sender", "password": "app-pass"},
+            "managementAuth": {"username": "viewer", "password": "mgmt-pass"}
+        }));
+        storage.save_connections(&[config]).await.unwrap();
+        let raw = raw_connection_json(&storage, "rabbit").await;
+        assert!(!raw.contains("app-pass") && !raw.contains("mgmt-pass"));
+        let mut metadata: ConnectionConfig = serde_json::from_str(&raw).unwrap();
+        metadata.name = "renamed".into();
+        storage.save_connection_metadata_preserving_secrets(std::slice::from_ref(&metadata)).await.unwrap();
+        let restored = storage.load_connections().await.unwrap().remove(0).external_config.unwrap();
+        assert_eq!(restored["auth"]["password"], "app-pass");
+        assert_eq!(restored["managementAuth"]["password"], "mgmt-pass");
+
+        metadata.external_config.as_mut().unwrap()["auth"] = serde_json::json!({"kind": "none"});
+        storage.save_connections(&[metadata]).await.unwrap();
+        assert!(storage.get_secret("rabbit", MQ_AUTH_PASSWORD_KEY).await.unwrap().is_none());
+        let mut loaded = storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(loaded.external_config.as_ref().unwrap()["managementAuth"]["password"], "mgmt-pass");
+        loaded.external_config.as_mut().unwrap().as_object_mut().unwrap().remove("managementAuth");
+        storage.save_connection_metadata_preserving_secrets(std::slice::from_ref(&loaded)).await.unwrap();
+        assert!(storage.get_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).await.unwrap().is_none());
+        storage.set_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY, "old").await.unwrap();
+        storage.save_connections(&[loaded]).await.unwrap();
+        assert!(storage.get_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -15577,6 +16360,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_ssh_forward_selection_follows_saved_connection_lifetime() {
+        let path = temp_db_path("startup-ssh-forward-lifetime");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let kept = plain_connection("kept", "");
+        let removed = plain_connection("removed", "");
+        storage.save_connections(&[kept.clone(), removed.clone()]).await.unwrap();
+        storage.set_startup_ssh_forward(&kept.id, true).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+
+        storage.save_connections(std::slice::from_ref(&kept)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone(), removed.id.clone()]);
+
+        storage.delete_connections(std::slice::from_ref(&removed.id)).await.unwrap();
+        assert!(storage.set_startup_ssh_forward(&removed.id, true).await.is_err());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        assert!(storage.remove_connection_for_mcp(&removed.id).await.unwrap());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        let codec = storage.secret_codec_for_write(false).await.unwrap();
+        let kept_id = kept.id.clone();
+        storage
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                super::apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
+                tx.commit().map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept_id]);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn mcp_connection_mutations_are_atomic_and_recheck_policy() {
         let path = temp_db_path("mcp-connection-mutation-guard");
         let storage = crate::persistence::test_storage::open(&path).await.unwrap();
@@ -15644,6 +16470,14 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings { show_tray_icon: false, ..DesktopSettings::default() }
         );
+    }
+
+    #[test]
+    fn schema_cache_owner_recognizes_completion_keys() {
+        assert_eq!(super::schema_cache_owner("object-ddl:v1:conn-a:db:public:users::TABLE:"), "conn-a");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-b:db:tables::"), "conn-b");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-c:db:columns:::users:q00"), "conn-c");
+        assert_eq!(super::schema_cache_owner("dbx:quick-open-metadata-v1:conn-d:"), "");
     }
 
     #[test]
@@ -15853,6 +16687,7 @@ mod tests {
         storage
             .save_desktop_settings(&DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -15879,6 +16714,7 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -16984,6 +17820,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_sql_batch_targets_preserve_content_and_report_each_failure() {
+        let path = temp_db_path("saved-sql-batch-targets");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        for id in ["first", "blocked", "default", "last"] {
+            storage
+                .save_saved_sql_file(&SavedSqlFile {
+                    id: id.into(),
+                    is_default_query: id == "default",
+                    connection_id: "old".into(),
+                    folder_id: None,
+                    name: format!("{id}.sql"),
+                    database: "db".into(),
+                    catalog: None,
+                    schema: Some("original".into()),
+                    sql: "SELECT 1;".into(),
+                    sql_loaded: true,
+                    order_index: 0,
+                    open_count: 7,
+                    opened_at: None,
+                    created_at: "created".into(),
+                    updated_at: "updated".into(),
+                })
+                .await
+                .unwrap();
+        }
+        storage
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER block_target BEFORE UPDATE ON saved_sql_files WHEN OLD.id = 'blocked' \
+                 BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        let change = |id: &str| SavedSqlTargetUpdate {
+            id: id.into(),
+            connection_id: "new".into(),
+            folder_id: Some("folder".into()),
+            database: "dest".into(),
+            catalog: Some("catalog".into()),
+            schema: None,
+            order_index: 3,
+            updated_at: "changed".into(),
+        };
+        let updates = ["first", "missing", "blocked", "default", "last"].map(change);
+        let errors = storage.update_saved_sql_targets(updates.into()).await.unwrap();
+        assert_eq!(errors.iter().map(Option::is_some).collect::<Vec<_>>(), [false, true, true, true, false]);
+        assert!(storage.load_saved_sql_file("missing").await.unwrap().is_none());
+        for id in ["blocked", "default"] {
+            assert_eq!(storage.load_saved_sql_file(id).await.unwrap().unwrap().connection_id, "old");
+        }
+        for id in ["first", "last"] {
+            let file = storage.load_saved_sql_file(id).await.unwrap().unwrap();
+            assert_eq!(file.sql, "SELECT 1;");
+            assert_eq!(file.name, format!("{id}.sql"));
+            assert_eq!(file.open_count, 7);
+            assert_eq!(file.connection_id, "new");
+            assert_eq!(file.folder_id.as_deref(), Some("folder"));
+            assert_eq!(file.database, "dest");
+            assert_eq!(file.catalog.as_deref(), Some("catalog"));
+            assert_eq!(file.schema, None);
+            assert_eq!(file.order_index, 3);
+            assert_eq!(file.updated_at, "changed");
+        }
+    }
+
+    #[tokio::test]
     async fn saved_sql_catalog_migration_keeps_legacy_rows_in_default_scope_across_restart() {
         let path = temp_db_path("saved-sql-catalog-restart-migration");
         {
@@ -17806,10 +18710,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_app_settings_and_cleanup_cannot_undo_a_snippet_selection() {
+        let db = temp_db_path("snippet-target-race");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_migration_state("github", "replacement", "legacy", "hash", None).await.unwrap();
+        storage.save_app_settings_json(&stale).await.unwrap();
+        let migrated = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(migrated.snippet_id.as_deref(), Some("replacement"));
+        let pending = migrated.pending_cleanup.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_sync_id("github", Some("other")).await.unwrap();
+        assert!(storage.clear_snippet_pending_cleanup_if_matches("github", &pending).await.unwrap());
+        storage.save_app_settings_json(&stale).await.unwrap();
+        drop(storage);
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let current = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("other"));
+        assert!(current.pending_cleanup.is_none());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[tokio::test]
     async fn pending_snippet_cleanup_survives_restart_and_clears_only_when_matched() {
         let db = temp_db_path("snippet-cleanup-restart");
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();

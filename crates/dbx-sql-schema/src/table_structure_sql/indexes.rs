@@ -105,10 +105,11 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
             }
             let or_replace =
                 options.database_type == Some(DatabaseType::Dameng) && index_name_for_sql(index, true) == original.name;
-            if matches!(dialect, StructureDialect::Oracle | StructureDialect::Dameng) {
-                // Oracle-family index edits may require DROP/CREATE. Validate that the
-                // complete replacement plan can be built before exposing its destructive
-                // first step; an empty/invalid target must never become a DROP-only plan.
+            if matches!(dialect, StructureDialect::Oracle | StructureDialect::Dameng | StructureDialect::SqlServer) {
+                // Oracle-family and SQL Server index edits use DROP/CREATE. Validate
+                // that the complete replacement plan can be built before exposing its
+                // destructive first step; an empty/invalid target must never become a
+                // DROP-only plan.
                 let mut create_warnings = Vec::new();
                 let create_statements = build_create_index_statements(
                     options.database_type,
@@ -269,6 +270,10 @@ fn build_dameng_constraint_index_edit(
 }
 
 pub fn has_existing_index_change(index: &EditableStructureIndex) -> bool {
+    existing_index_changed(index, false)
+}
+
+fn existing_index_changed(index: &EditableStructureIndex, mysql: bool) -> bool {
     let Some(original) = &index.original else {
         return false;
     };
@@ -280,19 +285,24 @@ pub fn has_existing_index_change(index: &EditableStructureIndex) -> bool {
         || index_list_changed(&index.included_columns, original.included_columns.as_ref())
         || clean(&index.filter) != clean(original.filter.as_deref().unwrap_or(""))
         || clean(&index.comment) != clean(original.comment.as_deref().unwrap_or(""))
-        || index_opclasses_changed(
+        || (mysql && index.key_directions.as_ref().is_some_and(|directions| {
+            index.columns != original.columns || directions.iter().map(|direction| direction.keyword()).ne(original.key_directions.iter().map(String::as_str))
+        }))
+        // Selecting a key can pad the PostgreSQL-only array with nulls. That is
+        // not a MySQL index change, and must not trigger a destructive rebuild.
+        || (!mysql && index_opclasses_changed(
             &index.column_opclasses,
             &original.column_opclasses,
             &index.columns,
             &original.columns,
-        )
+        ))
 }
 
 pub(super) fn has_existing_index_change_for_database(
     index: &EditableStructureIndex,
     database_type: Option<DatabaseType>,
 ) -> bool {
-    has_existing_index_change(index)
+    existing_index_changed(index, database_type == Some(DatabaseType::Mysql))
         || (matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng))
             && index.original.as_ref().is_some_and(|original| {
                 index.columns != original.columns
@@ -364,7 +374,12 @@ pub(super) fn mysql_inline_index_definition(index: &EditableStructureIndex) -> O
     }
     let unique = if index.is_unique { "UNIQUE " } else { "" };
     let (prefix, using) = mysql_index_parts(&normalized_index_type(index));
-    let cols = columns.iter().map(|column| mysql_index_column_sql(column)).collect::<Vec<_>>().join(", ");
+    let cols = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| mysql_index_column_sql(index, i, column))
+        .collect::<Vec<_>>()
+        .join(", ");
     let comment = clean(&index.comment);
     let comment = if comment.is_empty() { String::new() } else { format!(" COMMENT {}", quote_string(&comment)) };
     Some(format!("{unique}{prefix}INDEX {}{using} ({cols}){comment}", quote_ident(StructureDialect::Mysql, &name)))
@@ -393,7 +408,11 @@ fn gaussdbm_index_column_sql(column: &str, is_expression: bool) -> String {
     quote_ident(StructureDialect::GaussdbM, trimmed)
 }
 
-fn mysql_index_column_sql(column: &str) -> String {
+fn mysql_index_column_sql(index: &EditableStructureIndex, position: usize, column: &str) -> String {
+    if let Some(directions) = &index.key_directions {
+        // Validated before plan generation; use the original identifier bytes.
+        return super::mysql_index_order::ordered_mysql_key_sql(&index.columns[position], directions[position]);
+    }
     let trimmed = column.trim();
     // Keep the wrapped expression from MySQL metadata instead of quoting it as a column identifier.
     if trimmed.starts_with("((") && trimmed.ends_with("))") {
@@ -515,6 +534,63 @@ fn oracle_key_directions(
         }
     }
     Some(directions)
+}
+
+/// SQL Server key sort directions for the edited column list. Directions are
+/// matched by column name against the original index; new columns default to
+/// ASC. Sources that never report directions (legacy JDBC/older agents) keep
+/// rebuilding with a warning, while malformed non-empty metadata blocks the
+/// rebuild so DESC keys are never silently turned into ASC.
+fn sqlserver_key_directions(
+    index: &EditableStructureIndex,
+    columns: &[String],
+    warnings: &mut Vec<String>,
+) -> Option<Vec<String>> {
+    let Some(original) = &index.original else {
+        return Some(Vec::new());
+    };
+    if original.key_directions.is_empty() {
+        warnings.push(format!(
+            "Index \"{}\" sort direction metadata is unavailable; rebuilding with default ASC direction.",
+            original.name
+        ));
+        return Some(Vec::new());
+    }
+    if original.key_directions.len() != original.columns.len() {
+        warnings.push(format!(
+            "Index \"{}\" cannot be rebuilt because its key sort direction metadata is incomplete.",
+            original.name
+        ));
+        return None;
+    }
+    let directions: Vec<String> =
+        original.key_directions.iter().map(|direction| direction.trim().to_ascii_uppercase()).collect();
+    if directions.iter().any(|direction| !matches!(direction.as_str(), "ASC" | "DESC")) {
+        warnings.push(format!(
+            "Index \"{}\" cannot be rebuilt because its key sort direction metadata is invalid.",
+            original.name
+        ));
+        return None;
+    }
+
+    let mut consumed = vec![false; original.columns.len()];
+    Some(
+        columns
+            .iter()
+            .map(|column| {
+                original
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .find(|(position, original_column)| !consumed[*position] && clean(original_column) == clean(column))
+                    .map(|(position, _)| {
+                        consumed[position] = true;
+                        directions[position].clone()
+                    })
+                    .unwrap_or_else(|| "ASC".to_string())
+            })
+            .collect(),
+    )
 }
 
 /// Per-key operator class provenance for `columns` (the edited/current key list).
@@ -650,12 +726,17 @@ pub(super) fn build_create_index_statements(
             return Vec::new();
         }
     }
-    let oracle_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
+    let key_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
         if index.original.as_ref().is_some_and(|_| columns.len() != index.columns.len()) {
             warnings.push(format!("Index \"{}\" contains an empty key and cannot be rebuilt.", name));
             return Vec::new();
         }
         match oracle_key_directions(database_type, index, &columns, warnings) {
+            Some(directions) => directions,
+            None => return Vec::new(),
+        }
+    } else if matches!(database_type, Some(DatabaseType::SqlServer)) {
+        match sqlserver_key_directions(index, &columns, warnings) {
             Some(directions) => directions,
             None => return Vec::new(),
         }
@@ -680,7 +761,7 @@ pub(super) fn build_create_index_statements(
         .enumerate()
         .map(|(i, column)| {
             let key = if dialect == StructureDialect::Mysql {
-                mysql_index_column_sql(column)
+                mysql_index_column_sql(index, i, column)
             } else if dialect == StructureDialect::GaussdbM {
                 gaussdbm_index_column_sql(column, key_is_expression[i])
             } else if dialect == StructureDialect::Postgres {
@@ -692,10 +773,11 @@ pub(super) fn build_create_index_statements(
             } else {
                 quote_ident_with(dialect, column, identifier_quote)
             };
-            if oracle_directions.is_empty() {
-                key
-            } else {
-                format!("{key} {}", oracle_directions[i])
+            match key_directions.get(i) {
+                Some(direction) if !matches!(database_type, Some(DatabaseType::SqlServer)) || direction == "DESC" => {
+                    format!("{key} {direction}")
+                }
+                _ => key,
             }
         })
         .collect::<Vec<_>>()

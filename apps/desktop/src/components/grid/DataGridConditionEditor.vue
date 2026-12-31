@@ -663,7 +663,25 @@ onUnmounted(() => {
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
 });
 
-defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory });
+function isColumnDropTarget(target: Element | null): boolean {
+  return !props.disabled && !composing.value && !!target && (target === inputRef.value || target === overlayRef.value);
+}
+
+function insertColumnReference(text: string): boolean {
+  const target = activeEditor.value;
+  if (!target || !isColumnDropTarget(target)) return false;
+  closeConditionUndoGroup();
+  const from = target.selectionStart;
+  const to = target.selectionEnd;
+  modelValue.value = modelValue.value.slice(0, from) + text + modelValue.value.slice(to);
+  selectionStart.value = from + text.length;
+  selectionEnd.value = selectionStart.value;
+  editor.dismiss();
+  focusAfterAccept();
+  return true;
+}
+
+defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory, isColumnDropTarget, insertColumnReference });
 </script>
 
 <template>
@@ -802,13 +820,23 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 </template>
 
 <style scoped>
+[data-grid-condition-editor] {
+  container: condition-editor / inline-size;
+}
+
+.data-grid-topbar-condition-label,
+.data-grid-topbar-condition-input,
+.data-grid-condition-suggestion-field,
+.data-grid-condition-highlight {
+  font-family: var(--dbx-editor-font-family, var(--font-mono, monospace));
+}
+
 .data-grid-topbar-condition-label {
   display: inline-flex;
   flex-shrink: 0;
   max-width: 5rem;
   overflow: hidden;
   white-space: nowrap;
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.5rem;
@@ -870,7 +898,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 
 .data-grid-topbar-condition-input,
 .data-grid-condition-suggestion-field {
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-variant-ligatures: none;
   font-feature-settings:
@@ -913,7 +940,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 }
 
 .data-grid-topbar-condition-pane--expanded {
-  --data-grid-condition-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   position: fixed;
   z-index: 80;
   right: auto;
@@ -988,6 +1014,20 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
   color: rgb(253 186 116 / 70%);
 }
 
+/* Compact toolbar actions can coexist with a full-width condition field. Allow
+   room for the keyword and both controls while reserving about 160px for text. */
+@container condition-editor (min-width: 17rem) {
+  .data-grid-topbar-condition-label--compact {
+    max-width: 5rem;
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  .data-grid-topbar-condition-input.data-grid-topbar-condition-input--compact[role="combobox"]::placeholder {
+    color: transparent;
+  }
+}
+
 /* Syntax highlight layer: sits below the transparent-text textarea and colors
    condition keywords / fields / values while the real caret and selection keep
    working in the textarea above it. */
@@ -997,7 +1037,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
   min-width: 100%;
   height: 24px;
   padding: 0 0.125rem;
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-variant-ligatures: none;
   font-feature-settings:

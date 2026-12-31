@@ -30,6 +30,7 @@ pub struct SchemaQuery {
     pub client_session_id: Option<String>,
     pub current_schema: Option<String>,
     pub include_postgres_access: Option<bool>,
+    pub interval_partition_snapshot_only: Option<bool>,
     pub portable: Option<bool>,
     pub execution_id: Option<String>,
     pub identity_mode: Option<dbx_core::schema::MetadataIdentityMode>,
@@ -66,12 +67,30 @@ pub struct DatabaseStorageRequest {
     pub databases: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct SchemaDiffMetadataBatchRequest {
+    pub connection_id: String,
+    pub database: String,
+    pub schema: String,
+    pub tables: Vec<String>,
+}
+
 pub async fn list_databases(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let result = dbx_core::schema::list_databases_core(&state.app, &q.connection_id).await.map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+pub async fn list_sqlserver_sidebar_databases(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<Option<Vec<dbx_core::db::sqlserver::SqlServerSidebarDatabase>>>, AppError> {
+    dbx_core::schema::list_sqlserver_sidebar_databases_core(&state.app, &q.connection_id)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }
 
 pub async fn list_database_metadata(
@@ -234,6 +253,15 @@ pub async fn list_schemas(
     )
     .await
     .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn list_schema_infos(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<Vec<dbx_core::db::SchemaInfo>>, AppError> {
+    let database = q.database.as_deref().unwrap_or("");
+    let result = dbx_core::schema::list_schema_infos_core(&state.app, &q.connection_id, database).await?;
     Ok(Json(result))
 }
 
@@ -629,6 +657,13 @@ pub async fn get_plugin_table_metadata(
     Ok(Json(result))
 }
 
+pub async fn get_table_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<dbx_core::schema::metadata_batch::Request>,
+) -> Result<Json<Vec<dbx_core::schema::metadata_batch::Metadata>>, AppError> {
+    dbx_core::schema::metadata_batch::load(&state.app, request).await.map(Json).map_err(AppError::from)
+}
+
 pub async fn list_columns(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
@@ -699,6 +734,23 @@ pub async fn get_all_columns(
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+pub async fn get_schema_diff_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<SchemaDiffMetadataBatchRequest>,
+) -> Result<Json<dbx_core::schema::SchemaDiffTableMetadataBatch>, AppError> {
+    let result = dbx_core::schema::get_schema_diff_metadata_batch_core(
+        &state.app,
+        &request.connection_id,
+        &request.database,
+        &request.schema,
+        &request.tables,
+        None,
+    )
+    .await
+    .map_err(AppError::from)?;
+    Ok(Json(result))
 }
 
 pub async fn list_data_types(
@@ -1014,6 +1066,18 @@ pub async fn get_ddl(
     let database = q.database.as_deref().unwrap_or("");
     let schema = q.schema.as_deref().unwrap_or("");
     let table = q.table.as_deref().unwrap_or("");
+    if q.interval_partition_snapshot_only.unwrap_or(false) {
+        return dbx_core::schema::get_opengauss_interval_partition_snapshot_core(
+            &state.app,
+            &q.connection_id,
+            database,
+            schema,
+            table,
+        )
+        .await
+        .map(Json)
+        .map_err(AppError::from);
+    }
     let result = if q.exact_identity.unwrap_or(false) {
         dbx_core::schema::exact_metadata::ddl(
             &state.app,

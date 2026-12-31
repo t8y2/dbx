@@ -1,18 +1,22 @@
+import { StateEffect, StateField } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { getSqlCompletionContext } from "@/lib/sql/sqlCompletion";
 import { resolveSqlDialectId, sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { effectiveDatabaseTypeForConnection, objectListSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { findCteColumnResolution, findCteReferenceAt } from "@/lib/sql/semantic/cteNavigation";
+import { findDerivedTableColumnNavigation } from "@/lib/sql/semantic/model";
 import { resolveOraclePackageMemberNavigation } from "@/lib/sql/oraclePackageMemberNavigation";
 import { MAX_ALIAS_HIGHLIGHT_SQL_LENGTH, sqlAliasHighlightGroups } from "@/lib/sql/semantic/aliasHighlights";
 import { resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
-import { extractIdentifierDetailsAt, isSqlKeyword, matchSqlObject, matchTable, resolveSqlObjectNavigationIdentity, sqlObjectNavigationTarget, sqlObjectNavigationTargetFromIdentity, sqlObjectNavigationTypeFromCompletionObjectType, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { isSqlStringOrCommentAt } from "@/lib/sql/sqlSyntaxTreeWindow";
+import { extractQualifiedIdentifierAt, isSqlKeyword, matchSqlObject, matchTable, resolveSqlObjectNavigationIdentity, sqlObjectNavigationTarget, sqlObjectNavigationTargetFromIdentity, sqlObjectNavigationTypeFromCompletionObjectType, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { hoverTableMatchesScope, scopeHoverTables } from "@/lib/editor/hoverTableSql";
 import { matchHoverTableCandidates, pickHoverObjectMatch, resolveHoverTableLookupTarget } from "@/lib/editor/hoverTableLookup";
 import { stabilizeUnfocusedQueryEditorPointerDown } from "@/lib/editor/queryEditorUnfocusedPointer";
 import { usesQueryEditorObjectNavigationModifier } from "@/lib/editor/queryEditorPointerSelection";
 import { queryTableCandidateAtSqlPosition, queryTableNavigationTargetAtSqlPosition } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlCompletionObject, SqlCompletionReferencedTable, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import type { Ref, ShallowRef } from "vue";
+import type { ShallowRef } from "vue";
 import type { QueryEditorProps } from "./queryEditorTypes";
 import type { useConnectionStore } from "@/stores/connectionStore";
 import type { useSettingsStore } from "@/stores/settingsStore";
@@ -22,7 +26,6 @@ import type { QueryEditorCodeMirrorRuntime } from "./queryEditorCodeMirrorRuntim
 interface QueryEditorObjectNavigationOptions {
   props: Readonly<QueryEditorProps>;
   view: ShallowRef<EditorViewType | null>;
-  editorRef: Readonly<Ref<HTMLElement | null | undefined>>;
   settingsStore: ReturnType<typeof useSettingsStore>;
   connectionStore: ReturnType<typeof useConnectionStore>;
   metadata: ReturnType<typeof useQueryEditorCompletionMetadata>;
@@ -30,22 +33,46 @@ interface QueryEditorObjectNavigationOptions {
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
   dismissHoverTooltip: () => void;
-  startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent) => boolean;
+  startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent, onClick?: (event: MouseEvent) => boolean) => boolean;
   endNativeSelectionDrag: () => void;
   emit: {
     (event: "closeColumnPanel"): void;
     (event: "clickTable", target: SqlObjectNavigationTarget): void;
+    (event: "viewTableDdl", target: SqlObjectNavigationTarget): void;
     (event: "openObjectSource", target: SqlObjectNavigationTarget, initialEditing: boolean): void;
     (event: "clickColumn", columns: Array<{ name: string; table: string; schema?: string }>, error?: string): void;
   };
 }
 
+type NavigationHoverRange = { from: number; to: number };
+const setNavigationHover = StateEffect.define<NavigationHoverRange | null>();
+const navigationHoverRange = StateField.define<NavigationHoverRange | null>({
+  create: () => null,
+  update(range, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setNavigationHover)) return effect.value;
+    }
+    return transaction.docChanged ? null : range;
+  },
+});
+
 export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigationOptions) {
-  const { props, view, editorRef, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag, emit } = options;
-  const { getEditorSemanticModel, mergeCompletionTables, usesLocalOnlyCompletionMetadata, usesOracleSessionCompletionColumns, completionCacheKey, cachedColumnsByTable, completionMetadataTarget, listCompletionColumnsForEditor } = completionMetadata;
+  const { props, view, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag, emit } = options;
+  const { getEditorSemanticModel, mergeCompletionTables, usesLocalOnlyCompletionMetadata, usesOracleSessionCompletionColumns, completionCacheKey, completionMetadataTarget, listCompletionColumnsForEditor } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
-  const tableNavigationHoverClass = "query-editor--table-navigation-hover";
+
+  function buildNavigationHoverExtension() {
+    const { Decoration, EditorView } = codeMirrorRuntime.editorViewModule!;
+    const mark = Decoration.mark({ class: "cm-db-object-navigation-hover" });
+    return [
+      navigationHoverRange,
+      EditorView.decorations.compute([navigationHoverRange], (state) => {
+        const range = state.field(navigationHoverRange);
+        return range ? Decoration.set(mark.range(range.from, range.to)) : Decoration.none;
+      }),
+    ];
+  }
 
   function jumpToSqlRange(target: { from: number; to: number }, highlight: { from: number; to: number }) {
     const currentView = view.value;
@@ -64,31 +91,37 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
   }
 
   function clearTableNavigationHover() {
-    editorRef.value?.classList.remove(tableNavigationHoverClass);
+    const currentView = view.value;
+    if (currentView?.state.field(navigationHoverRange, false)) currentView.dispatch({ effects: setNavigationHover.of(null) });
   }
 
-  function tableNavigationIdentifierAt(currentView: EditorViewType, event: MouseEvent): string | null {
+  function tableNavigationRangeAt(currentView: EditorViewType, event: MouseEvent, excludeCommentsAndStrings = false): NavigationHoverRange | null {
     if (!props.connectionId || props.database == null) return null;
     const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY });
     if (pos == null) return null;
+    if (excludeCommentsAndStrings && isSqlStringOrCommentAt(currentView.state, pos)) return null;
     // Identifier extraction only looks around `pos`; slice a small window so
     // modifier-held mouse moves never materialize the whole document string.
     const windowFrom = Math.max(0, pos - 1024);
     const doc = currentView.state.doc;
     const dialectId = resolveSqlDialectId({ databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
-    const extracted = extractIdentifierDetailsAt(doc.sliceString(windowFrom, Math.min(doc.length, pos + 1024)), pos - windowFrom, dialectId);
-    if (!extracted || (!extracted.quoted && isSqlKeyword(extracted.identifier))) return null;
-    return extracted.identifier;
+    const extracted = extractQualifiedIdentifierAt(doc.sliceString(windowFrom, Math.min(doc.length, pos + 1024)), pos - windowFrom, dialectId);
+    if (!extracted) return null;
+    const [part] = extracted.parts;
+    if (extracted.parts.length === 1 && part && !part.quoted && isSqlKeyword(part.value)) return null;
+    return { from: windowFrom + extracted.start, to: windowFrom + extracted.end };
   }
 
   function updateTableNavigationHover(currentView: EditorViewType, event: MouseEvent) {
-    if (!usesQueryEditorObjectNavigationModifier(event)) {
-      clearTableNavigationHover();
-      return false;
-    }
-    const identifier = tableNavigationIdentifierAt(currentView, event);
-    editorRef.value?.classList.toggle(tableNavigationHoverClass, !!identifier);
-    return !!identifier;
+    const range = usesQueryEditorObjectNavigationModifier(event) ? tableNavigationRangeAt(currentView, event, true) : null;
+    const previous = currentView.state.field(navigationHoverRange);
+    if (previous?.from === range?.from && previous?.to === range?.to) return;
+    currentView.dispatch({ effects: setNavigationHover.of(range) });
+  }
+
+  function isObjectNavigationContextMenu(event: MouseEvent): boolean {
+    // On macOS, a Ctrl+primary click can also emit a contextmenu event.
+    return event.button === 0 && usesQueryEditorObjectNavigationModifier(event) && !!view.value && !!tableNavigationRangeAt(view.value, event);
   }
 
   function clearTableNavigationHoverOnModifierRelease(event: KeyboardEvent) {
@@ -99,9 +132,15 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     clearTableNavigationHover();
     dismissHoverTooltip();
     const currentView = view.value;
-    if (currentView && startEditorSelectionDrag(currentView, event)) {
+    const navigateOnClick = usesQueryEditorObjectNavigationModifier(event) ? navigateObjectAtPointer : undefined;
+    if (currentView && startEditorSelectionDrag(currentView, event, navigateOnClick)) {
       return true;
     }
+    return navigateObjectAtPointer(event);
+  }
+
+  function navigateObjectAtPointer(event: MouseEvent) {
+    const currentView = view.value;
     if (currentView) stabilizeUnfocusedQueryEditorPointerDown(currentView, event);
     // Alt belongs to CodeMirror's rectangular and multi-cursor gestures,
     // even when Cmd/Ctrl is held at the same time.
@@ -121,26 +160,35 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     // Use posAtCoords for accurate click position
     const coords = { x: event.clientX, y: event.clientY };
     const pos = currentView.posAtCoords(coords);
-    if (pos == null) {
-      return false;
-    }
-
-    const clickedDocument = currentView.state.doc;
-    const doc = clickedDocument.toString();
-    const dialectId = resolveSqlDialectId({ databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
-    const extracted = extractIdentifierDetailsAt(doc, pos, dialectId);
-    if (!extracted) {
-      return false;
-    }
-    if (!extracted.quoted && isSqlKeyword(extracted.identifier)) {
-      return false;
-    }
-    const identifier = extracted.identifier;
+    if (pos == null || !navigateObjectAt(currentView, pos, false)) return false;
 
     // Object navigation owns this press and may set the selection before mouseup.
     endNativeSelectionDrag();
     event.preventDefault();
+    return true;
+  }
+
+  function goToObjectDefinition(currentView: EditorViewType) {
+    if (!props.connectionId || props.database == null || currentView.composing || currentView.state.selection.ranges.length !== 1) return false;
+    const { main } = currentView.state.selection;
+    return navigateObjectAt(currentView, main.empty ? main.head : main.to - 1, true);
+  }
+
+  function navigateObjectAt(currentView: EditorViewType, pos: number, definitionOnly: boolean) {
+    const clickedDocument = currentView.state.doc;
+    const doc = clickedDocument.toString();
+    const dialectId = resolveSqlDialectId({ databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
+    const extracted = extractQualifiedIdentifierAt(doc, pos, dialectId);
+    if (!extracted) return false;
+    const identifier = extracted.parts.map((part) => part.value).join(".");
+    if (!extracted.parts.some((part) => part.quoted) && isSqlKeyword(identifier)) return false;
+
+    const { main } = currentView.state.selection;
+    if (definitionOnly && !main.empty && (main.from < extracted.start || main.to > extracted.end)) return false;
+
+    const generation = completionMetadata.generation;
     setTimeout(async () => {
+      if (generation !== completionMetadata.generation) return;
       try {
         // A click on the qualifier jumps to its declaration. A click on the
         // field continues through the existing CTE/column navigation.
@@ -184,7 +232,8 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           identifierParts,
           mode: settingsStore.editorSettings.tableHoverLookupMode,
         });
-        const tableLookupSchema = tableLookup.preferGlobalFirst ? undefined : (tableLookup.schema ?? props.schema);
+        const tableLookupSchema = tableLookup.preferGlobalFirst ? undefined : tableLookup.schema;
+        const scopedTablesForLookup = (tables: SqlCompletionTable[]) => scopeHoverTables(tables, { database: tableLookup.database, catalog: tableLookup.catalog });
         const matchNavigationTable = (tables: typeof completionMetadata.cachedTables) =>
           matchHoverTableCandidates(tables, {
             lookups: [identifier],
@@ -203,28 +252,38 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
             },
             target,
           );
+        const openRelation = (target: SqlObjectNavigationTarget) => {
+          if (definitionOnly) emit("viewTableDdl", target);
+          else emit("clickTable", target);
+        };
 
-        // 0. CTE (WITH ... AS) in-editor navigation — jump within the editor instead of
-        //    opening metadata for a name that does not exist as a physical table.
+        // 0. Definitions inside this statement take precedence over database metadata.
         if (SEMANTIC_SQL_COMPLETION_ENABLED) {
           try {
-            const cteModel = getEditorSemanticModel(doc, pos, currentView.state);
-            if (cteModel) {
-              const referenceHit = findCteReferenceAt(cteModel, pos);
+            const semanticModel = getEditorSemanticModel(doc, pos, currentView.state);
+            if (semanticModel) {
+              const referenceHit = findCteReferenceAt(semanticModel, pos);
               if (referenceHit?.definition.nameSpan) {
                 jumpToSqlRange({ from: referenceHit.definition.nameSpan.start, to: referenceHit.definition.nameSpan.end }, { from: referenceHit.definition.sourceSpan.start, to: referenceHit.definition.sourceSpan.end });
                 return;
               }
               const clickQualifier = identity.parts.length >= 2 ? identity.parts[identity.parts.length - 2]?.value : undefined;
-              const columnHit = findCteColumnResolution(cteModel, identity.name, clickQualifier);
+              const columnHit = findCteColumnResolution(semanticModel, identity.name, clickQualifier);
               const columnTargetSpan = columnHit?.output?.jumpSpan ?? columnHit?.stars?.[0]?.starSpan;
               if (columnHit && columnTargetSpan) {
                 jumpToSqlRange({ from: columnTargetSpan.start, to: columnTargetSpan.end }, { from: columnHit.definition.sourceSpan.start, to: columnHit.definition.sourceSpan.end });
                 return;
               }
+              if (!isRoutineCall && !isRelationColumnList) {
+                const derivedHit = findDerivedTableColumnNavigation(semanticModel, identity.name, identity.nameQuoted);
+                if (derivedHit) {
+                  jumpToSqlRange({ from: derivedHit.target.start, to: derivedHit.target.end }, { from: derivedHit.source.start, to: derivedHit.source.end });
+                  return;
+                }
+              }
             }
           } catch (error) {
-            console.warn("[DBX] CTE ctrl+click resolution failed:", error);
+            console.warn("[DBX] SQL projection ctrl+click resolution failed:", error);
           }
         }
 
@@ -246,20 +305,20 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
 
         // 1. Local table lookup with the resolved scope (do not trust stale editor cache alone —
         // completion/hover may have filled cachedTables with the current schema only).
-        const localScopedTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, tableLookupSchema, props.catalog);
+        const localScopedTables = scopedTablesForLookup(connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, tableLookupSchema, tableLookup.catalog));
         completionMetadata.cachedTables = mergeCompletionTables(localScopedTables, completionMetadata.cachedTables);
         let matchedTable = matchNavigationTable(localScopedTables);
         if (matchedTable) {
-          emit("clickTable", relationNavigationTarget(matchedTable));
+          openRelation(relationNavigationTarget(matchedTable));
           return;
         }
 
         if (!matchedTable && tableLookup.allowGlobalFallback && !tableLookup.preferGlobalFirst) {
-          const localGlobalTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, undefined, props.catalog);
+          const localGlobalTables = scopedTablesForLookup(connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, MAX_COMPLETION_TABLES, undefined, tableLookup.catalog));
           completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, localGlobalTables);
           matchedTable = matchNavigationTable(localGlobalTables);
           if (matchedTable) {
-            emit("clickTable", relationNavigationTarget(matchedTable));
+            openRelation(relationNavigationTarget(matchedTable));
             return;
           }
         }
@@ -301,11 +360,13 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
               try {
                 // Prefer package.member under session schema (Oracle common: PKG.MEMBER()).
                 const packageObjects = await connectionStore.listCompletionObjects(props.connectionId!, props.database!, objectNameFilter, 20, props.schema, identity.qualifier, false, props.schema, ["routine"]);
+                if (generation !== completionMetadata.generation) return true;
                 matchedObject = matchSqlObject(identifier, packageObjects);
                 if (matchedObject && openMatchedObject(matchedObject)) return true;
 
                 // Then schema.routine with qualifier as owner.
                 const schemaObjects = await connectionStore.listCompletionObjects(props.connectionId!, props.database!, objectNameFilter, 20, identity.qualifier, undefined, false, props.schema, ["routine"]);
+                if (generation !== completionMetadata.generation) return true;
                 matchedObject = matchSqlObject(identifier, schemaObjects);
                 if (matchedObject && openMatchedObject(matchedObject)) return true;
               } catch (error) {
@@ -323,6 +384,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
             if (!usesLocalOnlyCompletionMetadata()) {
               try {
                 const scopedObjects = await connectionStore.listCompletionObjects(props.connectionId!, props.database!, objectNameFilter, 20, objectSchemaHint, objectParentHint, false, props.schema, ["routine"]);
+                if (generation !== completionMetadata.generation) return true;
                 matchedObject = matchSqlObject(identifier, scopedObjects);
                 if (matchedObject && openMatchedObject(matchedObject)) return true;
               } catch (error) {
@@ -346,16 +408,19 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
             try {
               if (!tableLookup.preferGlobalFirst) {
                 const scopedObjects = await connectionStore.listCompletionObjects(props.connectionId!, props.database!, objectNameFilter, 20, unqualifiedObjectSchema, objectParentHint, false, props.schema, ["routine"]);
+                if (generation !== completionMetadata.generation) return true;
                 matchedObject = matchNavigationObject(scopedObjects);
                 if (matchedObject && openMatchedObject(matchedObject)) return true;
 
                 if (tableLookup.allowGlobalFallback) {
                   const globalObjects = await connectionStore.listCompletionObjects(props.connectionId!, props.database!, objectNameFilter, 20, undefined, objectParentHint, true, props.schema, ["routine"]);
+                  if (generation !== completionMetadata.generation) return true;
                   matchedObject = matchNavigationObject(globalObjects);
                   if (matchedObject && openMatchedObject(matchedObject)) return true;
                 }
               } else {
                 const globalObjects = await connectionStore.listCompletionObjects(props.connectionId!, props.database!, objectNameFilter, 20, undefined, objectParentHint, true, props.schema, ["routine"]);
+                if (generation !== completionMetadata.generation) return true;
                 matchedObject = matchNavigationObject(globalObjects);
                 if (matchedObject && openMatchedObject(matchedObject)) return true;
               }
@@ -369,19 +434,21 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         const tryOpenRemoteTable = async (limit: number): Promise<boolean> => {
           if (usesLocalOnlyCompletionMetadata()) return false;
           try {
-            const scopedTables = await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, tableLookupSchema, tableLookup.preferGlobalFirst, props.schema, props.catalog);
+            const scopedTables = scopedTablesForLookup(await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, tableLookupSchema, tableLookup.preferGlobalFirst, props.schema, tableLookup.catalog));
+            if (generation !== completionMetadata.generation) return true;
             completionMetadata.cachedTables = mergeCompletionTables(scopedTables, completionMetadata.cachedTables);
             matchedTable = matchNavigationTable(scopedTables);
             if (matchedTable) {
-              emit("clickTable", relationNavigationTarget(matchedTable));
+              openRelation(relationNavigationTarget(matchedTable));
               return true;
             }
             if (tableLookup.allowGlobalFallback && !tableLookup.preferGlobalFirst) {
-              const globalTables = await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, undefined, true, props.schema, props.catalog);
+              const globalTables = scopedTablesForLookup(await connectionStore.listCompletionTables(props.connectionId!, tableLookup.database, tableLookupFilter, limit, undefined, true, props.schema, tableLookup.catalog));
+              if (generation !== completionMetadata.generation) return true;
               completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, globalTables);
               matchedTable = matchNavigationTable(globalTables);
               if (matchedTable) {
-                emit("clickTable", relationNavigationTarget(matchedTable));
+                openRelation(relationNavigationTarget(matchedTable));
                 return true;
               }
             }
@@ -422,7 +489,12 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         // Enrich referenced tables with schema from cachedTables
         referencedTables = referencedTables.map((rt) => {
           if (usesOracleSessionCompletionColumns(rt.schema)) return rt;
-          const cached = completionMetadata.cachedTables.find((ct) => ct.name.toLowerCase() === rt.name.toLowerCase() && (!rt.schema || !ct.schema || ct.schema.toLowerCase() === rt.schema.toLowerCase()));
+          const scope = completionMetadata.supportsCatalogDatabaseQualifierCompletion() ? completionMetadataTarget(rt) : null;
+          const cached = completionMetadata.cachedTables.find((ct) => {
+            if (ct.name.toLowerCase() !== rt.name.toLowerCase()) return false;
+            if (scope) return hoverTableMatchesScope(ct, scope);
+            return (ct.database == null || ct.database === (rt.database ?? props.database)) && (!rt.schema || !ct.schema || ct.schema.toLowerCase() === rt.schema.toLowerCase());
+          });
           if (!cached) return rt;
           return {
             ...rt,
@@ -439,7 +511,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         const matchedRef = matchTable(identifier, referencedTables);
         if (matchedRef) {
           if (matchedRef.metadataMatched) {
-            emit("clickTable", relationNavigationTarget(matchedRef));
+            openRelation(relationNavigationTarget(matchedRef));
           } else {
             const fallbackSchema = matchedRef.schema ? sqlSemanticDialectFor({ databaseType: effectiveDatabaseType }).normalizeIdentifier(matchedRef.schema, matchedRef.schemaQuoted) : preferredTableSchema;
             const fallbackCandidate = queryTableCandidateAtSqlPosition({
@@ -450,12 +522,12 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
               sql: doc,
               position: pos,
             });
-            emit(
-              "clickTable",
+            openRelation(
               fallbackCandidate
                 ? sqlObjectNavigationTarget({
                     name: fallbackCandidate.tableName,
                     database: fallbackCandidate.database,
+                    ...(fallbackCandidate.catalogFromQualifier ? { catalog: fallbackCandidate.catalog, catalogFromQualifier: true } : {}),
                     schema: fallbackCandidate.schema,
                     ...(matchedRef.type ? { type: matchedRef.type } : {}),
                   })
@@ -464,6 +536,8 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           }
           return;
         }
+        if (definitionOnly) return;
+
         const colName = identifierParts[identifierParts.length - 1] ?? identifier;
         const colLower = colName.toLowerCase();
 
@@ -487,13 +561,14 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           const cacheKey = completionCacheKey(refTable);
 
           // Use persistent column cache; fetch only if missing
-          let cols = cachedColumnsByTable.get(cacheKey);
+          let cols = completionMetadata.cachedColumnsByTable.get(cacheKey);
           if (!cols) {
             try {
               const target = completionMetadataTarget(refTable);
               if (!target) continue;
-              cols = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog, refTable);
-              cachedColumnsByTable.set(cacheKey, cols);
+              cols = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog ?? null, refTable);
+              if (generation !== completionMetadata.generation) return;
+              if (cols.length) completionMetadata.cachedColumnsByTable.set(cacheKey, cols);
             } catch {
               continue;
             }
@@ -513,7 +588,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           emit("clickColumn", matchedCols);
         }
       } catch (e) {
-        console.error("[DBX] Ctrl+click error:", e);
+        console.error("[DBX] Editor object navigation error:", e);
       }
     }, 0);
     return true;
@@ -529,5 +604,5 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     window.removeEventListener("blur", clearTableNavigationHover);
   }
 
-  return { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown, attach, dispose };
+  return { buildNavigationHoverExtension, clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown, goToObjectDefinition, attach, dispose };
 }

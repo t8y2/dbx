@@ -233,6 +233,10 @@ fn build_change_plan(conn: &mut Connection, options: &TableStructureSqlOptions) 
                 return None;
             }
             match &index.original {
+                // Keep the untouched PRIMARY metadata: primary-key diffing orders the
+                // key from its introspected columns, and the generic builder skips an
+                // unchanged existing index anyway.
+                Some(original) if original.is_primary => Some(index.clone()),
                 Some(_) if has_existing_index_change(index) => {
                     let mut replacement = index.clone();
                     replacement.original = None;
@@ -274,6 +278,7 @@ fn build_change_plan(conn: &mut Connection, options: &TableStructureSqlOptions) 
             )?);
         }
     }
+    let has_backup = !executable_statements.is_empty();
     executable_statements.extend(generic_result.statements);
 
     let foreign_keys_enabled: i64 = conn
@@ -291,7 +296,13 @@ fn build_change_plan(conn: &mut Connection, options: &TableStructureSqlOptions) 
             "-- Record this baseline before the rebuild; existing rows do not block the change unless their count increases."
                 .to_string(),
         );
-        preview_statements.push(format!("PRAGMA {}.foreign_key_check;", quote_ident(&snapshot.schema)));
+        let mut baseline_check = format!("PRAGMA {}.foreign_key_check;", quote_ident(&snapshot.schema));
+        if has_backup {
+            baseline_check.push_str(
+                "\n-- SQLite keeps the table created below as a backup of the original rows after a successful rebuild.",
+            );
+        }
+        preview_statements.push(baseline_check);
         preview_statements.extend(executable_statements.iter().cloned());
         preview_statements.push(
             "-- Compare this result with the baseline and ROLLBACK only for new or additional violations.".to_string(),
@@ -560,9 +571,8 @@ fn build_rebuild_statements(
         ),
         format!("ALTER TABLE {qualified_table} RENAME TO {};", quote_ident(&source_name)),
     ];
-    // Index and trigger names are unique within a SQLite schema. The renamed source table is
-    // intentionally retained as the backup, so release its dependency names before recreating
-    // those dependencies on the replacement table.
+    // Index and trigger names are unique within a SQLite schema. Free the renamed
+    // source table's dependency names before recreating them on the replacement.
     statements.extend(snapshot.dependencies.iter().map(|dependency| {
         format!("DROP {} {};", dependency.kind.to_ascii_uppercase(), qualified_name(&snapshot.schema, &dependency.name))
     }));
@@ -682,6 +692,7 @@ fn execute_change_transaction(
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: Vec::new(),
             affected_rows: 0,
@@ -1510,6 +1521,7 @@ mod tests {
                     comment: None,
                     character_set: None,
                     collation: None,
+                    ..Default::default()
                 }),
                 original_position: Some(1),
                 marked_for_drop: false,
@@ -1521,6 +1533,7 @@ mod tests {
             triggers: Vec::new(),
             table_comment: None,
             original_table_comment: None,
+            original_mysql_engine: None,
             mysql_engine: None,
             mysql_auto_increment_value: None,
             transwarp_create: None,
@@ -1531,6 +1544,7 @@ mod tests {
             identifier_quote: None,
             table_collation: None,
             primary_key_name: None,
+            primary_key_columns: None,
             primary_key_change: None,
             oracle_foreign_key_changes: None,
             oracle_constraint_changes: None,
@@ -1713,6 +1727,8 @@ mod tests {
             concurrently: false,
             original: None,
             oracle_original_missing: false,
+            key_directions: None,
+            mysql_order_context: None,
             marked_for_drop: false,
         });
         let preview = preview_sqlite_table_structure_change_with_pool(pool.clone(), options.clone()).await.unwrap();
@@ -2049,6 +2065,8 @@ mod tests {
                 constraint_backed: false,
             }),
             oracle_original_missing: false,
+            key_directions: None,
+            mysql_order_context: None,
             marked_for_drop: true,
         });
         let preview = preview_sqlite_table_structure_change_with_pool(pool.clone(), options.clone()).await.unwrap();
@@ -2168,6 +2186,7 @@ mod tests {
                     comment: None,
                     character_set: None,
                     collation: None,
+                    ..Default::default()
                 }),
                 original_position: Some(0),
                 marked_for_drop: false,

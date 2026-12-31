@@ -1,14 +1,16 @@
+import { canShareMysqlTableRead } from "@/lib/table/mysqlTableOpen";
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { nextTick } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { requestDetachedTableOpen } from "@/lib/tabs/detachedTableOpen";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
-import type { QueryTab, TreeNode } from "@/types/database";
+import type { TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewOracleTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -25,7 +27,6 @@ import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
 import type { NavigationOpenOptions } from "@/composables/useNavigationTargets";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
-type TablePreviewMetadata = Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
 
 function hasNodeDatabaseContext(node: TreeNode): node is TreeNode & { connectionId: string; database: string } {
   return !!node.connectionId && hasTreeNodeDatabaseContext(node);
@@ -71,13 +72,7 @@ export function useSidebarDataOpenRuntime() {
       });
       lastPhaseAt = now;
     };
-    // Each data tab executes on its own session-scoped pool
-    // (`<connection>:<database>[:catalog:..]:session:<tabId>`), so its first Run
-    // pays a fresh database connection. On a remote link that setup costs
-    // hundreds of milliseconds of round trips and lands on the critical path of
-    // the page fetch the user is waiting for. Start it in the background as soon
-    // as the tab exists (and again once the connection is up) so it overlaps the
-    // table-metadata load instead of the visible loading spinner.
+    // Only prewarm when execution will actually use an isolated tab pool.
     const warmTabSessionPool = (targetTabId: string) => {
       if (!config) return;
       connectionStore.warmConnection(node.connectionId, {
@@ -123,7 +118,7 @@ export function useSidebarDataOpenRuntime() {
         dataTabTarget,
         request?.signal,
       );
-    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false, onColumnsReady?: TableMetadataRequest["onColumnsReady"]) => {
+    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false, onColumnsReady?: TableMetadataRequest["onColumnsReady"], batchMysqlMetadata = false) => {
       if (!config) return;
       const metadataStartedAt = performance.now();
       openDataLog("info", "metadata:start", {
@@ -137,7 +132,9 @@ export function useSidebarDataOpenRuntime() {
         // blocker 1 的 tab-local 半边——shared 缓存写回已有 per-scope 失效代
         // 数保护，tab 写回此前没有）。
         const metadataGenerationAtStart = connectionStore.metadataGenerationFor(node.connectionId, node.database);
+        const initialMeta = queryStore.tabs.find((item) => item.id === targetTabId)?.tableMeta;
         const loadedMetadata = await loadTableMetadata({
+          batchMysqlMetadata,
           connectionId: node.connectionId,
           database: node.database,
           schema: querySchema,
@@ -164,7 +161,7 @@ export function useSidebarDataOpenRuntime() {
           });
           return;
         }
-        if (!canApplyTableMetadata(targetTabId)) {
+        if (!canApplyTableMetadata(targetTabId) || queryStore.tabs.find((item) => item.id === targetTabId)?.tableMeta !== initialMeta) {
           openDataLog("info", "metadata:stale", {
             traceId,
             tabId: targetTabId,
@@ -174,7 +171,8 @@ export function useSidebarDataOpenRuntime() {
           return;
         }
         const nextTableMeta = tableMetadataToDataTabMeta(loadedMetadata.metadata, { schema: tableSchema });
-        queryStore.setTableMeta(targetTabId, nextTableMeta);
+        const unresolved = effectiveDbType === "mysql" && loadedMetadata.metadata.rowIdentityResolved === false && !nextTableMeta.primaryKeys.length;
+        queryStore.setTableMeta(targetTabId, nextTableMeta, { rowIdentityPending: unresolved });
         openDataLog("info", "metadata:done", {
           traceId,
           tabId: targetTabId,
@@ -204,11 +202,7 @@ export function useSidebarDataOpenRuntime() {
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
       tab.resultSortMode = undefined;
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+      clearLegacySortBaseline(tab);
       tab.resultSortedSql = undefined;
       tab.resultPageSql = undefined;
       tab.resultPageLimit = undefined;
@@ -239,7 +233,7 @@ export function useSidebarDataOpenRuntime() {
       // 代次失配视同冷缓存（即使位于 30s TTL 窗口内也要重建）：disconnect /
       // 关库 / 死池重连都可能不改变 timestamp 判定而改变连接生命周期
       const connectionGeneration = connectionStore.metadataGenerationFor(node.connectionId, node.database);
-      if (tableTypeChanged || isDataTabMetadataLifecycleStale(existingSameTableTab, connectionGeneration) || dataTabMetadataNeedsRefresh(existingSameTableTab, DATA_TAB_METADATA_TTL_MS)) {
+      if (tableTypeChanged || existingSameTableTab.tableMetaPending || isDataTabMetadataLifecycleStale(existingSameTableTab, connectionGeneration) || dataTabMetadataNeedsRefresh(existingSameTableTab, DATA_TAB_METADATA_TTL_MS)) {
         // 真实列缺失时行标识未知：启动刷新的同时必须挂起编辑门控（所有
         // "真实列缺失且启动刷新"的入口统一置 pending）
         if (!existingSameTableTab.tableMeta?.columns.length) existingSameTableTab.tableMetaPending = true;
@@ -274,7 +268,18 @@ export function useSidebarDataOpenRuntime() {
     })();
     openDataLog("info", "tab-created", { traceId, tabId, elapsed: elapsed() });
     logPhase("tab-created", { tabId });
-    warmTabSessionPool(tabId);
+    const defaultSortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
+    const savedQuery = loadTableDataQueryDefaults(dataTabTarget);
+    const sharedMysqlRead = canShareMysqlTableRead(
+      config,
+      effectiveDbType,
+      queryStore.tabs.find((item) => item.id === tabId),
+      tableType,
+      defaultSortMode,
+      savedQuery?.whereInput,
+      savedQuery?.orderBy,
+    );
+    if (!sharedMysqlRead) warmTabSessionPool(tabId);
     // 接管该 tab：登记本次导航代次，作废在途的 openTableTarget/openData 旧代次
     // ——旧导航即使目标身份相同（同表不同 whereInput）也不得再落地
     const navigationToken = beginDataTabNavigation(tabId);
@@ -316,7 +321,13 @@ export function useSidebarDataOpenRuntime() {
         })
       : undefined;
     const tabCachedTableMeta =
-      existingTableMeta?.tableName === node.label && (existingTableMeta.catalog || "") === (node.catalog || "") && existingTableMeta.schema === tableSchema && existingTableMeta.tableType === tableType && existingTableMeta.columns.length > 0 && existingTableMetaAgeMs < DATA_TAB_METADATA_TTL_MS
+      !tab?.tableMetaPending &&
+      existingTableMeta?.tableName === node.label &&
+      (existingTableMeta.catalog || "") === (node.catalog || "") &&
+      existingTableMeta.schema === tableSchema &&
+      existingTableMeta.tableType === tableType &&
+      existingTableMeta.columns.length > 0 &&
+      existingTableMetaAgeMs < DATA_TAB_METADATA_TTL_MS
         ? existingTableMeta
         : undefined;
     // 空列的共享缓存条目不算暖缓存：columns=[] 无法区分"表确实无列"与
@@ -386,21 +397,21 @@ export function useSidebarDataOpenRuntime() {
 
     try {
       openDataLog("info", "ensure-connected:start", { traceId, elapsed: elapsed() });
-      await connectionStore.ensureConnected(node.connectionId);
+      await connectionStore.ensureConnected(node.connectionId, sharedMysqlRead ? { verifyHealth: false } : undefined);
       if (!isActive()) {
         logPhase("superseded-after-ensure-connected", { tabId });
         return;
       }
       openDataLog("info", "ensure-connected:done", { traceId, elapsed: elapsed() });
       logPhase("ensure-connected", { tabId });
-      warmTabSessionPool(tabId);
+      if (!sharedMysqlRead) warmTabSessionPool(tabId);
       if (!config) throw new Error("Connection config not found");
 
       const limit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize, dataTabTarget);
-      const defaultSortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
       const shouldRefreshTableMeta = !cachedTableMeta;
-      // Dameng metadata calls must remain serialized behind the table query.
-      const deferTableMetaRefresh = effectiveDbType === "dameng";
+      // Sharing the MySQL pool does not replace SQL-side large-value previews.
+      // Read column types and a key before fetching potentially unbounded cells.
+      const deferTableMetaRefresh = effectiveDbType === "dameng" || isMysqlHttpTunnel;
       if (cachedTableMeta) {
         openDataLog("info", "metadata:cache-hit", {
           traceId,
@@ -417,34 +428,17 @@ export function useSidebarDataOpenRuntime() {
         logPhase("metadata-started", { tabId });
       }
 
-      let resolveFirstPageMetadata: ((preview: TablePreviewMetadata) => void) | undefined;
-      // A confirmed MySQL primary key is sufficient for the first page and
-      // large-value previews. Full metadata still owns the row-editing gate.
-      const firstPageMetadataReady =
-        shouldRefreshTableMeta && config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !isMysqlHttpTunnel && defaultSortMode === "none"
-          ? new Promise<TablePreviewMetadata>((resolve) => {
-              resolveFirstPageMetadata = resolve;
-            })
-          : undefined;
-      const metadataRefresh =
-        shouldRefreshTableMeta && !deferTableMetaRefresh && !isMysqlHttpTunnel
-          ? refreshTableMetaInBackground(
-              tabId,
-              false,
-              resolveFirstPageMetadata
-                ? (columns) => {
-                    const primaryKeys = physicalTablePrimaryKeys(columns, undefined, effectiveDbType);
-                    if (primaryKeys.length > 0 && isActive()) resolveFirstPageMetadata?.({ columns, primaryKeys });
-                  }
-                : undefined,
-            )
-          : undefined;
+      const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !deferTableMetaRefresh && defaultSortMode === "none";
+      const oraclePreview = canPreviewOracleTable(config, effectiveDbType, tableType, defaultSortMode, savedQuery?.whereInput, savedQuery?.orderBy);
+      const preview = shouldRefreshTableMeta && (mysqlPreview || oraclePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
+      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady, sharedMysqlRead && !config.mysql_connection_limit) : undefined;
       let firstPageMetadata: TablePreviewMetadata | undefined;
       if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
-        // No query is in flight yet, so deferred drivers can safely load metadata serially.
-        if (deferTableMetaRefresh) await refreshTableMetaInBackground(tabId);
-        if (firstPageMetadataReady && metadataRefresh) firstPageMetadata = await Promise.race([firstPageMetadataReady, metadataRefresh.then(() => undefined)]);
-        else await metadataRefresh;
+        if (effectiveDbType === "dameng") await refreshTableMetaInBackground(tabId);
+        if (preview && metadataRefresh) {
+          firstPageMetadata = await Promise.race([preview.ready, metadataRefresh.then(() => undefined)]);
+          if (firstPageMetadata) logPhase("preview-ready", { tabId, columnCount: firstPageMetadata.columns.length });
+        } else await metadataRefresh;
       }
 
       // Check if superseded by a newer openData call
@@ -457,13 +451,13 @@ export function useSidebarDataOpenRuntime() {
       const columns = firstPageMetadata?.columns ?? loadedTableMeta?.columns ?? [];
       const primaryKeys = firstPageMetadata?.primaryKeys ?? loadedTableMeta?.primaryKeys ?? [];
       const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, loadedTableMeta?.physicalPrimaryKeys ?? physicalTablePrimaryKeys(columns, undefined, effectiveDbType), connectionStore.connectionIdentifierQuote?.(node.connectionId));
-      const savedQuery = loadTableDataQueryDefaults(dataTabTarget);
       const savedOrderBy = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : savedQuery?.orderBy;
       const initialOrderBy = savedOrderBy ?? defaultSort.orderBy;
       // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则
       // 被降级过的连接每次重新单击表都会再发一次注定失败的定位器查询。
       const locatorTableKey = rowIdLocatorTableKey(node.connectionId, node.database, tableSchema, node.catalog, node.label);
-      const includeRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableType, loadedTableMeta?.accessMethod) && !rowIdLocatorUnsupported(node.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(node.connectionId));
+      const resolvedTableType = effectiveDbType === "postgres" ? (loadedTableMeta?.tableType ?? tableType) : tableType;
+      const includeRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, resolvedTableType, loadedTableMeta?.accessMethod) && !rowIdLocatorUnsupported(node.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(node.connectionId));
       const buildOpenSql = (withRowId: boolean, withSavedDefaults = true) =>
         buildTableSelectSql({
           databaseType: effectiveDbType,
@@ -473,7 +467,7 @@ export function useSidebarDataOpenRuntime() {
           schema: connectionTableSqlSchema(config, tableSchema),
           database: node.database,
           tableName: node.label,
-          tableType,
+          tableType: resolvedTableType,
           catalog: node.catalog,
           columns: columns.map((column) => column.name),
           primaryKeys,
@@ -510,7 +504,7 @@ export function useSidebarDataOpenRuntime() {
       logPhase("sql-updated", { tabId });
 
       openDataLog("info", "execute:start", { traceId, tabId, elapsed: elapsed() });
-      const executeOptions = { sourceTraceId: traceId, skipEnsureConnected: true, pagination: { limit, offset: 0 }, ...(firstPageMetadata ? { tablePreviewMetadata: firstPageMetadata } : {}) };
+      const executeOptions = { sourceTraceId: traceId, skipEnsureConnected: true, sharedMysqlRead, pagination: { limit, offset: 0 }, ...(firstPageMetadata ? { tablePreviewMetadata: firstPageMetadata } : {}) };
       let openExecuteError: unknown = undefined;
       let openExecutePublished: boolean | undefined;
       let landedOpenExecuteError = false;
@@ -589,7 +583,7 @@ export function useSidebarDataOpenRuntime() {
         applyTableDefaultSortResult(sortedTab, defaultSort, queryStore.sortTabResultLocally);
       }
       logPhase("execute-tab-sql", { tabId });
-      if (shouldRefreshTableMeta && (deferTableMetaRefresh || isMysqlHttpTunnel) && canApplyTableMetadata(tabId)) {
+      if (shouldRefreshTableMeta && deferTableMetaRefresh && canApplyTableMetadata(tabId)) {
         void refreshTableMetaInBackground(tabId);
         logPhase("metadata-started", { tabId, deferredForTransport: isMysqlHttpTunnel ? "mysql_http" : "driver" });
       }

@@ -353,6 +353,7 @@ pub async fn execute_multi(
                     page_size,
                     row_offset,
                     max_result_bytes,
+                    agent_export_page_bytes: None,
                     result_key_columns: result_key_columns.unwrap_or_default(),
                     table_data_preview: table_data_preview.unwrap_or(false),
                     catalog,
@@ -730,10 +731,32 @@ pub async fn begin_manual_transaction(
     database: String,
     schema: Option<String>,
     catalog: Option<String>,
+    workspace_client_session_id: Option<String>,
 ) -> Result<String, ManualTransactionCommandError> {
-    dbx_core::query::begin_manual_transaction(&state, &connection_id, &database, schema.as_deref(), catalog.as_deref())
-        .await
-        .map_err(manual_transaction_command_error)
+    match workspace_client_session_id.as_deref() {
+        Some(workspace) => {
+            dbx_core::query::begin_manual_transaction_for_workspace(
+                &state,
+                &connection_id,
+                &database,
+                schema.as_deref(),
+                catalog.as_deref(),
+                workspace,
+            )
+            .await
+        }
+        None => {
+            dbx_core::query::begin_manual_transaction(
+                &state,
+                &connection_id,
+                &database,
+                schema.as_deref(),
+                catalog.as_deref(),
+            )
+            .await
+        }
+    }
+    .map_err(manual_transaction_command_error)
 }
 
 #[tauri::command]
@@ -755,6 +778,7 @@ pub async fn execute_in_manual_transaction(
     bound_statements: Option<Vec<db::BlobBoundStatement>>,
     defer_lobs: Option<bool>,
     report_compilation_errors: Option<bool>,
+    preserve_partial_results: Option<bool>,
 ) -> Result<Vec<dbx_core::query::ExecuteMultiResult>, ManualTransactionCommandError> {
     let messages = query_messages_callback(&app, &state, execution_id.as_deref());
     dbx_core::query::query_messages::with_query_messages(
@@ -771,11 +795,16 @@ pub async fn execute_in_manual_transaction(
                 max_rows,
                 table_data_preview: table_data_preview.unwrap_or(false),
                 page_size,
+                agent_export_page_bytes: None,
                 result_session_id,
                 classification_sql,
                 execution_id,
                 timeout_secs,
                 report_compilation_errors: report_compilation_errors.unwrap_or(false),
+                // Opt-in from the request: editor execution asks for partial
+                // results so a rolled-back batch keeps its earlier tabs (#16290);
+                // other callers keep the rejection contract.
+                preserve_partial_results: preserve_partial_results.unwrap_or(false),
             },
         ),
     )
@@ -1253,8 +1282,14 @@ pub fn analyze_editable_query_editability(sql: String) -> Result<dbx_core::sql_e
 pub fn prepare_data_grid_save(
     options: dbx_core::data_grid_sql::DataGridSaveStatementOptions,
     driver_profile: Option<String>,
+    quote_identifiers: Option<bool>,
 ) -> Result<dbx_core::data_grid_sql::DataGridSavePreparation, String> {
-    Ok(dbx_core::data_grid_sql::prepare_data_grid_save_for_driver_profile(options, driver_profile.as_deref()))
+    // `生成 SQL 时为标识符添加引号`; absent means the historical always-quoted SQL.
+    Ok(dbx_core::data_grid_sql::prepare_data_grid_save_with_identifier_quotes(
+        options,
+        driver_profile.as_deref(),
+        quote_identifiers.unwrap_or(true),
+    ))
 }
 
 #[tauri::command]

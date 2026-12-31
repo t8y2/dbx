@@ -216,6 +216,10 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
       queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.label, undefined, undefined, node.catalog);
       return;
     }
+    if (node.type === "constraint" && node.tableName) {
+      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "constraints", undefined, node.catalog);
+      return;
+    }
     if (node.type === "column" && node.tableName) {
       const columnName = options.tableChildObjectName(node).trim();
       if (!columnName) return;
@@ -226,6 +230,10 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
       const indexName = options.tableChildObjectName(node).trim();
       if (!indexName) return;
       queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "indexes", { kind: "index", name: indexName }, node.catalog);
+      return;
+    }
+    if ((node.type === "partition" || node.type === "subpartition") && node.tableName) {
+      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "partitions", undefined, node.catalog);
     }
   }
 

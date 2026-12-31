@@ -84,6 +84,22 @@ describe("extractSqlParameters", () => {
     ]);
   });
 
+  it("recognizes braced placeholders inside DATE and TIMESTAMP literals", () => {
+    const sql = "select * from t where dt >= date'${start}' and created < timestamp'prefix#{code}' and other = date'${ignored}'";
+    expect(extractSqlParameters(sql)).toEqual(["start", "code", "ignored"]);
+    expect(
+      substituteSqlParameters(
+        sql,
+        {
+          start: { kind: "string", value: "2026-01-01" },
+          code: { kind: "string", value: "ABC" },
+          ignored: { kind: "string", value: "never" },
+        },
+        { enabledSyntaxes: ["shell"] },
+      ),
+    ).toBe("select * from t where dt >= date'2026-01-01' and created < timestamp'prefix#{code}' and other = date'never'");
+  });
+
   it("ignores placeholders inside Postgres dollar-quoted strings", () => {
     const sql = "select $$ ${body_param} $$, $tag$ ${tag_param} $tag$, ${real_param}";
     expect(extractSqlParameters(sql)).toEqual(["real_param"]);
@@ -340,6 +356,69 @@ describe("extractSqlParameters", () => {
 
   it("keeps SQL Server parameters used in division expressions", () => {
     expect(extractSqlParameters("select @amount/2, @total / 4")).toEqual(["amount", "total"]);
+  });
+
+  it("leaves embedded at-sign assignments in pasted data intact even when a real parameter has the same name", () => {
+    const sql = "tag=demo@region=west;标签@region=east\nSELECT * FROM orders WHERE region=@region AND @active=1";
+    const options = { databaseType: "oracle" } as const;
+    expect(extractSqlParameters("tag=demo@region=west", options)).toEqual([]);
+    expect(extractSqlParameters("SELECT * FROM orders WHERE@id=1 AND@active=1", options)).toEqual(["id", "active"]);
+    expect(extractSqlParameters(sql, options)).toEqual(["region", "active"]);
+    expect(substituteSqlParameters(sql, { region: { kind: "string", value: "north" }, active: { kind: "number", value: "1" } }, options)).toBe("tag=demo@region=west;标签@region=east\nSELECT * FROM orders WHERE region='north' AND 1=1");
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("leaves keyword suffixes in pasted %s fields intact when substituting a matching parameter", (databaseType) => {
+    const options = { databaseType };
+    for (const field of ["tag=demo-where@region=west", "tag=demo where@region=west", "tag = if@region=west", "tag=first-last-key@region=west", "tag=demo-select@region=west", "tag=demo-declare@region=west", "tag=demo-set@region=west"]) {
+      const sql = `${field};\nSELECT * FROM t WHERE region=@region`;
+      expect(substituteSqlParameters(sql, { region: { kind: "string", value: "north" } }, options)).toBe(`${field};\nSELECT * FROM t WHERE region='north'`);
+      expect(extractSqlParameters(field, options)).toEqual([]);
+      expect(extractSqlParameters(sql, options)).toEqual(["region"]);
+    }
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps compact %s comparisons alongside database links and named parameters", (databaseType) => {
+    const sql = "SELECT * FROM t@remote WHERE@id=1 AND\nn=2 AND@flag=1 AND region=:region";
+    const values = { id: { kind: "raw", value: "(3)" }, flag: { kind: "raw", value: "(4)" }, region: { kind: "string", value: "north" } } as const;
+    expect(extractSqlParameters(sql, { databaseType })).toEqual(["id", "flag", "region"]);
+    expect(substituteSqlParameters(sql, values, { databaseType })).toBe("SELECT * FROM t@remote WHERE(3)=1 AND\nn=2 AND(4)=1 AND region='north'");
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps compact %s predicates across line breaks and intervening keywords", (databaseType) => {
+    for (const [clause, condition] of [
+      ["SELECT * FROM t WHERE", "x=1 AND NOT@flag=1"],
+      ["SELECT * FROM t WHERE", "x=1 OR NOT@flag=1"],
+      ["SELECT * FROM t WHERE", "x=1 and not not@flag=1"],
+      ["SELECT * FROM t WHERE", "x=1 OR CASE WHEN@flag=1 THEN 1 ELSE 0 END=1"],
+      ["SELECT * FROM t JOIN u ON", "x=1 WHERE@flag=1"],
+      ["SELECT count(*) FROM t WHERE", "x=1 HAVING@flag=1"],
+    ]) {
+      for (const separator of [" ", "\n", "\r\n  "]) {
+        const sql = `${clause}${separator}${condition}`;
+        expect(extractSqlParameters(sql, { databaseType })).toEqual(["flag"]);
+        expect(substituteSqlParameters(sql, { flag: { kind: "raw", value: "(2)" } }, { databaseType })).toBe(sql.replace("@flag", "(2)"));
+      }
+    }
+  });
+
+  it("separates compact Oracle ELSIF comparisons without editing pasted fields", () => {
+    const sql = "tag=elsif@flag=west; IF@flag=1 THEN NULL; eLsIf@flag=2 THEN NULL; END IF;";
+    const options = { databaseType: "oracle" } as const;
+    expect(extractSqlParameters("ELSIF@flag=2", options)).toEqual(["flag"]);
+    expect(substituteSqlParameters("ELSIF@flag=2", { flag: { kind: "raw", value: "3" } }, options)).toBe("ELSIF 3=2");
+    expect(substituteSqlParameters(sql, { flag: { kind: "number", value: "3" } }, options)).toBe("tag=elsif@flag=west; IF 3=1 THEN NULL; eLsIf 3=2 THEN NULL; END IF;");
+  });
+
+  it("distinguishes compact control flow from keyword-like values in pasted fields", () => {
+    const sql = "tag=key@flag=west;tag=if@flag=east;tag=where@flag=north";
+    expect(extractSqlParameters(sql, { databaseType: "oracle" })).toEqual([]);
+    expect(substituteSqlParameters(sql, { flag: { kind: "number", value: "2" } }, { databaseType: "oracle" })).toBe(sql);
+    for (const keyword of ["IF", "while"]) {
+      const comparison = `${keyword}@flag=1`;
+      expect(extractSqlParameters(comparison, { databaseType: "sqlserver" })).toEqual(["flag"]);
+      expect(substituteSqlParameters(comparison, { flag: { kind: "raw", value: "(2)" } }, { databaseType: "sqlserver" })).toBe(`${keyword}(2)=1`);
+    }
+    expect(extractSqlParameters("DECLARE@flag int = 1; IF@flag=1 SELECT 1", { databaseType: "sqlserver" })).toEqual([]);
   });
 
   it("does not treat the Dameng DBLink in issue #11247 as a parameter", () => {
@@ -784,6 +863,78 @@ describe("extractSqlParameters", () => {
       select * from orders where created_at between @date_start and @date_end and tenant_id = @tenant_id
     `;
     expect(extractSqlParameters(sql)).toEqual(["tenant_id"]);
+  });
+
+  it.each(["oracle", "oceanbase-oracle", "sqlserver", "mysql"] as const)("keeps %s UPDATE predicates separate from SET assignments", (databaseType) => {
+    for (const sql of ["UPDATE t SET n=1 WHERE@id=1", "UPDATE t SET n=1 WHERE @id = 1", "UPDATE t SET\nn=1 WHERE@id=1", "UPDATE t SET n=1, m=2 WHERE@id=1", "UPDATE t SET n=(SELECT count(*) FROM u WHERE@id=1) WHERE@id=1"]) {
+      expect(extractSqlParameters(sql, { databaseType })).toEqual(["id"]);
+      expect(substituteSqlParameters(sql, { id: { kind: "raw", value: "(2)" } }, { databaseType })).toBe(sql.replaceAll("@id", "(2)"));
+    }
+    const values = { id: { kind: "number", value: "2" } } as const;
+    expect(substituteSqlParameters("UPDATE t SET n=1 WHERE@id=1", values, { databaseType })).toBe("UPDATE t SET n=1 WHERE 2=1");
+    expect(substituteSqlParameters("UPDATE t SET n=1 WHERE@id IS NOT NULL", values, { databaseType })).toBe("UPDATE t SET n=1 WHERE 2 IS NOT NULL");
+    for (const predicate of ["IN (1,2)", "BETWEEN 1 AND 3", "LIKE '2%'"]) {
+      expect(substituteSqlParameters(`UPDATE t SET n=1 WHERE@id ${predicate}`, values, { databaseType })).toBe(`UPDATE t SET n=1 WHERE 2 ${predicate}`);
+    }
+    expect(substituteSqlParameters("UPDATE t SET n=@id WHERE @id = 1 AND NOT@id=3", values, { databaseType })).toBe("UPDATE t SET n=2 WHERE 2 = 1 AND NOT 2=3");
+  });
+
+  it.each(["oracle", "oceanbase-oracle", "sqlserver", "mysql"] as const)("preserves token boundaries in compact %s predicates with raw values", (databaseType) => {
+    const values = { id: { kind: "raw", value: "2" } } as const;
+    for (const predicate of ["=1", " = 1", " /* compare */ = 1", "\n>= 1", "<>1", " != 1", " IS NOT NULL", " NOT IN (1, 3)", " BETWEEN 1 AND 3", " LIKE '2%'"]) {
+      const sql = `UPDATE t SET n=1 WHERE@id${predicate}`;
+      expect(substituteSqlParameters(sql, values, { databaseType })).toBe(`UPDATE t SET n=1 WHERE 2${predicate}`);
+    }
+  });
+
+  it("leaves raw template suffixes and database links intact next to compact comparisons", () => {
+    const sql = "SELECT prefix@id, SELECT@id FROM t@id WHERE@id = 1";
+    expect(substituteSqlParameters(sql, { id: { kind: "raw", value: "2" } }, { databaseType: "oracle" })).toBe("SELECT prefix2, SELECT2 FROM t@id WHERE 2 = 1");
+  });
+
+  it("separates numeric comparisons without changing existing token boundaries", () => {
+    const sql = "IF@id=1 SELECT 'where@id.test', prefix@id FROM t WHERE@id = 2";
+    expect(substituteSqlParameters(sql, { id: { kind: "number", value: "2" } })).toBe("IF 2=1 SELECT 'where@id.test', prefix2 FROM t WHERE 2 = 2");
+    expect(substituteSqlParameters("WHILE@id=1", { id: { kind: "string", value: "x" } })).toBe("WHILE'x'=1");
+    expect(substituteSqlParameters("WHILE@id=1", { id: { kind: "raw", value: "(2)" } })).toBe("WHILE(2)=1");
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("preserves pasted %s fields after a value spelled SET", (databaseType) => {
+    const fields = "key=set,tag=demo where@id=east";
+    for (const parameter of ["@id", ":id"]) {
+      const sql = fields + "; SELECT * FROM t WHERE n=" + parameter;
+      expect(extractSqlParameters(fields, { databaseType })).toEqual([]);
+      expect(substituteSqlParameters(sql, { id: { kind: "number", value: "2" } }, { databaseType })).toBe(fields + "; SELECT * FROM t WHERE n=2");
+    }
+  });
+
+  it.each(["SET @a = 1\n/* second statement */ SET @b=2; SELECT @a, @b;", "SET @a=1 SET @b=2; SELECT @a,@b;", "SET @a=1 SET@b=2; SELECT @a,@b;", "SET @a=1 DECLARE @b int; SELECT @a,@b;", "SET NOCOUNT ON\n/* next */ EXEC dbo.p @id=1;", "UPDATE t SET n=1 EXEC dbo.p @id=1;"])(
+    "keeps native SQL Server variables and arguments across adjacent statements in %s",
+    (sql) => {
+      const options = { databaseType: "sqlserver" } as const;
+      expect(extractSqlParameters(sql, options)).toEqual([]);
+      expect(substituteSqlParameters(sql, { b: { kind: "number", value: "3" }, id: { kind: "number", value: "2" } }, options)).toBe(sql);
+    },
+  );
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("distinguishes pasted %s fields from wrapped UPDATE predicates in the same script", (databaseType) => {
+    const sql = "tag=demo-where@id=west,tag=demo where@id=east;\nUPDATE t SET n=1,\n  m=2 WHERE@id=1";
+    expect(extractSqlParameters(sql, { databaseType })).toEqual(["id"]);
+    expect(substituteSqlParameters(sql, { id: { kind: "raw", value: "(2)" } }, { databaseType })).toBe("tag=demo-where@id=west,tag=demo where@id=east;\nUPDATE t SET n=1,\n  m=2 WHERE(2)=1");
+  });
+
+  it("preserves native SQL Server assignment targets without hiding parameters elsewhere in the batch", () => {
+    const sql = "DECLARE @local int;\nSET /* target */ @n = @input\nUPDATE t SET n=@n, @saved=n WHERE@id=1 AND @local=2;\nSELECT @saved, @id, @local, @n;";
+    const options = { databaseType: "sqlserver" } as const;
+    expect(extractSqlParameters(sql, options)).toEqual(["input", "id"]);
+    expect(substituteSqlParameters(sql, { input: { kind: "number", value: "3" }, id: { kind: "raw", value: "(4)" } }, options)).toBe("DECLARE @local int;\nSET /* target */ @n = 3\nUPDATE t SET n=@n, @saved=n WHERE(4)=1 AND @local=2;\nSELECT @saved, (4), @local, @n;");
+  });
+
+  it("distinguishes comparisons in MySQL SET expressions from nested and comma-separated assignments", () => {
+    const sql = "SET @a = IF(1, @flag=1, 0), /* target */ @b := (@c := 1); SELECT @a, @b, @c, @flag;";
+    const options = { databaseType: "mysql" } as const;
+    expect(extractSqlParameters(sql, options)).toEqual(["flag"]);
+    expect(substituteSqlParameters(sql, { flag: { kind: "number", value: "2" } }, options)).toBe("SET @a = IF(1, 2=1, 0), /* target */ @b := (@c := 1); SELECT @a, @b, @c, 2;");
   });
 
   it("ignores variables assigned by SELECT statements", () => {
@@ -1848,6 +1999,22 @@ describe("Oracle substitution variables", () => {
         oracleOptions,
       ),
     ).toBe("SELECT * FROM emp WHERE ename = 'O''Brien' AND job = 'CLERK' AND dept = 'SALES'");
+  });
+
+  it("extracts and replaces quoted substitution variables inside DATE and TIMESTAMP literals", () => {
+    const sql = "SELECT * FROM pat_visit WHERE discharge_date_time >= date'&start' AND discharge_date_time < date'&end' AND created < timestamp'&until'";
+    expect(extractSqlParameters(sql, oracleOptions)).toEqual(["start", "end", "until"]);
+    expect(
+      substituteSqlParameters(
+        sql,
+        {
+          start: { kind: "string", value: "2026-01-01" },
+          end: { kind: "string", value: "2026-12-31" },
+          until: { kind: "string", value: "2026-12-31 23:59:59" },
+        },
+        oracleOptions,
+      ),
+    ).toBe("SELECT * FROM pat_visit WHERE discharge_date_time >= date'2026-01-01' AND discharge_date_time < date'2026-12-31' AND created < timestamp'2026-12-31 23:59:59'");
   });
 
   it("does not falsely treat ordinary ampersands as substitution variables in Oracle", () => {

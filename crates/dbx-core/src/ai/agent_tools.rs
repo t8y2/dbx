@@ -1150,6 +1150,30 @@ async fn execute_execute_query_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> Result<(String, Option<QueryResult>), String> {
+    Box::pin(execute_execute_query_with_result_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        None,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_execute_query_with_result_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: Option<usize>,
+) -> Result<(String, Option<QueryResult>), String> {
     let sql = tool_call.arguments.get("sql").and_then(|v| v.as_str()).ok_or("Missing required parameter: sql")?.trim();
 
     if sql.is_empty() {
@@ -1246,13 +1270,14 @@ async fn execute_execute_query_with_result(
         execution_id: (risk == SqlRisk::ReadOnly).then(|| execution_id.clone()),
     };
     let options = QueryExecutionOptions {
+        // 不支持逐行预算的驱动始终只读取调用方请求的一页。
         max_rows: Some(limit),
         timeout_secs: Some(resolved_timeout_secs),
         client_session_id: client_session_id.map(str::to_string),
         execution_id: Some(execution_id.clone()),
         ..Default::default()
     };
-    let executed = crate::query::execute_sql_statement_with_options(
+    let query = crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
@@ -1260,8 +1285,15 @@ async fn execute_execute_query_with_result(
         default_schema,
         Some(cancel_token),
         options,
-    )
-    .await;
+    );
+    let executed = match snapshot_row_limit {
+        Some(rows) => {
+            use crate::db::QuerySnapshotBudget;
+            let bytes = QuerySnapshotBudget::current().map_or(QuerySnapshotBudget::MAX_BYTES, |b| b.remaining_bytes);
+            QuerySnapshotBudget::new(rows, bytes).scope(query).await
+        }
+        None => query.await,
+    };
     if risk == SqlRisk::ReadOnly {
         if let Err(ref error) = executed {
             if crate::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
@@ -1273,7 +1305,13 @@ async fn execute_execute_query_with_result(
     drop(registered);
     let result = executed?;
 
-    let text = format_query_result_as_text(&result, limit, cell_window)?;
+    // Snapshot callers slice and format only the returned page so they do not
+    // waste CPU rendering rows held back for subsequent cursor pages.
+    let text = if snapshot_row_limit.is_some() {
+        String::new()
+    } else {
+        format_query_result_as_text(&result, limit, cell_window)?
+    };
     Ok((text, Some(result)))
 }
 
@@ -1291,10 +1329,7 @@ pub async fn execute_query_tool_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> (ToolResult, Option<QueryResult>) {
-    // Same database-tool lock as `execute_tool_scoped`: agent loops may share
-    // one physical connection, so only one database tool future runs at a time.
-    let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
-    match execute_execute_query_with_result(
+    execute_query_tool_with_snapshot_limit_inner(
         tool_call,
         state,
         connection_id,
@@ -1302,7 +1337,64 @@ pub async fn execute_query_tool_with_result(
         default_schema,
         db_type,
         sql_permissions,
+        None,
     )
+    .await
+}
+
+/// Same safety gates and database-tool lock as [`execute_query_tool_with_result`],
+/// but reads a single bounded snapshot prefix (up to `snapshot_row_limit`,
+/// capped at `MAX_ROWS`) so MCP server-side cursor pagination can serve
+/// deterministic pages without re-executing SQL or wrapping in `LIMIT/OFFSET`.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_query_tool_with_snapshot_limit(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: usize,
+) -> (ToolResult, Option<QueryResult>) {
+    execute_query_tool_with_snapshot_limit_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        Some(snapshot_row_limit),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_query_tool_with_snapshot_limit_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: Option<usize>,
+) -> (ToolResult, Option<QueryResult>) {
+    // Same database-tool lock as `execute_tool_scoped`: agent loops may share
+    // one physical connection, so only one database tool future runs at a time.
+    let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
+    // 由快照查询持有执行状态，避免工具路由和取消分支在小线程栈上重复保留大对象。
+    match Box::pin(execute_execute_query_with_result_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        snapshot_row_limit,
+    ))
     .await
     {
         Ok((content, result)) => (
@@ -1684,8 +1776,17 @@ async fn execute_get_sample_data(
 
     // Reuse the table-data builder so identifier quoting and row limiting follow
     // the active database instead of assuming PostgreSQL syntax.
-    let server_version = connection_server_version(state, connection_id).await;
-    let sql = build_sample_data_sql(db_type, server_version.as_deref(), schema.as_deref(), table, limit);
+    let sql = {
+        let configs = state.configs.read().await;
+        let config = configs.get(connection_id);
+        let server_version = config.and_then(|c| c.database_info.as_ref()?.product_version.as_deref());
+        let dialect = if *db_type == DatabaseType::Jdbc {
+            config.map(crate::data::table_read_dialect).unwrap_or(*db_type)
+        } else {
+            *db_type
+        };
+        build_sample_data_sql(&dialect, server_version, &database, schema.as_deref(), table, limit)
+    };
 
     // Delegate to execute_execute_query with a synthetic tool call
     let synthetic_call = ToolCall {
@@ -1708,19 +1809,10 @@ async fn execute_get_sample_data(
 
 /// The sample-data statement is produced by the shared dialect code, so it has to match the
 /// connected server too: Neo4j below 5 only accepts `id()` where 5+ uses `elementId()`.
-async fn connection_server_version(state: &Arc<AppState>, connection_id: &str) -> Option<String> {
-    state
-        .configs
-        .read()
-        .await
-        .get(connection_id)
-        .and_then(|config| config.database_info.as_ref())
-        .and_then(|info| info.product_version.clone())
-}
-
 fn build_sample_data_sql(
     db_type: &DatabaseType,
     server_version: Option<&str>,
+    database: &str,
     schema: Option<&str>,
     table: &str,
     limit: usize,
@@ -1728,6 +1820,7 @@ fn build_sample_data_sql(
     build_table_data_select_sql(TableDataSelectSqlOptions {
         database_type: Some(*db_type),
         server_version: server_version.map(str::to_owned),
+        database: (*db_type == DatabaseType::Tdengine).then(|| database.to_string()),
         schema: schema.map(str::to_owned),
         table_name: table.to_string(),
         limit: Some(limit),
@@ -2201,6 +2294,7 @@ for line in sys.stdin:
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 30,
             ssl: false,
@@ -2698,6 +2792,7 @@ for line in sys.stdin:
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows,
             affected_rows,
@@ -2863,19 +2958,23 @@ for line in sys.stdin:
     #[test]
     fn sample_data_sql_uses_database_identifier_and_limit_syntax() {
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Mysql, None, Some("app"), "sys_tenant", 20),
+            build_sample_data_sql(&DatabaseType::Tdengine, None, "metrics", None, "meters", 20),
+            "SELECT * FROM `metrics`.`meters` LIMIT 20;"
+        );
+        assert_eq!(
+            build_sample_data_sql(&DatabaseType::Mysql, None, "", Some("app"), "sys_tenant", 20),
             "SELECT * FROM `app`.`sys_tenant` LIMIT 20;"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Postgres, None, Some("public"), "sys_tenant", 20),
+            build_sample_data_sql(&DatabaseType::Postgres, None, "", Some("public"), "sys_tenant", 20),
             "SELECT * FROM \"public\".\"sys_tenant\" LIMIT 20;"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::SqlServer, None, Some("dbo"), "sys_tenant", 20),
-            "SELECT TOP (20) * FROM [dbo].[sys_tenant]"
+            build_sample_data_sql(&DatabaseType::SqlServer, None, "", Some("dbo"), "sys_tenant", 20),
+            "SELECT TOP 20 * FROM [dbo].[sys_tenant]"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Oracle, None, Some("APP"), "SYS_TENANT", 20),
+            build_sample_data_sql(&DatabaseType::Oracle, None, "", Some("APP"), "SYS_TENANT", 20),
             "SELECT * FROM (SELECT * FROM \"APP\".\"SYS_TENANT\") WHERE ROWNUM <= 20"
         );
     }
@@ -2883,11 +2982,11 @@ for line in sys.stdin:
     #[test]
     fn sample_data_sql_follows_the_connected_neo4j_identifier_function() {
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/4.4.44"), None, "Person", 20),
+            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/4.4.44"), "", None, "Person", 20),
             "MATCH (n:`Person`) RETURN id(n) AS `__DBX_ELEMENT_ID`, n LIMIT 20;"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/5.26.0"), None, "Person", 20),
+            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/5.26.0"), "", None, "Person", 20),
             "MATCH (n:`Person`) RETURN elementId(n) AS `__DBX_ELEMENT_ID`, n LIMIT 20;"
         );
     }

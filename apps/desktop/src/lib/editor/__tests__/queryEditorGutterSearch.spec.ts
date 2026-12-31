@@ -63,6 +63,7 @@ describe("execution requests after Find", () => {
       settingsStore: { editorSettings: { executeMode: "current" } },
       executionViewportOwnership: { cancelPendingRequest: vi.fn() },
       sqlStatementParameterOptions: () => undefined,
+      statementCache: () => null,
       supportsMultiRangeExecution: () => true,
       emitExecutionRequest,
     } as unknown as Parameters<typeof useQueryEditorExecution>[0]);

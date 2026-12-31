@@ -83,4 +83,16 @@ describe("sqlFunctionNameRanges", () => {
     expect(functionNames("SELECT my_udf(a) FROM t", "mysql")).toEqual(["my_udf"]);
     expect(functionNames("SELECT my_udf(a) FROM t", "postgres")).toEqual(["my_udf"]);
   });
+
+  it("checks what separates two names in linear time", () => {
+    // A wrapped PL/SQL line (`                             || ' -> ' || x`) puts a run of
+    // spaces between two names. The separation test used to allow a run of spaces inside
+    // a repetition, so a slice ending in `||` backtracked exponentially: ~30 spaces froze
+    // the editor for seconds on every decoration rebuild (paste, typing, scrolling).
+    const doc = `SELECT aaa\n${" ".repeat(200)}|| ' -> ' || bbb(1)\nFROM t`;
+    const startedAt = performance.now();
+    expect(functionNames(doc)).toEqual(["bbb"]);
+    // Linear scanning needs well under a millisecond here; the old regex never returned.
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  });
 });

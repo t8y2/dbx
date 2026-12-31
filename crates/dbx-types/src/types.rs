@@ -21,6 +21,9 @@ where
 pub struct BlobBoundStatement {
     pub preview_sql: String,
     pub sql: String,
+    #[serde(default)]
+    pub parameters: Vec<serde_json::Value>,
+    #[serde(default)]
     pub blob_parameters: Vec<String>,
 }
 
@@ -32,7 +35,9 @@ pub fn validate_blob_bound_statements(previews: &[String], bound: &[BlobBoundSta
     }
     if bound.iter().any(|statement| {
         statement.sql.trim().is_empty()
-            || statement.blob_parameters.is_empty() && statement.sql != statement.preview_sql
+            || statement.blob_parameters.is_empty()
+                && statement.parameters.is_empty()
+                && statement.sql != statement.preview_sql
             || statement
                 .blob_parameters
                 .iter()
@@ -360,6 +365,12 @@ pub struct ColumnInfo {
     pub character_set: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_increment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_current: Option<String>,
     #[serde(skip)]
     pub metadata_capabilities: Option<ColumnMetadataCapabilities>,
 }
@@ -609,6 +620,17 @@ pub struct LargeValueCell {
     pub pending_decode: Option<bool>,
 }
 
+pub const SQLITE_TEXT_CELL_KEY: &str = "$dbxSqliteText";
+pub const SQLITE_BLOB_CELL_KEY: &str = "$dbxSqliteBlob";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RawBlobCell {
+    pub row_index: usize,
+    pub column_index: usize,
+    /// Absent when the original bytes could not be retained.
+    pub hex: Option<String>,
+}
+
 /// Original, complete key cells retained before presentation-only decoding.
 /// These are internal read locators, never inverse-encoded displayed values.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -661,10 +683,12 @@ pub struct QueryResult {
     pub spatial_values: Vec<Vec<Option<u32>>>,
     #[serde(default, deserialize_with = "deserialize_vec_or_default")]
     pub rows: Vec<Vec<serde_json::Value>>,
-    /// Sparse original key values for internal full-value reads. Empty means
-    /// no authoritative locator metadata, not permission to guess decoded keys.
+    /// Sparse original key values for internal full-value reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raw_key_cells: Vec<OriginalKeyCell>,
+    /// Missing when the driver cannot identify BLOBs. An empty list confirms there were none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_blob_cells: Option<Vec<RawBlobCell>>,
     pub affected_rows: u64,
     pub execution_time_ms: u128,
     /// OceanBase SQL Audit EXECUTE_TIME in microseconds. Absent when the
@@ -714,6 +738,7 @@ impl Serialize for QueryResult {
             + usize::from(!self.spatial_columns.is_empty())
             + usize::from(!self.spatial_values.is_empty())
             + usize::from(!self.raw_key_cells.is_empty())
+            + usize::from(self.raw_blob_cells.is_some())
             + usize::from(self.elasticsearch_raw_body.is_some())
             + usize::from(self.server_execute_time_us.is_some())
             + usize::from(self.query_timings_ms.is_some())
@@ -731,6 +756,9 @@ impl Serialize for QueryResult {
         state.serialize_field("rows", &JsSafeRows(&self.rows, &self.column_types))?;
         if !self.raw_key_cells.is_empty() {
             state.serialize_field("raw_key_cells", &self.raw_key_cells)?;
+        }
+        if self.raw_blob_cells.is_some() {
+            state.serialize_field("raw_blob_cells", &self.raw_blob_cells)?;
         }
         state.serialize_field("affected_rows", &self.affected_rows)?;
         state.serialize_field("execution_time_ms", &self.execution_time_ms)?;
@@ -961,11 +989,11 @@ pub struct IndexInfo {
     /// introspection source doesn't track this (provenance unknown for that dialect/path).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_is_expression: Vec<bool>,
-    /// Parallel to `columns`: Oracle-family key order (`ASC` or `DESC`). Empty when
+    /// Parallel to `columns`: MySQL or Oracle-family key order (`ASC` or `DESC`). Empty when
     /// the source does not expose direction metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_directions: Vec<String>,
-    /// Oracle-family index visibility (`VISIBLE` or `INVISIBLE`), when available.
+    /// MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`), when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
     /// True only when the source returned aligned expression, direction and visibility metadata.
@@ -1173,6 +1201,8 @@ pub struct PgPartitionNode {
     pub row_estimate: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tablespace: Option<String>,
     #[serde(default)]
     pub children: Vec<PgPartitionNode>,
 }
@@ -1854,6 +1884,7 @@ mod tests {
             .map(|preview| super::BlobBoundStatement {
                 preview_sql: preview.clone(),
                 sql: "BEGIN UPDATE T SET B=?; END;".into(),
+                parameters: Vec::new(),
                 blob_parameters: vec!["00ff".into()],
             })
             .collect::<Vec<_>>();
@@ -2164,6 +2195,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![
                 serde_json::json!(1391198305898897409i64),
@@ -2184,6 +2216,18 @@ mod tests {
             elasticsearch_raw_body: None,
             messages: Vec::new(),
         }
+    }
+
+    #[test]
+    fn blob_metadata_distinguishes_unknown_from_known_empty() {
+        let mut result = bigint_result_sample();
+        let legacy = serde_json::to_value(&result).unwrap();
+        assert!(legacy.get("raw_blob_cells").is_none());
+        assert!(serde_json::from_value::<super::QueryResult>(legacy).unwrap().raw_blob_cells.is_none());
+        result.raw_blob_cells = Some(Vec::new());
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire["raw_blob_cells"], serde_json::json!([]));
+        assert_eq!(serde_json::from_value::<super::QueryResult>(wire).unwrap().raw_blob_cells, Some(Vec::new()));
     }
 
     #[test]

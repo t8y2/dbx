@@ -397,6 +397,45 @@ class DamengAgentCompletionAssistantTest {
     }
 
     @Test
+    void columnCompletionJdbcFallbackResolvesOnlyUniqueMixedCaseTargets() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("APP", "Orders", "TABLE", null),
+            tableRow("OTHER", "OrDeRs", "TABLE", null),
+            tableRow("APP", "Invoices", "TABLE", null),
+            tableRow("APP", "iNvoices", "TABLE", null)
+        ), List.of(
+            columnRow("APP", "Orders", 1, "ORDER_ID", "INT", null, null, 4, null, null, null),
+            columnRow("OTHER", "OrDeRs", 1, "OTHER_ID", "INT", null, null, 4, null, null, null),
+            columnRow("APP", "Invoices", 1, "FIRST_ID", "INT", null, null, 4, null, null, null),
+            columnRow("APP", "iNvoices", 1, "SECOND_ID", "INT", null, null, 4, null, null, null)
+        ), List.of("APP", "OTHER"), new SQLException("权限不足", "28000", -5669)));
+
+        for (String request : List.of(
+            """
+                {"parent_schema":"app","parent_name":"orders","object_kinds":["column"],"case_sensitive":false}
+                """,
+            """
+                {"parent_name":"orders","object_kinds":["column"],"case_sensitive":false}
+                """
+        )) {
+            CompletionAssistantResponse result = invokeDirect(agent, request);
+            Assertions.assertEquals(1, result.getCandidates().size());
+            CompletionAssistantCandidate column = result.getCandidates().getFirst();
+            Assertions.assertEquals("ORDER_ID", column.getName());
+            Assertions.assertEquals("APP", column.getParent_schema());
+            Assertions.assertEquals("Orders", column.getParent_name());
+        }
+
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"parent_name":"orders","object_kinds":["column"],"case_sensitive":true}
+            """).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"parent_name":"invoices","object_kinds":["column"],"case_sensitive":false}
+            """).getCandidates().isEmpty());
+    }
+
+    @Test
     void columnCompletionKeepsTimeoutDisconnectAndUnrelatedFunctionFailures() {
         SQLException disconnected = new SQLException("权限不足", "28000", -5669);
         disconnected.setNextException(new SQLException("unavailable", "08006"));

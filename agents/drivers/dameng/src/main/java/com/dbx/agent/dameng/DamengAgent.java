@@ -1607,6 +1607,16 @@ public final class DamengAgent extends AbstractJdbcAgent {
                     rowOwner = upperOwner;
                     rowTable = upperTable;
                 }
+                if (columns.isEmpty()) {
+                    String[] resolved = resolveUniqueJdbcCompletionColumnTarget(owner, upperOwner, parentName);
+                    if (resolved != null
+                        && (!resolved[0].equals(owner) || !resolved[1].equals(parentName))
+                        && (!resolved[0].equals(upperOwner) || !resolved[1].equals(upperTable))) {
+                        columns = unchecked(() -> columnsFromJdbcMetadata(resolved[0], resolved[1], Set.of(), Set.of()));
+                        rowOwner = resolved[0];
+                        rowTable = resolved[1];
+                    }
+                }
             }
             List<CompletionAssistantCandidate> candidates = new ArrayList<>();
             for (ColumnInfo column : columns) {
@@ -1696,6 +1706,26 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             return new CompletionAssistantResponse(candidates, incomplete, false);
         });
+    }
+
+    private String[] resolveUniqueJdbcCompletionColumnTarget(String owner, String upperOwner, String table) {
+        List<String> owners = owner.equals(upperOwner) ? List.of(owner) : List.of(owner, upperOwner);
+        String[] match = null;
+        for (String candidateOwner : owners) {
+            List<String> matches = executeJdbcMetadataTables(candidateOwner, MetadataListConstraints.NONE, true).stream()
+                .map(TableInfo::getName)
+                .filter(table::equalsIgnoreCase)
+                .distinct()
+                .limit(2)
+                .toList();
+            if (matches.size() > 1 || (match != null && !matches.isEmpty())) {
+                return null;
+            }
+            if (!matches.isEmpty()) {
+                match = new String[] { candidateOwner, matches.getFirst() };
+            }
+        }
+        return match;
     }
 
     private String[] resolveUniqueCaseInsensitiveColumnTarget(String owner, String table) {

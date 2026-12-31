@@ -7261,6 +7261,24 @@ mod agent_jar_validation_tests {
     }
 
     #[test]
+    fn checks_the_dameng_entry_point_instead_of_bundled_jdbc_classes() {
+        let agent = write_jar(
+            "dameng-agent",
+            "Manifest-Version: 1.0\nMain-Class: com.dbx.agent.dameng.DamengAgent\n",
+            &["com/dbx/agent/dameng/DamengAgent.class", "dm/jdbc/driver/DmDriver.class"],
+        );
+        let driver = write_jar(
+            "dameng-legacy",
+            "Manifest-Version: 1.0\r\nMain-Class: dm6/jdbc/driver/Dm\r\n Driver\r\n",
+            &["dm6/jdbc/driver/DmDriver.class"],
+        );
+        assert!(is_valid_agent_jar(&agent));
+        assert!(!is_valid_agent_jar(&driver));
+        std::fs::remove_file(agent).unwrap();
+        std::fs::remove_file(driver).unwrap();
+    }
+
+    #[test]
     fn accepts_a_jar_that_contains_the_class_its_manifest_declares() {
         let path = write_jar("complete", CLASSLESS_MANIFEST, &["com/dbx/agent/cache/CacheAgent.class"]);
         assert!(is_valid_agent_jar(&path));

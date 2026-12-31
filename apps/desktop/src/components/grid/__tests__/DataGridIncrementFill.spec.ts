@@ -1,0 +1,68 @@
+// @vitest-environment happy-dom
+import { createPinia, setActivePinia } from "pinia";
+import { createApp, h, nextTick, shallowRef } from "vue";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import i18n from "@/i18n";
+import * as api from "@/lib/backend/api";
+import { useSettingsStore } from "@/stores/settingsStore";
+import type { QueryResult } from "@/types/database";
+import DataGrid from "../DataGrid.vue";
+
+async function mountGrid(mode: "dom" | "canvas", seed: number | string | null, editable = true) {
+  vi.spyOn(api, "listPlugins").mockResolvedValue([]);
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  Object.assign(useSettingsStore(pinia).editorSettings, { dataGridRenderMode: mode, dataGridQuickEntry: false, tableFontSize: 13, dataGridRowPadding: "auto" });
+  const rows = [
+    [1, seed],
+    [2, 40],
+    [3, 44],
+    [4, 45],
+  ];
+  const result = shallowRef<QueryResult>({ columns: ["ID", "SORT_NO"], column_types: ["INT", "BIGINT"], rows, affected_rows: 0, execution_time_ms: 1 });
+  const tableMeta = { tableName: "orders", primaryKeys: ["ID"], columns: result.value.columns.map((name, i) => ({ name, data_type: i === 0 ? "INT" : "BIGINT", is_nullable: true, is_primary_key: i === 0 })) };
+  const grid = shallowRef<InstanceType<typeof DataGrid>>();
+  const host = document.body.appendChild(document.createElement("div"));
+  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { ref: grid, context: "table-data", result: result.value, databaseType: "mysql", tableMeta, editable })));
+  app.use(pinia).use(i18n).mount(host);
+  onTestFinished(() => {
+    app.unmount();
+    host.remove();
+    vi.restoreAllMocks();
+  });
+  await nextTick();
+  const el = host.querySelector<HTMLElement>(".data-grid-scroller")!;
+  Object.defineProperties(el, { clientHeight: { value: 260 }, clientWidth: { value: 900 } });
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 260));
+  const row = document.createElement("div");
+  vi.spyOn(document, "elementFromPoint").mockImplementation((_x, y) => {
+    row.dataset.rowIndex = String(Math.floor(y / 26));
+    return row;
+  });
+  grid.value!.selectSingleCell(0, 1);
+  await nextTick();
+  const handle = host.querySelector<HTMLElement>("[data-increment-fill]");
+  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; undoGridChange: () => boolean } }).setupState;
+  function drag(type: string, y: number) {
+    (type === "pointerdown" ? handle! : window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: 180, clientY: y }));
+  }
+  return { state, rows, handle, drag, result };
+}
+
+it.each(["dom", "canvas"] as const)("extends only the numeric column in one undoable edit on %s", async (mode) => {
+  const { state, rows, handle, drag } = await mountGrid(mode, 251);
+  expect(handle).not.toBeNull();
+  drag("pointerdown", 26);
+  drag("pointermove", 85);
+  expect(state.dirtyRows.size).toBe(0);
+  drag("pointerup", 85);
+  expect([...state.dirtyRows].map(([id, changes]) => [id, [...changes]])).toEqual([
+    [1, [[1, 252]]],
+    [2, [[1, 253]]],
+    [3, [[1, 254]]],
+  ]);
+  expect(rows[3]).toEqual([4, 45]);
+  expect(state.undoGridChange()).toBe(true);
+  expect(state.dirtyRows.size).toBe(0);
+});

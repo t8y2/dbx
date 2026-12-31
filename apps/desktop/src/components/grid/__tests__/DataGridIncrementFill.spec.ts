@@ -44,11 +44,27 @@ async function mountGrid(mode: "dom" | "canvas", seed: number | string | null, e
   grid.value!.selectSingleCell(0, 1);
   await nextTick();
   const handle = host.querySelector<HTMLElement>("[data-increment-fill]");
-  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; undoGridChange: () => boolean; localColumnFilters: Record<number, Set<string>>; incrementFillEnd?: number } }).setupState;
+  const state = (
+    grid.value!.$ as unknown as {
+      setupState: {
+        dirtyRows: Map<number, Map<number, unknown>>;
+        undoGridChange: () => boolean;
+        localColumnFilters: Record<number, Set<string>>;
+        incrementFillEnd?: number;
+        deletedRows: Set<number>;
+        displayItemAt: (index: number) => { isDraft?: boolean; isDeleted?: boolean };
+        selectRow: (index: number) => void;
+        selectColumn: (index: number) => void;
+        selectAllCells: () => void;
+        selectedCellKeys: Set<string>;
+        showTranspose: boolean;
+      };
+    }
+  ).setupState;
   function drag(type: string, y: number) {
     (type === "pointerdown" ? host.querySelector<HTMLElement>("[data-increment-fill]")! : window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: 180, clientY: y }));
   }
-  return { state, rows, handle, drag, result, grid };
+  return { state, rows, handle, drag, result, grid, host };
 }
 
 it.each(["dom", "canvas"] as const)("extends only the numeric column in one undoable edit on %s", async (mode) => {
@@ -128,4 +144,31 @@ it.each(["result", "filter"])("stops preview and pointer tracking as soon as the
   expect(state.incrementFillEnd).toBeUndefined();
   drag("pointerup", 63);
   expect(state.dirtyRows.size).toBe(0);
+});
+
+it.each(["deleted", "draft"])("rejects the entire fill if a target is %s", async (target) => {
+  const { state, drag } = await mountGrid("dom", 251);
+  if (target === "draft") useSettingsStore().editorSettings.dataGridQuickEntry = true;
+  else state.deletedRows.add(2);
+  await nextTick();
+  if (target === "draft") expect(state.displayItemAt(4)?.isDraft).toBe(true);
+  else expect(state.displayItemAt(2)?.isDeleted).toBe(true);
+  drag("pointerdown", 26);
+  const y = target === "draft" ? 112 : 85;
+  drag("pointermove", y);
+  expect(state.incrementFillEnd).toBe(target === "draft" ? 4 : 3);
+  drag("pointerup", y);
+  expect(state.dirtyRows.size).toBe(0);
+});
+
+it.each(["all", "row", "column", "discrete", "transpose"])("hides the handle for %s selection", async (mode) => {
+  const { state, host, handle } = await mountGrid("dom", 9);
+  expect(handle).not.toBeNull();
+  if (mode === "all") state.selectAllCells();
+  if (mode === "row") state.selectRow(0);
+  if (mode === "column") state.selectColumn(1);
+  if (mode === "discrete") state.selectedCellKeys = new Set(["0:1", "2:1"]);
+  if (mode === "transpose") state.showTranspose = true;
+  await nextTick();
+  expect(host.querySelector("[data-increment-fill]")).toBeNull();
 });

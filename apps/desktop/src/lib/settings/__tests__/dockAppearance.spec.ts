@@ -66,6 +66,85 @@ it("removes a listener whose registration completes after the watcher stops", as
   expect(read).not.toHaveBeenCalled();
 });
 
+it("reconciles an icon restored from another device without restarting the listener or watching its own writes", async () => {
+  vi.useFakeTimers();
+  const enabled = ref(true);
+  const desktop = ref<{ icon_theme: "default" | "black" }>({ icon_theme: "black" });
+  const read = vi.fn().mockResolvedValue(true);
+  const listen = vi.fn().mockResolvedValue(vi.fn());
+  const set = vi.fn(async (icon_theme: "default" | "black") => {
+    desktop.value = { icon_theme };
+  });
+  const stop = followDockAppearance(
+    () => enabled.value,
+    read,
+    () => desktop.value.icon_theme,
+    set,
+    listen,
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(set).not.toHaveBeenCalled();
+    // A restored desktop snapshot can change the icon while follow mode stays on.
+    desktop.value = { icon_theme: "default" };
+    await vi.advanceTimersByTimeAsync(0);
+    expect(set).toHaveBeenCalledExactlyOnceWith("black");
+    expect(desktop.value.icon_theme).toBe("black");
+    expect(listen).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(2);
+    enabled.value = false;
+    desktop.value = { icon_theme: "default" };
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop.value.icon_theme).toBe("default");
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+  }
+});
+
+it("rechecks an external change during a save but does not retry a failed save on rollback", async () => {
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const icon = ref<"default" | "black">("default");
+  const read = vi.fn().mockResolvedValue(true);
+  let finish!: () => void;
+  const set = vi.fn(async (value: "default" | "black") => {
+    const previous = icon.value;
+    icon.value = value;
+    if (set.mock.calls.length === 1) {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    } else if (set.mock.calls.length === 2) {
+      await nextTick();
+      icon.value = previous;
+      throw new Error("save failed");
+    }
+  });
+  const stop = followDockAppearance(
+    () => true,
+    read,
+    () => icon.value,
+    set,
+    async () => vi.fn(),
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(icon.value).toBe("black");
+    icon.value = "default";
+    expect(read).toHaveBeenCalledOnce();
+    finish();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(icon.value).toBe("default");
+    expect(log).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+    log.mockRestore();
+  }
+});
+
 it.each([true, false])("ignores stale native reads after a newer notification or teardown (stop %s)", async (teardown) => {
   vi.useFakeTimers();
   const set = vi.fn(async () => {});

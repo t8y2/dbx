@@ -358,19 +358,51 @@ function kyuubiEngineSetting(raw: string | undefined): string | undefined {
   return scoped ?? settings.get("hivevar:" + key) ?? settings.get("hiveconf:" + key) ?? settings.get(key);
 }
 
+function kyuubiJdbcEngine(section: string, hiveVar = false): string | undefined {
+  // Kyuubi 1.12.0先解码再按分号分项。HiveConf取第一个等号，HiveVar的贪婪匹配取最后一个。
+  let engine: string | undefined;
+  for (const field of decodeURIComponent(section).split(";")) {
+    const separator = hiveVar ? field.lastIndexOf("=") : field.indexOf("=");
+    if (separator > 0 && field.slice(0, separator) === "kyuubi.engine.type") engine = field.slice(separator + 1).toLowerCase();
+  }
+  return engine;
+}
+
+function kyuubiJdbcUsesTrino(url: string, urlParams?: string): boolean {
+  if (!/^jdbc:(?:hive2|kyuubi):\/\//.test(url)) return false;
+
+  // 与DbxJdbcPlugin一致，附加参数插在片段之前，已有查询串时拼入的&仍属于驱动收到的字段。
+  const [base, fragment = ""] = url.split(/(#.*)/s, 2);
+  const params = urlParams?.trim().replace(/^[?&;:\s]+/, "");
+  const separator = !base.includes("?") ? "?" : /[?&]$/.test(base) ? "" : "&";
+  const finalUrl = params ? base + separator + params + fragment : url;
+  const [beforeVars, vars = "", extra] = finalUrl.split("#");
+  if (extra !== undefined) return false;
+  const [, query = ""] = beforeVars.split(/\?(.*)/s, 2);
+
+  try {
+    // JDBC插件先移除登录字段。路径分号参数只供客户端使用，不作为引擎配置提交。
+    const fields = query.split("&");
+    const kept = fields.filter((field) => {
+      const name = decodeURIComponent(field.split("=", 1)[0].replace(/\+/g, " ")).trim().toLowerCase();
+      return name !== "user" && name !== "password";
+    });
+    const conf = kept.length === fields.length ? query : kept.filter(Boolean).join("&");
+    // 两个命名空间会归一到同一个服务端配置项，值冲突时不能假定覆盖顺序。
+    const engines = [kyuubiJdbcEngine(conf), kyuubiJdbcEngine(vars, true)].filter((value) => value !== undefined);
+    return engines.length > 0 && engines.every((value) => value === "trino");
+  } catch (error) {
+    if (error instanceof URIError) return false;
+    throw error;
+  }
+}
+
 // Kyuubi is still a HiveServer2 transport. Only sessions explicitly selecting
 // its Trino engine have a separate catalog and schema in the database tree.
 export function isKyuubiTrinoConnection(connection?: JdbcDialectConnection): boolean {
   if (connection?.db_type === "jdbc") {
     // 自定义驱动也走HiveServer2协议。只在明确选择Trino时覆盖默认方言。
-    const url = connection.connection_string?.trim();
-    const hasUrl = !!url && !isSavedCredential(url);
-    if (hasUrl) {
-      if (!/^jdbc:(?:hive2|kyuubi):/i.test(url)) return false;
-    } else if (!connection.jdbc_driver_class?.toLowerCase().includes("kyuubi") && !connection.jdbc_driver_paths?.some((path) => /kyuubi/i.test(path))) {
-      return false;
-    }
-    return (kyuubiEngineSetting(connection.url_params) ?? kyuubiEngineSetting(hasUrl ? url : undefined)) === "trino";
+    return kyuubiJdbcUsesTrino(connection.connection_string?.trim() ?? "", connection.url_params);
   }
   if (connection?.db_type !== "kyuubi") return false;
   // hive-go ignores a stale JDBC URL for a structured host.

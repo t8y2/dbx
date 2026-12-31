@@ -8852,6 +8852,7 @@ export default withEnglishFallback({
     tabMaxWidthStandard: "Standart (240px)",
     tabMaxWidthWide: "Geniş (320px)",
     iconTheme: "İkon və loqo üslubu",
+    mainWindowTitle: "Əsas pəncərə başlığı (boş buraxsanız DBX istifadə olunur)",
     iconThemeDefault: "Standart",
     iconThemeDefaultDescription: "DBX tətbiqinin rəngli ikonundan istifadə et.",
     iconThemeBlack: "Qara",
@@ -10518,7 +10519,6 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
-    mainWindowTitle: "Əsas pəncərə başlığı (boş buraxsanız DBX istifadə olunur)",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

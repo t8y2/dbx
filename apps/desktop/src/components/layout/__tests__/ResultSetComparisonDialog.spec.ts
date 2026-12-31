@@ -2,7 +2,9 @@
 import { createApp, h, nextTick, type App } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import type { QueryResult } from "@/types/database";
+import { formatColumnNamesForCopy } from "@/lib/dataGrid/dataGridColumnNameCopy";
+import { extractorUnavailableForDatabase } from "@/lib/dataGrid/dataGridCopyExtractor";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import type { ResultItem } from "../resultSetNavigator";
 import ResultSetComparisonDialog from "../ResultSetComparisonDialog.vue";
 
@@ -11,7 +13,7 @@ vi.mock("vue-virtual-scroller", () => ({ RecycleScroller: { template: "<div data
 vi.mock("../ResultSetComparisonGrid.vue", () => ({ default: {} }));
 vi.mock("@/components/grid/DataGrid.vue", () => ({
   default: {
-    props: ["result", "editable", "databaseSortEnabled", "loadAllRowsEnabled", "paginationEnabled"],
+    props: ["connectionId", "databaseType", "database", "schema", "sql", "tableMeta", "hasUniqueQueryInsertTarget", "result", "editable", "databaseSortEnabled", "loadAllRowsEnabled", "paginationEnabled"],
     setup(props: Record<string, unknown>) {
       grid(props);
       return () => null;
@@ -25,9 +27,9 @@ function item(index: number, result: Partial<QueryResult>): ResultItem {
 
 let app: App;
 let host: HTMLDivElement;
-async function mount(items: ResultItem[]) {
+async function mount(items: ResultItem[], databaseType?: DatabaseType) {
   host = document.body.appendChild(document.createElement("div"));
-  app = createApp({ render: () => h(ResultSetComparisonDialog, { open: true, tabId: "one", items }) });
+  app = createApp({ render: () => h(ResultSetComparisonDialog, { open: true, tabId: "one", items, databaseType, connectionId: "primary", database: "sales", schema: "reporting" }) });
   app.use(i18n).mount(host);
   await nextTick();
   return document.querySelector<HTMLButtonElement>("button[data-merge-comparison]");
@@ -77,4 +79,29 @@ it("warns about the merged preview cap without truncating either source", async 
   expect(result.rows.at(-1)?.[1]).toBe("last visible");
   expect(document.body.textContent).toContain(i18n.global.t("multiDbExecute.mergedTruncated", { count: 50_000 }));
   expect(second.result.rows).toHaveLength(2);
+});
+
+it.each([
+  ["mysql", "`order`"],
+  ["sqlserver", "[order]"],
+] as const)("keeps %s quoting without inferring a writable source from the merged columns", async (databaseType, quoted) => {
+  const button = await mount([item(0, { columns: ["order"], rows: [[1]] }), item(1, { columns: ["order"], rows: [[2]] })], databaseType);
+  button!.click();
+  await nextTick();
+  const props = grid.mock.calls[0]![0];
+  expect(formatColumnNamesForCopy([props.result.columns[1]], { separator: "comma", quote: true, databaseType: props.databaseType })).toBe(quoted);
+  expect(props).toMatchObject({ connectionId: "primary", databaseType, database: "sales", schema: "reporting", editable: false });
+  expect(props.sql).toBeUndefined();
+  expect(props.tableMeta).toBeUndefined();
+  expect(props.hasUniqueQueryInsertTarget).not.toBe(true);
+});
+
+it.each(["neo4j", "tdengine", "mongodb"] as const)("retains unsupported SQL extractor restrictions for %s", async (databaseType) => {
+  const button = await mount([item(0, {}), item(1, {})], databaseType);
+  button!.click();
+  await nextTick();
+  const props = grid.mock.calls[0]![0];
+  expect(extractorUnavailableForDatabase("sql-deletes", props.databaseType)).toBe(true);
+  expect(extractorUnavailableForDatabase("where-clause", props.databaseType)).toBe(true);
+  expect(extractorUnavailableForDatabase("json", props.databaseType)).toBe(false);
 });

@@ -20,19 +20,28 @@ export async function prepareSpannerIndexSql(target: SpannerIndexTarget, quote: 
   if (parts.some((part) => part.includes("\\") || Array.from(part).some((ch) => ch.charCodeAt(0) < 32))) return;
   if (quote === "`" && parts.some((part) => part && !/^[A-Za-z][A-Za-z0-9_]*$/.test(part))) return;
   const literal = (part: string) => "'" + part.replaceAll("'", "''") + "'";
-  // INDEXES classifies GoogleSQL vector indexes as INDEX and PostgreSQL
-  // secondary indexes as LOCAL/GLOBAL. INDEX_OPTIONS carries the specific
-  // kind (VECTOR, ScaNN or SEARCH), even when the JDBC driver omits it.
+  // INDEX_OPTIONS is absent on older emulators and an optionless search
+  // index may have no row there. Require an ordered key and exclude token
+  // lists and vector keys using the columns of this exact index instead.
+  const matches = "c.table_schema = i.table_schema AND c.table_name = i.table_name AND c.index_name = i.index_name";
   const result = await read(`SELECT i.index_type, i.spanner_is_managed
 FROM information_schema.indexes AS i
 WHERE i.table_schema = ${literal(schema)} AND i.table_name = ${literal(table)} AND i.index_name = ${literal(name)}
+AND EXISTS (
+  SELECT 1 FROM information_schema.index_columns AS c
+  WHERE ${matches} AND c.ordinal_position = 1 AND UPPER(c.column_ordering) IN ('ASC', 'DESC')
+)
 AND NOT EXISTS (
-  SELECT 1 FROM information_schema.index_options AS opts
-  WHERE opts.table_schema = i.table_schema AND opts.table_name = i.table_name AND opts.index_name = i.index_name
-    AND (opts.index_type IS NULL OR UPPER(opts.index_type) <> 'INDEX')
+  SELECT 1 FROM information_schema.index_columns AS c
+  WHERE ${matches} AND (
+    c.spanner_type IS NULL OR TRIM(c.spanner_type) = '' OR UPPER(c.spanner_type) LIKE '%TOKENLIST%'
+    OR (c.ordinal_position IS NOT NULL AND (
+      UPPER(TRIM(c.spanner_type)) LIKE 'ARRAY%' OR c.spanner_type LIKE '%[]%' OR UPPER(c.spanner_type) LIKE '%VECTOR%'
+    ))
+  )
 )`);
   const row = result.rows[0];
-  const kinds = quote === "`" ? ["INDEX"] : ["LOCAL", "GLOBAL"];
+  const kinds = quote === "`" ? ["INDEX"] : ["INDEX", "LOCAL", "GLOBAL"];
   if (!row || result.rows.length !== 1 || !kinds.includes(String(row[0]).toUpperCase()) || !["NO", "FALSE"].includes(String(row[1]).toUpperCase())) return;
   const identifier = (value: string) => quote + value.replaceAll(quote, quote + quote) + quote;
   const qualified = schema ? identifier(schema) + "." + identifier(name) : identifier(name);

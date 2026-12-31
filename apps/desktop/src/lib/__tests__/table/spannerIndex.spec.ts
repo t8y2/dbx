@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { spannerIndexTarget, prepareSpannerIndexSql } from "@/lib/table/spannerIndex";
 import type { TreeNode, IndexInfo } from "@/types/database";
@@ -20,13 +21,13 @@ it("performs a scoped metadata read and returns editable GoogleSQL without execu
   const sql = read.mock.calls[0]![0];
   expect(sql).toContain("i.table_schema = '' AND i.table_name = 'Orders' AND i.index_name = 'ByCustomer'");
   expect(sql).toContain("NOT EXISTS");
-  expect(sql).toContain("FROM information_schema.index_options AS opts");
-  expect(sql).toContain("opts.table_schema = i.table_schema AND opts.table_name = i.table_name AND opts.index_name = i.index_name");
-  expect(sql).toContain("UPPER(opts.index_type) <> 'INDEX'");
+  expect(sql).not.toContain("information_schema.index_options");
+  expect(sql).toContain("FROM information_schema.index_columns AS c");
+  expect(sql).toContain("c.table_schema = i.table_schema AND c.table_name = i.table_name AND c.index_name = i.index_name");
   expect(await prepareSpannerIndexSql({ ...target, schema: "sales" }, "`", "edit", read)).toContain("ALTER INDEX `sales`.`ByCustomer` ADD STORED COLUMN");
 });
 
-it.each(["LOCAL", "GLOBAL"])("respects PostgreSQL %s names and uses INCLUDE", async (kind) => {
+it.each(["INDEX", "LOCAL", "GLOBAL"])("respects PostgreSQL %s names and uses INCLUDE", async (kind) => {
   expect(spannerIndexTarget({ ...index, meta: { ...meta, index_type: kind } })).toEqual(target);
   const read = vi.fn(async (_sql: string) => ({ rows: [[kind, "NO"]] }));
   const pg = { ...target, schema: 'user"data', name: "Jim's Index" };
@@ -63,8 +64,40 @@ it("declines managed and special PostgreSQL indexes even if driver metadata was 
     ["PRIMARY_KEY", "NO"],
     ["ScaNN", "NO"],
     ["SEARCH", "NO"],
-    ["INDEX", "NO"],
+    ["INDEX", "YES"],
   ]) {
     expect(await prepareSpannerIndexSql({ ...target, schema: "public" }, '"', "edit", async () => ({ rows: [row] }))).toBeUndefined();
+  }
+});
+
+it.each(["`", '"'])("executes the metadata query without INDEX_OPTIONS and checks actual key types (%s)", async (quote) => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`ATTACH DATABASE ':memory:' AS information_schema;
+  CREATE TABLE information_schema.indexes(table_schema TEXT, table_name TEXT, index_name TEXT, index_type TEXT, spanner_is_managed TEXT);
+  CREATE TABLE information_schema.index_columns(table_schema TEXT, table_name TEXT, index_name TEXT, ordinal_position INTEGER, column_ordering TEXT, spanner_type TEXT);
+  INSERT INTO information_schema.indexes VALUES ('','Orders','ByCustomer','INDEX','NO');
+  INSERT INTO information_schema.index_columns VALUES ('other','Orders','ByCustomer',1,'ASC','TOKENLIST');`);
+    const read = async (sql: string) => ({
+      rows: db
+        .prepare(sql)
+        .all()
+        .map((row) => [String(row.index_type), String(row.spanner_is_managed)]),
+    });
+    const prepare = () => prepareSpannerIndexSql(target, quote, "drop", read);
+    expect(await prepare()).toBeUndefined();
+    const add = db.prepare("INSERT INTO information_schema.index_columns VALUES ('','Orders','ByCustomer',?,?,?)");
+    add.run(1, "ASC", "STRING(MAX)");
+    add.run(null, null, "ARRAY<FLOAT32>");
+    expect(await prepare()).toBe("DROP INDEX " + quote + "ByCustomer" + quote + ";");
+    add.run(null, null, "spanner.tokenlist");
+    expect(await prepare()).toBeUndefined();
+    for (const type of ["TOKENLIST", "ARRAY<FLOAT32>", "real[]", "float8[]", "vector(3)", "", null]) {
+      db.exec("DELETE FROM information_schema.index_columns WHERE table_schema = ''");
+      add.run(1, "ASC", type);
+      expect(await prepare(), String(type)).toBeUndefined();
+    }
+  } finally {
+    db.close();
   }
 });

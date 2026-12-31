@@ -7,16 +7,46 @@ function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
 }
 
 describe("compareLoadedRows", () => {
-  const a = result(["id", "name"], [[1, "甲"], [1, "甲"], [2, null], [3, ""]]);
-  const b = result(["name", "id"], [["", 3], ["甲", 1], ["", 2], ["乙", 4]]);
+  const a = result(
+    ["id", "name"],
+    [
+      [1, "甲"],
+      [1, "甲"],
+      [2, null],
+      [3, ""],
+    ],
+  );
+  const b = result(
+    ["name", "id"],
+    [
+      ["", 3],
+      ["甲", 1],
+      ["", 2],
+      ["乙", 4],
+    ],
+  );
   it("aligns selected fields in SQL results by label, ignoring order but counting duplicates", () => {
     expect(compareLoadedRows(a, b, [0, 1], [1, 0])).toEqual({ matched: 2, leftOnly: 2, rightOnly: 2 });
     expect(compareLoadedRows(a, b, [0], [1])).toEqual({ matched: 3, leftOnly: 1, rightOnly: 1 });
   });
 
   it("compares typed values without confusing delimiters, nulls or large integer strings", () => {
-    const left = result(["a", "b"], [["1|2", "3"], ["9007199254740993", null], ["1", ""]]);
-    const right = result(["a", "b"], [["1", "2|3"], ["9007199254740992", null], [1, ""]]);
+    const left = result(
+      ["a", "b"],
+      [
+        ["1|2", "3"],
+        ["9007199254740993", null],
+        ["1", ""],
+      ],
+    );
+    const right = result(
+      ["a", "b"],
+      [
+        ["1", "2|3"],
+        ["9007199254740992", null],
+        [1, ""],
+      ],
+    );
     expect(compareLoadedRows(left, right, [0, 1], [0, 1])).toEqual({ matched: 0, leftOnly: 3, rightOnly: 3 });
     expect(compareLoadedRows(a, result(["id"], []), [0], [0])).toEqual({ matched: 0, leftOnly: 4, rightOnly: 0 });
   });

@@ -1,4 +1,5 @@
 import { normalizeWindowDragThreshold } from "@/lib/settings/windowDragThreshold";
+import { normalizeMainWindowTitle } from "./mainWindowTitle";
 import { normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
@@ -35,6 +36,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "locateCursorOnGutterExecute",
   "notifySlowQueryCompletion",
   "showLineNumbers",
+  "showStatementEndFoldMarkers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
   "showConnectionGroupPath",
@@ -88,7 +90,9 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabMaxWidth",
   "tabDoubleClickAction",
   "tabGroupRows",
+  "mainWindowTitle",
   "tabGroupFollowsSidebar",
+  "allowSmallMainWindow",
   "showColumnCommentsInHeader",
   "dataGridColumnCommentsInInfoArea",
   "showColumnTypesInHeader",
@@ -115,6 +119,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridWhereRatio",
   "defaultAutoKeepResults",
   "pinResultTabOnClick",
+  "nonTabularOutput",
   "multiStatementDefaultView",
   "defaultExplainView",
   "dataGridAutoTransposeSingleRow",
@@ -284,6 +289,7 @@ export function normalizeCompletionAutoActivationDelayDraft(value: unknown): num
 }
 
 function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unknown {
+  if (key === "mainWindowTitle") return normalizeMainWindowTitle(value);
   if (key === "sidebarHoverDelay") return normalizeSidebarHoverDelay(value);
   if (key === "hoverTooltipDelayMs") return normalizeHoverTooltipDelayMs(value);
   if (key === "completionAutoActivationDelayMs") return normalizeCompletionAutoActivationDelayDraft(value);

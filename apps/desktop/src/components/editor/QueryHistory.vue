@@ -900,6 +900,8 @@ onBeforeUnmount(() => {
             variant="outline"
             size="sm"
             @click="
+              resetScopeFilter();
+              clearDateRangeFilter();
               searchText = selectedEntry.target ?? '';
               activeFilter = 'all';
               selectedEntry = null;

@@ -79,6 +79,47 @@ describe("SQL editor manual transaction history", () => {
     record("one", "failed", "never sent");
     expect(transactionHistory(tab)?.statements).toEqual(["one", "failed"]);
   });
+  it.each(["unknown", "rolled_back"] as const)("links detached failed statements and respects a %s rollback outcome", (transactionOutcome) => {
+    const { tab, record } = setup();
+    const first = record("update a");
+    tab.txnSessionId = undefined;
+    Object.assign(tab.result!, { manual_transaction_session_ended: true, execution_error: true, statement_index: 1, error: { transactionOutcome } });
+    expect(record("insert b", "failed", "commit")?.target).toBe(first?.target);
+    expect(transactionHistory(tab)).toBeUndefined();
+    if (transactionOutcome === "rolled_back") expect(api.add).toHaveBeenCalledWith(expect.objectContaining({ target: first?.target, operation: "ROLLBACK" }));
+    else expect(api.add).not.toHaveBeenCalled();
+  });
+  it("splits explicit transaction boundaries in a persistent session without treating a savepoint as a finish", () => {
+    const { tab, record } = setup();
+    const first = record("update a");
+    expect(record("ROLLBACK TO SAVEPOINT here")?.target).toBe(first?.target);
+    const next = recordTransactionSql(tab, tab, "example", [
+      { sql: "/* noted */ COMMIT WORK;", from: 0 },
+      { sql: "update b", from: 25 },
+    ]);
+    expect(next?.boundaries).toEqual([{ target: first?.target, end: 25 }]);
+    expect(next?.target).not.toEqual(first?.target);
+    expect(transactionHistory(tab)?.statements).toEqual(["update b"]);
+    expect(record("rollback")?.target).toBe(next?.target);
+    expect(transactionHistory(tab)).toBeUndefined();
+    expect(api.add.mock.calls.map(([entry]) => entry.operation)).toEqual(["COMMIT", "ROLLBACK"]);
+  });
+  it("links a single detached failure even when the driver omits its index", () => {
+    const { tab, record } = setup();
+    tab.txnSessionId = undefined;
+    Object.assign(tab.result!, { manual_transaction_session_ended: true, execution_error: true, error: { transactionOutcome: "rolled_back" } });
+    const row = record("bad statement");
+    expect(row?.target).toMatch(/^Tx:/);
+    expect(api.add).toHaveBeenCalledWith(expect.objectContaining({ target: row?.target, operation: "ROLLBACK" }));
+  });
+  it("ignores a late detached failure from a replaced session", () => {
+    const { tab, record } = setup();
+    record("update a");
+    tab.txnSessionId = "new";
+    Object.assign(tab.result!, { manual_transaction_session_ended: true, execution_error: true, statement_index: 0, error: { transactionOutcome: "rolled_back" } });
+    expect(record("failed")).toBeUndefined();
+    expect(api.add).not.toHaveBeenCalled();
+  });
   it("bounds previews independently of the count and keeps SQL Server actions linked", async () => {
     const { tab, record, transactions } = setup("sqlserver-txn-private");
     const first = record(...Array.from({ length: 110 }, (_, i) => String(i)), "a".repeat(4096));

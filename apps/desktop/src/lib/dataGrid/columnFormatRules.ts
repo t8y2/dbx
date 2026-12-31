@@ -8,6 +8,7 @@ function dictionary(value: unknown): value is Record<string, string> {
 }
 function parse(template: string): Rules | null {
   if (template.length > 500) return null;
+  template = template.trim();
   if (cache.has(template)) return cache.get(template) ?? null;
   let parsed: Rules | null = null;
   try {
@@ -24,15 +25,19 @@ function parse(template: string): Rules | null {
     )
       parsed = value;
   } catch {
-    return null;
+    // Cache parse failures too. A malformed imported rule may apply to every row.
+    parsed = null;
   }
   if (cache.size >= 32) cache.clear();
   cache.set(template, parsed);
   return parsed;
 }
-export function validColumnRuleTemplate(template: string) {
+export function isColumnRuleTemplate(template: string) {
   const clean = template.trim();
-  return (!clean.startsWith(prefix) && clean !== "@rules") || (template.length <= 500 && !!parse(clean));
+  return clean.startsWith(prefix) || clean === "@rules";
+}
+export function validColumnRuleTemplate(template: string) {
+  return !isColumnRuleTemplate(template) || !!parse(template);
 }
 export function columnRuleTemplate(template: string, text: string) {
   const rule = parse(template);

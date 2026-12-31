@@ -1,4 +1,4 @@
-import { columnRuleTemplate } from "./columnFormatRules";
+import { columnRuleTemplate, isColumnRuleTemplate } from "./columnFormatRules";
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import { formatBinaryColumnValue, isBinaryColumnFormat, type BinaryColumnFormat } from "@/lib/dataGrid/binaryCellDownload";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
@@ -771,7 +771,7 @@ function formatMask(value: CellValue, formatter: Extract<ColumnFormatterConfig, 
 }
 
 function formatCustomTemplate(value: CellValue, template: string): string {
-  if (template.startsWith("@rules ")) {
+  if (isColumnRuleTemplate(template)) {
     const text = displayCellValue(value);
     if (value === null) return text;
     const picked = columnRuleTemplate(template, text);

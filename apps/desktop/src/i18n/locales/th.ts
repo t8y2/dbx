@@ -4175,6 +4175,8 @@ export default withEnglishFallback({
     importBinaryValue: "นำเข้าจากไฟล์",
     binaryImportApplied: "นำเข้าแล้ว {count} ไบต์ บันทึกการเปลี่ยนแปลงเพื่อเขียนลงฐานข้อมูล",
     binaryImportFailed: "นำเข้าไฟล์ไม่สำเร็จ: {message}",
+    blobTextToHex: "แปลงข้อความ UTF-8 เป็นเลขฐานสิบหก",
+    blobTextTooLarge: "ข้อความที่เข้ารหัสเกิน {limit} จึงไม่ได้แปลง",
     binaryImportTooLarge: "ไฟล์ใหญ่เกินไป ({size}, จำกัด {limit}) ไม่รองรับการนำเข้าไฟล์ขนาดใหญ่ลงในเซลล์เดียว",
     downloadBinaryValue: "ดาวน์โหลดค่า",
     downloadSnapshotValue: "ดาวน์โหลด Snapshot ผลลัพธ์ฉบับเต็ม",

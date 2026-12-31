@@ -4339,6 +4339,8 @@ export default withEnglishFallback({
     importBinaryValue: "从文件导入",
     binaryImportApplied: "已导入 {count} 字节，保存更改后写入数据库。",
     binaryImportFailed: "导入文件失败：{message}",
+    blobTextToHex: "UTF-8 文本转 HEX",
+    blobTextTooLarge: "文本编码后超过 {limit}，未转换。",
     binaryImportTooLarge: "文件过大（{size}，上限 {limit}）。不支持将大文件导入到单个单元格。",
     downloadBinaryValue: "下载值",
     downloadSnapshotValue: "下载完整结果快照",

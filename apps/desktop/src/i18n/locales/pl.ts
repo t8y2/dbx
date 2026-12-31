@@ -3510,6 +3510,8 @@ export default withEnglishFallback({
     importBinaryValue: "Importuj z pliku",
     binaryImportApplied: "Zaimportowano {count} bajtów. Zapisz zmiany, aby wprowadzić je do bazy danych.",
     binaryImportFailed: "Nie udało się zaimportować pliku: {message}",
+    blobTextToHex: "Tekst UTF-8 na zapis szesnastkowy",
+    blobTextTooLarge: "Zakodowany tekst przekracza limit {limit} i nie został przekonwertowany.",
     binaryImportTooLarge: "Plik jest za duży ({size}; limit: {limit}). Importowanie dużych plików do jednej komórki nie jest obsługiwane.",
     downloadBinaryValue: "Pobierz wartość",
     downloadSaved: "Zapisano w {path}",

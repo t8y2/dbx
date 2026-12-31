@@ -3147,6 +3147,8 @@ export default withEnglishFallback({
     importBinaryValue: "Dosyadan İçe Aktar",
     binaryImportApplied: "{count} bayt içe aktarıldı. Veritabanına yazmak için değişiklikleri kaydedin.",
     binaryImportFailed: "Dosya içe aktarılamadı: {message}",
+    blobTextToHex: "UTF-8 metnini onaltılıya dönüştür",
+    blobTextTooLarge: "Kodlanmış metin {limit} sınırını aştığı için dönüştürülmedi.",
     binaryImportTooLarge: "Dosya çok büyük ({size}, sınır {limit}). Büyük dosyaların tek bir hücreye aktarılması desteklenmiyor.",
     downloadBinaryValue: "Değeri İndir",
     downloadSaved: "{path} konumuna kaydedildi",

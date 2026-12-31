@@ -3796,6 +3796,8 @@ export default withEnglishFallback({
     importBinaryValue: "Importer depuis un fichier",
     binaryImportApplied: "{count} octets importés. Enregistrez les modifications pour les écrire dans la base de données.",
     binaryImportFailed: "Échec de l'import du fichier : {message}",
+    blobTextToHex: "Texte UTF-8 en hexadécimal",
+    blobTextTooLarge: "Le texte encodé dépasse {limit} et n’a pas été converti.",
     binaryImportTooLarge: "Le fichier est trop volumineux ({size}, limite {limit}). L'import de gros fichiers dans une seule cellule n'est pas pris en charge.",
     downloadBinaryValue: "Télécharger la valeur",
     downloadSnapshotValue: "Télécharger l'instantané complet du résultat",

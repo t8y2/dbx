@@ -3154,6 +3154,8 @@ export default withEnglishFallback({
     importBinaryValue: "Fayldan idxal et",
     binaryImportApplied: "{count} bayt idxal edildi. Onları verilənlər bazasına yazmaq üçün dəyişiklikləri yadda saxlayın.",
     binaryImportFailed: "Faylı idxal etmək mümkün olmadı: {message}",
+    blobTextToHex: "UTF-8 mətnini HEX-ə çevir",
+    blobTextTooLarge: "Kodlanmış mətn {limit} həddini aşdığı üçün çevrilmədi.",
     binaryImportTooLarge: "Fayl çox böyükdür ({size}, hədd {limit}). Böyük faylların bir xanaya idxalı dəstəklənmir.",
     downloadBinaryValue: "Dəyəri endir",
     downloadSaved: "{path} yolunda yadda saxlanıldı",

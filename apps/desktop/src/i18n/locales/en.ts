@@ -4415,6 +4415,8 @@ export default {
     importBinaryValue: "Import from File",
     binaryImportApplied: "Imported {count} bytes. Save changes to write them to the database.",
     binaryImportFailed: "Failed to import file: {message}",
+    blobTextToHex: "UTF-8 text to hex",
+    blobTextTooLarge: "The encoded text exceeds {limit} and was not converted.",
     binaryImportTooLarge: "File is too large ({size}, limit {limit}). Importing large files into a single cell is not supported.",
     downloadBinaryValue: "Download Value",
     downloadSnapshotValue: "Download complete result snapshot",

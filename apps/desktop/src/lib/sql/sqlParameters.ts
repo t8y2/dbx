@@ -239,6 +239,14 @@ export function extractSqlParameterDescriptors(sql: string, options?: SqlParamet
     names.add(descriptor.key);
     descriptors.push(descriptor);
   };
+  const mapping = readMyBatisChoiceSelect(sql, options);
+  if (mapping) {
+    for (const { name } of mapping.choices) appendDescriptor({ key: name, name, syntax: "mybatis", token: "#{" + name + "}" });
+    for (const part of [mapping.select, ...mapping.choices.map((choice) => choice.body), mapping.fallback]) {
+      for (const descriptor of extractSqlParameterDescriptors(part, options)) appendDescriptor(descriptor);
+    }
+    return descriptors;
+  }
   for (const occurrence of findSqlParameterOccurrences(sql, options)) {
     if (occurrence.replacement === "mybatis-where" && occurrence.where) {
       for (const nested of extractSqlParameterDescriptors(occurrence.where.body, options)) appendDescriptor(nested);
@@ -269,6 +277,16 @@ export function hasQuotedBracedSqlParameters(sql: string, options?: SqlParameter
 }
 
 export function substituteSqlParameters(sql: string, values: Record<string, SqlParameterInput>, options?: SqlParameterOptions): string {
+  const mapping = readMyBatisChoiceSelect(sql, options);
+  if (mapping) {
+    const match = mapping.choices.find(({ name, expected, notEqual }) => {
+      const input = values[name];
+      const value = !input || input.kind === "null" ? null : input.value;
+      return (value === expected) !== notEqual;
+    });
+    const body = match?.body ?? mapping.fallback;
+    return substituteSqlParameters(mapping.select + " <where>" + body + "</where>", values, options);
+  }
   const occurrences = findSqlParameterOccurrences(sql, options);
   if (!occurrences.length) return sql;
   const decodeMyBatisEntities = hasMyBatisParameter(occurrences);
@@ -804,6 +822,55 @@ function readMyBatisForeachAt(sql: string, start: number, databaseType?: Databas
     },
     end: close.end,
   };
+}
+
+interface MyBatisChoice {
+  name: string;
+  notEqual: boolean;
+  expected: string | null;
+  body: string;
+}
+
+// 只接受完整 SELECT 映射中由单个 choose 构成的 where，避免丢掉未识别的过滤条件。
+function readMyBatisChoiceSelect(sql: string, options?: SqlParameterOptions) {
+  if (options?.enabledSyntaxes && !options.enabledSyntaxes.includes("mybatis")) return;
+  if (!/^\s*<select(?:\s|>)/i.test(sql)) return;
+  const source = sql.trim();
+  const open = readXmlTagAt(source, 0, "select");
+  if (!open || !parseXmlAttributes(source.slice(7, open.end - 1))) return;
+  const close = findMatchingXmlTagClose(source, open.end, "select", options?.databaseType);
+  if (!close || close.end !== source.length) return;
+  const inner = source.slice(open.end, close.start).trim();
+  if (!/^select\b/i.test(inner) || inner.includes(";")) return;
+  const where = findSqlParameterOccurrences(inner, options).find((item) => item.where);
+  if (!where?.where || inner.slice(where.end).trim() || !/^<where\s*>/i.test(inner.slice(where.start))) return;
+  const select = inner.slice(0, where.start).trimEnd();
+  if (/<\/?[a-z]/i.test(select)) return;
+  const choose = /^<choose\s*>([\s\S]*)<\/choose\s*>$/i.exec(where.where.body.trim());
+  if (!choose) return;
+  let rest = choose[1].trim();
+  const choices: MyBatisChoice[] = [];
+  while (rest) {
+    const fallback = /^<otherwise\s*>([\s\S]*)<\/otherwise\s*>$/i.exec(rest);
+    if (fallback) {
+      const body = fallback[1].trim();
+      if (!choices.length || !body || /<\/?[a-z]/i.test(body)) return;
+      return { select, choices, fallback: body };
+    }
+    const when = readXmlTagAt(rest, 0, "when");
+    if (!when || when.closing) return;
+    const attributes = parseXmlAttributes(rest.slice(5, when.end - 1));
+    if (!attributes || attributes.size !== 1) return;
+    // 仅比较简单参数与字符串或 null，不执行表达式语言中的方法或脚本。
+    const test = /^(\S+?)\s*(==|!=)\s*(?:null|'([^']*)'|"([^"]*)")$/.exec(attributes.get("test")?.trim() ?? "");
+    if (!test || !PARAMETER_NAME_RE.test(test[1])) return;
+    const end = findMatchingXmlTagClose(rest, when.end, "when", options?.databaseType);
+    if (!end) return;
+    const body = rest.slice(when.end, end.start).trim();
+    if (!body || /<\/?[a-z]/i.test(body)) return;
+    choices.push({ name: test[1], notEqual: test[2] === "!=", expected: test[3] ?? test[4] ?? null, body });
+    rest = rest.slice(end.end).trimStart();
+  }
 }
 
 function readMyBatisWhereAt(sql: string, start: number, databaseType?: DatabaseType): { body: string; end: number } | null {

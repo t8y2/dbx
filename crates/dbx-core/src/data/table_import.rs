@@ -16870,6 +16870,7 @@ second</t></si>
         is_hidden: bool,
     ) -> crate::db::sqlserver::SqlServerColumnMetadata {
         crate::db::sqlserver::SqlServerColumnMetadata {
+            code_page: None,
             column: crate::db::ColumnInfo {
                 name: name.to_string(),
                 data_type: data_type.to_string(),

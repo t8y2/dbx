@@ -209,16 +209,21 @@ it.each(["native", "sqlserver-legacy"])("applies %s SQL Server catalog collation
     { name: "note", data_type: "varchar", character_maximum_length: 10, collation: "Chinese_PRC_CI_AS" },
     { name: "memo", data_type: "varchar", character_maximum_length: 10, collation: "Latin1_General_CI_AS" },
     { name: "title", data_type: "varchar", character_maximum_length: 10, collation: "Chinese_PRC_100_CI_AS_SC_UTF8" },
+    { name: "cyrillic", data_type: "varchar", character_maximum_length: 10, collation: "Cyrillic_General_CI_AS", code_page: 1251 },
+    { name: "polish", data_type: "varchar", character_maximum_length: 10, collation: "SQL_Latin1_General_CP1250_CI_AS", code_page: 1250 },
+    { name: "french", data_type: "varchar", character_maximum_length: 10, collation: "French_CI_AS", code_page: 1252 },
+    { name: "greek", data_type: "varchar", character_maximum_length: 10, collation: "Greek_CI_AS", code_page: 1253 },
+    { name: "kana", data_type: "varchar", character_maximum_length: 10, collation: "Japanese_XJIS_100_CI_AS", code_page: 932 },
   ];
   if (driver === "native") getSqlServerColumnMetadata.mockResolvedValue(fields);
   else {
     getConfig.mockReturnValue({ db_type: "sqlserver", driver_profile: driver });
     getColumns.mockResolvedValue(fields.map(({ name, data_type }) => ({ name, data_type })));
-    executeQuery.mockResolvedValue({ rows: fields.map(({ name, collation }) => [name, 0, 0, null, null, collation, "10"]) });
+    executeQuery.mockResolvedValue({ rows: fields.map(({ name, collation, code_page }) => [name, 0, 0, null, null, collation, "10", code_page?.toString()]) });
   }
   mountDialog();
   await vi.waitFor(() => expect(button(en.dataGenerate.nextStep)?.disabled).toBe(false));
-  if (driver !== "native") expect(executeQuery.mock.calls[0]?.[2]).toContain("c.collation AS collation_name");
+  if (driver !== "native") expect(executeQuery.mock.calls[0]?.[2]).toContain("COLLATIONPROPERTY(c.collation, 'CodePage')");
   const count = document.querySelector<HTMLInputElement>('input[type="number"]')!;
   count.value = "1";
   count.dispatchEvent(new Event("input"));
@@ -228,6 +233,11 @@ it.each(["native", "sqlserver-legacy"])("applies %s SQL Server catalog collation
     ["note", "中文测试字", "中文测试字节"],
     ["memo", "é".repeat(10), "é".repeat(11)],
     ["title", "中文测", "中文测试"],
+    ["cyrillic", "Я".repeat(10), "Я".repeat(11)],
+    ["polish", "Ł".repeat(10), "Ł".repeat(11)],
+    ["french", "ç".repeat(10), "ç".repeat(11)],
+    ["greek", "Θ".repeat(10), "Θ".repeat(11)],
+    ["kana", "ｶ".repeat(10), "ｶ".repeat(11)],
   ] as const) {
     const input = document.querySelector<HTMLInputElement>(`input[aria-label="${name} 1"]`)!;
     input.value = accepted;
@@ -242,4 +252,5 @@ it.each(["native", "sqlserver-legacy"])("applies %s SQL Server catalog collation
   button(en.dataGenerate.copySampleSql)!.click();
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("中文测试字"));
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("é".repeat(10)));
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("Θ".repeat(10)));
 });

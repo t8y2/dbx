@@ -28,6 +28,7 @@ async fn live_sqlserver_reads_metadata_for_unicode_table_names() -> Result<(), S
         format!("CREATE TRIGGER dbo.[tr_{suffix}] ON dbo.[{table}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; END");
     native::execute_simple_batch_with_max_rows(&mut client, &trigger, None).await?;
 
+    let detailed = native::get_column_metadata(&mut client, "dbo", &table).await?;
     let columns = native::get_columns(&mut client, "dbo", &table).await?;
     let batch = native::get_columns_for_tables(&mut client, "dbo", std::slice::from_ref(&table)).await?;
     let foreign_keys = native::list_foreign_keys(&mut client, "dbo", &table).await?;
@@ -35,6 +36,9 @@ async fn live_sqlserver_reads_metadata_for_unicode_table_names() -> Result<(), S
     let comment = native::get_table_comment(&mut client, "dbo", &table).await?;
     native::execute_simple_batch_with_max_rows(&mut client, "ROLLBACK TRANSACTION", None).await?;
 
+    assert_eq!(detailed[0].code_page, None);
+    assert_eq!(detailed[2].code_page, Some(1252));
+    assert_eq!(detailed[3].code_page, Some(936));
     for metadata in [&columns, &batch[&table]] {
         assert_eq!(metadata.len(), 5);
         assert_eq!(metadata[0].collation, None);

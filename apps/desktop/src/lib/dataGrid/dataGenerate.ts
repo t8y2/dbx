@@ -1312,6 +1312,7 @@ export interface ColumnAttrs {
   numericScale?: number | null;
   characterMaximumLength?: number | null;
   collation?: string | null;
+  codePage?: number;
   /// True when a single-column unique constraint (primary key or unique index)
   /// covers this column on the target table.
   uniqueConstraint?: boolean;
@@ -1357,19 +1358,24 @@ export function fitsGeneratedPreviewString(column: ColumnAttrs, databaseType: Da
   // SQL Server counts UTF-16 code units for NCHAR and NVARCHAR.
   if (databaseType === "sqlserver" && /^\s*n(?:var)?char\b/i.test(column.dataType)) return value.length <= length;
   if (databaseType === "sqlserver" && /^\s*(?:(?:var)?char|character(?: varying)?)\b/i.test(column.dataType)) {
-    // CHAR/VARCHAR(n) counts encoded bytes. UTF-8 is a conservative budget
-    // when JDBC omits the code page. Legacy East Asian collations have at
-    // most two bytes per code point, while ASCII always occupies one.
+    // Use COLLATIONPROPERTY rather than guessing a byte budget from a
+    // language prefix. Older metadata may only have a collation name.
     const collation = column.collation ?? "";
-    if (!/_UTF8$/i.test(collation) && /^(?:Chinese_|Japanese(?:_XJIS|_Bushu_Kakusu)?_|Korean_|SQL_Latin1_General_CP(?:932|936|949|950)_)/i.test(collation)) {
+    const cp = column.codePage || Number(/_CP(\d+)_/i.exec(collation)?.[1]);
+    const utf8 = cp === 65001 || /_UTF8$/i.test(collation);
+    const dbcs = cp ? [932, 936, 949, 950].includes(cp) : /^(?:SQL_)?(?:Chinese|Japanese|Korean)_/i.test(collation);
+    if (!utf8 && dbcs) {
       let remaining = length;
       for (const char of value) {
-        remaining -= char.charCodeAt(0) < 128 ? 1 : 2;
+        const code = char.charCodeAt(0);
+        const halfWidthKana = (cp === 932 || (!cp && /^Japanese_/i.test(collation))) && code >= 0xff61 && code <= 0xff9f;
+        remaining -= code < 128 || halfWidthKana ? 1 : 2;
         if (remaining < 0) return false;
       }
       return true;
     }
-    if (!/_UTF8$/i.test(collation) && /^(?:Latin1_General_|SQL_Latin1_General_CP(?:1|1252)_)/i.test(collation)) return value.length <= length;
+    const singleByte = cp ? (cp >= 1250 && cp <= 1258) || [1, 437, 850, 874].includes(cp) : /^(?:Latin1_General|Cyrillic_General|French|Polish)_/i.test(collation);
+    if (!utf8 && singleByte) return value.length <= length;
     return fitCharacterValue(value, { length, bytes: true }) === value;
   }
   return fitCharacterValue(value, { length, bytes: false }) === value;

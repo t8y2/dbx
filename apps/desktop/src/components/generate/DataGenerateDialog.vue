@@ -262,6 +262,7 @@ async function loadColumns(schema: string, table: string) {
         isPrimaryKey: c.is_primary_key,
         uniqueConstraint: c.is_unique === true || uniqueColumns.has(c.name),
         collation: c.collation,
+        codePage: "code_page" in c && typeof c.code_page === "number" ? c.code_page : undefined,
       };
       return {
         ...attrs,

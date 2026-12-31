@@ -18,11 +18,12 @@ export async function loadSqlServerGenerateColumns(connectionId: string, databas
     COLUMNPROPERTY(c.id, c.name, 'IsComputed') AS is_computed,
     COLUMNPROPERTY(c.id, c.name, 'IsHidden') AS is_hidden,
     COLUMNPROPERTY(c.id, c.name, 'GeneratedAlwaysType') AS generated_always_type,
-    c.collation AS collation_name, c.length AS byte_length
+    c.collation AS collation_name, c.length AS byte_length,
+    CONVERT(INT, COLLATIONPROPERTY(c.collation, 'CodePage')) AS code_page
     FROM syscolumns c WHERE c.id = OBJECT_ID(N'${target.replaceAll("'", "''")}')`;
   const result = await api.executeQuery(connectionId, database, sql, schema, undefined, { maxRows: 30000 });
   if (result.execution_error || result.error) throw new BackendErrorException(result.error || "SQL Server column metadata query failed.");
-  const flags = new Map(result.rows.map(([name, identity, computed, hidden, generated, collation, byteLength]) => [String(name), { identity, computed, hidden, generated, collation, byteLength }]));
+  const flags = new Map(result.rows.map(([name, identity, computed, hidden, generated, collation, byteLength, codePage]) => [String(name), { identity, computed, hidden, generated, collation, byteLength, codePage }]));
   return columns.map((column): SqlServerColumnMetadata => {
     const row = flags.get(column.name);
     // 旧版本可能没有隐藏列和时态列属性，标识列和计算列则必须能确认
@@ -32,6 +33,7 @@ export async function loadSqlServerGenerateColumns(connectionId: string, databas
     return {
       ...column,
       collation: typeof row.collation === "string" && row.collation ? row.collation : column.collation,
+      code_page: Number(row.codePage) || undefined,
       character_maximum_length: useCatalogLength ? byteLength : column.character_maximum_length,
       is_identity: Number(row.identity) === 1,
       is_computed: Number(row.computed) === 1,

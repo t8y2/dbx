@@ -293,3 +293,43 @@ func TestDisconnectResetsGeneratedColumnCapability(t *testing.T) {
 		t.Fatal("new connections must reprobe generated-column support")
 	}
 }
+
+func TestMySQLAutoIncrementMetadata(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		probes := 0
+		state := &metadataDriverState{query: func(query string) (driver.Rows, error) {
+			if !strings.Contains(query, "FROM information_schema.columns c") {
+				return &valueRows{columns: []string{"column_name"}}, nil
+			}
+			identity := "i"
+			if strings.Contains(query, "c.extra") {
+				probes++
+				if missing {
+					return nil, &gokb.Error{Code: gokb.ErrorCode("42703"), Message: "column c.extra does not exist"}
+				}
+				identity = "auto_increment"
+			}
+			return generationMetadataRows(query, identity, "", "nextval('orders_seq')"), nil
+		}}
+		srv := newServer()
+		srv.db = openMetadataDB(t, state)
+		srv.mode = kingbaseMode{compatibilityMode: "mysql", mysqlCompat: true}
+		for i := 0; i < 2; i++ {
+			columns, err := srv.getColumns("public", "orders")
+			if err != nil || len(columns) != 1 {
+				t.Fatalf("unexpected metadata: %+v, %v", columns, err)
+			}
+			column := columns[0]
+			if missing {
+				if column.Extra != nil || column.ColumnDefault == nil || *column.ColumnDefault != "nextval('orders_seq')" {
+					t.Fatalf("fallback changed ordinary default: %+v", column)
+				}
+			} else if column.ColumnDefault != nil || column.Extra == nil || *column.Extra != "AUTO_INCREMENT" || !strings.Contains(srv.columnDDLDefinition(column), "integer AUTO_INCREMENT") {
+				t.Fatalf("lost AUTO_INCREMENT: %+v", column)
+			}
+		}
+		if missing && probes != 1 {
+			t.Fatalf("probed unavailable extra %d times", probes)
+		}
+	}
+}

@@ -30,6 +30,7 @@ const emit = defineEmits<{ open: []; secondary: [] }>();
       <p class="mt-1 break-words text-xs text-muted-foreground">{{ props.context(props.item) || props.item.description }}</p>
     </div>
     <div class="space-y-2 rounded-lg border bg-background/70 p-3 text-xs">
+      <p v-if="props.item.type === 'procedure' && props.item.source === 'remote'" class="break-all font-mono">{{ props.item.description }}</p>
       <div v-if="props.item.columnName || props.item.columnComment">
         <div class="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">{{ t("quickOpen.fieldInfo") }}</div>
         <div v-if="props.item.columnName" class="font-medium">{{ props.item.columnName }}</div>

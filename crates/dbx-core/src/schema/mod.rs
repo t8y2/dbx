@@ -6048,6 +6048,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn hologres_display_preserves_generic_ddl_and_reports_native_failure() {
+        let cause =
+            super::hologres_display_definition(Err("permission denied\r\nfor hg_dump_script".to_string())).unwrap_err();
+        let generic = "CREATE TABLE t (n int);";
+        let ddl = super::hologres_display_fallback(&cause, Ok(generic.to_string())).unwrap();
+        assert!(ddl.starts_with("-- ") && ddl.ends_with(generic));
+        assert!(ddl.contains("permission denied  for hg_dump_script") && ddl.contains("hg_toolkit"));
+        assert!(ddl.contains("may omit Hologres physical table properties"));
+        let error =
+            super::hologres_display_fallback(&cause, Err("table metadata unavailable".to_string())).unwrap_err();
+        assert!(error.contains("permission denied") && error.contains("table metadata unavailable"));
+    }
+
+    #[test]
     fn hologres_ddl_encodes_a_single_qualified_relation_argument() {
         assert_eq!(super::hologres_ddl_target("sales", "Orders"), r#""sales"."Orders""#);
         assert_eq!(super::hologres_ddl_target("a.b", "O'Brien"), r#""a.b"."O'Brien""#);
@@ -13501,23 +13515,37 @@ async fn get_table_ddl_once(
             opentenbase_ddl(p, schema, table, options.include_partitions).await
         }
         PoolKind::Postgres(p) => {
-            if db_config.as_ref().is_some_and(|config| use_hologres_display_ddl(config, &options)) {
-                let client = db::postgres::checkout_postgres_client(p, None, db::connection_timeout()).await?;
-                let target = hologres_ddl_target(schema, table);
-                let ddl = client
-                    .query_one("SELECT hg_dump_script($1::text)", &[&target])
-                    .await
-                    .and_then(|row| row.try_get::<_, Option<String>>(0))
-                    .map_err(db::postgres::pg_error_to_string_plain);
-                return hologres_display_definition(ddl);
-            }
-            if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
+            let hologres_error = if db_config.as_ref().is_some_and(|config| use_hologres_display_ddl(config, &options))
+            {
+                let ddl = {
+                    let client = db::postgres::checkout_postgres_client(p, None, db::connection_timeout()).await?;
+                    let target = hologres_ddl_target(schema, table);
+                    client
+                        .query_one("SELECT hg_dump_script($1::text)", &[&target])
+                        .await
+                        .and_then(|row| row.try_get::<_, Option<String>>(0))
+                        .map_err(db::postgres::pg_error_to_string_plain)
+                };
+                match hologres_display_definition(ddl) {
+                    Ok(ddl) => return Ok(ddl),
+                    Err(error) => Some(error),
+                }
+            } else {
+                None
+            };
+            let ddl = if let Some(gp_caps) =
+                state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await
+            {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
             } else if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) {
                 pg_display_ddl(p, schema, table).await
             } else {
                 pg_ddl_for_options(p, schema, table, options.include_partitions).await
+            };
+            match hologres_error {
+                Some(error) => hologres_display_fallback(&error, ddl),
+                None => ddl,
             }
         }
         PoolKind::Sqlite(p) => sqlite_ddl(p, schema, table).await,
@@ -13624,6 +13652,14 @@ fn hologres_display_definition(ddl: Result<Option<String>, String>) -> Result<St
         .map_err(|reason| {
             format!("Hologres hg_dump_script failed: {reason}. Check that hg_toolkit is installed and you can run hg_dump_script.")
         })
+}
+
+fn hologres_display_fallback(native_error: &str, ddl: Result<String, String>) -> Result<String, String> {
+    ddl.map(|ddl| {
+        let warning = native_error.replace(['\r', '\n'], " ");
+        format!("-- {warning}\n-- This PostgreSQL definition may omit Hologres physical table properties.\n\n{ddl}")
+    })
+    .map_err(|error| format!("{native_error} The PostgreSQL definition also failed ({error})."))
 }
 
 fn hologres_ddl_target(schema: &str, table: &str) -> String {

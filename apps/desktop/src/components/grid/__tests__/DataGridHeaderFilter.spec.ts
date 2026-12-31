@@ -112,3 +112,42 @@ it("uses a parsed WHERE only once when another header condition is added", async
   expect(sql.mock.lastCall![0].whereInput).toBe("(region = 'east' AND status = 'paid')");
   expect(execute).toHaveBeenCalledOnce();
 });
+
+it("keeps a complex manual predicate while disabling and restoring just the new rule", async () => {
+  const base = "lower(region) = 'east' OR region IS NULL";
+  const { state, menu, execute, sql } = await mountGrid(base);
+  await menu()!.action!();
+  const rule = state.structuredFilterRules.at(-1)!;
+  state.updateStructuredFilterRule(rule.id, { rawValue: "paid" });
+  expect(state.currentWhereInput()).toBe(base);
+  await state.applyStructuredFilters();
+  const combined = sql.mock.lastCall![0].whereInput;
+  expect(combined).toBe("(" + base + ") AND (status = 'paid')");
+  state.updateStructuredFilterRule(rule.id, { disabled: true });
+  expect(execute).toHaveBeenCalledOnce();
+  await state.applyStructuredFilters();
+  expect(sql.mock.lastCall![0].whereInput).toBe(base);
+  state.updateStructuredFilterRule(rule.id, { disabled: false });
+  await state.applyStructuredFilters();
+  expect(sql.mock.lastCall![0].whereInput).toBe(combined);
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
+it("does not reuse an old header or overwrite an incomplete WHERE draft", async () => {
+  const { state, menu, execute, result, host } = await mountGrid();
+  const stale = menu()!;
+  result.value = { ...result.value, rows: [] };
+  await nextTick();
+  await stale.action!();
+  state.updateTypedWhereInput("region IN (");
+  const blocked = menu()!;
+  expect(typeof blocked.disabled === "function" ? blocked.disabled() : blocked.disabled).toBe(true);
+  await blocked.action!();
+  expect(host.querySelector("[data-filter-rule-item]")).toBeNull();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("offers no database condition shortcut on a query result header", async () => {
+  const { menu } = await mountGrid("", "results");
+  expect(menu()).toBeUndefined();
+});

@@ -84,3 +84,67 @@ it("opens a one-off lookup on the clicked cell without a foreign key or a write"
   expect(condition).toHaveBeenCalledWith(expect.objectContaining({ columnName: "user`key", columnInfo: expect.objectContaining({ data_type: "VARCHAR" }), mode: "equals", value: "  O'Brien  " }));
   expect(openTableTarget).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "db", database: "sales", tableName: "order details", columnName: "user`key", whereInput: "predicate" }), expect.anything());
 });
+
+it.each([null, "NULL", "", "0", "9007199254740993"])("preserves a literal %j when building a predicate", async (value) => {
+  const { item, condition } = await mountGrid(value);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-confirm]");
+  expect(condition.mock.calls[0]![0].value).toBe(value);
+});
+
+it("hides the action on binary cells and SQL result sets", async () => {
+  expect((await mountGrid("0x4944", "BLOB")).item).toBeUndefined();
+  expect((await mountGrid("100", "INT", "results")).item).toBeUndefined();
+});
+
+it("loads more tables only on demand and clears the selected column on late metadata", async () => {
+  const { item, tables, columns } = await mountGrid(12, "INT");
+  tables.mockResolvedValueOnce(Array.from({ length: 41 }, (_, i) => ({ name: "table_" + i, table_type: "TABLE" })));
+  const first = Promise.withResolvers<Awaited<ReturnType<typeof api.getColumns>>>();
+  columns.mockReturnValueOnce(first.promise);
+  item!.action!();
+  await click("[data-lookup-table]");
+  expect(document.querySelectorAll("[data-lookup-table]")).toHaveLength(40);
+  await click("[data-lookup-more]");
+  expect(tables.mock.calls[1]!.slice(4, 6)).toEqual([41, 40]);
+  await click("[data-lookup-table]:last-child");
+  await click("[data-lookup-column]");
+  first.resolve([{ name: "old", data_type: "INT", is_nullable: true, is_primary_key: false, column_default: null, extra: null }]);
+  await first.promise;
+  await nextTick();
+  expect(document.querySelector("[data-lookup-column]")!.textContent).toContain("user`key");
+  await click("[data-lookup-confirm]");
+  expect(openTableTarget.mock.calls[0]![0]).toMatchObject({ tableName: "order details", columnName: "user`key" });
+});
+
+it.each(["database", "result", "cancel"])("discards a late predicate after %s changes", async (reason) => {
+  const { item, condition, database, result } = await mountGrid(1, "INT");
+  const pending = Promise.withResolvers<string>();
+  condition.mockReturnValueOnce(pending.promise);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-confirm]");
+  if (reason === "database") database.value = "archive";
+  if (reason === "result") result.value = { ...result.value, rows: [[2], [3]] };
+  if (reason === "cancel") await click("[data-lookup-cancel]");
+  await nextTick();
+  pending.resolve("late");
+  await pending.promise;
+  await nextTick();
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("never opens an unfiltered table on missing or failed predicate generation", async () => {
+  const { item, condition } = await mountGrid("001");
+  condition.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("lookup failed"));
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  await click("[data-lookup-confirm]");
+  await click("[data-lookup-confirm]");
+  expect(openTableTarget).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("lookup failed");
+});

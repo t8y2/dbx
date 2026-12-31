@@ -118,7 +118,7 @@ async function lookup() {
               {{ name }}
             </button>
             <div v-if="loadingTables || !tables.length" class="p-2 text-muted-foreground">{{ t(loadingTables ? "common.loading" : "common.noResults") }}</div>
-            <Button v-if="hasMore && !loadingTables" size="sm" variant="ghost" class="w-full" :disabled="submitting" @click="loadTables">{{ t("common.more") }}</Button>
+            <Button v-if="hasMore && !loadingTables" data-lookup-more size="sm" variant="ghost" class="w-full" :disabled="submitting" @click="loadTables">{{ t("common.more") }}</Button>
           </div>
         </div>
         <div class="flex min-w-0 flex-col gap-2">
@@ -143,7 +143,7 @@ async function lookup() {
       </div>
       <p v-if="error" class="text-xs text-destructive" role="alert">{{ error }}</p>
       <DialogFooter>
-        <Button size="sm" variant="outline" @click="emit('close')">{{ t("common.cancel") }}</Button>
+        <Button data-lookup-cancel size="sm" variant="outline" @click="emit('close')">{{ t("common.cancel") }}</Button>
         <Button size="sm" data-lookup-confirm :disabled="!column || submitting" @click="lookup">{{ t("common.confirm") }}</Button>
       </DialogFooter>
     </DialogContent>

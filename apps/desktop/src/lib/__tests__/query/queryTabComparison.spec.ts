@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { dataGridColumnLayoutScopeKey, saveDataGridColumnLayout } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { compareLoadedRows, comparableQueryColumns } from "@/lib/query/queryTabComparison";
 import type { QueryResult } from "@/types/database";
 
@@ -76,4 +77,29 @@ it("does not choose a duplicate label when one copy is hidden or rely on a lossy
   page.raw_blob_cells = [{ column_index: 3, row_index: 0, hex: "00" }];
   page.raw_key_cells = [{ column_index: 4, row_index: 0, value: "original" }];
   expect([...comparableQueryColumns(page, undefined, new Set())]).toEqual([["visible", 5]]);
+});
+
+it("honors alias masks even when only the original field is in the single-table mapping", () => {
+  const page = result(["contact", "id"], []);
+  const tab = { querySourceColumns: ["phone", "id"], tableMeta: { tableName: "users", columns: [], primaryKeys: [] } };
+  const scope = { connectionId: "c", database: "d", databaseType: "mysql" as const };
+  for (const key of ["c::d::::users::contact", "c::d::d::users::phone"]) {
+    expect([...comparableQueryColumns(page, tab, scope, new Set([key]))]).toEqual([["id", 1]]);
+  }
+});
+
+it("reads saved visibility before a legacy snapshot and excludes physical locators", () => {
+  const page = result(["id", "region", "__DBX_ROWID"], []);
+  const tableMeta = { tableName: "orders", tableType: "BASE TABLE", columns: [], primaryKeys: [] };
+  const scope = { connectionId: "c", database: "d", databaseType: "postgres" as const };
+  page.local_hidden_column_keys = ["id\u00000"];
+  const data = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value) });
+  try {
+    const key = dataGridColumnLayoutScopeKey({ ...scope, columns: page.columns, context: "results", tableName: "orders" });
+    saveDataGridColumnLayout(key, { orderKeys: [], hiddenKeys: ["region\u00000"] });
+    expect([...comparableQueryColumns(page, { tableMeta }, scope, new Set())]).toEqual([["id", 0]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

@@ -203,3 +203,43 @@ it("keeps UUIDs and constrained text read-only and rolls back an oversized edit"
   button(en.dataGenerate.copySampleSql)!.click();
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("O''Neil"));
 });
+
+it.each(["native", "sqlserver-legacy"])("applies %s SQL Server catalog collations from loaded columns through editable sample SQL", async (driver) => {
+  const fields = [
+    { name: "note", data_type: "varchar", character_maximum_length: 10, collation: "Chinese_PRC_CI_AS" },
+    { name: "memo", data_type: "varchar", character_maximum_length: 10, collation: "Latin1_General_CI_AS" },
+    { name: "title", data_type: "varchar", character_maximum_length: 10, collation: "Chinese_PRC_100_CI_AS_SC_UTF8" },
+  ];
+  if (driver === "native") getSqlServerColumnMetadata.mockResolvedValue(fields);
+  else {
+    getConfig.mockReturnValue({ db_type: "sqlserver", driver_profile: driver });
+    getColumns.mockResolvedValue(fields.map(({ name, data_type }) => ({ name, data_type })));
+    executeQuery.mockResolvedValue({ rows: fields.map(({ name, collation }) => [name, 0, 0, null, null, collation, "10"]) });
+  }
+  mountDialog();
+  await vi.waitFor(() => expect(button(en.dataGenerate.nextStep)?.disabled).toBe(false));
+  if (driver !== "native") expect(executeQuery.mock.calls[0]?.[2]).toContain("c.collation AS collation_name");
+  const count = document.querySelector<HTMLInputElement>('input[type="number"]')!;
+  count.value = "1";
+  count.dispatchEvent(new Event("input"));
+  button(en.dataGenerate.nextStep)!.click();
+  await vi.waitFor(() => expect(document.querySelector('input[aria-label="note 1"]')).toBeTruthy());
+  for (const [name, accepted, excess] of [
+    ["note", "中文测试字", "中文测试字节"],
+    ["memo", "é".repeat(10), "é".repeat(11)],
+    ["title", "中文测", "中文测试"],
+  ] as const) {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${name} 1"]`)!;
+    input.value = accepted;
+    input.dispatchEvent(new Event("change"));
+    expect(input.value).toBe(accepted);
+    input.value = excess;
+    input.dispatchEvent(new Event("change"));
+    expect(input.value).toBe(accepted);
+  }
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  onTestFinished(() => copy.mockRestore());
+  button(en.dataGenerate.copySampleSql)!.click();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("中文测试字"));
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("é".repeat(10)));
+});

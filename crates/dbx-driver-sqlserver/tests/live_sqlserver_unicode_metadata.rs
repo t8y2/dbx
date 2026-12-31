@@ -19,7 +19,8 @@ async fn live_sqlserver_reads_metadata_for_unicode_table_names() -> Result<(), S
     let table = format!("dbx_检验数据_{suffix}");
     let setup = format!(
         "BEGIN TRANSACTION; \
-         CREATE TABLE dbo.[{table}] (id int PRIMARY KEY, parent_id int REFERENCES dbo.[{table}](id)); \
+         CREATE TABLE dbo.[{table}] (id int PRIMARY KEY, parent_id int REFERENCES dbo.[{table}](id), \
+             latin varchar(10) COLLATE Latin1_General_CI_AS, chinese varchar(10) COLLATE Chinese_PRC_CI_AS, inherited varchar(10)); \
          EXEC sys.sp_addextendedproperty N'MS_Description', N'备注', N'SCHEMA', N'dbo', N'TABLE', N'{table}';"
     );
     native::execute_simple_batch_with_max_rows(&mut client, &setup, None).await?;
@@ -28,12 +29,20 @@ async fn live_sqlserver_reads_metadata_for_unicode_table_names() -> Result<(), S
     native::execute_simple_batch_with_max_rows(&mut client, &trigger, None).await?;
 
     let columns = native::get_columns(&mut client, "dbo", &table).await?;
+    let batch = native::get_columns_for_tables(&mut client, "dbo", std::slice::from_ref(&table)).await?;
     let foreign_keys = native::list_foreign_keys(&mut client, "dbo", &table).await?;
     let triggers = native::list_triggers(&mut client, "dbo", &table).await?;
     let comment = native::get_table_comment(&mut client, "dbo", &table).await?;
     native::execute_simple_batch_with_max_rows(&mut client, "ROLLBACK TRANSACTION", None).await?;
 
-    assert_eq!(columns.len(), 2);
+    for metadata in [&columns, &batch[&table]] {
+        assert_eq!(metadata.len(), 5);
+        assert_eq!(metadata[0].collation, None);
+        assert_eq!(metadata[2].collation.as_deref(), Some("Latin1_General_CI_AS"));
+        assert_eq!(metadata[3].collation.as_deref(), Some("Chinese_PRC_CI_AS"));
+        assert_eq!(metadata[3].character_maximum_length, Some(10));
+        assert!(metadata[4].collation.as_ref().is_some_and(|value| !value.is_empty()));
+    }
     assert_eq!(columns[0].name, "id");
     assert!(columns[0].is_primary_key);
     assert_eq!(foreign_keys.len(), 1);

@@ -3903,6 +3903,7 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        collation: row.get::<&str, _>("COLLATION_NAME").filter(|value| !value.is_empty()).map(str::to_string),
         identity_seed: row
             .try_get::<&str, _>(17)
             .ok()
@@ -4035,7 +4036,8 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
-         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT, \
+         c.collation_name AS COLLATION_NAME";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -4317,7 +4319,7 @@ pub async fn get_columns_for_tables(
         let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
         let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
         for row in &rows {
-            let Some(table_name) = row.get::<&str, _>(17).map(str::to_string) else { continue };
+            let Some(table_name) = row.get::<&str, _>("TABLE_NAME").map(str::to_string) else { continue };
             let Some(key) = sqlserver_batch_table_key(&result, &table_name) else { continue };
             if let Some(bucket) = result.get_mut(&key) {
                 bucket.push(sqlserver_column_metadata_from_row(row).column);
@@ -7429,6 +7431,15 @@ mod tests {
         assert!(!sql.contains("DECLARE @sql nvarchar(max) ="));
         assert!(sql.contains("DECLARE @retention nvarchar(max);"));
         assert!(sql.contains("DECLARE @sql nvarchar(max);"));
+    }
+
+    #[test]
+    fn sqlserver_column_queries_include_effective_column_collation() {
+        for sql in
+            [sqlserver_columns_sql("dbo", "orders"), sqlserver_columns_sql_for_tables("dbo", &["orders".to_string()])]
+        {
+            assert!(sql.contains("c.collation_name AS COLLATION_NAME"));
+        }
     }
 
     #[test]

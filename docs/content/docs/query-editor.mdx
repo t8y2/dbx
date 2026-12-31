@@ -180,6 +180,18 @@ For PostgreSQL, MySQL, and SQLite, DBX also runs dialect-aware syntax diagnostic
 
 Navigation depends on SQL parsing and current metadata. Dynamic SQL, ambiguous names, or references without a schema may require manual confirmation.
 
+### A PostgreSQL foreign table opens but the query cannot find it
+
+Compare the connection and database in the table tab with those in the SQL toolbar. The tree can show several databases at once. Even a qualified name such as `ext.orders` resolves only in schema `ext` of the current database. If the tab selects `postgres` and the table was imported into `reporting`, select `reporting` in that tab and verify the context with a read-only query.
+
+Run the following statement on its own in the affected tab. Replace `ext.orders` with the current local name. Preserve double quotes for mixed-case names, for example `'ext."RemoteOrders"'`.
+
+```sql
+SELECT current_database(), current_schema(), to_regclass('ext.orders') AS local_relation;
+```
+
+If `local_relation` is `NULL`, check the database, schema, capitalization and any local rename. If the name resolves, use the [FAQ](/en/docs/faq) to distinguish local object lookup issues from remote connection failures.
+
 ## Bookmarks across SQL tabs
 
 Open **More → Bookmarks**, or select **Bookmarks** beside **SQL Files** in the right sidebar. The panel groups bookmarks from all open SQL tabs in the main window, including split editor groups. Search by file name, file path, SQL text, or line number; click a result to activate its tab and jump to the bookmarked line. Enter jumps to the first search result.

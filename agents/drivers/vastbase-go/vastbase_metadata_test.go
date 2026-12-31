@@ -1349,11 +1349,11 @@ func TestVastbaseListDatabasesFallsBackWithoutCompatibilityColumn(t *testing.T) 
 	}
 }
 
-// A-compatibility kernels evaluate '' as NULL (Oracle semantics), so any
-// `COALESCE(col, '') <> ''` predicate is NULL for every row and the boolean
-// scan into hasBody fails. The body probe must use the NULL-safe length()
-// form, which reads correctly in every compatibility mode (verified on G100
-// V3.0 Build 9, openGauss 6.0.0 lineage).
+// A-compatibility kernels evaluate the empty SQL string as NULL. The
+// NULL-safe length() form avoids the following broken predicate (verified
+// on G100 V3.0 Build 9, openGauss 6.0.0 lineage).
+//
+//	COALESCE(col, '') <> ''
 func TestVastbasePackageListQueryIsNullSafeInOracleMode(t *testing.T) {
 	for _, query := range vastbasePackageListQueries("app") {
 		if strings.Contains(query, "<> ''") {
@@ -1484,5 +1484,199 @@ func TestVastbaseRoutinePackageFilterSurvivesUnrelatedErrors(t *testing.T) {
 	_, sourceErr := server.getObjectSource("app", "run", "FUNCTION")
 	if calls != 2 || listErr == nil || sourceErr == nil {
 		t.Fatalf("unexpected fallback on permission error: calls=%d list=%v source=%v", calls, listErr, sourceErr)
+	}
+}
+
+func TestColumnMetadataCommentFallback(t *testing.T) {
+	for _, usePG := range []bool{true, false} {
+		for _, restricted := range []bool{true, false} {
+			calls := 0
+			catalog, prefix := "sys_catalog", "sys"
+			if usePG {
+				catalog, prefix = "pg_catalog", "pg"
+			}
+			state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+				if q == sysColumnClassQuery {
+					return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{int64(12345)}}}, nil
+				}
+				calls++
+				lookup := strings.Contains(q, catalog+"."+prefix+"_description d")
+				if lookup && restricted {
+					return nil, &pq.Error{Code: "42501"}
+				}
+				if lookup == restricted || !strings.Contains(q, "col_description(a.attrelid, a.attnum)") {
+					return nil, fmt.Errorf("unexpected comment metadata route: %s", q)
+				}
+				if lookup && (!strings.Contains(q, "d.objoid = a.attrelid AND d.objsubid = a.attnum") || (usePG && !strings.Contains(q, "d.classoid = 'pg_catalog.pg_class'::regclass")) || (!usePG && (strings.Contains(q, "pg_catalog.pg_class") || !strings.Contains(q, "d.classoid = 12345")))) {
+					return nil, fmt.Errorf("incomplete catalog lookup: %s", q)
+				}
+				return &valueRows{columns: []string{"nspname", "attname", "format_type", "nullable", "default", "comment", "precision", "scale", "length", "identity"}, rows: [][]driver.Value{{"public", "MyName", "text", true, nil, "客户名称", nil, nil, nil, nil}}}, nil
+			}}
+			s := newServer()
+			s.db = openVastbaseCustomTypesDB(t, state)
+			s.mode.postgresCatalog = usePG
+			columns, err := s.queryCatalogColumns("public", "t", catalog, prefix, "pg_get_expr")
+			if err != nil || len(columns) != 1 || columns[0].Comment == nil || *columns[0].Comment != "客户名称" || (calls == 2) != restricted {
+				t.Fatalf("unexpected columns: %+v calls=%d err=%v", columns, calls, err)
+			}
+		}
+	}
+}
+
+func TestColumnMetadataWithoutDescriptionFunction(t *testing.T) {
+	for _, missing := range []string{"col_description", "other_helper"} {
+		calls := 0
+		state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+			calls++
+			if calls == 1 {
+				if !strings.Contains(q, "NULLIF(col_description(a.attrelid, a.attnum), '')") {
+					t.Errorf("missing empty comment fallback: %s", q)
+				}
+				return nil, &pq.Error{Code: "42883", Message: "function " + missing + " does not exist"}
+			}
+			if strings.Contains(q, "col_description(") || !strings.Contains(q, "pg_catalog.pg_description") {
+				t.Errorf("unexpected lookup: %s", q)
+			}
+			return &valueRows{columns: []string{"description"}, rows: [][]driver.Value{{"客户名称"}}}, nil
+		}}
+		s := newServer()
+		s.db = openVastbaseCustomTypesDB(t, state)
+		rows, err := s.queryColumnMetadata("pg_catalog", "pg", func(expr string) string { return "SELECT " + expr })
+		if missing == "other_helper" {
+			if err == nil || calls != 1 {
+				t.Fatalf("unrelated function failure must propagate: calls=%d err=%v", calls, err)
+			}
+			continue
+		}
+		if err != nil || calls != 2 || !rows.Next() {
+			t.Fatalf("catalog-only fallback: calls=%d err=%v", calls, err)
+		}
+		var comment string
+		if err := rows.Scan(&comment); err != nil || comment != "客户名称" {
+			t.Fatalf("comment=%q err=%v", comment, err)
+		}
+		rows.Close()
+	}
+}
+
+func TestColumnCommentCatalogCapabilityAndMissingFunction(t *testing.T) {
+	for _, code := range []string{"42P01", "42704", "42501"} {
+		n := 0
+		state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+			if q == sysColumnClassQuery {
+				return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{int64(12345)}}}, nil
+			}
+			n++
+			if strings.Contains(q, "sys_description") {
+				return nil, &pq.Error{Code: pq.ErrorCode(code)}
+			}
+			if strings.Contains(q, "col_description(") {
+				return nil, &pq.Error{Code: "42883", Message: "function col_description does not exist"}
+			}
+			if !strings.Contains(q, "CAST(NULL AS text)") {
+				return nil, fmt.Errorf("missing null fallback: %s", q)
+			}
+			return &valueRows{columns: []string{"comment"}, rows: [][]driver.Value{{nil}}}, nil
+		}}
+		s := newServer()
+		s.db = openVastbaseCustomTypesDB(t, state)
+		for range []int{1, 2} {
+			rows, err := s.queryColumnMetadata("sys_catalog", "sys", func(expr string) string { return "SELECT " + expr })
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows.Close()
+		}
+		if n != 4 {
+			t.Fatalf("%s repeated failed probes: %d calls", code, n)
+		}
+	}
+}
+
+func TestColumnCommentsUsePhysicalAttributeNumbersForCompositeAndInformationSchema(t *testing.T) {
+	state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+		if q == sysColumnClassQuery {
+			return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{int64(12345)}}}, nil
+		}
+		for _, part := range []string{"NULLIF(col_description(a.attrelid, a.attnum), '')", "d.objoid = a.attrelid AND d.objsubid = a.attnum", "NOT a.attisdropped", "d.classoid = 12345"} {
+			if !strings.Contains(q, part) {
+				return nil, fmt.Errorf("missing %q in %s", part, q)
+			}
+		}
+		if strings.Contains(q, "FROM information_schema.columns c") {
+			if !strings.Contains(q, "a.attname = c.column_name") || strings.Contains(q, "objsubid = c.ordinal_position") {
+				return nil, fmt.Errorf("unexpected binding: %s", q)
+			}
+			return &valueRows{columns: []string{"name", "type", "full", "nullable", "default", "comment", "precision", "scale", "len"}, rows: [][]driver.Value{
+				{"a", "text", nil, "YES", nil, nil, nil, nil, nil}, {"c", "text", nil, "YES", nil, "column three", nil, nil, nil},
+			}}, nil
+		}
+		if !strings.Contains(q, "a.attrelid = 101") {
+			return nil, fmt.Errorf("missing relation id: %s", q)
+		}
+		return &valueRows{columns: []string{"name", "type", "ordinal", "nullable", "hasDefault", "default", "comment"}, rows: [][]driver.Value{
+			{"a", "text", int64(1), true, false, nil, ""}, {"c", "text", int64(3), true, false, nil, "column three"},
+		}}, nil
+	}}
+	s := newServer()
+	s.db = openVastbaseCustomTypesDB(t, state)
+	cols, err := s.queryInformationSchemaColumns("app", "orders", nil, false, false)
+	if err != nil || len(cols) != 2 || cols[0].Comment != nil || cols[1].Comment == nil || *cols[1].Comment != "column three" {
+		t.Fatalf("columns: %+v %v", cols, err)
+	}
+	template := customTypeCatalogQueriesFor("sys_catalog", "sys", "app", "orders").compositeMembers
+	members, err := s.customTypeCompositeMembers("sys_catalog", "sys", template, 101)
+	if err != nil || len(members) != 2 || members[1].Ordinal != 3 || members[1].Comment == nil || *members[1].Comment != "column three" {
+		t.Fatalf("members: %+v %v", members, err)
+	}
+}
+
+func TestSysColumnClassRequiresPhysicalCatalogIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		oid        driver.Value
+		denied     bool
+		wantLookup bool
+	}{
+		{"physical", int64(12345), false, true}, {"unresolved", nil, false, false}, {"invalid", int64(0), false, false},
+		{"out of range", int64(1 << 32), false, false}, {"denied", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probes, reads := 0, 0
+			state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+				if q == sysColumnClassQuery {
+					probes++
+					if !strings.Contains(q, "k.relname = 'pg_class'") || strings.Contains(q, "k.relname = 'sys_class'") || !strings.Contains(q, "k.relkind = 'r'") {
+						return nil, fmt.Errorf("unexpected identity probe: %s", q)
+					}
+					if tc.denied {
+						return nil, &pq.Error{Code: "42501"}
+					}
+					return &valueRows{columns: []string{"oid"}, rows: [][]driver.Value{{tc.oid}}}, nil
+				}
+				reads++
+				if !strings.Contains(q, "col_description(") || strings.Contains(q, "sys_description") != tc.wantLookup ||
+					(tc.wantLookup && !strings.Contains(q, "d.classoid = 12345 ")) {
+					return nil, fmt.Errorf("unexpected metadata route: %s", q)
+				}
+				return &valueRows{columns: []string{"comment"}, rows: [][]driver.Value{{"customer"}}}, nil
+			}}
+			s := newServer()
+			s.db = openVastbaseCustomTypesDB(t, state)
+			for range []int{1, 2} {
+				rows, err := s.queryColumnMetadata("sys_catalog", "sys", func(expr string) string { return "SELECT " + expr })
+				if err != nil {
+					t.Fatal(err)
+				}
+				var comment string
+				if !rows.Next() || rows.Scan(&comment) != nil || comment != "customer" {
+					t.Fatal("column comment missing")
+				}
+				rows.Close()
+			}
+			if probes != 1 || reads != 2 {
+				t.Fatalf("probes=%d reads=%d", probes, reads)
+			}
+		})
 	}
 }

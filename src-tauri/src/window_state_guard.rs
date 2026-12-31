@@ -18,8 +18,8 @@
 //! save (including the one at exit) without reading it first, so any extra
 //! field there is dropped. On macOS, whose displays share one point frame, DBX
 //! restores that geometry with `LogicalPosition`/`LogicalSize`, which tao
-//! applies without converting. Other platforms keep the plugin's physical round
-//! trip.
+//! applies without converting. Windows keeps monitor positions in physical pixels, but
+//! restores the logical size at the destination DPI when its saved frame matches.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -157,7 +157,7 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
         Some(geometry) => persist_logical_geometry(app, &geometry),
         None => {
             if let Some(state) = &state {
-                restore_physical_window_state(&window, state, &monitors);
+                restore_physical_window_state(&window, state, stored, &monitors);
             }
         }
     }
@@ -262,9 +262,9 @@ pub(crate) fn save_current_main_window_geometry<R: Runtime>(app: &AppHandle<R>) 
 /// older than the plugin's and restore a previous session's frame. Saves are
 /// debounced and read the window when they run, so a burst of events (a drag,
 /// a fullscreen or maximize animation) stores only the frame it settles on.
-/// Only macOS restores from the file, so other platforms skip the writes.
+/// macOS restores the entire frame. Windows also needs the scale at save time.
 pub(crate) fn track_main_window_geometry<R: Runtime>(app: &AppHandle<R>) {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(target_os = "macos", target_os = "windows")) {
         return;
     }
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
@@ -353,6 +353,7 @@ fn parse_geometry_file(bytes: &[u8], label: &str) -> Option<WindowGeometry> {
 fn restore_physical_window_state<R: Runtime>(
     window: &WebviewWindow<R>,
     state: &PersistedWindowState,
+    stored: Option<WindowGeometry>,
     monitors: &[MonitorRect],
 ) {
     let persisted_rect = saved_physical_rect(state);
@@ -365,17 +366,59 @@ fn restore_physical_window_state<R: Runtime>(
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten())
         .map(|monitor| MonitorRect::from(&monitor));
-    let monitor = matching_monitor(saved_rect, monitors).or(fallback_monitor);
-    let restored_rect = monitor.and_then(|monitor| corrected_window_rect(saved_rect, monitor)).unwrap_or(saved_rect);
+    let restored_rect = if cfg!(target_os = "windows") {
+        matching_monitor(persisted_rect, monitors)
+            .or(fallback_monitor)
+            .map(|target| windows_window_rect(persisted_rect, stored, target, scale_factor))
+            .unwrap_or(saved_rect)
+    } else {
+        matching_monitor(saved_rect, monitors)
+            .or(fallback_monitor)
+            .and_then(|monitor| corrected_window_rect(saved_rect, monitor))
+            .unwrap_or(saved_rect)
+    };
 
-    let restored = window
-        .set_size(PhysicalSize::new(restored_rect.width, restored_rect.height))
-        .and_then(|_| window.set_position(PhysicalPosition::new(restored_rect.x, restored_rect.y)))
-        .is_ok();
+    let size = PhysicalSize::new(restored_rect.width, restored_rect.height);
+    let position = PhysicalPosition::new(restored_rect.x, restored_rect.y);
+    // Moving to a different Windows display can itself trigger a DPI resize.
+    let restored = if cfg!(target_os = "windows") {
+        window.set_position(position).and_then(|_| window.set_size(size))
+    } else {
+        window.set_size(size).and_then(|_| window.set_position(position))
+    }
+    .is_ok();
 
     if restored && restored_rect != persisted_rect {
         let _ = window.app_handle().save_window_state(persisted_main_window_state_flags());
     }
+}
+
+/// Windows monitor origins share a physical pixel space. Scale only the size.
+/// The plugin and DBX write independently, so reject stale geometry after a
+/// crash, a profile change or an interrupted resize.
+fn windows_window_rect(
+    saved: PhysicalWindowRect,
+    stored: Option<WindowGeometry>,
+    monitor: MonitorRect,
+    initial_scale: f64,
+) -> PhysicalWindowRect {
+    let (width, height) = match stored.filter(WindowGeometry::is_usable).filter(|g| {
+        (g.width * g.scale_factor).round() == f64::from(saved.width)
+            && (g.height * g.scale_factor).round() == f64::from(saved.height)
+            && (g.x * g.scale_factor).round() == f64::from(saved.x)
+            && (g.y * g.scale_factor).round() == f64::from(saved.y)
+            && g.scale_factor >= 1.0
+    }) {
+        Some(g) => {
+            let (width, height) = sane_logical_size(g.width, g.height);
+            let scale = clean_scale_factor(monitor.scale_factor);
+            ((width * scale).round() as u32, (height * scale).round() as u32)
+        }
+        // Keep the physical restore policy for profiles without matching logical geometry.
+        None => sane_window_size((saved.width, saved.height), initial_scale),
+    };
+    let resized = PhysicalWindowRect { width, height, ..saved };
+    corrected_window_rect(resized, monitor).unwrap_or(resized)
 }
 
 /// Last-resort physical placement: clamp the rect onto `monitor`.

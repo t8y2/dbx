@@ -3606,6 +3606,7 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Indeks pełnotekstowy: przyspiesza wyszukiwanie pełnotekstowe w zawartości tekstowej",
     columnSpatialIndexHint: "Indeks przestrzenny: przyspiesza zapytania na danych geometrycznych i geoprzestrzennych",
     tableInfoForeignKeys: "Klucze obce",
+    cellLookup: "Wyszukaj tę wartość w innej tabeli",
     foreignKeyNavigate: "Przejdź do {table}",
     openUrl: "Otwórz adres URL w przeglądarce",
     tableInfoConstraints: "Ograniczenia",

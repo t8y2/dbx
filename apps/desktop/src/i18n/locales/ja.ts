@@ -4091,6 +4091,7 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "全文インデックス：テキスト内容の全文検索を高速化します",
     columnSpatialIndexHint: "空間インデックス：幾何データや地理空間データに対するクエリを高速化します",
     tableInfoForeignKeys: "外部キー",
+    cellLookup: "この値を別のテーブルで検索",
     foreignKeyNavigate: "{table} へ移動",
     openUrl: "URLをブラウザーで開く",
     tableInfoConstraints: "制約",

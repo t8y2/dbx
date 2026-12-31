@@ -322,6 +322,7 @@ export function createDataGridCellContextMenuItems(options: {
   importItem?: DataGridContextMenuItem | null;
   downloadItem?: DataGridContextMenuItem | null;
   foreignKeyItem?: DataGridContextMenuItem | null;
+  cellLookupItem?: DataGridContextMenuItem | null;
   copySubmenu: DataGridContextMenuItem;
   pasteCellItem?: DataGridContextMenuItem | null;
   revertCellItem?: DataGridContextMenuItem | null;
@@ -337,6 +338,7 @@ export function createDataGridCellContextMenuItems(options: {
       if (options.importItem) items.push({ ...options.importItem, cellMenuActionId: "binaryImport" });
       if (options.downloadItem) items.push({ ...options.downloadItem, cellMenuActionId: "downloadValue" });
       if (options.foreignKeyItem) items.push({ ...options.foreignKeyItem, cellMenuActionId: "foreignKey" });
+      if (options.cellLookupItem) items.push({ ...options.cellLookupItem, cellMenuActionId: "cellLookup" });
       items.push({ cellMenuActionId: "columnDetails", label: options.labels.columnDetails, action: options.actions.columnDetails, icon: options.icons.columnDetails });
     }
     items.push({ cellMenuActionId: "rowDetails", label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails, shortcut: options.shortcuts?.rowDetails }, { label: "", separator: true });

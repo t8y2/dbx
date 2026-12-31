@@ -1723,6 +1723,16 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
+pub(crate) fn uses_kyuubi_database_list_pool(config: &ConnectionConfig, database: Option<&str>) -> bool {
+    if config.db_type != DatabaseType::Kyuubi || !hive_uses_zookeeper_discovery(config) {
+        return false;
+    }
+    // hive-go的结构化连接缺省使用default。仅有URL时，库名可能来自URL路径，不能推断。
+    let initial_database =
+        config.effective_database().or_else(|| (!config.host.trim().is_empty()).then_some("default"));
+    database.is_some() && database == initial_database
+}
+
 fn metadata_pool_database<'a>(
     config: Option<&ConnectionConfig>,
     database: Option<&'a str>,
@@ -1733,6 +1743,9 @@ fn metadata_pool_database<'a>(
     if client_session_id.is_none_or(|id| id.trim().is_empty())
         && config.is_some_and(crate::schema::is_native_mysql_browser_config)
     {
+        return None;
+    }
+    if client_session_id.is_none() && config.is_some_and(|config| uses_kyuubi_database_list_pool(config, database)) {
         return None;
     }
     if config.is_some_and(sqlserver_uses_legacy_driver) {

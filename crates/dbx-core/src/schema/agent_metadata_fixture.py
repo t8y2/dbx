@@ -108,6 +108,8 @@ def handle(request):
         result = [{'name': 'id', 'data_type': 'integer', 'is_nullable': True, 'is_primary_key': False,
                    'comment': "Column's comment"}, {'name': 'plain', 'data_type': 'integer', 'is_nullable': True,
                                                     'is_primary_key': False}]
+    elif method in ('list_indexes', 'list_foreign_keys'):
+        result = []
     elif method in ('execute_query', 'get_table_ddl'):
         with session_locks[session]:
             if method == 'get_table_ddl':

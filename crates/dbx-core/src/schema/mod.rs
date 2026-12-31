@@ -94,7 +94,14 @@ impl EphemeralAgentMetadataSession {
         task_kind: &str,
         config: Option<&ConnectionConfig>,
     ) -> Self {
-        let client_session_id = ephemeral_agent_metadata_session_id(config, task_kind);
+        // 同库只读目录查询沿用列库会话。展开表时也不再为列、索引或外键重新发现节点并打开会话。
+        let client_session_id = if matches!(task_kind, "tables" | "objects" | "columns" | "indexes" | "foreign-keys")
+            && config.is_some_and(|config| crate::connection::uses_kyuubi_database_list_pool(config, database))
+        {
+            None
+        } else {
+            ephemeral_agent_metadata_session_id(config, task_kind)
+        };
         let cleanup_guard = match client_session_id.as_deref() {
             Some(client_session_id) => {
                 state.metadata_session_pool_cleanup_guard(connection_id, database, client_session_id).await

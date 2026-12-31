@@ -3162,6 +3162,7 @@ export default {
     pinResultRun: "Pin result tab",
     unpinResultRun: "Unpin result tab",
     unpinAllResultRuns: "Unpin all result tabs",
+    closeAllResultRuns: "Close all result tabs",
     closeOtherResultRuns: "Close other result tabs",
     closeResultRunsToLeft: "Close result tabs to the left",
     closeResultRunsToRight: "Close result tabs to the right",

@@ -2853,6 +2853,7 @@ export default withEnglishFallback({
     pinResultRun: "Fissa scheda risultato",
     unpinResultRun: "Sblocca scheda risultato",
     unpinAllResultRuns: "Sblocca tutte le schede risultato",
+    closeAllResultRuns: "Chiudi tutte le schede dei risultati",
     closeOtherResultRuns: "Chiudi le altre schede risultato",
     closeResultRunsToLeft: "Chiudi le schede risultato a sinistra",
     closeResultRunsToRight: "Chiudi le schede risultato a destra",

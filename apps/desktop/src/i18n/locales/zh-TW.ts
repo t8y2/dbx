@@ -2840,6 +2840,7 @@ export default withEnglishFallback({
     pinResultRun: "釘選結果分頁",
     unpinResultRun: "取消釘選結果分頁",
     unpinAllResultRuns: "取消釘選所有結果分頁",
+    closeAllResultRuns: "關閉所有結果分頁",
     closeOtherResultRuns: "關閉其他結果分頁",
     closeResultRunsToLeft: "關閉左側結果分頁",
     closeResultRunsToRight: "關閉右側結果分頁",

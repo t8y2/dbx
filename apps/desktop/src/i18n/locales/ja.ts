@@ -3114,6 +3114,7 @@ export default withEnglishFallback({
     pinResultRun: "結果タブを固定",
     unpinResultRun: "結果タブの固定を解除",
     unpinAllResultRuns: "すべての結果タブの固定を解除",
+    closeAllResultRuns: "すべての結果タブを閉じる",
     closeOtherResultRuns: "他の結果タブを閉じる",
     closeResultRunsToLeft: "左側の結果タブを閉じる",
     closeResultRunsToRight: "右側の結果タブを閉じる",

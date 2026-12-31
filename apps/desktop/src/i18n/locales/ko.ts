@@ -2778,6 +2778,7 @@ export default withEnglishFallback({
     pinResultRun: "결과 탭 고정",
     unpinResultRun: "결과 탭 고정 해제",
     unpinAllResultRuns: "모든 결과 탭 고정 해제",
+    closeAllResultRuns: "모든 결과 탭 닫기",
     closeOtherResultRuns: "다른 결과 탭 닫기",
     closeResultRunsToLeft: "왼쪽 결과 탭 닫기",
     closeResultRunsToRight: "오른쪽 결과 탭 닫기",

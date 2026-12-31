@@ -2803,6 +2803,7 @@ export default withEnglishFallback({
     pinResultRun: "Épingler l'onglet de résultat",
     unpinResultRun: "Désépingler l'onglet de résultat",
     unpinAllResultRuns: "Désépingler tous les onglets de résultat",
+    closeAllResultRuns: "Fermer tous les onglets de résultat",
     closeOtherResultRuns: "Fermer les autres onglets de résultat",
     closeResultRunsToLeft: "Fermer les onglets de résultat à gauche",
     closeResultRunsToRight: "Fermer les onglets de résultat à droite",

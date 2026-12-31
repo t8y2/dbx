@@ -2505,6 +2505,7 @@ export default withEnglishFallback({
     pinResultRun: "Przypnij kartę wyników",
     unpinResultRun: "Odepnij kartę wyników",
     unpinAllResultRuns: "Odepnij wszystkie karty wyników",
+    closeAllResultRuns: "Zamknij wszystkie karty wyników",
     closeOtherResultRuns: "Zamknij pozostałe karty wyników",
     closeResultRunsToLeft: "Zamknij karty wyników po lewej",
     closeResultRunsToRight: "Zamknij karty wyników po prawej",

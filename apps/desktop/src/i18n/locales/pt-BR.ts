@@ -2941,6 +2941,7 @@ export default withEnglishFallback({
     pinResultRun: "Fixar aba de resultado",
     unpinResultRun: "Desafixar aba de resultado",
     unpinAllResultRuns: "Desafixar todas as abas de resultado",
+    closeAllResultRuns: "Fechar todas as abas de resultados",
     closeOtherResultRuns: "Fechar outras abas de resultado",
     closeResultRunsToLeft: "Fechar abas de resultado à esquerda",
     closeResultRunsToRight: "Fechar abas de resultado à direita",

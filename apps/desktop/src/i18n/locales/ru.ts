@@ -2858,6 +2858,7 @@ export default withEnglishFallback({
     pinResultRun: "Закрепить вкладку результата",
     unpinResultRun: "Открепить вкладку результата",
     unpinAllResultRuns: "Открепить все вкладки результатов",
+    closeAllResultRuns: "Закрыть все вкладки результатов",
     closeOtherResultRuns: "Закрыть другие вкладки результатов",
     closeResultRunsToLeft: "Закрыть вкладки результатов слева",
     closeResultRunsToRight: "Закрыть вкладки результатов справа",

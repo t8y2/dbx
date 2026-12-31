@@ -3008,6 +3008,7 @@ export default withEnglishFallback({
     pinResultRun: "ปักหมุดแท็บผลลัพธ์",
     unpinResultRun: "เลิกปักหมุดแท็บผลลัพธ์",
     unpinAllResultRuns: "เลิกปักหมุดแท็บผลลัพธ์ทั้งหมด",
+    closeAllResultRuns: "ปิดแท็บผลลัพธ์ทั้งหมด",
     closeOtherResultRuns: "ปิดแท็บผลลัพธ์อื่น",
     closeResultRunsToLeft: "ปิดแท็บผลลัพธ์ด้านซ้าย",
     closeResultRunsToRight: "ปิดแท็บผลลัพธ์ด้านขวา",

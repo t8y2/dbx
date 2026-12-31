@@ -502,3 +502,39 @@ test("SunDB shows sequences after upgrading a cached schema and loads their comm
     restoreStorage();
   }
 });
+
+test("MariaDB loads the selected table's parent partitions only when the group is expanded", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const requests: URL[] = [];
+  const partition = { name: "p_recent", position: 1, value: "202601", partition_type: "RANGE", partition_key: "period", estimated_rows: 42 };
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname !== "/api/schema/partitions" && url.pathname !== "/api/schema/subpartitions") return jsonResponse(null);
+    requests.push(url);
+    return jsonResponse([partition]);
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    const table: TreeNode = { id: "maria:shop:orders", connectionId: "maria", database: "shop", type: "table", label: "orders", children: [] };
+    store.addEphemeralConnection({ id: "maria", name: "MariaDB", db_type: "mysql", driver_profile: "mariadb", host: "localhost", port: 3306, username: "viewer", password: "", database: "shop" });
+    store.treeNodes.push({ id: "maria", label: "MariaDB", type: "connection", connectionId: "maria", isExpanded: true, children: [table] });
+    await store.loadTableGroups("maria", "shop", table.label, undefined, table.id);
+    const group = table.children!.find((child) => child.type === "group-table-partitions");
+    assert.ok(group);
+    assert.ok(!table.children!.some((child) => child.type === "group-table-subpartitions"));
+    assert.equal(requests.length, 0);
+    await store.loadTreeNodeChildren(group);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.pathname, "/api/schema/partitions");
+    assert.equal(requests[0]!.searchParams.get("database"), "shop");
+    assert.equal(requests[0]!.searchParams.get("table"), "orders");
+    assert.equal(group.children![0]!.objectName, partition.name);
+    assert.deepEqual(group.children![0]!.meta, partition);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});

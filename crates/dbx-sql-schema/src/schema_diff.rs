@@ -8078,7 +8078,18 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                 // Oracle spells the whole column change as one
                                 // `MODIFY (col definition)` clause, which also carries the
                                 // `DEFAULT`/`NOT NULL` order the server accepts.
-                                if column.changes.iter().any(|change| !change.starts_with("order:")) {
+                                // The sync mapping can make a reported source type
+                                // difference a no-op on OceanBase. Keep the raw
+                                // comparison, but don't issue a redundant ALTER.
+                                let target_has_binary_double = db_type == DatabaseType::OceanbaseOracle
+                                    && mapped.data_type.eq_ignore_ascii_case("BINARY_DOUBLE")
+                                    && column.target.as_ref().is_some_and(|target| {
+                                        declared_column_type(target).eq_ignore_ascii_case(&mapped.data_type)
+                                    });
+                                if column.changes.iter().any(|change| {
+                                    !change.starts_with("order:")
+                                        && (!target_has_binary_double || !change.starts_with("type:"))
+                                }) {
                                     let modify_keyword = profile.alter_modify_keyword();
                                     let mut definition = column_def(&mapped, db_type, source_dialect);
                                     // Re-stating a definition does *not* drop an existing
@@ -10838,6 +10849,56 @@ mod tests {
             assert!(sql.contains('`'), "{db:?} uses backticks: {sql}");
             assert!(sql.contains("CHANGE COLUMN"), "{db:?} uses CHANGE COLUMN: {sql}");
         }
+    }
+
+    #[test]
+    fn oceanbase_sync_skips_double_alter_after_target_type_is_applied() {
+        fn sync(source: ColumnInfo, target: ColumnInfo) -> String {
+            let columns = diff_columns_with_identifier_options(
+                &[source],
+                &[target],
+                false,
+                false,
+                false,
+                0.5,
+                Some(DialectKind::Mysql),
+                Some(DialectKind::Oracle),
+                false,
+                false,
+            );
+            assert!(columns[0].changes.iter().any(|change| change.starts_with("type:")));
+            let diff = TableDiff {
+                name: "amounts".into(),
+                diff_type: "modified".into(),
+                object_type: Some("table".into()),
+                target_name: None,
+                columns: Some(columns),
+                indexes: None,
+                foreign_keys: None,
+                triggers: None,
+                ddl: None,
+                target_ddl: None,
+                source_table_comment: None,
+                target_table_comment: None,
+                table_charset: None,
+                sync_sql: None,
+            };
+            gen_sql(diff, DatabaseType::OceanbaseOracle, Some(DialectKind::Mysql))
+        }
+
+        let mut source = column("amount", "DOUBLE(12,3) UNSIGNED", None);
+        let target = column("amount", "BINARY_DOUBLE", None);
+        let sql = sync(source.clone(), target.clone());
+        assert!(!sql.contains("MODIFY"), "{sql}");
+
+        let sql = sync(source.clone(), column("amount", "BINARY_FLOAT", None));
+        assert!(sql.contains("MODIFY") && sql.contains("BINARY_DOUBLE"), "{sql}");
+
+        source.is_nullable = false;
+        let mut target = target;
+        target.is_nullable = true;
+        let sql = sync(source, target);
+        assert!(sql.contains("MODIFY") && sql.contains("BINARY_DOUBLE NOT NULL"), "{sql}");
     }
 
     // -- 8. No type conversion for unsupported dialect pairs --

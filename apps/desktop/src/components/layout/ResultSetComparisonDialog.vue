@@ -33,11 +33,11 @@ const maxPreviewCells = 500_000;
 const settingsStore = useSettingsStore();
 const queryStore = useQueryStore();
 const maskSources = computed(() => {
-  if (!open.value || !showMerged.value || !canMerge.value) return;
+  if (!open.value || !showMerged.value || !canMerge.value) return undefined;
   const keys = Object.entries(settingsStore.editorSettings.columnFormatters)
     .filter(([, config]) => config.kind === "mask")
     .map(([key]) => key);
-  if (!keys.length) return;
+  if (!keys.length) return undefined;
   const sources = props.items.map(({ result }) => {
     const connectionId = result.sourceExecutionTarget?.connectionId ?? props.connectionId;
     return !connectionId || keys.some((key) => key.startsWith(connectionId + "::")) ? { connectionId, result } : undefined;
@@ -58,7 +58,7 @@ watch(
     for (const source of sources) {
       if (!current) return;
       try {
-        columns.push(source ? (await queryStore.resolveResultMetadataForBatch(props.tabId, source.result, "display"))?.queryDisplaySourceColumns : undefined);
+        columns.push(source && !source.result.sourceStatementAmbiguous ? (await queryStore.resolveResultMetadataForBatch(props.tabId, source.result, "display"))?.queryDisplaySourceColumns : undefined);
       } catch {
         // 有掩码的连接无法解析来源时，合并预览不能回退到原值。
         columns.push(undefined);

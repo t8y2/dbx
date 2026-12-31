@@ -185,3 +185,15 @@ it("does not render pending or stale raw data while the mask changes", async () 
   expect(metadata).toHaveBeenCalledTimes(3);
   expect(grid.mock.calls[0]![0].result.rows[0][1]).toBe("**********t");
 });
+
+it("does not trust a guessed table for an ambiguous statement or mask a different connection", async () => {
+  const a = item(0, { sourceStatementAmbiguous: true, rows: [["private"]] });
+  const b = item(1, { sourceExecutionTarget: { connectionId: "other", database: "sales" }, rows: [["public"]] });
+  const button = await mount([a, b], "mysql");
+  useSettingsStore().editorSettings.columnFormatters = { "primary::sales::::users::id": { kind: "mask", prefix: 0, suffix: 0 } };
+  const metadata = vi.spyOn(useQueryStore(), "resolveResultMetadataForBatch");
+  button!.click();
+  await vi.waitFor(() => expect(grid).toHaveBeenCalledOnce());
+  expect(metadata).not.toHaveBeenCalled();
+  expect(grid.mock.calls[0]![0].result.rows.map((row: string[]) => row[1])).toEqual(["****", "public"]);
+});

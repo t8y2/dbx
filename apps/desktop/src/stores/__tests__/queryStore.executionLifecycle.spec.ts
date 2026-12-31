@@ -143,6 +143,30 @@ describe("query execution ownership", () => {
     expect(tab.resultColumnComments).toEqual(["order id", "customer name"]);
   });
 
+  it.each(["", " GROUP BY a.id, b.name"])("ignores a late qualified source after another JOIN source fails%s", async (group) => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    const failed = deferred<Awaited<ReturnType<typeof api.getColumns>>>();
+    const slow = deferred<Awaited<ReturnType<typeof api.getColumns>>>();
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, _db, _schema, table) => (table === "orders" ? failed.promise : slow.promise));
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["id", "name"], rows: [[1, "test"]] }]);
+    await store.executeCurrentSql("SELECT a.id, b.name FROM orders a JOIN customers b ON a.id=b.id" + group, { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(api.getColumns).mock.calls.map((args) => args[3])).toEqual(expect.arrayContaining(["orders", "customers"]));
+    failed.reject(new Error("unavailable source"));
+    await vi.advanceTimersByTimeAsync(0);
+    const comments = tab.resultColumnComments;
+    const labels = tab.resultColumnTypeLabels;
+    slow.resolve([{ is_nullable: false, is_primary_key: false, column_default: null, extra: null, name: "name", data_type: "TEXT", comment: "late customer" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultColumnComments).toBe(comments);
+    expect(tab.resultColumnTypeLabels).toBe(labels);
+    expect(tab.resultColumnComments ?? []).not.toContain("late customer");
+    expect(api.listIndexes).not.toHaveBeenCalled();
+  });
+
   async function startParallelMetadata() {
     clearTableMetadataCache();
     const { store, id, tab } = setupSql();

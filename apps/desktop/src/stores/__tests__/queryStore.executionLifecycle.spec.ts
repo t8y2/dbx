@@ -121,7 +121,15 @@ describe("query execution ownership", () => {
       expect(tab.queryAnalysis).toBeUndefined();
       expect(api.getColumns).not.toHaveBeenCalled();
       expect(api.listIndexes).not.toHaveBeenCalled();
+      const detached = { ...emptyResult(), columns: ["name"], rows: [["detached"]], sourceStatement: "SELECT name FROM customers" };
+      expect(await store.resolveResultMetadataForBatch(id, detached, "display")).toBeUndefined();
+      expect(api.getColumns).not.toHaveBeenCalled();
       expect(saveAutomaticQueryMetadata("original", true)).toBe(true);
+      expect(await store.resolveResultMetadataForBatch(id, detached, "display")).toBeDefined();
+      expect(api.getColumns).toHaveBeenCalled();
+      expect(tab.result?.rows).toEqual([["test"]]);
+      clearTableMetadataCache();
+      vi.mocked(api.getColumns).mockClear();
       await store.executeCurrentSql("SELECT name FROM customers", { tabId: id });
       await vi.advanceTimersByTimeAsync(0);
       expect(api.getColumns).toHaveBeenCalled();

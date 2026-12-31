@@ -48,7 +48,7 @@ function button(label: string) {
 }
 
 const savePreference = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/connection/queryMetadataPreference", () => ({ automaticQueryMetadata: () => true, saveAutomaticQueryMetadata: savePreference }));
+vi.mock("@/lib/connection/queryMetadataPreference", async (original) => ({ ...(await original<typeof import("@/lib/connection/queryMetadataPreference")>()), saveAutomaticQueryMetadata: savePreference }));
 
 it("retries the metadata setting on the saved connection instead of creating a duplicate", async () => {
   savePreference.mockReturnValueOnce(false).mockReturnValue(true);
@@ -84,4 +84,20 @@ it("retries the metadata setting on the saved connection instead of creating a d
   expect(add).toHaveBeenCalledTimes(1);
   expect(update).toHaveBeenCalledTimes(1);
   expect(update.mock.calls[0]![0].id).toBe(id);
+});
+
+it("initializes an edited connection from its stored metadata opt-out", async () => {
+  const key = "dbx-query-metadata:existing";
+  localStorage.setItem(key, "off");
+  onTestFinished(() => localStorage.removeItem(key));
+  await mountDialog({ id: "existing", name: "Existing", host: "localhost", port: 3306, username: "test", password: "", db_type: "mysql" });
+  const advanced = button(en.connection.advancedTab);
+  advanced.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  advanced.click();
+  await vi.waitFor(() => {
+    const toggle = Array.from(document.querySelectorAll("label"))
+      .find((el) => el.textContent?.includes(en.connection.autoQueryMetadata))
+      ?.querySelector("[role=switch]");
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+  });
 });

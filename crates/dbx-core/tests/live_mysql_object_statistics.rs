@@ -187,15 +187,26 @@ async fn live_mysql_browser_remembers_an_admin_only_pool_without_a_version() {
     let columns = Box::pin(get_columns_core(&state, id, &database, "", "orders")).await.unwrap();
     assert!(columns.iter().any(|column| column.name == "id"));
 
-    let request = metadata_batch::Request {
-        connection_id: id.into(),
-        database: database.clone(),
-        tables: vec![metadata_batch::Table { schema: database.clone(), name: "orders".into() }],
-        columns_and_indexes_only: true,
+    let prefetch = || {
+        metadata_batch::load(
+            &state,
+            metadata_batch::Request {
+                connection_id: id.into(),
+                database: database.clone(),
+                tables: vec![metadata_batch::Table { schema: database.clone(), name: "orders".into() }],
+                columns_and_indexes_only: true,
+            },
+        )
     };
-    let metadata = Box::pin(metadata_batch::load(&state, request)).await.unwrap();
+    let metadata = Box::pin(prefetch()).await.unwrap();
     assert!(metadata[0].columns.iter().any(|column| column.name == "id"));
     assert!(!metadata[0].indexes.is_empty());
+
+    // 从已保存的表标签恢复时，预取可能是新连接收到的第一个元数据请求。
+    state.remove_connection_pools(id).await;
+    let first = Box::pin(prefetch()).await.unwrap();
+    assert!(first[0].columns.iter().any(|column| column.name == "id"));
+    assert!(!first[0].indexes.is_empty());
 
     let page = Box::pin(execute_multi_core_with_options(
         &state,

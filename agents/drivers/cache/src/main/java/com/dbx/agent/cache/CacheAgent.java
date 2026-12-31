@@ -150,7 +150,14 @@ public final class CacheAgent extends ConfiguredJdbcAgent {
             sql.append("TABLE_SCHEMA = ? AND ");
         }
         sql.append("TABLE_TYPE IN (").append(String.join(", ", Collections.nCopies(tableTypes.size(), "?")))
-            .append(") ORDER BY TABLE_NAME, TABLE_SCHEMA");
+            .append(')');
+        // 模糊模式按 UTF-16 单元插入通配符，遇到代理对时保留原有的本地匹配。
+        boolean filterCandidates = constraints.hasFilter()
+            && constraints.getFilter().chars().noneMatch(ch -> Character.isSurrogate((char) ch));
+        if (filterCandidates) {
+            sql.append(" AND (LOWER(TABLE_NAME) LIKE ? ESCAPE '~' OR LOWER(DESCRIPTION) LIKE ? ESCAPE '~')");
+        }
+        sql.append(" ORDER BY TABLE_NAME, TABLE_SCHEMA");
 
         List<TableInfo> tables = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
@@ -160,6 +167,11 @@ public final class CacheAgent extends ConfiguredJdbcAgent {
             }
             for (String tableType : tableTypes) {
                 statement.setString(parameter++, tableType);
+            }
+            if (filterCandidates) {
+                String pattern = constraints.fuzzyLikePattern('~');
+                statement.setString(parameter++, pattern);
+                statement.setString(parameter, pattern);
             }
             try (ResultSet result = statement.executeQuery()) {
                 int skipped = 0;

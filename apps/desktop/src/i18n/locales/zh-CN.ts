@@ -3303,6 +3303,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
+    insertFileTargetHint: "只影响本次导出的 INSERT。请分别填写不带引号的名称，模式留空时只写表名。",
     formatterEnumMapping: "枚举映射",
     formatterEnumMappingInvalid: "请输入 JSON 对象，标签须为非空文本。",
     duplicateColumnTitle: "结果列重名",

@@ -2980,6 +2980,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {
+    insertFileTargetHint: "Solo per questa esportazione INSERT. Inserisci i nomi senza virgolette. Lascia vuoto lo schema per usare solo il nome della tabella.",
     formatterEnumMapping: "Mappatura dei valori",
     formatterEnumMappingInvalid: "Inserisci un oggetto JSON con etichette di testo non vuote.",
     duplicateColumnTitle: "Nomi di colonna duplicati",

@@ -21514,6 +21514,114 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     mod transfer_mysql_source_tests {
         use super::*;
 
+        // Reply to both routes with the same 1142. A transfer that skips the
+        // typed Doris reader, or invokes it for SelectDB, will fail this test.
+        async fn serve_view_source(listener: tokio::net::TcpListener, queries: &mut Vec<String>) {
+            use mysql_async::consts::{CapabilityFlags as Caps, ColumnType, StatusFlags};
+            use mysql_common::proto::MySerialize;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            async fn send(socket: &mut tokio::net::TcpStream, seq: u8, body: &[u8]) {
+                socket.write_all(&[u8::try_from(body.len()).unwrap(), 0, 0, seq]).await.unwrap();
+                socket.write_all(body).await.unwrap();
+            }
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.44-test"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            send(&mut socket, 0, &payload).await;
+            let ok = [0, 0, 0, 2, 0, 0, 0];
+            loop {
+                let mut header = [0; 4];
+                socket.read_exact(&mut header).await.unwrap();
+                let size = u32::from_le_bytes([header[0], header[1], header[2], 0]);
+                payload.resize(size as usize, 0);
+                socket.read_exact(&mut payload).await.unwrap();
+                if header[3] == 1 || payload.first() != Some(&0x03) {
+                    // Handshake response, ping or pool reset.
+                    send(&mut socket, header[3] + 1, &ok).await;
+                    continue;
+                }
+                let sql = String::from_utf8_lossy(&payload[1..]).to_string();
+                if sql.starts_with("SHOW CREATE VIEW") {
+                    queries.push(sql);
+                    let mut denied = vec![0xff];
+                    denied.extend_from_slice(&1142_u16.to_le_bytes());
+                    denied.extend_from_slice(b"#42000SHOW CREATE TABLE command denied");
+                    send(&mut socket, 1, &denied).await;
+                } else if sql.contains("information_schema.VIEWS") {
+                    queries.push(sql);
+                    send(&mut socket, 1, &[1]).await;
+                    let mut column = Vec::new();
+                    mysql_async::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)
+                        .with_name(b"VIEW_DEFINITION")
+                        .with_character_set(33)
+                        .serialize(&mut column);
+                    send(&mut socket, 2, &column).await;
+                    send(&mut socket, 3, b"\x0a(SELECT 1)").await;
+                    send(&mut socket, 4, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
+                } else {
+                    send(&mut socket, 1, &ok).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn transfer_recovers_view_on_1142_only_for_native_doris() {
+            let (state, dir) = test_app_state().await;
+            for profile in ["doris", "mysql", "selectdb"] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                    "id": profile, "name": profile, "db_type": "mysql", "driver_profile": profile,
+                    "host": "127.0.0.1", "port": port, "username": "test", "password": "", "read_only": true
+                }))
+                .unwrap();
+                state.configs.write().await.insert(profile.to_owned(), config);
+                let key = format!("{profile}:shop");
+                let url = format!("mysql://test@127.0.0.1:{port}/shop?max_allowed_packet=65536&wait_timeout=60");
+                let pool = db::mysql::MySqlPool::new(url.as_str(), 1);
+                state
+                    .update_connection_pools(|pools| {
+                        pools.insert(key.clone(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                    })
+                    .await;
+
+                let mut queries = Vec::new();
+                let result = tokio::select! {
+                    result = mysql_transfer_object_source(&state, &key, &TransferObjectKind::View, "shop", "v1") => result,
+                    _ = serve_view_source(listener, &mut queries) => unreachable!(),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out: {profile}"),
+                };
+                let show = "SHOW CREATE VIEW `shop`.`v1`";
+                if profile == "doris" {
+                    assert_eq!(result.unwrap(), "CREATE VIEW `v1` AS\n(SELECT 1)");
+                    assert_eq!(queries, [show.to_owned(), db::doris::view_definition_sql("shop", "v1")]);
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.contains("SHOW CREATE TABLE command denied"), "{profile}: {error}");
+                    assert_eq!(queries, [show], "{profile}");
+                }
+                state.remove_pool_by_key(&key).await;
+            }
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
         #[test]
         fn builds_mysql_object_source_queries() {
             let sql = mysql_object_source_query(&TransferObjectKind::View, "shop", "v1").unwrap();

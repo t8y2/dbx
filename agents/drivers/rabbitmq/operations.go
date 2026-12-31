@@ -584,15 +584,9 @@ func bindingInfoFromJSON(binding jsonObject) jsonObject {
 	if arguments := objectOrNil(binding, "arguments"); len(arguments) > 0 {
 		mapped := jsonObject{}
 		for key, value := range arguments {
-			if value == nil {
-				continue
-			}
-			// Unbinding needs the exact arguments, so they keep their type.
-			if converted, err := amqpValue(value); err == nil {
-				mapped[key] = converted
-			} else {
-				mapped[key] = value
-			}
+			// Unbinding needs the exact arguments, so they stay as the broker
+			// wrote them: a double such as 1.0 must not be listed as 1.
+			mapped[key] = value
 		}
 		if len(mapped) > 0 {
 			info["arguments"] = mapped

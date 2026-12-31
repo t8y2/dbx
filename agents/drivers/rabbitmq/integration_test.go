@@ -281,7 +281,7 @@ func TestRabbitMQIntegration(t *testing.T) {
 // it back from the broker.
 func testArgumentTypes(t *testing.T, service *server, connection jsonObject, vhost string) {
 	const arguments = `{
-		"text":"a", "flag":true, "integer":9007199254740993, "negative":-5, "float":1.5, "exponent":2.5e-3,
+		"text":"a", "flag":true, "integer":9007199254740993, "negative":-5, "float":1.5, "exponent":2.5e-3, "whole":1.0,
 		"array":[1, 2.5, "x", false, [3], {"deep":0.25}], "table":{"inner":{"list":["y", {"b":true}]}}
 	}`
 	call := func(method, params string) error {
@@ -311,8 +311,10 @@ func testArgumentTypes(t *testing.T, service *server, connection jsonObject, vho
 		if json.Unmarshal(encoded, &got) != nil || json.Unmarshal([]byte(arguments), &want) != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s arguments changed: %s", name, encoded)
 		}
-		if !strings.Contains(string(encoded), "9007199254740993") {
-			t.Fatalf("%s lost integer precision: %s", name, encoded)
+		for _, exact := range []string{`"integer":9007199254740993`, `"whole":1.0`} {
+			if !strings.Contains(string(encoded), exact) {
+				t.Fatalf("%s lost %s: %s", name, exact, encoded)
+			}
 		}
 	}
 	queue, err := managementGet(connection, "/api/queues/"+urlEncodeVhost(vhost)+"/typed")
@@ -336,7 +338,7 @@ func testArgumentTypes(t *testing.T, service *server, connection jsonObject, vho
 	sameJSON("binding", bindings[0]["arguments"])
 
 	// Unsupported values fail before anything is written.
-	for _, value := range []string{`null`, `9223372036854775808`, `1e400`, `[null]`, `{"a":{"b":null}}`} {
+	for _, value := range []string{`9223372036854775808`, `1e400`, `[1e400]`, `{"a":{"b":9223372036854775808}}`} {
 		bad := `{"ok":1, "bad":` + value + `}`
 		if err := call("mq_create_topic", `{"name":"rejected", "configs":`+bad+`}`); err == nil || !strings.Contains(err.Error(), "argument 'bad'") {
 			t.Fatalf("queue argument %s was not rejected: %v", value, err)
@@ -366,6 +368,28 @@ func testArgumentTypes(t *testing.T, service *server, connection jsonObject, vho
 	}
 	if remaining := listBindings(); len(remaining) != 0 {
 		t.Fatalf("the binding was not removed: %#v", remaining)
+	}
+
+	// null is AMQP void: a headers binding with it matches any value.
+	present := `{"source":"typed", "destination":"typed", "destinationType":"queue", "arguments":{"tenant":null}}`
+	if err := call("mq_bind", present); err != nil {
+		t.Fatal(err)
+	}
+	for _, header := range []string{"tenant", "other"} {
+		if _, err := service.sendMessage(jsonObject{
+			"topic": "typed", "exchange": "typed", "routingKey": "", "virtual_host": vhost, "headers": jsonObject{header: "a"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if purged, err := service.purgeQueue(jsonObject{"topic": "typed", "virtual_host": vhost}); err != nil || purged.(jsonObject)["purged"] != 1 {
+		t.Fatalf("a null argument did not match by presence: %#v, %v", purged, err)
+	}
+	if err := call("mq_unbind", present); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := listBindings(); len(remaining) != 0 {
+		t.Fatalf("the null binding was not removed: %#v", remaining)
 	}
 }
 

@@ -296,8 +296,8 @@ func amqpTable(values map[string]any) (amqp.Table, error) {
 
 func amqpValue(value any) (any, error) {
 	switch typed := value.(type) {
-	case nil:
-		return nil, errors.New("null is not supported; leave the argument out")
+	case nil: // AMQP void, which a headers binding uses to match any value
+		return nil, nil
 	case bool, string, float64, int64:
 		return typed, nil
 	case int:

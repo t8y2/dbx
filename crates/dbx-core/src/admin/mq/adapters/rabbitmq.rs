@@ -68,15 +68,16 @@ pub struct RabbitMqAdmin {
 }
 
 /// Capability of agents that write every AMQP argument type. Older agents
-/// truncate floating-point values and drop arrays and tables without an error.
+/// truncate floating-point values and drop nulls, arrays and tables without an
+/// error.
 const TYPED_ARGUMENTS_CAPABILITY: &str = "mq_typed_arguments";
 
 /// Longest name, routing key or argument key AMQP can carry (a short string).
 const MAX_AMQP_NAME_BYTES: usize = 255;
 
 /// Checks that every queue or binding argument has an exact AMQP counterpart:
-/// strings, booleans, signed 64-bit integers, doubles, arrays and nested
-/// tables. Returns whether they need an agent with typed arguments.
+/// null (void), strings, booleans, signed 64-bit integers, doubles, arrays and
+/// nested tables. Returns whether they need an agent with typed arguments.
 pub fn validate_amqp_arguments<'a>(
     arguments: impl IntoIterator<Item = (&'a String, &'a serde_json::Value)>,
 ) -> Result<bool, String> {
@@ -113,7 +114,7 @@ pub fn validate_binding_arguments<'a>(
 fn validate_amqp_value(value: &serde_json::Value) -> Result<bool, String> {
     use serde_json::Value;
     match value {
-        Value::Null => Err("null is not supported; leave the argument out".to_string()),
+        Value::Null => Ok(true),
         Value::Bool(_) | Value::String(_) => Ok(false),
         Value::Number(number) if number.as_i64().is_some() => Ok(false),
         Value::Number(number) => {
@@ -152,7 +153,7 @@ impl RabbitMqAdmin {
     /// Refuses `typed` arguments when the installed agent would change them.
     fn check_agent_arguments(&self, typed: bool) -> Result<(), String> {
         if typed && !self.agent_capabilities.iter().any(|capability| capability == TYPED_ARGUMENTS_CAPABILITY) {
-            return Err("The installed RabbitMQ driver cannot write floating-point, array or table arguments. \
+            return Err("The installed RabbitMQ driver cannot write null, floating-point, array or table arguments. \
                  Update it in DBX Driver Manager. Nothing was changed."
                 .to_string());
         }
@@ -1768,7 +1769,7 @@ for line in sys.stdin:
             ..Default::default()
         };
         let simple = r#"{"s":"1","b":true,"i":9007199254740993}"#;
-        let typed = r#"{"f":1.5,"one":1.0,"a":[1,[0.25]],"t":{"n":{"x":false}}}"#;
+        let typed = r#"{"f":1.5,"one":1.0,"a":[1,[0.25]],"t":{"n":{"x":false}},"v":null}"#;
         for (capabilities, accepts_typed) in [("mq_connect", false), ("mq_connect,mq_typed_arguments", true)] {
             let (_directory, calls, admin) = recording_admin(capabilities).await;
             let recorded = || std::fs::read_to_string(&calls).unwrap();
@@ -1787,13 +1788,14 @@ for line in sys.stdin:
                 assert!(results.iter().all(Result::is_ok), "{results:?}");
                 let sent = recorded();
                 assert!(sent.contains(r#""one":1.0"#) && sent.contains(r#""a":[1,[0.25]]"#), "{sent}");
+                assert!(sent.contains(r#""v":null"#), "{sent}");
             } else {
                 assert!(results.iter().all(|result| result.as_ref().is_err_and(|error| error.contains("Update"))));
                 assert_eq!(recorded(), sent, "an older agent must not be asked to write them");
             }
 
             let before = recorded();
-            for bad in ["null", "9223372036854775808", "1e400", "[1,null]", r#"{"a":{"b":null}}"#] {
+            for bad in ["9223372036854775808", "1e400", "[1,1e400]", r#"{"a":{"b":1e400}}"#] {
                 let bad = format!(r#"{{"ok":1,"bad":{bad}}}"#);
                 let error = admin.create_queue(&topic, true, parse(&bad)).await.unwrap_err();
                 assert!(error.contains("argument 'bad'"), "{error}");

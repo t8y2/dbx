@@ -107,11 +107,22 @@ fn reject_path_segment(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The name of any broker object.
+/// The name of a queue, exchange or virtual host.
 fn required_name(field: &str, value: &str) -> Result<String, String> {
     within_amqp_limit(field, value)?;
+    path_name(field, value)
+}
+
+/// The name of an object that only the management API addresses, such as a
+/// policy or a client connection. AMQP does not limit its length.
+fn path_name(field: &str, value: &str) -> Result<String, String> {
     reject_path_segment(field, value)?;
     required(field, value)
+}
+
+/// Like [`optional_name`], for a name that is only compared with listed rows.
+fn filter(field: &str, value: &Option<String>) -> Result<Option<String>, String> {
+    value.as_deref().filter(|value| !value.is_empty()).map(|value| required(field, value)).transpose()
 }
 
 /// An omitted or empty name means "not given"; a blank one is a mistake.
@@ -350,7 +361,7 @@ pub struct RabbitMqListChannelsRequest {
 impl RabbitMqRequest for RabbitMqListChannelsRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let args = json!({ "connection": optional_name("connection", &self.connection)? });
+        let args = json!({ "connection": filter("connection", &self.connection)? });
         RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), args).limited(self.limit)
     }
 }
@@ -366,7 +377,7 @@ pub struct RabbitMqCreateQueueRequest {
     #[schemars(description = "Survive a broker restart (default true)", extend("type" = "boolean"))]
     pub durable: Option<bool>,
     #[schemars(
-        description = "Queue arguments, e.g. x-queue-type, x-dead-letter-exchange, x-message-ttl (a number). Strings, booleans, 64-bit integers, floats, arrays and objects keep their type; null is rejected",
+        description = "Queue arguments, e.g. x-queue-type, x-dead-letter-exchange, x-message-ttl (a number). Strings, booleans, 64-bit integers, floats, arrays, objects and null (AMQP void) keep their type",
         extend("type" = "object")
     )]
     pub arguments: Option<Map<String, Value>>,
@@ -503,7 +514,7 @@ impl RabbitMqRequest for RabbitMqSetPolicyRequest {
         required("pattern", &self.pattern)?;
         let apply_to = optional(&self.apply_to).unwrap_or("queues");
         let args = json!({
-            "name": required_name("name", &self.name)?,
+            "name": path_name("name", &self.name)?,
             "pattern": self.pattern,
             "definition": self.definition,
             "priority": self.priority.unwrap_or(0),
@@ -526,7 +537,7 @@ pub struct RabbitMqDeletePolicyRequest {
 impl RabbitMqRequest for RabbitMqDeletePolicyRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let args = json!({ "name": required_name("name", &self.name)? });
+        let args = json!({ "name": path_name("name", &self.name)? });
         Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
     }
 }
@@ -667,6 +678,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn names_outside_amqp_can_be_longer_than_a_short_string() {
+        let long = "n".repeat(300);
+        let policy = call::<RabbitMqDeletePolicyRequest>(json!({ "name": long })).unwrap();
+        assert_eq!(policy.args["name"], json!(long));
+        let channels = call::<RabbitMqListChannelsRequest>(json!({ "connection": long })).unwrap();
+        assert_eq!(channels.args["connection"], json!(long));
+        assert!(call::<RabbitMqDeletePolicyRequest>(json!({"name":".."})).is_err());
+    }
+
     #[cfg(feature = "mq-admin")]
     #[test]
     fn arguments_are_kept_exactly_or_rejected() {
@@ -678,12 +699,11 @@ mod tests {
             let request = format!(r#"{{"source":"e","destination":"q","arguments":{arguments}}}"#);
             serde_json::from_str::<RabbitMqBindingRequest>(&request).unwrap().call()
         };
-        let exact =
-            r#"{"s":"1","b":false,"i":9223372036854775807,"f":0.1,"one":1.0,"a":[1,[2.5]],"t":{"n":{"x":true}}}"#;
+        let exact = r#"{"s":"1","b":false,"i":9223372036854775807,"f":0.1,"one":1.0,"a":[1,[2.5]],"t":{"n":{"x":true}},"v":null}"#;
         for call in [queue(exact), binding(exact)] {
             assert_eq!(call.unwrap().args["arguments"].to_string(), exact);
         }
-        for bad in ["null", "9223372036854775808", "1e400", "[null]", r#"{"a":null}"#] {
+        for bad in ["9223372036854775808", "1e400", "[1e400]", r#"{"a":9223372036854775808}"#] {
             let bad = format!(r#"{{"bad":{bad}}}"#);
             assert!(queue(&bad).unwrap_err().contains("argument 'bad'"), "{bad}");
             assert!(binding(&bad).is_err(), "{bad}");

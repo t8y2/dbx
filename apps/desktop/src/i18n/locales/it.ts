@@ -2742,6 +2742,7 @@ export default withEnglishFallback({
       noResults: "Nessun risultato",
       inSelection: "Nella selezione",
     },
+    selectedCharacterCount: "Caratteri selezionati ({count})",
     noExecutableStatementAtCursor: "Non è presente alcuna istruzione eseguibile in corrispondenza del cursore.",
     executionPicker: {
       title: "Execution Target",

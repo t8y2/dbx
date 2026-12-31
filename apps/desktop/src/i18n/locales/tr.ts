@@ -2144,6 +2144,7 @@ export default withEnglishFallback({
       noResults: "Sonuç yok",
       inSelection: "Seçim içinde",
     },
+    selectedCharacterCount: "Seçili karakterler ({count})",
     noExecutableStatementAtCursor: "İmlecin bulunduğu yerde çalıştırılabilir bir ifade yok.",
     executionPicker: {
       title: "Yürütme Hedefi",

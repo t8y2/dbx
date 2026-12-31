@@ -678,6 +678,13 @@ pub struct SalesforceCurrentUser {
     pub org_name: String,
 }
 
+/// An open agent-backed connection that blocks updating its driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveAgentConnection {
+    pub connection_id: String,
+    pub name: String,
+}
+
 type OpenGaussPoolQuoteCache = Arc<RwLock<HashMap<String, (Arc<()>, String)>>>;
 
 pub struct AppState {
@@ -7821,10 +7828,12 @@ impl AppState {
         Ok(closed)
     }
 
-    pub async fn active_agent_connection_driver_connections(&self) -> HashMap<String, Vec<String>> {
+    /// An open pool backed by an agent driver: the blocking connection id and its
+    /// display name. The id lets the UI disconnect exactly the blocking connections.
+    pub async fn active_agent_connection_driver_connections(&self) -> HashMap<String, Vec<ActiveAgentConnection>> {
         let configs = self.configs.read().await;
         let connections = self.connection_pools_snapshot().await;
-        let mut connections_by_key: HashMap<String, Vec<String>> = HashMap::new();
+        let mut connections_by_key: HashMap<String, Vec<ActiveAgentConnection>> = HashMap::new();
 
         for (pool_key, pool) in connections.iter() {
             #[cfg(feature = "duckdb-sidecar")]
@@ -7833,7 +7842,10 @@ impl AppState {
                     let driver_key =
                         crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
                             .unwrap_or("duckdb");
-                    connections_by_key.entry(driver_key.to_string()).or_default().push(config.name.clone());
+                    connections_by_key
+                        .entry(driver_key.to_string())
+                        .or_default()
+                        .push(ActiveAgentConnection { connection_id: config.id.clone(), name: config.name.clone() });
                 }
                 continue;
             }
@@ -7847,13 +7859,18 @@ impl AppState {
                 &config.db_type,
                 config.driver_profile.as_deref(),
             ) {
-                connections_by_key.entry(agent_key.to_string()).or_default().push(config.name.clone());
+                connections_by_key
+                    .entry(agent_key.to_string())
+                    .or_default()
+                    .push(ActiveAgentConnection { connection_id: config.id.clone(), name: config.name.clone() });
             }
         }
 
         for names in connections_by_key.values_mut() {
-            names.sort();
-            names.dedup();
+            names.sort_by(|left, right| {
+                left.name.cmp(&right.name).then_with(|| left.connection_id.cmp(&right.connection_id))
+            });
+            names.dedup_by(|left, right| left.connection_id == right.connection_id);
         }
         connections_by_key
     }
@@ -7862,7 +7879,10 @@ impl AppState {
         self.active_agent_connection_driver_connections().await.into_keys().collect()
     }
 
-    pub async fn prepare_agent_driver_updates(&self, driver_keys: &[String]) -> HashMap<String, Vec<String>> {
+    pub async fn prepare_agent_driver_updates(
+        &self,
+        driver_keys: &[String],
+    ) -> HashMap<String, Vec<ActiveAgentConnection>> {
         let candidates = driver_keys.iter().cloned().collect::<HashSet<_>>();
         if candidates.is_empty() {
             return HashMap::new();
@@ -10601,8 +10621,9 @@ mod tests {
         sqlserver_legacy_agent_config, sqlserver_legacy_driver_error, sqlserver_uses_legacy_driver,
         ssh_local_port_config_error, task_client_session_id, transport_layers_through_last_ssh,
         upsert_connection_url_param, uses_bare_mysql_pool, uses_tcp_probe, validate_connection_url_params,
-        validate_h2_database_path, AppState, MysqlMode, PoolKind, TxnConnection, CLOUDFLARE_D1_LOCAL_PORT_ERROR,
-        GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE, PRESTOSQL_JDBC_DRIVER_CLASS,
+        validate_h2_database_path, ActiveAgentConnection, AppState, MysqlMode, PoolKind, TxnConnection,
+        CLOUDFLARE_D1_LOCAL_PORT_ERROR, GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE,
+        PRESTOSQL_JDBC_DRIVER_CLASS,
     };
     use crate::agent_connection::{
         agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver,
@@ -12259,7 +12280,14 @@ mod tests {
             state.active_agent_connection_driver_connections().await,
             std::collections::HashMap::from([(
                 "dameng".to_string(),
-                vec!["达梦报表".to_string(), "达梦生产".to_string()]
+                vec![
+                    ActiveAgentConnection {
+                        connection_id: "dameng-replica".to_string(), name: "达梦报表".to_string()
+                    },
+                    ActiveAgentConnection {
+                        connection_id: "dameng-conn".to_string(), name: "达梦生产".to_string()
+                    },
+                ]
             )])
         );
 
@@ -12306,7 +12334,15 @@ mod tests {
 
         let blockers = state.prepare_agent_driver_updates(&["dameng".to_string()]).await;
 
-        assert_eq!(blockers, std::collections::HashMap::from([("dameng".to_string(), vec!["达梦生产".to_string()])]));
+        assert_eq!(
+            blockers,
+            std::collections::HashMap::from([(
+                "dameng".to_string(),
+                vec![ActiveAgentConnection {
+                    connection_id: "dameng-conn".to_string(), name: "达梦生产".to_string()
+                }]
+            )])
+        );
         assert_eq!(state.agent_manager.active_daemon_keys().await, vec!["dameng".to_string()]);
 
         let _ = std::fs::remove_dir_all(dir);

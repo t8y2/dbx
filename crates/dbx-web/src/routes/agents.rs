@@ -41,6 +41,9 @@ pub struct JreRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AgentOperationRequest {
     pub operation_id: Option<String>,
+    /// Optional driver subset for batch upgrades: drivers blocked by open
+    /// connections are excluded by the caller and updated separately.
+    pub db_types: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +57,9 @@ pub struct AgentUpdateBlocker {
     pub db_type: String,
     pub label: String,
     pub connections: Vec<String>,
+    /// Connection ids matching `connections`, so the UI can disconnect exactly
+    /// the connections that block the update after the user confirms.
+    pub connection_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -192,8 +198,15 @@ pub async fn upgrade_all_agents(
             .await
             .map_err(AppError::from)?;
         let agents = build_agent_list(&state.app.agent_manager, Some(&registry));
-        let updatable: Vec<String> =
-            agents.iter().filter(|agent| agent.update_available).map(|agent| agent.db_type.clone()).collect();
+        let requested: Option<std::collections::HashSet<&str>> =
+            req.db_types.as_ref().map(|types| types.iter().map(String::as_str).collect());
+        let updatable: Vec<String> = agents
+            .iter()
+            .filter(|agent| {
+                agent.update_available && requested.as_ref().map_or(true, |set| set.contains(agent.db_type.as_str()))
+            })
+            .map(|agent| agent.db_type.clone())
+            .collect();
         ensure_no_agent_update_blockers(&state.app, &updatable).await.map_err(AppError::from)?;
         let tx = progress_sender(&state, "global").await;
         let result = upgrade_all_agent_drivers_claimed(
@@ -201,6 +214,7 @@ pub async fn upgrade_all_agents(
             |event| send_progress_event(&tx, event.with_operation_id(&operation_id)),
             &cancellation,
             &operation_id,
+            req.db_types.as_deref(),
         )
         .await
         .map_err(AppError::from)?;
@@ -467,7 +481,7 @@ async fn agent_update_blockers(state: &dbx_core::connection::AppState, db_types:
 }
 
 fn update_blockers_from_connections(
-    active_connections: std::collections::HashMap<String, Vec<String>>,
+    active_connections: std::collections::HashMap<String, Vec<dbx_core::connection::ActiveAgentConnection>>,
     db_types: &[String],
 ) -> Vec<AgentUpdateBlocker> {
     let candidate_keys: std::collections::HashSet<&str> = db_types.iter().map(String::as_str).collect();
@@ -480,7 +494,8 @@ fn update_blockers_from_connections(
         .map(|(db_type, connections)| AgentUpdateBlocker {
             label: dbx_core::agent_catalog::label_for_key(&db_type).unwrap_or(&db_type).to_string(),
             db_type,
-            connections,
+            connection_ids: connections.iter().map(|connection| connection.connection_id.clone()).collect(),
+            connections: connections.into_iter().map(|connection| connection.name).collect(),
         })
         .collect::<Vec<_>>();
     blockers.sort_by(|left, right| left.label.cmp(&right.label));
@@ -521,8 +536,20 @@ mod tests {
     #[test]
     fn update_blockers_include_active_duckdb_connections() {
         let active_connections = std::collections::HashMap::from([
-            ("duckdb".to_string(), vec!["本地分析".to_string()]),
-            ("oracle".to_string(), vec!["生产 Oracle".to_string()]),
+            (
+                "duckdb".to_string(),
+                vec![dbx_core::connection::ActiveAgentConnection {
+                    connection_id: "conn-local".to_string(),
+                    name: "本地分析".to_string(),
+                }],
+            ),
+            (
+                "oracle".to_string(),
+                vec![dbx_core::connection::ActiveAgentConnection {
+                    connection_id: "conn-oracle".to_string(),
+                    name: "生产 Oracle".to_string(),
+                }],
+            ),
         ]);
         let blockers = update_blockers_from_connections(active_connections, &["duckdb".to_string()]);
 
@@ -530,6 +557,7 @@ mod tests {
         assert_eq!(blockers[0].db_type, "duckdb");
         assert_eq!(blockers[0].label, "DuckDB");
         assert_eq!(blockers[0].connections, vec!["本地分析"]);
+        assert_eq!(blockers[0].connection_ids, vec!["conn-local"]);
     }
 
     #[test]

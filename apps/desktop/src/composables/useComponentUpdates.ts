@@ -10,6 +10,7 @@ import type { AgentDriverInfo, AgentUpdateBlocker, McpServerStatus } from "@/lib
 import type { JdbcPluginStatus } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { isDriverInstallProgressForOperation, updatePerDriverProgress, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
+import { partitionDriverUpdateTargets, selectBlockedRetryTargets } from "@/lib/updates/driverUpdateBlocker";
 
 export type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
 
@@ -28,6 +29,11 @@ export interface ComponentUpdateResult {
 
 interface ComponentUpdateRefreshOptions {
   force?: boolean;
+}
+
+export interface ComponentUpdateInstallOptions {
+  /** Narrows the drivers update to the given keys (blocker recovery: only retry what was blocked). */
+  driverTargets?: string[];
 }
 
 function emptyResult(): ComponentUpdateResult {
@@ -136,22 +142,27 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     return startRefresh();
   }
 
-  async function updateDrivers(result: ComponentUpdateResult) {
+  async function updateDrivers(result: ComponentUpdateResult, options?: ComponentUpdateInstallOptions) {
     const updatable = driverUpdates.value.map((driver) => driver.db_type);
     if (!updatable.length) return;
+    // 阻断恢复只重试本次被占用而跳过的驱动：刷新后新出现的更新或失败驱动不在确认范围内。
+    const scoped = options?.driverTargets ? selectBlockedRetryTargets(options.driverTargets, updatable) : updatable;
+    if (!scoped.length) return;
     if (isUpdatePreviewMockEnabled()) {
-      result.drivers += updatable.length;
+      result.drivers += scoped.length;
       return;
     }
-    const blockers = await api.checkAgentUpdateBlockers(updatable);
+    const blockers = await api.checkAgentUpdateBlockers(scoped);
     if (blockers.length) {
       result.skippedDrivers = blockers.length;
       result.blockedDrivers = blockers;
-      return;
     }
+    // 被占用的驱动不能拖住同批次的其它驱动：只把确实被阻断的留给阻断提示处理。
+    const { targets } = partitionDriverUpdateTargets(scoped, blockers);
+    if (!targets.length) return;
     const operationId = uuid();
     driverBatchCompleted.value = 0;
-    driverBatchTotal.value = updatable.length;
+    driverBatchTotal.value = targets.length;
     driverProgressMap.value = {};
 
     let unlisten: (() => void) | null = null;
@@ -170,7 +181,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
           driverProgressMap.value = { ...driverProgressMap.value };
         });
       }
-      const upgraded = await api.upgradeAllAgents(operationId);
+      const upgraded = await api.upgradeAllAgents(operationId, targets);
       result.drivers += upgraded.upgraded;
       if (upgraded.failed.length) result.failed.push(...upgraded.failed.map((item) => `${item.db_type}: ${item.error}`));
     } finally {
@@ -245,10 +256,10 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     return category === "jdbc" ? "JDBC" : category === "mcp" ? "MCP" : category;
   }
 
-  async function runCategory(category: ComponentUpdateCategory, result: ComponentUpdateResult) {
+  async function runCategory(category: ComponentUpdateCategory, result: ComponentUpdateResult, installOptions?: ComponentUpdateInstallOptions) {
     updatingCategory.value = category;
     try {
-      if (category === "drivers") await updateDrivers(result);
+      if (category === "drivers") await updateDrivers(result, installOptions);
       else if (category === "jdbc") await updateJdbc(result);
       else if (category === "mcp") await updateMcp(result);
       else await updatePlugins(result);
@@ -259,7 +270,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     }
   }
 
-  async function runUpdateOperation(categories: ComponentUpdateCategory[]): Promise<ComponentUpdateResult> {
+  async function runUpdateOperation(categories: ComponentUpdateCategory[], installOptions?: ComponentUpdateInstallOptions): Promise<ComponentUpdateResult> {
     const result = emptyResult();
     if (!options.isDesktop) return result;
     if (activeUpdatePromise) return activeUpdatePromise;
@@ -274,7 +285,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
       if (initialCheckError) result.failed.push(initialCheckError);
       const target = mcpStatus.value?.installation_source === "native" ? windowsMcpTarget(mcpStatus.value) : undefined;
       if (categories.includes("mcp")) mcpInstallError.value = "";
-      for (const category of categories) await runCategory(category, result);
+      for (const category of categories) await runCategory(category, result, installOptions);
       await refresh({ force: Boolean(target && result.mcp) });
       if (target && result.mcp && !verifiedNativeTarget(mcpStatus.value, target)) {
         result.mcp = false;
@@ -297,12 +308,12 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     }
   }
 
-  function installCategory(category: ComponentUpdateCategory): Promise<ComponentUpdateResult> {
-    return runUpdateOperation([category]);
+  function installCategory(category: ComponentUpdateCategory, installOptions?: ComponentUpdateInstallOptions): Promise<ComponentUpdateResult> {
+    return runUpdateOperation([category], installOptions);
   }
 
-  function installCategories(categories: ComponentUpdateCategory[]): Promise<ComponentUpdateResult> {
-    return runUpdateOperation([...new Set(categories)]);
+  function installCategories(categories: ComponentUpdateCategory[], installOptions?: ComponentUpdateInstallOptions): Promise<ComponentUpdateResult> {
+    return runUpdateOperation([...new Set(categories)], installOptions);
   }
 
   function autoUpdateEnabledComponents(): Promise<ComponentUpdateResult> {

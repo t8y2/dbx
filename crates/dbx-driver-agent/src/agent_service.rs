@@ -932,7 +932,7 @@ pub async fn upgrade_all_agent_drivers_from(
     progress: impl Fn(AgentProgressEvent),
 ) -> Result<UpgradeAllAgentDriversResult, String> {
     let registry = fetch_registry_from(source).await?;
-    upgrade_all_agent_drivers_with_registry(am, &registry, source, &progress, None, None).await
+    upgrade_all_agent_drivers_with_registry(am, &registry, source, &progress, None, None, None).await
 }
 
 /// Like `upgrade_all_agent_drivers`, but using a command-scoped batch
@@ -945,17 +945,29 @@ pub async fn upgrade_all_agent_drivers_claimed(
     progress: impl Fn(AgentProgressEvent),
     batch_cancellation: &Arc<AgentInstallCancellation>,
     operation_id: &str,
+    db_types: Option<&[String]>,
 ) -> Result<UpgradeAllAgentDriversResult, String> {
-    upgrade_all_agent_drivers_from_claimed(am, DownloadSource::Official, progress, batch_cancellation, operation_id)
-        .await
+    upgrade_all_agent_drivers_from_claimed(
+        am,
+        DownloadSource::Official,
+        progress,
+        batch_cancellation,
+        operation_id,
+        db_types,
+    )
+    .await
 }
 
+/// `db_types` optionally narrows the batch to the given drivers; drivers that
+/// are blocked by open connections are excluded by the caller so they do not
+/// hold back the rest of the batch.
 pub async fn upgrade_all_agent_drivers_from_claimed(
     am: &AgentManager,
     source: DownloadSource,
     progress: impl Fn(AgentProgressEvent),
     batch_cancellation: &Arc<AgentInstallCancellation>,
     operation_id: &str,
+    db_types: Option<&[String]>,
 ) -> Result<UpgradeAllAgentDriversResult, String> {
     let registry = fetch_registry_from_claimed(source, &[batch_cancellation.as_ref()]).await?;
     upgrade_all_agent_drivers_with_registry(
@@ -965,6 +977,7 @@ pub async fn upgrade_all_agent_drivers_from_claimed(
         &progress,
         Some(batch_cancellation),
         Some(operation_id),
+        db_types,
     )
     .await
 }
@@ -976,10 +989,18 @@ async fn upgrade_all_agent_drivers_with_registry(
     progress: &impl Fn(AgentProgressEvent),
     batch_cancellation: Option<&Arc<AgentInstallCancellation>>,
     operation_id: Option<&str>,
+    db_types: Option<&[String]>,
 ) -> Result<UpgradeAllAgentDriversResult, String> {
     let agents = build_agent_list(am, Some(registry));
-    let updatable: Vec<String> =
-        agents.iter().filter(|agent| agent.update_available).map(|agent| agent.db_type.clone()).collect();
+    let requested: Option<std::collections::HashSet<&str>> =
+        db_types.map(|types| types.iter().map(String::as_str).collect());
+    let updatable: Vec<String> = agents
+        .iter()
+        .filter(|agent| {
+            agent.update_available && requested.as_ref().map_or(true, |set| set.contains(agent.db_type.as_str()))
+        })
+        .map(|agent| agent.db_type.clone())
+        .collect();
     let total = updatable.len() as u32;
 
     // Use the command-scoped batch token when one was registered before the
@@ -5714,6 +5735,7 @@ mod agent_registry_install_tests {
             &progress,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5726,6 +5748,111 @@ mod agent_registry_install_tests {
         assert_eq!(state.installed_drivers["dameng"].version, "2.0.0");
         assert_eq!(state.installed_drivers["kingbase"].version, "1.0.0");
         assert_eq!(events.lock().unwrap().iter().filter(|event| event.step == "done").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn batch_upgrade_can_target_selected_drivers() {
+        let manager = test_manager("batch-upgrade-selected");
+        let oracle_url = "https://example.com/dbx-agent-oracle";
+        let dameng_url = "https://example.com/dbx-agent-dameng";
+        let oracle_bytes = b"oracle-native-agent";
+        let dameng_bytes = b"dameng-native-agent";
+
+        let mut registry =
+            registry_with_native_and_legacy_jar("oracle", "2.0.0", oracle_url, oracle_bytes.len() as u64);
+        registry.drivers.extend(
+            registry_with_native_and_legacy_jar("dameng", "2.0.0", dameng_url, dameng_bytes.len() as u64).drivers,
+        );
+
+        let mut state = manager.load_state();
+        state.java_runtime = JavaRuntimeConfig { mode: JavaRuntimeMode::System, custom_java_path: None };
+        for db_type in ["oracle", "dameng"] {
+            state.installed_drivers.insert(
+                db_type.to_string(),
+                InstalledDriver {
+                    version: "1.0.0".to_string(),
+                    installed_at: "2026-01-01T00:00:00Z".to_string(),
+                    jre: DEFAULT_JRE_KEY.to_string(),
+                },
+            );
+        }
+        manager.save_state(&state).unwrap();
+
+        write_cached_driver_download(
+            &manager,
+            "oracle",
+            "2.0.0",
+            oracle_url,
+            &manager.driver_native_path("oracle"),
+            oracle_bytes,
+        );
+        write_cached_driver_download(
+            &manager,
+            "dameng",
+            "2.0.0",
+            dameng_url,
+            &manager.driver_native_path("dameng"),
+            dameng_bytes,
+        );
+
+        let result = upgrade_all_agent_drivers_with_registry(
+            &manager,
+            &registry,
+            DownloadSource::Official,
+            &|_| {},
+            None,
+            None,
+            Some(&["oracle".to_string()]),
+        )
+        .await
+        .unwrap();
+
+        // A blocked driver is excluded from the batch, so it must not be
+        // installed while its connection still owns the runtime.
+        assert_eq!(result.upgraded, 1);
+        assert!(result.failed.is_empty());
+        let state = manager.load_state();
+        assert_eq!(state.installed_drivers["oracle"].version, "2.0.0");
+        assert_eq!(state.installed_drivers["dameng"].version, "1.0.0");
+    }
+
+    #[tokio::test]
+    async fn batch_upgrade_filter_excludes_unknown_and_empty_targets() {
+        let manager = test_manager("batch-upgrade-filter-empty");
+        let oracle_url = "https://example.com/dbx-agent-oracle";
+        let oracle_bytes = b"oracle-native-agent";
+        let registry = registry_with_native_and_legacy_jar("oracle", "2.0.0", oracle_url, oracle_bytes.len() as u64);
+
+        let mut state = manager.load_state();
+        state.java_runtime = JavaRuntimeConfig { mode: JavaRuntimeMode::System, custom_java_path: None };
+        state.installed_drivers.insert(
+            "oracle".to_string(),
+            InstalledDriver {
+                version: "1.0.0".to_string(),
+                installed_at: "2026-01-01T00:00:00Z".to_string(),
+                jre: DEFAULT_JRE_KEY.to_string(),
+            },
+        );
+        manager.save_state(&state).unwrap();
+
+        // An empty or unknown target list matches nothing, so an already cancelled
+        // batch is never restarted by a blocked-driver retry.
+        for filter in [vec![], vec!["unknown".to_string()]] {
+            let result = upgrade_all_agent_drivers_with_registry(
+                &manager,
+                &registry,
+                DownloadSource::Official,
+                &|_| {},
+                None,
+                None,
+                Some(&filter),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.upgraded, 0);
+            assert!(result.failed.is_empty());
+        }
+        assert_eq!(manager.load_state().installed_drivers["oracle"].version, "1.0.0");
     }
 
     #[tokio::test]
@@ -5796,6 +5923,7 @@ mod agent_registry_install_tests {
                 },
                 Some(&batch_token_task),
                 Some(operation_id),
+                None,
             )
             .await
         });

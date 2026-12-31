@@ -179,10 +179,11 @@ export async function installAgent(dbType: string, operationId?: string) {
   const { useSettingsStore } = await import("@/stores/settingsStore");
   return backend.installAgent(dbType, useSettingsStore().editorSettings.updateDownloadSource, operationId);
 }
-export async function upgradeAllAgents(operationId?: string) {
+export async function upgradeAllAgents(operationId?: string, dbTypes?: string[]) {
   const backend = await getBackend();
   const { useSettingsStore } = await import("@/stores/settingsStore");
-  return backend.upgradeAllAgents(useSettingsStore().editorSettings.updateDownloadSource, operationId);
+  const source = useSettingsStore().editorSettings.updateDownloadSource;
+  return dbTypes ? backend.upgradeAllAgents(source, operationId, dbTypes) : backend.upgradeAllAgents(source, operationId);
 }
 export const cancelAgentInstall = forward("cancelAgentInstall");
 export const cancelAgentUpgradeAll = forward("cancelAgentUpgradeAll");

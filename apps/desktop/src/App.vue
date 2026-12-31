@@ -50,6 +50,7 @@ import { canDownloadAndInstallUpdate, useAppUpdater } from "@/composables/useApp
 import { useMcpUpdateBadge } from "@/composables/useMcpUpdateBadge";
 import { useComponentUpdates, type ComponentUpdateCategory } from "@/composables/useComponentUpdates";
 import type { PluginUpdateBlock } from "@/composables/useComponentUpdates";
+import { useDriverUpdateBlockerRecovery } from "@/composables/useDriverUpdateBlockerRecovery";
 import { COMPONENT_UPDATES_CHANGED_EVENT, notifyComponentDriverUpdatesChanged, notifyComponentPluginsUpdated, notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { driverStoreUpdateBadgeCount, showMcpUpdateBadge, showToolbarUpdateAction } from "@/lib/updates/updateBadges";
 import {
@@ -295,6 +296,7 @@ const PluginBottomDock = defineAsyncComponent(() => import("@/components/plugins
 const EditorSettingsPage = defineAsyncComponent(() => import("@/components/editor/EditorSettingsDialog.vue"));
 const TableCopyProgressDialog = defineAsyncComponent(() => import("@/components/objects/TableCopyProgressDialog.vue"));
 const UpdateDialog = defineAsyncComponent(() => import("@/components/layout/UpdateDialog.vue"));
+const DriverUpdateBlockerDialog = defineAsyncComponent(() => import("@/components/config/DriverUpdateBlockerDialog.vue"));
 const CloseActionPromptDialog = defineAsyncComponent(() => import("@/components/layout/CloseActionPromptDialog.vue"));
 const AiRunsClosePromptDialog = defineAsyncComponent(() => import("@/components/layout/AiRunsClosePromptDialog.vue"));
 const BackgroundTasksClosePromptDialog = defineAsyncComponent(() => import("@/components/layout/BackgroundTasksClosePromptDialog.vue"));
@@ -439,6 +441,7 @@ const { openSqlFile } = useSqlFilePicker();
 
 const isDesktop = isTauriRuntime();
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
+const { open: driverUpdateBlockerOpen, blockers: driverUpdateBlockers, disconnecting: driverUpdateBlockerBusy, prompt: promptDriverUpdateBlocker, cancel: cancelDriverUpdateBlocker, confirm: confirmDriverUpdateBlocker } = useDriverUpdateBlockerRecovery();
 const windowContext = resolveWindowContext();
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
 const detachedContextTabId = windowContext.kind === "detached-tab" ? windowContext.tabId : undefined;
@@ -1978,7 +1981,7 @@ function pluginUpdateBlockMessage(block: PluginUpdateBlock): string {
   return `${block.pluginName}: ${t(key)}`;
 }
 
-function reportComponentUpdateResult(result: Awaited<ReturnType<typeof componentUpdates.installCategory>>) {
+function reportComponentUpdateResult(result: Awaited<ReturnType<typeof componentUpdates.installCategory>>, options: { retryBlockedDrivers?: () => Promise<void> } = {}) {
   const updatedComponents = [result.drivers > 0 ? t("settings.updateDrivers") : "", result.jdbc ? t("settings.updateJdbc") : "", result.mcp ? t("settings.updateMcp") : "", result.plugins > 0 ? t("settings.updatePlugins") : ""].filter(Boolean);
   // Only a clean refresh is authoritative; a failed registry check must not clear stale toolbar state.
   if (result.failed.length === 0) syncToolbarComponentUpdateState();
@@ -1986,7 +1989,10 @@ function reportComponentUpdateResult(result: Awaited<ReturnType<typeof component
   if (result.drivers > 0 || result.jdbc) notifyComponentDriverUpdatesChanged();
   if (updatedComponents.length) toast(t("updates.componentsAutoUpdated", { components: updatedComponents.join(t("updates.componentListSeparator")) }));
   if (result.blockedDrivers.length) {
-    toast(t("driverStore.driverUpdateBlocked", { labels: updateBlockerLabels(result.blockedDrivers).join(", ") }), 8000);
+    // 交互式更新（更新中心单类/全部更新）用阻断弹窗给出断开确认与原地重试；
+    // 自动更新/重启后续跑没有交互上下文，保留 toast 提示。
+    if (options.retryBlockedDrivers) promptDriverUpdateBlocker(result.blockedDrivers, options.retryBlockedDrivers);
+    else toast(t("driverStore.driverUpdateBlocked", { labels: updateBlockerLabels(result.blockedDrivers).join(", ") }), 8000);
   } else if (result.skippedDrivers > 0) toast(t("updates.componentsAutoUpdateSkipped"), 6000);
   const otherFailureCount = result.failed.length - result.blockedPlugins.length;
   const failureMessages = [result.blockedPlugins.map(pluginUpdateBlockMessage).join("\n"), otherFailureCount > 0 ? t("updates.componentsAutoUpdateFailed", { count: otherFailureCount }) : ""].filter(Boolean);
@@ -2029,8 +2035,20 @@ async function restartAppWithComponentUpdates() {
   await restartApp();
 }
 
-function installComponentUpdates(category: ComponentUpdateCategory) {
-  return componentUpdates.installCategory(category).then(reportComponentUpdateResult);
+async function installComponentUpdates(category: ComponentUpdateCategory, options?: { driverTargets?: string[] }) {
+  const result = await componentUpdates.installCategory(category, options);
+  // 阻断恢复只重试本次被阻断的驱动 key，刷新后新增或失败的更新不在确认范围内。
+  const retryTargets = result.blockedDrivers.map((blocker) => blocker.db_type);
+  reportComponentUpdateResult(result, {
+    retryBlockedDrivers: category === "drivers" && retryTargets.length ? () => installComponentUpdates("drivers", { driverTargets: retryTargets }) : undefined,
+  });
+}
+
+async function installAllComponentUpdates(categories: ComponentUpdateCategory[]) {
+  const result = await componentUpdates.installCategories(categories);
+  // 驱动被占用时只重试驱动（且只重试被阻断的驱动），不重新执行已取消或失败的其他组件类别。
+  const retryTargets = result.blockedDrivers.map((blocker) => blocker.db_type);
+  reportComponentUpdateResult(result, { retryBlockedDrivers: categories.includes("drivers") && retryTargets.length ? () => installComponentUpdates("drivers", { driverTargets: retryTargets }) : undefined });
 }
 
 function availableComponentUpdateCategories(): ComponentUpdateCategory[] {
@@ -2069,7 +2087,7 @@ async function updateAllAvailable() {
     });
     if (action === "none") return;
     if (action === "update-components") {
-      reportComponentUpdateResult(await componentUpdates.installCategories(categories));
+      await installAllComponentUpdates(categories);
       return;
     }
     if (action === "install-app") return continueAppUpdateWithComponents(categories);
@@ -6957,6 +6975,17 @@ onUnmounted(() => {
           @restore-ignored-version="restoreIgnoredVersion"
           @install-component-updates="installComponentUpdates"
           @update-all="updateAllAvailable"
+        />
+        <DriverUpdateBlockerDialog
+          :open="driverUpdateBlockerOpen"
+          :blockers="driverUpdateBlockers"
+          :busy="driverUpdateBlockerBusy"
+          @update:open="
+            (value) => {
+              if (!value) cancelDriverUpdateBlocker();
+            }
+          "
+          @confirm="confirmDriverUpdateBlocker"
         />
         <ExternalSqlFileChangeDialog :prompt="externalSqlFilePrompt" @decide="externalSqlFileChanges.resolvePrompt" />
         <CloseActionPromptDialog v-if="isDesktop && showCloseActionPrompt" :open="showCloseActionPrompt" @update:open="handleCloseActionPromptOpenChange" @quit="chooseQuit" @minimize="chooseMinimize" />

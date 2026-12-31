@@ -12,7 +12,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DriverInstallProgressCircle from "@/components/config/DriverInstallProgressCircle.vue";
 import DriverStoreAgentRow from "@/components/config/DriverStoreAgentRow.vue";
 import AgentOfflineExportDialog from "@/components/config/AgentOfflineExportDialog.vue";
+import DriverUpdateBlockerDialog from "@/components/config/DriverUpdateBlockerDialog.vue";
 import { useToast } from "@/composables/useToast";
+import { useDriverUpdateBlockerRecovery } from "@/composables/useDriverUpdateBlockerRecovery";
+import { partitionDriverUpdateTargets, selectBlockedRetryTargets, shouldPromptBlockedDriversAfterBatch } from "@/lib/updates/driverUpdateBlocker";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { uuid } from "@/lib/common/utils";
@@ -47,6 +50,7 @@ import { updateBlockerLabels } from "@/lib/updates/componentUpdateOrchestration"
 
 const { t } = useI18n();
 const { toast } = useToast();
+const { open: driverUpdateBlockerOpen, blockers: driverUpdateBlockers, disconnecting: driverUpdateBlockerBusy, prompt: promptDriverUpdateBlocker, cancel: cancelDriverUpdateBlocker, confirm: confirmDriverUpdateBlocker } = useDriverUpdateBlockerRecovery();
 const isWeb = !isTauriRuntime();
 
 // Backend errors arrive as plain strings, so translate them before they are
@@ -232,6 +236,11 @@ const DRIVER_RUNTIME_POLL_MS = 5000;
 const OFFLINE_DRIVER_DOWNLOAD_URL = "https://dbxio.com/cn/drivers";
 
 let unlisten: (() => void) | null = null;
+// Tracks an explicit "cancel whole batch" click for the current upgrade batch:
+// the backend's cancelled count alone cannot tell a batch cancel apart from
+// cancelling a single driver row, and single-row cancels must not drop the
+// blocker recovery prompt of the other blocked drivers.
+let batchCancelRequested = false;
 const lastAgentProgressPercent: Record<string, number> = {};
 const lastJdbcPluginProgressPercent = ref<number | null>(null);
 
@@ -505,7 +514,7 @@ async function runDriverInstall(dbType: string) {
     }
     const blockers = await api.checkAgentUpdateBlockers([dbType]);
     if (blockers.length > 0) {
-      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
+      promptDriverUpdateBlocker(blockers, () => installDriver(dbType));
       return;
     }
     const operationId = uuid();
@@ -540,6 +549,49 @@ async function runQueuedDriverInstalls() {
   await runQueuedDriverInstalls();
 }
 
+function resetUpgradeAllState() {
+  preparingUpgradeAll.value = false;
+  upgradingAll.value = false;
+  activeAgentOperationId.value = null;
+  upgradingCompletedCount.value = 0;
+  upgradingTotal.value = 0;
+  batchCancelRequested = false;
+  resetAgentInstallProgress();
+}
+
+function handleUpgradeAllError(e: any) {
+  if (isDriverInstallCanceledError(e)) {
+    toast(t("driverStore.upgradeAllCancelled", { count: 0 }));
+    return;
+  }
+  toast(t("driverStore.upgradeAllFailed", { error: backendError(e) }));
+}
+
+/** Runs one batch and reports its outcome; returns the cancelled count and whether the user cancelled the whole batch. */
+async function runUpgradeBatch(targets: string[]): Promise<{ cancelled: number; batchCancelled: boolean }> {
+  // Do not expose Cancel until the backend operation has registered its token.
+  // Otherwise a cancel during this client-side blocker check is silently lost.
+  batchCancelRequested = false;
+  upgradingAll.value = true;
+  activeAgentOperationId.value = uuid();
+  upgradingCompletedCount.value = 0;
+  upgradingTotal.value = targets.length;
+  queuedDriverInstalls.value = [];
+  resetAgentInstallProgress();
+  const result = await api.upgradeAllAgents(activeAgentOperationId.value, targets);
+  notifyComponentUpdatesChanged();
+  await refreshAgents();
+  if (result.cancelled > 0 && result.failed.length === 0) {
+    toast(t("driverStore.upgradeAllCancelled", { count: result.cancelled }));
+  } else if (result.failed.length > 0) {
+    const failedLabels = result.failed.map((item) => drivers.value.find((driver) => driver.db_type === item.db_type)?.label ?? item.db_type).join(", ");
+    toast(t("driverStore.upgradeAllPartial", { count: result.upgraded, failed: failedLabels }));
+  } else {
+    toast(t("driverStore.upgradeAllSuccess", { count: result.upgraded }));
+  }
+  return { cancelled: result.cancelled, batchCancelled: batchCancelRequested };
+}
+
 async function upgradeAll() {
   if (agentPackageBusy.value || preparingUpgradeAll.value || upgradingAll.value) return;
   if (!upgradeAllMatchesFullUpdateSet(builtinDriverRows.value, driverStatusFilter.value)) return;
@@ -548,44 +600,41 @@ async function upgradeAll() {
     const updatableDbTypes = upgradeAllDriverTypes(builtinDriverRows.value, driverStatusFilter.value);
     if (updatableDbTypes.length === 0) return;
     const blockers = await api.checkAgentUpdateBlockers(updatableDbTypes);
-    if (blockers.length > 0) {
-      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
+    const { targets, blocked } = partitionDriverUpdateTargets(updatableDbTypes, blockers);
+    if (blockers.length > 0 && targets.length === 0) {
+      promptDriverUpdateBlocker(blockers, () => retryBlockedUpgrade(blocked));
       return;
     }
-    // Do not expose Cancel until the backend operation has registered its token.
-    // Otherwise a cancel during this client-side blocker check is silently lost.
-    upgradingAll.value = true;
-    activeAgentOperationId.value = uuid();
-    upgradingCompletedCount.value = 0;
-    upgradingTotal.value = updatableDbTypes.length;
-    queuedDriverInstalls.value = [];
-    resetAgentInstallProgress();
-    const result = await api.upgradeAllAgents(activeAgentOperationId.value);
-    notifyComponentUpdatesChanged();
-    await refreshAgents();
-    if (result.cancelled > 0 && result.failed.length === 0) {
-      toast(t("driverStore.upgradeAllCancelled", { count: result.cancelled }));
-      return;
-    }
-    if (result.failed.length > 0) {
-      const failedLabels = result.failed.map((item) => drivers.value.find((driver) => driver.db_type === item.db_type)?.label ?? item.db_type).join(", ");
-      toast(t("driverStore.upgradeAllPartial", { count: result.upgraded, failed: failedLabels }));
-    } else {
-      toast(t("driverStore.upgradeAllSuccess", { count: result.upgraded }));
-    }
+    const { batchCancelled } = await runUpgradeBatch(targets);
+    // 被占用的驱动无法随批次更新：其余驱动更新完成后提示用户确认断开；
+    // 用户取消整个批次时不再提示，避免重新启动已经取消的任务（取消单个驱动不丢阻断提示）。
+    if (shouldPromptBlockedDriversAfterBatch(blockers.length, batchCancelled)) promptDriverUpdateBlocker(blockers, () => retryBlockedUpgrade(blocked));
   } catch (e: any) {
-    if (isDriverInstallCanceledError(e)) {
-      toast(t("driverStore.upgradeAllCancelled", { count: 0 }));
+    handleUpgradeAllError(e);
+  } finally {
+    resetUpgradeAllState();
+  }
+}
+
+/** Retries only the drivers that were blocked; cancelled drivers or new updates are never re-run. */
+async function retryBlockedUpgrade(blockedDbTypes: string[]) {
+  if (agentPackageBusy.value || preparingUpgradeAll.value || upgradingAll.value) return;
+  const pendingTargets = selectBlockedRetryTargets(blockedDbTypes, upgradeAllDriverTypes(builtinDriverRows.value, driverStatusFilter.value));
+  if (!pendingTargets.length) return;
+  preparingUpgradeAll.value = true;
+  try {
+    const blockers = await api.checkAgentUpdateBlockers(pendingTargets);
+    const { targets, blocked } = partitionDriverUpdateTargets(pendingTargets, blockers);
+    if (blockers.length > 0 && targets.length === 0) {
+      promptDriverUpdateBlocker(blockers, () => retryBlockedUpgrade(blocked));
       return;
     }
-    toast(t("driverStore.upgradeAllFailed", { error: backendError(e) }));
+    const { batchCancelled } = await runUpgradeBatch(targets);
+    if (shouldPromptBlockedDriversAfterBatch(blockers.length, batchCancelled)) promptDriverUpdateBlocker(blockers, () => retryBlockedUpgrade(blocked));
+  } catch (e: any) {
+    handleUpgradeAllError(e);
   } finally {
-    preparingUpgradeAll.value = false;
-    upgradingAll.value = false;
-    activeAgentOperationId.value = null;
-    upgradingCompletedCount.value = 0;
-    upgradingTotal.value = 0;
-    resetAgentInstallProgress();
+    resetUpgradeAllState();
   }
 }
 
@@ -601,6 +650,7 @@ async function cancelDriverInstall(dbType: string) {
 
 /** Abort the whole batch upgrade: in-flight downloads stop, queued ones never start. */
 async function cancelUpgradeAll() {
+  if (upgradingAll.value) batchCancelRequested = true;
   try {
     await api.cancelAgentUpgradeAll(activeAgentOperationId.value ?? undefined);
   } catch {
@@ -2057,6 +2107,17 @@ watch(driverStoreTab, (tab) => {
       </div>
     </div>
     <AgentOfflineExportDialog v-model:open="offlineExportDialogOpen" :preview="offlineExportPreview" :loading="offlineExportLoading" :exporting="offlineExporting" :error="offlineExportError" @confirm="exportOfflinePackage" />
+    <DriverUpdateBlockerDialog
+      :open="driverUpdateBlockerOpen"
+      :blockers="driverUpdateBlockers"
+      :busy="driverUpdateBlockerBusy"
+      @update:open="
+        (value) => {
+          if (!value) cancelDriverUpdateBlocker();
+        }
+      "
+      @confirm="confirmDriverUpdateBlocker"
+    />
   </div>
 </template>
 

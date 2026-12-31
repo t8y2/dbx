@@ -334,6 +334,8 @@ export interface AgentUpdateBlocker {
   db_type: string;
   label: string;
   connections: string[];
+  /** Connection ids aligned with `connections`, used to disconnect exactly the blocking connections. */
+  connection_ids?: string[];
 }
 
 export type AgentOfflineArtifactKind = "jar" | "native";
@@ -3859,8 +3861,8 @@ export async function installAgent(dbType: string, source?: UpdateDownloadSource
   return invoke("install_agent", { dbType, source, operationId });
 }
 
-export async function upgradeAllAgents(source?: UpdateDownloadSource, operationId?: string): Promise<UpgradeAllAgentDriversResult> {
-  return invoke("upgrade_all_agents", { source, operationId });
+export async function upgradeAllAgents(source?: UpdateDownloadSource, operationId?: string, dbTypes?: string[]): Promise<UpgradeAllAgentDriversResult> {
+  return invoke("upgrade_all_agents", dbTypes ? { source, operationId, dbTypes } : { source, operationId });
 }
 
 export async function cancelAgentInstall(dbType: string, operationId?: string): Promise<void> {

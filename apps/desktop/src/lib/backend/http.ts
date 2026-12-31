@@ -1175,8 +1175,8 @@ export async function installAgent(dbType: string, _source?: UpdateDownloadSourc
   await post("/api/agents/install", { dbType, operationId });
 }
 
-export async function upgradeAllAgents(_source?: UpdateDownloadSource, operationId?: string): Promise<UpgradeAllAgentDriversResult> {
-  return post("/api/agents/upgrade-all", { operationId });
+export async function upgradeAllAgents(_source?: UpdateDownloadSource, operationId?: string, dbTypes?: string[]): Promise<UpgradeAllAgentDriversResult> {
+  return post("/api/agents/upgrade-all", { operationId, dbTypes });
 }
 
 export async function cancelAgentInstall(dbType: string, operationId?: string): Promise<void> {

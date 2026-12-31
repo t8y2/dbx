@@ -177,7 +177,10 @@ impl NacosHttpResponse {
     async fn from_reqwest(resp: reqwest::Response, path: &str) -> Result<Self, String> {
         let status = resp.status();
         let headers = resp.headers().clone();
-        let body = resp.bytes().await.map_err(|e| format!("Failed to read Nacos response from {path}: {e}"))?;
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| request_error(format_args!("Failed to read Nacos response from {path}"), e))?;
         Ok(Self { status, headers, body })
     }
 
@@ -516,7 +519,7 @@ impl NacosOpenApiAdmin {
         if let Some(body) = body {
             req = req.json(body);
         }
-        req.send().await.map_err(|e| format!("Nacos request to {path} failed: {e}"))
+        req.send().await.map_err(|e| request_error(format_args!("Nacos request to {path} failed"), e))
     }
 
     fn should_retry_without_context(&self, status: reqwest::StatusCode) -> bool {
@@ -813,11 +816,13 @@ impl NacosOpenApiAdmin {
             .get(self.rnacos_console_endpoint(path)?)
             .send()
             .await
-            .map_err(|e| format!("r-nacos console captcha request failed: {e}"))?;
+            .map_err(|e| request_error(format_args!("r-nacos console captcha request failed"), e))?;
         let headers = response.headers().clone();
         let response = error_for_status(response, "r-nacos console captcha").await?;
-        let value: Value =
-            response.json().await.map_err(|e| format!("Failed to parse r-nacos console captcha response: {e}"))?;
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|e| request_error(format_args!("Failed to parse r-nacos console captcha response"), e))?;
         if value.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(format!("r-nacos console captcha request failed: {}", rnacos_console_error_detail(&value)));
         }
@@ -862,10 +867,13 @@ impl NacosOpenApiAdmin {
         if let Some(captcha_token) = captcha_token {
             request = request.header("Cookie", format!("captcha_token={captcha_token}"));
         }
-        let response = request.send().await.map_err(|e| format!("r-nacos console login request failed: {e}"))?;
+        let response =
+            request.send().await.map_err(|e| request_error(format_args!("r-nacos console login request failed"), e))?;
         let response = error_for_status(response, "r-nacos console login").await?;
-        let value: Value =
-            response.json().await.map_err(|e| format!("Failed to parse r-nacos console login response: {e}"))?;
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|e| request_error(format_args!("Failed to parse r-nacos console login response"), e))?;
         if value.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(format!("r-nacos console login failed: {}", rnacos_console_error_detail(&value)));
         }
@@ -898,7 +906,7 @@ impl NacosOpenApiAdmin {
                 .query(&query)
                 .send()
                 .await
-                .map_err(|e| format!("r-nacos console request to {path} failed: {e}"))?;
+                .map_err(|e| request_error(format_args!("r-nacos console request to {path} failed"), e))?;
             let response = error_for_status(response, path).await?;
             let value = response_json_or_text(response).await?;
             if value.get("success").and_then(Value::as_bool) != Some(false) {
@@ -924,7 +932,7 @@ impl NacosOpenApiAdmin {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("r-nacos console request to {path} failed: {e}"))?;
+                .map_err(|e| request_error(format_args!("r-nacos console request to {path} failed"), e))?;
             let response = error_for_status(response, path).await?;
             let value = response_json_or_text(response).await?;
             if value.get("success").and_then(Value::as_bool) == Some(true) {
@@ -950,7 +958,7 @@ impl NacosOpenApiAdmin {
             .query(query)
             .send()
             .await
-            .map_err(|e| format!("r-nacos console request to {path} failed: {e}"))?;
+            .map_err(|e| request_error(format_args!("r-nacos console request to {path} failed"), e))?;
         let response = error_for_status(response, path).await?;
         let value = response_json_or_text(response).await?;
         match value.get("success").and_then(Value::as_bool) {
@@ -4325,8 +4333,13 @@ fn namespace_list_error(v3_err: &str, v1_err: &str) -> String {
     classified_error(classify_nacos_error(&message), &message)
 }
 
+fn request_error(context: std::fmt::Arguments<'_>, error: reqwest::Error) -> String {
+    // Status classification must not see unrelated digits from a URL's port or proxy prefix.
+    format!("{context}: {}", error.without_url())
+}
+
 async fn response_json_or_text(resp: reqwest::Response) -> Result<Value, String> {
-    let bytes = resp.bytes().await.map_err(|e| format!("Failed to read Nacos response: {e}"))?;
+    let bytes = resp.bytes().await.map_err(|e| request_error(format_args!("Failed to read Nacos response"), e))?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
@@ -6468,6 +6481,41 @@ mod tests {
             .unwrap();
         assert_eq!(instances.len(), 1);
         assert_eq!(instances[0].port, 19201);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rnacos_console_user_list_distinguishes_transport_failure_from_forbidden() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(read_request_target(&mut socket).await.starts_with("/gateway-403/rnacos/api/console/v2/user/list"));
+            drop(socket);
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(read_request_target(&mut socket).await.starts_with("/gateway-403/rnacos/api/console/v2/user/list"));
+            write_forbidden_response(&mut socket).await;
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::RNacos);
+        config.rnacos_console_addr = format!("http://{address}/gateway-403");
+        config.auth = NacosAuthConfig::UsernamePassword { username: "test".to_string(), password: "test".to_string() };
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.rnacos_console_session.lock().await.token = Some(RNacosConsoleToken {
+            token: "console-token".to_string(),
+            expires_at: Instant::now() + Duration::from_secs(300),
+        });
+        let query = || NacosUserQuery { username: None, page_no: Some(1), page_size: Some(2) };
+
+        let transport_error = admin.list_users(query()).await.unwrap_err();
+        assert!(transport_error.contains("r-nacos console request to /rnacos/api/console/v2/user/list failed"));
+        assert!(!transport_error.contains("gateway-403"), "{transport_error}");
+        assert!(matches!(access_control_probe_reason(&transport_error), NacosCapabilityReason::NotVerified));
+
+        let forbidden = admin.list_users(query()).await.unwrap_err();
+        assert!(forbidden.contains("403 Forbidden"), "{forbidden}");
+        assert!(matches!(access_control_probe_reason(&forbidden), NacosCapabilityReason::PermissionDenied));
         server.await.unwrap();
     }
 

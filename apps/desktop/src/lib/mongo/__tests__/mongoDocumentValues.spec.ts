@@ -188,3 +188,40 @@ describe("MongoDB custom _id column support (#11523)", () => {
     expect(() => buildMongoUpdateDocument(new Map([[1, '"$oid":"507f1f77bcf86cd799439022"']]), columns, original)).toThrow(/Invalid MongoDB value/);
   });
 });
+
+describe("MongoDB grid scalar display", () => {
+  it("shortens typed ObjectIds without rewriting the cell or ordinary documents", () => {
+    const oid = "507f1f77bcf86cd799439011";
+    const original = { $oid: oid };
+    const cell = mongoDocumentGridValue(original) as string;
+    expect(mongoDocumentGridDisplayText(cell)).toBe(oid);
+    expect(mongoDocumentGridEditorText(cell)).toBe(JSON.stringify(original));
+    expect(mongoDocumentGridClipboardText(cell)).toBe(JSON.stringify(original));
+    expect(mongoDocumentGridExternalValue(cell)).toBe(JSON.stringify(original));
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $oid: "invalid" }))).toBe('ObjectId("invalid")');
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $oid: oid, data: 1 }))).toContain('"data": 1');
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue(`ObjectId("${oid}")`))).toBeUndefined();
+    expect(buildMongoUpdateDocument(new Map([[0, "507f1f77bcf86cd799439012"]]), ["owner"], { owner: original })).toEqual({ $set: { owner: { $oid: "507f1f77bcf86cd799439012" } } });
+  });
+
+  it("shows top-level ISO dates and leaves invalid or out-of-range wrappers intact", () => {
+    const iso = "2026-09-24T02:00:00.000Z";
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $date: iso }))).toBe(iso);
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $date: { $numberLong: "1" } }))).toBe("1970-01-01T00:00:00.001Z");
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $date: "invalid" }))).toBe('ISODate("invalid")');
+    expect(mongoDocumentGridDisplayText(mongoDocumentGridValue({ $date: { $numberLong: "9223372036854775807" } }))).toContain("9223372036854775807");
+  });
+});
+
+it("keeps typed dates through insert and update while round-tripping literal text in the grid namespace", () => {
+  const iso = "2026-09-24T02:00:00.000Z";
+  const date = { $date: iso };
+  const text = `ISODate("${iso}")`;
+  const cell = mongoDocumentGridValue(text, date) as string;
+  expect(buildMongoInsertDocument([cell], ["at"])).toEqual({ at: date });
+  expect(buildMongoUpdateDocument(new Map([[0, cell]]), ["at"], { at: date })).toEqual({ $set: { at: date } });
+  expect(mongoDocumentGridValue(text)).toBe(text);
+  const literal = mongoDocumentGridValue(cell, cell) as string;
+  expect(mongoDocumentGridExternalValue(literal)).toBe(cell);
+  expect(buildMongoInsertDocument([literal], ["note"])).toEqual({ note: cell });
+});

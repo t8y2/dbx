@@ -295,6 +295,167 @@ class DamengAgentCompletionAssistantTest {
     }
 
     @Test
+    void tableCompletionHandlesPermissionCodeWithoutDictionaryName() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("APP", "ORDERS", "TABLE", "orders"),
+            tableRow("OTHER", "ORDERLINES", "TABLE", "other")
+        ), List.of(), List.of("APP", "OTHER"), new SQLException("权限不足", "28000", -5669)));
+
+        CompletionAssistantResponse response = invokeRpc(agent, """
+            {"schema":"APP","object_kinds":["table"],"mask":"ORD","match_mode":"prefix","max_results":5}
+            """);
+
+        Assertions.assertEquals(List.of("ORDERS"), response.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        Assertions.assertEquals("APP", response.getCandidates().getFirst().getSchema());
+    }
+
+    @Test
+    void columnCompletionUsesJdbcWhenTypeFunctionOrDictionaryAccessIsUnavailable() {
+        for (SQLException failure : List.of(
+            new SQLException("无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207),
+            new SQLException("权限不足", "28000", -5669)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(), List.of(
+                columnRow("OTHER", "ORDERS", 1, "ORDER_OTHER", "INT", null, null, 4, null, null, null),
+                columnRow("APP", "CUSTOMERS", 1, "ORDER_COUNT", "INT", null, null, 4, null, null, null),
+                columnRow("APP", "ORDERS", 1, "ID", "INT", null, null, 4, null, null, null),
+                columnRow("APP", "ORDERS", 2, "ORDERNO", "INT", null, null, 4, null, null, "订单号"),
+                columnRow("APP", "ORDERS", 3, "ORDERDATE", "DATE", null, null, 8, null, null, null)
+            ), List.of("APP", "OTHER"), failure));
+
+            CompletionAssistantResponse response = invokeRpc(agent, """
+                {"parent_schema":"APP","parent_name":"ORDERS","object_kinds":["column"],
+                 "mask":"ORD","match_mode":"prefix","max_results":1}
+                """);
+
+            Assertions.assertTrue(response.getIncomplete());
+            Assertions.assertEquals(1, response.getCandidates().size());
+            CompletionAssistantCandidate item = response.getCandidates().getFirst();
+            Assertions.assertEquals("ORDERNO", item.getName());
+            Assertions.assertEquals("APP", item.getParent_schema());
+            Assertions.assertEquals("ORDERS", item.getParent_name());
+            Assertions.assertEquals("订单号", item.getComment());
+        }
+    }
+
+    @Test
+    void implicitSchemaFallbackKeepsTableAndColumnCandidatesInTheCurrentSchema() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("OTHER", "ORDERLINES", "TABLE", "other"),
+            tableRow("APP", "ORDERS", "TABLE", "orders")
+        ), List.of(
+            columnRow("OTHER", "ORDERS", 1, "ORDER_OTHER", "INT", null, null, 4, null, null, null),
+            columnRow("APP", "ORDERS", 1, "ORDERNO", "INT", null, null, 4, null, null, null)
+        ), List.of("APP", "OTHER"), new SQLException("权限不足", "28000", -5669)));
+
+        CompletionAssistantResponse tables = invokeDirect(agent, """
+            {"object_kinds":["table"],"mask":"ord","match_mode":"prefix","max_results":1}
+            """);
+        CompletionAssistantResponse columns = invokeDirect(agent, """
+            {"object_kinds":["column"],"parent_name":"ORDERS","mask":"ord","match_mode":"prefix","max_results":1}
+            """);
+
+        Assertions.assertEquals(List.of("ORDERS"), tables.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        Assertions.assertEquals(List.of("ORDERNO"), columns.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        Assertions.assertEquals("APP", columns.getCandidates().getFirst().getParent_schema());
+    }
+
+    @Test
+    void jdbcFallbackResolvesUnquotedNamesButNeverChangesQuotedOrCurrentOwners() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("APP", "ORDERS", "TABLE", "orders")
+        ), List.of(
+            columnRow("APP", "ORDERS", 1, "ID", "INT", null, null, 4, null, null, null)
+        ), List.of("app", "APP"), new SQLException("权限不足", "28000", -5669)));
+
+        String tables = """
+            {"schema":"app","object_kinds":["table"],"mask":"ord","match_mode":"prefix","case_sensitive":%s}
+            """;
+        String columns = """
+            {"parent_schema":"app","parent_name":"orders","object_kinds":["column"],"case_sensitive":%s}
+            """;
+        CompletionAssistantCandidate table = invokeDirect(agent, tables.formatted(false)).getCandidates().getFirst();
+        CompletionAssistantCandidate column = invokeDirect(agent, columns.formatted(false)).getCandidates().getFirst();
+
+        Assertions.assertEquals("APP", table.getSchema());
+        Assertions.assertEquals("ORDERS", table.getName());
+        Assertions.assertEquals("APP", column.getParent_schema());
+        Assertions.assertEquals("ORDERS", column.getParent_name());
+        Assertions.assertEquals("ID", column.getName());
+        Assertions.assertTrue(invokeDirect(agent, tables.formatted(true)).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, columns.formatted(true)).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"object_kinds":["table"],"mask":"ORD"}
+            """).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"parent_name":"orders","object_kinds":["column"]}
+            """).getCandidates().isEmpty());
+    }
+
+    @Test
+    void columnCompletionJdbcFallbackResolvesOnlyUniqueMixedCaseTargets() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(
+            tableRow("APP", "Orders", "TABLE", null),
+            tableRow("OTHER", "OrDeRs", "TABLE", null),
+            tableRow("APP", "Invoices", "TABLE", null),
+            tableRow("APP", "iNvoices", "TABLE", null)
+        ), List.of(
+            columnRow("APP", "Orders", 1, "ORDER_ID", "INT", null, null, 4, null, null, null),
+            columnRow("OTHER", "OrDeRs", 1, "OTHER_ID", "INT", null, null, 4, null, null, null),
+            columnRow("APP", "Invoices", 1, "FIRST_ID", "INT", null, null, 4, null, null, null),
+            columnRow("APP", "iNvoices", 1, "SECOND_ID", "INT", null, null, 4, null, null, null)
+        ), List.of("APP", "OTHER"), new SQLException("权限不足", "28000", -5669)));
+
+        for (String request : List.of(
+            """
+                {"parent_schema":"app","parent_name":"orders","object_kinds":["column"],"case_sensitive":false}
+                """,
+            """
+                {"parent_name":"orders","object_kinds":["column"],"case_sensitive":false}
+                """
+        )) {
+            CompletionAssistantResponse result = invokeDirect(agent, request);
+            Assertions.assertEquals(1, result.getCandidates().size());
+            CompletionAssistantCandidate column = result.getCandidates().getFirst();
+            Assertions.assertEquals("ORDER_ID", column.getName());
+            Assertions.assertEquals("APP", column.getParent_schema());
+            Assertions.assertEquals("Orders", column.getParent_name());
+        }
+
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"parent_name":"orders","object_kinds":["column"],"case_sensitive":true}
+            """).getCandidates().isEmpty());
+        Assertions.assertTrue(invokeDirect(agent, """
+            {"parent_name":"invoices","object_kinds":["column"],"case_sensitive":false}
+            """).getCandidates().isEmpty());
+    }
+
+    @Test
+    void columnCompletionKeepsTimeoutDisconnectAndUnrelatedFunctionFailures() {
+        SQLException disconnected = new SQLException("权限不足", "28000", -5669);
+        disconnected.setNextException(new SQLException("unavailable", "08006"));
+        for (SQLException failure : List.of(
+            disconnected,
+            new java.sql.SQLTimeoutException("权限不足", "HYT00", -5669),
+            new SQLException("无法解析的成员访问表达式[OTHER_FUNCTION]", "22000", -2207)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogConnection(new ArrayList<>(), List.of(), List.of(), List.of("APP"), failure));
+
+            RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> invokeDirect(agent, """
+                {"schema":"APP","parent_name":"ORDERS","object_kinds":["column"],"match_mode":"prefix"}
+                """));
+
+            Assertions.assertSame(failure, error.getCause());
+        }
+    }
+
+    @Test
     void dictionaryUnavailableAndLegacyModeDegradeToJdbcMetadata() throws Exception {
         DamengAgent permissionDeniedAgent = new DamengAgent();
         SQLException denied = new SQLException("没有表或视图[ALL_OBJECTS]的查询权限", "42501", -5669);

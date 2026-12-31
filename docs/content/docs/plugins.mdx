@@ -28,22 +28,28 @@ Use JDBC when:
 
 | Item                   |         Required | Notes                                                                                  |
 | ---------------------- | ---------------: | -------------------------------------------------------------------------------------- |
-| DBX JDBC plugin        |              Yes | Installed from DBX settings; lets DBX call JDBC                                        |
-| Java Runtime           |              Yes | The local machine must be able to run `java`; Java 17 or newer is recommended          |
+| DBX JDBC plugin        |              Yes | Install in Driver Manager to let DBX call JDBC                                         |
+| Java Runtime           |              Yes | The host running the plugin needs Java 21 or later                                     |
 | Vendor JDBC driver JAR |              Yes | For example PostgreSQL, MySQL, Dameng DM, Oracle, H2, SQLite, or another vendor driver |
 | JDBC URL               |              Yes | The URL usually contains host, port, database name, and parameters                     |
 | Username/password      |          Depends | File databases or some auth modes may not need them                                    |
 | Driver class           | Usually optional | Most modern JDBC drivers auto-register; enter it only when auto-discovery fails        |
 
-## Step 1: Install Java
+## Step 1: Choose a Java Runtime
 
-The JDBC plugin is a Java program, so your machine needs a Java runtime. After installation, verify it in a terminal:
+The current JDBC plugin requires **Java 21 or later**. Open [Driver Manager](/en/docs/driver-management) from the toolbar and select **Built-in Drivers → Java Runtime**. This setting also affects built-in drivers that use Java.
+
+- **DBX managed JRE** uses the managed JRE 21 when installed. If it is missing, the JDBC plugin launcher looks for Java on the system.
+- **System java** checks `JAVA_HOME` first, then `java` on `PATH`.
+- **Custom path** lets you choose a Java executable when several versions are installed. On Windows, select `bin/java.exe` and save the setting.
+
+For system Java, run the following command on the host running DBX. For Docker or Web, check inside the container or on the server.
 
 ```bash
 java -version
 ```
 
-If the command is missing, install Java first. DBX checks `JAVA_HOME` first, then common system locations and `java` from `PATH`.
+This command checks the Java resolved by your shell. If you use `JAVA_HOME` or a custom path, run the corresponding executable by its full path with `-version`. Use the examples below if you need to install system Java.
 
 <Tabs groupId="java-install" items={['macOS', 'Windows', 'Linux']}>
   <Tab value="macOS">
@@ -65,16 +71,16 @@ If the command is missing, install Java first. DBX checks `JAVA_HOME` first, the
 
   </Tab>
   <Tab value="Linux">
-    Debian / Ubuntu:
+    On Debian or Ubuntu releases that offer this Java 21 package, run the following command.
 
     ```bash
-    sudo apt install openjdk-17-jre
+    sudo apt install openjdk-21-jre
     ```
 
-    Fedora:
+    On Fedora, use the following command if the package is available.
 
     ```bash
-    sudo dnf install java-17-openjdk
+    sudo dnf install java-21-openjdk
     ```
 
   </Tab>
@@ -82,11 +88,9 @@ If the command is missing, install Java first. DBX checks `JAVA_HOME` first, the
 
 ## Step 2: Install the DBX JDBC Plugin
 
-In DBX Desktop:
-
-1. Open **Settings**
+1. Open **Driver Manager** from the Desktop toolbar
 2. Go to **JDBC Drivers**
-3. Click **Install JDBC Plugin**
+3. Click **Install JDBC plugin**
 
 After installation, DBX shows a status like:
 
@@ -122,15 +126,11 @@ Common examples:
 
 ## Step 4: Import JDBC Driver JARs
 
-In DBX:
-
-1. Open **Settings**
+1. Open **Driver Manager** from the toolbar
 2. Go to **JDBC Drivers**
-3. In the **JDBC driver JARs** section, choose the downloaded `.jar`
+3. Under **JDBC driver JARs**, click **Import JAR** and select the driver and its required dependency JARs
 
-You can also paste a local JAR path and import it. DBX copies imported JARs into the app data directory, and new JDBC connections can select them from the driver dropdown.
-
-Importing a driver only copies local files. It does not change your system Java installation, install database clients, or upload the driver anywhere.
+On Desktop, you can also paste a local JAR path to import it. In Web, choosing local files uploads them to the DBX server. Select the imported driver when creating a JDBC connection. Importing a driver leaves system Java and database clients unchanged.
 
 ## Step 5: Create a JDBC Connection
 
@@ -156,7 +156,7 @@ DBX already has a built-in DM ODBC connection type. If you prefer the official D
 1. Install the DBX JDBC plugin
 2. Install Java
 3. Get the Dameng JDBC driver JAR from your DM installation directory or Maven repository, such as `DmJdbcDriver8.jar` or `DmJdbcDriver11.jar`
-4. Import the JAR in **Settings → JDBC Drivers**
+4. Import the JAR in **Driver Manager → JDBC Drivers**
 5. Create a new connection and choose **JDBC**
 6. Fill in:
 
@@ -176,7 +176,7 @@ H2 is a good way to verify the JDBC workflow.
 
 1. Install the DBX JDBC plugin
 2. Download the H2 JDBC driver JAR
-3. Import `h2-*.jar` in settings
+3. Import `h2-*.jar` in **Driver Manager → JDBC Drivers**
 4. Create a new connection and choose **JDBC**
 5. Fill in:
 
@@ -203,10 +203,9 @@ SELECT * FROM users;
 
 ## Example: PostgreSQL
 
-1. Download the PostgreSQL JDBC driver JAR
-2. Import it in settings
-3. Create a new JDBC connection
-4. Fill in:
+If your organization requires a specific PostgreSQL driver, import that version and its dependencies in **Driver Manager → JDBC Drivers**. Create a **JDBC** connection and select the imported driver. Check that the paths do not include a second version of the same driver.
+
+The example below uses the standard PostgreSQL driver. For a custom driver, use the class name and URL specified by its vendor.
 
 | Field                   | Value                                       |
 | ----------------------- | ------------------------------------------- |
@@ -230,13 +229,15 @@ Check whether your network can access DBX GitHub Releases. DBX tries proxy URLs 
 
 ### Java cannot be found
 
-Verify in a terminal:
+Check the selection under **Driver Manager → Built-in Drivers → Java Runtime**. For managed Java, check that JRE 21 is installed. For system Java, restart DBX after changing `JAVA_HOME` or `PATH` so it can read the new environment.
 
-```bash
-java -version
-```
+### `Plugin 'jdbc' closed its output stream`
 
-If the terminal works but DBX does not, restart DBX. On macOS, if Java is only installed under a Homebrew path, configure `JAVA_HOME`.
+DBX lost the plugin's output before receiving a complete response. This message alone cannot identify the cause. Check the error details from the same connection test.
+
+- For `UnsupportedClassVersionError`, check the class name and Java version in the error. The current plugin's main class requires Java 21 or later. If the error names a vendor class, check that driver's Java requirements too.
+- For `Missing Java class`, check the driver class in the connection. If a dependency class is missing, verify that the required JARs are selected for the same connection.
+- If the output stream message is the only clue, record the DBX and JDBC plugin versions, selected Java runtime, and driver version. Include the plugin startup logs from that time when reporting the issue. Remove usernames, passwords, connection strings, and other sensitive information first.
 
 ### `No JDBC driver was discovered`
 
@@ -268,11 +269,11 @@ JDBC metadata depends on the database driver and account permissions. Check:
 
 ### A driver requires multiple JARs
 
-Enter one JAR path per line in the **Driver JARs** field, or import each required JAR in settings and add the remaining paths manually.
+Select the driver and all its dependencies together in **Driver Manager → JDBC Drivers** and assign the bundle to the connection. Alternatively, enter one path per line in **Driver JARs**. The host running the plugin must be able to read each path.
 
 ## Uninstalling
 
-Click **Uninstall** in **Settings → JDBC Drivers**. DBX removes the JDBC plugin itself but keeps your imported vendor driver JARs, so you do not have to import them again if you reinstall the plugin later.
+Click **Uninstall** in **Driver Manager → JDBC Drivers**. DBX removes the JDBC plugin itself but keeps your imported vendor driver JARs, so you do not have to import them again if you reinstall the plugin later.
 
 ## For Developers: Plugin Protocol
 

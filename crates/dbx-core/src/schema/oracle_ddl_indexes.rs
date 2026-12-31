@@ -5,7 +5,7 @@ use crate::schema_diff::{
 };
 use dbx_sql::object_source_sql::{
     oracle_index_ddl_sources, parse_oracle_table_ddl, separate_oracle_supporting_indexes_with_retained,
-    OracleSupportingIndexDdl, OracleSupportingIndexIdentity,
+    OracleSupportingIndexDdl, OracleSupportingIndexIdentity, OracleTableConstraintSource,
 };
 
 async fn oracle_endpoint_type(state: &AppState, endpoint: &OracleSchemaSyncEndpoint) -> Result<DatabaseType, String> {
@@ -249,18 +249,17 @@ async fn protected_target_indexes(
     table: &str,
     snapshot: Option<&str>,
 ) -> Result<std::collections::BTreeSet<(String, String)>, String> {
-    oracle_endpoint_type(state, endpoint).await?;
+    let database_type = oracle_endpoint_type(state, endpoint).await?;
     let original = snapshot.map(parse_oracle_table_ddl).transpose()?;
     if original.as_ref().is_some_and(|original| {
         original.table != table || original.owner.as_deref().is_some_and(|owner| owner != endpoint.schema)
     }) {
         return Err("Target constraint snapshot has a different table identity; compare again".into());
     }
-    let sql = format!(
-        "SELECT OWNER, CONSTRAINT_NAME, STATUS, INDEX_OWNER, INDEX_NAME, TABLE_NAME, CONSTRAINT_TYPE FROM ALL_CONSTRAINTS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_TYPE IN ('P', 'U')",
-        sql_string(&endpoint.schema), sql_string(table)
-    );
-    let rows = index_metadata_query(state, &endpoint.connection_id, &endpoint.database, &sql).await?;
+    let anonymous_primary = original.as_ref().and_then(|source| {
+        anonymous_oracle_primary_key(&source.supporting_constraints, database_type == DatabaseType::Oracle)
+    });
+    let rows = query_supporting_constraints(state, endpoint, table, anonymous_primary.is_some()).await?;
     let mut indexes = std::collections::BTreeSet::new();
     let mut constraints = std::collections::BTreeSet::new();
     for row in &rows.rows {
@@ -275,11 +274,16 @@ async fn protected_target_indexes(
             return Err("Complete target supporting-constraint identities are unavailable; compare again".into());
         }
         if let Some(original) = original.as_ref() {
-            let constraint = original
-                .supporting_constraints
-                .iter()
-                .find(|constraint| constraint.name.as_deref() == text(1))
-                .ok_or("Target constraint dictionary disagrees with the comparison snapshot; compare again")?;
+            let constraint = match_oracle_supporting_constraint(
+                state,
+                endpoint,
+                table,
+                &original.supporting_constraints,
+                anonymous_primary,
+                row,
+            )
+            .await?
+            .ok_or("Target constraint dictionary disagrees with the comparison snapshot; compare again")?;
             if text(6) != Some(constraint.constraint_type.as_str())
                 || constraint.disabled != (text(2) == Some("DISABLED"))
             {
@@ -599,7 +603,7 @@ pub(super) async fn index_metadata_query(
 ) -> Result<db::QueryResult, String> {
     let config = connection_config(state, connection_id).await.ok_or("connection not found")?;
     let timeout = agent_metadata_timeout(Some(&config));
-    let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
+    let pool_key = Box::pin(state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None)).await?;
     let response: oracle_type_management::QueryResponse = match clone_metadata_pool(state, &pool_key)
         .await
         .ok_or("Pool not found")?
@@ -698,6 +702,90 @@ struct CapturedOracleTableDdl {
     retained_supporting_indexes: Vec<OracleSupportingIndexIdentity>,
 }
 
+fn matches_anonymous_primary_key(segment: &str, columns: &[Vec<serde_json::Value>]) -> bool {
+    use sqlparser::dialect::OracleDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    let Ok(tokens) = Tokenizer::new(&OracleDialect {}, segment).tokenize() else { return false };
+    let mut tokens = tokens.into_iter().filter(|token| !matches!(token, Token::Whitespace(_)));
+    for keyword in ["PRIMARY", "KEY"] {
+        if !matches!(tokens.next(), Some(Token::Word(word)) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(keyword))
+        {
+            return false;
+        }
+    }
+    if columns.is_empty() || tokens.next() != Some(Token::LParen) {
+        return false;
+    }
+    for (position, row) in columns.iter().enumerate() {
+        if position > 0 && tokens.next() != Some(Token::Comma) {
+            return false;
+        }
+        let Some(Token::Word(word)) = tokens.next() else { return false };
+        let name = match word.quote_style {
+            Some('"') => word.value,
+            None => word.value.to_uppercase(),
+            _ => return false,
+        };
+        if row.first().and_then(serde_json::Value::as_str) != Some(name.as_str()) {
+            return false;
+        }
+    }
+    tokens.next() == Some(Token::RParen)
+}
+
+fn anonymous_oracle_primary_key(
+    constraints: &[OracleTableConstraintSource],
+    oracle: bool,
+) -> Option<&OracleTableConstraintSource> {
+    if !oracle {
+        return None;
+    }
+    let mut primary_keys = constraints.iter().filter(|constraint| constraint.constraint_type == "P");
+    let primary_key = primary_keys.next()?;
+    (primary_keys.next().is_none() && primary_key.in_create_table && primary_key.name.is_none()).then_some(primary_key)
+}
+
+async fn query_supporting_constraints(
+    state: &AppState,
+    endpoint: &OracleSchemaSyncEndpoint,
+    table: &str,
+    include_generated: bool,
+) -> Result<db::QueryResult, String> {
+    let generated = if include_generated { ", GENERATED" } else { "" };
+    let sql = format!(
+        "SELECT OWNER, CONSTRAINT_NAME, STATUS, INDEX_OWNER, INDEX_NAME, TABLE_NAME, CONSTRAINT_TYPE{generated} FROM ALL_CONSTRAINTS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_TYPE IN ('P', 'U')",
+        sql_string(&endpoint.schema), sql_string(table)
+    );
+    index_metadata_query(state, &endpoint.connection_id, &endpoint.database, &sql).await
+}
+
+async fn match_oracle_supporting_constraint<'a>(
+    state: &AppState,
+    endpoint: &OracleSchemaSyncEndpoint,
+    table: &str,
+    constraints: &'a [OracleTableConstraintSource],
+    anonymous_primary: Option<&'a OracleTableConstraintSource>,
+    row: &[serde_json::Value],
+) -> Result<Option<&'a OracleTableConstraintSource>, String> {
+    let text = |index: usize| row.get(index).and_then(serde_json::Value::as_str);
+    let Some(name) = text(1).filter(|name| !name.is_empty()) else { return Ok(None) };
+    if let Some(named) = constraints.iter().find(|constraint| constraint.name.as_deref() == Some(name)) {
+        return Ok(Some(named));
+    }
+    let Some(primary_key) = anonymous_primary else { return Ok(None) };
+    if text(6) != Some("P") || text(7) != Some("GENERATED NAME") {
+        return Ok(None);
+    }
+    // DBMS_METADATA can omit the generated name of a table primary key.
+    let sql = format!(
+        "SELECT COLUMN_NAME FROM ALL_CONS_COLUMNS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_NAME = {} ORDER BY POSITION",
+        sql_string(&endpoint.schema), sql_string(table), sql_string(name)
+    );
+    let columns = index_metadata_query(state, &endpoint.connection_id, &endpoint.database, &sql).await?;
+    Ok(matches_anonymous_primary_key(&primary_key.source, &columns.rows).then_some(primary_key))
+}
+
 async fn capture_table_ddl_indexes(
     state: &AppState,
     connection_id: &str,
@@ -726,11 +814,13 @@ async fn capture_table_ddl_indexes(
         None if !schema.is_empty() && (explicit_schema || schema != database) => schema,
         None => return Err("Unqualified table DDL requires an explicit Oracle schema, not a service name".into()),
     };
-    let sql = format!(
-        "SELECT OWNER, CONSTRAINT_NAME, STATUS, INDEX_OWNER, INDEX_NAME, TABLE_NAME, CONSTRAINT_TYPE FROM ALL_CONSTRAINTS WHERE OWNER = {} AND TABLE_NAME = {} AND CONSTRAINT_TYPE IN ('P', 'U')",
-        sql_string(owner), sql_string(table)
-    );
-    let constraints = index_metadata_query(state, connection_id, database, &sql).await?;
+    let endpoint = OracleSchemaSyncEndpoint {
+        connection_id: connection_id.to_owned(),
+        database: database.to_owned(),
+        schema: owner.to_owned(),
+    };
+    let anonymous_primary = anonymous_oracle_primary_key(&source_metadata.supporting_constraints, !ob);
+    let constraints = query_supporting_constraints(state, &endpoint, table, anonymous_primary.is_some()).await?;
     let mut indexes = Vec::new();
     let mut retained_indexes = Vec::new();
     let standalone = oracle_index_ddl_sources(source, owner)?;
@@ -739,6 +829,7 @@ async fn capture_table_ddl_indexes(
     }
     let mut retained_iot_indexes = std::collections::BTreeSet::new();
     let mut definitions: std::collections::BTreeMap<(String, String), String> = std::collections::BTreeMap::new();
+    let mut complete_source = source.to_string();
     let mut matched_constraints = std::collections::BTreeSet::new();
     for row in &constraints.rows {
         let text =
@@ -752,15 +843,25 @@ async fn capture_table_ddl_indexes(
         if text(5) != Some(table) {
             return Err(format!("{constraint_name}: constraint metadata belongs to a different table"));
         }
-        let original = source_metadata
-            .supporting_constraints
-            .iter()
-            .find(|constraint| constraint.name.as_deref() == Some(constraint_name))
-            .ok_or_else(|| {
-                format!(
-                    "{constraint_name}: complete matching constraint source is unavailable; compare or refresh again"
-                )
-            })?;
+        let original = match_oracle_supporting_constraint(
+            state,
+            &endpoint,
+            table,
+            &source_metadata.supporting_constraints,
+            anonymous_primary,
+            row,
+        )
+        .await?
+        .filter(|constraint| {
+            constraint.name.is_some() || complete_source.matches(constraint.source.as_str()).count() == 1
+        })
+        .ok_or_else(|| {
+            format!("{constraint_name}: complete matching constraint source is unavailable; compare or refresh again")
+        })?;
+        if original.name.is_none() {
+            let named = format!(" CONSTRAINT {} {}", oracle_ident(constraint_name), original.source.trim_start());
+            complete_source = complete_source.replacen(original.source.as_str(), &named, 1);
+        }
         if text(6) != Some(original.constraint_type.as_str())
             || !matches!(status, "ENABLED" | "DISABLED")
             || original.disabled != (status == "DISABLED")
@@ -815,7 +916,6 @@ async fn capture_table_ddl_indexes(
     );
     let inventory = index_metadata_query(state, connection_id, database, &inventory_sql).await?;
     let mut seen = std::collections::BTreeSet::new();
-    let mut complete_source = source.to_string();
     for row in &inventory.rows {
         let text =
             |position: usize| row.get(position).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty());
@@ -954,8 +1054,14 @@ for line in sys.stdin:
             if mode.startswith('trigger-enrich'): rows = [[" O'w ", 'TR', " O'w ", 'T', 'DISABLED']]
             if mode == 'trigger-enrich-wrong-table': rows[0][4] = 'ENABLED'
             result = {'columns': [], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 0}
+        elif 'ALL_CONS_COLUMNS' in sql:
+            rows = [['OTHER' if mode == 'generated-stale' else 'ID']]
+            result = {'columns': [], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 0}
         elif 'ALL_CONSTRAINTS' in sql:
             rows = [[" O'w ", " C'k ", 'ENABLED', " O'w ", " I'x ", 'T', 'P']]
+            if mode.startswith('generated'):
+                rows[0][1] = 'SYS_C001'
+                rows[0].append('USER NAME' if mode == 'generated-named' else 'GENERATED NAME')
             if mode == 'disabled': rows = [[" O'w ", " C'k ", 'DISABLED', None, None, 'T', 'P']]
             if mode in ('empty', 'ordinary', 'secondary'): rows = []
             if mode == 'missing-index': rows[0][4] = None
@@ -1039,6 +1145,36 @@ for line in sys.stdin:
             for index_type in ["", "LOB", "IOT - TOP", "DOMAIN", "FUNCTION-BASED NORMAL"] {
                 assert!(!is_non_secondary_index(Some(&Value::Null), index_type, oceanbase));
             }
+        }
+    }
+
+    #[test]
+    fn generated_primary_key_matches_ordered_identifiers_only() {
+        let columns = vec![vec![json!("ID")], vec![json!("a\"B")]];
+        assert!(matches_anonymous_primary_key(r#"PRIMARY KEY (id, "a""B") USING INDEX ENABLE"#, &columns));
+        assert!(!matches_anonymous_primary_key(r#"PRIMARY KEY ("a""B", id)"#, &columns));
+        assert!(!matches_anonymous_primary_key("PRIMARY KEY (id)", &columns));
+        assert!(!matches_anonymous_primary_key("id NUMBER PRIMARY KEY", &columns));
+        assert!(!matches_anonymous_primary_key("PRIMARY KEY (id)", &[]));
+    }
+
+    #[tokio::test]
+    async fn generated_primary_key_is_bound_only_to_matching_oracle_columns() {
+        let source = r#"CREATE TABLE "T" ("ID" NUMBER NOT NULL ENABLE,
+            PRIMARY KEY ("ID") USING INDEX ENABLE) NOCOMPRESS;"#;
+        let (_directory, state) = fixture("generated").await;
+        let output =
+            separate_table_ddl_indexes_core(&state, "conn", "demo", OWNER, "T", source, Some(OWNER)).await.unwrap();
+        assert_eq!(output.matches("CREATE /*").count(), 1);
+        assert_eq!(output.matches("PRIMARY KEY").count(), 1);
+        assert!(output.contains(r#"CONSTRAINT "SYS_C001" PRIMARY KEY ("ID")"#));
+        assert!(output.contains(r#"USING INDEX " O'w "." I'x " ENABLE"#));
+        assert!(output.contains("NOCOMPRESS"));
+        for mode in ["generated-stale", "generated-named"] {
+            let (_directory, state) = fixture(mode).await;
+            assert!(separate_table_ddl_indexes_core(&state, "conn", "demo", OWNER, "T", source, Some(OWNER))
+                .await
+                .is_err());
         }
     }
 
@@ -1358,6 +1494,25 @@ for line in sys.stdin:
             assert!(calls.contains("get_columns"));
             assert!(calls.contains("list_indexes"));
             assert!(calls.contains("list_foreign_keys"));
+        }
+    }
+
+    #[tokio::test]
+    async fn index_drop_protects_the_verified_generated_primary_key() {
+        let source = r#"CREATE TABLE "T" ("ID" NUMBER NOT NULL ENABLE,
+            PRIMARY KEY ("ID") USING INDEX ENABLE) NOCOMPRESS;"#;
+        let endpoint =
+            OracleSchemaSyncEndpoint { connection_id: "conn".into(), database: "demo".into(), schema: OWNER.into() };
+        let (directory, state) = fixture("generated").await;
+        let protected = protected_target_indexes(&state, &endpoint, "T", Some(source)).await.unwrap();
+        assert_eq!(protected, [(OWNER.to_owned(), " I'x ".to_owned())].into());
+        let calls = std::fs::read_to_string(directory.path().join("calls")).unwrap();
+        assert!(calls.contains("ALL_CONS_COLUMNS"));
+        assert!(!calls.contains("GET_DDL"));
+        for mode in ["generated-stale", "generated-named"] {
+            let (_directory, state) = fixture(mode).await;
+            let error = protected_target_indexes(&state, &endpoint, "T", Some(source)).await.unwrap_err();
+            assert!(error.contains("disagrees with the comparison snapshot"), "{error}");
         }
     }
 

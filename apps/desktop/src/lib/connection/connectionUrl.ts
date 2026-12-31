@@ -1,8 +1,10 @@
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
+import { CONNECTION_PROFILES } from "@/types/generated/connectionProfiles";
 import { h2JdbcUrlHasPasswordParam, h2JdbcUrlHasUserParam, parseH2JdbcUrl } from "@/lib/database/h2Connection";
 import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
-import { parseJdbcProperties } from "@/lib/connection/jdbcProperties";
+import { LITERAL_PARAMETER_SYNTAX, parseConnectionParameters, writeConnectionParameters } from "@/lib/connection/connectionParameterDocument";
+import { parseJdbcProperties, splitDb2JdbcUrl } from "@/lib/connection/jdbcProperties";
 import { serializeGaussdbHosts } from "@/lib/connection/gaussdbHosts";
 import { mysqlTlsServerName } from "@/lib/connection/mysqlTlsCapabilities";
 
@@ -546,6 +548,11 @@ export function connectionProfileForScheme(scheme: string, preferredProfile?: st
   if (normalizedScheme === "oceanbase" && normalizedPreferredProfile === "oceanbase-oracle") {
     return OCEANBASE_ORACLE_PROFILE;
   }
+  // StarRocks 复用 MySQL 协议，保留用户选定的 FE 端口和 Catalog 方言。
+  if (normalizedScheme === "mysql" && normalizedPreferredProfile && normalizedPreferredProfile !== "custom_mysql") {
+    const selected = CONNECTION_PROFILES[normalizedPreferredProfile as keyof typeof CONNECTION_PROFILES];
+    if (selected?.type === "mysql") return { type: selected.type, profile: normalizedPreferredProfile, label: selected.label, defaultPort: selected.port };
+  }
   if (normalizedPreferredProfile === "polardb" || normalizedPreferredProfile === "polardb-postgres") {
     if (normalizedScheme === "mysql") return SCHEME_PROFILES.polardb;
     if (normalizedScheme === "postgres" || normalizedScheme === "postgresql") return SCHEME_PROFILES["polardb-postgres"];
@@ -936,6 +943,11 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
     throw new Error("Connection URL is empty");
   }
   if (/^obclient(?:\s|$)/.test(input)) return parseObClientConnection(input, preferredProfile);
+  // 原生连接只接受单节点，不能把 Connector/J 的负载均衡地址解析为空主机。
+  const mysqlVariant = /^jdbc:mysql:([a-z][a-z0-9_-]*):\/\//i.exec(input);
+  if (mysqlVariant) {
+    throw new Error(`Unsupported MySQL JDBC URL variant: ${mysqlVariant[1]}`);
+  }
   if (/^jdbc:oceanbase:(?:oracle:)?loadbalance:\/\//i.test(input)) {
     throw new Error("Unsupported OceanBase JDBC URL variant: loadbalance");
   }
@@ -945,6 +957,27 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   if (jdbcH2) return jdbcH2;
   const jdbcUCanAccess = parseJdbcUCanAccessUrl(input);
   if (jdbcUCanAccess) return jdbcUCanAccess;
+  const db2 = splitDb2JdbcUrl(input);
+  if (db2) {
+    const base = parseConnectionUrl(db2.base);
+    const params = parseConnectionParameters(db2.properties, LITERAL_PARAMETER_SYNTAX);
+    // JCC 不接受在 URL 和连接属性中同时传入相同的用户或密码。
+    const remaining = params.entries.filter(({ key, value }) => {
+      switch (key.trim().toLowerCase()) {
+        case "user":
+          base.username = value;
+          return false;
+        case "password":
+          base.password = value;
+          return false;
+        case "sslconnection":
+          base.ssl = value.trim().toLowerCase() === "true";
+      }
+      return true;
+    });
+    base.urlParams = writeConnectionParameters(params, remaining).value;
+    return base;
+  }
   const jdbcGbase8s = parseJdbcGbase8sUrl(input);
   if (jdbcGbase8s) return jdbcGbase8s;
   const jdbcInformix = parseJdbcInformixUrl(input);
@@ -978,6 +1011,10 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const scheme = parsed.protocol.replace(/:$/, "").toLowerCase();
+  // Connector/J also supports failover host lists under the ordinary mysql scheme.
+  if (scheme === "mysql" && parsed.hostname.includes(",")) {
+    throw new Error("Unsupported MySQL URL: expected a single host");
+  }
   const profile = connectionProfileForScheme(scheme, isOceanBaseOracleJdbc ? "oceanbase-oracle" : preferredProfile);
   if (!profile) {
     throw new Error(`Unsupported connection URL scheme: ${scheme}`);

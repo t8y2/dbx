@@ -1,8 +1,9 @@
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { sqlSemanticQueryBlockSources } from "@/lib/sql/semantic/model";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 
-type Scope = { kind: string; depth: number; variables: string[] };
+type Scope = { kind: string; depth: number; variables: string[]; declaration?: string };
 const CONTROL_BLOCKS = new Set(["if", "loop", "while", "repeat"]);
 const OTHER_CREATE_OBJECTS = new Set(["table", "view", "trigger", "event", "database", "schema", "index", "user", "role"]);
 
@@ -32,17 +33,56 @@ function declarationNames(tokens: SqlSemanticToken[], start: number): string[] {
 
 /** Values visible at the cursor in a MySQL procedure or function definition. */
 export function collectMysqlRoutineVariables(sql: string, cursor: number): string[] {
+  const routine = visibleRoutineVariables(sql, cursor);
+  if (!routine) return [];
+  // Innermost declarations shadow outer names, including routine parameters.
+  const visible = new Map<string, string>();
+  for (const name of [...routine.parameters, ...routine.scopes.flatMap((scope) => scope.variables)]) visible.set(name.toLowerCase(), name);
+  return [...visible.values()];
+}
+
+export function mysqlRoutineVariableDeclaration(sql: string, end: number, name: string): string | undefined {
+  if (!/\bdeclare\b/i.test(sql.slice(0, end)) || /^\s*\(/.test(sql.slice(end))) return undefined;
+  return visibleRoutineVariables(sql, end, name.toLowerCase())
+    ?.scopes.reverse()
+    .find((scope) => scope.declaration)?.declaration;
+}
+
+function visibleRoutineVariables(sql: string, cursor: number, hoveredName?: string) {
   let beforeCursor = sql.slice(0, Math.max(0, Math.min(cursor, sql.length)));
-  if (!/\b(?:procedure|function)\b/i.test(beforeCursor)) return [];
+  if (!/\b(?:procedure|function)\b/i.test(beforeCursor)) return undefined;
   // Client delimiters such as END$$ are not SQL words. Let the execution
   // splitter isolate the current definition instead of tokenizing its suffix.
   if (/^\s*delimiter(?:[ \t]|;)/im.test(beforeCursor)) {
     const statements = splitSqlStatementRanges(beforeCursor, "mysql");
     const statement = statements[statements.length - 1];
-    if (!statement || beforeCursor.slice(statement.to).trim()) return [];
+    if (!statement || beforeCursor.slice(statement.to).trim()) return undefined;
     beforeCursor = beforeCursor.slice(statement.from, statement.to);
   }
   const tokens = tokenizeSqlSemantic(beforeCursor, "mysql", { mysqlDoubleQuoteIsString: true }).filter((token) => token.kind !== "comment");
+  if (hoveredName) {
+    const token = tokens[tokens.length - 1];
+    const previous = tokens[tokens.length - 2];
+    if (token?.span.end !== beforeCursor.length || identifier(token)?.toLowerCase() !== hoveredName) return undefined;
+    if (previous && [".", "@", "from", "join", "update", "table", "call", "as", "declare", "procedure", "function"].includes(previous.normalized)) return undefined;
+    // 当前语句中，SELECT / FETCH INTO 写入变量，INSERT INTO 后跟的是表和目标列。
+    let start = tokens.length - 2;
+    while (start >= 0 && tokens[start]?.text !== ";") start -= 1;
+    const words = tokens
+      .slice(start + 1, -1)
+      .filter((item) => item.depth === 0 && item.kind === "word")
+      .map((item) => item.normalized);
+    if (previous?.normalized === "into" && !words.includes("select") && !words.includes("fetch")) return undefined;
+    let queryStart = tokens.length - 2;
+    while (queryStart > start && tokens[queryStart]!.depth >= token.depth) queryStart -= 1;
+    // Query sources and their aliases are declarations, including comma-separated tables.
+    const sources = sqlSemanticQueryBlockSources(tokens.slice(queryStart + 1), { databaseType: "mysql" });
+    if (previous?.normalized !== "into" && sources.some((source) => source.qualifiedName?.span.start === token.span.start || source.aliasSpan?.start === token.span.start)) return undefined;
+    const inserting = words.includes("insert") || words.includes("replace");
+    if (inserting && token.depth > 0 && !words.some((word) => ["values", "value", "select", "set"].includes(word))) return undefined;
+    // 更新列表中的赋值左侧是列名，单独的 SET 语句仍可给局部变量赋值。
+    if ((inserting || words.includes("update")) && (previous?.normalized === "set" || previous?.text === ",") && /^\s*=/.test(sql.slice(cursor))) return undefined;
+  }
   let parameters: string[] | undefined;
   const scopes: Scope[] = [];
   let startedBody = false;
@@ -106,7 +146,14 @@ export function collectMysqlRoutineVariables(sql: string, cursor: number): strin
     }
     const declarationScope = scopes[scopes.length - 1];
     if (statementStart && word === "declare" && declarationScope?.kind === "begin") {
-      declarationScope.variables.push(...declarationNames(tokens, index + 1));
+      const names = declarationNames(tokens, index + 1);
+      declarationScope.variables.push(...names);
+      if (hoveredName && names.some((name) => name.toLowerCase() === hoveredName)) {
+        // 保留源码中的类型和初始表达式，不求值，也不把后续赋值当成当前值。
+        let end = index + 1;
+        while (end < tokens.length && tokens[end]?.text !== ";") end += 1;
+        if (end < tokens.length) declarationScope.declaration = beforeCursor.slice(token.span.start, tokens[end]!.span.start).trimEnd();
+      }
     }
     if (token.text === ";" && token.depth === 0) {
       // A routine with a single RETURN / SELECT body has no BEGIN..END pair.
@@ -116,9 +163,6 @@ export function collectMysqlRoutineVariables(sql: string, cursor: number): strin
       statementStart = token.depth === 0 && (token.text === ":" || ["then", "else", "do"].includes(word));
     }
   }
-  if (!parameters) return [];
-  // Innermost declarations shadow outer names, including routine parameters.
-  const visible = new Map<string, string>();
-  for (const name of [...parameters, ...scopes.flatMap((scope) => scope.variables)]) visible.set(name.toLowerCase(), name);
-  return [...visible.values()];
+  if (!parameters) return undefined;
+  return { parameters, scopes };
 }

@@ -271,12 +271,15 @@ export function isByteaCellColumnType(columnType?: string): boolean {
   return !!type && !type.endsWith("[]") && !type.startsWith("_") && BYTEA_TYPE_RE.test(type);
 }
 
+export function isOracleBlobCell(databaseType?: DatabaseType, columnType?: string): boolean {
+  return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && columnType?.trim().toUpperCase() === "BLOB";
+}
+
 export function canImportBinaryCellFile(databaseType?: DatabaseType, columnType?: string): boolean {
   const type = (columnType ?? "").trim();
   if (databaseType === "postgres") return isByteaCellColumnType(type);
   if (databaseType === "mysql") return MYSQL_FILE_IMPORT_TYPE_RE.test(type);
-  if (databaseType === "oracle" || databaseType === "oceanbase-oracle") return type.toUpperCase() === "BLOB";
-  return false;
+  return isOracleBlobCell(databaseType, type);
 }
 
 export function canDownloadBinaryCellValue(value: unknown, columnType?: string, databaseType?: DatabaseType): boolean {

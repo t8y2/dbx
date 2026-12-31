@@ -149,3 +149,29 @@ it.each(["menu", "pin"])("retains a loaded comment when reopening the same %s pr
   await nextTick();
   expect(await open()).toBe("表结构：orders");
 });
+
+it("shows the visible MySQL DECLARE expression locally without looking up a table", async () => {
+  const sql = "CREATE PROCEDURE p() BEGIN DECLARE v_ids JSON DEFAULT (JSON_ARRAY(7, 8)); SELECT JSON_LENGTH(v_ids); END";
+  const { lookup, setupHover, view } = await mountEditor(sql, "mysql");
+  const result = setupHover.mock.results[0]!;
+  if (result.type !== "return") throw new Error("Hover setup failed");
+  lookup.mockClear();
+  const pos = sql.lastIndexOf("v_ids");
+  const tooltip = await result.value.resolveSqlHoverTooltip(view, pos + 1);
+  expect(tooltip).toMatchObject({ pos, end: pos + 5 });
+  expect(tooltip!.create().dom.textContent).toContain("DECLARE v_ids JSON DEFAULT (JSON_ARRAY(7, 8))");
+  expect(lookup).not.toHaveBeenCalled();
+  expect(loadObjectMetadataFacet).not.toHaveBeenCalled();
+});
+
+it("recognizes an unquoted MySQL count variable without treating COUNT() as its reference", async () => {
+  const sql = "CREATE PROCEDURE p() BEGIN DECLARE count INT DEFAULT 5; SELECT count, COUNT(*) FROM orders; END";
+  const { setupHover, view, lookup } = await mountEditor(sql, "mysql");
+  const result = setupHover.mock.results[0]!;
+  if (result.type !== "return") throw new Error("Hover setup failed");
+  lookup.mockClear();
+  const tooltip = await result.value.resolveSqlHoverTooltip(view, sql.lastIndexOf("count") + 1);
+  expect(tooltip?.create().dom.textContent).toContain("DECLARE count INT DEFAULT 5");
+  expect(await result.value.resolveSqlHoverTooltip(view, sql.indexOf("COUNT(") + 1)).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
+});

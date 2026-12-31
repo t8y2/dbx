@@ -114,6 +114,19 @@ fn unsupported(reason: &str) -> String {
     format!("Preview is not supported: {reason}")
 }
 
+/// 未加引号的 `DEFAULT`（可带括号）只在 INSERT VALUES / UPDATE SET 中表示列默认值，搬进预览 SELECT 是语法错误。
+fn is_default_keyword(expr: &Expr) -> bool {
+    match expr {
+        Expr::Nested(inner) => is_default_keyword(inner),
+        Expr::Identifier(ident) => ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("DEFAULT"),
+        _ => false,
+    }
+}
+
+fn reject_default_values() -> String {
+    unsupported("DEFAULT cannot be evaluated in a SELECT")
+}
+
 /// 表达式是否引用了目标表的给定列之一（列名不区分大小写）。`a` 与 `t.a`（表名或别名限定）
 /// 都算；其他限定符（如子查询里的 `u.a`）不算。
 fn expr_references_any_column(expr: &Expr, columns: &[String], table_qualifiers: &[String]) -> bool {
@@ -177,6 +190,10 @@ fn build_update_preview(
         let Some(column) = assignment_target_column(&assignment.target) else {
             return Err(unsupported("UPDATE assignment target is not a single column"));
         };
+        // ClickHouse UPDATE takes a regular expression, where DEFAULT can name a column.
+        if dialect_key != "clickhouse" && is_default_keyword(&assignment.value) {
+            return Err(reject_default_values());
+        }
         let column_name = column.value.clone();
         let key = column_name.to_lowercase();
         // MySQL 单表 UPDATE 按从左到右赋值：`SET a = a + 1, b = a` 中 b 取到的是新 a，
@@ -274,6 +291,9 @@ fn build_insert_preview(
             .map(|assignment| {
                 let col = assignment_target_column(&assignment.target)
                     .ok_or_else(|| unsupported("INSERT ... SET assignment target is not a single column"))?;
+                if is_default_keyword(&assignment.value) {
+                    return Err(reject_default_values());
+                }
                 Ok(format!("{} AS {}", assignment.value, quote_identifier(&col.value, quote, dialect_key)))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -298,6 +318,10 @@ fn build_insert_preview(
                 .collect();
             if !column_names.is_empty() && values.rows.iter().any(|row| row.content.len() != column_names.len()) {
                 return Err(unsupported("INSERT VALUES row length does not match the column list"));
+            }
+            // MySQL `VALUES ()` inserts a row of column defaults, like PostgreSQL `DEFAULT VALUES`.
+            if values.rows.iter().any(|row| row.content.is_empty() || row.content.iter().any(is_default_keyword)) {
+                return Err(reject_default_values());
             }
             let render_row = |row_exprs: &[Expr]| -> String {
                 let cells: Vec<String> = row_exprs
@@ -568,6 +592,44 @@ mod tests {
     fn insert_set_mysql() {
         let result = preview("INSERT INTO t SET a = 1, b = 'x'", "mysql").unwrap();
         assert_eq!(result.sql, "SELECT 1 AS `a`, 'x' AS `b`");
+    }
+
+    #[test]
+    fn rejects_default_values_that_a_select_cannot_evaluate() {
+        // DEFAULT only means something inside INSERT VALUES / UPDATE SET; copied into the
+        // preview SELECT it is a syntax error, and an empty MySQL row means "all defaults".
+        for (sql, database_type) in [
+            ("UPDATE t SET a = DEFAULT WHERE id = 1", "mysql"),
+            ("UPDATE t SET a = 1, b = default", "postgres"),
+            ("UPDATE t SET a = (DEFAULT) WHERE id = 1", "postgres"),
+            ("UPDATE dbo.t SET a = DEFAULT WHERE id = 1", "sqlserver"),
+            ("INSERT INTO t (a, b) VALUES (DEFAULT, 1)", "postgres"),
+            ("INSERT INTO t (a, b) VALUES (1, 'x'), (2, DEFAULT)", "mariadb"),
+            ("INSERT INTO t SET a = DEFAULT, b = 1", "mysql"),
+            ("INSERT INTO t () VALUES ()", "mysql"),
+            ("INSERT INTO t VALUES ()", "mysql"),
+        ] {
+            let error = preview(sql, database_type).unwrap_err();
+            assert_eq!(error, "Preview is not supported: DEFAULT cannot be evaluated in a SELECT", "{sql}");
+        }
+    }
+
+    #[test]
+    fn keeps_preview_for_quoted_default_columns_and_default_functions() {
+        let result = preview("UPDATE t SET a = \"default\" WHERE id = 1", "postgres").unwrap();
+        assert_eq!(result.sql, "SELECT *, \"default\" AS \"a (new)\" FROM t WHERE id = 1");
+        let result = preview("UPDATE t SET a = DEFAULT(b) WHERE id = 1", "mysql").unwrap();
+        assert_eq!(result.sql, "SELECT *, DEFAULT(b) AS `a (new)` FROM t WHERE id = 1");
+        let result = preview("INSERT INTO t (a) VALUES ('DEFAULT')", "mysql").unwrap();
+        assert_eq!(result.sql, "SELECT 'DEFAULT' AS `a`");
+    }
+
+    #[test]
+    fn clickhouse_update_previews_unquoted_default_column() {
+        let result = preview("UPDATE t SET a = default WHERE id = 1", "clickhouse").unwrap();
+        assert_eq!(result.sql, "SELECT *, default AS \"a (new)\" FROM t WHERE id = 1");
+        let error = preview("INSERT INTO t (a) VALUES (DEFAULT)", "clickhouse").unwrap_err();
+        assert_eq!(error, "Preview is not supported: DEFAULT cannot be evaluated in a SELECT");
     }
 
     #[test]

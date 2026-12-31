@@ -16,13 +16,15 @@ function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" =
     doc,
     extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType, undefined, parameterOptions) })],
   });
-  ensureSyntaxTree(state, doc.length, 5_000);
-  return state;
+  expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+  // 补全读取的是编辑器状态里的语法树，解析完成后需要同步这份快照。
+  return state.update({}).state;
 }
 
 describe("isSqlCompletionSuppressedContext with a live EditorState", () => {
-  it("suppresses completion inside the maintainer's round-4 counterexample (unterminated string with 120,000 repeated ';') where the pure-string fallback gets the boundary wrong", () => {
-    const sql = `SELECT 'unterminated ${";".repeat(120_000)}`;
+  // 前置语句让字符串起点落在初始解析范围之外，稳定覆盖解析尚未追上光标的情况。
+  it.each([0, 400])("suppresses completion inside the maintainer's round-4 counterexample (unterminated string with 120,000 repeated ';') where the pure-string fallback gets the boundary wrong (%i preceding statements)", (precedingStatements) => {
+    const sql = `${"SELECT 1;\n".repeat(precedingStatements)}SELECT 'unterminated ${";".repeat(120_000)}`;
     const cursor = sql.length - 5;
     const state = stateFor(sql);
 

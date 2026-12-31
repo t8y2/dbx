@@ -1,11 +1,11 @@
-use std::io::Read as StdRead;
+use std::io::{Read as StdRead, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use mysql_async::prelude::Queryable;
-use tokio::io::{AsyncReadExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
 use crate::connection::{AppState, ClientSessionPoolCleanupGuard, PoolKind};
@@ -21,7 +21,7 @@ pub fn clamp_sql_file_upload_max_mb(value: u32) -> u32 {
 }
 use crate::query::{
     execute_in_manual_transaction, execute_sql_statement_with_options, keep_manual_transaction_alive,
-    pool_error_action, rollback_manual_transaction, wait_for_query_opt, wait_for_result_opt, DbOperationBudget,
+    query_pool_error_action, rollback_manual_transaction, wait_for_query_opt, wait_for_result_opt, DbOperationBudget,
     PoolErrorAction, QueryExecutionOptions,
 };
 use crate::sql::{
@@ -317,6 +317,7 @@ struct MySqlSqlFileExecutor {
     dialect: db::mysql::MySqlQueryDialect,
     budget: DbOperationBudget,
     conn: Option<mysql_async::Conn>,
+    pool: Option<db::mysql::MySqlPool>,
     constraints_disabled: bool,
     disable_autocommit: bool,
     session_interrupted: bool,
@@ -356,7 +357,7 @@ impl MySqlSqlFileExecutor {
 
         let database = request.database.trim();
         let database = (!database.is_empty()).then_some(database);
-        let pool_key = state.get_or_create_pool_for_session(&request.connection_id, database, None).await?;
+        let pool_key = Box::pin(state.get_or_create_pool_for_session(&request.connection_id, database, None)).await?;
         let (db_type, driver_profile, bare) = {
             let pool_handle = state.pool_handle(&pool_key).await;
             let Some(PoolKind::Mysql(_, mode)) = pool_handle.as_ref() else {
@@ -385,6 +386,7 @@ impl MySqlSqlFileExecutor {
             ),
             budget,
             conn: None,
+            pool: None,
             constraints_disabled: false,
             disable_autocommit: request.mysql_disable_autocommit,
             session_interrupted: false,
@@ -399,7 +401,7 @@ impl MySqlSqlFileExecutor {
         packet: &mut MySqlFilePacket<'_>,
         token: &CancellationToken,
         statement_index: usize,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let execution_id = sql_file_statement_execution_id(&request.execution_id, statement_index);
         let registered = state.running_queries.register(execution_id.clone());
         let child_token = registered.token();
@@ -427,7 +429,7 @@ impl MySqlSqlFileExecutor {
         child_token: &CancellationToken,
         execution_id: &str,
         continue_on_error: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         // Mirror `execute_sql_statement_with_options`: on a transient
         // connection error the pool is reconnected and the statement is
         // retried once instead of failing the whole import. The pinned
@@ -440,6 +442,11 @@ impl MySqlSqlFileExecutor {
             state.touch_pool_activity(&self.pool_key).await;
             let _activity_touch = state.pool_activity_touch(&self.pool_key);
 
+            if packet.expected > 1 && self.batch_packet_limit().is_none() {
+                // Nothing from the packet has been sent. The outer loop can execute the original statements.
+                return Ok(false);
+            }
+            let pool = self.pool.as_ref().expect("the pinned connection has a source pool");
             let conn = self.conn.as_mut().ok_or("MySQL SQL file executor is missing a connection".to_string())?;
             let connection_id = conn.id();
             let kill_opts = conn.opts().clone();
@@ -458,8 +465,31 @@ impl MySqlSqlFileExecutor {
                 .flatten();
             let sql = packet.sql;
             let result = if packet.expected > 1 {
+                use mysql_insert_batch::MySqlInsertPacketError;
+
                 // Only enabled on the pinned, non-retrying import transaction.
-                packet.execute_inserts(conn, child_token, self.budget.query_timeout).await
+                match packet.execute_inserts(conn, child_token, self.budget.query_timeout).await {
+                    Ok(()) => Ok(()),
+                    Err(MySqlInsertPacketError::Query(message)) => Err(message),
+                    Err(MySqlInsertPacketError::UnexpectedResultCount(message)) => {
+                        self.insert_packet_limit = None;
+                        pool.record_multi_statement_batch_support(false);
+                        Err(message)
+                    }
+                    Err(MySqlInsertPacketError::ProtocolDesync(message)) => {
+                        // A partially read response cannot establish the current
+                        // transaction state. The import must stop on this session.
+                        self.session_interrupted = true;
+                        self.insert_packet_limit = None;
+                        pool.record_multi_statement_batch_support(false);
+                        if let Some(conn) = self.conn.take() {
+                            db::mysql::disconnect_conn_best_effort(conn).await;
+                        }
+                        state.remove_mysql_pool_if_current(&self.pool_key, pool).await;
+                        self.pool = None;
+                        return Err(message);
+                    }
+                }
             } else {
                 wait_for_query_opt(
                     Some(child_token.clone()),
@@ -469,18 +499,17 @@ impl MySqlSqlFileExecutor {
                 .await
                 .map(|result| (packet.on_result)(result.affected_rows))
             };
-
             if result.is_ok() {
                 // Reconnects should reopen the most recent `USE` target rather than
                 // the request's initial database value.
                 if let Some(database) = mysql_use_database_target(sql) {
                     self.database = database;
                 }
-                return result;
+                return result.map(|()| true);
             }
 
             let error = result.as_ref().unwrap_err();
-            let action = pool_error_action(self.db_type, error);
+            let action = query_pool_error_action(self.db_type, sql, error);
             if self.disable_autocommit {
                 // Reconnecting would lose the transaction. Continue only after a server
                 // error when the same session still holds any transaction it had before.
@@ -500,21 +529,22 @@ impl MySqlSqlFileExecutor {
                     } else {
                         true
                     };
-                return result;
+                return result.map(|()| true);
             }
             match action {
-                PoolErrorAction::Keep => return result,
+                PoolErrorAction::Keep => return result.map(|()| true),
                 PoolErrorAction::Discard => {
                     self.conn.take();
-                    state.remove_pool_by_key(&self.pool_key).await;
-                    return result;
+                    state.remove_mysql_pool_if_current(&self.pool_key, pool).await;
+                    return result.map(|()| true);
                 }
                 PoolErrorAction::ReconnectAndRetry => {
                     self.conn.take();
                     if attempt == 0 && !child_token.is_cancelled() {
                         let database = self.database.trim();
                         let database = (!database.is_empty()).then_some(database);
-                        self.pool_key = state.reconnect_pool_for_session(&self.connection_id, database, None).await?;
+                        self.pool_key =
+                            Box::pin(state.reconnect_pool_for_session(&self.connection_id, database, None)).await?;
                         // A fresh session restores the server default FOREIGN_KEY_CHECKS = 1;
                         // re-issue the bypass so the remaining parts match the caller's toggle.
                         if self.constraints_disabled {
@@ -529,9 +559,9 @@ impl MySqlSqlFileExecutor {
                     if !child_token.is_cancelled() {
                         let database = self.database.trim();
                         let database = (!database.is_empty()).then_some(database);
-                        let _ = state.reconnect_pool_for_session(&self.connection_id, database, None).await;
+                        let _ = Box::pin(state.reconnect_pool_for_session(&self.connection_id, database, None)).await;
                     }
-                    return result;
+                    return result.map(|()| true);
                 }
             }
         }
@@ -590,7 +620,8 @@ impl MySqlSqlFileExecutor {
 
         let database = self.database.trim();
         let database = (!database.is_empty()).then_some(database);
-        self.pool_key = state.get_or_create_pool_for_session(&self.connection_id, database, None).await?;
+        // 仅建连和重连时把较大的连接池任务放到堆上，避免普通语句执行也占用这部分栈空间。
+        self.pool_key = Box::pin(state.get_or_create_pool_for_session(&self.connection_id, database, None)).await?;
         let pool = {
             let pool_handle = state.pool_handle(&self.pool_key).await;
             match pool_handle.as_ref() {
@@ -600,6 +631,7 @@ impl MySqlSqlFileExecutor {
             }
         };
 
+        self.insert_packet_limit = None;
         self.conn = Some(
             db::mysql::get_conn_with_health_check_with_cancel(
                 &pool,
@@ -609,6 +641,7 @@ impl MySqlSqlFileExecutor {
             )
             .await?,
         );
+        self.pool = Some(pool.clone());
         if self.disable_autocommit
             && !self.bare
             && !pool.is_stateless_http_tunnel()
@@ -617,11 +650,38 @@ impl MySqlSqlFileExecutor {
         {
             // Probe before SET autocommit and user SQL, never between statements
             // that may inspect ROW_COUNT() or other session diagnostics.
-            let conn = self.conn.as_mut().expect("connection just acquired");
-            self.insert_packet_limit = wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
-                Ok(mysql_insert_batch::probe_packet_limit(conn).await)
-            })
-            .await?;
+            let probe = {
+                let conn = self.conn.as_mut().expect("connection just acquired");
+                wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+                    Ok(mysql_insert_batch::probe_packet_limit(conn).await)
+                })
+                .await?
+            };
+            match probe {
+                mysql_insert_batch::MySqlInsertPacketProbe::Supported(limit) => {
+                    pool.record_multi_statement_batch_support(true);
+                    self.insert_packet_limit = Some(limit);
+                }
+                mysql_insert_batch::MySqlInsertPacketProbe::Unsupported => {
+                    pool.record_multi_statement_batch_support(false);
+                    self.insert_packet_limit = None;
+                }
+                mysql_insert_batch::MySqlInsertPacketProbe::ProtocolDesync => {
+                    pool.record_multi_statement_batch_support(false);
+                    if let Some(conn) = self.conn.take() {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+                    }
+                    state.remove_mysql_pool_if_current(&self.pool_key, &pool).await;
+                    self.pool = None;
+                    return Err(
+                        "MySQL server/proxy returned packets out of sync during the multi-statement capability probe. Multi-statement batching has been disabled for this connection; retry the import to execute statements sequentially."
+                            .to_string(),
+                    );
+                }
+                mysql_insert_batch::MySqlInsertPacketProbe::Inconclusive => {
+                    self.insert_packet_limit = None;
+                }
+            }
         }
         Ok(())
     }
@@ -1195,7 +1255,7 @@ async fn execute_sql_file_paths_inner(
     // identifies view placeholders whose final CREATE VIEW appears later.
     let restore_filter = async {
         validate_table_restore_target(request, import_target.as_ref(), file_paths.len())?;
-        preflight_connection_directives(
+        let prepared = preflight_connection_directives(
             file_paths,
             request.encoding,
             import_target.as_ref(),
@@ -1205,14 +1265,15 @@ async fn execute_sql_file_paths_inner(
         )
         .await?;
         let Some(selected) = &request.selected_tables else {
-            return Ok(None);
+            return Ok((None, prepared));
         };
-        let (tables, views) = scan_sql_file_tables(file_paths[0], &token, request.encoding).await?;
+        let (tables, views) =
+            scan_sql_file_tables(file_paths[0], &token, request.encoding, prepared[0].as_ref()).await?;
         validate_selected_tables(selected, &tables)?;
-        Ok::<_, String>(Some(TableRestoreFilter::with_views(views)))
+        Ok::<_, String>((Some(TableRestoreFilter::with_views(views)), prepared))
     }
     .await;
-    let mut restore_filter = match restore_filter {
+    let (mut restore_filter, prepared) = match restore_filter {
         Ok(filter) => filter,
         Err(error) => {
             if token.is_cancelled() {
@@ -1264,7 +1325,7 @@ async fn execute_sql_file_paths_inner(
     let mut prev_affected_rows = 0u64;
     let mut splitter = zip_package.then(|| StreamingSqlFileSplitter::for_import(import_target.as_ref(), true));
     let mut pending_statements = Vec::with_capacity(SQL_FILE_STATEMENT_BATCH_SIZE);
-    let import_result = async {
+    let import_result = Box::pin(async {
         for (file_index, file_path) in file_paths.iter().enumerate() {
             if !zip_package {
                 splitter = Some(StreamingSqlFileSplitter::for_import(import_target.as_ref(), false));
@@ -1293,9 +1354,10 @@ async fn execute_sql_file_paths_inner(
                 });
             }
 
-            let mut decoder = match SqlFileStreamDecoder::open_for_import(
+            let mut decoder = match SqlFileStreamDecoder::open_prepared(
                 file_path,
-                request.encoding.to_encoding(),
+                prepared[file_index].as_ref(),
+                request.encoding,
                 normalize_mysql_binary_literals,
                 Some(read_progress.bytes_read.clone()),
             )
@@ -1503,7 +1565,7 @@ async fn execute_sql_file_paths_inner(
             }
         }
         Ok(())
-    }
+    })
     .await;
     if constraints_disabled && !request.mysql_disable_autocommit {
         if let Some(executor) = mysql_executor.as_mut() {
@@ -1583,15 +1645,16 @@ pub async fn inspect_sql_file_tables_with_encoding(
     file_path: &Path,
     encoding: SqlFileEncoding,
 ) -> Result<Vec<SqlFileTable>, String> {
-    scan_sql_file_tables(file_path, &CancellationToken::new(), encoding).await.map(|(tables, _)| tables)
+    scan_sql_file_tables(file_path, &CancellationToken::new(), encoding, None).await.map(|(tables, _)| tables)
 }
 
 async fn scan_sql_file_tables(
     file_path: &Path,
     token: &CancellationToken,
     encoding: SqlFileEncoding,
+    prepared: Option<&PreparedSqlFile>,
 ) -> Result<(Vec<SqlFileTable>, std::collections::BTreeSet<SqlFileTable>), String> {
-    let mut decoder = SqlFileStreamDecoder::open_for_import(file_path, encoding.to_encoding(), true, None).await?;
+    let mut decoder = SqlFileStreamDecoder::open_prepared(file_path, prepared, encoding, true, None).await?;
     let mut splitter =
         StreamingSqlFileSplitter::new(Some(DatabaseType::Mysql), SqlParsingOptions::mysql_compatible(), false);
     let mut scan = TableRestoreFilter::default();
@@ -1708,6 +1771,111 @@ pub(crate) struct SqlFileStreamDecoder {
     reached_eof: bool,
 }
 
+#[derive(Clone, Copy)]
+struct SqlFileSource<'a> {
+    path: &'a Path,
+    file: Option<&'a tokio::fs::File>,
+}
+
+impl<'a> SqlFileSource<'a> {
+    fn from_path(path: &'a Path) -> Self {
+        Self { path, file: None }
+    }
+
+    async fn open_file(self) -> std::io::Result<tokio::fs::File> {
+        let Some(source) = self.file else {
+            return tokio::fs::File::open(self.path).await;
+        };
+        // The passes are sequential. A cloned file shares the original offset.
+        let mut file = source.try_clone().await?;
+        file.seek(SeekFrom::Start(0)).await?;
+        Ok(file)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct SqlFileRevision {
+    identity: (u64, u128),
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+}
+
+impl SqlFileRevision {
+    async fn read(file: &tokio::fs::File) -> Result<Option<Self>, String> {
+        let metadata = file.metadata().await.map_err(|error| error.to_string())?;
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.ino() != 0).then_some((metadata.dev(), u128::from(metadata.ino())))
+        };
+        #[cfg(windows)]
+        let identity = windows_sql_file_identity(file).await?;
+        #[cfg(not(any(unix, windows)))]
+        let identity = None;
+        Ok(identity.zip(metadata.modified().ok()).map(|(identity, modified)| Self {
+            identity,
+            len: metadata.len(),
+            modified,
+            created: metadata.created().ok(),
+        }))
+    }
+
+    async fn verify(&self, file: &tokio::fs::File, path: &Path) -> Result<(), String> {
+        if Self::read(file).await?.as_ref() != Some(self) {
+            return Err(format!("SQL file changed since encoding detection: {}", path.display()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+async fn windows_sql_file_identity(file: &tokio::fs::File) -> Result<Option<(u64, u128)>, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
+    };
+
+    let file = file.try_clone().await.map_err(|error| error.to_string())?.into_std().await;
+    tokio::task::spawn_blocking(move || {
+        let handle = file.as_raw_handle();
+        let mut extended = std::mem::MaybeUninit::<FILE_ID_INFO>::uninit();
+        // ReFS needs the full 128-bit file identifier.
+        let result = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                extended.as_mut_ptr().cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if result != 0 {
+            let extended = unsafe { extended.assume_init() };
+            let id = u128::from_ne_bytes(extended.FileId.Identifier);
+            return (id != 0).then_some((extended.VolumeSerialNumber, id));
+        }
+
+        // FileIdInfo is unavailable on Windows 7; use its legacy handle API.
+        let mut legacy = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(handle, legacy.as_mut_ptr()) } == 0 {
+            return None;
+        }
+        let legacy = unsafe { legacy.assume_init() };
+        let id = (u128::from(legacy.nFileIndexHigh) << 32) | u128::from(legacy.nFileIndexLow);
+        (id != 0).then_some((u64::from(legacy.dwVolumeSerialNumber), id))
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+struct PreparedSqlFile {
+    revision: SqlFileRevision,
+    encoding: &'static encoding_rs::Encoding,
+}
+
 enum SqlFileByteReader {
     Plain(BufReader<tokio::fs::File>, Option<Arc<AtomicU64>>),
     Gzip(Arc<Mutex<flate2::read::GzDecoder<SqlFileCountingReader<std::io::BufReader<std::fs::File>>>>>),
@@ -1716,33 +1884,33 @@ enum SqlFileByteReader {
 }
 
 impl SqlFileByteReader {
-    async fn open(file_path: &Path) -> Result<Self, String> {
-        Self::open_with_progress(file_path, None).await
+    async fn open(source: SqlFileSource<'_>) -> Result<Self, String> {
+        Self::open_with_progress(source, None).await
     }
 
-    async fn open_with_progress(file_path: &Path, bytes_read: Option<Arc<AtomicU64>>) -> Result<Self, String> {
-        if crate::navicat_nb3::is_nb3_path(file_path) {
-            let path = file_path.to_path_buf();
+    async fn open_with_progress(source: SqlFileSource<'_>, bytes_read: Option<Arc<AtomicU64>>) -> Result<Self, String> {
+        if crate::navicat_nb3::is_nb3_path(source.path) {
+            let path = source.path.to_path_buf();
             let reader = tokio::task::spawn_blocking(move || crate::navicat_nb3::Nb3SqlReader::open(&path, bytes_read))
                 .await
                 .map_err(|error| format!("Failed to open Navicat backup: {error}"))??;
             return Ok(Self::Nb3(Arc::new(Mutex::new(reader))));
         }
-        if is_gzip_sql_file_path(file_path) {
-            let path = file_path.to_path_buf();
+
+        let file = source.open_file().await.map_err(|error| error.to_string())?;
+        if is_gzip_sql_file_path(source.path) {
+            let file = file.into_std().await;
             let reader = tokio::task::spawn_blocking(move || {
-                let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
-                Ok::<_, String>(flate2::read::GzDecoder::new(SqlFileCountingReader {
+                flate2::read::GzDecoder::new(SqlFileCountingReader {
                     reader: std::io::BufReader::new(file),
                     bytes_read,
-                }))
+                })
             })
             .await
-            .map_err(|error| format!("Failed to open compressed SQL file: {error}"))??;
+            .map_err(|error| format!("Failed to open compressed SQL file: {error}"))?;
             return Ok(Self::Gzip(Arc::new(Mutex::new(reader))));
         }
 
-        let file = tokio::fs::File::open(file_path).await.map_err(|error| error.to_string())?;
         Ok(Self::Plain(BufReader::with_capacity(SQL_FILE_READ_CHUNK_BYTES, file), bytes_read))
     }
 
@@ -1780,21 +1948,6 @@ async fn read_blocking_sql_source<R: StdRead + Send + 'static>(
     Ok(read)
 }
 
-/// 嗅探文件开头的字节序标记，存在时返回 BOM 对应的编码与长度。
-///
-/// 表导入显式选择编码时也优先按 BOM 解码：与非流式 `Encoding::decode`
-/// 的行为保持一致，避免显式编码与 BOM 不匹配时把 BOM 字节解成
-/// 垃圾前缀黏在首条语句上。
-async fn detect_file_bom(file_path: &Path) -> Result<(&'static encoding_rs::Encoding, usize), String> {
-    let mut reader = SqlFileByteReader::open(file_path).await?;
-    let mut prefix = [0u8; 3];
-    let prefix_len = reader.read(&mut prefix).await?;
-    match encoding_rs::Encoding::for_bom(&prefix[..prefix_len]) {
-        Some((encoding, bom_len)) => Ok((encoding, bom_len)),
-        None => Ok((encoding_rs::UTF_8, 0)),
-    }
-}
-
 fn is_gzip_sql_file_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -1809,16 +1962,16 @@ fn is_gzip_sql_file_path(path: &Path) -> bool {
 impl SqlFileStreamDecoder {
     #[cfg(test)]
     async fn open(file_path: &Path) -> Result<Self, String> {
-        Self::open_with_options(file_path, None, false, None).await
+        Self::open_with_options(SqlFileSource::from_path(file_path), None, false, None).await
     }
 
     async fn open_with_detection_limit(file_path: &Path, detection_limit: Option<usize>) -> Result<Self, String> {
-        Self::open_with_options(file_path, detection_limit, false, None).await
+        Self::open_with_options(SqlFileSource::from_path(file_path), detection_limit, false, None).await
     }
 
     #[cfg(test)]
     async fn open_for_target(file_path: &Path, normalize_mysql_binary_literals: bool) -> Result<Self, String> {
-        Self::open_with_options(file_path, None, normalize_mysql_binary_literals, None).await
+        Self::open_with_options(SqlFileSource::from_path(file_path), None, normalize_mysql_binary_literals, None).await
     }
 
     #[cfg(test)]
@@ -1827,7 +1980,13 @@ impl SqlFileStreamDecoder {
         normalize_mysql_binary_literals: bool,
         bytes_read: Arc<AtomicU64>,
     ) -> Result<Self, String> {
-        Self::open_with_options(file_path, None, normalize_mysql_binary_literals, Some(bytes_read)).await
+        Self::open_with_options(
+            SqlFileSource::from_path(file_path),
+            None,
+            normalize_mysql_binary_literals,
+            Some(bytes_read),
+        )
+        .await
     }
 
     /// 以调用方已经确定的编码打开解码器。
@@ -1841,13 +2000,35 @@ impl SqlFileStreamDecoder {
         normalize_mysql_binary_literals: bool,
         bytes_read: Option<Arc<AtomicU64>>,
     ) -> Result<Self, String> {
-        let Some(encoding) = encoding else {
-            return Self::open_with_options(file_path, None, normalize_mysql_binary_literals, bytes_read).await;
+        let source = SqlFileSource::from_path(file_path);
+        match encoding {
+            Some(encoding) => {
+                Self::open_with_resolved_encoding(source, encoding, normalize_mysql_binary_literals, bytes_read).await
+            }
+            None => Self::open_with_options(source, None, normalize_mysql_binary_literals, bytes_read).await,
+        }
+    }
+
+    async fn open_prepared(
+        file_path: &Path,
+        prepared: Option<&PreparedSqlFile>,
+        encoding: SqlFileEncoding,
+        normalize_mysql_binary_literals: bool,
+        bytes_read: Option<Arc<AtomicU64>>,
+    ) -> Result<Self, String> {
+        let Some(prepared) = prepared else {
+            return Self::open_for_import(
+                file_path,
+                encoding.to_encoding(),
+                normalize_mysql_binary_literals,
+                bytes_read,
+            )
+            .await;
         };
-        let (bom_encoding, bom_len) = detect_file_bom(file_path).await?;
-        let (encoding, bom_len) = if bom_len > 0 { (bom_encoding, bom_len) } else { (encoding, 0) };
-        Self::open_with_resolved_encoding(file_path, encoding, bom_len, normalize_mysql_binary_literals, bytes_read)
-            .await
+        let file = tokio::fs::File::open(file_path).await.map_err(|error| error.to_string())?;
+        prepared.revision.verify(&file, file_path).await?;
+        let source = SqlFileSource { path: file_path, file: Some(&file) };
+        Self::open_with_resolved_encoding(source, prepared.encoding, normalize_mysql_binary_literals, bytes_read).await
     }
 
     /// 解码器实际使用的文本编码（显式指定或自动探测的结果）。
@@ -1856,17 +2037,15 @@ impl SqlFileStreamDecoder {
     }
 
     async fn open_with_options(
-        file_path: &Path,
+        source: SqlFileSource<'_>,
         detection_limit: Option<usize>,
         normalize_mysql_binary_literals: bool,
         bytes_read: Option<Arc<AtomicU64>>,
     ) -> Result<Self, String> {
-        let (encoding, bom_len, detected_mysql_binary_literals) =
-            detect_sql_file_encoding(file_path, detection_limit).await?;
+        let (encoding, detected_mysql_binary_literals) = detect_sql_file_encoding(source, detection_limit).await?;
         Self::open_with_resolved_encoding(
-            file_path,
+            source,
             encoding,
-            bom_len,
             normalize_mysql_binary_literals || detected_mysql_binary_literals,
             bytes_read,
         )
@@ -1874,16 +2053,17 @@ impl SqlFileStreamDecoder {
     }
 
     async fn open_with_resolved_encoding(
-        file_path: &Path,
+        source: SqlFileSource<'_>,
         encoding: &'static encoding_rs::Encoding,
-        bom_len: usize,
         normalize_mysql_binary_literals: bool,
         bytes_read: Option<Arc<AtomicU64>>,
     ) -> Result<Self, String> {
-        let mut reader = SqlFileByteReader::open_with_progress(file_path, bytes_read).await?;
+        let mut reader = SqlFileByteReader::open_with_progress(source, bytes_read).await?;
         let mut prefix = [0u8; 3];
         let prefix_len = reader.read(&mut prefix).await?;
         let prefix = &prefix[..prefix_len];
+        // A BOM takes precedence, on the same reader used for decoding.
+        let (encoding, bom_len) = encoding_rs::Encoding::for_bom(prefix).unwrap_or((encoding, 0));
         let mut pending_bytes = prefix[bom_len..].to_vec();
         pending_bytes.reserve(SQL_FILE_READ_CHUNK_BYTES);
         Ok(Self {
@@ -2166,14 +2346,14 @@ fn append_hex(output: &mut Vec<u8>, byte: u8) {
 }
 
 async fn detect_sql_file_encoding(
-    file_path: &Path,
+    source: SqlFileSource<'_>,
     detection_limit: Option<usize>,
-) -> Result<(&'static encoding_rs::Encoding, usize, bool), String> {
-    if crate::navicat_nb3::is_nb3_path(file_path) {
+) -> Result<(&'static encoding_rs::Encoding, bool), String> {
+    if crate::navicat_nb3::is_nb3_path(source.path) {
         // The restore script is synthesized from validated UTF-8. A preview
         // only needs its requested prefix; execution validates every chunk.
         if detection_limit.is_none() {
-            let path = file_path.to_path_buf();
+            let path = source.path.to_path_buf();
             tokio::task::spawn_blocking(move || {
                 crate::navicat_nb3::Nb3SqlReader::open(&path, None)?
                     .validate()
@@ -2182,17 +2362,17 @@ async fn detect_sql_file_encoding(
             .await
             .map_err(|error| format!("Failed to validate Navicat backup: {error}"))??;
         }
-        return Ok((encoding_rs::UTF_8, 0, false));
+        return Ok((encoding_rs::UTF_8, false));
     }
-    let mut file = SqlFileByteReader::open(file_path).await?;
+    let mut file = SqlFileByteReader::open(source).await?;
     let mut prefix = [0u8; 3];
     let prefix_len = file.read(&mut prefix).await.map_err(|error| error.to_string())?;
     let prefix = &prefix[..prefix_len];
     if prefix.starts_with(&[0xFF, 0xFE]) {
-        return Ok((encoding_rs::UTF_16LE, 2, false));
+        return Ok((encoding_rs::UTF_16LE, false));
     }
     if prefix.starts_with(&[0xFE, 0xFF]) {
-        return Ok((encoding_rs::UTF_16BE, 2, false));
+        return Ok((encoding_rs::UTF_16BE, false));
     }
     let bom_len = usize::from(prefix.starts_with(&[0xEF, 0xBB, 0xBF])) * 3;
 
@@ -2224,17 +2404,14 @@ async fn detect_sql_file_encoding(
         input.drain(..read);
         match result {
             encoding_rs::DecoderResult::Malformed(_, _) => {
-                if validate_utf8_with_mysql_binary_literals(file_path, detection_limit).await? {
-                    return Ok((encoding_rs::UTF_8, bom_len, true));
+                drop(file);
+                if validate_utf8_with_mysql_binary_literals(source, detection_limit).await? {
+                    return Ok((encoding_rs::UTF_8, true));
                 }
-                return Ok(if bom_len > 0 {
-                    (encoding_rs::UTF_8, bom_len, false)
-                } else {
-                    (encoding_rs::GBK, 0, false)
-                });
+                return Ok(if bom_len > 0 { (encoding_rs::UTF_8, false) } else { (encoding_rs::GBK, false) });
             }
             encoding_rs::DecoderResult::InputEmpty if reached_eof || reached_detection_limit => {
-                return Ok((encoding_rs::UTF_8, bom_len, false));
+                return Ok((encoding_rs::UTF_8, false));
             }
             encoding_rs::DecoderResult::InputEmpty | encoding_rs::DecoderResult::OutputFull => {}
         }
@@ -2242,10 +2419,10 @@ async fn detect_sql_file_encoding(
 }
 
 async fn validate_utf8_with_mysql_binary_literals(
-    file_path: &Path,
+    source: SqlFileSource<'_>,
     detection_limit: Option<usize>,
 ) -> Result<bool, String> {
-    let mut file = SqlFileByteReader::open(file_path).await?;
+    let mut file = SqlFileByteReader::open(source).await?;
     let mut normalizer = MysqlDumpBinaryLiteralNormalizer::default();
     let mut decoder = encoding_rs::UTF_8.new_decoder_without_bom_handling();
     let mut input = Vec::new();
@@ -2296,27 +2473,60 @@ async fn preflight_connection_directives(
     normalize_mysql_binary_literals: bool,
     zip_package: bool,
     token: &CancellationToken,
-) -> Result<(), String> {
+) -> Result<Vec<Option<PreparedSqlFile>>, String> {
+    let mut prepared = Vec::with_capacity(paths.len());
     let mut check = SqlFileDirectiveCheck::new(target, zip_package);
     for (index, path) in paths.iter().enumerate() {
         if token.is_cancelled() {
             return Err("SQL file preparation cancelled".into());
         }
-        let mut decoder =
-            SqlFileStreamDecoder::open_for_import(path, encoding.to_encoding(), normalize_mysql_binary_literals, None)
-                .await?;
+        // Detect and validate each MySQL Auto file through the same handle.
+        // Keep only its revision after preflight, even for many selected files.
+        let source = if encoding == SqlFileEncoding::Auto
+            && normalize_mysql_binary_literals
+            && !crate::navicat_nb3::is_nb3_path(path)
+        {
+            let file = tokio::fs::File::open(path).await.map_err(|error| error.to_string())?;
+            SqlFileRevision::read(&file).await?.map(|revision| (file, revision))
+        } else {
+            None
+        };
+        let mut decoder = match &source {
+            Some((file, _)) => {
+                SqlFileStreamDecoder::open_with_options(SqlFileSource { path, file: Some(file) }, None, true, None)
+                    .await?
+            }
+            None => {
+                SqlFileStreamDecoder::open_for_import(
+                    path,
+                    encoding.to_encoding(),
+                    normalize_mysql_binary_literals,
+                    None,
+                )
+                .await?
+            }
+        };
         while let Some(chunk) = decoder.next_chunk().await? {
             if token.is_cancelled() {
                 return Err("SQL file preparation cancelled".into());
             }
             check.push(&chunk)?;
         }
+        let encoding = decoder.encoding();
+        drop(decoder);
+        let file = if let Some((file, revision)) = source {
+            revision.verify(&file, path).await?;
+            Some(PreparedSqlFile { revision, encoding })
+        } else {
+            None
+        };
+        prepared.push(file);
         if !zip_package || index + 1 == paths.len() {
             check.finish()?;
             check = SqlFileDirectiveCheck::new(target, zip_package);
         }
     }
-    Ok(())
+    Ok(prepared)
 }
 
 pub(crate) struct StreamingSqlFileSplitter(StreamingSqlFileSplitterKind);
@@ -2701,7 +2911,7 @@ async fn execute_sql_file_statement_batch(
         request.txn_session_id.is_some(),
         max_insert_batch_statements,
     );
-    execute_planned_statements_with_progress(
+    Box::pin(execute_planned_statements_with_progress(
         state,
         request,
         token,
@@ -2711,7 +2921,7 @@ async fn execute_sql_file_statement_batch(
         session_id,
         progress,
         emit,
-    )
+    ))
     .await
 }
 
@@ -2923,7 +3133,7 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     // rather than `None` so the splitter keeps PL/SQL package bodies intact
     // instead of silently falling back to PostgreSQL statement semantics.
     let compatibility_mode = if config.db_type == DatabaseType::Kingbase {
-        match state.get_or_create_pool(connection_id, Some(database)).await {
+        match Box::pin(state.get_or_create_pool(connection_id, Some(database))).await {
             Ok(pool_key) => {
                 match crate::query::connection_sql_compatibility_mode(state, &pool_key, Some(config.db_type)).await {
                     Some(mode) => SqlCompatibilityMode::Resolved(mode),
@@ -2933,7 +3143,7 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
             Err(_) => SqlCompatibilityMode::Unknown,
         }
     } else if config.db_type == DatabaseType::OpenGauss {
-        let pool = match state.get_or_create_pool(connection_id, Some(database)).await {
+        let pool = match Box::pin(state.get_or_create_pool(connection_id, Some(database))).await {
             Ok(pool_key) => match state.pool_handle(&pool_key).await {
                 Some(PoolKind::Postgres(pool)) => Some(pool),
                 _ => None,
@@ -3215,8 +3425,13 @@ async fn execute_planned_statements_with_progress(
                         emit,
                     )
                     .await?;
-                remaining = &remaining[consumed..];
-                continue;
+                if consumed > 0 {
+                    remaining = &remaining[consumed..];
+                    continue;
+                }
+                if token.is_cancelled() {
+                    return Ok(());
+                }
             }
         }
         remaining = rest;
@@ -3534,10 +3749,17 @@ async fn execute_sql_file_statement(
 ) -> Result<QueryResult, String> {
     if let Some(session_id) = request.txn_session_id.as_deref() {
         let schema = sql_file_transaction_schema(state, request).await?;
-        let mut results =
-            execute_in_manual_transaction(state, session_id, sql, &request.database, schema.as_deref(), Some(1))
-                .await?
-                .into_iter();
+        // 手动事务的执行状态较大，避免逐层放大普通文件导入的异步栈帧。
+        let mut results = Box::pin(execute_in_manual_transaction(
+            state,
+            session_id,
+            sql,
+            &request.database,
+            schema.as_deref(),
+            Some(1),
+        ))
+        .await?
+        .into_iter();
         let mut result = results.next().ok_or("SQL file statement returned no result")?;
         for next in results {
             result.affected_rows += next.affected_rows;
@@ -4110,6 +4332,77 @@ mod tests {
         assert_eq!(regular_count, 11);
         assert_eq!(emitted.last().unwrap().status, SqlFileStatus::Done);
         assert_eq!(emitted[emitted.len() - 2].statement_index, 1_000);
+    }
+
+    #[tokio::test]
+    async fn mysql_execution_reuses_each_dump_encoding_from_directive_preflight() {
+        let sql = "INSERT INTO t VALUES ('中文');\n".repeat(10_000);
+        let utf8 = temporary_sql_file(sql.as_bytes()).await;
+        let gbk = temporary_sql_file(&encoding_rs::GBK.encode(&sql).0).await;
+        let mut bom = vec![0xff, 0xfe];
+        bom.extend(sql.encode_utf16().flat_map(u16::to_le_bytes));
+        let utf16 = temporary_sql_file(&bom).await;
+        let paths = [utf8.as_path(), gbk.as_path(), utf16.as_path()];
+        let token = CancellationToken::new();
+        let prepared =
+            preflight_connection_directives(&paths, SqlFileEncoding::Auto, None, true, false, &token).await.unwrap();
+        for ((path, prepared), expected) in
+            paths.into_iter().zip(prepared).zip([encoding_rs::UTF_8, encoding_rs::GBK, encoding_rs::UTF_16LE])
+        {
+            let mut decoder =
+                SqlFileStreamDecoder::open_prepared(path, prepared.as_ref(), SqlFileEncoding::Auto, true, None)
+                    .await
+                    .unwrap();
+            assert_eq!(decoder.encoding(), expected);
+            let mut decoded = String::new();
+            while let Some(chunk) = decoder.next_chunk().await.unwrap() {
+                decoded.push_str(&chunk);
+            }
+            assert_eq!(decoded, sql);
+            drop(decoder);
+            tokio::fs::remove_file(path).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_preflighted_import_rejects_path_replacement() {
+        let original = "INSERT INTO t VALUES ('中文');";
+        let replacement = "INSERT INTO t VALUES ('é');";
+        let gbk = encoding_rs::GBK.encode(original).0;
+        let inputs = [
+            (temporary_sql_file(&gbk).await, temporary_sql_file(replacement.as_bytes()).await),
+            (temporary_gzip_sql_file(&gbk).await, temporary_gzip_sql_file(replacement.as_bytes()).await),
+        ];
+        for (path, replacement_path) in inputs {
+            let backup = path.with_extension("old");
+            let token = CancellationToken::new();
+            let prepared = preflight_connection_directives(&[&path], SqlFileEncoding::Auto, None, true, false, &token)
+                .await
+                .unwrap();
+            tokio::fs::rename(&path, &backup).await.unwrap();
+            tokio::fs::rename(replacement_path, &path).await.unwrap();
+
+            let result =
+                SqlFileStreamDecoder::open_prepared(&path, prepared[0].as_ref(), SqlFileEncoding::Auto, true, None)
+                    .await;
+            assert!(matches!(result, Err(error) if error.contains("SQL file changed since encoding detection")));
+            tokio::fs::remove_file(path).await.unwrap();
+            tokio::fs::remove_file(backup).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_preflighted_import_rejects_in_place_changes() {
+        let path = temporary_sql_file(b"SELECT 1;").await;
+        let token = CancellationToken::new();
+        let prepared =
+            preflight_connection_directives(&[&path], SqlFileEncoding::Auto, None, true, false, &token).await.unwrap();
+        tokio::fs::write(&path, b"SELECT 10;").await.unwrap();
+
+        let result =
+            SqlFileStreamDecoder::open_prepared(&path, prepared[0].as_ref(), SqlFileEncoding::Auto, true, None).await;
+        assert!(matches!(result, Err(error) if error.contains("SQL file changed since encoding detection")));
+        tokio::fs::remove_file(path).await.unwrap();
     }
 
     #[tokio::test]

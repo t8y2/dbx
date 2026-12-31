@@ -16056,6 +16056,17 @@ mod tests {
     }
 
     #[test]
+    fn mysql_setup_queries_distinguish_database_paths_from_query_and_fragment_slashes() {
+        let base = mysql_setup_queries("mysql://host:3306", &[]);
+        assert_eq!(mysql_setup_queries("mysql://host:3306#notes/ignored", &[]), base);
+        assert_eq!(mysql_setup_queries("mysql://host:3306/?serverTimezone=Asia/Shanghai", &[]), base);
+
+        let queries = mysql_setup_queries("mysql://host:3306/sales%2Fprod?time_zone=Asia/Shanghai", &[]);
+        assert_eq!(queries[0], "USE `sales/prod`");
+        assert_eq!(queries[1], "SET time_zone = 'Asia/Shanghai'");
+    }
+
+    #[test]
     fn mysql_compatible_setup_queries_skip_group_concat_variable() {
         let queries = mysql_setup_queries_with_mode(
             "mysql://root:secret@localhost:9030/analytics?charset=utf8mb4",

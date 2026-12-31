@@ -1,7 +1,9 @@
 //! Redis: what the key browser, its value viewer and its console ask of a server. It calls
 //! what the web server's `/redis` routes call, with the same checks before a write.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use dbx_core::connection::AppState;
 use dbx_core::db::DatabaseInfo;
@@ -12,12 +14,16 @@ use dbx_core::db::redis_driver::{
 };
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::redis_ops::{self as redis, ListPushSide, RedisValueScanRequest, RedisValueScanUpdate};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::value::RawValue;
+use tokio::sync::watch;
 
+use crate::history::record_command;
 use crate::methods::with;
 use crate::session::{Session, Target, configured};
+use crate::tasks::Task;
 use crate::tree::shows_database;
 
 /// A logical database of a connection. Requests flatten it.
@@ -260,6 +266,75 @@ struct Command {
     /// The user turned the protection off and lets blocked commands run.
     #[serde(default)]
     unsafe_mode: bool,
+    /// The user typed it, so that it belongs in the history.
+    #[serde(default)]
+    record: bool,
+}
+
+/// What a listener hears: channels by their names and by patterns.
+#[derive(Clone, Default, PartialEq, Deserialize)]
+struct Topics {
+    #[serde(default)]
+    channels: Vec<String>,
+    #[serde(default)]
+    patterns: Vec<String>,
+}
+
+/// Subscriptions on a connection of their own, under a name the application gives them.
+#[derive(Deserialize)]
+struct Listen {
+    #[serde(flatten)]
+    at: Place,
+    #[serde(flatten)]
+    change: Retune,
+}
+
+#[derive(Deserialize)]
+struct Retune {
+    listener: String,
+    topics: Topics,
+}
+
+#[derive(Serialize)]
+struct Heard {
+    channel: String,
+    pattern: Option<String>,
+    payload: String,
+}
+
+/// The listeners that are connected, to tell them what else they shall hear.
+fn listeners() -> MutexGuard<'static, HashMap<String, watch::Sender<Topics>>> {
+    static LISTENERS: LazyLock<Mutex<HashMap<String, watch::Sender<Topics>>>> = LazyLock::new(Default::default);
+    LISTENERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a server sent since the application was last told. A busy one says more than a
+/// window can show, so that only the end of it is kept.
+struct Batch<T> {
+    items: std::collections::VecDeque<T>,
+}
+
+impl<T: Serialize> Batch<T> {
+    const MOST: usize = 1000;
+    const PAUSE: Duration = Duration::from_millis(100);
+
+    fn new() -> Self {
+        Self { items: Default::default() }
+    }
+
+    fn push(&mut self, item: T) {
+        if self.items.len() == Self::MOST {
+            self.items.pop_front();
+        }
+        self.items.push_back(item);
+    }
+
+    fn tell(&mut self, task: &Task) {
+        if !self.items.is_empty() {
+            task.tell(&self.items);
+            self.items.clear();
+        }
+    }
 }
 
 /// How a command is to be handled before it is sent.
@@ -317,6 +392,9 @@ pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<
         "redis.hasJson" => with(params, |request| session.redis_has_json(request)),
         "redis.classify" => with(params, |command: String| classify(&command)),
         "redis.run" => with(params, |request| session.redis_run(request)),
+        "redis.monitor" => with(params, |at| session.redis_monitor(at)),
+        "redis.listen" => with(params, |request| session.redis_listen(request)),
+        "redis.retune" => with(params, retune),
         "redis.publish" => with(params, |request| session.redis_publish(request)),
         "redis.slowLog" => with(params, |request| session.redis_slow_log(request)),
         "redis.nodes" => with(params, |request| session.redis_nodes(request)),
@@ -368,6 +446,57 @@ fn classify(command: &str) -> Result<Classified, String> {
     let argv = redis_driver::parse_command_argv(command).map_err(|error| format!("Invalid Redis command: {error}"))?;
     let name = argv.first().map(|name| String::from_utf8_lossy(name).to_ascii_uppercase()).unwrap_or_default();
     Ok(Classified { safety: redis_driver::classify_command(&name), name })
+}
+
+fn retune(change: Retune) -> Result<(), String> {
+    match listeners().get(&change.listener) {
+        Some(sender) => {
+            sender.send_replace(change.topics);
+            Ok(())
+        }
+        None => Err("Not connected".into()),
+    }
+}
+
+async fn listen(state: &AppState, task: &Task, at: &Place, wanted: &mut watch::Receiver<Topics>) -> Result<(), String> {
+    let (mut sink, mut messages) = redis::redis_create_pubsub_core(state, &at.connection_id).await?.split();
+    let mut heard = Topics::default();
+    let mut batch = Batch::new();
+    let mut pause = tokio::time::interval(Batch::<Heard>::PAUSE);
+    task.tell(&[(); 0]); // it is connected
+    loop {
+        tokio::select! {
+            changed = wanted.changed() => {
+                changed.map_err(|_| "Not connected")?;
+                let topics = wanted.borrow_and_update().clone();
+                                for channel in topics.channels.iter().filter(|channel| !heard.channels.contains(channel)) {
+                    sink.subscribe(channel).await.map_err(|error| error.to_string())?;
+                }
+                for channel in heard.channels.iter().filter(|channel| !topics.channels.contains(channel)) {
+                    sink.unsubscribe(channel).await.map_err(|error| error.to_string())?;
+                }
+                for pattern in topics.patterns.iter().filter(|pattern| !heard.patterns.contains(pattern)) {
+                    sink.psubscribe(pattern).await.map_err(|error| error.to_string())?;
+                }
+                for pattern in heard.patterns.iter().filter(|pattern| !topics.patterns.contains(pattern)) {
+                    sink.punsubscribe(pattern).await.map_err(|error| error.to_string())?;
+                }
+                heard = topics;
+            }
+            _ = pause.tick() => batch.tell(task),
+            message = messages.next() => match message {
+                Some(message) => batch.push(Heard {
+                    channel: message.get_channel_name().to_string(),
+                    pattern: message.get_pattern().ok(),
+                    payload: String::from_utf8_lossy(message.get_payload_bytes()).into_owned(),
+                }),
+                None => {
+                    batch.tell(task);
+                    return Err("The connection was closed".into());
+                }
+            },
+        }
+    }
 }
 
 impl Session {
@@ -621,13 +750,69 @@ impl Session {
     /// Run a command of the console. The interface asks before one that needs it; the core
     /// refuses a blocked one unless the user turned the protection off.
     fn redis_run(&self, request: Command) -> Result<RedisCommandResult, String> {
-        let Command { at, command, unsafe_mode } = request;
+        let Command { at, command, unsafe_mode, record } = request;
         let Classified { name, safety } = classify(&command)?;
         self.run(move |state| async move {
-            if safety != RedisCommandSafety::Allowed {
-                ensure_writable(&state, &at.connection_id, &format!("Command '{name}'")).await?;
+            let started = Instant::now();
+            let writable = match safety {
+                RedisCommandSafety::Allowed => Ok(()),
+                _ => ensure_writable(&state, &at.connection_id, &format!("Command '{name}'")).await,
+            };
+            let result = match writable {
+                Ok(()) => {
+                    redis::redis_execute_command_core(&state, &at.connection_id, at.db, &command, unsafe_mode).await
+                }
+                Err(error) => Err(error),
+            };
+            if record {
+                let target = Target { connection_id: at.connection_id, database: at.db.to_string(), schema: None };
+                record_command(&state, &target, name, command, started, &result).await;
             }
-            redis::redis_execute_command_core(&state, &at.connection_id, at.db, &command, unsafe_mode).await
+            result
+        })
+    }
+
+    /// Start to hear every command the server gets, until the task is cancelled.
+    fn redis_monitor(&self, at: Place) -> Result<String, String> {
+        self.start(move |state, task: Arc<Task>| async move {
+            let monitor = tokio::select! {
+                _ = task.cancellation.cancelled() => return Err("Cancelled".into()),
+                monitor = redis::redis_create_monitor_core(&state, &at.connection_id) => monitor?,
+            };
+            let mut messages = monitor.into_on_message::<String>();
+            let mut batch = Batch::new();
+            let mut pause = tokio::time::interval(Batch::<String>::PAUSE);
+            task.tell(&[(); 0]); // it listens now
+            loop {
+                tokio::select! {
+                    _ = task.cancellation.cancelled() => return Err("Cancelled".into()),
+                    _ = pause.tick() => batch.tell(&task),
+                    message = messages.next() => match message {
+                        Some(message) => batch.push(message.chars().take(16384).collect::<String>()),
+                        None => {
+                            batch.tell(&task);
+                            return Err("Redis MONITOR connection closed".into());
+                        }
+                    },
+                }
+            }
+        })
+    }
+
+    /// Start to hear what is published, until the task is cancelled. `redis.retune` changes
+    /// what it hears.
+    fn redis_listen(&self, request: Listen) -> Result<String, String> {
+        let Listen { at, change: Retune { listener, topics } } = request;
+        let (sender, mut wanted) = watch::channel(topics);
+        wanted.mark_changed();
+        listeners().insert(listener.clone(), sender);
+        self.start(move |state, task: Arc<Task>| async move {
+            let result = tokio::select! {
+                _ = task.cancellation.cancelled() => Err("Cancelled".into()),
+                result = listen(&state, &task, &at, &mut wanted) => result,
+            };
+            listeners().remove(&listener);
+            result
         })
     }
 

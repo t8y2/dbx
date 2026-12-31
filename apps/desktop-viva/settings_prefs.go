@@ -30,6 +30,7 @@ type preferences struct {
 
 	ConfirmDangerous bool `json:"confirmDangerousSqlExecution"`
 	BlockDDL         bool `json:"blockDdlExecution"` // only while it asks at all
+	BlockRedis       bool `json:"blockDangerousRedisCommands"`
 
 	Formatter    rawSetting `json:"sqlFormatter"`
 	Substitution bool       `json:"sqlVariableSubstitutionEnabled"`
@@ -86,7 +87,7 @@ const (
 var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
-	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
+	ConfirmDangerous: true, BlockRedis: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, PlanView: string(planCanvas),
 	ObjectView: listView, ObjectDetails: true,
 }

@@ -129,8 +129,12 @@ func searchPattern(text string, fuzzy bool) string {
 
 // subtreePattern finds the keys below a folder, and only those.
 func subtreePattern(path []string, separator string) string {
-	prefix := strings.Join(path, separator) + separator
-	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`).Replace(prefix) + "*"
+	return globText(strings.Join(path, separator)+separator) + "*"
+}
+
+// globText is a pattern for a text itself.
+func globText(text string) string {
+	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`).Replace(text)
 }
 
 // collationOrder are the marks in the order browsers sort them, before the digits.

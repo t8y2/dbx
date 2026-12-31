@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -26,11 +27,13 @@ type redisPage struct {
 	stored string // what looked was read from
 	looked redisLook
 
-	viewer keyViewer
-	create newKeyDialog
-	expiry batchExpiry
-	grid   keyGrid
-	groups groupingDialog
+	viewer  keyViewer
+	console redisConsole
+	side    redisSide
+	create  newKeyDialog
+	expiry  batchExpiry
+	grid    keyGrid
+	groups  groupingDialog
 }
 
 // The room of the keys, as shares of the page and in pixels.
@@ -52,6 +55,7 @@ func newRedisPage(w *workspace, at target) *redisPage {
 	page := &redisPage{serverPage: w.serverPage(at)}
 	page.keys = newKeyList(page)
 	page.viewer.page = page
+	page.console = redisConsole{page: page, db: redisPlaceOf(at).DB}
 	page.keys.setScope(page.look().Filter)
 	page.keys.compact = w.panes.layout.RedisCompact
 	return page
@@ -88,7 +92,19 @@ func (p *redisPage) baseTitle() string {
 func (p *redisPage) focusSearch()       { p.seeking = true }
 func (p *redisPage) takeKeyboard() bool { p.seeking = true; return true }
 func (p *redisPage) load()              { p.asked = true; p.keys.load() }
-func (p *redisPage) closed()            { p.keys.abandon() }
+func (p *redisPage) drafted() bool      { return p.viewer.changed() }
+func (p *redisPage) unsaved() bool      { return p.drafted() }
+
+func (p *redisPage) save(done func(bool))       { p.saveDrafts(done) }
+func (p *redisPage) saveDrafts(done func(bool)) { p.viewer.saveAll(done) }
+
+func (p *redisPage) discardDrafts() {
+	if p.drafted() {
+		p.viewer.discard()
+	}
+}
+
+func (p *redisPage) closed() { p.keys.abandon(); p.console.closed() }
 
 // redisState is what comes back with the tab: the search, but none of the keys.
 type redisState struct {
@@ -135,6 +151,9 @@ func (w *workspace) redisFlushed(at target) {
 func (p *redisPage) keyGone(raw string) {
 	if p.keys.selected == raw {
 		p.keys.selected = ""
+	}
+	if p.viewer.raw == raw { // with what was edited of it: there is nothing to save that to
+		p.viewer.open("")
 	}
 }
 
@@ -219,9 +238,57 @@ func (p *redisPage) declare() {
 	}
 }
 
+// redisSide is what shows beside the keys.
+type redisSide uint8
+
+const (
+	detailSide redisSide = iota
+	consoleSide
+)
+
 func (p *redisPage) declareDetails() {
 	p.viewer.show(p.keys.selected)
-	p.viewer.declare()
+	ui.Row().FillWidth().Height(36).Shrink(0).PadX(12).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
+		ui.Row().Height(28).Pad(2).Gap(4).Radius(8).Background(muted).Items(ui.Center).Children(func() {
+			for i, side := range []struct {
+				name string
+				icon gfx.Icon
+			}{detailSide: {"Key detail", lucide.KeyRound}, consoleSide: {"Command line", lucide.SquareTerminal}} {
+				button := ui.ButtonBase(side.name).Height(24).PadX(8).Gap(6).Shrink(1).MinWidth(0).Center().Radius(6).Focus(focusLook())
+				tint := mutedInk
+				if p.side == redisSide(i) {
+					button.Background(paper).Shadow(gfx.ShadowSM)
+					tint = ink
+				}
+				button.Children(func() {
+					ui.Icon(side.icon).Size(14, 14).Shrink(0).Color(tint)
+					ui.Text(side.name).FontSize(12).Weight(gfx.WeightMedium).Color(tint).Ellipsis()
+				})
+				if button.Clicked() {
+					ui.After(func() { p.showSide(redisSide(i)) })
+				}
+			}
+		})
+		if p.side == consoleSide {
+			ui.Spacer()
+			p.console.declareTools()
+		}
+	})
+	ui.Key(fmt.Sprint("side", p.side))
+	ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).Children(func() {
+		switch p.side {
+		case consoleSide:
+			p.console.declare()
+		default:
+			p.viewer.declare()
+		}
+	})
+}
+
+func (p *redisPage) showSide(side redisSide) {
+	if p.side = side; side == consoleSide {
+		p.console.show()
+	}
 }
 
 // declareSmallNotice is what a part of the page shows in place of its content.

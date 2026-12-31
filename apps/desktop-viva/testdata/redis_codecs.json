@@ -1,0 +1,476 @@
+[
+ {
+  "codec": "pickle",
+  "name": "dict 0",
+  "data": "KGRwMApWbmFtZQpwMQpWXHU4MjkyXHU2NzljCnAyCnNWbgpwMwpJMQpzVmYKcDQKRjEuNQpzVmJpZwpwNQpMMTE4MDU5MTYyMDcxNzQxMTMwMzQyNEwKc1ZuZWcKcDYKSS0zCnNWdApwNwpJMDEKc1Zub25lCnA4Ck5zVmxpc3QKcDkKKGxwMTAKSTEKYVYyCnAxMQphKEkzCnRwMTIKYXNWYnl0ZXMKcDEzCmNfY29kZWNzCmVuY29kZQpwMTQKKFb/XHUwMDAwCnAxNQpWbGF0aW4xCnAxNgp0cDE3ClJwMTgKc1Z0ZXh0CnAxOQpnMTQKKFZhYmMKcDIwCmcxNgp0cDIxClJwMjIKcy4=",
+  "text": "{\n  \"name\": \"芒果\",\n  \"n\": 1,\n  \"f\": 1.5,\n  \"big\": \"1180591620717411303424\",\n  \"neg\": -3,\n  \"t\": true,\n  \"none\": null,\n  \"list\": [\n    1,\n    \"2\",\n    [\n      3\n    ]\n  ],\n  \"bytes\": {\n    \"$bytes\": \"/wA=\"\n  },\n  \"text\": \"abc\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "dict 1",
+  "data": "fXEAKFgEAAAAbmFtZXEBWAYAAADoipLmnpxxAlgBAAAAbnEDSwFYAQAAAGZxBEc/+AAAAAAAAFgDAAAAYmlncQVMMTE4MDU5MTYyMDcxNzQxMTMwMzQyNEwKWAMAAABuZWdxBkr9////WAEAAAB0cQdJMDEKWAQAAABub25lcQhOWAQAAABsaXN0cQldcQooSwFYAQAAADJxCyhLA3RxDGVYBQAAAGJ5dGVzcQ1jX2NvZGVjcwplbmNvZGUKcQ4oWAMAAADDvwBxD1gGAAAAbGF0aW4xcRB0cRFScRJYBAAAAHRleHRxE2gOKFgDAAAAYWJjcRRoEHRxFVJxFnUu",
+  "text": "{\n  \"name\": \"芒果\",\n  \"n\": 1,\n  \"f\": 1.5,\n  \"big\": \"1180591620717411303424\",\n  \"neg\": -3,\n  \"t\": true,\n  \"none\": null,\n  \"list\": [\n    1,\n    \"2\",\n    [\n      3\n    ]\n  ],\n  \"bytes\": {\n    \"$bytes\": \"/wA=\"\n  },\n  \"text\": \"abc\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "dict 2",
+  "data": "gAJ9cQAoWAQAAABuYW1lcQFYBgAAAOiKkuaenHECWAEAAABucQNLAVgBAAAAZnEERz/4AAAAAAAAWAMAAABiaWdxBYoJAAAAAAAAAABAWAMAAABuZWdxBkr9////WAEAAAB0cQeIWAQAAABub25lcQhOWAQAAABsaXN0cQldcQooSwFYAQAAADJxC0sDhXEMZVgFAAAAYnl0ZXNxDWNfY29kZWNzCmVuY29kZQpxDlgDAAAAw78AcQ9YBgAAAGxhdGluMXEQhnERUnESWAQAAAB0ZXh0cRNoDlgDAAAAYWJjcRRoEIZxFVJxFnUu",
+  "text": "{\n  \"name\": \"芒果\",\n  \"n\": 1,\n  \"f\": 1.5,\n  \"big\": \"1180591620717411303424\",\n  \"neg\": -3,\n  \"t\": true,\n  \"none\": null,\n  \"list\": [\n    1,\n    \"2\",\n    [\n      3\n    ]\n  ],\n  \"bytes\": {\n    \"$bytes\": \"/wA=\"\n  },\n  \"text\": \"abc\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "dict 3",
+  "data": "gAN9cQAoWAQAAABuYW1lcQFYBgAAAOiKkuaenHECWAEAAABucQNLAVgBAAAAZnEERz/4AAAAAAAAWAMAAABiaWdxBYoJAAAAAAAAAABAWAMAAABuZWdxBkr9////WAEAAAB0cQeIWAQAAABub25lcQhOWAQAAABsaXN0cQldcQooSwFYAQAAADJxC0sDhXEMZVgFAAAAYnl0ZXNxDUMC/wBxDlgEAAAAdGV4dHEPQwNhYmNxEHUu",
+  "text": "{\n  \"name\": \"芒果\",\n  \"n\": 1,\n  \"f\": 1.5,\n  \"big\": \"1180591620717411303424\",\n  \"neg\": -3,\n  \"t\": true,\n  \"none\": null,\n  \"list\": [\n    1,\n    \"2\",\n    [\n      3\n    ]\n  ],\n  \"bytes\": {\n    \"$bytes\": \"/wA=\"\n  },\n  \"text\": \"abc\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "dict 4",
+  "data": "gASVgAAAAAAAAAB9lCiMBG5hbWWUjAboipLmnpyUjAFulEsBjAFmlEc/+AAAAAAAAIwDYmlnlIoJAAAAAAAAAABAjANuZWeUSv3///+MAXSUiIwEbm9uZZROjARsaXN0lF2UKEsBjAEylEsDhZRljAVieXRlc5RDAv8AlIwEdGV4dJRDA2FiY5R1Lg==",
+  "text": "{\n  \"name\": \"芒果\",\n  \"n\": 1,\n  \"f\": 1.5,\n  \"big\": \"1180591620717411303424\",\n  \"neg\": -3,\n  \"t\": true,\n  \"none\": null,\n  \"list\": [\n    1,\n    \"2\",\n    [\n      3\n    ]\n  ],\n  \"bytes\": {\n    \"$bytes\": \"/wA=\"\n  },\n  \"text\": \"abc\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "dict 5",
+  "data": "gAWVgAAAAAAAAAB9lCiMBG5hbWWUjAboipLmnpyUjAFulEsBjAFmlEc/+AAAAAAAAIwDYmlnlIoJAAAAAAAAAABAjANuZWeUSv3///+MAXSUiIwEbm9uZZROjARsaXN0lF2UKEsBjAEylEsDhZRljAVieXRlc5RDAv8AlIwEdGV4dJRDA2FiY5R1Lg==",
+  "text": "{\n  \"name\": \"芒果\",\n  \"n\": 1,\n  \"f\": 1.5,\n  \"big\": \"1180591620717411303424\",\n  \"neg\": -3,\n  \"t\": true,\n  \"none\": null,\n  \"list\": [\n    1,\n    \"2\",\n    [\n      3\n    ]\n  ],\n  \"bytes\": {\n    \"$bytes\": \"/wA=\"\n  },\n  \"text\": \"abc\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "object 0",
+  "data": "Y2NvcHlfcmVnCl9yZWNvbnN0cnVjdG9yCnAwCihjc2hhcGVzClBvaW50CnAxCmNfX2J1aWx0aW5fXwpvYmplY3QKcDIKTnRwMwpScDQKKGRwNQpWeApwNgpJMQpzVnkKcDcKKGxwOApJMgphSTMKYXNiLg==",
+  "text": "{\n  \"$class\": \"copy_reg._reconstructor\",\n  \"$args\": [\n    {\n      \"$class\": \"shapes.Point\"\n    },\n    {\n      \"$class\": \"__builtin__.object\"\n    },\n    null\n  ],\n  \"x\": 1,\n  \"y\": [\n    2,\n    3\n  ]\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "object 1",
+  "data": "Y2NvcHlfcmVnCl9yZWNvbnN0cnVjdG9yCnEAKGNzaGFwZXMKUG9pbnQKcQFjX19idWlsdGluX18Kb2JqZWN0CnECTnRxA1JxBH1xBShYAQAAAHhxBksBWAEAAAB5cQddcQgoSwJLA2V1Yi4=",
+  "text": "{\n  \"$class\": \"copy_reg._reconstructor\",\n  \"$args\": [\n    {\n      \"$class\": \"shapes.Point\"\n    },\n    {\n      \"$class\": \"__builtin__.object\"\n    },\n    null\n  ],\n  \"x\": 1,\n  \"y\": [\n    2,\n    3\n  ]\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "object 2",
+  "data": "gAJjc2hhcGVzClBvaW50CnEAKYFxAX1xAihYAQAAAHhxA0sBWAEAAAB5cQRdcQUoSwJLA2V1Yi4=",
+  "text": "{\n  \"$class\": \"shapes.Point\",\n  \"$args\": [],\n  \"$state\": {\n    \"x\": 1,\n    \"y\": [\n      2,\n      3\n    ]\n  }\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "object 3",
+  "data": "gANjc2hhcGVzClBvaW50CnEAKYFxAX1xAihYAQAAAHhxA0sBWAEAAAB5cQRdcQUoSwJLA2V1Yi4=",
+  "text": "{\n  \"$class\": \"shapes.Point\",\n  \"$args\": [],\n  \"$state\": {\n    \"x\": 1,\n    \"y\": [\n      2,\n      3\n    ]\n  }\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "object 4",
+  "data": "gASVLgAAAAAAAACMBnNoYXBlc5SMBVBvaW50lJOUKYGUfZQojAF4lEsBjAF5lF2UKEsCSwNldWIu",
+  "text": "{\n  \"$class\": \"shapes.Point\",\n  \"$args\": [],\n  \"$state\": {\n    \"x\": 1,\n    \"y\": [\n      2,\n      3\n    ]\n  }\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "object 5",
+  "data": "gAWVLgAAAAAAAACMBnNoYXBlc5SMBVBvaW50lJOUKYGUfZQojAF4lEsBjAF5lF2UKEsCSwNldWIu",
+  "text": "{\n  \"$class\": \"shapes.Point\",\n  \"$args\": [],\n  \"$state\": {\n    \"x\": 1,\n    \"y\": [\n      2,\n      3\n    ]\n  }\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "date 0",
+  "data": "KGRwMApWYXQKcDEKY2RhdGV0aW1lCmRhdGV0aW1lCnAyCihjX2NvZGVjcwplbmNvZGUKcDMKKFYH6gMEBQYHXHUwMDAwXHUwMDAwWQpwNApWbGF0aW4xCnA1CnRwNgpScDcKdHA4ClJwOQpzVmQKcDEwCmcyCihnMwooVgfqAwRcdTAwMDBcdTAwMDBcdTAwMDBcdTAwMDBcdTAwMDBcdTAwMDAKcDExCmc1CnRwMTIKUnAxMwp0cDE0ClJwMTUKcy4=",
+  "text": "{\n  \"at\": \"2026-03-04T05:06:07.000089\",\n  \"d\": \"2026-03-04T00:00:00\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "date 1",
+  "data": "fXEAKFgCAAAAYXRxAWNkYXRldGltZQpkYXRldGltZQpxAihjX2NvZGVjcwplbmNvZGUKcQMoWAsAAAAHw6oDBAUGBwAAWXEEWAYAAABsYXRpbjFxBXRxBlJxB3RxCFJxCVgBAAAAZHEKaAIoaAMoWAsAAAAHw6oDBAAAAAAAAHELaAV0cQxScQ10cQ5ScQ91Lg==",
+  "text": "{\n  \"at\": \"2026-03-04T05:06:07.000089\",\n  \"d\": \"2026-03-04T00:00:00\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "date 2",
+  "data": "gAJ9cQAoWAIAAABhdHEBY2RhdGV0aW1lCmRhdGV0aW1lCnECY19jb2RlY3MKZW5jb2RlCnEDWAsAAAAHw6oDBAUGBwAAWXEEWAYAAABsYXRpbjFxBYZxBlJxB4VxCFJxCVgBAAAAZHEKaAJoA1gLAAAAB8OqAwQAAAAAAABxC2gFhnEMUnENhXEOUnEPdS4=",
+  "text": "{\n  \"at\": \"2026-03-04T05:06:07.000089\",\n  \"d\": \"2026-03-04T00:00:00\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "date 3",
+  "data": "gAN9cQAoWAIAAABhdHEBY2RhdGV0aW1lCmRhdGV0aW1lCnECQwoH6gMEBQYHAABZcQOFcQRScQVYAQAAAGRxBmgCQwoH6gMEAAAAAAAAcQeFcQhScQl1Lg==",
+  "text": "{\n  \"at\": \"2026-03-04T05:06:07.000089\",\n  \"d\": \"2026-03-04T00:00:00\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "date 4",
+  "data": "gASVSgAAAAAAAAB9lCiMAmF0lIwIZGF0ZXRpbWWUjAhkYXRldGltZZSTlEMKB+oDBAUGBwAAWZSFlFKUjAFklGgEQwoH6gMEAAAAAAAAlIWUUpR1Lg==",
+  "text": "{\n  \"at\": \"2026-03-04T05:06:07.000089\",\n  \"d\": \"2026-03-04T00:00:00\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "date 5",
+  "data": "gAWVSgAAAAAAAAB9lCiMAmF0lIwIZGF0ZXRpbWWUjAhkYXRldGltZZSTlEMKB+oDBAUGBwAAWZSFlFKUjAFklGgEQwoH6gMEAAAAAAAAlIWUUpR1Lg==",
+  "text": "{\n  \"at\": \"2026-03-04T05:06:07.000089\",\n  \"d\": \"2026-03-04T00:00:00\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "uuid 0",
+  "data": "Y2NvcHlfcmVnCl9yZWNvbnN0cnVjdG9yCnAwCihjdXVpZApVVUlECnAxCmNfX2J1aWx0aW5fXwpvYmplY3QKcDIKTnRwMwpScDQKKGRwNQpWaW50CnA2CkwyNDE5Nzg1NzE2MTAxMTcxNTE2MjE3MTgzOTYzNjk4ODc3ODEwNEwKc2Iu",
+  "text": "{\n  \"$class\": \"copy_reg._reconstructor\",\n  \"$args\": [\n    {\n      \"$class\": \"uuid.UUID\"\n    },\n    {\n      \"$class\": \"__builtin__.object\"\n    },\n    null\n  ],\n  \"int\": \"24197857161011715162171839636988778104\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "uuid 1",
+  "data": "Y2NvcHlfcmVnCl9yZWNvbnN0cnVjdG9yCnEAKGN1dWlkClVVSUQKcQFjX19idWlsdGluX18Kb2JqZWN0CnECTnRxA1JxBH1xBVgDAAAAaW50cQZMMjQxOTc4NTcxNjEwMTE3MTUxNjIxNzE4Mzk2MzY5ODg3NzgxMDRMCnNiLg==",
+  "text": "{\n  \"$class\": \"copy_reg._reconstructor\",\n  \"$args\": [\n    {\n      \"$class\": \"uuid.UUID\"\n    },\n    {\n      \"$class\": \"__builtin__.object\"\n    },\n    null\n  ],\n  \"int\": \"24197857161011715162171839636988778104\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "uuid 2",
+  "data": "gAJjdXVpZApVVUlECnEAKYFxAX1xAlgDAAAAaW50cQOKEHhWNBJ4VjQSeFY0EnhWNBJzYi4=",
+  "text": "12345678-1234-5678-1234-567812345678"
+ },
+ {
+  "codec": "pickle",
+  "name": "uuid 3",
+  "data": "gANjdXVpZApVVUlECnEAKYFxAX1xAlgDAAAAaW50cQOKEHhWNBJ4VjQSeFY0EnhWNBJzYi4=",
+  "text": "12345678-1234-5678-1234-567812345678"
+ },
+ {
+  "codec": "pickle",
+  "name": "uuid 4",
+  "data": "gASVMAAAAAAAAACMBHV1aWSUjARVVUlElJOUKYGUfZSMA2ludJSKEHhWNBJ4VjQSeFY0EnhWNBJzYi4=",
+  "text": "12345678-1234-5678-1234-567812345678"
+ },
+ {
+  "codec": "pickle",
+  "name": "uuid 5",
+  "data": "gAWVMAAAAAAAAACMBHV1aWSUjARVVUlElJOUKYGUfZSMA2ludJSKEHhWNBJ4VjQSeFY0EnhWNBJzYi4=",
+  "text": "12345678-1234-5678-1234-567812345678"
+ },
+ {
+  "codec": "pickle",
+  "name": "set 0",
+  "data": "Y19fYnVpbHRpbl9fCnNldApwMAooKGxwMQpWb25seQpwMgphdHAzClJwNAou",
+  "text": "{\n  \"$class\": \"__builtin__.set\",\n  \"$args\": [\n    [\n      \"only\"\n    ]\n  ]\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "set 1",
+  "data": "Y19fYnVpbHRpbl9fCnNldApxAChdcQFYBAAAAG9ubHlxAmF0cQNScQQu",
+  "text": "{\n  \"$class\": \"__builtin__.set\",\n  \"$args\": [\n    [\n      \"only\"\n    ]\n  ]\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "set 2",
+  "data": "gAJjX19idWlsdGluX18Kc2V0CnEAXXEBWAQAAABvbmx5cQJhhXEDUnEELg==",
+  "text": "{\n  \"$class\": \"__builtin__.set\",\n  \"$args\": [\n    [\n      \"only\"\n    ]\n  ]\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "set 3",
+  "data": "gANjYnVpbHRpbnMKc2V0CnEAXXEBWAQAAABvbmx5cQJhhXEDUnEELg==",
+  "text": "{\n  \"$class\": \"builtins.set\",\n  \"$args\": [\n    [\n      \"only\"\n    ]\n  ]\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "set 4",
+  "data": "gASVDAAAAAAAAACPlCiMBG9ubHmUkC4=",
+  "text": "[\n  \"only\"\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "set 5",
+  "data": "gAWVDAAAAAAAAACPlCiMBG9ubHmUkC4=",
+  "text": "[\n  \"only\"\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "numbers 0",
+  "data": "KGRwMApJMQpWYQpwMQpzSTAKVmIKcDIKc1Z6CnAzCkkzCnNGMi41ClZjCnA0CnMu",
+  "text": "{\n  \"0\": \"b\",\n  \"1\": \"a\",\n  \"z\": 3,\n  \"2.5\": \"c\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "numbers 1",
+  "data": "fXEAKEsBWAEAAABhcQFLAFgBAAAAYnECWAEAAAB6cQNLA0dABAAAAAAAAFgBAAAAY3EEdS4=",
+  "text": "{\n  \"0\": \"b\",\n  \"1\": \"a\",\n  \"z\": 3,\n  \"2.5\": \"c\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "numbers 2",
+  "data": "gAJ9cQAoSwFYAQAAAGFxAUsAWAEAAABicQJYAQAAAHpxA0sDR0AEAAAAAAAAWAEAAABjcQR1Lg==",
+  "text": "{\n  \"0\": \"b\",\n  \"1\": \"a\",\n  \"z\": 3,\n  \"2.5\": \"c\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "numbers 3",
+  "data": "gAN9cQAoSwFYAQAAAGFxAUsAWAEAAABicQJYAQAAAHpxA0sDR0AEAAAAAAAAWAEAAABjcQR1Lg==",
+  "text": "{\n  \"0\": \"b\",\n  \"1\": \"a\",\n  \"z\": 3,\n  \"2.5\": \"c\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "numbers 4",
+  "data": "gASVJAAAAAAAAAB9lChLAYwBYZRLAIwBYpSMAXqUSwNHQAQAAAAAAACMAWOUdS4=",
+  "text": "{\n  \"0\": \"b\",\n  \"1\": \"a\",\n  \"z\": 3,\n  \"2.5\": \"c\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "numbers 5",
+  "data": "gAWVJAAAAAAAAAB9lChLAYwBYZRLAIwBYpSMAXqUSwNHQAQAAAAAAACMAWOUdS4=",
+  "text": "{\n  \"0\": \"b\",\n  \"1\": \"a\",\n  \"z\": 3,\n  \"2.5\": \"c\"\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "shared 0",
+  "data": "KGxwMAooZHAxClZhCnAyCkkxCnNhZzEKYS4=",
+  "text": "[\n  {\n    \"a\": 1\n  },\n  {\n    \"$ref\": true\n  }\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "shared 1",
+  "data": "XXEAKH1xAVgBAAAAYXECSwFzaAFlLg==",
+  "text": "[\n  {\n    \"a\": 1\n  },\n  {\n    \"$ref\": true\n  }\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "shared 2",
+  "data": "gAJdcQAofXEBWAEAAABhcQJLAXNoAWUu",
+  "text": "[\n  {\n    \"a\": 1\n  },\n  {\n    \"$ref\": true\n  }\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "shared 3",
+  "data": "gANdcQAofXEBWAEAAABhcQJLAXNoAWUu",
+  "text": "[\n  {\n    \"a\": 1\n  },\n  {\n    \"$ref\": true\n  }\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "shared 4",
+  "data": "gASVEAAAAAAAAABdlCh9lIwBYZRLAXNoAWUu",
+  "text": "[\n  {\n    \"a\": 1\n  },\n  {\n    \"$ref\": true\n  }\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "shared 5",
+  "data": "gAWVEAAAAAAAAABdlCh9lIwBYZRLAXNoAWUu",
+  "text": "[\n  {\n    \"a\": 1\n  },\n  {\n    \"$ref\": true\n  }\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "string 0",
+  "data": "Vmp1c3QgdGV4dApwMAou",
+  "text": "just text"
+ },
+ {
+  "codec": "pickle",
+  "name": "string 1",
+  "data": "WAkAAABqdXN0IHRleHRxAC4=",
+  "text": "just text"
+ },
+ {
+  "codec": "pickle",
+  "name": "string 2",
+  "data": "gAJYCQAAAGp1c3QgdGV4dHEALg==",
+  "text": "just text"
+ },
+ {
+  "codec": "pickle",
+  "name": "string 3",
+  "data": "gANYCQAAAGp1c3QgdGV4dHEALg==",
+  "text": "just text"
+ },
+ {
+  "codec": "pickle",
+  "name": "string 4",
+  "data": "gASVDQAAAAAAAACMCWp1c3QgdGV4dJQu",
+  "text": "just text"
+ },
+ {
+  "codec": "pickle",
+  "name": "string 5",
+  "data": "gAWVDQAAAAAAAACMCWp1c3QgdGV4dJQu",
+  "text": "just text"
+ },
+ {
+  "codec": "pickle",
+  "name": "ordered 0",
+  "data": "Y2NvbGxlY3Rpb25zCk9yZGVyZWREaWN0CnAwCih0UnAxClZhCnAyCkkxCnMu",
+  "text": "{\n  \"$class\": \"collections.OrderedDict\",\n  \"$args\": [],\n  \"a\": 1\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "ordered 1",
+  "data": "Y2NvbGxlY3Rpb25zCk9yZGVyZWREaWN0CnEAKVJxAVgBAAAAYXECSwFzLg==",
+  "text": "{\n  \"$class\": \"collections.OrderedDict\",\n  \"$args\": [],\n  \"a\": 1\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "ordered 2",
+  "data": "gAJjY29sbGVjdGlvbnMKT3JkZXJlZERpY3QKcQApUnEBWAEAAABhcQJLAXMu",
+  "text": "{\n  \"$class\": \"collections.OrderedDict\",\n  \"$args\": [],\n  \"a\": 1\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "ordered 3",
+  "data": "gANjY29sbGVjdGlvbnMKT3JkZXJlZERpY3QKcQApUnEBWAEAAABhcQJLAXMu",
+  "text": "{\n  \"$class\": \"collections.OrderedDict\",\n  \"$args\": [],\n  \"a\": 1\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "ordered 4",
+  "data": "gASVKQAAAAAAAACMC2NvbGxlY3Rpb25zlIwLT3JkZXJlZERpY3SUk5QpUpSMAWGUSwFzLg==",
+  "text": "{\n  \"$class\": \"collections.OrderedDict\",\n  \"$args\": [],\n  \"a\": 1\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "ordered 5",
+  "data": "gAWVKQAAAAAAAACMC2NvbGxlY3Rpb25zlIwLT3JkZXJlZERpY3SUk5QpUpSMAWGUSwFzLg==",
+  "text": "{\n  \"$class\": \"collections.OrderedDict\",\n  \"$args\": [],\n  \"a\": 1\n}"
+ },
+ {
+  "codec": "pickle",
+  "name": "long 0",
+  "data": "KGxwMApMMjE0NzQ4MzY0OEwKYUwtMTA5OTUxMTYyNzc3NkwKYUw0NjExNjg2MDE4NDI3Mzg3OTA0TAphRjFlKzIxCmFGMWUtMDcKYUYwLjEKYS4=",
+  "text": "[\n  2147483648,\n  -1099511627776,\n  \"4611686018427387904\",\n  1e+21,\n  1e-7,\n  0.1\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "long 1",
+  "data": "XXEAKEwyMTQ3NDgzNjQ4TApMLTEwOTk1MTE2Mjc3NzZMCkw0NjExNjg2MDE4NDI3Mzg3OTA0TApHREsa5Nbi71BHPnrX8pq8r0hHP7mZmZmZmZplLg==",
+  "text": "[\n  2147483648,\n  -1099511627776,\n  \"4611686018427387904\",\n  1e+21,\n  1e-7,\n  0.1\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "long 2",
+  "data": "gAJdcQAoigUAAACAAIoGAAAAAAD/iggAAAAAAAAAQEdESxrk1uLvUEc+etfymryvSEc/uZmZmZmZmmUu",
+  "text": "[\n  2147483648,\n  -1099511627776,\n  \"4611686018427387904\",\n  1e+21,\n  1e-7,\n  0.1\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "long 3",
+  "data": "gANdcQAoigUAAACAAIoGAAAAAAD/iggAAAAAAAAAQEdESxrk1uLvUEc+etfymryvSEc/uZmZmZmZmmUu",
+  "text": "[\n  2147483648,\n  -1099511627776,\n  \"4611686018427387904\",\n  1e+21,\n  1e-7,\n  0.1\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "long 4",
+  "data": "gASVOQAAAAAAAABdlCiKBQAAAIAAigYAAAAAAP+KCAAAAAAAAABAR0RLGuTW4u9QRz561/KavK9IRz+5mZmZmZmaZS4=",
+  "text": "[\n  2147483648,\n  -1099511627776,\n  \"4611686018427387904\",\n  1e+21,\n  1e-7,\n  0.1\n]"
+ },
+ {
+  "codec": "pickle",
+  "name": "long 5",
+  "data": "gAWVOQAAAAAAAABdlCiKBQAAAIAAigYAAAAAAP+KCAAAAAAAAABAR0RLGuTW4u9QRz561/KavK9IRz+5mZmZmZmaZS4=",
+  "text": "[\n  2147483648,\n  -1099511627776,\n  \"4611686018427387904\",\n  1e+21,\n  1e-7,\n  0.1\n]"
+ },
+ {
+  "codec": "javaserialize",
+  "name": "list",
+  "data": "rO0ABXNyABNqYXZhLnV0aWwuQXJyYXlMaXN0eIHSHZnHYZ0DAAFJAARzaXpleHAAAAACdwQAAAACdAABYXQAAWJ4",
+  "text": "{\n  \"$id\": \"#1\",\n  \"$class\": \"java.util.ArrayList\",\n  \"size\": 2,\n  \"@\": {\n    \"$id\": \"#2\",\n    \"$values\": [\n      {\n        \"$blockDataHex\": \"00000002\"\n      },\n      \"a\",\n      \"b\"\n    ]\n  },\n  \"list\": {\n    \"$id\": \"#3\",\n    \"$values\": [\n      \"a\",\n      \"b\"\n    ]\n  }\n}"
+ },
+ {
+  "codec": "javaserialize",
+  "name": "map",
+  "data": "rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcAUH2sHDFmDRAwACRgAKbG9hZEZhY3RvckkACXRocmVzaG9sZHhwP0AAAAAAAAx3CAAAABAAAAACdAABa3QABuiKkuaenHQABGxpc3RzcgATamF2YS51dGlsLkFycmF5TGlzdHiB0h2Zx2GdAwABSQAEc2l6ZXhwAAAAAncEAAAAAnQAAWF0AAFieHg=",
+  "text": "{\n  \"$id\": \"#1\",\n  \"$class\": \"java.util.HashMap\",\n  \"loadFactor\": 0.75,\n  \"threshold\": 12,\n  \"@\": {\n    \"$id\": \"#2\",\n    \"$values\": [\n      {\n        \"$blockDataHex\": \"0000001000000002\"\n      },\n      \"k\",\n      \"芒果\",\n      \"list\",\n      {\n        \"$id\": \"#3\",\n        \"$class\": \"java.util.ArrayList\",\n        \"size\": 2,\n        \"@\": {\n          \"$id\": \"#4\",\n          \"$values\": [\n            {\n              \"$blockDataHex\": \"00000002\"\n            },\n            \"a\",\n            \"b\"\n          ]\n        },\n        \"list\": {\n          \"$id\": \"#5\",\n          \"$values\": [\n            \"a\",\n            \"b\"\n          ]\n        }\n      }\n    ]\n  },\n  \"map\": {\n    \"$id\": \"#6\",\n    \"$entries\": [\n      {\n        \"key\": \"k\",\n        \"value\": \"芒果\"\n      },\n      {\n        \"key\": \"list\",\n        \"value\": {\n          \"$ref\": \"#3\"\n        }\n      }\n    ]\n  },\n  \"obj\": {\n    \"$id\": \"#7\",\n    \"k\": \"芒果\",\n    \"list\": {\n      \"$ref\": \"#3\"\n    }\n  }\n}"
+ },
+ {
+  "codec": "javaserialize",
+  "name": "set",
+  "data": "rO0ABXNyABFqYXZhLnV0aWwuSGFzaFNldLpEhZWWuLc0AwAAeHB3DAAAABA/QAAAAAAAAnQAAXh0AAF5eA==",
+  "text": "{\n  \"$id\": \"#1\",\n  \"$class\": \"java.util.HashSet\",\n  \"@\": {\n    \"$id\": \"#2\",\n    \"$values\": [\n      {\n        \"$blockDataHex\": \"000000103f40000000000002\"\n      },\n      \"x\",\n      \"y\"\n    ]\n  },\n  \"set\": {\n    \"$id\": \"#3\",\n    \"$values\": [\n      \"x\",\n      \"y\"\n    ]\n  }\n}"
+ },
+ {
+  "codec": "javaserialize",
+  "name": "object",
+  "data": "rO0ABXNyAAlkZW1vLlVzZXICAgICAgICAgIABUQABXNjb3JlTAAFbGV2ZWx0AAxMZGVtby9MZXZlbDtMAARuYW1ldAASTGphdmEvbGFuZy9TdHJpbmc7TAAEc2VsZnQAEkxqYXZhL2xhbmcvT2JqZWN0O1sABHRhZ3N0AAJbSXhyAAlkZW1vLkJhc2UBAQEBAQEBAQIAAkoAAmlkWgACb254cBAAAAAAAAAAAUAEAAAAAAAAfnIACmRlbW8uTGV2ZWwAAAAAAAAAABIAAHhyAA5qYXZhLmxhbmcuRW51bQAAAAAAAAAAEgAAeHB0AARISUdIdAADQWRhcQB+AAZ1cgACW0lNumAmduqypQIAAHhwAAAAAgAAAAf////4",
+  "text": "{\n  \"$id\": \"#1\",\n  \"$class\": \"demo.User\",\n  \"id\": \"1152921504606846976\",\n  \"on\": true,\n  \"score\": 2.5,\n  \"level\": {\n    \"$class\": \"demo.Level\",\n    \"$enum\": \"HIGH\"\n  },\n  \"name\": \"Ada\",\n  \"self\": {\n    \"$ref\": \"#1\"\n  },\n  \"tags\": {\n    \"$id\": \"#2\",\n    \"$class\": \"[I\",\n    \"$values\": [\n      7,\n      -8\n    ]\n  },\n  \"$extends\": {\n    \"demo.Base\": {\n      \"id\": \"1152921504606846976\",\n      \"on\": true\n    },\n    \"demo.User\": {\n      \"score\": 2.5,\n      \"level\": {\n        \"$class\": \"demo.Level\",\n        \"$enum\": \"HIGH\"\n      },\n      \"name\": \"Ada\",\n      \"self\": {\n        \"$ref\": \"#1\"\n      },\n      \"tags\": {\n        \"$ref\": \"#2\"\n      }\n    }\n  }\n}"
+ },
+ {
+  "codec": "javaserialize",
+  "name": "text",
+  "data": "rO0ABXQAAmhp",
+  "text": "\"hi\""
+ },
+ {
+  "codec": "javaserialize",
+  "name": "two",
+  "data": "rO0ABXQAAWF0AAFi",
+  "text": "{\n  \"$id\": \"#1\",\n  \"$values\": [\n    \"a\",\n    \"b\"\n  ]\n}"
+ },
+ {
+  "codec": "javaserialize",
+  "name": "cut",
+  "data": "rO0ABXNyAAlkZW1vLlVzZXICAgICAgICAgIABUQABXNjb3JlTAAFbGV2ZWx0AAxMZGVtby9MZXZlbDtMAARuYW1ldAASTGphdmEvbGFuZy9TdHJpbmc7TAAEc2VsZnQAEkxqYXZhL2xhbmcvT2JqZWN0O1sABHRhZ3N0AAJbSXhyAAlkZW1vLkJhc2UBAQEBAQEBAQIAAkoAAmlkWgACb254cBAAAAAAAAAAAUAEAAAAAAAAfnIACmRlbW8uTGV2ZWwAAAAAAAAAABIAAHhyAA5qYXZhLmxhbmcuRW51bQAAAAAAAAAAEgAAeHB0AARISUdIdAADQWRhcQB+AAZ1cgACW0lNumAmduqypQIAAHhwAAAAAgAAAAf/",
+  "text": null
+ },
+ {
+  "codec": "phpserialize",
+  "name": "array",
+  "data": "YToyOntpOjA7czoxOiJ4IjtpOjE7ZDowLjU7fQ==",
+  "text": "[\n  \"x\",\n  0.5\n]"
+ },
+ {
+  "codec": "phpserialize",
+  "name": "map",
+  "data": "YTozOntzOjY6IuiKkuaenCI7aToxO2k6NTtiOjE7aToyO047fQ==",
+  "text": "{\n  \"2\": null,\n  \"5\": true,\n  \"芒果\": 1\n}"
+ },
+ {
+  "codec": "phpserialize",
+  "name": "object",
+  "data": "Tzo0OiJVc2VyIjoyOntzOjQ6Im5hbWUiO3M6MzoiQWRhIjtzOjM6ImJpZyI7aToxMjM0NTY3ODkwMTIzNDU2Nzg5MDt9",
+  "text": "{\n  \"$class\": \"User\",\n  \"name\": \"Ada\",\n  \"big\": 12345678901234567000\n}"
+ },
+ {
+  "codec": "phpserialize",
+  "name": "float",
+  "data": "ZDoxLjBFKzI1Ow==",
+  "text": "1e+25"
+ },
+ {
+  "codec": "phpserialize",
+  "name": "inf",
+  "data": "YToxOntpOjA7ZDpJTkY7fQ==",
+  "text": "[\n  null\n]"
+ },
+ {
+  "codec": "phpserialize",
+  "name": "string",
+  "data": "czo5OiJ7ImEiOlsxXX0iOw==",
+  "text": "\"{\\\"a\\\":[1]}\""
+ },
+ {
+  "codec": "phpserialize",
+  "name": "bad",
+  "data": "YToxOntpOjA7czo5OiJ4Ijt9",
+  "text": null
+ },
+ {
+  "codec": "phpserialize",
+  "name": "scalar",
+  "data": "aTo0Mjs=",
+  "text": "42"
+ },
+ {
+  "codec": "phpserialize",
+  "name": "empty",
+  "data": "YTowOnt9",
+  "text": "[]"
+ },
+ {
+  "codec": "protobuf",
+  "name": "message",
+  "data": "CICAgICAgICAEBIG6IqS5p6cGgMIlgEaAwiWARoAJQECAwQSAv/+gQEAAAAAAAAAAA==",
+  "text": "{\n  \"1\": \"1152921504606846976\",\n  \"2\": [\n    \"芒果\",\n    {\n      \"$bytes\": \"fffe\"\n    }\n  ],\n  \"3\": [\n    {\n      \"1\": 150\n    },\n    {\n      \"1\": 150\n    },\n    \"\"\n  ],\n  \"4\": \"01020304\",\n  \"16\": \"0000000000000000\"\n}"
+ },
+ {
+  "codec": "protobuf",
+  "name": "bad",
+  "data": "//8=",
+  "text": null
+ },
+ {
+  "codec": "protobuf",
+  "name": "order",
+  "data": "SAEQAw==",
+  "text": "{\n  \"2\": 3,\n  \"9\": 1\n}"
+ }
+]

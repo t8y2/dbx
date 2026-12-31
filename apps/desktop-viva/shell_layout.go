@@ -61,6 +61,7 @@ type layout struct {
 
 	RedisCompact  bool                `json:"redisCompactTree,omitempty"`
 	RedisSearches map[string][]string `json:"redisSearches,omitempty"` // of each database, the last one first
+	RedisValues   valuePrefs          `json:"redisValues"`
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.

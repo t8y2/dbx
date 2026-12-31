@@ -334,11 +334,14 @@ func (d *newKeyDialog) declareEntry(i int) {
 
 // changeRedis changes a key; see Change in redis.rs.
 func (core *coreSession) changeRedis(at redisPlace, key string, change map[string]any) error {
+	return core.changeRedisAnswer(at, key, change, new(any))
+}
+
+func (core *coreSession) changeRedisAnswer(at redisPlace, key string, change map[string]any, answer any) error {
 	return core.call("redis.change", struct {
-		redisPlace
-		Key    string         `json:"key"`
+		redisKeyRef
 		Change map[string]any `json:"change"`
-	}{at, key, change}, new(any))
+	}{redisKeyRef{at, key}, change}, answer)
 }
 
 // keyWritten shows a key that this client wrote.

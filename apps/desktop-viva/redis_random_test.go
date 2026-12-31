@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"runtime/debug"
@@ -55,10 +56,7 @@ func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 			l.append(testKeys("a:1", "a:2", "a:b:3", "plain", "x:1"))
 		}
 		if v := &page.viewer; v.raw != "" && v.value == nil && !v.loading {
-			kind := []string{"hash", "list", "string", "stream", "json"}[random.IntN(5)]
-			v.value, v.seen, v.rows, v.next = &redisValue{Display: "a", TTL: 90, Type: kind}, time.Now(), []valueRow{{"1", "one"}, {"2", "two"}}, "1"
-			v.value.Data.Kind = kind
-			v.showText()
+			fillViewer(v, []string{"hash", "list", "set", "zset", "string", "stream", "json"}[random.IntN(7)])
 		}
 	}
 	canvas := &gfx.Canvas{}
@@ -110,4 +108,37 @@ func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 	}
 	t.Logf("%d: %q", seed, path)
 	return true
+}
+
+// fillViewer shows a value of a kind that no server sent.
+func fillViewer(v *keyViewer, kind string) {
+	blob := func(text string) redisBlob { return redisBlob{Raw: rawKey(text), Encoding: "utf8"} }
+	ttl, more, after, total := int64(90), uint64(7), "9-0", uint64(100)
+	value := &redisValue{Display: "a", Raw: v.raw, TTL: ttl, Type: kind}
+	data := &value.Data
+	data.Kind = kind
+	switch kind {
+	case "string":
+		data.Content = blob(`{"a": [1, "\u4e2d"]}`)
+	case "json":
+		data.Value = `{"a": 1}`
+	case "stream":
+		data.After, data.Total = &after, &total
+		data.Entries = []streamEntry{{ID: "1700000000000-0", Fields: []streamField{{"type", "click"}, {"n", "1"}}}}
+		v.stream.groups.items = []streamGroup{{Name: blob("workers"), Consumers: "2", Pending: "1", Last: "1-0"}}
+		v.stream.groups.loaded = true
+		v.stream.readers = v.raw == rawKey("plain")
+	default:
+		data.Cursor, data.Total = &more, &total
+		for i := range 5 {
+			text := fmt.Sprint("entry ", i)
+			data.Items = append(data.Items, valueItem{Index: uint64(i), Score: fmt.Sprint(i), Field: blob(text), Value: blob(text), Member: blob(text), TTL: &ttl})
+		}
+	}
+	v.value, v.seen = value, time.Now()
+	if kind == "string" || kind == "json" {
+		v.text.show(examine([]byte(firstText(data.Value, string(data.Content.bytes()))), true), true, false, kind == "json")
+	}
+	v.rows.show(data)
+	v.stream.show(data)
 }

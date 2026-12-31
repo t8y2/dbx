@@ -179,6 +179,34 @@ pub(crate) async fn record_structure(
     record(state, entry).await;
 }
 
+/// Remember a command of the Redis console as RedisKeyBrowser.vue does, but none that has a
+/// password in it.
+pub(crate) async fn record_command<T: serde::Serialize>(
+    state: &Arc<AppState>,
+    target: &Target,
+    name: String,
+    command: String,
+    started: Instant,
+    result: &Result<T, String>,
+) {
+    const MOST_DETAILS: usize = 256 * 1024;
+    let secret = matches!(name.as_str(), "AUTH" | "HELLO" | "ACL" | "CONFIG" | "MIGRATE");
+    let entry = HistoryEntry {
+        execution_time_ms: started.elapsed().as_millis(),
+        success: result.is_ok(),
+        error: result.as_ref().err().cloned(),
+        activity_kind: "redis_command".into(),
+        details_json: result
+            .as_ref()
+            .ok()
+            .filter(|_| !secret)
+            .and_then(|result| serde_json::to_string(result).ok())
+            .filter(|details| details.len() <= MOST_DETAILS),
+        ..new_entry(target, if secret { format!("{name} {MASK}") } else { command })
+    };
+    record(state, HistoryEntry { operation: name, ..entry }).await;
+}
+
 fn new_entry(target: &Target, sql: String) -> HistoryEntry {
     HistoryEntry {
         id: Uuid::new_v4().to_string(),

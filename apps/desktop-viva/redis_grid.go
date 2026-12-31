@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -242,7 +241,7 @@ func (g *keyGrid) declareTable() {
 					case g.loading:
 						value = "…"
 					case entry.Preview != nil:
-						value, tint = strings.NewReplacer("\r\n", " ↵ ", "\r", " ↵ ", "\n", " ↵ ").Replace(displayBytes(entry.Preview.bytes())), ink
+						value, tint = onOneLine(displayBytes(entry.Preview.bytes())), ink
 						if value == "" {
 							value, tint = "Empty string", mutedInk
 						}

@@ -41,6 +41,7 @@ const props = withDefaults(
     suppressToggleLabel?: string;
     loading?: boolean;
     closeOnConfirm?: boolean;
+    preventOutsideDismiss?: boolean;
     cancelable?: boolean;
     cancelRunningLoading?: boolean;
     /** Holds the confirm button back until the caller's own precondition is met (e.g. the operator typed the target name). */
@@ -69,6 +70,7 @@ const props = withDefaults(
     suppressToggleLabel: "",
     loading: false,
     closeOnConfirm: true,
+    preventOutsideDismiss: false,
     cancelable: false,
     cancelRunningLoading: false,
     confirmDisabled: false,
@@ -139,7 +141,7 @@ async function copyFullCode() {
 
 <template>
   <Dialog v-model:open="dialogOpen">
-    <DialogContent :class="$slots.preview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-[480px]'" @pointer-down-outside="loading && $event.preventDefault()" @open-auto-focus="onDangerDialogOpenAutoFocus" @close-auto-focus="onDangerDialogCloseAutoFocus">
+    <DialogContent :class="$slots.preview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-[480px]'" @pointer-down-outside="(loading || preventOutsideDismiss) && $event.preventDefault()" @open-auto-focus="onDangerDialogOpenAutoFocus" @close-auto-focus="onDangerDialogCloseAutoFocus">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2 text-destructive">
           <AlertTriangle class="h-5 w-5" />

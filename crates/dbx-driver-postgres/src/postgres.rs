@@ -20488,20 +20488,24 @@ cat >&3"#,
         let client = pool.get().await.expect("checkout postgres");
         assert!(!postgres_client_requires_text_results(&client).await);
 
+        let sql = "SELECT 532::numeric(18,0) AS a, decode('0102', 'hex') AS bin, 7::int4 AS protocol_marker";
+        let binary =
+            execute_select_query(&client, sql, Instant::now(), 10).await.expect("select through binary protocol");
+        assert_eq!(
+            binary.rows,
+            vec![vec![serde_json::json!("532"), serde_json::json!("0x0102"), serde_json::json!(7)]]
+        );
+
         let key = postgres_client_key(&client).await.expect("resolve connection identity");
         mark_postgres_connection_text_results(&key);
         assert!(postgres_client_requires_text_results(&client).await);
-        let result = execute_select_query(
-            &client,
-            "SELECT 532::numeric(18,0) AS a, '\\x0102'::bytea AS bin",
-            Instant::now(),
-            10,
-        )
-        .await
-        .expect("select through text protocol");
-        // The binary path renders bytea as `0x0102`; the PostgreSQL text form
-        // proves the statement was read through the simple query protocol.
-        assert_eq!(result.rows, vec![vec![serde_json::json!("532"), serde_json::json!("\\x0102")]]);
+        let text = execute_select_query(&client, sql, Instant::now(), 10).await.expect("select through text protocol");
+
+        // bytea is canonical in both paths. The int4 distinguishes text rows from binary decoding.
+        assert_eq!(
+            text.rows,
+            vec![vec![serde_json::json!("532"), serde_json::json!("0x0102"), serde_json::json!("7")]]
+        );
     }
 
     #[tokio::test]

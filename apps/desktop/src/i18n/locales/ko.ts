@@ -5764,6 +5764,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "인덱스 만들기",
     elasticsearchDeleteIndexRequest: "인덱스 삭제 요청 생성",
     elasticsearchShards: "기본 샤드 수",
+    elasticsearchReplicaDraftHint: "새 쿼리 탭에서 요청을 확인하고 실행하세요. 0으로 설정하면 각 기본 샤드에 복제본이 없습니다.",
     elasticsearchReplicas: "샤드당 복제본 수",
     elasticsearchRequestHint: "새 쿼리 탭에서 요청을 확인하세요. 실행해야 인덱스가 생성됩니다.",
     elasticsearchIndexNameHint: "소문자나 숫자로 시작하세요. 이후에는 점, 밑줄, 하이픈도 허용됩니다. 최대 255바이트입니다.",

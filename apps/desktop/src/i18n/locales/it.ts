@@ -5816,6 +5816,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Crea indice",
     elasticsearchDeleteIndexRequest: "Genera richiesta di eliminazione indice",
     elasticsearchShards: "Shard primari",
+    elasticsearchReplicaDraftHint: "Verifica ed esegui la richiesta nella nuova scheda di query. Impostando 0, ogni shard primario rimane senza repliche.",
     elasticsearchReplicas: "Repliche per shard",
     elasticsearchRequestHint: "Controlla la richiesta in una nuova scheda. L’indice verrà creato quando la esegui.",
     elasticsearchIndexNameHint: "Inizia con una lettera minuscola o una cifra. In seguito sono ammessi anche punti, trattini e trattini bassi. Massimo 255 byte.",

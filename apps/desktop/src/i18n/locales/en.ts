@@ -6394,6 +6394,7 @@ export default {
     elasticsearchCreateIndex: "Create index",
     elasticsearchDeleteIndexRequest: "Generate delete index request",
     elasticsearchShards: "Primary shards",
+    elasticsearchReplicaDraftHint: "Review and run the request in the new query tab. Setting this to 0 leaves each primary shard without a replica.",
     elasticsearchReplicas: "Replicas per shard",
     elasticsearchRequestHint: "Review the request in a new query tab. The index is created only when you run it.",
     elasticsearchIndexNameHint: "Start with a lowercase letter or digit. Dots, underscores and hyphens are also allowed after it. Limit 255 bytes.",

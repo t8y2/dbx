@@ -6312,6 +6312,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "新建索引",
     elasticsearchDeleteIndexRequest: "生成删除索引请求",
     elasticsearchShards: "主分片数",
+    elasticsearchReplicaDraftHint: "请在新查询页检查并手动执行。设为 0 后，每个主分片都没有副本。",
     elasticsearchReplicas: "每个主分片的副本数",
     elasticsearchRequestHint: "请求将在新查询页中打开，点击执行后才会创建索引。",
     elasticsearchIndexNameHint: "请以小写字母或数字开头，可含点、下划线和连字符，最长 255 字节。",

@@ -5255,6 +5255,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Buat indeks",
     elasticsearchDeleteIndexRequest: "Buat permintaan penghapusan indeks",
     elasticsearchShards: "Shard utama",
+    elasticsearchReplicaDraftHint: "Periksa dan jalankan permintaan di tab kueri baru. Nilai 0 membuat setiap shard primer tidak memiliki replika.",
     elasticsearchReplicas: "Replika per shard",
     elasticsearchRequestHint: "Tinjau permintaan di tab kueri baru. Indeks baru dibuat saat permintaan dijalankan.",
     elasticsearchIndexNameHint: "Mulai dengan huruf kecil atau angka. Setelah itu boleh juga memakai titik, garis bawah, dan tanda hubung. Maksimal 255 byte.",

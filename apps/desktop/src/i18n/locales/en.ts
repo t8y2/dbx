@@ -710,6 +710,7 @@ export default {
     updateFailed: "The property could not be updated.",
   },
   cellTransform: {
+    stripControlsHint: "Includes line breaks and tabs. Literal escape sequences stay intact. Only the preview changes.",
     title: "Convert preview",
     description: "Convert the current value for viewing or copying. The source value and editor draft stay unchanged.",
     format: "Conversion",
@@ -738,6 +739,7 @@ export default {
     kinds: {
       timestamp: "Timestamp → date/time",
       json: "Format JSON",
+      stripControls: "Remove control characters",
       jsonCompact: "Compact JSON",
       xml: "Format XML",
       html: "HTML preview",

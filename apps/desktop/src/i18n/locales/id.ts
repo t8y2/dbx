@@ -244,6 +244,7 @@ export default withEnglishFallback({
   sidebarMenu,
   oracleIndex: { mixedDraft: "Terapkan perubahan indeks Oracle secara terpisah dari perubahan struktur tabel lainnya." },
   cellTransform: {
+    stripControlsHint: "Termasuk baris baru dan tab. Urutan escape literal tetap utuh. Hanya pratinjau yang berubah.",
     title: "Pratinjau konversi",
     description: "Konversi nilai saat ini untuk dilihat atau disalin. Nilai sumber dan draf editor tidak berubah.",
     format: "Konversi",
@@ -272,6 +273,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Timestamp → tanggal/waktu",
       json: "Format JSON",
+      stripControls: "Hapus karakter kontrol",
       jsonCompact: "JSON ringkas",
       xml: "Format XML",
       html: "Pratinjau HTML",

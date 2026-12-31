@@ -655,6 +655,7 @@ export default withEnglishFallback({
     updateFailed: "属性更新失败。",
   },
   cellTransform: {
+    stripControlsHint: "包含换行和制表符。文字形式的转义序列保持不变，仅影响预览。",
     title: "转换预览",
     description: "将当前内容转换后查看或复制，不改变原值和编辑草稿。",
     format: "转换方式",
@@ -683,6 +684,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "时间戳 → 日期时间",
       json: "JSON 格式化",
+      stripControls: "去除控制字符",
       jsonCompact: "JSON 压缩",
       xml: "XML 格式化",
       html: "HTML 渲染预览",

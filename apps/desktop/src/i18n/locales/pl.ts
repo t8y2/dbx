@@ -345,6 +345,7 @@ export default withEnglishFallback({
     updateFailed: "Nie udało się zaktualizować właściwości.",
   },
   cellTransform: {
+    stripControlsHint: "Obejmuje znaki końca wiersza i tabulatory. Zachowuje dosłowne sekwencje ucieczki. Zmienia tylko podgląd.",
     title: "Podgląd konwersji",
     description: "Konwertuj bieżącą wartość do podglądu lub skopiowania. Wartość źródłowa i robocza pozostaną bez zmian.",
     format: "Konwersja",
@@ -366,6 +367,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Znacznik czasu → data i godzina",
       json: "Formatuj JSON",
+      stripControls: "Usuń znaki sterujące",
       jsonCompact: "Kompaktowy JSON",
       xml: "Formatuj XML",
       html: "Podgląd HTML",

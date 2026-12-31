@@ -366,6 +366,7 @@ export default withEnglishFallback({
     batchUninstallDependentsSkipped: "Bu praqinlərin hələ saxlanmış bağlantıları var və silinmədi: {names}. İstifadə etdikləri bağlantıları nəzərdən keçirib silmək üçün praqinləri tək-tək silin.",
   },
   cellTransform: {
+    stripControlsHint: "Sətir sonları və tabulyasiya daxildir. Mətn kimi yazılmış qaçış ardıcıllıqları saxlanılır. Yalnız önbaxış dəyişir.",
     title: "Çevirmə önizləməsi",
     description: "Cari dəyəri baxmaq və ya köçürmək üçün çevirir. İlkin dəyər və redaktə qaralaması dəyişmir.",
     format: "Çevirmə",
@@ -394,6 +395,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Zaman damğası → tarix/saat",
       json: "JSON formatla",
+      stripControls: "İdarəetmə simvollarını sil",
       jsonCompact: "JSON sıxlaşdır",
       xml: "XML formatla",
       html: "HTML preview",

@@ -4924,6 +4924,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "İndeks yarat",
     elasticsearchDeleteIndexRequest: "İndeksi silmək üçün sorğu yarat",
     elasticsearchShards: "Əsas hissələrin sayı",
+    elasticsearchReplicaDraftHint: "Sorğunu yeni sorğu vərəqində yoxlayıb icra edin. 0 dəyəri hər əsas şardı replikasız qoyur.",
     elasticsearchReplicas: "Hər hissə üçün replika sayı",
     elasticsearchRequestHint: "Sorğunu yeni vərəqdə yoxlayın. İndeks yalnız sorğu icra edildikdə yaradılır.",
     elasticsearchIndexNameHint: "Kiçik hərf və ya rəqəmlə başlayın. Sonra nöqtə, alt xətt və defis də işlədə bilərsiniz. Ən çox 255 bayt.",

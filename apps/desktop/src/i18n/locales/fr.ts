@@ -5915,6 +5915,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Créer un index",
     elasticsearchDeleteIndexRequest: "Générer la requête de suppression de l’index",
     elasticsearchShards: "Partitions principales",
+    elasticsearchReplicaDraftHint: "Vérifiez et exécutez la requête dans le nouvel onglet. La valeur 0 laisse chaque partition primaire sans réplique.",
     elasticsearchReplicas: "Répliques par partition",
     elasticsearchRequestHint: "Vérifiez la requête dans un nouvel onglet. L’index sera créé à son exécution.",
     elasticsearchIndexNameHint: "Commencez par une minuscule ou un chiffre. Les points, tirets et tirets bas sont permis ensuite. Limite de 255 octets.",

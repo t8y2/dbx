@@ -6167,6 +6167,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "สร้างดัชนี",
     elasticsearchDeleteIndexRequest: "สร้างคำขอลบดัชนี",
     elasticsearchShards: "จำนวนชาร์ดหลัก",
+    elasticsearchReplicaDraftHint: "ตรวจสอบและเรียกใช้คำขอในแท็บคำสั่งใหม่ เมื่อตั้งค่าเป็น 0 แต่ละชาร์ดหลักจะไม่มีสำเนา",
     elasticsearchReplicas: "จำนวนสำเนาต่อชาร์ด",
     elasticsearchRequestHint: "ตรวจสอบคำขอในแท็บคำสั่งใหม่ ระบบจะสร้างดัชนีเมื่อคุณเรียกใช้คำขอเท่านั้น",
     elasticsearchIndexNameHint: "เริ่มด้วยตัวพิมพ์เล็กหรือตัวเลข จากนั้นใช้จุด ขีดล่าง และยัติภังค์ได้ ความยาวสูงสุด 255 ไบต์",

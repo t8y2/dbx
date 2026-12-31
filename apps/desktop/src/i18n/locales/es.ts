@@ -6020,6 +6020,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Crear índice",
     elasticsearchDeleteIndexRequest: "Generar solicitud de eliminación del índice",
     elasticsearchShards: "Fragmentos primarios",
+    elasticsearchReplicaDraftHint: "Revisa y ejecuta la solicitud en la nueva pestaña de consultas. Con 0, cada fragmento primario queda sin réplica.",
     elasticsearchReplicas: "Réplicas por fragmento",
     elasticsearchRequestHint: "Revisa la solicitud en una pestaña de consulta nueva. El índice se creará al ejecutarla.",
     elasticsearchIndexNameHint: "Empieza con una minúscula o un dígito. Después se admiten puntos, guiones y guiones bajos. Máximo 255 bytes.",

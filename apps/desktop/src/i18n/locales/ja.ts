@@ -6146,6 +6146,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "インデックスを作成",
     elasticsearchDeleteIndexRequest: "インデックス削除リクエストを生成",
     elasticsearchShards: "プライマリシャード数",
+    elasticsearchReplicaDraftHint: "新しいクエリタブで内容を確認して実行してください。0 に設定すると各プライマリシャードのレプリカがなくなります。",
     elasticsearchReplicas: "シャードごとのレプリカ数",
     elasticsearchRequestHint: "新しいクエリタブでリクエストを確認し、実行するとインデックスが作成されます。",
     elasticsearchIndexNameHint: "先頭は小文字または数字にしてください。2 文字目以降は . _ - も使用可能です。上限は 255 バイトです。",

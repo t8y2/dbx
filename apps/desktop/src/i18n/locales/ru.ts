@@ -5992,6 +5992,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Создать индекс",
     elasticsearchDeleteIndexRequest: "Сформировать запрос на удаление индекса",
     elasticsearchShards: "Основные шарды",
+    elasticsearchReplicaDraftHint: "Проверьте и выполните запрос в новой вкладке. При значении 0 у каждого основного шарда не будет реплик.",
     elasticsearchReplicas: "Реплик на шард",
     elasticsearchRequestHint: "Проверьте запрос в новой вкладке. Индекс будет создан при выполнении запроса.",
     elasticsearchIndexNameHint: "Начните со строчной буквы или цифры. Далее можно использовать также точки, дефисы и подчёркивания. Максимум 255 байт.",

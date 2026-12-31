@@ -4898,6 +4898,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Dizin oluştur",
     elasticsearchDeleteIndexRequest: "Dizin silme isteği oluştur",
     elasticsearchShards: "Birincil parça sayısı",
+    elasticsearchReplicaDraftHint: "İsteği yeni sorgu sekmesinde gözden geçirip çalıştırın. Değeri 0 yaparsanız her birincil parça replikasız kalır.",
     elasticsearchReplicas: "Parça başına kopya",
     elasticsearchRequestHint: "İsteği yeni sorgu sekmesinde inceleyin. Dizin, isteği çalıştırdığınızda oluşturulur.",
     elasticsearchIndexNameHint: "Küçük harfle veya rakamla başlayın. Ardından nokta, alt çizgi ve kısa çizgi de kullanabilirsiniz. En fazla 255 bayt.",

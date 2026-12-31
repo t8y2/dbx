@@ -5306,6 +5306,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Utwórz indeks",
     elasticsearchDeleteIndexRequest: "Wygeneruj żądanie usunięcia indeksu",
     elasticsearchShards: "Shardy podstawowe",
+    elasticsearchReplicaDraftHint: "Sprawdź i uruchom żądanie w nowej karcie zapytania. Wartość 0 pozostawia każdy fragment podstawowy bez repliki.",
     elasticsearchReplicas: "Repliki na shard",
     elasticsearchRequestHint: "Sprawdź żądanie w nowej karcie zapytania. Indeks powstanie po jego wykonaniu.",
     elasticsearchIndexNameHint: "Zacznij od małej litery lub cyfry. Dalej można też użyć kropek, podkreśleń i łączników. Limit to 255 bajtów.",

@@ -5982,6 +5982,7 @@ export default withEnglishFallback({
     elasticsearchCreateIndex: "Criar índice",
     elasticsearchDeleteIndexRequest: "Gerar solicitação de exclusão do índice",
     elasticsearchShards: "Shards primários",
+    elasticsearchReplicaDraftHint: "Revise e execute a solicitação na nova aba de consulta. O valor 0 deixa cada fragmento primário sem réplica.",
     elasticsearchReplicas: "Réplicas por shard",
     elasticsearchRequestHint: "Revise a solicitação em uma nova aba de consulta. O índice só será criado ao executá-la.",
     elasticsearchIndexNameHint: "Comece com uma letra minúscula ou um dígito. Depois também são permitidos pontos, sublinhados e hífens. Limite de 255 bytes.",

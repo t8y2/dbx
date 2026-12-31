@@ -6836,13 +6836,10 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
         },
         "double" | "double precision" | "float8" => match target_db {
             target_db if is_postgres_transfer_dialect(target_db) => "DOUBLE PRECISION".into(),
-            // Oracle has no bare `DOUBLE` data type; the only accepted ANSI spelling is
-            // the two-word `DOUBLE PRECISION` (an alias for FLOAT(126)). Emitting
-            // `DOUBLE` failed `CREATE TABLE` with `ORA-00902: invalid datatype`, so a
-            // PostgreSQL `double precision` column could not be transferred to Oracle
-            // at all. OceanBase's Oracle mode follows Oracle's parser. Dameng does
-            // accept the bare spelling and keeps it.
-            DatabaseType::Oracle | DatabaseType::OceanbaseOracle => "DOUBLE PRECISION".into(),
+            // Oracle rejects bare DOUBLE. OceanBase Oracle 4.2/4.4 also reject
+            // the ANSI spelling (#13851), so use the same native double as imports.
+            DatabaseType::Oracle => "DOUBLE PRECISION".into(),
+            DatabaseType::OceanbaseOracle => "BINARY_DOUBLE".into(),
             _ => "DOUBLE".into(),
         },
         "decimal" | "numeric" | "number" if *target_db == DatabaseType::DuckDb => duckdb_decimal_type(&t),
@@ -31586,6 +31583,30 @@ SELECT 1 FROM dual"#
     }
 
     #[test]
+    fn transfer_create_table_mysql_double_to_oceanbase_oracle_uses_binary_double() {
+        let columns = vec![test_column("WORK_YEAR", "double"), test_column("COMPANY_YEAR", "varchar(500)")];
+        let ddl = generate_create_table_ddl(
+            &columns,
+            "BASEDATA_HR_USERINFO",
+            "hr",
+            "HR",
+            &DatabaseType::OceanbaseOracle,
+            &DatabaseType::Mysql,
+            None,
+            None,
+        );
+        assert!(ddl.contains("\"WORK_YEAR\" BINARY_DOUBLE"), "{ddl}");
+        assert!(ddl.contains("\"COMPANY_YEAR\" VARCHAR(500 CHAR)"), "{ddl}");
+        assert!(!ddl.contains("DOUBLE PRECISION"), "{ddl}");
+
+        for source in ["DOUBLE", "double(12,3)", "double unsigned", "double precision"] {
+            assert_eq!(map_column_type(source, &DatabaseType::Mysql, &DatabaseType::OceanbaseOracle), "BINARY_DOUBLE");
+            assert_eq!(map_column_type(source, &DatabaseType::Mysql, &DatabaseType::Oracle), "DOUBLE PRECISION");
+            assert_eq!(map_column_type(source, &DatabaseType::Mysql, &DatabaseType::Mysql), source);
+        }
+    }
+
+    #[test]
     fn transfer_create_table_oracle_to_oceanbase_oracle_keeps_number_scale() {
         let columns = vec![
             db::ColumnInfo { is_primary_key: true, ..test_column("ID", "NUMBER(10)") },
@@ -31896,7 +31917,7 @@ SELECT 1 FROM dual"#
             assert_eq!(map_column_type(source, &DatabaseType::Postgres, &DatabaseType::Oracle), "DOUBLE PRECISION");
             assert_eq!(
                 map_column_type(source, &DatabaseType::Postgres, &DatabaseType::OceanbaseOracle),
-                "DOUBLE PRECISION"
+                "BINARY_DOUBLE"
             );
         }
 

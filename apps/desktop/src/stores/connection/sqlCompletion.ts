@@ -292,6 +292,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const persistedPrefix = database == null ? completionCachePrefixForConnection(connectionId) : completionCachePrefixForDatabase(connectionId, database);
       clearPersistedCompletionMemoPrefix(persistedPrefix);
       void deleteSchemaCachePrefixBestEffort(persistedPrefix);
+      // A subsequent warm-up must not restore the pre-refresh schema from disk.
+      void deleteSchemaCachePrefixBestEffort(introspectionCachePrefix(connectionId, database));
     }
   }
 

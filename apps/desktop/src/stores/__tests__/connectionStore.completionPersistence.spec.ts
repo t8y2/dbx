@@ -1,3 +1,5 @@
+import { introspectionCachePrefix } from "@/lib/metadata/schemaIntrospection";
+import { refreshMetadataAfterSqlExecution } from "@/lib/metadata/sqlExecutionMetadataRefresh";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { quickOpenMetadataConnectionFingerprint } from "@/lib/quickOpen/quickOpenMetadataCache";
@@ -52,6 +54,7 @@ const backend = vi.hoisted(() => ({
   deleteSchemaCachePrefix: vi.fn(),
   completionAssistantSearch: vi.fn(),
   listTables: vi.fn(),
+  executeQuery: vi.fn(),
   getColumns: vi.fn(),
   connectDb: vi.fn(),
   checkConnectionHealth: vi.fn(),
@@ -79,6 +82,7 @@ describe("connectionStore completion persistence", () => {
       }
     });
     completionAssistantSearch.mockReset().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    backend.executeQuery.mockReset().mockResolvedValue({ rows: [] });
     listTables.mockReset().mockResolvedValue([]);
     getColumns.mockReset().mockResolvedValue([]);
     mongoAggregateDocuments.mockReset().mockResolvedValue({ documents: [], extended_documents: [] });
@@ -460,6 +464,45 @@ describe("connectionStore completion persistence", () => {
     const loaded = await restarted.loadPersistedCompletionTables(config.id, "app");
     expect(loaded?.tables.map((table) => table.name)).toEqual(["users", "orders"]);
     expect(restarted.lookupLocalCompletionTables(config.id, "app", "use").map((table) => table.name)).toEqual(["users"]);
+  });
+
+  it.each(["database", "connection", "DDL"])("reloads tables and columns after %s invalidation but reuses snapshots after reconnect", async (scope) => {
+    const { store, config } = await storeWithConnection();
+    const { id } = config;
+    const service = store.schemaIntrospection;
+    const prefix = introspectionCachePrefix(id, "app");
+    const sibling = introspectionCachePrefix(id, "app2") + "snapshot";
+    const unrelated = introspectionCachePrefix(id + "-other", "app") + "snapshot";
+    persisted.set(sibling, {});
+    persisted.set(unrelated, {});
+    listTables.mockResolvedValue([{ name: "users", table_type: "BASE TABLE" }]);
+    backend.executeQuery.mockResolvedValue({ rows: [["users", "old_name", "text", "YES", 1]] });
+    await service.warm(id, "app");
+    await vi.waitFor(() => expect([...persisted.keys()].some((key) => key.startsWith(prefix))).toBe(true));
+
+    store.connectedIds.delete(id);
+    store.invalidateCompletionCache(id, undefined, { preservePersisted: true });
+    store.connectedIds.add(id);
+    await service.warm(id, "app");
+    expect(service.lookup(id, "app")?.columns.get("users")?.[0]?.name).toBe("old_name");
+    expect(listTables).toHaveBeenCalledOnce();
+
+    listTables.mockResolvedValue([
+      { name: "users", table_type: "BASE TABLE" },
+      { name: "orders", table_type: "BASE TABLE" },
+    ]);
+    backend.executeQuery.mockResolvedValue({ rows: [["users", "new_name", "text", "YES", 1]] });
+    if (scope === "DDL") {
+      await refreshMetadataAfterSqlExecution(store, id, "app", "ALTER TABLE users RENAME COLUMN old_name TO new_name", undefined, { refreshTree: false, databaseType: "mysql" });
+    } else {
+      store.invalidateCompletionCache(id, scope === "database" ? "app" : undefined);
+    }
+    await service.warm(id, "app");
+    expect(service.lookup(id, "app")?.tables.map((table) => table.name)).toEqual(["users", "orders"]);
+    expect(service.lookup(id, "app")?.columns.get("users")?.[0]?.name).toBe("new_name");
+    await vi.waitFor(() => expect([...persisted.entries()].find(([key]) => key.startsWith(prefix))?.[1]).toMatchObject({ columns: [{ name: "new_name" }] }));
+    expect(persisted.has(sibling)).toBe(scope !== "connection");
+    expect(persisted.has(unrelated)).toBe(true);
   });
 
   it("deletes persisted metadata on a real invalidation but keeps it across disconnect", async () => {

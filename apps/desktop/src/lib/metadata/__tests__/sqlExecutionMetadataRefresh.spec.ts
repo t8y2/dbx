@@ -19,7 +19,6 @@ const request = { connectionId: "conn%1", database: "app", schema: "public", tab
 
 function makeStore() {
   return {
-    schemaIntrospection: { afterDdl: vi.fn() },
     invalidateMetadataCache: vi.fn(),
     invalidateCompletionCache: vi.fn(),
     loadDatabases: vi.fn(async () => undefined),
@@ -56,7 +55,6 @@ describe("refreshMetadataAfterSqlExecution", () => {
 
     await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, "ALTER TABLE public.users ADD COLUMN email TEXT");
 
-    expect(store.schemaIntrospection.afterDdl).toHaveBeenCalledWith(request.connectionId, request.database);
     expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, request.database, "public");
     expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId, request.database);
     expect(store.refreshObjectListTreeNode).toHaveBeenCalledWith(request.connectionId, request.database, "public");
@@ -119,7 +117,6 @@ describe("refreshMetadataAfterSqlExecution", () => {
 
     await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, "ALTER TABLE users ADD COLUMN email TEXT", "public", { refreshTree: false });
 
-    expect(store.schemaIntrospection.afterDdl).toHaveBeenCalledWith(request.connectionId, request.database);
     expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, request.database, "public");
     expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
     mocks.getTableDisplayDdl.mockResolvedValueOnce("new ddl");

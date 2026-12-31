@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
-import { oracleCatalogQuery, readOracleCatalog, oracleCatalogDifferences, ORACLE_COMPARE_LIMIT, type CatalogDifference, type OracleCatalogKind } from "@/lib/schema/oracleCatalogComparison";
+import { loadOracleCatalog, oracleCatalogDifferences, ORACLE_COMPARE_LIMIT, type CatalogDifference, type OracleCatalogKind } from "@/lib/schema/oracleCatalogComparison";
 type Endpoint = { connectionId: string; database: string; schema: string };
 const props = defineProps<{ source: Endpoint; target: Endpoint; disabled: boolean }>();
 const { t } = useI18n();
@@ -12,6 +12,7 @@ const store = useConnectionStore();
 const kind = ref<OracleCatalogKind>("synonyms");
 const busy = ref(false);
 const failed = ref(false);
+const limited = ref(false);
 const differences = ref<CatalogDifference[]>();
 const shown = ref(50);
 let generation = 0;
@@ -20,6 +21,7 @@ function reset() {
   generation++;
   busy.value = false;
   failed.value = false;
+  limited.value = false;
   differences.value = undefined;
   shown.value = 50;
 }
@@ -35,8 +37,10 @@ async function compare() {
     const { connectionId, database, schema } = side;
     await store.ensureConnected(connectionId);
     if (token !== generation) return;
-    const result = await api.executeQuery(connectionId, database, oracleCatalogQuery(schema, selected), schema, undefined, { maxRows: ORACLE_COMPARE_LIMIT + 1 });
-    return readOracleCatalog(result, schema, selected);
+    return loadOracleCatalog(schema, selected, async (sql) => {
+      if (token !== generation) return;
+      return api.executeQuery(connectionId, database, sql, schema, undefined, { maxRows: ORACLE_COMPARE_LIMIT + 1 });
+    });
   }
   try {
     const [source, target] = await Promise.all([load(props.source), load(props.target)]);
@@ -45,7 +49,8 @@ async function compare() {
       failed.value = true;
       return;
     }
-    differences.value = oracleCatalogDifferences(source, target);
+    limited.value = source.limited || target.limited;
+    differences.value = oracleCatalogDifferences(source.entries, target.entries);
   } catch {
     if (token === generation) failed.value = true;
   } finally {
@@ -63,10 +68,10 @@ async function compare() {
       </select>
       <Button type="button" variant="outline" size="sm" class="ml-auto" :disabled="busy || !ready || disabled" @click="compare">{{ busy ? t("common.loading") : t("diff.oracleReadCompare") }}</Button>
     </div>
-    <p class="text-muted-foreground">{{ t("diff.oracleVisibleScope") }}</p>
+    <p :role="limited ? 'alert' : undefined" :class="limited ? 'font-medium text-amber-700 dark:text-amber-400' : 'text-muted-foreground'">{{ t("diff.oracleVisibleScope") }}</p>
     <p v-if="failed" role="alert" class="text-destructive">{{ t("diff.oracleIncomplete", { limit: ORACLE_COMPARE_LIMIT }) }}</p>
     <template v-else-if="differences">
-      <p role="status">{{ t("diff.oracleDifferenceCount", { count: differences.length }) }}</p>
+      <p v-if="!limited || differences.length" role="status">{{ t("diff.oracleDifferenceCount", { count: differences.length }) }}</p>
       <div v-if="differences.length" class="max-h-56 overflow-auto rounded border">
         <table class="w-full text-left">
           <thead class="sticky top-0 bg-muted">

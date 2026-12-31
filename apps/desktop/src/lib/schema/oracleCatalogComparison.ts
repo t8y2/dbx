@@ -9,19 +9,20 @@ export interface CatalogDifference {
 }
 type Entries = Map<string, { label: string; detail: string }>;
 
-export function oracleCatalogQuery(owner: string, kind: OracleCatalogKind) {
+export function oracleCatalogQuery(owner: string, kind: OracleCatalogKind, scope: "DBA" | "ALL" = "ALL") {
   if (!owner.trim() || owner.includes("\0")) throw new Error("Missing Oracle owner");
   const literal = "'" + owner.replaceAll("'", "''") + "'";
   // Both native and JDBC connections must read the selected owner rather than
   // the current account's USER_TAB_PRIVS_MADE / USER_TAB_PRIVS_RECD.
+  const ownerColumn = scope === "DBA" ? "p.OWNER" : "p.TABLE_SCHEMA";
   const catalog =
     kind === "synonyms"
       ? `SELECT s.OWNER DBX_OWNER, s.SYNONYM_NAME DBX_NAME, s.TABLE_OWNER DBX_TARGET_OWNER, s.TABLE_NAME DBX_TARGET, s.DB_LINK DBX_LINK
- FROM SYS.ALL_SYNONYMS s WHERE s.OWNER = ${literal}`
-      : `SELECT p.TABLE_SCHEMA DBX_OWNER,p.TABLE_NAME DBX_NAME,p.GRANTOR DBX_GRANTOR,p.GRANTEE DBX_GRANTEE,p.PRIVILEGE DBX_PRIVILEGE,p.GRANTABLE DBX_GRANTABLE,p.HIERARCHY DBX_HIERARCHY
- FROM SYS.ALL_TAB_PRIVS p
- JOIN SYS.ALL_TABLES t ON t.OWNER=p.TABLE_SCHEMA AND t.TABLE_NAME=p.TABLE_NAME
- WHERE p.TABLE_SCHEMA = ${literal}`;
+ FROM SYS.${scope}_SYNONYMS s WHERE s.OWNER = ${literal}`
+      : `SELECT ${ownerColumn} DBX_OWNER,p.TABLE_NAME DBX_NAME,p.GRANTOR DBX_GRANTOR,p.GRANTEE DBX_GRANTEE,p.PRIVILEGE DBX_PRIVILEGE,p.GRANTABLE DBX_GRANTABLE,p.HIERARCHY DBX_HIERARCHY
+ FROM SYS.${scope}_TAB_PRIVS p
+ JOIN SYS.${scope}_TABLES t ON t.OWNER=${ownerColumn} AND t.TABLE_NAME=p.TABLE_NAME
+ WHERE ${ownerColumn} = ${literal}`;
   // The owner row distinguishes an empty visible catalog from a missing owner.
   // Compute the count before applying the Oracle 11g row bound so silent driver
   // truncation cannot turn a partial response into a false difference.
@@ -82,4 +83,31 @@ export function oracleCatalogDifferences(source: Entries, target: Entries) {
     rows.push({ label: left?.label ?? right!.label, source: left?.detail, target: right?.detail });
   }
   return rows.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function catalogAccessDenied(reason: unknown): boolean {
+  if (reason instanceof Error) return catalogAccessDenied(reason.message);
+  if (typeof reason === "string") return /\bORA-(?:00942|01031)\b/i.test(reason);
+  if (!reason || typeof reason !== "object") return false;
+  const error = reason as { detail?: string; message?: string; diagnostics?: { adapterCode?: string; vendorCode?: number } };
+  return [error.detail, error.message, error.diagnostics?.adapterCode].some((value) => typeof value === "string" && /\bORA-(?:00942|01031)\b/i.test(value)) || [942, 1031].includes(Number(error.diagnostics?.vendorCode));
+}
+
+export async function loadOracleCatalog(owner: string, kind: OracleCatalogKind, query: (sql: string) => Promise<CatalogSnapshot | undefined>) {
+  // Only fall back on dictionary access errors. Never retry a cancelled,
+  // truncated or malformed result as a smaller, apparently equal catalog.
+  for (const scope of ["DBA", "ALL"] as const) {
+    let result: CatalogSnapshot | undefined;
+    try {
+      result = await query(oracleCatalogQuery(owner, kind, scope));
+    } catch (error) {
+      if (scope === "DBA" && catalogAccessDenied(error)) continue;
+      throw error;
+    }
+    if (!result) return;
+    if (scope === "DBA" && catalogAccessDenied(result.error)) continue;
+    const entries = readOracleCatalog(result, owner, kind);
+    if (entries) return { entries, limited: scope === "ALL" };
+    return;
+  }
 }

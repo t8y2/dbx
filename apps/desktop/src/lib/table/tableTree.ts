@@ -1,3 +1,4 @@
+import { refreshNaturalTreeNodeOrder } from "@/lib/app/pinnedItems";
 import type { DatabaseType, ObjectInfo, OracleTriggerMetadata, TableInfo, TreeNode, TreeNodeType, TriggerInfo } from "@/types/database";
 import { isTableLikeObjectKind, normalizeSidebarObjectKind, supportsSchemaIndexManagement, type SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
 import { exactOracleTriggerMetadata, exactOracleTriggerObjectMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
@@ -644,11 +645,11 @@ export function mergeTableTreePageChildren(currentChildren: TreeNode[], pageChil
     addNode(node);
   }
   for (const [group, pending] of pendingGroups) {
-    group.children = sortDatabaseObjectsByName(pending.children, (node) => node.label);
+    group.children = refreshNaturalTreeNodeOrder(sortDatabaseObjectsByName(pending.children, (node) => node.label));
     group.objectCount = group.children.length;
   }
 
-  return sortDatabaseObjectsByName(roots, (node) => node.label);
+  return refreshNaturalTreeNodeOrder(sortDatabaseObjectsByName(roots, (node) => node.label));
 }
 
 export type DatabaseObjectTreeKind = SidebarObjectKind;

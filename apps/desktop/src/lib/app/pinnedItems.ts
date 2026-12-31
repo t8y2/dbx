@@ -39,6 +39,15 @@ function setNaturalTreeNodeOrder(node: TreeNode, order: number): void {
   (node as OrderedTreeNode)[NATURAL_TREE_NODE_ORDER] = order;
 }
 
+// 分页合并会复用旧节点。按名称排好后，取消置顶应恢复到合并后的位置。
+export function refreshNaturalTreeNodeOrder(nodes: TreeNode[]): TreeNode[] {
+  if (hasExplicitTreeLayoutOrder(nodes)) return nodes;
+  nodes.forEach((node, index) => {
+    if (naturalTreeNodeOrder(node) !== index) setNaturalTreeNodeOrder(node, index);
+  });
+  return nodes;
+}
+
 export function inheritNaturalTreeNodeOrder(source: TreeNode, target: TreeNode): TreeNode {
   const order = naturalTreeNodeOrder(source);
   if (order !== undefined) setNaturalTreeNodeOrder(target, order);

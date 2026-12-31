@@ -547,8 +547,10 @@ pub fn prepare_data_grid_save_with_identifier_quotes(
     {
         options.database_type = Some(DatabaseType::Gbase8s);
     }
-    let validation_error =
-        prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
+    let validation_error = prepare_spark_partition_values(&mut options)
+        .and_then(|()| prepare_sqlite_system_table_edit(&mut options))
+        .err()
+        .or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
         return DataGridSavePreparation {
             validation_error,
@@ -1650,6 +1652,54 @@ fn allows_before_insert_trigger_populated_not_null(database_type: Option<Databas
     matches!(database_type, Some(DatabaseType::Mysql | DatabaseType::Firebird))
 }
 
+fn prepare_sqlite_system_table_edit(options: &mut DataGridSaveStatementOptions) -> Result<(), String> {
+    if options.database_type != Some(DatabaseType::Sqlite)
+        || !options.table_meta.table_name.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sqlite_"))
+    {
+        return Ok(());
+    }
+    let restricted = "Only the seq value of an existing sqlite_sequence row can be edited.";
+    if !options.table_meta.table_name.eq_ignore_ascii_case("sqlite_sequence")
+        || !options.new_rows.is_empty()
+        || !options.deleted_rows.is_empty()
+        || !options.table_meta.primary_keys.is_empty()
+    {
+        return Err(restricted.to_string());
+    }
+    let columns = effective_columns(options);
+    let name = find_column_index(options.database_type, &columns, "name").ok_or(restricted)?;
+    let seq = find_column_index(options.database_type, &columns, "seq").ok_or(restricted)?;
+    for (index, changes) in &mut options.dirty_rows {
+        let row = options.rows.get_mut(*index).ok_or(restricted)?;
+        if row.get(name).is_none_or(Value::is_null) {
+            return Err(restricted.to_string());
+        }
+        // 超过 JS 安全范围的整数会以文本返回，原值条件和撤销语句也必须按整数匹配。
+        let old = row.get_mut(seq).ok_or(restricted)?;
+        if let Some(number) = old
+            .get(SQLITE_TEXT_CELL_KEY)
+            .unwrap_or(old)
+            .as_str()
+            .and_then(|text| text.parse::<i64>().ok())
+            .filter(|n| n.unsigned_abs() > dbx_types::json::JS_MAX_SAFE_INTEGER as u64)
+        {
+            *old = Value::from(number);
+        }
+        for (column, value) in changes {
+            if *column != seq {
+                return Err(restricted.to_string());
+            }
+            // sqlite_sequence.seq 没有列亲和性，带引号写入的数字会保留为 TEXT。
+            let number = value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))
+                .ok_or("sqlite_sequence.seq must be a signed 64-bit integer.")?;
+            *value = Value::from(number);
+        }
+    }
+    Ok(())
+}
+
 fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<String> {
     if is_sqlite_literal_database(options.database_type) {
         let columns = effective_columns(options);
@@ -2134,6 +2184,8 @@ fn build_data_grid_save_statements(
     // ClickHouse is guarded even when it reports a "primary key": that metadata
     // is the non-unique sorting key, so a key-based predicate can still match a
     // whole block of rows.
+    let sqlite_sequence = options.database_type == Some(DatabaseType::Sqlite)
+        && options.table_meta.table_name.eq_ignore_ascii_case("sqlite_sequence");
     let guards_keyless_predicates = (primary_key_set.is_empty() && uses_keyless_row_predicate(options.database_type))
         || postgres_ctid_locator
         || options.database_type == Some(DatabaseType::ClickHouse);
@@ -2143,7 +2195,10 @@ fn build_data_grid_save_statements(
             return;
         }
         if !guarded.iter().any(|existing| existing.sql == predicate) {
-            guarded.push(GuardedPredicate { sql: predicate.to_string(), requires_match: postgres_ctid_locator });
+            guarded.push(GuardedPredicate {
+                sql: predicate.to_string(),
+                requires_match: postgres_ctid_locator || sqlite_sequence,
+            });
         }
     };
 
@@ -2410,7 +2465,13 @@ fn build_data_grid_save_statements(
         } else {
             KEYLESS_AMBIGUOUS_ROW_ERROR.to_string()
         },
-        min_message: predicate.requires_match.then(|| POSTGRES_CTID_STALE_ROW_ERROR.to_string()),
+        min_message: predicate.requires_match.then(|| {
+            if sqlite_sequence {
+                "The SQLite sequence has changed. Refresh the table before editing it.".to_string()
+            } else {
+                POSTGRES_CTID_STALE_ROW_ERROR.to_string()
+            }
+        }),
     }));
 
     statements
@@ -13869,6 +13930,7 @@ mod tests {
         assert_eq!(prepared.validation_error, None);
         assert_eq!(prepared.keyless_guards.len(), 1);
         let guard = &prepared.keyless_guards[0];
+        assert_eq!((guard.min_matched_rows, guard.max_matched_rows), (1, 1));
         assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(conn.execute(&prepared.statements[0], []).unwrap(), 1);
         let kind: String = conn.query_row("SELECT typeof(seq) FROM sqlite_sequence", [], |r| r.get(0)).unwrap();
@@ -13876,6 +13938,33 @@ mod tests {
         assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         conn.execute("INSERT INTO orders DEFAULT VALUES", []).unwrap();
         assert_eq!(conn.last_insert_rowid(), 101);
+    }
+
+    #[test]
+    fn sqlite_sequence_grid_save_keeps_large_integers_exact_in_attached_databases() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"ATTACH DATABASE ':memory:' AS "orders.db";
+               CREATE TABLE main.orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+               CREATE TABLE "orders.db".orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+               INSERT INTO main.orders VALUES (120);
+               INSERT INTO "orders.db".orders VALUES (9007199254740993);"#,
+        )
+        .unwrap();
+        let mut options = sqlite_sequence_edit(json!("9223372036854775807"));
+        options.table_meta.schema = Some("orders.db".into());
+        options.rows[0][1] = json!({"$dbxSqliteText": "9007199254740993"});
+        let prepared = prepare_data_grid_save(options);
+        assert_eq!(prepared.validation_error, None);
+        assert_eq!(conn.execute(&prepared.statements[0], []).unwrap(), 1);
+        let read = |schema: &str| {
+            conn.query_row(&format!(r#"SELECT seq FROM "{schema}".sqlite_sequence"#), [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(read("main"), 120);
+        assert_eq!(read("orders.db"), i64::MAX);
+        assert_eq!(conn.execute(&prepared.rollback_statements[0], []).unwrap(), 1);
+        assert_eq!(read("orders.db"), 9_007_199_254_740_993);
     }
 
     #[test]

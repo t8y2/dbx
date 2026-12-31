@@ -3166,7 +3166,9 @@ public final class DbxJdbcPlugin {
             // 默认模式没有名称，复用已切换过模式的连接时才需要清空上次的选择。
             JdbcConnectionState state = connectionState();
             if (target != null) {
-                conn.setSchema(target);
+                // Phoenix normalizes this JDBC property by stripping only the outer quotes
+                // or uppercasing an unquoted value. Pass the catalog name verbatim inside them.
+                conn.setSchema("\"" + target + "\"");
                 state.phoenixSchemaSelected = true;
             } else if (state.phoenixSchemaSelected) {
                 // Avatica会省略空属性。带引号的空标识符可传到远端，Phoenix去掉引号后得到默认模式。
@@ -3306,7 +3308,14 @@ public final class DbxJdbcPlugin {
                         if (name == null || name.isBlank()) hasDefault = true;
                         else addDatabase(result, name);
                     }
-                    if (hasDefault) result.insertObject(0).put("name", "");
+                    if (!hasDefault) {
+                    // With namespace mapping enabled, getSchemas lists registered namespaces,
+                    // which can omit the default namespace even when it contains tables.
+                    try (ResultSet tables = metadata.getTables(null, "", "%", jdbcTableTypes(metadata))) {
+                        hasDefault = tables.next();
+                    }
+                }
+                if (hasDefault) result.insertObject(0).put("name", "");
                 }
             }
             addDatabase(result, optionalText(connection, "database"));

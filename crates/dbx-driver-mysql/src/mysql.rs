@@ -16524,7 +16524,11 @@ mod tests {
         let url = "mysql://host:3306/";
         let combined = mysql_setup_queries(url, &defaults);
         assert_eq!(combined.len(), 1);
-        assert_eq!(combined[0], "SET NAMES utf8mb4, SESSION group_concat_max_len = cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned), autocommit = 1");
+        let floor = MySqlSetupMode::Standard.group_concat_max_len_query(url).unwrap();
+        assert_eq!(
+            combined[0],
+            format!("SET NAMES {MYSQL_DEFAULT_CHARSET}, {}, autocommit = 1", floor.strip_prefix("SET ").unwrap())
+        );
         for mode in [MySqlSetupMode::LiteralFloor, MySqlSetupMode::Compatible] {
             assert_eq!(mysql_setup_queries_with_mode(url, &defaults, mode).last(), defaults.first());
         }

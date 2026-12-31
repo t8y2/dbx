@@ -926,6 +926,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn combined_pool_setup_does_not_allow_other_transaction_assignments() {
+        let setup = crate::db::MYSQL_COMBINED_POOL_SETUP;
+        for sql in [
+            setup.replace("autocommit = 1", "autocommit = 0"),
+            setup.replace("1048576", "1024"),
+            format!("{setup}, autocommit = 0"),
+            format!("{setup}; BEGIN"),
+            format!("{setup}; /*!40101 SET AUTOCOMMIT=0 */"),
+        ] {
+            assert!(validate_stateless_query(&sql).is_err(), "{sql}");
+        }
+    }
+
     #[tokio::test]
     async fn transaction_commands_fail_before_any_http_request() {
         let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

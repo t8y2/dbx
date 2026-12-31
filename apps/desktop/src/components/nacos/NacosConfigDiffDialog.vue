@@ -252,7 +252,7 @@ onBeforeUnmount(() => detachScrollSync?.());
 
       <DialogFooter class="shrink-0 gap-3 border-t bg-muted/20 px-5 pb-6 pt-4">
         <Button v-if="mergeDraft && selectedRows.size" variant="outline" @click="selectedRows.clear()">{{ t("nacos.clear") }}</Button>
-        <Button v-if="mergeDraft" :disabled="!selectedRows.size || !draft" @click="copyDraft">{{ t("nacos.copyDraft") }}</Button>
+        <Button v-if="mergeDraft" :disabled="!selectedRows.size" @click="copyDraft">{{ t("nacos.copyDraft") }}</Button>
         <Button v-if="showConfirm" :variant="confirmVariant" class="min-w-24 gap-1.5 px-5" :disabled="loading" @click="onConfirm">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
           {{ confirmLabel || t("nacos.publish") }}

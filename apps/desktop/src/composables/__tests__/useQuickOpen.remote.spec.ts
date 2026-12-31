@@ -95,3 +95,18 @@ it("does not publish a late match from an earlier query after cancellation", asy
   expect(search.remainingRemoteScopes.value).toBe(0);
   expect(search.matchingItems.value.some((item) => item.label === "refund")).toBe(false);
 });
+
+it("continues with the ninth matching PostgreSQL schema, excluding unrelated namespaces", async () => {
+  const { search, store, tables } = setup(1);
+  store.connections[0]!.db_type = "postgres";
+  const schemas = vi.spyOn(store, "listCompletionSchemas").mockResolvedValue(["public", ...Array.from({ length: 9 }, (_, index) => "tenant_" + index)]);
+  tables.mockImplementation(async (_id, _db, _query, _limit, schema) => (schema === "tenant_8" ? [{ name: "refund", schema, type: "table" as const }] : []));
+  search.setQuery("schema:tenant refund");
+  await vi.waitFor(() => expect(search.remoteSearching.value).toBe(false));
+  expect(tables).toHaveBeenCalledTimes(8);
+  expect(search.remainingRemoteScopes.value).toBe(1);
+  await search.searchNextRemoteBatch();
+  expect(schemas).toHaveBeenCalledOnce();
+  expect(tables.mock.calls.map((args) => args[4])).toEqual(Array.from({ length: 9 }, (_, index) => "tenant_" + index));
+  expect(search.matchingItems.value).toEqual([expect.objectContaining({ label: "refund", schema: "tenant_8" })]);
+});

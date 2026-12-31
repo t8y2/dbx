@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
-import type { TableImportRequest, TableImportSummary } from "@/lib/backend/api";
+import type { TableImportProgress, TableImportRequest, TableImportSummary } from "@/lib/backend/api";
 import TableImportDialog from "../TableImportDialog.vue";
 
 const backend = vi.hoisted(() => ({
@@ -124,6 +124,27 @@ describe("TableImportDialog", () => {
     }
   });
 
+  it.each(["cancelled", "error"] as const)("preserves the last failed rows on %s but does not offer a report while running", async (status) => {
+    const pending = Promise.withResolvers<TableImportSummary>();
+    const failures = [{ table: "customers", row: 3, error: "duplicate" }];
+    backend.importTableFile.mockImplementation(({ importId }: TableImportRequest, progress: (value: TableImportProgress) => void) => {
+      progress({ importId, status: "running", rowsImported: 2, rowsFailed: 1, failures, totalRows: 7, elapsedMs: 20 });
+      return pending.promise;
+    });
+    await openWithCsv("customers");
+    await click("Next");
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
+    expect(buttons("Export JSON")).toHaveLength(0);
+    const [request, progress] = backend.importTableFile.mock.calls[0]!;
+    progress({ importId: request.importId, status, rowsImported: 2, rowsFailed: 1, failures, totalRows: 7, elapsedMs: 30 });
+    pending.reject(new Error(status));
+    await vi.waitFor(() => expect(buttons("Export JSON")).toHaveLength(1));
+    expect(dialog()?.textContent).toContain("duplicate");
+    expect(backend.importTableFile).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["mysql", undefined, 10_000],
     ["mysql", "mysql", 10_000],
@@ -142,6 +163,7 @@ describe("TableImportDialog", () => {
     await vi.waitFor(() => expect(dialog()?.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe(String(expected)));
     await click("Start Import");
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
+    expect(buttons("Export JSON")).toHaveLength(0);
     expect(backend.importTableFile.mock.calls[0]?.[0].batchSize).toBe(expected);
   });
 

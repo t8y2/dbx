@@ -194,6 +194,28 @@ describe("connectionStore: passive reconnect backoff", () => {
     20_000,
   );
 
+  it("stops passive attempts after a localized SQL Server login rejection until an explicit retry", async () => {
+    const { store, connectDb } = await setup();
+    const sqlServer = { ...pgConnection("conn-a"), db_type: "sqlserver" as const, port: 1433 };
+    store.connections = [sqlServer];
+    const denied = "SQL Server connection failed: Token error: 用户登录失败。 (code: 18456, state: 8, class: 14)";
+    connectDb.mockReset().mockRejectedValue(new Error(denied));
+    const start = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("18456");
+      now.mockReturnValue(start + 24 * 3_600_000);
+      await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("18456");
+      await expect(store.listCompletionTables("conn-a", "app")).rejects.toThrow("18456");
+      expect(connectDb).toHaveBeenCalledTimes(1);
+      connectDb.mockResolvedValueOnce("conn-a");
+      await expect(store.connect(sqlServer)).resolves.toBe("conn-a");
+      expect(connectDb).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("allows a different default database under the same connection ID after 1044", async () => {
     const { store, connectDb } = await setup();
     const mysql = { ...pgConnection("conn-a"), db_type: "mysql" as const, port: 3306, database: "a" };

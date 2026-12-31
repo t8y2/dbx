@@ -215,6 +215,19 @@ func (w *workspace) discardClosing(tab *queryTab) {
 	w.continueClosing()
 }
 
+// saveClosing saves the drafts of tab and goes on closing. A save that fails, or that
+// the user takes back, leaves the tabs open.
+func (w *workspace) saveClosing(tab *queryTab) {
+	closing := w.closing
+	w.closing = nil
+	w.activate(tab)
+	tab.saveDrafts(func(saved bool) {
+		if saved {
+			w.closeTabs(slices.DeleteFunc(closing, func(tab *queryTab) bool { return !slices.Contains(w.tabs, tab) }))
+		}
+	})
+}
+
 func (w *workspace) closeOtherTabs(keep *queryTab) {
 	w.closeTabs(slices.DeleteFunc(slices.Clone(w.tabs), func(tab *queryTab) bool { return tab == keep }))
 	if len(w.closing) == 0 {

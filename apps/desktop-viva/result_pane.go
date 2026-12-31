@@ -1,66 +1,240 @@
 package main
 
 import (
-	"fmt"
-
 	"github.com/vivaui/viva/ui"
 )
 
-// resultPane is everything under the editor: the bars around the grid and the grid.
+// paneView is what the result area shows of the last query.
+type paneView uint8
+
+const (
+	tableData paneView = iota
+	runSummary
+	runMessages
+)
+
+// resultPane is everything under the editor: the bars around the grid, the grid of the
+// result that is shown, and what the query did besides.
 type resultPane struct {
-	grid     resultGrid
-	executed string
-	status   string
+	tab     *queryTab
+	view    paneView
+	results []*statementResult
+	shown   int
+	// err is why the query as a whole failed.
+	err string
+	// loading is a page being read or drafts being saved.
+	loading, saving bool
+	size            int // rows on a page
+
+	// problem is what went wrong with the result while it stays on screen.
+	problem struct{ title, message string }
+	preview savePreview
+	// previewed is the version of the drafts the preview was asked for.
+	previewed int
+	dialog    resultDialog
+	pages     pageControls
+	metric    int // the statistic of the selection in the status bar
+	toaster   ui.Toaster
+	detail    cellDetail
+	details   ui.TextSelectionState
+}
+
+// statementResult is what one statement did, with the grid of its rows.
+type statementResult struct {
+	statementRun
+	// at is where the statement ran. The tab can be on another database since.
+	at      target
+	grid    resultGrid
+	page    resultPage
+	alone   bool // it was the only statement
+	total   int  // rows of the whole result, when known
+	counted bool
+	counts  bool // they are being counted
+	source  *resultSource
 }
 
 func (p *resultPane) init(tab *queryTab) {
-	w := tab.workspace
-	if connection := w.connection(tab.at.ConnectionID); connection != nil {
-		p.grid.databaseType = connection.DatabaseType
-	}
-	p.grid.extract = w.core.extract
-	p.grid.failed = p.fail
+	p.tab, p.size = tab, pageSize
 }
 
-func (p *resultPane) running() { p.status = "Running query…" }
-
-func (p *resultPane) fail(err error) { p.status = err.Error() }
-
-func (p *resultPane) show(result queryResult, executed string) {
-	p.grid.show(result)
-	p.executed = executed
-	p.status = fmt.Sprintf("Total %d rows  ·  %d columns  ·  %.0f ms", len(result.Rows), len(result.Columns), result.ExecutionMS)
-	if len(result.Columns) == 0 {
-		p.status = fmt.Sprintf("%d rows affected  ·  %.0f ms", result.AffectedRows, result.ExecutionMS)
+// current is the result on screen, or nil.
+func (p *resultPane) current() *statementResult {
+	if p.shown < len(p.results) {
+		return p.results[p.shown]
 	}
-	if result.Truncated {
-		p.status += "  ·  Result truncated"
+	return nil
+}
+
+// pending is how many rows of the results have changes that are not in the database.
+func (p *resultPane) pending() int {
+	count := 0
+	for _, result := range p.results {
+		count += result.grid.set.pending()
+	}
+	return count
+}
+
+// holds asks what to do with unsaved changes before a query replaces the results that
+// hold them. It reports false when there are none; otherwise it runs proceed if the
+// user drops them.
+func (p *resultPane) holds(proceed func()) bool {
+	if current := p.current(); current != nil {
+		current.grid.grid.Finish()
+	}
+	if p.pending() == 0 {
+		return false
+	}
+	p.dialog.confirmDiscard(func() {
+		p.discard()
+		proceed()
+	})
+	return true
+}
+
+func (p *resultPane) discard() {
+	for _, result := range p.results {
+		result.grid.set.discard()
 	}
 }
 
+func (p *resultPane) running() { p.loading = true }
+
+// fail shows why the query failed in place of its result.
+func (p *resultPane) fail(err error) {
+	p.loading, p.results, p.shown = false, nil, 0
+	p.err, p.view = err.Error(), tableData
+	p.settle()
+}
+
+// settle forgets what was open over the last result.
+func (p *resultPane) settle() {
+	p.problem.message = ""
+	p.preview = savePreview{open: p.preview.open}
+	p.dialog = resultDialog{}
+}
+
+// show shows what each statement of a query did, and first the one that matters most.
+func (p *resultPane) show(at target, reply queryPageReply) {
+	p.loading, p.err = false, ""
+	p.settle()
+	p.results = nil
+	messages := 0
+	for _, run := range reply.Statements {
+		p.results = append(p.results, p.newResult(at, run, len(reply.Statements) == 1))
+		messages += len(run.result.Messages)
+	}
+	p.shown = firstShown(reply.Statements)
+	current := p.current()
+	if p.view = tableData; !current.hasRows() && current.Error == "" {
+		if p.view = runSummary; messages > 0 {
+			p.view = runMessages
+		}
+	}
+}
+
+func (p *resultPane) newResult(at target, run statementRun, alone bool) *statementResult {
+	r := &statementResult{statementRun: run, at: at, alone: alone, page: resultPage{Size: p.size}}
+	r.grid.pane = p
+	if connection := p.tab.workspace.connection(at.ConnectionID); connection != nil {
+		r.grid.databaseType = connection.DatabaseType
+	}
+	r.grid.show(run.result)
+	r.learnTotal()
+	return r
+}
+
+// firstShown is the statement whose result a query shows first: the one that failed,
+// or the first that returned rows, or the last.
+func firstShown(runs []statementRun) int {
+	rows := -1
+	for i, run := range runs {
+		if run.Error != "" {
+			return i
+		}
+		if rows < 0 && len(run.result.Columns) > 0 {
+			rows = i
+		}
+	}
+	if rows < 0 {
+		return len(runs) - 1
+	}
+	return rows
+}
+
+func (r *statementResult) hasRows() bool { return len(r.result.Columns) > 0 && r.Error == "" }
+
+// describe attaches the table the result on screen reads, which makes it editable.
 func (p *resultPane) describe(source resultSource, err error) {
-	p.grid.describe(source)
-	if err != nil {
-		p.status += "  ·  Read-only: " + err.Error()
+	if current := p.current(); current != nil && err == nil {
+		current.source = &source
+		current.grid.describe(source)
 	}
+}
+
+// say shows a short message over the window.
+func (p *resultPane) say(message string) {
+	p.tab.workspace.toaster.Show(message, "", ui.ToastDefault)
 }
 
 func (p *resultPane) declare(*queryTab) {
-	ui.Row().FillWidth().Height(77).Shrink(0).PadX(12).Items(ui.Center).Background(chrome).Children(func() {
-		ui.Text("Results").FontSize(13)
+	ui.Column().FillWidth().Basis(0).Grow(1).Children(func() {
+		p.declareTabs()
+		p.declareToolbar()
+		ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
+		p.declareProblem()
+		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
+			p.detail.declare(p, current)
+			p.declareStatus(current)
+			p.declarePreview()
+		}
 	})
-	if len(p.grid.set.result.Columns) > 0 {
-		p.grid.declare().FillWidth().Basis(0).Grow(1)
-	} else {
-		ui.Column().FillWidth().Grow(1)
+	p.dialog.declare()
+}
+
+func (p *resultPane) declareView() {
+	current := p.current()
+	switch {
+	case p.loading && current == nil:
+		ui.Row().Fill().Gap(8).Items(ui.Center).Justify(ui.Center).Children(func() {
+			ui.Spinner().Size(16, 16).Color(mutedInk)
+			ui.Text("Executing...").FontSize(12).Color(mutedInk)
+		})
+	case p.view == runSummary:
+		p.declareSummary()
+	case p.view == runMessages:
+		p.declareMessages()
+	case p.err != "":
+		p.declareError(p.err)
+	case current == nil:
+	case current.Error != "":
+		p.declareError(current.Error)
+	case current.hasRows():
+		ui.Stack().FillWidth().Basis(0).Grow(1).Children(func() {
+			ui.KeyInt(p.shown)
+			grid := current.grid.declare().Fill()
+			p.declareShortcuts(grid, current)
+			if current.grid.set.rows() == 0 {
+				declareEmpty(current.grid.set.view.filtered())
+			}
+		})
+	default:
+		ui.Column().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+			ui.Text("Query executed successfully").FontSize(14).Color(mutedInk)
+		})
 	}
-	ui.Row().FillWidth().Height(33).Shrink(0).PadX(12).Gap(12).Items(ui.Center).Background(chrome).Children(func() {
-		ui.Text(p.status).FontSize(12).Color(mutedInk)
-		if rows := p.grid.set.pending(); rows > 0 {
-			ui.Text(fmt.Sprintf("%d pending", rows)).FontSize(12).Bold()
-		}
-		if p.executed != "" {
-			ui.Text("Current page SQL: " + p.executed).FontSize(12).Color(mutedInk).Ellipsis()
-		}
-	})
+}
+
+// declareShortcuts are the keys the web grid takes besides those of its cells.
+func (p *resultPane) declareShortcuts(grid ui.Box, current *statementResult) {
+	refresh, add, commit, remove := grid.Shortcut(ui.Primary, "r"), grid.Shortcut(ui.Primary, "n"), grid.Shortcut(ui.Primary, "s"), grid.Shortcut(ui.Primary, "delete")
+	switch editable := current.grid.set.editable; {
+	case refresh:
+		p.refresh()
+	case add && editable && !p.saving:
+		ui.After(current.grid.addRow)
+	case commit:
+		p.save()
+	case remove && editable:
+		ui.After(func() { current.grid.askToDelete(current.grid.targetRows()) })
+	}
 }

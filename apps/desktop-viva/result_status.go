@@ -1,0 +1,236 @@
+package main
+
+import (
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+// pageControls are the open lists and the fields of the status bar.
+type pageControls struct {
+	number   ui.Field
+	numbered int // the page the field shows
+	size     ui.Field
+	sizes    bool
+	metrics  bool
+}
+
+// declareStatus is the bar under the grid.
+func (p *resultPane) declareStatus(r *statementResult) {
+	rule()
+	ui.Row().FillWidth().Height(32).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill).Children(func() {
+		quiet := func(text string) { ui.Text(text).FontSize(12).Color(mutedInk) }
+		ui.Row().Shrink(0).Gap(3).Items(ui.Center).Children(func() {
+			word := "Total"
+			if r.result.Truncated {
+				word = "Loaded"
+			}
+			quiet(fmt.Sprintf("%s %d rows", word, len(r.result.Rows)))
+			p.declareTotal(r)
+		})
+		quiet(fmt.Sprintf("%d columns", len(r.result.Columns)))
+		if r.result.Truncated {
+			ui.Text("(truncated)").FontSize(12).Color(warning)
+		}
+		quiet(duration(r.result.ExecutionMS))
+		if pending := r.grid.set.pending(); pending > 0 {
+			ui.Text(fmt.Sprintf("%d pending", pending)).FontSize(12).Color(ink)
+		}
+		sql := strings.Join(strings.Fields(r.ExecutedSQL), " ")
+		prefix := ""
+		if r.CountSQL != "" {
+			prefix = "Current page SQL: "
+		}
+		page := ui.CurrentPage()
+		shown := ui.ButtonBase("Copy SQL").Basis(0).Grow(1).Tooltip(r.ExecutedSQL).Children(func() {
+			ui.Text(prefix + sql).FontSize(12).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
+		})
+		if shown.Clicked() {
+			_ = page.WriteClipboardText(r.ExecutedSQL)
+			p.say("Copied")
+		}
+		p.declareStatistics(r)
+		if r.CountSQL != "" {
+			p.declarePager(r)
+		}
+	})
+}
+
+func duration(ms float64) string {
+	if ms <= 0 {
+		return "—"
+	}
+	return strconv.FormatFloat(ms, 'f', -1, 64) + " ms"
+}
+
+// declareTotal is the size of the whole result, which a press counts.
+func (p *resultPane) declareTotal(r *statementResult) {
+	if r.CountSQL == "" {
+		return
+	}
+	text := "(count total rows)"
+	switch {
+	case r.counts:
+		text = "(counting...)"
+	case r.counted:
+		text = fmt.Sprintf("(%d total)", r.total)
+	}
+	faded := mutedInk
+	faded.Alpha = 0.7
+	total := ui.ButtonBase("Count total rows").Disabled(r.counts).Tooltip("Count total rows").Children(func() {
+		ui.Text(text).FontSize(12).Color(faded).DrawOver(func(d *ui.DrawContext) {
+			line := d.Rect
+			line.Y += line.Height - 1
+			line.Height = 1
+			d.Canvas.Fill(line, faded)
+		})
+	})
+	if total.Clicked() {
+		p.count(nil)
+	}
+}
+
+// declareStatistics sums the numbers that are selected up.
+func (p *resultPane) declareStatistics(r *statementResult) {
+	statistics, ok := r.grid.statistics()
+	if !ok {
+		p.pages.metrics = false
+		return
+	}
+	values := statistics.values()
+	chosen := metricNames[p.metric] + ": " + values[p.metric]
+	trigger := ui.ButtonBase("Selection statistics").Height(20).MaxWidth(144).Shrink(0).PadX(6).Gap(4).Radius(4).Items(ui.Center).
+		Hover(ui.Look{}.Background(accent)).Children(func() {
+		ui.Icon(lucide.Sigma).Size(12, 12).Color(mutedInk)
+		ui.Text(chosen).FontSize(12).FontFace(gridFace).Color(mutedInk).Ellipsis()
+		ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk)
+	})
+	if trigger.Clicked() {
+		p.pages.metrics = !p.pages.metrics
+	}
+	page := ui.CurrentPage()
+	ui.Popover(trigger, &p.pages.metrics, ui.PopoverSpec{Width: 256, Side: ui.PopoverTop, Align: ui.End, Padding: 8}, func() {
+		ui.Row().FillWidth().PadX(8).PadBottom(8).PadTop(4).Gap(12).Items(ui.Center).Children(func() {
+			ui.Text("Status bar metric").FontSize(12).Color(mutedInk)
+			ui.Select(&p.metric, metricIndexes, func(i int) string { return metricNames[i] }).Small().Basis(0).Grow(1)
+		})
+		rule()
+		for i, name := range metricNames {
+			ui.KeyInt(i)
+			row := ui.ButtonBase("Copy Value: " + name).FillWidth().PadX(8).PadY(6).Radius(4).Items(ui.Center).
+				Hover(ui.Look{}.Background(accent)).Children(func() {
+				ui.Text(name).FontSize(12).Color(mutedInk)
+				ui.Spacer()
+				ui.Text(values[i]).FontSize(12).FontFace(gridFace).Weight(gfx.WeightMedium)
+			})
+			if row.Clicked() {
+				_ = page.WriteClipboardText(values[i])
+				p.say("Copied")
+			}
+		}
+	})
+}
+
+// declarePager moves through the pages of the result.
+func (p *resultPane) declarePager(r *statementResult) {
+	idle := !p.loading && !p.saving
+	last, known := r.lastPage()
+	if known {
+		ui.Text(fmt.Sprintf("%d pages", last)).FontSize(12).Color(mutedInk).Shrink(0)
+	}
+	p.declarePageSize(r)
+	number := r.pageNumber()
+	step := func(label string, icon gfx.Icon, enabled bool) bool {
+		return ui.ButtonBase(label).Size(20, 20).Shrink(0).Radius(6).Items(ui.Center).Justify(ui.Center).
+			Hover(ui.Look{}.Background(accent)).Disabled(!enabled || !idle).Children(func() {
+			ui.Icon(icon).Size(12, 12).Color(stepInk(enabled && idle))
+		}).Clicked()
+	}
+	ui.Row().Shrink(0).Gap(4).Items(ui.Center).Children(func() {
+		if step("First page", lucide.ChevronsLeft, number > 1) {
+			p.goTo(1)
+		}
+		if step("Previous page", lucide.ChevronLeft, number > 1) {
+			p.goTo(number - 1)
+		}
+		pages := &p.pages
+		if pages.numbered != number {
+			pages.numbered = number
+			pages.number.SetText(strconv.Itoa(number))
+		}
+		pages.number.Alignment = gfx.AlignCenter
+		field := ui.TextField(&pages.number, "Go to page", "").Width(56).Height(20).Radius(6).PadX(4).FontSize(12).FontFace(gridFace)
+		if field.Submitted() {
+			if wanted, err := strconv.Atoi(strings.TrimSpace(pages.number.Text())); err == nil && wanted > 0 {
+				p.goTo(wanted)
+			}
+			pages.numbered = 0 // show the page it came to
+		}
+		if step("Next page", lucide.ChevronRight, r.hasNext()) {
+			p.goTo(number + 1)
+		}
+		if step("Last page", lucide.ChevronsRight, r.hasNext()) {
+			p.goToLast()
+		}
+	})
+}
+
+// stepInk is the color of a button that moves between pages.
+func stepInk(enabled bool) gfx.Color {
+	if !enabled {
+		return mutedInk.WithAlpha(0.5)
+	}
+	return mutedInk
+}
+
+var pageSizes = []int{50, 100, 500, 1000}
+
+func (p *resultPane) declarePageSize(r *statementResult) {
+	pages := &p.pages
+	trigger := ui.ButtonBase("Rows per page").Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
+		Hover(ui.Look{}.Background(accent)).Children(func() {
+		ui.Text(strconv.Itoa(r.page.Size) + " rows").FontSize(12).Color(mutedInk)
+		ui.Icon(ChevronDown).Size(12, 12).Color(faint(mutedInk, false))
+	})
+	if trigger.Clicked() {
+		pages.sizes = !pages.sizes
+		pages.size.SetText(strconv.Itoa(r.page.Size))
+	}
+	apply := func(size int) {
+		pages.sizes = false
+		p.resize(size)
+	}
+	ui.Popover(trigger, &pages.sizes, ui.PopoverSpec{Width: 208, Side: ui.PopoverTop, Align: ui.End, Padding: 4}, func() {
+		for _, size := range pageSizes {
+			ui.KeyInt(size)
+			label := fmt.Sprintf("%d rows", size)
+			if ui.ButtonBase(label).FillWidth().Height(28).PadX(8).Radius(4).Items(ui.Center).Justify(ui.Start).
+				Hover(ui.Look{}.Background(accent)).Children(func() { ui.Text(label).FontSize(14) }).Clicked() {
+				apply(size)
+			}
+		}
+		rule()
+		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
+			ui.Text("Custom rows").FontSize(12).Weight(gfx.WeightMedium)
+			ui.Text(fmt.Sprintf("Current: %d · Default: %d", r.page.Size, pageSize)).FontSize(11).Color(mutedInk)
+			custom := func() {
+				if size, err := strconv.Atoi(strings.TrimSpace(pages.size.Text())); err == nil {
+					apply(size)
+				}
+			}
+			ui.Row().FillWidth().Gap(6).Children(func() {
+				if ui.TextField(&pages.size, "Custom rows", "").Basis(0).Grow(1).Height(28).FontSize(14).Submitted() {
+					custom()
+				}
+				if ui.Button("For now").Outline().Small().Height(28).Clicked() {
+					custom()
+				}
+			})
+		})
+	})
+}

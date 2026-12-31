@@ -8,15 +8,21 @@ use dbx_core::query::{
     ExecuteMultiResult, QueryExecutionError, QueryExecutionOptions, execute_multi_core_with_options_for_client_typed,
 };
 use dbx_core::query_result_sql::{
-    QueryPagination, QueryPaginationExecutionPlanOptions, build_query_pagination_execution_plan,
+    QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions, QuerySortDirection,
+    SortedQuerySqlOptions, build_query_pagination_execution_plan, build_sorted_query_sql,
 };
 use dbx_core::schema::{get_columns_core, list_indexes_core};
-use dbx_core::sql::statement_ranges_for_database;
+use dbx_core::sql::{split_sql_statements_for_database, statement_ranges_for_database};
 use dbx_core::sql_editability::{QueryEditability, analyze_editable_query_editability};
 use dbx_core::sql_error_position::encode_marker;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::session::{Session, Target};
+
+/// The most rows of a statement that cannot be read page by page, the web client's
+/// default for the setting of that name.
+const QUERY_RESULT_MAX_ROWS: usize = 100_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,25 +30,53 @@ pub(crate) struct QueryRequest {
     #[serde(flatten)]
     target: Target,
     sql: String,
-    /// Rows on the first page. Without it the statement runs as written.
+    /// Rows on a page. Without it the statements run as written.
     #[serde(default)]
     page_size: Option<usize>,
+    /// Rows before the page.
+    #[serde(default)]
+    offset: usize,
+    /// Has the database sort the result by one of its columns.
+    #[serde(default)]
+    sort: Option<ResultSort>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct DescribeRequest {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResultSort {
+    /// The columns of the result, and the place of the one to sort by.
+    columns: Vec<String>,
+    column: usize,
+    direction: QuerySortDirection,
+    /// The primary key, so rows that tie keep their order from page to page.
+    #[serde(default)]
+    tie_breakers: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StatementRequest {
     #[serde(flatten)]
     target: Target,
     sql: String,
 }
 
-/// A query result with the statement that produced it, which pagination may have
-/// changed.
+/// What each statement of a query did.
+#[derive(Serialize)]
+pub(crate) struct QueryRun {
+    statements: Vec<StatementRun>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct QueryPage {
+pub(crate) struct StatementRun {
+    sql: String,
+    /// The statement as it was sent, which pagination may have changed.
     executed_sql: String,
-    query: Box<QueryResult>,
+    /// Counts the rows of the whole result; missing when it has no pages.
+    count_sql: Option<String>,
+    /// Missing for a statement after one that failed.
+    query: Option<QueryResult>,
+    error: Option<String>,
 }
 
 /// What a result grid needs to know about the table a query reads.
@@ -50,44 +84,66 @@ pub(crate) struct QueryPage {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResultSource {
     editability: QueryEditability,
-    columns: Vec<ColumnInfo>,
+    /// The table as `grid.save` takes it back.
+    table: Option<ResultTable>,
     indexes: Vec<IndexInfo>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResultTable {
+    database: String,
+    schema: String,
+    table_name: String,
+    primary_keys: Vec<String>,
+    columns: Vec<ColumnInfo>,
+}
+
 impl Session {
-    pub(crate) fn query(&self, request: QueryRequest) -> Result<QueryPage, String> {
+    pub(crate) fn query(&self, request: QueryRequest) -> Result<QueryRun, String> {
         if request.sql.trim().is_empty() {
             return Err("Enter a SQL statement".into());
         }
         let target = request.target;
         let database_type = self.database_type(&target.connection_id)?;
-        let sql = match request.page_size {
-            Some(limit) => {
-                let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
-                    query_base_sql: request.sql.clone(),
-                    sql: request.sql,
-                    database_type: Some(database_type),
-                    pagination: QueryPagination { limit, offset: 0, session_id: None },
-                    use_agent_cursor: false,
-                    first_page_uses_actual_sql: false,
-                    force_agent_cursor: false,
-                    execution_hint: None,
-                    server_version: None,
-                    server_comment: None,
-                });
-                match plan.pagination_error {
-                    Some(error) => return Err(error),
-                    None => plan.sql_to_execute,
+        let script = request.sql.clone();
+        let split = split_sql_statements_for_database(&request.sql, database_type);
+        let statements = if split.len() > 1 { split } else { vec![request.sql] };
+        let mut runs = Vec::with_capacity(statements.len());
+        for statement in statements {
+            let (executed_sql, count_sql) = match request.page_size {
+                Some(limit) => {
+                    let sorted = request.sort.as_ref().map(|sort| sort.apply(&statement, database_type)).transpose()?;
+                    let plan = page_plan(&statement, sorted, database_type, limit, request.offset);
+                    if let Some(error) = plan.pagination_error {
+                        return Err(error);
+                    }
+                    (plan.sql_to_execute, plan.count_sql)
                 }
-            }
-            None => request.sql,
+                None => (statement.clone(), None),
+            };
+            runs.push(StatementRun { sql: statement, executed_sql, count_sql, query: None, error: None });
+        }
+
+        let single = runs.len() == 1;
+        let sql = if single {
+            runs[0].executed_sql.clone()
+        } else {
+            // As the web client joins them, so the server receives the same text.
+            let sent: Vec<_> = runs.iter().map(|run| run.executed_sql.trim_end().trim_end_matches(';')).collect();
+            sent.join("; ") + ";"
+        };
+        let paged = runs.iter().any(|run| run.count_sql.is_some());
+        let max_rows = match request.page_size {
+            Some(limit) if single && paged => Some(limit),
+            Some(_) => Some(QUERY_RESULT_MAX_ROWS),
+            None => None,
         };
         let options =
-            QueryExecutionOptions { max_rows: request.page_size, fetch_size: request.page_size, ..Default::default() };
-        let executed_sql = sql.clone();
-        let query = self.run(move |state| async move {
+            QueryExecutionOptions { max_rows, fetch_size: request.page_size.filter(|_| paged), ..Default::default() };
+        let results = self.run(move |state| async move {
             // The web client's entry point, so the server receives the same text.
-            let results = execute_multi_core_with_options_for_client_typed(
+            execute_multi_core_with_options_for_client_typed(
                 &state,
                 &target.connection_id,
                 &target.database,
@@ -97,45 +153,140 @@ impl Session {
                 options,
             )
             .await
-            .map_err(|error| match error {
-                QueryExecutionError::SqlWithPosition { message, position } => {
-                    message + &encode_marker(position.offset + 1)
-                }
-                error => error.into_legacy_string(),
-            })?;
-            // A failed statement of several comes back as a result that shows its error.
-            if let Some(failed) = results.iter().find(|item| item.execution_error) {
-                let message = match failed.result.rows.first().and_then(|row| row.first()) {
-                    Some(serde_json::Value::String(message)) => message.clone(),
-                    _ => "The statement failed".into(),
-                };
-                return Err(message + &error_marker(failed, &sql, database_type));
-            }
-            let shown = results.into_iter().rfind(|item| !item.server_message);
-            shown.map(|item| item.result).ok_or_else(|| "The statement returned no result".to_string())
+            .map_err(query_error)
         })?;
-        Ok(QueryPage { executed_sql, query: Box::new(query) })
+        for item in results {
+            let Some(run) = runs.get_mut(item.statement_index.unwrap_or(0)) else { continue };
+            // What a server says while a statement runs comes as results of its own.
+            if item.server_message && run.query.is_some() {
+                continue;
+            }
+            // A failed statement comes back as a result that shows its error.
+            run.error =
+                item.execution_error.then(|| statement_error(&item) + &error_marker(&item, &script, database_type));
+            run.query = Some(item.result);
+        }
+        Ok(QueryRun { statements: runs })
     }
 
-    pub(crate) fn describe(&self, request: DescribeRequest) -> Result<ResultSource, String> {
+    /// The number a count statement returns.
+    pub(crate) fn count(&self, request: StatementRequest) -> Result<u64, String> {
+        let StatementRequest { target, sql } = request;
+        let options = QueryExecutionOptions { max_rows: Some(1), ..Default::default() };
+        let results = self.run(move |state| async move {
+            execute_multi_core_with_options_for_client_typed(
+                &state,
+                &target.connection_id,
+                &target.database,
+                &sql,
+                target.schema.as_deref(),
+                None,
+                options,
+            )
+            .await
+            .map_err(query_error)
+        })?;
+        let result = results.first().ok_or("The statement returned no result")?;
+        if result.execution_error {
+            return Err(statement_error(result));
+        }
+        match result.result.rows.first().and_then(|row| row.first()) {
+            Some(Value::Number(count)) => count.as_u64(),
+            Some(Value::String(count)) => count.parse().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| "The statement returned no count".into())
+    }
+
+    pub(crate) fn describe(&self, request: StatementRequest) -> Result<ResultSource, String> {
         let editability = analyze_editable_query_editability(&request.sql);
         let Some(source) = editability.analysis.as_ref().filter(|source| !source.multi_source) else {
-            return Ok(ResultSource { editability, columns: Vec::new(), indexes: Vec::new() });
+            return Ok(ResultSource { editability, table: None, indexes: Vec::new() });
         };
         let target = request.target;
+        let database = target.database.clone();
         let schema = source.schema.clone().or(target.schema).unwrap_or_default();
-        let table = source.table_name.clone();
-        let (columns, indexes) = self.run(move |state| async move {
-            let columns = get_columns_core(&state, &target.connection_id, &target.database, &schema, &table).await?;
+        let table_name = source.table_name.clone();
+        let (table, indexes) = self.run(move |state| async move {
+            let columns = get_columns_core(&state, &target.connection_id, &database, &schema, &table_name).await?;
             // The grid only marks indexed columns with them, so a server that does
             // not list indexes still gives an editable result.
-            let indexes = list_indexes_core(&state, &target.connection_id, &target.database, &schema, &table)
+            let indexes = list_indexes_core(&state, &target.connection_id, &database, &schema, &table_name)
                 .await
                 .unwrap_or_default();
-            Ok((columns, indexes))
+            let primary_keys =
+                columns.iter().filter(|column| column.is_primary_key).map(|column| column.name.clone()).collect();
+            Ok((ResultTable { database, schema, table_name, primary_keys, columns }, indexes))
         })?;
-        Ok(ResultSource { editability, columns, indexes })
+        Ok(ResultSource { editability, table: Some(table), indexes })
     }
+}
+
+impl ResultSort {
+    /// `sql` with its result in this order.
+    fn apply(&self, sql: &str, database_type: DatabaseType) -> Result<String, String> {
+        let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: sql.into(),
+            database_type: Some(database_type),
+            result_columns: self.columns.clone(),
+            column_index: self.column,
+            column: self.columns.get(self.column).cloned().unwrap_or_default(),
+            direction: self.direction,
+            identifier_quote: None,
+            tie_breaker_column_indexes: self.tie_breakers.clone(),
+        });
+        sorted.sql.ok_or_else(|| {
+            "This SQL does not support full-result sorting. Try again with a single SELECT query.".into()
+        })
+    }
+}
+
+/// How to read one page of `statement`, or of `sorted`, which is the same statement in
+/// another order.
+fn page_plan(
+    statement: &str,
+    sorted: Option<String>,
+    database_type: DatabaseType,
+    limit: usize,
+    offset: usize,
+) -> QueryPaginationExecutionPlan {
+    build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+        query_base_sql: statement.into(),
+        sql: sorted.unwrap_or_else(|| statement.into()),
+        database_type: Some(database_type),
+        pagination: QueryPagination { limit, offset, session_id: None },
+        use_agent_cursor: false,
+        first_page_uses_actual_sql: false,
+        force_agent_cursor: false,
+        execution_hint: None,
+        server_version: None,
+        server_comment: None,
+    })
+}
+
+/// The message of a failed statement.
+fn statement_error(item: &ExecuteMultiResult) -> String {
+    match item.result.rows.first().and_then(|row| row.first()) {
+        Some(Value::String(message)) => message.clone(),
+        _ => "The statement failed".into(),
+    }
+}
+
+/// The message of a query that failed as a whole. The web client puts the stage it
+/// failed in before what the database said. Where in the statement the error is comes at
+/// the end, in the form of dbx-core.
+fn query_error(error: QueryExecutionError) -> String {
+    let marker = match &error {
+        QueryExecutionError::SqlWithPosition { position, .. } => encode_marker(position.offset + 1),
+        _ => String::new(),
+    };
+    let error = serde_json::to_value(error.into_backend_error()).unwrap_or_default();
+    let detail = error["detail"].as_str().unwrap_or("The query failed");
+    if error["messageKey"] == "backendErrors.jdbc.sqlFailed" {
+        let stage = error["messageParams"]["stage"].as_str().unwrap_or("execute");
+        return format!("Database returned an SQL error (stage: {stage}).\n\n{detail}{marker}");
+    }
+    detail.to_string() + &marker
 }
 
 /// Where in the script the server found the error, in the form dbx-core carries it at the

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 
 	"github.com/vivaui/viva/ui/datagrid"
@@ -42,6 +43,11 @@ type tracedState struct {
 	Origin        [2]float32 // where cell 0,0 is or would be
 	Widths        []float32
 	Pending       int
+	Deleted       []int
+	Order         []int    // places in the result of the rows shown, when they are not all of them in order
+	Area          [][4]int // what is selected: first row, first column, last row, last column
+	Problem       string
+	View          paneView
 	Tabs          []string // as the tab bar shows them
 	Active        string
 
@@ -54,10 +60,14 @@ func (t *trace) record(w *workspace) {
 		return
 	}
 	pane := &w.tab().results
-	view := &pane.grid
+	current := pane.current()
+	if current == nil || pane.loading {
+		return
+	}
+	view := &current.grid
 	set := &view.set
 	state := tracedState{
-		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: pane.executed,
+		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: current.ExecutedSQL,
 		Scroll: [2]float32{view.grid.Scroll.OffsetX, view.grid.Scroll.Offset}, Pending: set.pending(),
 	}
 	state.Active = w.tab().fullTitle()
@@ -69,6 +79,14 @@ func (t *trace) record(w *workspace) {
 		anchor, focus := view.grid.Selection.Anchor(), view.grid.Selection.Focus()
 		state.Anchor, state.Focus = []int{anchor.Row, anchor.Column}, []int{focus.Row, focus.Column}
 	}
+	for _, r := range view.grid.Selection.Area() {
+		state.Area = append(state.Area, [4]int{r.From.Row, r.From.Column, r.To.Row, r.To.Column})
+	}
+	if len(state.Area) > 100 {
+		state.Area = state.Area[:100]
+	}
+	state.Deleted, state.Order = slices.Sorted(maps.Keys(set.drafts.deleted)), set.order
+	state.Problem, state.View = pane.problem.message, pane.view
 	if cell, ok := view.grid.Editing(); ok {
 		state.Editing, state.EditorText = []int{cell.Row, cell.Column}, view.grid.EditedText()
 	}
@@ -91,12 +109,7 @@ func (t *trace) record(w *workspace) {
 	for _, column := range view.columns {
 		state.Widths = append(state.Widths, column.Width)
 	}
-	for row := range set.rows() {
-		if rect, ok := view.grid.CellRect(datagrid.Cell{Row: row, Column: 0}); ok {
-			state.Origin = [2]float32{rect.X + state.Scroll[0], rect.Y + state.Scroll[1] - float32(row)*rect.Height}
-			break
-		}
-	}
+	state.Origin = view.origin()
 	state.Tree = w.sidebar.traced()
 	if w.sidebar.tree.Scroll != nil {
 		state.TreeScroll = w.sidebar.tree.Scroll.Offset
@@ -114,4 +127,19 @@ func tracedValue(v value) *string {
 		return nil
 	}
 	return &v.text
+}
+
+// origin is where the first cell is, or would be if it were not scrolled away.
+func (view *resultGrid) origin() [2]float32 {
+	scroll := &view.grid.Scroll
+	for row := range view.set.rows() {
+		var left float32
+		for column := range view.columns {
+			if rect, ok := view.grid.CellRect(datagrid.Cell{Row: row, Column: column}); ok {
+				return [2]float32{rect.X + scroll.OffsetX - left, rect.Y + scroll.Offset - float32(row)*rect.Height}
+			}
+			left += view.columns[column].Width
+		}
+	}
+	return [2]float32{}
 }

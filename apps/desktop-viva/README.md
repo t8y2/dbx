@@ -1,6 +1,6 @@
 # DBX Viva query page
 
-This is the native DBX client in progress. It runs one SQL statement at a time against existing DBX connections. The Viva app loads the Rust library in-process, renders the `QueryResult` returned by `dbx-core`, and keeps edits of the result as drafts. Saving drafts to the database is not implemented yet, and running a query again drops them.
+This is the native DBX client in progress. It runs SQL against existing DBX connections. The Viva app loads the Rust library in-process, renders each `QueryResult` returned by `dbx-core`, and keeps edits of a result as drafts until **Commit** writes them to the database.
 
 ## Where things are
 
@@ -14,13 +14,17 @@ This is the native DBX client in progress. It runs one SQL statement at a time a
 | Sidebar | `sidebar.go` | |
 | Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `tree.*` |
 | Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
-| Result bars and grid | `result_pane.go`, `result_grid.go` | `grid.*` in `query.rs` |
+| Results of a query and their pages | `result_pane.go`, `result_run.go` | `query.*` in `query.rs` |
+| Result bars, messages, cell details | `result_toolbar.go`, `result_status.go`, `result_messages.go`, `result_detail.go` | |
+| Result grid: headings, sorting, filters | `result_grid.go`, `result_header.go`, `result_view.go` | `grid.extract` in `query.rs` |
 | Drafts and values | `resultset.go`, `value.go`, `columntype.go` | |
+| Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |
 
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
+- A result keeps the `target` it was read from. Reading, counting and saving use that one and not the tab's, which the user can change while the result is shown.
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
-- `lucide/icons.go` is made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
+- `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
 - `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
 - What works without DBX belongs in Viva, as `ui/datagrid` does.

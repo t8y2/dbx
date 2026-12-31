@@ -1,0 +1,199 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// The colors of the parts that say how a query went.
+var errorFill, errorLine, errorInk, successFill, successLine, successInk gfx.Color
+
+var _ = themed(func(pick shades) {
+	errorFill, errorLine, errorInk = danger.WithAlpha(0.1).Over(paper), danger.WithAlpha(0.3).Over(paper), danger.WithAlpha(0.8)
+	successInk = pick(gfx.RGB(0, 122, 85), gfx.RGB(94, 233, 181))
+	successFill, successLine = successInk.WithAlpha(0.08).Over(paper), successInk.WithAlpha(0.3).Over(paper)
+})
+
+// declareError is why a query failed, in place of its result.
+func (p *resultPane) declareError(message string) {
+	ui.Column().Fill().PadX(24).Gap(8).Items(ui.Center).Justify(ui.Center).Children(func() {
+		faded := danger
+		faded.Alpha = 0.5
+		ui.Icon(lucide.TriangleAlert).Size(32, 32).Color(faded)
+		ui.Text("Query Error").FontSize(14).Weight(gfx.WeightMedium).Color(danger)
+		ui.Scroll().MaxWidth(512).FillWidth().MaxHeight(240).Children(func() {
+			ui.TextSelectionArea(&p.details).FillWidth().Children(func() {
+				ui.Wrap(message).FontSize(12).Color(errorInk)
+			})
+		})
+		page := ui.CurrentPage()
+		if outlined(resultButton("Copy", lucide.Copy, ink)).Clicked() {
+			_ = page.WriteClipboardText(message)
+			p.say("Copied")
+		}
+	})
+}
+
+// declareProblem is what went wrong with the result above it, until it is dismissed.
+func (p *resultPane) declareProblem() {
+	if p.problem.message == "" {
+		return
+	}
+	page := ui.CurrentPage()
+	ui.Row().FillWidth().Height(1).Shrink(0).Background(errorLine)
+	ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(6).Background(errorFill).Children(func() {
+		ui.Row().FillWidth().Height(24).Gap(6).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(danger)
+			ui.Text(p.problem.title).FontSize(12).Weight(gfx.WeightMedium).Color(danger)
+			ui.Spacer()
+			if resultButton("Copy", lucide.Copy, danger).Clicked() {
+				_ = page.WriteClipboardText(p.problem.message)
+				p.say("Copied")
+			}
+			if ui.ButtonBase("Dismiss").Size(24, 24).Radius(6).Items(ui.Center).Justify(ui.Center).
+				Hover(ui.Look{}.Background(danger.WithAlpha(0.15))).Children(func() {
+				ui.Icon(lucide.X).Size(14, 14).Color(danger)
+			}).Clicked() {
+				p.problem.message = ""
+			}
+		})
+		ui.Scroll().FillWidth().MaxHeight(160).Children(func() {
+			ui.TextSelectionArea(&p.details).FillWidth().Children(func() {
+				ui.Wrap(p.problem.message).FontSize(12).Mono().LineHeight(19.5).Color(errorInk)
+			})
+		})
+	})
+}
+
+// declareEmpty is over a grid with no rows to show.
+func declareEmpty(filtered bool) {
+	icon, title, hint := lucide.Inbox, "No data", "This result set has no records."
+	if filtered {
+		icon, title, hint = lucide.SearchX, "No rows match the filter", "Adjust the search text or row status filter."
+	}
+	ui.Column().Absolute().Left(0).Right(0).Top(gridHeaderHeight).Bottom(0).Gap(8).Items(ui.Center).Justify(ui.Center).Children(func() {
+		faded := mutedInk
+		faded.Alpha = 0.5
+		ui.Icon(icon).Size(32, 32).Color(faded)
+		ui.Text(title).FontSize(14).Weight(gfx.WeightMedium)
+		ui.Text(hint).FontSize(12).Color(mutedInk)
+	})
+}
+
+// gridHeaderHeight is the height of the grid's header with a line for the type.
+const gridHeaderHeight = 41.2
+
+// declareSummary lists what each statement of the query did.
+func (p *resultPane) declareSummary() {
+	finished := 0
+	for _, result := range p.results {
+		if result.ran && result.Error == "" {
+			finished++
+		}
+	}
+	ui.Column().Fill().Children(func() {
+		ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(8).Children(func() {
+			ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
+				ui.Text("Execution finished").FontSize(12).Weight(gfx.WeightMedium)
+				ui.Text(fmt.Sprintf("%d / %d", finished, len(p.results))).FontSize(12).Color(mutedInk)
+				ui.Spacer()
+				ui.Text(fmt.Sprintf("%d%%", finished*100/max(len(p.results), 1))).FontSize(12).Color(mutedInk)
+			})
+			ui.Row().FillWidth().Height(6).Radius(3).Background(accent).Children(func() {
+				ui.Row().FillHeight().WidthPercent(float32(finished * 100 / max(len(p.results), 1))).Radius(3).Background(primaryInk)
+			})
+		})
+		rule()
+		summaryRow(33, func(cell func(width float32, end bool, text string)) {
+			cell(64, false, "Statement")
+			cell(0, false, "SQL")
+			cell(110, false, "Status")
+			cell(110, true, "Rows")
+			cell(90, true, "Time")
+		})
+		rule()
+		ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
+			for i, result := range p.results {
+				ui.KeyInt(i)
+				p.declareStatement(i, result)
+			}
+		})
+	})
+}
+
+func summaryRow(height float32, cells func(cell func(width float32, end bool, text string))) {
+	ui.Row().FillWidth().Height(height).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
+		cells(func(width float32, end bool, text string) {
+			box := ui.Text(text).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+			if width == 0 {
+				box = box.Basis(0).Grow(1)
+			} else {
+				box = box.Width(width).Shrink(0)
+			}
+			if end {
+				box.TextEnd()
+			}
+		})
+	})
+}
+
+func (p *resultPane) declareStatement(index int, r *statementResult) {
+	ui.Row().FillWidth().Height(36).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
+		ui.Text("#" + strconv.Itoa(index+1)).FontSize(12).Color(mutedInk).Width(64).Shrink(0)
+		ui.Text(strings.Join(strings.Fields(r.SQL), " ")).FontSize(12).Mono().Ellipsis().Basis(0).Grow(1)
+		ui.Row().Width(110).Shrink(0).Children(func() {
+			label, fill, line, text := "Success", successFill, successLine, successInk
+			switch {
+			case r.Error != "":
+				label, fill, line, text = "Error", errorFill, errorLine, danger
+			case !r.ran:
+				label, fill, line, text = "Skipped", accent, hairline, mutedInk
+			}
+			ui.Row().Height(20).PadX(8).Gap(4).Radius(10).Border(1, line).Background(fill).Items(ui.Center).Children(func() {
+				if r.Error == "" && r.ran {
+					ui.Icon(lucide.Check).Size(12, 12).Color(text)
+				}
+				ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(text)
+			})
+		})
+		rows := int(r.result.AffectedRows)
+		if r.hasRows() {
+			rows = len(r.result.Rows)
+		}
+		ui.Text(strconv.Itoa(rows)).FontSize(12).FontFace(gridFace).Width(110).Shrink(0).TextEnd()
+		ui.Text(duration(r.result.ExecutionMS)).FontSize(12).FontFace(gridFace).Width(90).Shrink(0).TextEnd()
+	})
+}
+
+// declareMessages lists what the server said while the statements ran.
+func (p *resultPane) declareMessages() {
+	ui.Scroll().Fill().Children(func() {
+		ui.TextSelectionArea(&p.details).FillWidth().Pad(12).Gap(8).Children(func() {
+			for i, result := range p.results {
+				for j, message := range result.result.Messages {
+					ui.KeyInt(i*1000 + j)
+					ui.Row().FillWidth().Gap(8).Items(ui.Start).Children(func() {
+						ui.Row().Height(18).PadX(8).Radius(9).Border(1, hairline).Items(ui.Center).Children(func() {
+							ui.Text(message.Severity).FontSize(10).Mono().Color(mutedInk)
+						})
+						ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {
+							ui.Wrap(message.Message).FontSize(12).Mono()
+							for _, more := range [][2]string{{"Detail", message.Detail}, {"Hint", message.Hint}, {"Code", message.Code}} {
+								if more[1] != "" {
+									ui.Key(more[0])
+									ui.Wrap(more[0] + ": " + more[1]).FontSize(11).Mono().Color(mutedInk)
+								}
+							}
+						})
+					})
+				}
+			}
+		})
+	})
+}

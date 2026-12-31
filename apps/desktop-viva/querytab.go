@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"strings"
 
@@ -51,7 +50,12 @@ func (tab *queryTab) sqlChanged() bool {
 
 // draftedRows is how many rows of the results have changes that are not in the
 // database.
-func (tab *queryTab) draftedRows() int { return tab.results.grid.set.pending() }
+func (tab *queryTab) draftedRows() int { return tab.results.pending() }
+
+// saveDrafts writes the changes of the results to the database and reports whether all
+// of them are there. The tab has to be on screen: a production database asks first, and
+// an error is shown with the result.
+func (tab *queryTab) saveDrafts(done func(saved bool)) { tab.results.saveAll(done) }
 
 // unsaved reports whether closing the tab loses something.
 func (tab *queryTab) unsaved() bool { return tab.sqlChanged() || tab.draftedRows() > 0 }
@@ -67,14 +71,16 @@ func (tab *queryTab) clearResults() bool {
 	return true
 }
 
-// execute runs sql and shows its result. What the table says about the rows follows
+// execute runs sql and shows its results. What the table says about the rows follows
 // them, and makes them editable.
 func (tab *queryTab) execute(sql string) {
+	if tab.results.holds(func() { tab.execute(sql) }) {
+		return
+	}
 	w := tab.workspace
 	tab.runs++
 	run := tab.runs
 	tab.busy, tab.output = true, true
-	tab.results.init(tab)
 	tab.results.running()
 	at := tab.at // the user can choose another while this runs
 	finish := func(apply func()) func() {
@@ -84,12 +90,9 @@ func (tab *queryTab) execute(sql string) {
 			}
 		}
 	}
+	size := tab.results.size
 	w.background.run(func() func() {
-		reply, err := w.core.query(at, sql, pageSize)
-		var result queryResult
-		if err == nil {
-			err = json.Unmarshal(reply.Query, &result)
-		}
+		reply, err := w.core.query(at, sql, size)
 		if err == nil && w.resultFile != "" {
 			err = os.WriteFile(w.resultFile, reply.Query, 0o600)
 		}
@@ -100,14 +103,14 @@ func (tab *queryTab) execute(sql string) {
 				tab.editor.ran(sql, err)
 				return
 			}
-			tab.results.show(result, reply.ExecutedSQL)
-			tab.editor.ran(sql, nil)
-			if len(result.Columns) == 0 {
+			tab.results.show(at, reply)
+			tab.editor.ran(sql, reply.failure)
+			if len(reply.result.Columns) == 0 {
 				tab.busy = false
 				return
 			}
 			w.background.run(func() func() {
-				source, err := w.core.describe(at, sql)
+				source, err := w.core.describe(at, reply.SQL)
 				return finish(func() {
 					tab.busy = false
 					tab.results.describe(source, err)

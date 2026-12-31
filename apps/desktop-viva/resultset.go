@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -10,12 +11,22 @@ import (
 
 // queryResult is the part of a DBX QueryResult the page uses.
 type queryResult struct {
-	Columns      []string  `json:"columns"`
-	ColumnTypes  []string  `json:"column_types"`
-	Rows         [][]value `json:"rows"`
-	AffectedRows uint64    `json:"affected_rows"`
-	ExecutionMS  float64   `json:"execution_time_ms"`
-	Truncated    bool      `json:"truncated"`
+	Columns      []string        `json:"columns"`
+	ColumnTypes  []string        `json:"column_types"`
+	Rows         [][]value       `json:"rows"`
+	AffectedRows uint64          `json:"affected_rows"`
+	ExecutionMS  float64         `json:"execution_time_ms"`
+	Truncated    bool            `json:"truncated"`
+	Messages     []serverMessage `json:"messages"`
+}
+
+// serverMessage is what the server said while a statement ran.
+type serverMessage struct {
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Code     string `json:"code"`
+	Detail   string `json:"detail"`
+	Hint     string `json:"hint"`
 }
 
 type tableColumn struct {
@@ -28,6 +39,9 @@ type tableColumn struct {
 	Precision       int    `json:"numeric_precision"`
 	Scale           int    `json:"numeric_scale"`
 	CharacterLength int    `json:"character_maximum_length"`
+	Nullable        bool   `json:"is_nullable"`
+	// EnumValues are the values of an enum column, when the server lists them.
+	EnumValues []string `json:"enum_values"`
 }
 
 type tableIndex struct {
@@ -36,7 +50,7 @@ type tableIndex struct {
 	Primary bool     `json:"is_primary"`
 }
 
-// resultSource is the table a query reads, as dbx_viva_describe returns it.
+// resultSource is the table a query reads, as query.describe returns it.
 type resultSource struct {
 	Editability struct {
 		Editable bool `json:"editable"`
@@ -48,16 +62,36 @@ type resultSource struct {
 			} `json:"columns"`
 		} `json:"analysis"`
 	} `json:"editability"`
+	Table   *resultTable `json:"table"`
+	Indexes []tableIndex `json:"indexes"`
+}
+
+// resultTable is the table of a result. DBX core takes it back as it gave it to
+// write to the table, with more than is read here.
+type resultTable struct {
+	Schema  string        `json:"schema"`
+	Name    string        `json:"tableName"`
 	Columns []tableColumn `json:"columns"`
-	Indexes []tableIndex  `json:"indexes"`
+	raw     json.RawMessage
+}
+
+func (t *resultTable) UnmarshalJSON(data []byte) error {
+	type plain resultTable
+	t.raw = slices.Clone(data)
+	return json.Unmarshal(data, (*plain)(t))
 }
 
 // drafts are the changes of a result that are not in the database: cells changed in
-// the rows it returned, and rows added after them. A saved step is never changed, so
+// the rows it returned, rows of them to delete, and rows added after them. A saved step is never changed, so
 // Undo keeps the ones before it by reference.
 type drafts struct {
 	cells map[datagrid.Cell]value
-	added []addedRow
+	// touched is the cells in the order they were changed, which is the order their
+	// statements are in. It may name cells that have no draft any more.
+	touched []datagrid.Cell
+	added   []addedRow
+	// deleted are rows of the result, by their place in it.
+	deleted map[int]bool
 }
 
 type addedRow struct {
@@ -66,16 +100,28 @@ type addedRow struct {
 }
 
 // resultSet is a result with its drafts and what is known of the table it came from.
+//
+// The grid shows its rows in an order of its own when they are sorted or filtered. A
+// row of the grid is a row in that order; the drafts are kept by the row's place in
+// the result, where added rows follow the last one.
 type resultSet struct {
 	result queryResult
+	view   resultView
+	// order is the place in the result of each row of the grid; nil is all of them as
+	// they came.
+	order []int
 	// table holds, for each result column, its column in the table; nil until the
 	// metadata arrives, and for a column that is not one of the table's.
 	table    []*tableColumn
+	source   *resultTable
 	indexes  map[string]indexKind
 	editable bool
+	// saving holds the drafts still while they are being written.
+	saving bool
 
 	drafts     drafts
 	undo, redo []drafts
+	version    int // counts the changes of the drafts
 }
 
 type indexKind uint8
@@ -93,14 +139,14 @@ func (set *resultSet) describe(source resultSource) {
 	analysis := source.Editability.Analysis
 	set.table = make([]*tableColumn, len(set.result.Columns))
 	set.indexes = map[string]indexKind{}
-	set.editable = false
-	if analysis == nil || analysis.MultiSource {
+	set.editable, set.source = false, source.Table
+	if analysis == nil || analysis.MultiSource || source.Table == nil {
 		return
 	}
 	named := map[string]*tableColumn{}
 	keys, found := 0, 0
-	for i := range source.Columns {
-		column := &source.Columns[i]
+	for i := range source.Table.Columns {
+		column := &source.Table.Columns[i]
 		named[strings.ToLower(column.Name)] = column
 		if column.PrimaryKey {
 			keys++
@@ -124,7 +170,7 @@ func (set *resultSet) describe(source resultSource) {
 		name = strings.ToLower(strings.TrimSpace(name))
 		set.indexes[name] = max(set.indexes[name], kind)
 	}
-	for _, column := range source.Columns {
+	for _, column := range source.Table.Columns {
 		if column.PrimaryKey {
 			mark(column.Name, primaryIndex)
 		}
@@ -151,18 +197,39 @@ func (set *resultSet) indexOf(column int) indexKind {
 	return noIndex
 }
 
-func (set *resultSet) rows() int { return len(set.result.Rows) + len(set.drafts.added) }
+func (set *resultSet) rows() int {
+	if set.order != nil {
+		return len(set.order)
+	}
+	return len(set.result.Rows) + len(set.drafts.added)
+}
+
+// place is where a row of the grid is in the result.
+func (set *resultSet) place(row int) int {
+	if set.order != nil && row >= 0 && row < len(set.order) {
+		return set.order[row]
+	}
+	return row
+}
+
+func (set *resultSet) inResult(cell datagrid.Cell) datagrid.Cell {
+	cell.Row = set.place(cell.Row)
+	return cell
+}
 
 // added is the added row at a row of the grid, or nil.
 func (set *resultSet) added(row int) *addedRow {
-	if row -= len(set.result.Rows); row >= 0 && row < len(set.drafts.added) {
-		return &set.drafts.added[row]
+	if at := set.place(row) - len(set.result.Rows); at >= 0 && at < len(set.drafts.added) {
+		return &set.drafts.added[at]
 	}
 	return nil
 }
 
+// deleted reports whether a row of the grid is one to delete.
+func (set *resultSet) deleted(row int) bool { return set.drafts.deleted[set.place(row)] }
+
 func (set *resultSet) original(cell datagrid.Cell) value {
-	if cell.Row < len(set.result.Rows) {
+	if cell = set.inResult(cell); cell.Row < len(set.result.Rows) {
 		if row := set.result.Rows[cell.Row]; cell.Column < len(row) {
 			return row[cell.Column]
 		}
@@ -175,19 +242,24 @@ func (set *resultSet) at(cell datagrid.Cell) value {
 	if added := set.added(cell.Row); added != nil {
 		return added.values[cell.Column]
 	}
-	if draft, ok := set.drafts.cells[cell]; ok {
+	if draft, ok := set.drafts.cells[set.inResult(cell)]; ok {
 		return draft
 	}
 	return set.original(cell)
 }
 
 func (set *resultSet) dirty(cell datagrid.Cell) bool {
-	_, ok := set.drafts.cells[cell]
+	_, ok := set.drafts.cells[set.inResult(cell)]
 	return ok
 }
 
 func (set *resultSet) canEdit(cell datagrid.Cell) bool {
-	return set.editable && cell.Column < len(set.table) && set.table[cell.Column] != nil && !set.table[cell.Column].generated()
+	return set.takesInput(cell.Column) && !set.deleted(cell.Row)
+}
+
+// takesInput reports whether the cells of a column can be changed.
+func (set *resultSet) takesInput(column int) bool {
+	return set.editable && !set.saving && column < len(set.table) && set.table[column] != nil && !set.table[column].generated()
 }
 
 func (set *resultSet) typeName(column int) string {
@@ -204,15 +276,19 @@ func (set *resultSet) editText(cell datagrid.Cell) string { return set.at(cell).
 // it changed them.
 func (set *resultSet) change(edit func() bool) {
 	before := set.drafts
-	set.drafts = drafts{cells: maps.Clone(before.cells), added: slices.Clone(before.added)}
+	set.drafts = drafts{cells: maps.Clone(before.cells), touched: slices.Clone(before.touched), added: slices.Clone(before.added), deleted: maps.Clone(before.deleted)}
 	if set.drafts.cells == nil {
 		set.drafts.cells = map[datagrid.Cell]value{}
+	}
+	if set.drafts.deleted == nil {
+		set.drafts.deleted = map[int]bool{}
 	}
 	if !edit() {
 		set.drafts = before
 		return
 	}
 	set.undo, set.redo = append(set.undo, before), nil
+	set.arrange()
 }
 
 // put drafts a value, inside change, and reports whether it changed the cell. The
@@ -226,47 +302,51 @@ func (set *resultSet) put(cell datagrid.Cell, next value) bool {
 		added.values[cell.Column], added.touched = next, true
 		return true
 	}
+	place := set.inResult(cell)
 	if next == set.original(cell) {
-		delete(set.drafts.cells, cell)
-	} else {
-		set.drafts.cells[cell] = next
+		delete(set.drafts.cells, place)
+		return true
 	}
+	if _, ok := set.drafts.cells[place]; !ok {
+		set.drafts.touched = append(slices.DeleteFunc(set.drafts.touched, func(cell datagrid.Cell) bool { return cell == place }), place)
+	}
+	set.drafts.cells[place] = next
 	return true
 }
 
 // read is input as a value of a cell's column.
 func (set *resultSet) read(cell datagrid.Cell, input string, mode inputMode) value {
-	original := set.original(cell)
+	var original value
 	if added := set.added(cell.Row); added != nil {
 		original = added.values[cell.Column]
+	} else if cell.Row >= 0 { // before the first is a row about to be added
+		original = set.original(cell)
 	}
 	return coerce(input, original, set.typeName(cell.Column), mode)
 }
 
-func (set *resultSet) fill(area datagrid.Range, next func(datagrid.Cell) value) {
+func (set *resultSet) fill(area datagrid.Area, next func(datagrid.Cell) value) {
 	set.change(func() bool {
 		changed := false
-		for row := area.From.Row; row <= area.To.Row; row++ {
-			for column := area.From.Column; column <= area.To.Column; column++ {
-				cell := datagrid.Cell{Row: row, Column: column}
-				changed = set.put(cell, next(cell)) || changed
-			}
-		}
+		area.Each(func(cell datagrid.Cell) bool {
+			changed = set.put(cell, next(cell)) || changed
+			return true
+		})
 		return changed
 	})
 }
 
 // commit applies the text of the cell editor. Text that was not changed leaves the
 // value alone, so closing an editor never turns a number into text.
-func (set *resultSet) commit(area datagrid.Range, input string) {
+func (set *resultSet) commit(area datagrid.Area, input string) {
 	if area.Cells() > 1 {
 		set.fill(area, func(cell datagrid.Cell) value { return set.read(cell, input, bulkInput) })
-	} else if input != set.editText(area.From) {
+	} else if input != set.editText(area[0].From) {
 		set.fill(area, func(cell datagrid.Cell) value { return set.read(cell, input, typedInput) })
 	}
 }
 
-func (set *resultSet) clear(area datagrid.Range) {
+func (set *resultSet) clear(area datagrid.Area) {
 	set.fill(area, func(datagrid.Cell) value { return value{} })
 }
 
@@ -307,39 +387,51 @@ func copiedFields(rows [][]value) [][]field {
 
 // paste applies rows at the top left of the selection. One value fills the whole
 // selection. Rows past the last one are added when every column from there on takes
-// input, and columns past the last one are dropped.
-func (set *resultSet) paste(area datagrid.Range, rows [][]field) {
+// input, and columns past the last one are dropped. It returns how many rows were
+// dropped because none could be added, as when whole columns are selected.
+func (set *resultSet) paste(area datagrid.Area, rows [][]field, wholeColumns bool) (dropped int) {
 	if len(rows) == 1 && len(rows[0]) == 1 {
 		set.fill(area, func(cell datagrid.Cell) value { return set.readField(cell, rows[0][0]) })
-		return
+		return 0
 	}
-	columns := len(set.result.Columns)
-	grows := set.added(area.From.Row) == nil
-	for column := area.From.Column; column < columns; column++ {
-		grows = grows && set.canEdit(datagrid.Cell{Row: area.From.Row, Column: column})
+	from := area[0].From
+	columns, below := len(set.result.Columns), set.rows()-from.Row
+	grows := !wholeColumns && set.added(from.Row) == nil && !set.deleted(from.Row)
+	for column := from.Column; column < columns; column++ {
+		grows = grows && set.takesInput(column)
+	}
+	if !grows && len(rows) > below {
+		rows, dropped = rows[:below], len(rows)-below
 	}
 	set.change(func() bool {
 		changed := false
 		for i, fields := range rows {
-			row := area.From.Row + i
-			if row >= set.rows() {
-				if !grows {
-					break
+			fields = fields[:min(len(fields), columns-from.Column)]
+			if i >= below {
+				values := make([]value, columns)
+				for j, input := range fields {
+					cell := datagrid.Cell{Row: -1, Column: from.Column + j}
+					values[cell.Column] = set.readField(cell, input)
 				}
-				set.drafts.added = append(set.drafts.added, addedRow{values: make([]value, columns), touched: true})
+				set.drafts.added = append(set.drafts.added, addedRow{values: values, touched: true})
 				changed = true
+				continue
 			}
-			for j, input := range fields[:min(len(fields), columns-area.From.Column)] {
-				cell := datagrid.Cell{Row: row, Column: area.From.Column + j}
+			for j, input := range fields {
+				cell := datagrid.Cell{Row: from.Row + i, Column: from.Column + j}
 				changed = set.put(cell, set.readField(cell, input)) || changed
 			}
 		}
 		return changed
 	})
+	return dropped
 }
 
 // addRow adds an empty row after the last and returns its place in the grid.
 func (set *resultSet) addRow() int {
+	if set.view.status == editedRows || set.view.status == deletedRows {
+		set.view.status = allRows // or the row would not be seen
+	}
 	set.change(func() bool {
 		set.drafts.added = append(set.drafts.added, addedRow{values: make([]value, len(set.result.Columns))})
 		return true
@@ -350,16 +442,16 @@ func (set *resultSet) addRow() int {
 // revert takes back the change of one cell, and an added row nothing was put in.
 func (set *resultSet) revert(cell datagrid.Cell) {
 	added := set.added(cell.Row)
-	if added == nil && !set.dirty(cell) {
+	if set.saving || added == nil && !set.dirty(cell) {
 		return
 	}
 	set.change(func() bool {
 		if added == nil {
-			delete(set.drafts.cells, cell)
+			delete(set.drafts.cells, set.inResult(cell))
 			return true
 		}
 		if !added.touched {
-			at := cell.Row - len(set.result.Rows)
+			at := set.place(cell.Row) - len(set.result.Rows)
 			set.drafts.added = slices.Delete(set.drafts.added, at, at+1)
 			return true
 		}
@@ -367,17 +459,71 @@ func (set *resultSet) revert(cell datagrid.Cell) {
 	})
 }
 
+// deletable are the rows of the grid, among rows, that can be deleted.
+func (set *resultSet) deletable(rows []int) []int {
+	if !set.editable || set.saving {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row int) bool { return row >= set.rows() || set.deleted(row) })
+}
+
+// deleteRows marks rows of the result as rows to delete, which drops the changes of
+// their cells, and takes away added ones.
+func (set *resultSet) deleteRows(rows []int) {
+	set.change(func() bool {
+		gone := map[int]bool{}
+		for _, row := range rows {
+			if place := set.place(row); place >= len(set.result.Rows) {
+				gone[place-len(set.result.Rows)] = true
+			} else {
+				set.drafts.deleted[place] = true
+			}
+		}
+		maps.DeleteFunc(set.drafts.cells, func(cell datagrid.Cell, _ value) bool { return set.drafts.deleted[cell.Row] })
+		var kept []addedRow
+		for i, added := range set.drafts.added {
+			if !gone[i] {
+				kept = append(kept, added)
+			}
+		}
+		set.drafts.added = kept
+		return len(rows) > 0
+	})
+}
+
+// restoreRows keeps rows that were to be deleted.
+func (set *resultSet) restoreRows(rows []int) {
+	set.change(func() bool {
+		restored := false
+		for _, row := range rows {
+			if place := set.place(row); set.drafts.deleted[place] {
+				delete(set.drafts.deleted, place)
+				restored = true
+			}
+		}
+		return restored
+	})
+}
+
+// discard drops every draft and the steps of Undo.
+func (set *resultSet) discard() {
+	set.drafts, set.undo, set.redo = drafts{}, nil, nil
+	set.arrange()
+}
+
 func (set *resultSet) undoChange() {
-	if last := len(set.undo) - 1; last >= 0 {
+	if last := len(set.undo) - 1; last >= 0 && !set.saving {
 		set.redo = append(set.redo, set.drafts)
 		set.drafts, set.undo = set.undo[last], set.undo[:last]
+		set.arrange()
 	}
 }
 
 func (set *resultSet) redoChange() {
-	if last := len(set.redo) - 1; last >= 0 {
+	if last := len(set.redo) - 1; last >= 0 && !set.saving {
 		set.undo = append(set.undo, set.drafts)
 		set.drafts, set.redo = set.redo[last], set.redo[:last]
+		set.arrange()
 	}
 }
 
@@ -388,7 +534,7 @@ func (set *resultSet) pending() int {
 	for cell := range set.drafts.cells {
 		rows[cell.Row] = true
 	}
-	count := len(rows)
+	count := len(rows) + len(set.drafts.deleted)
 	for _, added := range set.drafts.added {
 		if added.touched {
 			count++
@@ -397,16 +543,79 @@ func (set *resultSet) pending() int {
 	return count
 }
 
-// block is the names and the values of a range, for a copy.
-func (set *resultSet) block(area datagrid.Range) ([]string, [][]value) {
-	names := set.result.Columns[area.From.Column : area.To.Column+1]
-	rows := make([][]value, 0, area.Rows())
-	for row := area.From.Row; row <= area.To.Row; row++ {
-		values := make([]value, 0, area.Columns())
-		for column := area.From.Column; column <= area.To.Column; column++ {
+// block is the names and the values of the selected cells, for a copy, and false when
+// they are not the same columns in every row.
+func (set *resultSet) block(area datagrid.Area) ([]string, [][]value, bool) {
+	rows, columns, ok := area.Block()
+	if !ok {
+		return nil, nil, false
+	}
+	names := make([]string, len(columns))
+	for i, column := range columns {
+		names[i] = set.result.Columns[column]
+	}
+	block := make([][]value, 0, len(rows))
+	for _, row := range rows {
+		values := make([]value, 0, len(columns))
+		for _, column := range columns {
 			values = append(values, set.at(datagrid.Cell{Row: row, Column: column}))
 		}
-		rows = append(rows, values)
+		block = append(block, values)
 	}
-	return names, rows
+	return names, block, true
+}
+
+// tableChanges are the drafts as grid.save takes them.
+type tableChanges struct {
+	Table   json.RawMessage `json:"tableMeta"`
+	Columns []string        `json:"columns"`
+	// SourceColumns names, for each column of the result, its column in the table.
+	SourceColumns []*string    `json:"sourceColumns"`
+	Rows          [][]value    `json:"rows"`
+	Dirty         []changedRow `json:"dirtyRows"`
+	Deleted       []int        `json:"deletedRows"`
+	New           [][]value    `json:"newRows"`
+}
+
+// changedRow is written as [row, [[column, value], ...]].
+type changedRow struct {
+	row   int
+	cells [][2]any
+}
+
+func (r changedRow) MarshalJSON() ([]byte, error) { return json.Marshal([2]any{r.row, r.cells}) }
+
+// changes are the drafts to save. An added row nothing was put in is not one.
+func (set *resultSet) changes() tableChanges {
+	changes := tableChanges{
+		Table: set.source.raw, Columns: set.result.Columns, Rows: set.result.Rows,
+		SourceColumns: make([]*string, len(set.table)),
+		Dirty:         []changedRow{}, New: [][]value{},
+		Deleted: append([]int{}, slices.Sorted(maps.Keys(set.drafts.deleted))...),
+	}
+	for i, column := range set.table {
+		if column != nil {
+			changes.SourceColumns[i] = &column.Name
+		}
+	}
+	places := map[int]int{} // of the rows in changes.Dirty
+	for _, cell := range set.drafts.touched {
+		draft, ok := set.drafts.cells[cell]
+		if !ok {
+			continue
+		}
+		at, ok := places[cell.Row]
+		if !ok {
+			at = len(changes.Dirty)
+			places[cell.Row] = at
+			changes.Dirty = append(changes.Dirty, changedRow{row: cell.Row})
+		}
+		changes.Dirty[at].cells = append(changes.Dirty[at].cells, [2]any{cell.Column, draft})
+	}
+	for _, added := range set.drafts.added {
+		if added.touched {
+			changes.New = append(changes.New, added.values)
+		}
+	}
+	return changes
 }

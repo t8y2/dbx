@@ -12,8 +12,11 @@ use crate::settings::Nothing;
 pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
     match method {
         "query.run" => with(params, |request| session.query(request)),
+        "query.count" => with(params, |request| session.count(request)),
         "query.describe" => with(params, |request| session.describe(request)),
         "grid.extract" => with(params, query::extract),
+        "grid.preview" => with(params, |request| session.preview_save(request)),
+        "grid.save" => with(params, |request| session.save(request)),
         "editor.statements" => with(params, |script| session.statements(script)),
         "editor.objects" => with(params, |target| session.relations(target)),
         "editor.columns" => with(params, |table| session.table_columns(table)),

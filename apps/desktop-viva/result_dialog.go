@@ -1,0 +1,123 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/datagrid"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// resultDialog is a question about the results that has to be answered first.
+type resultDialog struct {
+	open    bool
+	title   string
+	message string
+	details string // what it is about, in full
+	action  string
+	danger  bool
+	proceed func()
+	refuse  func() // when the user does not agree; may be nil
+	text    ui.TextSelectionState
+}
+
+func (d *resultDialog) confirmDiscard(proceed func()) {
+	*d = resultDialog{
+		open: true, title: "Unsaved result changes", action: "Discard and execute", proceed: proceed,
+		message: "Running this query will discard unsaved changes in the current result. Cancel to submit them first, or discard them and run the query.",
+	}
+}
+
+func (d *resultDialog) confirmProduction(statements []string, proceed, refuse func()) {
+	*d = resultDialog{
+		open: true, danger: true, title: "Confirm production write", action: "Execute in production", proceed: proceed, refuse: refuse,
+		message: "This operation changes a production database and requires explicit confirmation.",
+		details: strings.Join(statements, "\n"),
+	}
+}
+
+// confirmDelete asks before rows of the database are marked to be deleted.
+func (d *resultDialog) confirmDelete(view *resultGrid, rows []int) {
+	message := "This row will be marked for deletion and removed from the database after saving. Continue?"
+	if len(rows) > 1 {
+		message = fmt.Sprintf("These %d rows will be marked for deletion and removed from the database after saving. Continue?", len(rows))
+	}
+	*d = resultDialog{
+		open: true, danger: true, title: "Dangerous Operation", message: message, action: deleteLabel(len(rows)),
+		details: view.describeRows(rows),
+		proceed: func() { view.set.deleteRows(rows) },
+	}
+}
+
+// describeRows writes rows out for a question about them, the first of many.
+func (view *resultGrid) describeRows(rows []int) string {
+	const most = 20
+	lines := []string{"Table: " + view.set.source.Name}
+	for i, row := range rows {
+		if i == most {
+			lines = append(lines, fmt.Sprintf("… %d more", len(rows)-most))
+			break
+		}
+		var fields []string
+		for column, name := range view.set.result.Columns {
+			v := view.set.at(datagrid.Cell{Row: row, Column: column})
+			text := "null"
+			if v.kind != nullValue {
+				text = quoteJSON(v.text)
+			}
+			fields = append(fields, quoteJSON(name)+":"+text)
+		}
+		lines = append(lines, "{"+strings.Join(fields, ",")+"}")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (d *resultDialog) declare() {
+	if !d.open {
+		return
+	}
+	question := dialog{title: d.title, width: 420}
+	if d.details != "" {
+		question.width = 480
+	}
+	if d.danger {
+		question.icon, question.danger = &lucide.TriangleAlert, true
+	}
+	ui.Key("result question")
+	ui.Part("cancel")
+	cancelID := ui.ID()
+	ui.Part("agree")
+	agreeID := ui.ID()
+	// As in the web client, Enter confirms the questions about danger but keeps drafts.
+	question.focus = cancelID
+	if d.danger {
+		question.focus = agreeID
+	}
+	agreed, cancelled := false, false
+	dismissed, closed := question.declare(func() {
+		ui.Column().FillWidth().Gap(12).Children(func() {
+			ui.Wrap(d.message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			if d.details != "" {
+				ui.Scroll().FillWidth().MaxHeight(160).Radius(4).Background(muted).Children(func() {
+					ui.TextSelectionArea(&d.text).FillWidth().Pad(12).Children(func() {
+						ui.Wrap(d.details).FontSize(12).Mono().Color(ink).OverflowWrap(ui.OverflowWrapAnywhere)
+					})
+				})
+			}
+		})
+	}, func() {
+		ui.Spacer()
+		cancelled = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
+		agreed = textButton(d.action, dangerButton, nil).Hit(agreeID, d.action).Clicked()
+	})
+	if agreed || cancelled || dismissed || closed {
+		d.open = false
+	}
+	if agreed {
+		d.proceed()
+	} else if !d.open && d.refuse != nil {
+		d.refuse()
+	}
+}

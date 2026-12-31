@@ -1,0 +1,185 @@
+package main
+
+import (
+	"strings"
+
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// savePreview is the panel under the status bar with the statements a save would run.
+type savePreview struct {
+	open       bool
+	loading    bool
+	statements []string
+	problem    string
+	revision   int // tells the reply for the last drafts from one for older ones
+	text       ui.TextSelectionState
+}
+
+// save writes the drafts of the result on screen, in one transaction, and reads its
+// page again: the database may have changed more than was sent. When the save fails the
+// drafts stay.
+func (p *resultPane) save() {
+	if result := p.current(); result != nil {
+		p.write(result, false, func(saved bool) {
+			if saved {
+				p.reread(result, nil)
+			}
+		})
+	}
+}
+
+// saveAll writes the drafts of every result, for a tab that is closing, and reports
+// whether all of them are in the database now. A save that fails shows why in the pane.
+func (p *resultPane) saveAll(done func(saved bool)) {
+	for i, result := range p.results {
+		result.grid.grid.Finish()
+		if result.grid.set.pending() == 0 {
+			continue
+		}
+		p.shown, p.view = i, tableData
+		p.write(result, false, func(saved bool) {
+			if !saved {
+				done(false)
+				return
+			}
+			p.reread(result, func() { p.saveAll(done) })
+		})
+		return
+	}
+	done(true)
+}
+
+// reread shows the rows after a save, and drops the drafts even when it cannot: they are
+// in the database.
+func (p *resultPane) reread(result *statementResult, then func()) {
+	p.readThen(result.page, func() {
+		result.grid.set.discard()
+		if then != nil {
+			then()
+		}
+	})
+}
+
+// write saves the drafts of a result, once the user has agreed to change a production
+// database, and calls done.
+func (p *resultPane) write(result *statementResult, confirmed bool, done func(saved bool)) {
+	if p.loading || p.saving {
+		done(false)
+		return
+	}
+	result.grid.grid.Finish()
+	set := &result.grid.set
+	if set.pending() == 0 {
+		return
+	}
+	request := saveRequest{target: result.at, Changes: set.changes(), Confirmed: confirmed}
+	p.problem.message = ""
+	p.saving, set.saving = true, true
+	core := p.tab.workspace.core
+	p.load(func() func() {
+		reply, err := core.save(request)
+		return func() {
+			p.saving, set.saving = false, false
+			switch {
+			case err != nil:
+				result.grid.unsaved = true
+				p.report("Failed to Save Changes", err)
+				done(false)
+			case reply.NeedsConfirmation:
+				p.dialog.confirmProduction(reply.Statements, func() { p.write(result, true, done) }, func() { done(false) })
+			default:
+				done(true)
+			}
+		}
+	})
+}
+
+// rollback drops the drafts and reads the rows again.
+func (p *resultPane) rollback() {
+	if result := p.current(); result != nil && !p.loading {
+		result.grid.grid.Finish()
+		result.grid.set.discard()
+		p.refresh()
+	}
+}
+
+func (p *resultPane) togglePreview() {
+	p.current().grid.grid.Finish()
+	p.preview.open = !p.preview.open
+	p.refreshPreview()
+}
+
+// refreshPreview asks for the statements of the drafts as they are now.
+func (p *resultPane) refreshPreview() {
+	preview, result := &p.preview, p.current()
+	preview.revision++
+	preview.statements, preview.problem, preview.loading = nil, "", false
+	if !preview.open || result == nil || result.grid.set.pending() == 0 {
+		return
+	}
+	request := saveRequest{target: result.at, Changes: result.grid.set.changes()}
+	revision, core := preview.revision, p.tab.workspace.core
+	preview.loading = true
+	p.tab.workspace.background.run(func() func() {
+		reply, err := core.previewSave(request)
+		return func() {
+			if p.preview.revision != revision {
+				return
+			}
+			if p.preview.loading = false; err != nil {
+				p.preview.problem = err.Error()
+			}
+			p.preview.statements = reply.Statements
+		}
+	})
+}
+
+func (p *resultPane) declarePreview() {
+	preview := &p.preview
+	if !preview.open {
+		return
+	}
+	set := &p.current().grid.set
+	if version := set.version; version != p.previewed {
+		p.previewed = version
+		p.refreshPreview()
+	}
+	ui.Column().FillWidth().Height(192).Shrink(0).Background(paper).Children(func() {
+		sql := strings.Join(preview.statements, "\n")
+		ui.Row().FillWidth().Height(28).Shrink(0).PadX(8).Gap(4).Items(ui.Center).Background(barFill).Children(func() {
+			ui.Text("SQL").FontSize(12).Color(mutedInk)
+			ui.Spacer()
+			page := ui.CurrentPage()
+			if iconButton("Copy", lucide.Copy).Disabled(sql == "").Clicked() {
+				_ = page.WriteClipboardText(sql)
+				p.say("Copied")
+			}
+			if iconButton("Close SQL Preview", ChevronDown).Clicked() {
+				preview.open = false
+			}
+		})
+		rule()
+		switch {
+		case preview.problem != "":
+			ui.Paragraph(preview.problem, 0).FontSize(12).Color(danger).Pad(12)
+		case sql == "":
+			if !preview.loading {
+				ui.Column().FillWidth().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Text("No pending SQL changes to preview").FontSize(12).Color(mutedInk)
+				})
+			}
+		default:
+			ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
+				ui.TextSelectionArea(&preview.text).FillWidth().PadX(12).PadY(8).Gap(3).Children(func() {
+					for i, statement := range preview.statements {
+						ui.KeyInt(i)
+						ui.Wrap(statement).FontSize(12).Mono()
+					}
+				})
+			})
+		}
+	})
+}

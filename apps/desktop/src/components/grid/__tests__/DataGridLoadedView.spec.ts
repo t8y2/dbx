@@ -8,11 +8,11 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
-async function mountGrid(context: "results" | "table-data" = "table-data", tableType = "VIEW", offset = 0) {
+async function mountGrid(context: "results" | "table-data" = "table-data", tableType = "VIEW", offset = 0, mode: "dom" | "canvas" = "canvas") {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settings = useSettingsStore();
-  settings.updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false, shortcuts: { ...settings.editorSettings.shortcuts, goToPreviousPage: "F7", goToNextPage: "F8" } });
+  settings.updateEditorSettings({ dataGridRenderMode: mode, infiniteScroll: false, shortcuts: { ...settings.editorSettings.shortcuts, goToPreviousPage: "F7", goToNextPage: "F8" } });
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const result: QueryResult = { columns: ["id"], rows: Array.from({ length: 401 }, (_, i) => [i]), has_more: false, page_has_more: false, affected_rows: 0, execution_time_ms: 0 };
   const paginate = vi.fn();
@@ -50,6 +50,11 @@ async function mountGrid(context: "results" | "table-data" = "table-data", table
       loadedViewRow: number;
       gridRowHeight: number;
       canvasScrollTop: number;
+      domGridScrollTop: number;
+      dataGridSelectionScroller(): HTMLElement | null;
+      displayRowCount: number;
+      beginRowSelection(index: number, id: number, event: MouseEvent): void;
+      selection: { finishRowSelection(): void };
       localColumnFilters: Record<number, Set<string>>;
       handleGridPaginationShortcut(event: KeyboardEvent): boolean;
       changePageSize(size: number): void;
@@ -144,6 +149,63 @@ it.each([
       shortcut("F7", true);
       expect(paginate).toHaveBeenCalledOnce();
     }
+  } finally {
+    dispose();
+  }
+});
+
+it("uses the drag endpoint while keeping the shift anchor independent of the prior last page", async () => {
+  const { state, grid, dispose } = await mountGrid();
+  try {
+    state.loadAllRowsAndGoToLast();
+    await nextTick();
+    await nextTick();
+    grid.value!.selectRow(400);
+    await nextTick();
+    state.canvasScrollTop = 130 * state.gridRowHeight;
+    await nextTick();
+    state.beginRowSelection(133, 133, new MouseEvent("mousedown", { button: 0 }));
+    await nextTick();
+    expect(state.loadedViewRow).toBe(133);
+    const scroller = state.dataGridSelectionScroller()!;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, state.gridRowHeight * 10));
+    scroller.scrollTop = 200 * state.gridRowHeight;
+    document.dispatchEvent(new MouseEvent("mousemove", { buttons: 1, clientY: 5 * state.gridRowHeight + 1 }));
+    await nextTick();
+    expect(state.loadedViewRow).toBe(205);
+    state.selection.finishRowSelection();
+    state.beginRowSelection(247, 247, new MouseEvent("mousedown", { button: 0, shiftKey: true }));
+    await nextTick();
+    expect(state.loadedViewRow).toBe(247);
+    state.selection.finishRowSelection();
+    await nextTick();
+    expect(state.loadedViewRow).toBe(247);
+    grid.value!.selectRow(20);
+    await nextTick();
+    expect(state.loadedViewRow).toBe(20);
+  } finally {
+    dispose();
+  }
+});
+
+it("resets stale DOM scroll offsets when clearing an empty filter without a scroll event", async () => {
+  const { state, dispose } = await mountGrid("table-data", "VIEW", 0, "dom");
+  try {
+    state.loadAllRowsAndGoToLast();
+    await nextTick();
+    await nextTick();
+    state.domGridScrollTop = 225 * state.gridRowHeight;
+    await nextTick();
+    expect(state.loadedViewRow).toBe(225);
+    state.localColumnFilters = { 0: new Set(["missing"]) };
+    await nextTick();
+    expect(state.displayRowCount).toBe(0);
+    state.localColumnFilters = {};
+    await nextTick();
+    await nextTick();
+    expect(state.displayRowCount).toBe(401);
+    expect(state.domGridScrollTop).toBe(0);
+    expect(state.loadedViewRow).toBe(0);
   } finally {
     dispose();
   }

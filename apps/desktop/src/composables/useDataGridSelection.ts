@@ -1,5 +1,5 @@
 import type { GridRowModel } from "@/lib/dataGrid/gridDisplayRows";
-import { ref, computed, getCurrentScope, onScopeDispose, type ComputedRef, type Ref } from "vue";
+import { ref, computed, watch, getCurrentScope, onScopeDispose, type ComputedRef, type Ref } from "vue";
 import { allCellsSelectionRange, extractColumnsSelection, extractSelection, isCellInSelection, normalizeSelectionRange, normalizeSelectedColumnIndexes, type CellPosition, type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
 import type { DataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
 
@@ -72,13 +72,22 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
   let selectionAutoScrollFrame = 0;
   let selectionInterruptionListenersAttached = false;
   let rowSelectionRangeAnchorIndex = -1;
-  let rowSelectionFocusIndex = -1;
+  const rowSelectionFocusIndex = ref(-1);
   let rowSelectionBaseIds = new Set<number>();
   let rowSelectionOperation: RowSelectionOperation = "replace";
 
   const isSelectingAll = ref(false);
   const selectedCellKeys = ref<Set<string>>(new Set());
   const selectedRowIds = ref<Set<number>>(new Set());
+  // A new selection supersedes the previous drag endpoint. During a drag
+  // the Set is mutated in place and the Shift anchor deliberately stays put.
+  watch(
+    selectedRowIds,
+    () => {
+      rowSelectionFocusIndex.value = -1;
+    },
+    { flush: "sync" },
+  );
   const selectedColumnIndexes = ref<Set<number>>(new Set());
   const lastClickedRowIndex = ref<number | null>(null);
   const lastClickedColumnIndex = ref<number | null>(null);
@@ -419,8 +428,8 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
   }
 
   function applyDraggedRowRange(focusRowIndex: number) {
-    if (focusRowIndex === rowSelectionFocusIndex) return;
-    const previousFocusIndex = rowSelectionFocusIndex;
+    if (focusRowIndex === rowSelectionFocusIndex.value) return;
+    const previousFocusIndex = rowSelectionFocusIndex.value;
     const previousStart = previousFocusIndex < 0 ? 0 : Math.min(rowSelectionRangeAnchorIndex, previousFocusIndex);
     const previousEnd = previousFocusIndex < 0 ? -1 : Math.max(rowSelectionRangeAnchorIndex, previousFocusIndex);
     const nextStart = Math.min(rowSelectionRangeAnchorIndex, focusRowIndex);
@@ -443,7 +452,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
         selectedIds.delete(id);
       }
     }
-    rowSelectionFocusIndex = focusRowIndex;
+    rowSelectionFocusIndex.value = focusRowIndex;
     options.onDraggedRowSelectionChange?.();
   }
 
@@ -530,7 +539,6 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     const isMeta = event.metaKey || event.ctrlKey;
     const isShift = event.shiftKey;
     rowSelectionRangeAnchorIndex = isShift && lastClickedRowIndex.value !== null ? lastClickedRowIndex.value : rowIndex;
-    rowSelectionFocusIndex = -1;
     rowSelectionBaseIds = new Set(selectedRowIds.value);
     rowSelectionOperation = isMeta ? (rowSelectionBaseIds.has(rowId) ? "remove" : "add") : "replace";
     selectedRowIds.value = rowSelectionOperation === "replace" ? new Set() : new Set(rowSelectionBaseIds);
@@ -771,6 +779,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     selectedRowIds,
     selectedColumnIndexes,
     lastClickedRowIndex,
+    rowSelectionFocusIndex,
     hasRowSelection,
     selectedRowCount,
     hasColumnSelection,

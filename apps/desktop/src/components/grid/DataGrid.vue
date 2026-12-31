@@ -13265,6 +13265,16 @@ function scrollGridRowIntoView(rowIndex: number) {
   });
 }
 
+// Replacing the DOM scroller (for example after clearing a no-match filter)
+// starts a new viewport without necessarily dispatching a scroll event.
+watch(
+  scrollerRef,
+  () => {
+    if (browsingLoadedView.value && !useCanvasGridRows.value) domGridScrollTop.value = gridScrollerElement()?.scrollTop ?? 0;
+  },
+  { flush: "post" },
+);
+
 // Both renderers scroll in virtual row coordinates. The bottom may expose
 // only the tail of a short last page, with most of the prior page still visible.
 watch(
@@ -13277,11 +13287,11 @@ watch(
   },
 );
 watch(
-  () => (browsingLoadedView.value ? ([selectionFocus.value, selection.lastClickedRowIndex.value, selectedRowIds.value] as const) : null),
+  () => (browsingLoadedView.value ? ([selectionFocus.value, selection.lastClickedRowIndex.value, selectedRowIds.value, selection.rowSelectionFocusIndex.value] as const) : null),
   (position) => {
     if (!position) return;
-    const [focus, row, ids] = position;
-    const target = focus?.rowIndex ?? (ids.size ? row : null);
+    const [focus, row, ids, dragRow] = position;
+    const target = focus?.rowIndex ?? (dragRow >= 0 ? dragRow : ids.size ? row : null);
     if (target != null && target >= 0 && target < displayRowCount.value) loadedViewRow.value = target;
   },
 );

@@ -697,6 +697,9 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
         // dialect-specific parse-error fallback for unsupported syntax.
         return false;
     };
+    // parse_set_operator takes &mut self but only inspects its token.
+    // Use a separate parser to avoid cloning tokens borrowed from the scanner.
+    let mut set_operators = Parser::new(dialect);
     let mut operators = 0;
     loop {
         let token = &parser.peek_token_ref().token;
@@ -705,10 +708,9 @@ fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialec
             Token::SemiColon => operators = 0,
             _ => {
                 // Set expressions have their own precedence in sqlparser.
-                let set_operation = matches!(token, Token::Word(word) if matches!(word.keyword,
-                    sqlparser::keywords::Keyword::UNION | sqlparser::keywords::Keyword::INTERSECT
-                        | sqlparser::keywords::Keyword::EXCEPT));
-                if set_operation || parser.get_next_precedence().is_ok_and(|value| value > 0) {
+                if set_operators.parse_set_operator(token).is_some()
+                    || parser.get_next_precedence().is_ok_and(|value| value > 0)
+                {
                     operators += 1;
                     if operators >= LIMIT {
                         return true;
@@ -2265,6 +2267,34 @@ mod tests {
         assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::ReadOnly));
         let update = "UPDATE t SET body = TO_CLOB('a') || TO_CLOB('b') WHERE id = 7";
         assert!(!is_dangerous_sql_for_database(update, DatabaseType::Oracle));
+    }
+
+    #[test]
+    fn set_operation_budget_tracks_the_parser_and_preserves_risk() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let db = DatabaseType::Oracle;
+                let dialect = OracleDialect {};
+                for op in ["MINUS", "UNION ALL", "INTERSECT", "EXCEPT"] {
+                    let query = vec!["SELECT 1 FROM dual"; 4096].join(&format!(" {op} "));
+                    assert!(exceeds_expression_budget(&query, &dialect), "{op}");
+                    assert_eq!(classify_sql_risk_for_database(&query, db), Ok(SqlRisk::ReadOnly), "{op}");
+                    assert!(!is_dangerous_sql_for_database(&query, db), "{op}");
+                    assert!(!mcp_sql_has_forbidden_database_switch(&query, db), "{op}");
+                    let script = format!("{query}; DROP TABLE t");
+                    assert_eq!(classify_sql_risk_for_database(&script, db), Ok(SqlRisk::Ddl), "{op}");
+                }
+                let repeated = "MINUS ".repeat(150);
+                assert!(!exceeds_expression_budget(
+                    &format!("SELECT '{repeated}' /* {repeated} */ FROM dual"),
+                    &dialect
+                ));
+                assert!(!exceeds_expression_budget(&"SELECT 1 MINUS SELECT 2;".repeat(150), &dialect));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

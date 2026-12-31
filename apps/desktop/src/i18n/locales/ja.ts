@@ -14253,6 +14253,7 @@ export default withEnglishFallback({
     presetSchemaDesc: "現在のトピックスキーマ定義",
   },
   production: {
+    wholeConnectionFilter: "接続全体の保護は常に表示されます。すべてのデータベースまたは名前空間が対象で、存在確認は行いません。",
     badgeScope: "PROD バッジの表示範囲",
     badgeScopeConnection: "接続",
     badgeScopeDatabase: "データベース / スキーマ（既定）",

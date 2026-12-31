@@ -13794,6 +13794,7 @@ export default withEnglishFallback({
     presetSchemaDesc: "檢視主題目前 schema 定義",
   },
   production: {
+    wholeConnectionFilter: "整個連線受保護時一律列出，涵蓋該連線的所有資料庫或命名空間。此處未查詢它們是否存在。",
     badgeScope: "PROD 標記顯示範圍",
     badgeScopeConnection: "連線",
     badgeScopeDatabase: "資料庫 / 結構描述（預設）",

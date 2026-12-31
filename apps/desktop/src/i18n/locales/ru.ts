@@ -10036,6 +10036,7 @@ export default withEnglishFallback({
     confirm: "Выполнить",
   },
   production: {
+    wholeConnectionFilter: "Полностью защищённые подключения видны всегда. Защита распространяется на все базы или пространства имён без проверки их наличия.",
     badgeScope: "Область отображения PROD",
     badgeScopeConnection: "Подключение",
     badgeScopeDatabase: "База данных / схема (по умолчанию)",

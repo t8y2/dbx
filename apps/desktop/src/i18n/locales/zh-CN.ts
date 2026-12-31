@@ -9799,6 +9799,7 @@ export default withEnglishFallback({
     confirm: "执行",
   },
   production: {
+    wholeConnectionFilter: "整连接保护始终列出，覆盖该连接下的所有库或命名空间。此处未查询它们是否存在。",
     badgeScope: "PROD 标记显示范围",
     badgeScopeConnection: "连接",
     badgeScopeDatabase: "库 / 模式（默认）",

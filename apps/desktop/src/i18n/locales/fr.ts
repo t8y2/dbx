@@ -8961,6 +8961,7 @@ export default withEnglishFallback({
     confirm: "Exécuter",
   },
   production: {
+    wholeConnectionFilter: "Les connexions entièrement protégées restent visibles. Toutes leurs bases et tous leurs espaces de noms sont couverts, sans vérification de leur existence.",
     badgeScope: "Portée d'affichage du badge PROD",
     badgeScopeConnection: "Connexion",
     badgeScopeDatabase: "Base de données / schéma (par défaut)",

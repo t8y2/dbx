@@ -9841,6 +9841,7 @@ export default {
     confirm: "Execute",
   },
   production: {
+    wholeConnectionFilter: "Fully protected connections stay visible. They cover all databases or namespaces on that connection. This list does not check which ones exist.",
     badgeScope: "PROD badge display scope",
     badgeScopeConnection: "Connection",
     badgeScopeDatabase: "Database / schema (default)",

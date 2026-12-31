@@ -8597,6 +8597,7 @@ export default withEnglishFallback({
     confirm: "실행",
   },
   production: {
+    wholeConnectionFilter: "전체 보호 연결은 항상 표시됩니다. 모든 데이터베이스 또는 네임스페이스가 보호되며 존재 여부는 확인하지 않습니다.",
     badgeScope: "PROD 표시 범위",
     badgeScopeConnection: "연결",
     badgeScopeDatabase: "데이터베이스 / 스키마 (기본값)",

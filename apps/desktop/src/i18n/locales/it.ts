@@ -13824,6 +13824,7 @@ export default withEnglishFallback({
     presetSchemaDesc: "Definizione schema topic corrente",
   },
   production: {
+    wholeConnectionFilter: "Le connessioni interamente protette restano visibili. Sono inclusi tutti i database o spazi dei nomi senza verificarne l’esistenza.",
     badgeScope: "Ambito di visualizzazione PROD",
     badgeScopeConnection: "Connessione",
     badgeScopeDatabase: "Database / schema (predefinito)",

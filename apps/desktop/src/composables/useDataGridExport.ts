@@ -1,3 +1,4 @@
+import { recommendMysqlExport } from "@/lib/export/mysqlExportPlan";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { computed, type ComputedRef, type Ref, createApp, nextTick, watch, getCurrentScope, onScopeDispose } from "vue";
 import { getActivePinia } from "pinia";
@@ -3051,7 +3052,31 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       return { ...baseRequest, ...requestOptions };
     };
     let request: QueryResultExportRequest | undefined;
-    if (mode === "immediate") request = await build();
+    if (mode === "immediate") {
+      const current = captureExportConfirmationSource(true);
+      const built = await build();
+      request = built;
+      if (built.databaseType === "mysql" && typeof document !== "undefined" && !openAfterExport) {
+        const store = useConnectionStore();
+        const revision = store.connectionStateRevision(built.connectionId);
+        const valid = () => current() && store.isCurrentConnectionStateRevision(built.connectionId, revision);
+        const plan = await recommendMysqlExport(built, async (statement) => {
+          if (!valid()) throw new Error("Export result context changed");
+          // executeMulti returns the physical session token used by the source
+          // result. The backend checks that token again after export checkout.
+          const results = await api.executeMulti(built.connectionId, built.database, statement, built.schema, uuid(), { maxRows: 8, timeoutSecs: 2, clientSessionId: built.sourceClientSessionId, preserveExplicitTransaction: true });
+          if (results.length !== 1) throw new Error("Unexpected EXPLAIN result");
+          return results[0]!;
+        });
+        if (plan && valid()) {
+          const { chooseMysqlExportPlan } = await import("@/lib/export/mysqlExportChoice");
+          const choice = await chooseMysqlExportPlan(plan);
+          if (choice === "cancel") return true;
+          if (choice === "optimized") request = { ...built, sql: plan.optimized, queryBaseSql: plan.optimized };
+        }
+        if (!valid()) throw new Error(t("exportProgress.connectionChanged"));
+      }
+    }
     const startExport = async (onProgress: (progress: api.TableExportProgress) => void) => {
       try {
         return await (isTauriRuntime() ? api.startQueryResultExport(request!, onProgress, true) : api.startQueryResultExport(request!, onProgress));

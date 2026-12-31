@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::ToSocketAddrs;
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,7 +19,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec};
+use crate::db::agent_driver::{AgentCallError, AgentDriverClient, AgentLaunchSpec};
 use crate::mq::auth::MqAuth;
 use crate::mq::config::MqAdminConfig;
 use crate::mq::port::MessageQueueAdmin;
@@ -76,7 +76,8 @@ const TOPIC_LIST_FALLBACK_PAGE_SIZE: i32 = 200;
 const CONSUMER_GROUP_LIST_PAGE_SIZE: i32 = 500;
 
 pub struct RocketMqAdmin {
-    client: Arc<Mutex<AgentDriverClient>>,
+    client: Mutex<Option<AgentDriverClient>>,
+    launch: AgentLaunchSpec,
     config: MqAdminConfig,
     capabilities: RwLock<MqCapabilities>,
 }
@@ -245,23 +246,29 @@ impl RocketMqAdmin {
     /// the connect-timeout wall covers only process spawn + handshake + connect.
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
         validate_connection_config(&cfg)?;
+        let (client, capabilities) = Self::spawn_connected_client(&cfg, launch.clone()).await?;
+        log::info!("RocketMQ admin connected via agent (namesrv: {})", namesrv_addr(&cfg));
+        Ok(Self { client: Mutex::new(Some(client)), launch, config: cfg, capabilities: RwLock::new(capabilities) })
+    }
+
+    async fn spawn_connected_client(
+        cfg: &MqAdminConfig,
+        launch: AgentLaunchSpec,
+    ) -> Result<(AgentDriverClient, MqCapabilities), String> {
         let mut client = AgentDriverClient::spawn(launch).await?;
 
         // Handshake / connect use Advanced connect timeout; ops RPC keep query timeout.
         let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), Some(cfg.connect_timeout())).await?;
-        validate_handshake(&cfg, &handshake)?;
+        validate_handshake(cfg, &handshake)?;
 
         // Build the connection params from MqAdminConfig
-        let conn_params = build_connection_params(&cfg);
+        let conn_params = build_connection_params(cfg);
         let connect_params = serde_json::json!({ "connection": conn_params });
         let result: serde_json::Value =
             client.call_with_timeout("connect", connect_params, Some(cfg.adapter_connect_timeout())).await?;
-        let capabilities = cluster_info_for_config(&cfg, &result)?.capabilities;
-
-        log::info!("RocketMQ admin connected via agent (namesrv: {})", namesrv_addr(&cfg));
-
-        Ok(Self { client: Arc::new(Mutex::new(client)), config: cfg, capabilities: RwLock::new(capabilities) })
+        let capabilities = cluster_info_for_config(cfg, &result)?.capabilities;
+        Ok((client, capabilities))
     }
 
     /// Send a JSON-RPC call to the RocketMQ agent and deserialize the result.
@@ -270,9 +277,38 @@ impl RocketMqAdmin {
         method: &str,
         params: serde_json::Value,
     ) -> Result<T, String> {
-        ensure_operation_supported(&self.config, self.capabilities(), method, &params)?;
         let mut client = self.client.lock().await;
-        client.call_with_timeout(method, params, self.config.rpc_timeout()).await
+        self.call_locked(&mut client, method, params, self.config.rpc_timeout()).await
+    }
+
+    async fn call_locked<T: DeserializeOwned + Send + 'static>(
+        &self,
+        slot: &mut Option<AgentDriverClient>,
+        method: &str,
+        params: serde_json::Value,
+        budget: Option<Duration>,
+    ) -> Result<T, String> {
+        if slot.is_none() {
+            let deadline = self.config.adapter_connect_timeout();
+            let (client, capabilities) =
+                timeout(deadline, Self::spawn_connected_client(&self.config, self.launch.clone()))
+                    .await
+                    .map_err(|_| format!("Message queue connect timed out after {}s", deadline.as_secs()))??;
+            *self.capabilities.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = capabilities;
+            *slot = Some(client);
+        }
+        // 重连后的管理通道可能降级，发送请求前按新的能力检查。
+        ensure_operation_supported(&self.config, self.capabilities(), method, &params)?;
+        // 调用被取消时由当前任务释放进程，避免下次沿用缺少响应读取端的管道。结果未知的请求不能重放。
+        let mut client = slot.take().expect("connected RocketMQ agent");
+        let result = client.call_typed_with_timeout(method, params, budget).await;
+        if !matches!(
+            &result,
+            Err(AgentCallError::Transport { .. } | AgentCallError::Timeout { .. } | AgentCallError::Canceled { .. })
+        ) {
+            *slot = Some(client);
+        }
+        result.map_err(AgentCallError::into_legacy_string)
     }
 
     /// Send a JSON-RPC call that returns `{ok: true}` on success.
@@ -312,16 +348,15 @@ impl MessageQueueAdmin for RocketMqAdmin {
 
     async fn test_connection(&self) -> Result<MqClusterInfo, String> {
         let conn_params = build_connection_params(&self.config);
-        let result: serde_json::Value = {
-            let mut client = self.client.lock().await;
-            client
-                .call_with_timeout(
-                    "test_connection",
-                    serde_json::json!({ "connection": conn_params }),
-                    Some(self.config.adapter_connect_timeout()),
-                )
-                .await?
-        };
+        let mut client = self.client.lock().await;
+        let result: serde_json::Value = self
+            .call_locked(
+                &mut client,
+                "test_connection",
+                serde_json::json!({ "connection": conn_params }),
+                Some(self.config.adapter_connect_timeout()),
+            )
+            .await?;
 
         let info = cluster_info_for_config(&self.config, &result)?;
         *self.capabilities.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = info.capabilities;

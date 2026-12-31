@@ -15,9 +15,11 @@ type dialog struct {
 	title  string
 	icon   *gfx.Icon  // before the title
 	danger bool       // the title and its icon are red
+	calm   bool       // its icon has the color of the title and does not warn
+	asks   bool       // it needs an answer: only its buttons close it
 	marker *gfx.Color // a bar before the title
-	plain  bool       // the icon warns of nothing
 	width  float32
+	height float32 // of all of it, for a body that scrolls; the body's own when zero
 	// focus is the button that has the keyboard as the dialog opens.
 	focus gfx.ID
 }
@@ -26,9 +28,10 @@ type dialog struct {
 // or a press beside it, or with the close button.
 func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	iconInk, titleInk := warning, ink
-	if d.danger {
+	switch {
+	case d.danger:
 		iconInk, titleInk = danger, danger
-	} else if d.plain {
+	case d.asks, d.calm:
 		iconInk = ink
 	}
 	ui.Part("scope")
@@ -39,15 +42,20 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	closeID := ui.ID()
 	box := ui.Dialog(ui.DialogSpec{
 		Title: d.title, Bare: true, Width: d.width, Scope: scope, DismissID: dismissID, CloseID: closeID, InitialFocusID: d.focus,
-		Backdrop: scrim,
+		Backdrop: scrim, Height: d.height,
 	})
 	height := float32(16)
 	if d.icon != nil {
 		height = 20
 	}
 	box.Body(func() {
-		ui.Column().FillWidth().Children(func() {
-			ui.Row().Height(height).MarginSides(17, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
+		page, top, inset := ui.Column().FillWidth(), float32(17), float32(16)
+		if d.height > 0 {
+			page.FillHeight()
+			height, top, inset = 20, 14, 15
+		}
+		page.Children(func() {
+			ui.Row().Height(height).Shrink(0).MarginSides(top, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
 				if d.marker != nil {
 					ui.Slot().Size(4, 16).Shrink(0).Radius(2).Background(*d.marker)
 				}
@@ -56,17 +64,27 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 				}
 				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(titleInk).Ellipsis()
 			})
-			ui.Column().FillWidth().PadX(17).MarginTop(16).Children(body)
+			content := ui.Column().FillWidth().PadX(17).MarginTop(inset)
+			if d.height > 0 {
+				content.Basis(0).Grow(1).MinHeight(0)
+			}
+			content.Children(body)
 			if footer != nil {
 				ui.Row().FillWidth().MarginTop(16).PadX(17).Height(66).Shrink(0).Gap(8).Items(ui.Center).
 					Draw(drawDialogFooter).Children(footer)
 			}
 		})
+		if d.asks {
+			return
+		}
 		closing := ui.ButtonBase("Close").Hit(closeID, "Close").Absolute().Top(9).Right(9).Size(28, 28).Radius(6).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 		closing.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
 	})
 	canvas := ui.Canvas()
+	if d.asks {
+		return false, false
+	}
 	return canvas.Clicked(dismissID), canvas.Clicked(closeID)
 }
 

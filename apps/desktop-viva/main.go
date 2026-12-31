@@ -88,10 +88,12 @@ func run() error {
 	if len(given) > 0 && (*initialSQL != "" || len(w.tabs) == 0) {
 		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL)
 	}
+	w.listen()
 	err = desktop.Run(
 		app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit},
 		ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate},
 	)
+	w.hangUp()
 	w.background.pending.Wait()
 	return errors.Join(err, w.endSession())
 }
@@ -116,6 +118,7 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 		return fmt.Errorf("load saved connections: %w", err)
 	}
 	w.connections = mergeConnections(saved, given)
+	w.report(w.loadGroups())
 	w.loadPreferences()
 	mode, err := w.core.themeMode()
 	w.report(err)

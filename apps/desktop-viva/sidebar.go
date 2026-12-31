@@ -38,6 +38,8 @@ type sidebar struct {
 	optionsOpen bool
 	opened      []openedObject
 	danger      dangerDialog
+	rowState    connectionRows
+	groups      connectionGroups
 }
 
 type connectionOrder uint8
@@ -73,7 +75,7 @@ func (f *flash) shows(canvas *gfx.Canvas, node *treeNode) bool {
 
 func (s *sidebar) init(w *workspace) {
 	s.workspace = w
-	s.contents = newSidebarTree(w.core.call, w.background.run, func() { s.stale = true }, w.noteOpenConnections)
+	s.contents = newSidebarTree(w.core.callTree, w.background.run, func() { s.stale = true }, w.noteOpenConnections)
 	s.folded, s.stale = map[*treeNode]bool{}, true
 	s.tree.Node = func(i int) ui.TreeNode {
 		row := s.rows[i]
@@ -85,6 +87,7 @@ func (s *sidebar) init(w *workspace) {
 	s.tree.Key = func(i int) int { return s.rows[i].node.id }
 	s.tree.Highlight = s.paintRow
 	s.tree.RowHeight, s.tree.Indent, s.tree.Inset = treeRowHeight, treeIndent, 4
+	s.tree.CanDrop = s.canDrop
 	s.tree.Disclosure = &components.TreeDisclosure{Size: 14}
 }
 
@@ -94,7 +97,7 @@ func (s *sidebar) declare(w *workspace) {
 	}
 	if s.contents.follow(w.connections) {
 		s.stale = true
-		if s.selected != nil && !slices.Contains(s.contents.roots, s.selected.connection()) {
+		if s.selected != nil && !s.holds(s.selected) {
 			s.selected = nil
 		}
 	}
@@ -105,19 +108,20 @@ func (s *sidebar) declare(w *workspace) {
 		s.declareEndpoint()
 	})
 	s.danger.declare(s)
+	s.declareNewGroupQuestion()
+	s.declareGroupDeletion()
 }
 
 // declareBar is the bar at the top.
 func (s *sidebar) declareBar() {
 	ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(2).Items(ui.Center).Children(func() {
+		s.workspace.declareTransferMenu()
 		ui.Spacer()
 		if sidebarButton("Collapse all", 20, lucide.ChevronsDownUp) {
-			ui.After(func() {
-				for _, root := range s.contents.roots {
-					root.close()
-				}
-				s.stale = true
-			})
+			ui.After(s.collapseAll)
+		}
+		if sidebarButton("New Group", 20, lucide.FolderPlus) {
+			ui.After(func() { s.createGroup("") })
 		}
 		if sidebarButton("Refresh", 20, lucide.RefreshCw) {
 			ui.After(s.refreshAll)
@@ -287,29 +291,11 @@ func (s *sidebar) declareOptions(menu *ui.MenuItems) {
 	}
 }
 
-// roots are the connections in the order and selection the search row asks for.
-func (s *sidebar) roots() []*treeNode {
-	roots := slices.Clone(s.contents.roots)
-	if s.activeOnly {
-		roots = slices.DeleteFunc(roots, func(root *treeNode) bool { return !s.connected(root) })
-	}
-	if s.order != savedOrder {
-		slices.SortStableFunc(roots, func(a, b *treeNode) int {
-			order := strings.Compare(strings.ToLower(a.label), strings.ToLower(b.label))
-			if s.order == descendingOrder {
-				return -order
-			}
-			return order
-		})
-	}
-	return roots
-}
-
 func (s *sidebar) declareTree() {
 	if s.stale {
-		s.rows, s.stale = s.contents.rows(s.roots(), &s.search, s.folded), false
+		s.rows, s.stale = s.contents.rows(s.arrange(), &s.search, s.folded), false
 	}
-	if len(s.contents.roots) == 0 {
+	if len(s.contents.roots) == 0 && len(s.groups.layout.Groups) == 0 {
 		emptyNote("No connections yet", 32)
 		return
 	}
@@ -326,7 +312,8 @@ func (s *sidebar) declareTree() {
 	ui.Column().FillWidth().Basis(0).Grow(1).Clip().EllipsisTooltip(true).EllipsisTooltipOn(ui.TooltipRight).Children(func() {
 		area = ui.Tree(&s.tree, len(s.rows), s.name, s.declareRow).Fill()
 		s.declareSticky()
-	})
+	}).DrawOver(s.drawDragged)
+	s.followDrag()
 	canvas := ui.Canvas()
 	if i, ok := s.tree.Toggled(); ok {
 		canvas.RequestFocus(s.tree.RowID(i))
@@ -404,8 +391,13 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if area.Shortcut(0, "f5") {
 		ui.After(func() { s.refresh(n) })
 	}
+	if area.Shortcut(0, "f2") && n.kind == connectionGroupNode {
+		s.renameGroup(n)
+	}
 	if area.Shortcut(0, "delete") {
-		if n.kind == connectionNode {
+		if n.kind == connectionGroupNode {
+			s.askDeleteGroup(n)
+		} else if n.kind == connectionNode {
 			s.workspace.deleteConnection(n.at.ConnectionID)
 		} else if n.kind == queryNode {
 			s.workspace.library.panel.ask(s.workspace, n.savedID)
@@ -423,6 +415,10 @@ func (s *sidebar) toggle(row treeRow) {
 		s.folded[row.node] = !s.folded[row.node]
 		return
 	}
+	if row.node.kind == connectionGroupNode {
+		s.toggleGroup(row.node)
+		return
+	}
 	s.contents.toggle(row.node)
 }
 
@@ -430,7 +426,7 @@ func (s *sidebar) toggle(row treeRow) {
 // groups, which open and close with each.
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
-	group := n.countsChildren() || n.kind == extensionsNode || n.kind == eventTriggersNode
+	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
 	if again && !group {
 		return
 	}
@@ -462,6 +458,12 @@ func (s *sidebar) openFirst() {
 }
 
 func (s *sidebar) refresh(n *treeNode) {
+	if n.kind == connectionGroupNode {
+		for _, child := range n.children {
+			s.refresh(child)
+		}
+		return
+	}
 	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode {
 		n = n.parent
 	}
@@ -507,7 +509,7 @@ func (s *sidebar) declareEndpoint() {
 
 // endpoint is where a connection goes to, as connectionEndpointLabel.
 func (c *connection) endpoint() string {
-	kind := kindOf(c.DatabaseType)
+	kind := kindOf(c.DatabaseType, c.DriverProfile)
 	switch {
 	case kind != nil && kind.isFile() || c.DatabaseType == "duckdb" || c.DatabaseType == "access":
 		return cmp.Or(c.Host, c.Database, "local")

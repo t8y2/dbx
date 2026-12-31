@@ -618,7 +618,7 @@ fn query_schema(database_type: &str, target: &Target) -> String {
     }
 }
 
-fn shows_database(config: &ConnectionConfig, name: &str) -> bool {
+pub(crate) fn shows_database(config: &ConnectionConfig, name: &str) -> bool {
     if let Some(chosen) = chosen_database(config, name) {
         return chosen;
     }

@@ -106,6 +106,9 @@ func (w *workspace) declareStartActions() {
 			if startAction("History", lucide.History) {
 				ui.After(func() { w.openDock(historyDock) })
 			}
+			if startAction("Import Connections", lucide.Download) {
+				ui.After(w.importConnections)
+			}
 			ui.Row().FillWidth().MarginTop(8).PadX(12).PadY(8).Gap(8).Radius(6).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 				ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk).MarginTop(3)
 				ui.Wrap("You can also expand connections on the left and right-click databases or tables for more actions.").

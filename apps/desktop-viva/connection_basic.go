@@ -1,0 +1,316 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// takeURL fills the connection in from the URL field, when it has one that was not taken.
+func (d *connectionDialog) takeURL() error {
+	text := strings.TrimSpace(d.url)
+	if text == "" || text == d.applied {
+		return nil
+	}
+	parsed, err := parseConnectionURL(text, d.kind)
+	if err != nil {
+		return fmt.Errorf("Failed to parse connection URL: %w", err)
+	}
+	parsed.apply(&d.config)
+	d.config.Name = firstText(strings.TrimSpace(d.config.Name), parsed.database, parsed.host, parsed.kind.label)
+	d.kind, d.applied = parsed.kind, text
+	return nil
+}
+
+func (d *connectionDialog) applyURL() {
+	d.forget()
+	if err := d.takeURL(); err != nil {
+		d.said(err.Error(), true)
+	}
+}
+
+func (w *workspace) declareBasics() {
+	d := &w.dialog
+	config, kind, grid := &d.config, d.kind, basicGrid
+	grid.row("URL (optional)", func() {
+		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+			field := ui.TextField(&d.url, "URL (optional)", kind.urlExample).Basis(0).Grow(1)
+			if enabled(squareButton("Parse connection URL", lucide.Link2).Size(36, 36), strings.TrimSpace(d.url) != "").Clicked() || field.Submitted() {
+				d.applyURL()
+			}
+		})
+	})
+	if text := strings.TrimSpace(d.url); text == "" || text == d.applied {
+		if generated := generatedURL(config, kind); generated != "" {
+			grid.row("Generated URL", func() {
+				ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+					ui.TextField(&generated, "Generated URL", "").Basis(0).Grow(1).ReadOnly(true)
+					if squareButton("Copy Connection URL", lucide.Copy).Size(36, 36).Clicked() {
+						_ = ui.SetClipboardText(generated)
+					}
+				})
+			})
+		}
+	}
+	grid.row("Name", func() {
+		lineField(&config.Name, "Name", "Connection name, auto-generated if empty").AutoFocus()
+	})
+	grid.row("Type", func() { d.declareType() })
+	if kind.is("polardb", "polardb-postgres") {
+		grid.row("Connection Mode", func() {
+			ui.Row().Gap(8).Children(func() {
+				for _, mode := range []struct{ profile, label string }{{"polardb", "MySQL"}, {"polardb-postgres", "PostgreSQL"}} {
+					ui.Key(mode.profile)
+					if choiceButton(mode.label, kind.is(mode.profile)).Clicked() {
+						d.choose(kindByProfile(mode.profile))
+					}
+				}
+			})
+		})
+	}
+	if kind.customName() {
+		grid.row("Driver Name", func() { lineField(&config.DriverLabel, "Driver Name", "Vendor or environment name") })
+	}
+	grid.row("Color", func() { d.declareColors(w.sidebar.groups.layout.paths()) })
+	switch {
+	case kind.isFile():
+		d.declareFile()
+	case kind.isType("turso"):
+		d.declareTurso()
+	default:
+		d.declareServer()
+	}
+	d.declareInfo()
+	grid.tall("Notes", func() {
+		ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
+			ui.TextArea(&config.Note, "Notes", "Do not store passwords in plaintext in notes").Basis(0).Grow(1).MinHeight(32).MaxHeight(160)
+			ui.Row().Shrink(0).MarginTop(6).Gap(8).Items(ui.Center).Children(func() {
+				const about = "Show the note in the connection list"
+				ui.Row().Gap(4).Items(ui.Center).Children(func() {
+					ui.Text("Show").FontSize(14).Color(mutedInk)
+					help(about)
+				})
+				settingSwitch(about, &d.showNotes, 32, 18)
+			})
+		})
+	})
+}
+
+func (d *connectionDialog) declareType() {
+	var row ui.Box
+	if d.editing {
+		row = ui.Row()
+	} else {
+		row = ui.ButtonBase("Type").Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
+	}
+	row.FillWidth().Height(38).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).
+		Children(func() {
+			kindLogo(d.kind, 16)
+			ui.Text(d.kind.driverLabel()).FontSize(14).Color(ink)
+			ui.Spacer()
+			if !d.editing {
+				ui.Icon(lucide.Pencil).Size(12, 12).Color(mutedInk)
+			}
+		})
+	if !d.editing && row.Clicked() {
+		d.pickAgain()
+	}
+}
+
+func (d *connectionDialog) declareServer() {
+	config, kind, grid := &d.config, d.kind, basicGrid
+	grid.row("Host", func() {
+		ui.Row().FillWidth().Gap(16).Children(func() {
+			ui.TextField(&config.Host, "Host", "").Basis(0).Grow(2.11)
+			d.number("port", "Port", &config.Port).Basis(0).Grow(1)
+		})
+	})
+	grid.row("User", func() { lineField(&config.Username, "User", "") })
+	grid.row("Password", func() { d.secret(&config.Password, "Password", "") })
+	d.declareSavePassword()
+	if kind.hasDatabase() {
+		placeholder := "Optional"
+		if kind.defaultDatabase != "" {
+			placeholder = "Optional, defaults to " + kind.defaultDatabase
+		}
+		grid.row("Database", func() { lineField(&config.Database, "Database", placeholder) })
+	}
+	d.declareParameters()
+}
+
+func (d *connectionDialog) declareFile() {
+	config, grid := &d.config, basicGrid
+	grid.row("File Path", func() {
+		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+			ui.TextField(&config.Host, "File Path", "/path/to/database.db or :memory:").Basis(0).Grow(1)
+			d.browse(&config.Host, "Browse", true)
+		})
+		hint("Use :memory: to create an in-memory SQLite or DuckDB database.")
+	})
+	grid.row("SQLite Encryption Key", func() {
+		d.secret(&config.Password, "SQLite Encryption Key", "Leave empty for unencrypted SQLite")
+	})
+	d.declareSavePassword()
+	grid.tall("SQLite Extensions", func() {
+		paths := config.sqliteExtensions()
+		before := paths
+		ui.TextArea(&paths, "SQLite Extensions", "/path/to/regexp.dylib\n/path/to/text.dylib|sqlite3_text_init").FillWidth().Height(76)
+		if paths != before {
+			config.setSQLiteExtensions(paths)
+		}
+		hint("One .dylib/.so/.dll per line. Use “path|entry point” when an entry point is required. Loaded on connect, then load_extension is disabled.")
+	})
+}
+
+func (d *connectionDialog) declareTurso() {
+	config, grid := &d.config, basicGrid
+	grid.row("Host", func() {
+		lineField(&config.Host, "Host", "your-database.turso.io or libsql://your-database.turso.io")
+		hint("Supports the libsql:// and https:// protocols. You can also enter just the host name (HTTPS is used automatically).")
+	})
+	grid.row("Auth Token", func() { d.secret(&config.Password, "Auth Token", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...") })
+	d.declareSavePassword()
+	grid.row("", func() { hint("Create a token with: turso db tokens create <database-name>") })
+	grid.row("URL Params", func() {
+		lineField(&config.URLParams, "URL Params", "authToken=xxx (optional, the Auth Token field above takes precedence)")
+	})
+}
+
+func (d *connectionDialog) declareSavePassword() {
+	config := &d.config
+	basicGrid.row("", func() {
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			save := ui.Checkbox(&config.SavePassword, "Save password").Size(16, 16)
+			ui.Text("Save password").FontSize(14).Color(ink).LabelFor(save.N().ID)
+			about := "The password is saved, so you won't need to enter it again."
+			if !config.SavePassword {
+				about = "The password is kept only for this session and cleared when you quit the app."
+			}
+			help(about)
+		})
+	})
+}
+
+func (d *connectionDialog) declareParameters() {
+	if !d.kind.hasParameters() {
+		return
+	}
+	basicGrid.row("Connection parameters", func() {
+		ui.Row().FillWidth().Height(32).PadLeft(11).PadRight(3).Items(ui.Center).Radius(6).Border(1, hairline).Children(func() {
+			summary := "Default"
+			if n := parseParameters(d.config.URLParams, parametersOf(d.kind.databaseType)).configured(); n > 0 {
+				summary = fmt.Sprintf("%d configured", n)
+			}
+			ui.Text(summary).FontSize(14).Color(mutedInk)
+			ui.Spacer()
+			configure := ui.ButtonBase("Configure…").Height(26).PadX(8).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+			configure.Children(func() { ui.Text("Configure…").FontSize(14).Weight(gfx.WeightMedium).Color(ink) })
+			if configure.Clicked() {
+				d.parameters.begin(d)
+			}
+		})
+	})
+}
+
+// connectionColors are those a connection or a group can have, by the names and values
+// the web client stores, and how it shows them.
+var connectionColors = []struct {
+	name, value string
+	shown       gfx.Color
+}{
+	{"No color", "", gfx.Color{}},
+	{"Green", "#22c55e", gfx.RGB(0, 201, 80)},
+	{"Yellow", "#eab308", gfx.RGB(240, 177, 0)},
+	{"Orange", "#f97316", gfx.RGB(255, 105, 0)},
+	{"Red", "#ef4444", gfx.RGB(251, 44, 54)},
+	{"Blue", "#3b82f6", gfx.RGB(43, 127, 255)},
+	{"Purple", "#a855f7", gfx.RGB(173, 70, 255)},
+}
+
+func (d *connectionDialog) declareColors(groups []groupPath) {
+	ui.Row().FillWidth().Items(ui.Center).Children(func() {
+		declareColors(&d.config.Color, &d.custom)
+		if d.editing || len(groups) == 0 {
+			return
+		}
+		choices := options{{"", "Default"}}
+		for _, group := range groups {
+			choices = append(choices, struct{ value, name string }{group.id, strings.Join(group.names, " / ")})
+		}
+		ui.Slot().Width(1).Height(32).Background(hairline).MarginLeft(12)
+		ui.Text("Group").FontSize(12).Color(mutedInk).Shrink(0).MarginSides(0, 8, 0, 12)
+		ui.Row().Basis(0).Grow(1).MinWidth(0).Children(func() {
+			var box ui.Box
+			d.group, box = choose("Group", d.group, choices)
+			box.FillWidth()
+		})
+	})
+}
+
+// declareColors chooses one of the colors, or one of the user's own.
+func declareColors(value *string, custom *ui.ColorPickerState) {
+	ui.Row().Gap(6).Items(ui.Center).Children(func() {
+		known := false
+		for _, color := range connectionColors {
+			ui.Key(color.name)
+			button := ui.ButtonBase(color.name).Size(24, 24).Radius(12).Background(color.shown).Border(1, hairline).Tooltip(color.name).Focus(focusLook())
+			if strings.EqualFold(*value, color.value) {
+				known = true
+				button.DrawOver(drawChosenColor)
+			}
+			if button.Clicked() {
+				*value = color.value
+			}
+		}
+		own, ok := parseColor(*value)
+		chosen := ok && !known
+		if !chosen {
+			own = gfx.Color{}
+		}
+		before := own
+		picker := ui.ColorPicker(custom, &own, "Custom color").Size(24, 24).Radius(12).Tooltip("Custom color")
+		fill := own
+		picker.DrawOver(func(d *ui.DrawContext) {
+			r, tint := d.Rect, mutedInk
+			d.Canvas.Fill(gfx.Rect{X: r.X - 1, Y: r.Y - 1, Width: r.Width + 2, Height: r.Height + 3}, raised)
+			if chosen {
+				tint = gfx.RGB(255, 255, 255)
+				d.Canvas.Rounded(r, 12, fill)
+				drawChosenColor(d)
+			} else {
+				d.DashedBorder(r, 12, 1, hairline)
+			}
+			d.Canvas.DrawIcon(lucide.Pipette, gfx.Rect{X: r.X + 5, Y: r.Y + 5, Width: 14, Height: 14}, tint)
+		})
+		if own != before {
+			*value = fmt.Sprintf("#%02x%02x%02x", channel(own.Red), channel(own.Green), channel(own.Blue))
+		}
+	})
+}
+
+func channel(value float32) uint8 { return uint8(value*255 + 0.5) }
+
+func drawChosenColor(d *ui.DrawContext) {
+	r := d.Rect
+	d.Canvas.RoundedBorder(gfx.Rect{X: r.X - 4, Y: r.Y - 4, Width: r.Width + 8, Height: r.Height + 8}, 16, 2, ring, gfx.Color{})
+}
+
+// kindLogo is the logo of a kind of database.
+func kindLogo(kind *connectionKind, size float32) {
+	icon := logo(kind.profile, true)
+	if icon == nil {
+		icon = logo(kind.databaseType, true)
+	}
+	if icon == nil {
+		ui.Icon(lucide.Database).Size(size, size).Shrink(0).Color(mutedInk)
+		return
+	}
+	ui.Slot().Size(size, size).Shrink(0).Draw(func(d *ui.DrawContext) {
+		over := size * 0.175 // logos have a margin of their own
+		d.Canvas.DrawIcon(*icon, gfx.Rect{X: d.Rect.X - over, Y: d.Rect.Y - over, Width: size + 2*over, Height: size + 2*over}, ink)
+	})
+}

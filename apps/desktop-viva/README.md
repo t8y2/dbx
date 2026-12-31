@@ -14,7 +14,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Quick open | `quick_*.go` | `quick.*` in `quick.rs` |
 | Database search | `search_*.go` | `search.*` in `search.rs`, `quick.columns` |
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
-| Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs` |
+| Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs`, `tunnels.*` in `tunnels.rs`, `prompts.*` in `prompts.rs` and `passwords.rs`, `bundles.*` in `bundles.rs` |
+| Groups of connections in the sidebar | `group_*.go` | `groups.*` and `connections.duplicate` in `groups.rs` |
 | Sidebar | `sidebar.go` | |
 | Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `safety.rs` and `script.rs`, `tree.*` |
 | Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
@@ -35,6 +36,11 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 
 - `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
+- The connection dialog edits a `connectionConfig`, which has the field names of the core's `ConnectionConfig`. `connections.rs` puts it over the saved connection, so what the dialog does not have stays. A new setting is a field there and a control on one of the tabs. `connectionKinds` in `connection_kinds.go` are the database types it offers and the settings each has.
+- `prompts.rs` hands what the core asks during an SSH login to `connection_prompt.go`. The core fails such a login when nobody listens.
+- `methods.rs` runs every call through `with_login` in `passwords.rs`. A method in its `OPENING` list that needs a password nobody saved, or meets an expired one, asks for it in the window and waits. Calls the user did not make, such as those for completion, are `PASSIVE` or say so with `passive`, and fail instead. A new method that opens a connection belongs in one of the lists.
+- `group_layout.go` holds the layout of the groups, which is the web client's `sidebarLayout.ts` and stored as that does. The tree makes its first levels from it in `sidebar.arrange`; the connections themselves stay in `sidebarTree.roots`.
+- `bundles.rs` reads and writes the files of the web client's Import / Export. Secrets are only in an encrypted file and never reach Go: a file is read once to choose from and again to import.
 - A tab is a `tabPage` (`shell_page.go`). Its text explains what a new kind of tab adds. `w.page()` is the tab on screen, `w.tab()` the same when it is a query or a table.
 - `viva-session.json` in the state directory has the open tabs with their SQL as typed, so also a password that is part of it, and nothing of a connection but its ID. A file that cannot be read in full is kept under another name.
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.

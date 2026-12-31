@@ -247,6 +247,9 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 		})
 		return func() {
 			w.historyChanged()
+			if err == nil {
+				w.noteQueried(at.ConnectionID)
+			}
 			shown()
 		}
 	})

@@ -260,7 +260,7 @@ func (s *sidebarSearch) nodeScore(node *treeNode) int {
 // what matches too.
 func (n *treeNode) keepsContents() bool {
 	switch n.kind {
-	case connectionNode, databaseNode, schemaNode:
+	case connectionGroupNode, connectionNode, databaseNode, schemaNode:
 		return true
 	case objectNode:
 		return n.of == tableKind || n.of == viewKind

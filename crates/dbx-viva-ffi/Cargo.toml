@@ -9,17 +9,25 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["sqlite-bundled"]
+default = ["sqlite-sqlcipher"]
+# SQLite that can open encrypted files. sqlite-bundled builds faster and cannot.
+sqlite-sqlcipher = ["dbx-core/sqlite-sqlcipher"]
 sqlite-bundled = ["dbx-core/sqlite-bundled"]
 
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
 chrono = "0.4"
 dbx-core = { path = "../dbx-core", default-features = false }
+getrandom = "0.3"
+pbkdf2 = "0.12"
 regex = "1"
 rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

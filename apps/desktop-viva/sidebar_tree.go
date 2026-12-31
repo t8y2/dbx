@@ -42,7 +42,7 @@ func (t *sidebarTree) follow(connections []connection) bool {
 		} else {
 			roots[i] = t.roots[j]
 			before := t.known[j]
-			before.Name, before.Color = connection.Name, connection.Color
+			before.connectionLook, before.Name = connection.connectionLook, connection.Name
 			if before != connection {
 				roots[i].reset()
 				delete(t.profiles, id)
@@ -90,7 +90,10 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 			if n.loads == load {
 				n.loading = false
 				if err != nil {
-					n.failure, n.expanded = err.Error(), false
+					n.expanded = false
+					if !isCancelled(err) {
+						n.failure = err.Error()
+					}
 				} else {
 					t.profiles[n.at.ConnectionID] = profile
 					n.adopt(children)

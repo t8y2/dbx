@@ -1,9 +1,6 @@
 package main
 
-import (
-	"regexp"
-	"testing"
-)
+import "testing"
 
 func TestConnectionSubtitleHidesTheAddress(t *testing.T) {
 	for _, test := range []struct {
@@ -27,18 +24,5 @@ func TestSavedConnectionsReplaceGivenOnes(t *testing.T) {
 	merged := mergeConnections(saved, []connection{{ID: "c"}, {ID: "a", Name: "given"}})
 	if len(merged) != 3 || merged[0].Name != "edited" || merged[2].ID != "c" {
 		t.Fatalf("merged into %+v", merged)
-	}
-}
-
-func TestDraftIsNamedWhenTheUserDidNot(t *testing.T) {
-	draft := newDraft(kindOf("postgres"))
-	if draft.Port != 5432 || draft.Username != "postgres" || !draft.SavePassword {
-		t.Fatalf("a new connection starts with %+v", draft)
-	}
-	if name := draft.named().Name; !regexp.MustCompile(`^PostgreSQL_[0-9a-z]{4}$`).MatchString(name) {
-		t.Errorf("the name made up is %q", name)
-	}
-	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(draft.ID) {
-		t.Errorf("the ID is %q", draft.ID)
 	}
 }

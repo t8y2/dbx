@@ -104,6 +104,8 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		return nodeIcon{&lucide.FolderClosed, color}
 	}
 	switch n.kind {
+	case connectionGroupNode:
+		return folder(amber500)
 	case databaseNode:
 		if n.loaded {
 			return nodeIcon{&lucide.Database, yellow}
@@ -177,13 +179,16 @@ func (s *sidebar) paintRow(canvas *gfx.Canvas, row gfx.Rect, i int, look ui.Tree
 // tint is the colour of a row of a connection that was given one. It is stronger for
 // the connection of the active tab.
 func (s *sidebar) tint(n *treeNode, look ui.TreeHighlight, focused bool) (gfx.Color, bool) {
-	connection := s.workspace.connection(n.at.ConnectionID)
-	if connection == nil {
-		return gfx.Color{}, false
+	id := n.at.ConnectionID
+	chosen := s.groups.colors[id]
+	if connection := s.workspace.connection(id); connection != nil {
+		chosen = firstText(connection.Color, chosen)
+	} else if group := s.groups.layout.group(n.group); group != nil {
+		chosen = group.Color
 	}
-	color, ok := parseHexColor(connection.Color)
+	color, ok := parseHexColor(chosen)
 	tab := s.workspace.tab()
-	active := tab != nil && tab.at.ConnectionID == connection.ID
+	active := tab != nil && tab.at.ConnectionID == id
 	switch {
 	case look.Selected && focused:
 		color.Alpha = 0.22
@@ -219,6 +224,9 @@ func (s *sidebar) declareRow(i int) {
 	if !n.branch() {
 		content.PadLeft(26) // the place of the chevron, which a leaf leaves empty
 	}
+	if source, _, ok := s.tree.DragSource(); ok && source == i {
+		content.Opacity(0.5)
+	}
 	content.Children(func() { s.declareContent(row) })
 	if hint := n.hint(); hint != "" {
 		content.Tooltip(hint).TooltipOn(ui.TooltipRight)
@@ -236,8 +244,11 @@ func (s *sidebar) declareContent(row treeRow) {
 		if n.kind == connectionNode {
 			s.declareLogo(n)
 		} else {
-			icon := iconOf(n, row.expanded)
-			ui.Icon(*icon.icon).Size(14, 14).Shrink(0).Color(icon.color)
+			icon, size := iconOf(n, row.expanded), float32(14)
+			if n.kind == connectionGroupNode {
+				icon, size = iconOf(n, n.expanded), 16
+			}
+			ui.Icon(*icon.icon).Size(size, size).Shrink(0).Color(icon.color)
 		}
 		s.declareLabel(n)
 		s.declareState(n)
@@ -245,6 +256,10 @@ func (s *sidebar) declareContent(row treeRow) {
 }
 
 func (s *sidebar) declareLabel(n *treeNode) {
+	if n.kind == connectionGroupNode {
+		s.declareGroupLabel(n)
+		return
+	}
 	comment := n.comment
 	if n.kind == extensionNode || n.kind == eventTriggerNode {
 		comment = ""
@@ -298,6 +313,9 @@ func (s *sidebar) declareName(n *treeNode) {
 	if n.counted && n.loaded && n.countsChildren() {
 		ui.Text(strconv.Itoa(n.count())).FontSize(10).Color(mutedInk).Shrink(0)
 	}
+	if (n.kind == databaseNode || n.kind == schemaNode) && s.marksProduction(n) {
+		productionBadge()
+	}
 	if n.standard {
 		badge("Default", 7, muted, selectedLabel, gfx.WeightMedium)
 	}
@@ -327,7 +345,10 @@ func (s *sidebar) declareState(n *treeNode) {
 	if n.kind == connectionNode && s.connected(n) || n.kind == databaseNode && n.loaded {
 		ui.Row().Size(6, 6).Shrink(0).Radius(3).Background(connectedInk)
 	}
-	if n.failure != "" {
+	s.declareMarks(n)
+	if n.failure != "" && n.kind == connectionNode {
+		s.declareConnectionFailure(n)
+	} else if n.failure != "" {
 		ui.KeyInt(n.id)
 		retry := ui.ButtonBase("Retry: "+n.failure).Size(16, 16).Shrink(0).Radius(4).Tooltip(n.failure).TooltipOn(ui.TooltipRight)
 		retry.Children(func() { ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(amber500) })

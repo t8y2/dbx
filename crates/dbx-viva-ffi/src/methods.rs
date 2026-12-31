@@ -10,6 +10,10 @@ use crate::session::Session;
 use crate::settings::Nothing;
 
 pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
+    session.with_login(method, params, || call(session, method, params))
+}
+
+fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
     match method {
         "query.run" => with(params, |request| session.user_query(request)),
         "query.count" => with(params, |request| session.count(request)),
@@ -35,7 +39,27 @@ pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<
         "connections.save" => with(params, |request| session.save_connection(request)),
         "connections.delete" => with(params, |request| session.delete_connection(request)),
         "connections.connect" => with(params, |request| session.connect(request)),
+        "connections.reconnect" => with(params, |request| session.reconnect(request)),
+        "connections.changePassword" => with(params, |request| session.change_password(request)),
         "connections.test" => with(params, |request| session.test_connection(request)),
+        "connections.testTunnel" => with(params, |request| session.test_tunnel(request)),
+        "connections.databases" => with(params, |request| session.draft_databases(request)),
+        "connections.duplicate" => with(params, |request| session.duplicate_connection(request)),
+        "bundles.export" => with(params, |request| session.export_bundle(request)),
+        "bundles.open" => with(params, |request| session.open_bundle(request)),
+        "bundles.import" => with(params, |request| session.import_bundle(request)),
+        "groups.load" => with(params, |_: Nothing| session.groups()),
+        "groups.save" => with(params, |request| session.save_groups(request)),
+        "groups.pin" => with(params, |request| session.pin(request)),
+        "tunnels.load" => with(params, |_: Nothing| session.tunnel_profiles()),
+        "tunnels.save" => with(params, |request| session.save_tunnel_profiles(request)),
+        "tunnels.test" => with(params, |request| session.test_tunnel_profile(request)),
+        "tunnels.hosts" => with(params, |_: Nothing| session.ssh_hosts()),
+        "tunnels.agentKeys" => with(params, |request| session.ssh_agent_keys(request)),
+        "prompts.next" => with(params, |_: Nothing| session.next_prompt()),
+        "prompts.answer" => with(params, |request| session.answer_prompt(request)),
+        "prompts.password" => with(params, |request| session.answer_password(request)),
+        "prompts.end" => with(params, |_: Nothing| session.end_prompts()),
         "history.search" => with(params, |request| session.search_history(request)),
         "history.connections" => with(params, |_: Nothing| session.history_connections()),
         "history.delete" => with(params, |request| session.delete_history(request)),

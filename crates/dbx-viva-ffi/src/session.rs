@@ -11,6 +11,8 @@ use serde::Deserialize;
 use tokio::runtime::Runtime;
 
 use crate::connections::{OWNER, runtime_config};
+use crate::passwords::Passwords;
+use crate::prompts::Prompts;
 use crate::script::ScriptTasks;
 
 #[derive(Deserialize)]
@@ -35,6 +37,8 @@ pub(crate) struct Target {
 
 pub struct Session {
     pub(crate) state: Arc<AppState>,
+    pub(crate) prompts: Prompts,
+    pub(crate) passwords: Passwords,
     pub(crate) scripts: ScriptTasks,
     runtime: Runtime,
 }
@@ -81,7 +85,13 @@ impl Session {
             Ok::<_, String>(state)
         });
         let state = Arc::new(runtime.block_on(init).map_err(|error| error.to_string())??);
-        Ok(Self { state, scripts: ScriptTasks::default(), runtime })
+        Ok(Self {
+            state,
+            prompts: Prompts::install(),
+            passwords: Passwords::default(),
+            scripts: ScriptTasks::default(),
+            runtime,
+        })
     }
 
     pub(crate) fn database_type(&self, connection_id: &str) -> Result<DatabaseType, String> {
@@ -99,6 +109,11 @@ impl Session {
     {
         let task = self.runtime.spawn(operation(Arc::clone(&self.state)));
         self.runtime.block_on(task).map_err(|error| error.to_string())?
+    }
+
+    /// Wait for something that borrows from the session, on the caller's thread.
+    pub(crate) fn wait<T>(&self, operation: impl Future<Output = T>) -> T {
+        self.runtime.block_on(operation)
     }
 
     pub(crate) fn close(self) {

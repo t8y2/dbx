@@ -131,6 +131,8 @@ func (s *sidebar) locate(tab *queryTab) {
 		return
 	}
 	s.field.SetText("")
+	s.groups.layout.reveal(at.ConnectionID)
+	s.arranged()
 	s.locateIn(s.contents.roots[i], at, object)
 }
 

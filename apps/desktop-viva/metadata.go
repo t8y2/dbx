@@ -84,7 +84,7 @@ func (m *metadata) database(w *workspace, at target) *databaseIndex {
 	index := &databaseIndex{columns: make(map[string]*tableColumns), reading: 1}
 	m.databases[at] = index
 	w.background.run(func() func() {
-		schemas, err := w.core.schemas(at)
+		schemas, err := w.core.schemasInBackground(at)
 		if err != nil || len(schemas) == 0 {
 			schemas = []string{""} // a database without schemas
 		}

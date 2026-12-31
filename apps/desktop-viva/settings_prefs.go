@@ -44,6 +44,9 @@ type preferences struct {
 	ColumnTypes     bool `json:"showColumnTypesInHeader"`
 	IndexIndicators bool `json:"showIndexIndicatorsInHeader"`
 	StripedRows     bool `json:"dataGridStripedRows"`
+
+	ConnectionNotes bool `json:"sidebarShowConnectionNotes"`
+	GroupCounts     bool `json:"sidebarShowGroupConnectionCounts"`
 }
 
 const (
@@ -60,7 +63,7 @@ var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, TablePageSize: 100, PageSize: 100,
-	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true,
+	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true,
 }
 
 // The least and most of the settings that are numbers.

@@ -215,7 +215,7 @@ func (d *parameterDialog) close() {
 	d.tab.editor.focus = true
 }
 
-var parameterSyntax = map[string]string{
+var placeholderSyntax = map[string]string{
 	"positional": "?", "named": ":name", "shell": "${name}", "bracketed-shell": "[${name}]", "mybatis": "#{name}", "sqlserver": "@name", "substitution": "&name",
 }
 
@@ -227,7 +227,7 @@ func (d *parameterDialog) declare() {
 	ui.Part("first value")
 	first := ui.ID()
 	var ignored, cancelled, executed bool
-	dismissed, closed := dialog{title: "SQL Parameters", icon: &EditorBraces, plain: true, width: 720, focus: first}.declare(func() {
+	dismissed, closed := dialog{title: "SQL Parameters", icon: &EditorBraces, calm: true, width: 720, focus: first}.declare(func() {
 		ui.Column().FillWidth().Gap(16).PadBottom(16).Children(func() {
 			d.declareActions()
 			if d.quoted {
@@ -318,7 +318,7 @@ func (d *parameterDialog) declareTable(first gfx.ID) (executed bool) {
 			ui.Row().FillWidth().Height(1).Shrink(0).Background(hairline)
 			ui.Row().FillWidth().Height(48).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
 				column(140, 1).PadRight(8).Children(func() { ui.Text(parameter.Name).FontSize(12).Mono().Color(ink).Ellipsis() })
-				syntax := parameterSyntax[parameter.Syntax]
+				syntax := placeholderSyntax[parameter.Syntax]
 				if parameter.Collection {
 					syntax = "<foreach>"
 				}

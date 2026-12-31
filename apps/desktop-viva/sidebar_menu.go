@@ -15,6 +15,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 	if n.kind == moreNode {
 		return
 	}
+	if n.kind == connectionGroupNode {
+		s.declareGroupMenu(row, n)
+		return
+	}
 	if n.kind == queriesNode || n.kind == queryNode {
 		s.declareQueryMenu(row, n)
 		return
@@ -37,8 +41,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			if menu.Item("Close Connection").Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
 				ui.After(func() { s.contents.disconnect(n); s.stale = true })
 			}
+			item("Reconnect", lucide.RefreshCw, func() { s.workspace.askReconnect(n.at.ConnectionID) })
 		case n.kind == connectionNode:
-			item("Open Connection", lucide.Database, func() { s.contents.open(n, nil); s.stale = true })
+			item("Open Connection", lucide.Plug, func() { s.contents.open(n, nil); s.stale = true })
 		case data:
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
 			item("View in New Tab", lucide.Table, func() { s.openData(n, true) })
@@ -79,7 +84,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 					_ = ui.SetClipboardText(n.path())
 				}
 			}
-		}).Icon(lucide.Copy)
+		}).Icon(lucide.Clipboard)
+		if n.kind == connectionNode {
+			menu.Sub("Connection management", func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
+		}
 		if n.kind == databaseNode || n.kind == schemaNode {
 			menu.Sub("Data tools", func(tools *ui.MenuItems) {
 				tools.RowHeight(24)

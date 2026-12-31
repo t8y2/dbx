@@ -1,16 +1,22 @@
 //! Saved connections, as the web server's `/connection` routes keep them. A draft from
-//! the interface carries only what its form edits; everything else a connection has
-//! (tunnels, TLS, driver options) stays as it was saved.
+//! the interface has the fields its form edits, by their stored names; everything else a
+//! connection has stays as it was saved.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use dbx_core::connection::{
     AppState, connection_configs_pool_equivalent, connection_configs_session_credentials_compatible,
 };
-use dbx_core::models::connection::{ConnectionConfig, ConnectionTestResult, DatabaseType};
+use dbx_core::models::connection::{ConnectionConfig, ConnectionTestResult, DatabaseType, TransportLayerConfig};
 use dbx_core::runtime_config::TEST_PROBE_ID_PREFIX;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::session::{Session, configured};
+use crate::settings::EDITOR_SETTINGS;
+use crate::timeouts::TIMEOUTS;
 
 /// Session credentials are kept per login on the web. A desktop has one user, whom the
 /// core names with an empty owner.
@@ -32,24 +38,47 @@ pub(crate) struct ConnectionSummary {
     port: u16,
     database: Option<String>,
     color: Option<String>,
+    note: String,
+    username: String,
+    read_only: bool,
+    is_production: bool,
+    production_databases: String,
+    production_badge_scope: Option<String>,
+    /// Which databases and schemas are shown, in one word that changes when they do.
+    shown: String,
 }
 
-/// The fields of the connection dialog.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize)]
 pub(crate) struct ConnectionDraft {
-    id: String,
+    config: Map<String, Value>,
+    /// The time limits that follow the global ones, or none to leave that as it is.
+    #[serde(default)]
+    follows: Option<Vec<String>>,
+    /// The global time limits the user changed along with the connection.
+    #[serde(default)]
+    globals: BTreeMap<String, u64>,
+}
+
+/// A saved connection for its form.
+#[derive(Serialize)]
+pub(crate) struct SavedDraft {
+    /// None for a new connection.
+    config: Option<ConnectionConfig>,
+    follows: Vec<&'static str>,
+    globals: BTreeMap<&'static str, u64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DraftOf {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DatabaseChoice {
     name: String,
-    db_type: DatabaseType,
-    driver_label: String,
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
-    save_password: bool,
-    database: String,
-    color: String,
-    note: String,
+    /// It belongs to the server and is hidden unless it is chosen.
+    system: bool,
 }
 
 impl From<&ConnectionConfig> for ConnectionSummary {
@@ -63,40 +92,138 @@ impl From<&ConnectionConfig> for ConnectionSummary {
             port: config.port,
             database: config.database.clone(),
             color: config.color.clone(),
+            note: config.note.clone(),
+            username: config.username.clone(),
+            read_only: config.read_only,
+            is_production: config.is_production,
+            production_databases: config.production_databases.join("\n"),
+            production_badge_scope: config
+                .production_badge_scope
+                .and_then(|scope| serde_json::to_value(scope).ok()?.as_str().map(str::to_owned)),
+            shown: json!([
+                config.visible_databases,
+                config.visible_database_patterns,
+                // A map of its own order would change the word without a change.
+                config.visible_schemas.iter().flatten().collect::<BTreeMap<_, _>>(),
+                config.show_system_schemas,
+            ])
+            .to_string(),
         }
     }
 }
 
 impl ConnectionDraft {
+    pub(crate) fn id(&self) -> &str {
+        self.config.get("id").and_then(Value::as_str).unwrap_or_default()
+    }
+
     /// Put the draft over the connection it edits, or over the web client's defaults for
     /// a new one.
     fn apply(self, saved: Option<&ConnectionConfig>) -> Result<ConnectionConfig, String> {
-        let mut config = match saved {
-            Some(saved) => saved.clone(),
-            None => serde_json::from_value(json!({
-                "id": self.id, "name": "", "db_type": self.db_type, "driver_profile": self.db_type,
-                "driver_label": self.driver_label, "url_params": "", "host": "", "port": 0,
-                "username": "", "password": "", "database": null,
-                "show_database_links": true, "show_native_jobs": true, "show_user_admin": true,
-            }))
-            .map_err(|error| error.to_string())?,
+        let mut fields = match saved {
+            Some(saved) => object(serde_json::to_value(saved).map_err(|error| error.to_string())?),
+            None => object(json!({
+                "name": "", "url_params": "", "host": "", "port": 0, "username": "", "password": "", "database": null,
+                "production_badge_scope": "database",
+            })),
         };
+        fields.extend(self.config);
+        let mut config: ConnectionConfig =
+            serde_json::from_value(Value::Object(fields)).map_err(|error| error.to_string())?;
         // Surrounding spaces can be part of a password or a file name, and are a slip
         // of the clipboard anywhere else.
-        config.host = if self.db_type == DatabaseType::Sqlite { self.host } else { self.host.trim().into() };
-        config.name = self.name.trim().into();
-        config.port = self.port;
-        config.username = self.username.trim().into();
-        config.password = self.password;
-        config.save_password = self.save_password;
-        config.database = Some(self.database.trim().to_string()).filter(|database| !database.is_empty());
-        config.color = Some(self.color);
-        config.note = self.note.trim().into();
+        if !is_file(config.db_type) {
+            config.host = config.host.trim().into();
+        }
+        config.name = config.name.trim().into();
+        config.username = visible(config.username.trim());
+        config.password = visible(&config.password);
+        config.database =
+            config.database.map(|database| database.trim().to_string()).filter(|database| !database.is_empty());
+        config.url_params = config.url_params.filter(|params| !params.is_empty());
+        config.init_script = config.init_script.filter(|script| !script.trim().is_empty());
+        config.production_databases = distinct(&config.production_databases);
+        config.visible_databases = config.visible_databases.filter(|databases| !databases.is_empty());
+        for layer in &mut config.transport_layers {
+            match layer {
+                TransportLayerConfig::Ssh(ssh) => {
+                    for secret in [&mut ssh.user, &mut ssh.password, &mut ssh.key_passphrase] {
+                        *secret = visible(secret);
+                    }
+                }
+                TransportLayerConfig::Proxy(proxy) => {
+                    for secret in [&mut proxy.username, &mut proxy.password] {
+                        *secret = visible(secret);
+                    }
+                }
+                TransportLayerConfig::HttpTunnel(tunnel) => tunnel.token = visible(&tunnel.token),
+            }
+        }
         if saved.is_some_and(|saved| !connection_configs_pool_equivalent(saved, &config)) {
             config.database_info = None;
         }
         Ok(config)
     }
+
+    /// The connection a draft stands for, which is not saved by this.
+    pub(crate) async fn resolved(self, state: &AppState) -> Result<ConnectionConfig, String> {
+        let settings = editor_settings(state).await?;
+        self.resolved_with(state, &settings).await
+    }
+
+    async fn resolved_with(
+        mut self,
+        state: &AppState,
+        settings: &Map<String, Value>,
+    ) -> Result<ConnectionConfig, String> {
+        self.limit(settings);
+        let saved = state.configs.read().await.get(self.id()).cloned();
+        let config = self.apply(saved.as_ref())?;
+        validate(&config)?;
+        Ok(config)
+    }
+
+    /// Give the draft the global limits it follows, as the draft or the settings have them.
+    fn limit(&mut self, settings: &Map<String, Value>) {
+        for timeout in &TIMEOUTS {
+            if self.follows.iter().flatten().any(|name| name == timeout.name) {
+                let secs = self.globals.get(timeout.name).copied().unwrap_or_else(|| timeout.global(settings));
+                timeout.set(&mut self.config, secs);
+            }
+        }
+    }
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    }
+}
+
+fn is_file(database_type: DatabaseType) -> bool {
+    matches!(database_type, DatabaseType::Sqlite | DatabaseType::DuckDb | DatabaseType::Access)
+}
+
+/// Text without the invisible characters that come along when a credential is copied from
+/// a page, as `credentialSanitizer.ts`.
+fn visible(text: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+    text.chars().filter(|c| !hidden(*c)).collect()
+}
+
+fn distinct(names: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for name in names.iter().map(|name| name.trim()).filter(|name| !name.is_empty()) {
+        if !found.iter().any(|known| known == name) {
+            found.push(name.into());
+        }
+    }
+    found
+}
+
+pub(crate) async fn editor_settings(state: &AppState) -> Result<Map<String, Value>, String> {
+    Ok(state.storage.load_editor_settings().await?.map(object).unwrap_or_default())
 }
 
 /// The configuration the core connects with, and the password it must not keep there
@@ -105,6 +232,31 @@ pub(crate) fn runtime_config(config: &ConnectionConfig) -> (ConnectionConfig, St
     let mut config = config.canonicalized();
     let password = if config.save_password { String::new() } else { std::mem::take(&mut config.password) };
     (config, password)
+}
+
+/// Save connections and put them to use. What is open to one that now goes elsewhere is
+/// closed.
+pub(crate) async fn store(state: &AppState, configs: &[ConnectionConfig]) -> Result<(), String> {
+    let mut changed = Vec::new();
+    let mut current = state.configs.write().await;
+    state.storage.save_connections(configs).await?;
+    for config in configs {
+        let (runtime, password) = runtime_config(config);
+        if let Some(previous) = current.insert(config.id.clone(), runtime.clone()) {
+            if !connection_configs_session_credentials_compatible(&previous, &runtime) {
+                state.session_credentials.clear_connection(&config.id);
+            }
+            if !connection_configs_pool_equivalent(&previous, &runtime) || !password.is_empty() {
+                changed.push(config.id.clone());
+            }
+        }
+        state.session_credentials.set(OWNER, &config.id, &password);
+    }
+    drop(current);
+    for id in changed {
+        state.remove_connection_pools_detached_checked(&id).await?;
+    }
+    Ok(())
 }
 
 impl Session {
@@ -128,52 +280,68 @@ impl Session {
         })
     }
 
-    pub(crate) fn connection_draft(&self, request: ConnectionId) -> Result<ConnectionDraft, String> {
+    pub(crate) fn connection_draft(&self, request: DraftOf) -> Result<SavedDraft, String> {
         self.run(move |state| async move {
-            let config = configured(&state, &request.id).await?;
-            let password = match state.session_credentials.get(OWNER, &config.id) {
-                Some(password) if !config.save_password => password,
-                _ => config.password,
+            let settings = editor_settings(&state).await?;
+            let mut draft = SavedDraft {
+                config: None,
+                follows: TIMEOUTS.iter().map(|timeout| timeout.name).collect(),
+                globals: TIMEOUTS.iter().map(|timeout| (timeout.name, timeout.global(&settings))).collect(),
             };
-            Ok(ConnectionDraft {
-                id: config.id,
-                name: config.name,
-                db_type: config.db_type,
-                driver_label: config.driver_label.unwrap_or_default(),
-                host: config.host,
-                port: config.port,
-                username: config.username,
-                password,
-                save_password: config.save_password,
-                database: config.database.unwrap_or_default(),
-                color: config.color.unwrap_or_default(),
-                note: config.note,
-            })
+            if let Some(id) = request.id {
+                let mut config = configured(&state, &id).await?;
+                if !config.save_password
+                    && let Some(password) = state.session_credentials.get(OWNER, &id)
+                {
+                    config.password = password;
+                }
+                draft.follows = TIMEOUTS
+                    .iter()
+                    .filter(|timeout| timeout.follows(&settings, &id))
+                    .map(|timeout| timeout.name)
+                    .collect();
+                draft.config = Some(config);
+            }
+            Ok(draft)
         })
     }
 
     /// Save a new or an edited connection. It is usable when this returns.
     pub(crate) fn save_connection(&self, draft: ConnectionDraft) -> Result<ConnectionSummary, String> {
         self.run(move |state| async move {
-            let mut configs = state.configs.write().await;
-            let previous = configs.get(&draft.id).cloned();
-            let config = draft.apply(previous.as_ref())?;
-            validate(&config)?;
-            state.storage.save_connections(std::slice::from_ref(&config)).await?;
-            let (runtime, password) = runtime_config(&config);
-            configs.insert(config.id.clone(), runtime.clone());
-            drop(configs);
-
-            if let Some(previous) = previous {
-                if !connection_configs_session_credentials_compatible(&previous, &runtime) {
-                    state.session_credentials.clear_connection(&config.id);
+            let _guard = EDITOR_SETTINGS.lock().await;
+            let mut settings = editor_settings(&state).await?;
+            let before = settings.clone();
+            let id = draft.id().to_string();
+            for timeout in &TIMEOUTS {
+                if let Some(secs) = draft.globals.get(timeout.name) {
+                    timeout.set_global(&mut settings, *secs);
                 }
-                if !connection_configs_pool_equivalent(&previous, &runtime) || !password.is_empty() {
-                    state.remove_connection_pools_detached_checked(&config.id).await?;
+                if let Some(follows) = &draft.follows {
+                    timeout.set_follows(&mut settings, &id, follows.iter().any(|name| name == timeout.name));
                 }
             }
-            state.session_credentials.set(OWNER, &config.id, &password);
-            Ok(ConnectionSummary::from(&runtime))
+            let config = draft.resolved_with(&state, &settings).await?;
+            let mut saving = vec![config];
+            // The other connections that follow a global limit follow its change.
+            for mut other in state.storage.load_connections().await? {
+                let mut follows = false;
+                for timeout in &TIMEOUTS {
+                    let secs = timeout.global(&settings);
+                    if other.id != id && timeout.follows(&settings, &other.id) && *timeout.of(&mut other) != secs {
+                        *timeout.of(&mut other) = secs;
+                        follows = true;
+                    }
+                }
+                if follows {
+                    saving.push(other);
+                }
+            }
+            store(&state, &saving).await?;
+            if settings != before {
+                state.storage.save_editor_settings(&Value::Object(settings)).await?;
+            }
+            Ok(ConnectionSummary::from(&saving[0]))
         })
     }
 
@@ -190,31 +358,68 @@ impl Session {
         self.run(move |state| async move { state.get_or_create_pool(&request.id, None).await.map(|_| ()) })
     }
 
-    /// Connect with a draft under a name of its own, so a test neither uses nor
-    /// disturbs the connection being edited.
+    /// Replace what is open to a connection with a new session.
+    pub(crate) fn reconnect(&self, request: ConnectionId) -> Result<(), String> {
+        self.run(move |state| async move {
+            state.remove_connection_pools_detached_checked(&request.id).await?;
+            state.get_or_create_pool(&request.id, None).await.map(|_| ())
+        })
+    }
+
     pub(crate) fn test_connection(&self, draft: ConnectionDraft) -> Result<ConnectionTestResult, String> {
         self.run(move |state| async move {
-            let saved = state.configs.read().await.get(&draft.id).cloned();
-            let probe = format!("{TEST_PROBE_ID_PREFIX}{}", draft.id);
-            let mut config = draft.apply(saved.as_ref())?;
-            validate(&config)?;
-            config.id = probe.clone();
-            state.configs.write().await.insert(probe.clone(), config.clone());
-            let result = probe_connection(&state, &probe, config.database.as_deref()).await;
-            state.remove_connection_pools(&probe).await;
-            state.reset_connection_transport_for_config(&probe, &config).await;
-            state.configs.write().await.remove(&probe);
-            state.session_credentials.clear_connection(&probe);
-            result
+            let config = draft.resolved(&state).await?;
+            let database = config.database.clone();
+            probe(&state, config, async |state, id| {
+                state.get_or_create_pool(id, database.as_deref()).await?;
+                // What the server says about itself is an extra: a test has passed without it.
+                let info = state.connection_database_info(id, database.as_deref()).await.unwrap_or_default();
+                Ok(ConnectionTestResult::success("Connection successful").with_database_info(info))
+            })
+            .await
+        })
+    }
+
+    /// The databases a draft reaches, to choose from.
+    pub(crate) fn draft_databases(&self, draft: ConnectionDraft) -> Result<Vec<DatabaseChoice>, String> {
+        self.run(move |state| async move {
+            let mut config = draft.resolved(&state).await?;
+            config.visible_databases = None;
+            config.visible_database_patterns = None;
+            config.show_system_schemas = false;
+            let hidden = config.clone();
+            let databases = probe(&state, config, async |state, id| {
+                state.get_or_create_pool(id, None).await?;
+                dbx_core::schema::list_databases_core(state, id).await
+            })
+            .await?;
+            Ok(databases
+                .into_iter()
+                .map(|database| DatabaseChoice {
+                    system: !crate::tree::shows_database(&hidden, &database.name),
+                    name: database.name,
+                })
+                .collect())
         })
     }
 }
 
-async fn probe_connection(state: &AppState, id: &str, database: Option<&str>) -> Result<ConnectionTestResult, String> {
-    state.get_or_create_pool(id, database).await?;
-    // What the server says about itself is an extra: a test has passed without it.
-    let info = state.connection_database_info(id, database).await.unwrap_or_default();
-    Ok(ConnectionTestResult::success("Connection successful").with_database_info(info))
+/// Connect with a configuration under a name of its own, so that this neither uses nor
+/// disturbs a connection of the user.
+async fn probe<T>(
+    state: &Arc<AppState>,
+    mut config: ConnectionConfig,
+    work: impl AsyncFnOnce(&Arc<AppState>, &str) -> Result<T, String>,
+) -> Result<T, String> {
+    let id = format!("{TEST_PROBE_ID_PREFIX}{}", Uuid::new_v4());
+    config.id = id.clone();
+    state.configs.write().await.insert(id.clone(), config.clone());
+    let result = work(state, &id).await;
+    state.remove_connection_pools(&id).await;
+    state.reset_connection_transport_for_config(&id, &config).await;
+    state.configs.write().await.remove(&id);
+    state.session_credentials.clear_connection(&id);
+    result
 }
 
 fn validate(config: &ConnectionConfig) -> Result<(), String> {
@@ -235,34 +440,42 @@ fn validate(config: &ConnectionConfig) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn draft(id: &str) -> ConnectionDraft {
-        ConnectionDraft {
-            id: id.into(),
-            name: " Orders ".into(),
-            db_type: DatabaseType::Postgres,
-            driver_label: "PostgreSQL".into(),
-            host: " db.example.test ".into(),
-            port: 5433,
-            username: "reader".into(),
-            password: " secret ".into(),
-            save_password: true,
-            database: "  ".into(),
-            color: "#22c55e".into(),
-            note: String::new(),
-        }
+    fn draft(fields: Value) -> ConnectionDraft {
+        let mut config = json!({
+            "id": "a", "name": " Orders ", "db_type": "postgres", "driver_profile": "postgres",
+            "host": " db.example.test ", "port": 5433, "username": "reader", "password": " secret ", "database": "  ",
+        });
+        config.as_object_mut().unwrap().extend(object(fields));
+        serde_json::from_value(json!({ "config": config })).unwrap()
+    }
+
+    fn open(name: &str) -> (Session, std::path::PathBuf) {
+        let state_dir = std::env::temp_dir().join(format!("dbx-viva-{name}-{}", std::process::id()));
+        (reopen(&state_dir), state_dir)
+    }
+
+    fn reopen(state_dir: &std::path::Path) -> Session {
+        Session::open(serde_json::from_value(json!({"stateDir": state_dir, "connections": []})).unwrap()).unwrap()
     }
 
     #[test]
     fn a_new_connection_takes_the_draft_without_stray_spaces() {
-        let config = draft("a").apply(None).unwrap();
+        let config = draft(json!({})).apply(None).unwrap();
         assert_eq!((config.name.as_str(), config.host.as_str(), config.port), ("Orders", "db.example.test", 5433));
         assert_eq!(config.password, " secret ");
         assert_eq!(config.database, None);
-        assert_eq!(config.driver_profile.as_deref(), Some("postgres"));
+        assert!(config.save_password);
     }
 
     #[test]
-    fn an_edit_keeps_what_the_dialog_does_not_show() {
+    fn a_pasted_credential_loses_its_invisible_characters() {
+        let config =
+            draft(json!({"username": "\u{feff}reader", "password": "se\u{200b}cret\u{a0}"})).apply(None).unwrap();
+        assert_eq!((config.username.as_str(), config.password.as_str()), ("reader", "secret\u{a0}"));
+    }
+
+    #[test]
+    fn an_edit_keeps_what_the_form_does_not_have() {
         let saved: ConnectionConfig = serde_json::from_value(json!({
             "id": "a", "name": "Old", "db_type": "postgres", "host": "old", "port": 5432, "username": "u",
             "password": "p", "database": "orders", "ssl": true, "ca_cert_path": "/ca.pem", "read_only": true,
@@ -272,47 +485,65 @@ mod tests {
         }))
         .unwrap();
         let mut expected = saved.clone();
-        let edited = draft("a").apply(Some(&saved)).unwrap();
+        let edited = draft(json!({"driver_profile": null, "read_only": false, "visible_databases": null}));
         expected.name = "Orders".into();
         expected.host = "db.example.test".into();
         expected.port = 5433;
         expected.username = "reader".into();
         expected.password = " secret ".into();
         expected.database = None;
-        expected.color = Some("#22c55e".into());
-        assert_eq!(edited, expected);
+        expected.read_only = false;
+        expected.visible_databases = None;
+        assert_eq!(edited.apply(Some(&saved)).unwrap(), expected);
     }
 
     #[test]
     fn a_password_that_is_not_saved_stays_out_of_the_runtime_config() {
-        let mut draft = draft("a");
-        draft.save_password = false;
-        let (config, password) = runtime_config(&draft.apply(None).unwrap());
+        let config = draft(json!({"save_password": false})).apply(None).unwrap();
+        let (config, password) = runtime_config(&config);
         assert_eq!((config.password.as_str(), password.as_str()), ("", " secret "));
     }
+
     #[test]
     fn a_saved_connection_is_usable_at_once_and_in_the_next_run() {
-        let state_dir = std::env::temp_dir().join(format!("dbx-viva-connections-{}", std::process::id()));
-        let open = || {
-            let options = json!({"stateDir": &state_dir, "connections": []});
-            Session::open(serde_json::from_value(options).unwrap()).unwrap()
-        };
-        let session = open();
+        let (session, state_dir) = open("connections");
         let password = "tortoise-lamp-9";
-        session.save_connection(ConnectionDraft { password: password.into(), ..draft("a") }).unwrap();
+        session.save_connection(draft(json!({ "password": password }))).unwrap();
         assert_eq!(session.database_type("a"), Ok(DatabaseType::Postgres));
         session.close();
 
-        let session = open();
+        let session = reopen(&state_dir);
         assert_eq!(session.saved_connections().unwrap().len(), 1);
-        assert_eq!(session.connection_draft(ConnectionId { id: "a".into() }).unwrap().password, password);
+        let draft = session.connection_draft(DraftOf { id: Some("a".into()) }).unwrap();
+        assert_eq!(draft.config.unwrap().password, password);
         let stored = std::fs::read(state_dir.join("dbx.db")).unwrap();
         let clear = stored.windows(password.len()).any(|bytes| bytes == password.as_bytes());
         assert!(!clear, "the password is stored in the clear");
         session.delete_connection(ConnectionId { id: "a".into() }).unwrap();
         assert!(session.database_type("a").is_err());
         session.close();
-        assert!(open().saved_connections().unwrap().is_empty());
+        assert!(reopen(&state_dir).saved_connections().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(state_dir);
+    }
+
+    #[test]
+    fn connections_follow_a_change_of_the_global_limit() {
+        let (session, state_dir) = open("limits");
+        let save = |id: &str, follows: Value, globals: Value| {
+            let config = draft(json!({"id": id, "query_timeout_secs": 5})).config;
+            let draft = json!({"config": config, "follows": follows, "globals": globals});
+            session.save_connection(serde_json::from_value(draft).unwrap()).unwrap();
+        };
+        let limit = |id: &str| {
+            let draft = session.connection_draft(DraftOf { id: Some(id.into()) }).unwrap();
+            (draft.config.unwrap().query_timeout_secs, draft.follows.contains(&"query"))
+        };
+        save("follower", json!(["query"]), json!({}));
+        save("own", json!([]), json!({}));
+        assert_eq!((limit("follower"), limit("own")), ((60, true), (5, false)));
+        save("third", json!(["query"]), json!({"query": 90}));
+        assert_eq!((limit("follower"), limit("own"), limit("third")), ((90, true), (5, false), (90, true)));
+        session.close();
         let _ = std::fs::remove_dir_all(state_dir);
     }
 }

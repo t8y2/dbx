@@ -1,8 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -11,50 +12,121 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-// connectionDialog adds and edits connections of the types this client knows.
+// connectionDialog adds and edits connections. Its parts are in connection_basic.go,
+// connection_tls.go, connection_tunnel.go and connection_advanced.go, one for each tab.
 type connectionDialog struct {
 	open    bool
 	editing bool // a saved connection, whose type is given
 	picking bool // the type of a new one is being chosen
+	picker  kindPicker
+	tab     connectionTab
 	kind    *connectionKind
-	draft   connectionDraft
-	port    string
-	reveal  bool // the password is shown
+	config  connectionConfig
+	limits  timeLimits
+	fieldStates
 
-	task    int // tells the reply of the last test or save from one it replaced
-	testing bool
-	saving  bool
-	passed  string // what the last test said
-	failure string // the last error
-	explain bool   // the error is shown in full
+	url      string // pasted, to fill in the connection from
+	applied  string // the last one that was
+	custom   ui.ColorPickerState
+	layer    string // the ID of the one being edited
+	agent    agentKeys
+	profiles []transportLayer
+	drag     ui.DragState
+	protects bool // production safeguards are on, also while no database is chosen
+
+	parameters parameterEditor
+	databases  databasePicker
+
+	task      int // tells the reply of the last test or save from one it replaced
+	busy      dialogWork
+	group     string // that a new connection goes in
+	showNotes bool   // of all connections, in the sidebar
+	tested    []byte // the connection that its information is about
+	outcome   string // what the last work said
+	failed    bool
+	outcomes  []byte // the connection it was said about
+	explain   bool   // the error is shown in full
+	showsInfo bool   // the information about the server is shown in full
 
 	deleting *connection // asked about
 }
 
+type connectionTab string
+
+const (
+	basicTab    connectionTab = "Connection"
+	tlsTab      connectionTab = "TLS/SSL"
+	tunnelTab   connectionTab = "Tunnel / Proxy"
+	advancedTab connectionTab = "Advanced"
+)
+
+type dialogWork uint8
+
+const (
+	noWork dialogWork = iota
+	testWork
+	tunnelWork
+	databaseWork
+	saveWork
+)
+
 // newConnection opens the dialog on the choice of a type.
 func (w *workspace) newConnection() {
-	w.dialog = connectionDialog{open: true, picking: true, task: w.dialog.task + 1}
-	w.dialog.choose(&connectionKinds[0])
+	d := &w.dialog
+	*d = connectionDialog{open: true, picking: true, task: d.task + 1, profiles: d.profiles}
+	d.begin(&connectionKinds[0], newConfig(&connectionKinds[0]))
+	d.picker.begin()
+	d.group = w.sidebar.selectedGroup()
+	w.fillDialog("")
 }
 
 // editConnection opens the dialog on a saved connection.
-func (w *workspace) editConnection(id string) {
-	task := w.dialog.task + 1
+func (w *workspace) editConnection(id string) { w.fillDialog(id) }
+
+// fillDialog reads what the dialog needs of the core: the connection to edit, or for a
+// new one the time limits it starts with.
+func (w *workspace) fillDialog(id string) {
+	task := w.dialog.task
 	w.background.run(func() func() {
 		draft, err := w.core.connectionDraft(id)
+		var config connectionConfig
+		if err == nil && id != "" {
+			config, err = decodeConfig(draft.Config)
+		}
+		profiles, profileErr := w.core.tunnelProfiles()
 		return func() {
+			d := &w.dialog
 			if err != nil {
 				w.report(err)
 				return
 			}
-			kind := kindOf(draft.DatabaseType)
-			if kind == nil {
-				w.toaster.Show("This client cannot edit "+draft.DatabaseType+" connections", "", ui.ToastWarning)
+			if id != "" {
+				kind := kindOf(config.DatabaseType, config.DriverProfile)
+				if kind == nil {
+					w.toaster.Show("This client cannot edit "+firstText(config.DriverLabel, config.DatabaseType)+" connections", "", ui.ToastWarning)
+					return
+				}
+				*d = connectionDialog{open: true, editing: true, task: task + 1}
+				d.begin(kind, config)
+			} else if d.task != task {
 				return
 			}
-			w.dialog = connectionDialog{open: true, editing: true, kind: kind, draft: draft, port: strconv.Itoa(draft.Port), task: task}
+			d.limits.load(&d.config, draft)
+			w.report(profileErr)
+			d.profiles = profiles
 		}
 	})
+	w.loadSSHHosts()
+}
+
+func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
+	d.kind, d.config, d.tab = kind, config, basicTab
+	d.fieldStates = newFieldStates()
+	d.tested, d.showNotes = config.tested(), prefs.ConnectionNotes
+	d.protects = config.Production || len(config.ProductionDatabases) > 0
+	if len(config.Layers) > 0 {
+		d.layer = config.Layers[0].ID
+	}
 }
 
 // deleteConnection asks before it deletes a connection and closes its tabs.
@@ -67,91 +139,116 @@ func (w *workspace) deleteConnection(id string) {
 
 func (d *connectionDialog) choose(kind *connectionKind) {
 	if d.kind != kind {
-		d.kind, d.draft = kind, newDraft(kind)
-		d.port = strconv.Itoa(kind.port)
-		d.forgetTest()
+		d.kind = kind
+		d.config.become(kind)
+		d.forget()
 	}
 }
 
-func (d *connectionDialog) forgetTest() {
+// forget drops what the last work said, and its reply when it is still under way.
+func (d *connectionDialog) forget() {
 	d.task++
-	d.testing, d.passed, d.failure = false, "", ""
+	d.busy, d.outcome, d.failed = noWork, "", false
 }
 
-// entered is the draft with the port as a number.
-func (d *connectionDialog) entered() (connectionDraft, error) {
-	draft := d.draft
-	if !d.kind.isFile() {
-		port, err := strconv.ParseUint(strings.TrimSpace(d.port), 10, 16)
-		if err != nil {
-			return draft, fmt.Errorf("the port must be a number from 0 to 65535")
-		}
-		draft.Port = int(port)
+// said shows what work with the connection as it is now came to.
+func (d *connectionDialog) said(text string, failed bool) {
+	d.outcome, d.failed, d.explain = text, failed, failed
+	d.outcomes, _ = json.Marshal(d.config)
+}
+
+// outdated reports whether the connection has changed since the last outcome.
+func (d *connectionDialog) outdated() bool {
+	now, _ := json.Marshal(d.config)
+	return !bytes.Equal(now, d.outcomes)
+}
+
+// ready is the connection as it is entered, checked and complete.
+func (d *connectionDialog) ready() (connectionDraft, error) {
+	if err := d.takeURL(); err != nil {
+		return connectionDraft{}, err
 	}
-	return draft.named(), nil
+	config := d.config
+	config.Info = d.verified()
+	config.Layers = append([]transportLayer{}, d.config.Layers...)
+	config.ProductionDatabases = append([]string{}, d.config.ProductionDatabases...)
+	if err := config.complete(); err != nil {
+		return connectionDraft{}, err
+	}
+	return d.limits.draft(&config)
 }
 
-func (d *connectionDialog) fail(err error) {
-	d.failure, d.explain = err.Error(), true
-}
-
-// attempt runs work with the draft and hands its result to done, unless the dialog has
-// gone on to something else by then.
-func (w *workspace) attempt(work func(connectionDraft) func()) {
+// attempt runs work with the connection and hands its result to done, unless the dialog
+// has gone on to something else by then.
+func (w *workspace) attempt(kind dialogWork, work func(connectionDraft) (apply func(), err error)) {
 	d := &w.dialog
-	draft, err := d.entered()
+	draft, err := d.ready()
 	if err != nil {
-		d.fail(err)
+		d.said(err.Error(), true)
 		return
 	}
-	d.forgetTest()
+	d.forget()
+	d.busy = kind
 	task := d.task
 	w.background.run(func() func() {
-		apply := work(draft)
+		apply, err := work(draft)
 		return func() {
-			if d.task == task {
-				apply()
+			if d.task != task {
+				return
 			}
+			d.busy = noWork
+			if err != nil {
+				d.said(d.config.failure(err.Error(), d.profiles), true)
+				if kind == testWork && passwordExpired(d.config.DatabaseType, err.Error()) {
+					d.explain = false // the question says it too, and what to do
+					w.renewDraftPassword(draft)
+				}
+				return
+			}
+			apply()
 		}
 	})
 }
 
 func (w *workspace) testConnection() {
-	d := &w.dialog
-	w.attempt(func(draft connectionDraft) func() {
-		message, err := w.core.testConnection(draft)
-		return func() {
-			d.testing = false
-			if err != nil {
-				d.fail(err)
-				return
-			}
-			d.passed = message
+	w.attempt(testWork, func(draft connectionDraft) (func(), error) {
+		message, info, err := w.core.testConnection(draft)
+		if info == nil {
+			info = &databaseInfo{Product: draft.Config.DriverLabel, Database: draft.Config.Database}
 		}
+		return func() {
+			w.dialog.config.Info, w.dialog.tested = info, w.dialog.config.tested()
+			w.dialog.said(message, false)
+		}, err
 	})
-	d.testing = d.failure == ""
+}
+
+func (w *workspace) testTunnel() {
+	w.attempt(tunnelWork, func(draft connectionDraft) (func(), error) {
+		message, err := w.core.testTunnel(draft)
+		return func() { w.dialog.said(message, false) }, err
+	})
 }
 
 func (w *workspace) saveConnection() {
-	d := &w.dialog
-	connect := !d.editing
-	w.attempt(func(draft connectionDraft) func() {
+	connect := !w.dialog.editing
+	w.attempt(saveWork, func(draft connectionDraft) (func(), error) {
 		saved, err := w.core.saveConnection(draft)
 		return func() {
-			d.saving = false
-			if err != nil {
-				d.fail(err)
-				return
-			}
 			w.putConnection(saved)
-			w.dialog = connectionDialog{task: d.task + 1}
+			w.showNotes(w.dialog.showNotes)
+			if connect && w.dialog.group != "" {
+				w.sidebar.putInGroup(saved.ID, w.dialog.group)
+			}
+			w.closeDialog()
 			if connect {
 				w.connect(saved.ID)
 			}
-		}
+		}, err
 	})
-	d.saving = d.failure == ""
 }
+
+func (w *workspace) closeDialog() { w.dialog = connectionDialog{task: w.dialog.task + 1} }
 
 func (w *workspace) declareConnectionDialog() {
 	d := &w.dialog
@@ -162,74 +259,39 @@ func (w *workspace) declareConnectionDialog() {
 		return
 	}
 	ui.Key("connection dialog")
-	dismissed, closed := false, false
-	if d.picking {
-		dismissed, closed = d.declarePicker()
-	} else {
-		dismissed, closed = w.declareConnectionForm()
-	}
 	switch {
-	case closed, dismissed && (d.picking || d.editing):
-		w.dialog = connectionDialog{task: d.task + 1}
-	case dismissed:
-		d.picking = true
-		d.forgetTest()
-	}
-}
-
-func (d *connectionDialog) declarePicker() (dismissed, closed bool) {
-	return dialog{title: "New Connection", width: 428}.declare(func() {
-		ui.Row().Gap(8).Children(func() {
-			for i := range connectionKinds {
-				d.declareKind(&connectionKinds[i])
-			}
-		})
-	}, func() {
-		brandImage(d.kind.databaseType, 16)
-		ui.Text("Selected: " + d.kind.label).FontSize(14).Color(mutedInk)
-		ui.Spacer()
-		next := textButton("Next", primaryButton, nil)
-		next.Children(func() { ui.Icon(lucide.ChevronRight).Size(16, 16).Color(onPrimary) })
-		if next.Clicked() {
-			d.picking = false
+	case d.parameters.open:
+		d.parameters.declare(d)
+	case d.picking:
+		if dismissed, closed := d.declarePicker(); dismissed || closed {
+			w.closeDialog()
 		}
-	})
-}
-
-func (d *connectionDialog) declareKind(kind *connectionKind) {
-	ui.Key(kind.databaseType)
-	card := ui.ButtonBase(kind.label).Size(126, 106).Shrink(0).Column().Gap(12).Radius(6).Background(raised).Border(1, hairline).
-		Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-	if d.kind == kind {
-		card.Background(primaryInk.WithAlpha(0.1)).Border(1, primaryInk)
-	}
-	card.Children(func() {
-		ui.Stack().Size(40, 40).Radius(6).Background(muted.WithAlpha(muted.Alpha * 0.6)).Items(ui.Center).Justify(ui.Center).
-			Children(func() { brandImage(kind.databaseType, 24) })
-		ui.Text(kind.label).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
-	})
-	if card.Clicked() {
-		again := card.DoubleClicked()
-		d.choose(kind)
-		if again {
-			d.picking = false
+	default:
+		dismissed, closed := w.declareConnectionForm()
+		switch {
+		case closed, dismissed && d.editing:
+			w.closeDialog()
+		case dismissed:
+			d.pickAgain()
 		}
 	}
 }
 
-// The colors a connection can have, by the names and values the web client stores, and
-// how it shows them.
-var connectionColors = []struct {
-	name, value string
-	shown       gfx.Color
-}{
-	{"No color", "", gfx.Color{}},
-	{"Green", "#22c55e", gfx.RGB(0, 201, 80)},
-	{"Yellow", "#eab308", gfx.RGB(240, 177, 0)},
-	{"Orange", "#f97316", gfx.RGB(255, 105, 0)},
-	{"Red", "#ef4444", gfx.RGB(251, 44, 54)},
-	{"Blue", "#3b82f6", gfx.RGB(43, 127, 255)},
-	{"Purple", "#a855f7", gfx.RGB(173, 70, 255)},
+func (d *connectionDialog) pickAgain() {
+	d.picking = true
+	d.picker.show(d.kind)
+	d.forget()
+}
+
+func (d *connectionDialog) tabs() []connectionTab {
+	tabs := []connectionTab{basicTab}
+	if d.kind.hasTLS() {
+		tabs = append(tabs, tlsTab)
+	}
+	if d.kind.hasTunnels() {
+		tabs = append(tabs, tunnelTab)
+	}
+	return append(tabs, advancedTab)
 }
 
 func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
@@ -238,182 +300,122 @@ func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
 	if d.editing {
 		title = "Edit Connection"
 	}
-	return dialog{title: title, width: 660}.declare(func() {
-		before := d.draft
-		beforePort := d.port
-		ui.Column().FillWidth().PadY(8).Gap(16).Children(func() { d.declareFields() })
-		if d.draft != before || d.port != beforePort {
-			d.forgetTest()
-		}
+	if d.outcome != "" && d.outdated() {
+		d.forget()
+	}
+	return dialog{title: title, width: 660, height: 800}.declare(func() {
+		d.declareTabs()
+		ui.Key(string(d.tab))
+		ui.Scroll().FillWidth().Basis(0).Grow(1).MarginRight(-17).Children(func() {
+			ui.Column().FillWidth().PadSides(24, 48, 24, 0).Gap(16).Children(func() {
+				switch d.tab {
+				case basicTab:
+					w.declareBasics()
+				case tlsTab:
+					d.declareTLS()
+				case tunnelTab:
+					w.declareTunnels()
+				case advancedTab:
+					w.declareAdvanced()
+				}
+			})
+		})
 		if d.explain {
 			d.declareFailure()
 		}
-	}, func() {
-		if !d.editing && textButton("Previous", outlineButton, &lucide.ArrowLeft).Clicked() {
-			d.picking = true
-			d.forgetTest()
-		}
-		result, tint := d.passed, success
-		if d.failure != "" {
-			result, tint = d.failure, danger
-		}
-		ui.Row().Basis(0).Grow(1).Children(func() {
-			ui.Text(result).FontSize(12).Color(tint).Ellipsis()
-		})
-		label := "Test"
-		if d.testing {
-			label = "Testing..."
-		}
-		incomplete := strings.TrimSpace(d.draft.Host) == ""
-		if enabled(textButton(label, outlineButton, nil), !d.testing && !d.saving && !incomplete).Clicked() {
-			w.testConnection()
-		}
-		label = "Save & Connect"
-		if d.editing {
-			label = "Save"
-		}
-		if d.saving {
-			label = "Loading..."
-		}
-		if enabled(textButton(label, primaryButton, nil), !d.saving && !incomplete).Clicked() {
-			w.saveConnection()
-		}
-	})
+		d.databases.declare(d)
+	}, w.declareConnectionButtons)
 }
 
-// formRow is a label with what it names in the other three quarters of the row.
-func formRow(label string, content func()) {
-	ui.Row().FillWidth().Gap(16).Items(ui.Center).Children(func() {
-		ui.Wrap(label).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Width(103.5).Shrink(0)
-		ui.Column().Basis(0).Grow(1).Children(content)
-	})
-}
-
-func (d *connectionDialog) declareFields() {
-	draft, kind := &d.draft, d.kind
-	formRow("Name", func() {
-		ui.TextField(&draft.Name, "Name", "Connection name, auto-generated if empty").FillWidth().AutoFocus()
-	})
-	formRow("Type", func() {
-		row := ui.Row()
-		if !d.editing {
-			row = ui.ButtonBase("Type").Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
-		}
-		row.FillWidth().Height(38).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).
-			Children(func() {
-				brandImage(kind.databaseType, 16)
-				ui.Text(kind.label).FontSize(14).Color(ink)
-				ui.Spacer()
-				if !d.editing {
-					ui.Icon(lucide.Pencil).Size(12, 12).Color(mutedInk)
+func (d *connectionDialog) declareTabs() {
+	ui.Row().FillWidth().Shrink(0).Height(40).Children(func() {
+		ui.Row().Height(32).Pad(3).Radius(6).Background(muted).Items(ui.Center).Children(func() {
+			for _, tab := range d.tabs() {
+				ui.Key(string(tab))
+				tint := ink.WithAlpha(0.6 * ink.Alpha)
+				button := ui.TabBase(&d.tab, tab, string(tab)).Height(26).PadX(7).Items(ui.Center).Radius(4).Focus(focusLook())
+				if d.tab == tab {
+					tint = ink
+					button.Background(paper).Shadow(gfx.ShadowSM)
+				} else if button.State().Hovered {
+					tint = ink
 				}
-			})
-		if !d.editing && row.Clicked() {
-			d.picking = true
-			d.forgetTest()
-		}
-	})
-	formRow("Color", func() { d.declareColors() })
-	if kind.isFile() {
-		formRow("File Path", func() {
-			ui.TextField(&draft.Host, "File Path", "/path/to/database.db or :memory:").FillWidth()
-			ui.Text("Use :memory: to create an in-memory SQLite or DuckDB database.").FontSize(12).Color(mutedInk).MarginTop(6)
-		})
-	} else {
-		formRow("Host", func() {
-			ui.Row().FillWidth().Gap(16).Children(func() {
-				ui.TextField(&draft.Host, "Host", "").Basis(0).Grow(2.11)
-				ui.TextField(&d.port, "Port", "").Basis(0).Grow(1)
-			})
-		})
-		formRow("User", func() { ui.TextField(&draft.Username, "User", "").FillWidth() })
-	}
-	label, placeholder := "Password", ""
-	if kind.isFile() {
-		label, placeholder = "SQLite Encryption Key", "Leave empty for unencrypted SQLite"
-	}
-	formRow(label, func() {
-		field := ui.TextField(&draft.Password, label, placeholder).FillWidth()
-		if d.reveal {
-			field.Action(lucide.EyeOff, "Hide password")
-		} else {
-			field.Secure().Action(lucide.Eye, "Show password")
-		}
-		if field.ActionClicked() {
-			d.reveal = !d.reveal
-		}
-	})
-	formRow("", func() {
-		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			save := ui.Checkbox(&draft.SavePassword, "Save password").Size(16, 16)
-			ui.Text("Save password").FontSize(14).Color(ink).LabelFor(save.N().ID)
-			hint := "The password is saved, so you won't need to enter it again."
-			if !draft.SavePassword {
-				hint = "The password is kept only for this session and cleared when you quit the app."
+				button.Children(func() { ui.Text(string(tab)).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
 			}
-			ui.Row().Hit(ui.ID(), "About saving the password").Tooltip(hint).Children(func() {
-				ui.Icon(lucide.CircleQuestionMark).Size(14, 14).Color(mutedInk)
-			})
 		})
 	})
-	if !kind.isFile() {
-		placeholder = "Optional"
-		if kind.defaultDatabase != "" {
-			placeholder = "Optional, defaults to " + kind.defaultDatabase
-		}
-		formRow("Database", func() { ui.TextField(&draft.Database, "Database", placeholder).FillWidth() })
-	}
-	formRow("Notes", func() {
-		ui.TextField(&draft.Note, "Notes", "Do not store passwords in plaintext in notes").FillWidth()
-	})
+	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 }
 
-func (d *connectionDialog) declareColors() {
-	ui.Row().Gap(6).Children(func() {
-		known := false
-		swatch := func(name, value string, shown gfx.Color) {
-			ui.Key(name)
-			button := ui.ButtonBase(name).Size(24, 24).Radius(12).Background(shown).Border(1, hairline).Tooltip(name).Focus(focusLook())
-			if strings.EqualFold(d.draft.Color, value) {
-				known = true
-				button.DrawOver(func(c *ui.DrawContext) {
-					r := c.Rect
-					c.Canvas.RoundedBorder(gfx.Rect{X: r.X - 4, Y: r.Y - 4, Width: r.Width + 8, Height: r.Height + 8}, 16, 2, ring, gfx.Color{})
-				})
-			}
-			if button.Clicked() {
-				d.draft.Color = value
-			}
+func (w *workspace) declareConnectionButtons() {
+	d := &w.dialog
+	if !d.editing && enabled(textButton("Previous", outlineButton, &lucide.ArrowLeft), d.busy != saveWork).Clicked() {
+		d.pickAgain()
+	}
+	ui.Row().Basis(0).Grow(1).MinWidth(0).Gap(8).Items(ui.Center).Children(func() {
+		if d.outcome == "" {
+			return
 		}
-		for _, color := range connectionColors {
-			swatch(color.name, color.value, color.shown)
+		tint := success
+		if d.failed {
+			tint = danger
 		}
-		// A color picked in another client stays until one of these replaces it.
-		if own, ok := parseColor(d.draft.Color); ok && !known {
-			swatch("Custom color", d.draft.Color, own)
+		text, _, _ := strings.Cut(d.outcome, "\n")
+		ui.Text(text).FontSize(12).Color(tint).Ellipsis()
+		if d.failed && glyphButton("Copy test result", 20, lucide.Copy, 12).Clicked() {
+			w.copyText(d.outcome)
 		}
 	})
+	complete := strings.TrimSpace(d.config.Host) != "" || strings.TrimSpace(d.url) != ""
+	idle := d.busy == noWork
+	if d.kind.choosesDatabases() {
+		button := textButton(d.config.visibleSummary(d.databases.names), outlineButton, &lucide.ListFilter)
+		if enabled(button, idle && complete).Clicked() {
+			w.pickVisibleDatabases()
+		}
+	}
+	label := "Test"
+	if d.busy == testWork {
+		label = "Testing..."
+	}
+	if enabled(textButton(label, outlineButton, nil), idle).Clicked() {
+		w.testConnection()
+	}
+	label = "Save & Connect"
+	if d.editing {
+		label = "Save"
+	}
+	if d.busy == saveWork {
+		label = "Loading..."
+	}
+	if enabled(textButton(label, primaryButton, nil), d.busy != saveWork && d.busy != tunnelWork && complete).Clicked() {
+		w.saveConnection()
+	}
 }
 
 func (d *connectionDialog) declareFailure() {
 	ui.Key("connection failure")
-	done := false
-	dismissed, closed := dialog{title: "Connection failed", width: 680}.declare(func() {
+	if declareErrorText("Connection failed", d.outcome) {
+		d.explain = false
+	}
+}
+
+// declareErrorText shows an error in full. It reports when the user has seen it.
+func declareErrorText(title, text string) (done bool) {
+	dismissed, closed := dialog{title: title, width: 680}.declare(func() {
 		ui.Text("Full error message").FontSize(14).Color(mutedInk)
 		ui.Scroll().FillWidth().MaxHeight(288).MarginTop(8).Pad(12).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.3)).
 			Children(func() {
-				ui.Wrap(d.failure).FontSize(12).LineHeight(20).Mono().Color(danger).FillWidth()
+				ui.Wrap(text).FontSize(12).LineHeight(20).Mono().Color(danger).FillWidth()
 			})
 	}, func() {
 		ui.Spacer()
 		if textButton("Copy error", outlineButton, &lucide.Copy).Clicked() {
-			_ = ui.SetClipboardText(d.failure)
+			_ = ui.SetClipboardText(text)
 		}
 		done = textButton("Close", primaryButton, nil).Clicked()
 	})
-	if done || dismissed || closed {
-		d.explain = false
-	}
+	return done || dismissed || closed
 }
 
 func (w *workspace) declareDeleteQuestion() {
@@ -446,15 +448,4 @@ func (w *workspace) declareDeleteQuestion() {
 			w.forgetConnection(asked.ID)
 		}
 	})
-}
-
-// connectionMenu adds what the connection dialog does to the menu of a connection.
-func (w *workspace) connectionMenu(menu *ui.MenuItems, id string) {
-	if menu.Item("Edit Connection").Icon(lucide.Pencil).Clicked() {
-		w.editConnection(id)
-	}
-	menu.Separator()
-	if menu.Item("Delete Connection").Icon(lucide.Trash2).Destructive().Clicked() {
-		w.deleteConnection(id)
-	}
 }

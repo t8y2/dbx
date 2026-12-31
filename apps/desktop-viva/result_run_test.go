@@ -64,6 +64,7 @@ func TestAResultKeepsTheDatabaseItCameFrom(t *testing.T) {
 	}}
 	w := testWorkspace()
 	w.core = core.session(t)
+	w.open = []string{"a"}
 	shop := target{ConnectionID: "a", Database: "shop", Schema: "public"}
 	tab := w.openQuery("", shop, "select * from people")
 	tab.execute("select * from people")
@@ -106,6 +107,7 @@ func TestRefreshRunsTheWholeScriptAgain(t *testing.T) {
 	}}
 	w := testWorkspace()
 	w.core = core.session(t)
+	w.open = []string{"a"}
 	shop := target{ConnectionID: "a", Database: "shop"}
 	tab := w.openQuery("", shop, "")
 	tab.execute("select * from people; select * from people")

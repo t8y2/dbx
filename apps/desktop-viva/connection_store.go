@@ -2,88 +2,23 @@ package main
 
 import (
 	"cmp"
-	"math/rand/v2"
+	"encoding/json"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-// connectionKind is a type of database the connection dialog offers, with what the web
-// client fills in for it.
-type connectionKind struct {
-	databaseType, label string
-	port                int
-	user                string
-	defaultDatabase     string // what the server uses without one, when that is a name
-}
-
-var connectionKinds = []connectionKind{
-	{databaseType: "mysql", label: "MySQL", port: 3306, user: "root"},
-	{databaseType: "postgres", label: "PostgreSQL", port: 5432, user: "postgres", defaultDatabase: "postgres"},
-	{databaseType: "sqlite", label: "SQLite"},
-}
-
-func kindOf(databaseType string) *connectionKind {
-	for i := range connectionKinds {
-		if connectionKinds[i].databaseType == databaseType {
-			return &connectionKinds[i]
-		}
-	}
-	return nil
-}
-
-func (k *connectionKind) isFile() bool { return k.databaseType == "sqlite" }
-
-// connectionDraft is a connection as the dialog edits it. Rust puts it over the saved
-// one, which keeps everything that is not here. It holds the password: do not log it.
+// connectionDraft is what the core gets of a connection that is edited.
 type connectionDraft struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	DatabaseType string `json:"dbType"`
-	DriverLabel  string `json:"driverLabel"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	SavePassword bool   `json:"savePassword"`
-	Database     string `json:"database"`
-	Color        string `json:"color"`
-	Note         string `json:"note"`
+	Config  connectionConfig `json:"config"`
+	Follows []string         `json:"follows"` // the time limits that follow the global ones
+	Globals map[string]int   `json:"globals"` // those that changed
 }
 
-func newDraft(kind *connectionKind) connectionDraft {
-	draft := connectionDraft{
-		ID: randomID(), DatabaseType: kind.databaseType, DriverLabel: kind.label,
-		Port: kind.port, Username: kind.user, SavePassword: true,
-	}
-	if !kind.isFile() {
-		draft.Host = "127.0.0.1"
-	}
-	return draft
-}
-
-// named is the draft with the name the web client makes up when none was given.
-func (d connectionDraft) named() connectionDraft {
-	if strings.TrimSpace(d.Name) == "" {
-		d.Name = d.DriverLabel + "_" + strconv.FormatInt(36*36*36+rand.Int64N(35*36*36*36), 36)
-	}
-	return d
-}
-
-// randomID is a version 4 UUID, as the other clients name connections. It is a name and
-// not a secret.
-func randomID() string {
-	const hex = "0123456789abcdef"
-	id := []byte("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx")
-	for i, c := range id {
-		switch c {
-		case 'x':
-			id[i] = hex[rand.IntN(16)]
-		case 'y':
-			id[i] = hex[8+rand.IntN(4)]
-		}
-	}
-	return string(id)
+// savedDraft is what it has of a connection to edit.
+type savedDraft struct {
+	Config  json.RawMessage `json:"config"`
+	Follows []string        `json:"follows"`
+	Globals map[string]int  `json:"globals"`
 }
 
 type connectionRef struct {
@@ -98,8 +33,15 @@ func (core *coreSession) openConnections() (ids []string, err error) {
 	return ids, core.call("connections.open", struct{}{}, &ids)
 }
 
-func (core *coreSession) connectionDraft(id string) (draft connectionDraft, err error) {
-	return draft, core.call("connections.draft", connectionRef{id}, &draft)
+// connectionDraft is a connection to edit, or without an ID the start of a new one.
+func (core *coreSession) connectionDraft(id string) (draft savedDraft, err error) {
+	var request struct {
+		ID *string `json:"id"`
+	}
+	if id != "" {
+		request.ID = &id
+	}
+	return draft, core.call("connections.draft", request, &draft)
 }
 
 func (core *coreSession) saveConnection(draft connectionDraft) (saved connection, err error) {
@@ -114,12 +56,41 @@ func (core *coreSession) connect(id string) error {
 	return core.call("connections.connect", connectionRef{id}, new(any))
 }
 
-func (core *coreSession) testConnection(draft connectionDraft) (message string, err error) {
+func (core *coreSession) testConnection(draft connectionDraft) (message string, info *databaseInfo, err error) {
 	var result struct {
-		Message string `json:"message"`
+		Message string        `json:"message"`
+		Info    *databaseInfo `json:"databaseInfo"`
 	}
 	err = core.call("connections.test", draft, &result)
-	return result.Message, err
+	return result.Message, result.Info, err
+}
+
+func (core *coreSession) testTunnel(draft connectionDraft) (message string, err error) {
+	return message, core.call("connections.testTunnel", draft, &message)
+}
+
+func (core *coreSession) draftDatabases(draft connectionDraft) (names []databaseChoice, err error) {
+	return names, core.call("connections.databases", draft, &names)
+}
+
+func (core *coreSession) tunnelProfiles() (profiles []transportLayer, err error) {
+	return profiles, core.call("tunnels.load", struct{}{}, &profiles)
+}
+
+func (core *coreSession) saveTunnelProfiles(profiles []transportLayer) error {
+	return core.call("tunnels.save", map[string]any{"profiles": profiles}, new(any))
+}
+
+func (core *coreSession) testTunnelProfile(profile transportLayer) (message string, err error) {
+	return message, core.call("tunnels.test", map[string]any{"profile": profile}, &message)
+}
+
+func (core *coreSession) sshHosts() (hosts []sshHost, err error) {
+	return hosts, core.call("tunnels.hosts", struct{}{}, &hosts)
+}
+
+func (core *coreSession) sshAgentKeys(socket string) (keys []agentKey, err error) {
+	return keys, core.call("tunnels.agentKeys", map[string]string{"socket": socket}, &keys)
 }
 
 // mergeConnections puts the connections given for this run after the saved ones. A
@@ -156,14 +127,21 @@ func (w *workspace) noteOpenConnections() {
 	})
 }
 
+// noteQueried shows that a query opened its connection.
+func (w *workspace) noteQueried(id string) {
+	if !slices.Contains(w.open, id) {
+		w.sidebar.noteFailure(id, nil)
+		w.noteOpenConnections()
+	}
+}
+
 // connect opens a connection and says so when it cannot.
 func (w *workspace) connect(id string) {
 	w.background.run(func() func() {
-		err := w.core.connect(id)
+		err := w.core.explained(id, w.core.connect(id))
 		return func() {
-			if err != nil {
-				w.report(err)
-			}
+			w.sidebar.noteFailure(id, err)
+			w.report(err)
 			w.noteOpenConnections()
 		}
 	})
@@ -173,7 +151,7 @@ func (w *workspace) connect(id string) {
 // left out as connectionRedactedOptionSubtitle does.
 func (c *connection) subtitle() string {
 	label := c.DatabaseType
-	if kind := kindOf(c.DatabaseType); kind != nil {
+	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil {
 		label = kind.label
 		if kind.isFile() {
 			return label + " · " + cmp.Or(c.Host, c.Database, "local")

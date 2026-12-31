@@ -34,7 +34,7 @@ pub(crate) struct PreferencesPatch {
 }
 
 /// Two changes at once must not undo each other.
-static EDITOR_SETTINGS: Mutex<()> = Mutex::const_new(());
+pub(crate) static EDITOR_SETTINGS: Mutex<()> = Mutex::const_new(());
 
 impl Session {
     pub(crate) fn appearance(&self) -> Result<AppAppearanceSettings, String> {

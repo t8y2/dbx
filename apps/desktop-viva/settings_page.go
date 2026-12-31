@@ -20,6 +20,7 @@ const (
 	editorSettings     settingsSection = "Editor"
 	formatterSettings  settingsSection = "SQL Formatter"
 	dataSettings       settingsSection = "Data"
+	tunnelSettings     settingsSection = "Tunnels"
 )
 
 // settingsDraft is what the page changes: nothing of it counts before Apply.
@@ -30,6 +31,7 @@ type settingsDraft struct {
 
 // settingsPage is the settings in a tab of their own, as in the web client.
 type settingsPage struct {
+	tunnels tunnelManager
 	stored  storedSettings
 	open    bool
 	front   bool // it is the tab on screen
@@ -67,6 +69,7 @@ func (p *settingsPage) reset() {
 		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
 		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
 		defaults.IndexIndicators, defaults.StripedRows = draft.IndexIndicators, draft.StripedRows
+		defaults.ConnectionNotes, defaults.GroupCounts = draft.ConnectionNotes, draft.GroupCounts
 		draft.preferences = defaults
 	case formatterSettings:
 		draft.Formatter = defaults.Formatter
@@ -190,7 +193,7 @@ func (w *workspace) declareSettings() {
 		})
 		ui.Row().Basis(0).Grow(1).FillWidth().MarginTop(16).Children(func() {
 			ui.Column().Width(159).Shrink(0).Gap(4).Children(func() {
-				for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, dataSettings} {
+				for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, dataSettings, tunnelSettings} {
 					p.declareSection(section)
 				}
 			})
@@ -207,13 +210,15 @@ func (w *workspace) declareSettings() {
 						w.declareFormatterSettings()
 					case dataSettings:
 						p.declareDataSettings()
+					case tunnelSettings:
+						w.declareTunnelSettings()
 					}
 				})
 			})
 		})
 		ui.Slot().FillWidth().Height(1).MarginTop(16).Shrink(0).Background(hairline.WithAlpha(hairline.Alpha * 0.6))
 		ui.Row().FillWidth().Height(32).MarginTop(12).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			if p.section != appearanceSettings && textButton("Reset Defaults", outlineButton, nil).Clicked() {
+			if p.section != appearanceSettings && p.section != tunnelSettings && textButton("Reset Defaults", outlineButton, nil).Clicked() {
 				p.reset()
 			}
 			ui.Spacer()

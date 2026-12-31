@@ -24,6 +24,7 @@ const (
 	moreNode    // loads the next page of a group
 	queriesNode // the saved queries of a database
 	queryNode
+	connectionGroupNode // connections the user put together
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -52,6 +53,7 @@ type treeNode struct {
 	standard bool      // the database the connection opens by default
 	offset   int       // where the page starts that a moreNode loads
 	savedID  string    // of a queryNode
+	group    string    // the ID of a connectionGroupNode
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty

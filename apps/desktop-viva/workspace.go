@@ -17,10 +17,22 @@ type connection struct {
 	Database     string `json:"database"`
 	Host         string `json:"host"`
 	Port         int    `json:"port"`
-	Color        string `json:"color"`
 
 	DriverProfile string `json:"driver_profile"`
 	DriverLabel   string `json:"driver_label"`
+	// Shown changes with the databases and schemas that are to be shown.
+	Shown string `json:"shown"`
+	connectionLook
+}
+
+// connectionLook is how a connection shows, which has nothing to do with its content.
+type connectionLook struct {
+	Color               string `json:"color"`
+	Note                string `json:"note"`
+	ReadOnly            bool   `json:"read_only"`
+	Production          bool   `json:"is_production"`
+	ProductionDatabases string `json:"production_databases"` // one on a line
+	BadgeScope          string `json:"production_badge_scope"`
 }
 
 // workspace is the window: the connections beside the open tabs. Each area keeps its
@@ -61,6 +73,10 @@ type workspace struct {
 	groupEditor  tabGroupEditor
 	suffixEditor suffixEditor
 	dialog       connectionDialog
+	sshHosts     []sshHost
+	questions    serverQuestions
+	passwords    passwordQuestions
+	transfer     connectionTransfer
 	dock         dock
 	library      sqlLibrary
 	settings     settingsPage
@@ -129,7 +145,7 @@ func (w *workspace) forgetConnection(id string) {
 
 // report shows an error the user did not see happen. It ignores nil.
 func (w *workspace) report(err error) {
-	if err != nil {
+	if err != nil && !isCancelled(err) {
 		w.toaster.Show(err.Error(), "", ui.ToastError)
 	}
 }
@@ -156,6 +172,10 @@ func (w *workspace) view() {
 	w.groupEditor.declare(w)
 	w.suffixEditor.declare(w)
 	w.declareConnectionDialog()
+	w.declareServerQuestion()
+	w.declarePasswordQuestion()
+	w.declareReconnectQuestion()
+	w.declareTransfer()
 	w.declareCloseQuestion()
 	w.library.saving.declare(w)
 	w.library.panel.question.declare(w)

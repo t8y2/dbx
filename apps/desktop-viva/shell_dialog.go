@@ -16,6 +16,7 @@ type dialog struct {
 	icon   *gfx.Icon  // before the title
 	danger bool       // the title and its icon are red
 	marker *gfx.Color // a bar before the title
+	plain  bool       // the icon warns of nothing
 	width  float32
 	// focus is the button that has the keyboard as the dialog opens.
 	focus gfx.ID
@@ -27,6 +28,8 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	iconInk, titleInk := warning, ink
 	if d.danger {
 		iconInk, titleInk = danger, danger
+	} else if d.plain {
+		iconInk = ink
 	}
 	ui.Part("scope")
 	scope := ui.ID()

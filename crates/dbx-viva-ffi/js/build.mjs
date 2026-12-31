@@ -1,0 +1,71 @@
+// Writes web-sql.js: what of the web client's SQL editor has no counterpart in dbx-core,
+// for script.rs to run. Run it after those sources change, with the web client's
+// packages installed or with DIALECT_MODULES naming a directory that has them:
+//
+//   node crates/dbx-viva-ffi/js/build.mjs
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { access, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { withLookahead } from "./lookahead.js";
+
+const here = import.meta.dirname;
+const source = path.join(here, "../../../apps/desktop/src");
+const modules = process.env.DIALECT_MODULES ?? path.join(here, "../../..");
+const { build } = createRequire(path.join(modules, "x.js"))("esbuild");
+
+const bundle = await build({
+  entryPoints: [path.join(here, "web-sql.ts")],
+  outfile: path.join(here, "web-sql.js"),
+  write: false,
+  metafile: true,
+  bundle: true,
+  minify: true,
+  legalComments: "none",
+  format: "iife",
+  globalName: "webSql",
+  platform: "neutral",
+  target: "es2020",
+  define: { "import.meta.url": JSON.stringify("") }, // of a worker that is not started here
+  mainFields: ["module", "main"],
+  nodePaths: [path.join(modules, "node_modules")],
+  plugins: [
+    {
+      name: "web client",
+      setup(build) {
+        build.onResolve({ filter: /^@\// }, async ({ path: name }) => {
+          for (const suffix of ["", ".ts", "/index.ts"]) {
+            const file = path.join(source, name.slice(2) + suffix);
+            if (/\.\w+$/.test(file) && (await access(file).then(() => true, () => false))) return { path: file, sideEffects: false };
+          }
+        });
+        build.onLoad({ filter: /sql-formatter\/dist\/esm\/lexer\/regexFactory\.js$/ }, async ({ path: file }) => ({
+          contents: (await readFile(file, "utf8")).replace("export const reservedWord =", "export const reservedWord = fastWords(") .replace("'iuy');\n};", "'iuy');\n});") + `\nimport { fastWords } from ${JSON.stringify(path.join(here, "fast-words.js"))};`,
+        }));
+        build.onLoad({ filter: /nearley\/lib\/nearley\.js$/ }, async ({ path: file }) => ({
+          contents: `const { canFollow } = require(${JSON.stringify(path.join(here, "lookahead.js"))});\n${withLookahead(await readFile(file, "utf8"))}`,
+        }));
+        // Its package does not export these.
+        build.onResolve({ filter: /^sql-formatter\/dist\// }, ({ path: name }) => ({ path: path.join(modules, "node_modules", name) }));
+        // What the sources around it use is left out with them.
+        build.onResolve({ filter: /^[^./]/ }, ({ path: name, kind }) => (kind === "entry-point" || name.startsWith("@/") || /^(sql-formatter|nearley)(\/|$)/.test(name) ? undefined : { path: name, external: true, sideEffects: false }));
+      },
+    },
+  ],
+});
+
+// A test in script.rs compares these with the sources, so the bundle does not go stale
+// unnoticed. A source it does not know of can only come in through one that changed.
+const root = path.join(here, "../../..");
+const inputs = Object.keys(bundle.metafile.inputs).map((file) => path.relative(root, path.resolve(file)));
+const sources = [...inputs.filter((file) => !file.includes("node_modules")), path.relative(root, import.meta.filename)].sort();
+const hash = createHash("sha256");
+for (const file of sources) hash.update(await readFile(path.join(root, file)));
+const { version } = JSON.parse(await readFile(path.join(modules, "node_modules/sql-formatter/package.json"), "utf8"));
+const header = [
+  "Made by build.mjs. Includes sql-formatter and nearley, both under the MIT license.",
+  `sql-formatter ${version}`,
+  `sha256 ${hash.digest("hex")}`,
+  ...sources,
+];
+await writeFile(path.join(here, "web-sql.js"), `${header.map((line) => `// ${line}\n`).join("")}${bundle.outputFiles[0].text}`);

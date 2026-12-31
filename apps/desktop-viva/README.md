@@ -16,7 +16,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
 | Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs` |
 | Sidebar | `sidebar.go` | |
-| Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `tree.*` |
+| Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `safety.rs` and `script.rs`, `tree.*` |
 | Running a query | `querytab.go`, `query.go` | `query.*` in `query.rs` |
 | Results of a query and their pages | `result_pane.go`, `result_run.go` | `query.*` in `query.rs` |
 | Result bars, messages, cell details | `result_toolbar.go`, `result_status.go`, `result_messages.go`, `result_detail.go` | |
@@ -44,6 +44,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
 - `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `brand/` has the web client's pictures of databases at twice their size.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
+- `js/web-sql.js` of the Rust library is the web client's SQL formatter and its parameters of a statement, which `script.rs` runs in QuickJS. `js/build.mjs` makes it from the web client's sources, with a lookahead for the parser of sql-formatter (`js/lookahead.js`) and sets for its word lists (`js/fast-words.js`), which change its speed and not its result. Its first lines have a hash of the sources: `cargo test -p dbx-viva-ffi` fails when one of them, or the version of sql-formatter, changed since. Then run `node crates/dbx-viva-ffi/js/build.mjs` and commit the result. A call has a deadline, a memory limit and a number to cancel it by (`scriptCall` in `editor_script.go`).
 - `value.go` and `columntype.go` follow `dataGridCellCoercion.ts` and `dataGridColumnType.ts` of the web client; change both sides together.
 - What works without DBX belongs in Viva, as `ui/datagrid` does.
 

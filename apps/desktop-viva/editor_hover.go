@@ -13,14 +13,18 @@ import (
 )
 
 func (core *coreSession) ddl(at target, object databaseObject) (string, error) {
-	kind := tableKind
-	if object.Kind == "view" || object.Kind == "materialized_view" {
-		kind = objectKind(strings.ToUpper(object.Kind))
-	}
 	at.Schema = object.Schema
 	var ddl string
-	err := core.call("tree.ddl", objectRequest{target: at, Name: object.Name, Kind: kind}, &ddl)
+	err := core.call("tree.ddl", objectRequest{target: at, Name: object.Name, Kind: object.treeKind()}, &ddl)
 	return ddl, err
+}
+
+// treeKind is what the sidebar's tree calls the object.
+func (object databaseObject) treeKind() objectKind {
+	if object.Kind == "view" || object.Kind == "materialized_view" {
+		return objectKind(strings.ToUpper(object.Kind))
+	}
+	return tableKind
 }
 
 // hoverDelay is how long the pointer rests on a name before its card opens.
@@ -112,14 +116,13 @@ func (e *sqlEditor) wordAt(point gfx.Point) (textedit.Span, gfx.Rect, bool) {
 	return textedit.Span{}, gfx.Rect{}, false
 }
 
-// describeWord opens the card when the word names a table. It reports false when the
-// names to look it up in are not read yet.
-func (e *sqlEditor) describeWord(visit int) bool {
-	card := &e.hover
+// tableAt is the table or view that the word at span names, also by its alias. It reports
+// false when the names to look it up in are not read yet.
+func (e *sqlEditor) tableAt(span textedit.Span) (*databaseObject, bool) {
 	w, sql := e.tab.workspace, e.text()
-	name := strings.Trim(sql[card.word.Start:card.word.End], "\"`[]")
+	name := strings.Trim(sql[span.Start:span.End], "\"`[]")
 	s := suggester{workspace: w, at: e.tab.at, dialect: e.dialect, index: w.metadata.database(w, e.tab.at)}
-	context, _ := readContext(e.dialect, sql, card.word.Start)
+	context, _ := readContext(e.dialect, sql, span.Start)
 	schema := ""
 	if len(context.qualifier) > 0 {
 		schema = context.qualifier[len(context.qualifier)-1]
@@ -130,8 +133,16 @@ func (e *sqlEditor) describeWord(visit int) bool {
 		}
 	}
 	object := s.index.table(schema, name, s.preferredSchema())
+	return object, object != nil || s.index.reading == 0
+}
+
+// describeWord opens the card when the word names a table. It reports false when that
+// is not known yet.
+func (e *sqlEditor) describeWord(visit int) bool {
+	card, w := &e.hover, e.tab.workspace
+	object, known := e.tableAt(card.word)
 	if object == nil {
-		return s.index.reading == 0
+		return known
 	}
 	at, found := e.tab.at, *object
 	w.background.run(func() func() {

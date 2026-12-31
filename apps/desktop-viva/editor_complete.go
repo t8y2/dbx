@@ -120,7 +120,7 @@ func (e *sqlEditor) suggest(before editMark) {
 
 func (e *sqlEditor) fillCompletion(context sqlContext) {
 	w := e.tab.workspace
-	s := suggester{workspace: w, at: e.tab.at, dialect: e.dialect, lowerCase: e.lowerCase, context: context, index: w.metadata.database(w, e.tab.at)}
+	s := suggester{workspace: w, at: e.tab.at, dialect: e.dialect, lowerCase: prefs.lowerCase(), context: context, index: w.metadata.database(w, e.tab.at)}
 	e.completion.items, e.completion.version = s.suggest(), w.metadata.version
 }
 

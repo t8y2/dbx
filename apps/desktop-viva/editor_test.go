@@ -200,6 +200,9 @@ func TestEditingCommands(t *testing.T) {
 		{"block comment", "a |b| c", "a /* |b| */ c", (*sqlEditor).toggleBlockComment},
 		{"delete line", "a\nb|\nc", "a\nc|", (*sqlEditor).deleteLines},
 		{"upper case", "a |é名| c", "a |É名| c", func(e *sqlEditor) { e.changeCase(strings.ToUpper) }},
+		{"empty lines", "a\n\n  \nb|\n\n", "a\nb|", (*sqlEditor).deleteEmptyLines},
+		{"empty lines of a selection", "a\n\n|b\n\nc|\n\nd", "a\n\n|b\nc|\n\nd", (*sqlEditor).deleteEmptyLines},
+		{"only empty lines", "a\n|\n\n|b", "a\n|b", (*sqlEditor).deleteEmptyLines},
 		{"line below", "a|b\nc", "ab\n|\nc", (*sqlEditor).insertLineBelow},
 	} {
 		e := testEditor(test.script)
@@ -273,5 +276,39 @@ func TestErrorIsFoundInTheScript(t *testing.T) {
 	}
 	if e.outcome.of(script+" ", statements[1]) != unknown {
 		t.Error("the outcome outlives an edit")
+	}
+}
+
+func TestFormatFailuresAreTheWebClients(t *testing.T) {
+	for _, test := range []struct {
+		failure      formatFailure
+		line, column int
+		want         string
+	}{
+		{formatFailure{Kind: "unexpected-eof", Line: 2, Column: 7}, 0, 0, "Failed to format SQL (line 2, col 7): incomplete SQL or unexpected end of statement"},
+		{formatFailure{Kind: "unexpected-token", Token: ")", Line: 1, Column: 3}, 4, 10, `Failed to format SQL (line 5, col 13): unexpected token ")"`},
+		{formatFailure{Kind: "unexpected-character", Token: "，", Line: 3, Column: 3}, 4, 10, `Failed to format SQL (line 7, col 3): unexpected full-width character "，"`},
+		{formatFailure{Kind: "too-large"}, 0, 0, "Failed to format SQL: SQL is too large to format safely"},
+		{formatFailure{Kind: "generic"}, 0, 0, "Failed to format SQL"},
+	} {
+		if got := test.failure.message(test.line, test.column); got != test.want {
+			t.Errorf("%+v says %q, want %q", test.failure, got, test.want)
+		}
+	}
+}
+
+func TestParametersRememberTheirLastValues(t *testing.T) {
+	history := parameterHistory{}
+	for i := range 10 {
+		history.remember("Name", parameterValue{numberParameter, strconv.Itoa(i)})
+	}
+	history.remember("name ", parameterValue{numberParameter, "5"})
+	history.remember("name", parameterValue{stringParameter, " "})
+	var got []string
+	for _, value := range history.of("NAME") {
+		got = append(got, value.Value)
+	}
+	if want := "5 9 8 7 6 4 3 2"; strings.Join(got, " ") != want {
+		t.Errorf("the history is %v, want %s", got, want)
 	}
 }

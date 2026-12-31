@@ -23,6 +23,7 @@ type toolButton struct {
 	background ui.Color
 	hover      ui.Color
 	disabled   bool
+	running    bool // it turns, and a click stops it
 }
 
 func (b toolButton) clicked() bool { return b.sized(24, 14) }
@@ -44,7 +45,9 @@ func (b toolButton) sized(size, icon float32) bool {
 		button = button.Hover(ui.Look{}.Background(b.hover))
 	}
 	button.Children(func() {
-		if b.icon != nil {
+		if b.running {
+			ui.Spinner().Size(icon, icon)
+		} else if b.icon != nil {
 			ui.Icon(*b.icon).Size(icon, icon).Color(color)
 		} else {
 			ui.Text(b.letter).Mono().FontSize(14).Bold().Color(color)
@@ -71,17 +74,31 @@ func (e *sqlEditor) declareBar() {
 			e.toggleComment()
 			e.focus = true
 		}
+		layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: "Format SQL (Ctrl + Shift + F)", color: amberInk, disabled: busy || empty}
+		if e.formatting.slow() {
+			layOut = toolButton{label: "Cancel", tip: "Cancel", color: amberInk, running: true}
+		}
+		switch clicked := layOut.clicked(); {
+		case clicked && layOut.running:
+			e.formatting.cancel(e.tab.workspace)
+		case clicked:
+			e.format()
+		}
 		if (toolButton{icon: &lucide.Minimize2, label: "Compress SQL", tip: "Compress SQL",
 			color: amberInk, disabled: busy || empty}).clicked() {
 			e.compress()
 		}
 		letters := toolButton{letter: "A", label: "Use lower-case SQL keywords", tip: "Use lower-case SQL keywords", color: faded(amberInk, 0.7), hover: faded(amberTint, 0.1)}
-		if e.lowerCase {
+		if prefs.lowerCase() {
 			letters = toolButton{letter: "a", label: "Use upper-case SQL keywords", tip: "Use upper-case SQL keywords", color: amberStrong, background: faded(amberTint, 0.1), hover: faded(amberTint, 0.2)}
 		}
 		if letters.clicked() {
-			e.lowerCase = !e.lowerCase
-			e.recaseKeywords()
+			keywords := "lower"
+			if prefs.lowerCase() {
+				keywords = "upper"
+			}
+			e.tab.workspace.keepPreferences(func(p *preferences) { p.Formatter = p.Formatter.with("keywordCase", keywords) })
+			e.recaseKeywords(keywords == "lower")
 		}
 		wrap := toolButton{icon: &EditorWrapText, label: "Word wrap", tip: "Word wrap", color: faded(mutedInk, 0.5), hover: muted}
 		if prefs.WordWrap {
@@ -117,10 +134,10 @@ func (e *sqlEditor) compress() {
 }
 
 // recaseKeywords gives the keywords of the selection or the script the chosen case.
-func (e *sqlEditor) recaseKeywords() {
+func (e *sqlEditor) recaseKeywords(lower bool) {
 	span := e.selection()
 	if span.Start == span.End {
 		span.Start, span.End = 0, len(e.text())
 	}
-	e.rewrite(span, e.dialect.recase(e.text()[span.Start:span.End], e.lowerCase))
+	e.rewrite(span, e.dialect.recase(e.text()[span.Start:span.End], lower))
 }

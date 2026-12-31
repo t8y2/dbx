@@ -18,6 +18,7 @@ type settingsSection string
 const (
 	appearanceSettings settingsSection = "Appearance"
 	editorSettings     settingsSection = "Editor"
+	formatterSettings  settingsSection = "SQL Formatter"
 	dataSettings       settingsSection = "Data"
 )
 
@@ -37,6 +38,8 @@ type settingsPage struct {
 
 	fontSize, lineHeight ui.SliderState
 	tableRows, queryRows string // as typed
+	formatter            formatterForm
+	variablesOf          string // the database type whose variables are shown
 	asking               bool   // whether to drop the draft
 }
 
@@ -51,6 +54,7 @@ func (p *settingsPage) edit(draft settingsDraft) {
 	p.draft = draft
 	p.fontSize.Value, p.lineHeight.Value = draft.FontSize, draft.LineHeight
 	p.tableRows, p.queryRows = strconv.Itoa(draft.TablePageSize), strconv.Itoa(draft.PageSize)
+	p.formatter.width = strconv.Itoa(int(draft.Formatter.option("expressionWidth").(float64)))
 }
 
 // reset drafts the defaults of the section on screen.
@@ -58,11 +62,14 @@ func (p *settingsPage) reset() {
 	draft, defaults := p.draft, defaultPreferences
 	switch p.section {
 	case editorSettings:
-		// The editor has all of the settings but those of the data.
+		// The editor has all of the settings but those of the data and the formatter.
+		defaults.Formatter = draft.Formatter
 		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
 		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
 		defaults.IndexIndicators, defaults.StripedRows = draft.IndexIndicators, draft.StripedRows
 		draft.preferences = defaults
+	case formatterSettings:
+		draft.Formatter = defaults.Formatter
 	case dataSettings:
 		draft.TablePageSize, draft.PageSize = defaults.TablePageSize, defaults.PageSize
 		draft.ColumnComments, draft.ColumnTypes = defaults.ColumnComments, defaults.ColumnTypes
@@ -183,7 +190,7 @@ func (w *workspace) declareSettings() {
 		})
 		ui.Row().Basis(0).Grow(1).FillWidth().MarginTop(16).Children(func() {
 			ui.Column().Width(159).Shrink(0).Gap(4).Children(func() {
-				for _, section := range []settingsSection{appearanceSettings, editorSettings, dataSettings} {
+				for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, dataSettings} {
 					p.declareSection(section)
 				}
 			})
@@ -195,7 +202,9 @@ func (w *workspace) declareSettings() {
 					case appearanceSettings:
 						w.declareAppearanceSettings()
 					case editorSettings:
-						p.declareEditorSettings()
+						w.declareEditorSettings()
+					case formatterSettings:
+						w.declareFormatterSettings()
 					case dataSettings:
 						p.declareDataSettings()
 					}
@@ -263,8 +272,8 @@ func switchCard(label, about string, on *bool) {
 	settingCard(label, about, func() { settingSwitch(label, on, 32, 18) })
 }
 
-func settingSwitch(label string, on *bool, width, height float32) {
-	ui.SwitchBase(on, label).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
+func settingSwitch(label string, on *bool, width, height float32) ui.Box {
+	return ui.SwitchBase(on, label).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
 		r, track, thumb := d.Rect, fieldLine, paper
 		x := r.X + 1
 		if *on {
@@ -275,8 +284,8 @@ func settingSwitch(label string, on *bool, width, height float32) {
 	})
 }
 
-func settingRow(content func()) {
-	ui.Row().FillWidth().Shrink(0).Gap(16).Items(ui.Stretch).Children(content)
+func settingRow(content func()) ui.Box {
+	return ui.Row().FillWidth().Shrink(0).Gap(16).Items(ui.Stretch).Children(content)
 }
 
 // declareAppearanceSettings has the theme, which changes at once as in the web client.
@@ -306,7 +315,8 @@ func (w *workspace) declareAppearanceSettings() {
 	})
 }
 
-func (p *settingsPage) declareEditorSettings() {
+func (w *workspace) declareEditorSettings() {
+	p := &w.settings
 	d := &p.draft
 	if declareSetting("Font Size", fmt.Sprintf("%gpx", d.FontSize), &p.fontSize, minFontSize, maxFontSize, 1) {
 		d.FontSize = p.fontSize.Value
@@ -350,6 +360,9 @@ func (p *settingsPage) declareEditorSettings() {
 		})
 		switchCard("Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog.", &d.ConfirmClose)
 	})
+	d.declareDangerSettings()
+	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
+	w.declareVariableSettings()
 }
 
 // declareSetting is a number on a slider. It reports a change.
@@ -368,9 +381,7 @@ func declareSetting(label, value string, state *ui.SliderState, least, most, ste
 func smallSwitch(label, about string, on *bool) {
 	ui.Row().Basis(0).Grow(1).MinWidth(0).Height(30).PadX(8).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
 		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
-		ui.ButtonBase(about).Size(14, 14).Shrink(0).Radius(7).Tooltip(about).Children(func() {
-			ui.Icon(lucide.CircleQuestionMark).Size(12, 12).Color(mutedInk)
-		})
+		settingHint(about)
 		ui.Spacer()
 		settingSwitch(label, on, 24, 14)
 	})

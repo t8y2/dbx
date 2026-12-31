@@ -126,6 +126,8 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 	kept, err := w.panes.file.load()
 	w.report(err)
 	w.panes.restore(kept)
+	w.parameters, err = readParameters(stateDir)
+	w.report(err)
 	w.toaster.Position = ui.ToastBottomCenter
 	w.loadLibrary()
 	if kept.LibraryOpen {

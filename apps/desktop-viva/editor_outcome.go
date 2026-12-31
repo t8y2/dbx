@@ -46,6 +46,7 @@ type outcome struct {
 	script string
 	sql    string // the part that ran, which starts at start
 	start  int
+	filled int // the length of the part when values were filled into it, or 0
 	result result
 	at     int // the byte of the script the error is at, or -1
 	marks  components.CodeEditorDecorations
@@ -66,8 +67,8 @@ func (e *sqlEditor) ran(sql string, err error) {
 	}
 	o.result = failed
 	located, ok := err.(*locatedError)
-	if !ok {
-		return
+	if !ok || o.filled > 0 {
+		return // with values filled in, its places are not the ones of the script
 	}
 	offset := textedit.ByteOffsetOf(sql, located.character)
 	// The statement may have been sent with a clause of its own behind it.
@@ -80,7 +81,7 @@ func (e *sqlEditor) ran(sql string, err error) {
 
 // of is what is known of a statement of the script.
 func (o *outcome) of(sql string, s statement) result {
-	if o.result == unknown || sql != o.script || s.Start < o.start || s.Start >= o.start+len(o.sql) {
+	if o.result == unknown || sql != o.script || s.Start < o.start || s.Start >= o.start+o.length() {
 		return unknown
 	}
 	if o.result == failed && o.at >= 0 {
@@ -106,4 +107,12 @@ func (o *outcome) decorations(sql string) components.CodeEditorDecoration {
 		}}
 	}
 	return &o.marks
+}
+
+// length is how much of the script ran.
+func (o *outcome) length() int {
+	if o.filled > 0 {
+		return o.filled
+	}
+	return len(o.sql)
 }

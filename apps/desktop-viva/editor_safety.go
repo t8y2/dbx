@@ -38,10 +38,6 @@ func (core *coreSession) unlockWrites(connectionID string, seconds int) error {
 	}{connectionID, seconds}, new(int))
 }
 
-func (core *coreSession) stopAsking() error {
-	return core.call("editor.stopAsking", struct{}{}, new(any))
-}
-
 type safetyQuestion uint8
 
 const (
@@ -136,10 +132,7 @@ func (g *safetyGate) agree() {
 		return
 	case dangerQuestion:
 		if g.quiet {
-			w.background.run(func() func() {
-				err := w.core.stopAsking()
-				return func() { w.report(err) }
-			})
+			w.keepPreferences(func(p *preferences) { p.ConfirmDangerous = false })
 		}
 	}
 	// A question about production covers what is only dangerous.
@@ -160,6 +153,7 @@ func (g *safetyGate) declare() {
 	case blockedQuestion:
 		title, action = "Interactive DDL execution blocked", ""
 		message = fmt.Sprintf("“Block interactive DDL execution (mistake guard)” is enabled and blocked the %s statement. To proceed, disable this guardrail in Settings → Editor.", strings.Join(g.questions.Blocked, ", "))
+		details = blockDDLScope
 	case unlockQuestion:
 		title, action = "Unlock writes", "Unlock writes"
 		message = "This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off."
@@ -183,7 +177,7 @@ func (g *safetyGate) declare() {
 	if action == "" {
 		question.focus = cancelID
 	}
-	agreed, cancelled := false, false
+	agreed, cancelled, settings := false, false, false
 	dismissed, closed := question.declare(func() {
 		ui.Column().FillWidth().PadY(16).Gap(12).Children(func() {
 			ui.Wrap(message).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
@@ -205,7 +199,8 @@ func (g *safetyGate) declare() {
 	}, func() {
 		ui.Spacer()
 		if action == "" {
-			cancelled = textButton("Close", primaryButton, nil).Hit(cancelID, "Close").Clicked()
+			settings = textButton("Open Editor Settings", outlineButton, nil).Clicked()
+			cancelled = settings || textButton("Close", primaryButton, nil).Hit(cancelID, "Close").Clicked()
 			return
 		}
 		cancelled = textButton("Cancel", outlineButton, nil).Hit(cancelID, "Cancel").Clicked()
@@ -220,7 +215,13 @@ func (g *safetyGate) declare() {
 		g.agree()
 	case (cancelled || dismissed || closed) && !g.unlocking:
 		g.asking, g.shown = false, noQuestion
-		g.tab.editor.focus = true
+		if settings {
+			w := g.tab.workspace
+			w.settings.section = editorSettings
+			ui.After(w.openSettings)
+		} else {
+			g.tab.editor.focus = true
+		}
 	}
 }
 
@@ -256,10 +257,8 @@ const (
 	previewColumns    = 55 // that fit in the dialog
 )
 
+// declare shows the SQL under buttons to copy and to wrap it.
 func (p *sqlPreview) declare() {
-	p.style = codeStyle
-	p.style.ScrollPastEnd, p.style.GutterBorder, p.style.CurrentLine, p.style.TextInset = false, ui.Color{}, ui.Color{}, 0
-	p.style.LineHeight, p.style.Background = previewLineHeight, muted
 	ui.Column().FillWidth().Gap(4).Children(func() {
 		ui.Row().FillWidth().Gap(2).Children(func() {
 			ui.Spacer()
@@ -278,17 +277,26 @@ func (p *sqlPreview) declare() {
 				p.view.Snapshot.Wrap = !p.view.Snapshot.Wrap
 			}
 		})
-		rows := 0
-		for line := range strings.SplitSeq(p.view.Document.String(), "\n") {
-			if rows++; p.view.Snapshot.Wrap {
-				rows += max(textCells(line)-1, 0) / previewColumns
-			}
-			if rows > 10 {
-				break
-			}
+		p.declareText(p.view.Snapshot.Wrap, 160)
+	})
+}
+
+// declareText shows the SQL alone, scrolled when it is higher than most.
+func (p *sqlPreview) declareText(wrap bool, most float32) {
+	p.view.Snapshot.Wrap = wrap
+	p.style = codeStyle
+	p.style.ScrollPastEnd, p.style.GutterBorder, p.style.CurrentLine, p.style.TextInset = false, ui.Color{}, ui.Color{}, 0
+	p.style.LineHeight, p.style.Background = previewLineHeight, muted
+	rows := 0
+	for line := range strings.SplitSeq(p.view.Document.String(), "\n") {
+		if rows++; wrap {
+			rows += max(textCells(line)-1, 0) / previewColumns
 		}
-		ui.Column().FillWidth().Height(min(float32(rows)*previewLineHeight+24, 160)).Pad(12).Radius(4).Background(muted).Children(func() {
-			codeeditor.View("SQL", p.view).Fill()
-		})
+		if float32(rows)*previewLineHeight > most {
+			break
+		}
+	}
+	ui.Column().FillWidth().Height(min(float32(rows)*previewLineHeight+24, most)).Pad(12).Radius(4).Background(muted).Children(func() {
+		codeeditor.View("SQL", p.view).Fill()
 	})
 }

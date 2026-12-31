@@ -89,7 +89,10 @@ func (tab *queryTab) structureChanged() bool {
 func (tab *queryTab) drafted() bool { return tab.structureChanged() || tab.draftedRows() > 0 }
 
 // closed drops the reply on its way: it is for nobody.
-func (tab *queryTab) closed() { tab.runs++ }
+func (tab *queryTab) closed() {
+	tab.runs++
+	tab.editor.cancelScripts()
+}
 
 func (tab *queryTab) snapshot() savedTab {
 	saved := savedTab{

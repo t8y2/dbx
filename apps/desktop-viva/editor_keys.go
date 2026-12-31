@@ -49,6 +49,7 @@ var editorShortcuts = map[shortcut]func(*sqlEditor){
 	{control | shift, 0, "u"}:          (*sqlEditor).toggleCase,
 	{control, gfx.KeyUp, ""}:           func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
 	{control, gfx.KeyDown, ""}:         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
+	{control | shift, 0, "f"}:          (*sqlEditor).format,
 	{control, 0, "s"}:                  (*sqlEditor).save,
 	{control, 0, "f"}:                  (*sqlEditor).openFind,
 	{control, 0, "g"}:                  (*sqlEditor).openGoToLine,
@@ -126,7 +127,7 @@ func (e *sqlEditor) wordRight() int {
 }
 
 func (e *sqlEditor) escape() {
-	if e.closeFind() || e.closeGoToLine() {
+	if e.cancelScripts() || e.closeFind() || e.closeGoToLine() {
 		return
 	}
 	caret := e.doc().Caret()

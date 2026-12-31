@@ -1,0 +1,137 @@
+package main
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	textedit "github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/codeeditor"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// declareMenu gives the text the web client's context menu, of which "More" has the
+// items that are not in its first group.
+func (e *sqlEditor) declareMenu(box ui.Box) {
+	if press, ok := ui.Canvas().PointerOn(box.N().ID); ok && press.Kind == gfx.PointerDown && press.Button == gfx.PointerButtonSecondary {
+		codeeditor.PlaceMenuCaret(&e.view.Code, e.doc(), gfx.Point{X: press.X, Y: press.Y})
+		e.closeCompletion()
+	}
+	ui.ContextMenu(box, func(menu *ui.MenuItems) {
+		size := func(menu *ui.MenuItems) {
+			menu.RowHeight(24)
+			menu.FontSize(13)
+			menu.WidthRange(300, 0)
+		}
+		size(menu)
+		selection := e.selection()
+		selected, empty, busy := selection.Start != selection.End, strings.TrimSpace(e.text()) == "", e.tab.busy
+		item := func(menu *ui.MenuItems, name string, icon gfx.Icon, keys gfx.Modifiers, key string, on bool, act func()) {
+			row := menu.Item(name).Icon(icon).Disabled(!on)
+			if key != "" {
+				row = row.Keys(keys, key)
+			}
+			if row.Clicked() {
+				e.focus = true
+				ui.After(act)
+			}
+		}
+		run, layOut := "Execute SQL", "Format SQL"
+		if selected {
+			run, layOut = "Execute selection", "Format selected SQL"
+		}
+		item(menu, run, EditorPlay, control, "enter", !empty && !busy, e.runCurrent)
+		item(menu, layOut, EditorAlignLeft, control|shift, "f", !empty, e.format)
+		item(menu, "Undo", EditorUndo2, control, "z", e.doc().CanUndo(), func() { e.doc().Undo() })
+		item(menu, "Redo", EditorRedo2, control|shift, "z", e.doc().CanRedo(), func() { e.doc().Redo() })
+		item(menu, "Copy selection", lucide.Copy, control, "c", selected, func() { e.copySpan(selection) })
+		item(menu, "Cut selection", EditorScissors, control, "x", selected, func() {
+			if e.copySpan(selection) {
+				e.replace(selection, "")
+			}
+		})
+		item(menu, "Paste", EditorClipboardPaste, control, "v", true, e.paste)
+		item(menu, "Find/Replace", lucide.Search, control, "f", true, e.openFind)
+		item(menu, "Convert to uppercase", EditorCaseUpper, shift|alt, "u", selected, func() { e.changeCase(strings.ToUpper) })
+		item(menu, "Convert to lowercase", EditorCaseLower, shift|alt, "l", selected, func() { e.changeCase(strings.ToLower) })
+		menu.Separator()
+		menu.Sub("More", func(menu *ui.MenuItems) {
+			size(menu)
+			item(menu, "Execute all SQL", EditorFastForward, alt, "x", !empty && !busy, e.runAll)
+			if table := e.tableAtCaret(); table != nil {
+				item(menu, "View Data", lucide.Table, 0, "", true, func() {
+					at := e.tab.at
+					at.Schema = table.Schema
+					e.tab.workspace.openTable(objectRequest{target: at, Name: table.Name, Kind: table.treeKind()}, "")
+				})
+				item(menu, "View DDL", lucide.FileCode, 0, "", true, func() { e.openDDL(*table) })
+			}
+			menu.Separator()
+			item(menu, "Comment selection", EditorMessageSquareText, control, "/", selected, e.toggleComment)
+			item(menu, "Block comment selection", EditorMessageSquareText, shift|alt, "a", selected, e.toggleBlockComment)
+			item(menu, "Compress selected SQL", lucide.Minimize2, 0, "", selected, e.compress)
+			item(menu, "Toggle case", EditorArrowDownUp, control|shift, "u", selected, e.toggleCase)
+			item(menu, "Select current statement", EditorTextSelect, control|shift, "e", true, e.selectStatement)
+			item(menu, "Copy current statement", lucide.Copy, 0, "", true, func() {
+				if found, ok := e.statement(); ok {
+					e.copySpan(textedit.Span{Start: found.Start, End: found.End})
+				}
+			})
+			menu.Separator()
+			item(menu, "Delete empty lines", lucide.Trash2, 0, "", true, e.deleteEmptyLines)
+			menu.Separator()
+			item(menu, "Select all", EditorTextSelect, control, "a", true, func() { e.selectBytes(0, len(e.text())) })
+		}).Icon(EditorEllipsis)
+	})
+}
+
+// copySpan puts a part of the script on the clipboard and reports whether it is there.
+func (e *sqlEditor) copySpan(span textedit.Span) bool {
+	err := ui.SetClipboardText(e.text()[span.Start:span.End])
+	if err != nil {
+		e.tab.workspace.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
+	}
+	return err == nil
+}
+
+func (e *sqlEditor) paste() {
+	value, err := app.ClipboardText()
+	if err != nil && !errors.Is(err, app.ErrUnsupported) {
+		e.tab.workspace.report(err)
+	}
+	if value != "" {
+		e.doc().Paste(value)
+		e.view.Code.Reveal(e.caret())
+	}
+}
+
+// tableAtCaret is the table or view that is named where the caret is, if any.
+func (e *sqlEditor) tableAtCaret() *databaseObject {
+	caret := e.caret()
+	for _, token := range e.highlight.tokens {
+		if token.Start <= caret && caret <= token.End && (token.kind == wordToken || token.kind == quotedToken) {
+			table, _ := e.tableAt(textedit.Span{Start: token.Start, End: token.End})
+			return table
+		}
+	}
+	return nil
+}
+
+// openDDL shows how the table was made in a tab of its own.
+func (e *sqlEditor) openDDL(table databaseObject) {
+	w, at := e.tab.workspace, e.tab.at
+	at.Schema = table.Schema
+	w.background.run(func() func() {
+		sql, err := w.core.ddl(at, table)
+		return func() {
+			if err != nil {
+				w.report(err)
+				return
+			}
+			w.openQuery("DDL - "+table.Name, at, sql)
+		}
+	})
+}

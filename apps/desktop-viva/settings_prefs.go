@@ -28,6 +28,13 @@ type preferences struct {
 	AutoAlias            bool `json:"autoAliasTables"`
 	SpaceAfterCompletion bool `json:"insertSpaceAfterCompletion"`
 
+	ConfirmDangerous bool `json:"confirmDangerousSqlExecution"`
+	BlockDDL         bool `json:"blockDdlExecution"` // only while it asks at all
+
+	Formatter    rawSetting `json:"sqlFormatter"`
+	Substitution bool       `json:"sqlVariableSubstitutionEnabled"`
+	Variables    rawSetting `json:"sqlVariableSyntaxOverrides"`
+
 	SavedTarget  string `json:"savedSqlOpenTargetMode"`
 	ConfirmClose bool   `json:"confirmUnsavedSqlClose"`
 
@@ -52,7 +59,7 @@ const (
 var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
-	SavedTarget: savedTarget, ConfirmClose: true, TablePageSize: 100, PageSize: 100,
+	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true,
 }
 
@@ -75,6 +82,8 @@ func (p preferences) normal() preferences {
 	if p.SavedTarget != currentTarget {
 		p.SavedTarget = savedTarget
 	}
+	p.BlockDDL = p.BlockDDL && p.ConfirmDangerous
+	p.Formatter, p.Variables = p.Formatter.sparse(), p.Variables.sparseVariables()
 	p.TablePageSize = min(max(p.TablePageSize, minPageSize), maxPageSize)
 	p.PageSize = min(max(p.PageSize, minPageSize), maxPageSize)
 	return p

@@ -33,6 +33,7 @@ type workspace struct {
 	resultFile  string
 
 	metadata   metadata
+	parameters parameterHistory
 	conditions conditionHistory
 	sidebar    sidebar
 	tabs       []tabPage // of all groups

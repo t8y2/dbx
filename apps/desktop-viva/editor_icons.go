@@ -5,6 +5,42 @@ package main
 
 import "github.com/vivaui/viva/gfx"
 
+// editor-align-left is a compiled vector icon.
+var EditorAlignLeft = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(21.0, 5.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.MoveTo(15.0, 12.0),
+		gfx.LineTo(3.0, 12.0),
+		gfx.MoveTo(17.0, 19.0),
+		gfx.LineTo(3.0, 19.0),
+	},
+}
+
+// editor-arrow-down-up is a compiled vector icon.
+var EditorArrowDownUp = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(3.0, 16.0),
+		gfx.LineTo(7.0, 20.0),
+		gfx.LineTo(11.0, 16.0),
+		gfx.MoveTo(7.0, 20.0),
+		gfx.LineTo(7.0, 4.0),
+		gfx.MoveTo(21.0, 8.0),
+		gfx.LineTo(17.0, 4.0),
+		gfx.LineTo(13.0, 8.0),
+		gfx.MoveTo(17.0, 4.0),
+		gfx.LineTo(17.0, 20.0),
+	},
+}
+
 // editor-arrow-right-to-line is a compiled vector icon.
 var EditorArrowRightToLine = gfx.Icon{
 	ViewBox: 24.0,
@@ -22,6 +58,88 @@ var EditorArrowRightToLine = gfx.Icon{
 	},
 }
 
+// editor-braces is a compiled vector icon.
+var EditorBraces = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(8.0, 3.0),
+		gfx.LineTo(7.0, 3.0),
+		gfx.CubicTo(5.89543, 3.0, 5.0, 3.89543, 5.0, 5.0),
+		gfx.LineTo(5.0, 10.0),
+		gfx.CubicTo(5.0, 11.1046, 4.10457, 12.0, 3.0, 12.0),
+		gfx.CubicTo(4.10457, 12.0, 5.0, 12.8954, 5.0, 14.0),
+		gfx.LineTo(5.0, 19.0),
+		gfx.CubicTo(5.0, 20.1, 5.9, 21.0, 7.0, 21.0),
+		gfx.LineTo(8.0, 21.0),
+		gfx.MoveTo(16.0, 21.0),
+		gfx.LineTo(17.0, 21.0),
+		gfx.CubicTo(18.1046, 21.0, 19.0, 20.1046, 19.0, 19.0),
+		gfx.LineTo(19.0, 14.0),
+		gfx.CubicTo(19.0, 12.9, 19.9, 12.0, 21.0, 12.0),
+		gfx.CubicTo(19.8954, 12.0, 19.0, 11.1046, 19.0, 10.0),
+		gfx.LineTo(19.0, 5.0),
+		gfx.CubicTo(19.0, 3.89543, 18.1046, 3.0, 17.0, 3.0),
+		gfx.LineTo(16.0, 3.0),
+	},
+}
+
+// editor-case-lower is a compiled vector icon.
+var EditorCaseLower = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(10.0, 9.0),
+		gfx.LineTo(10.0, 16.0),
+		gfx.MoveTo(14.0, 6.0),
+		gfx.LineTo(14.0, 16.0),
+		gfx.MoveTo(21.0, 12.5),
+		gfx.CubicTo(21.0, 14.433, 19.433, 16.0, 17.5, 16.0),
+		gfx.CubicTo(15.567, 16.0, 14.0, 14.433, 14.0, 12.5),
+		gfx.CubicTo(14.0, 10.567, 15.567, 9.0, 17.5, 9.0),
+		gfx.CubicTo(19.433, 9.0, 21.0, 10.567, 21.0, 12.5),
+		gfx.ClosePath(),
+		gfx.MoveTo(10.0, 12.5),
+		gfx.CubicTo(10.0, 14.433, 8.433, 16.0, 6.5, 16.0),
+		gfx.CubicTo(4.567, 16.0, 3.0, 14.433, 3.0, 12.5),
+		gfx.CubicTo(3.0, 10.567, 4.567, 9.0, 6.5, 9.0),
+		gfx.CubicTo(8.433, 9.0, 10.0, 10.567, 10.0, 12.5),
+		gfx.ClosePath(),
+	},
+}
+
+// editor-case-upper is a compiled vector icon.
+var EditorCaseUpper = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(15.0, 11.0),
+		gfx.LineTo(19.5, 11.0),
+		gfx.CubicTo(20.8807, 11.0, 22.0, 12.1193, 22.0, 13.5),
+		gfx.CubicTo(22.0, 14.8807, 20.8807, 16.0, 19.5, 16.0),
+		gfx.LineTo(15.5, 16.0),
+		gfx.CubicTo(15.2239, 16.0, 15.0, 15.7761, 15.0, 15.5),
+		gfx.LineTo(15.0, 6.5),
+		gfx.CubicTo(15.0, 6.22386, 15.2239, 6.0, 15.5, 6.0),
+		gfx.LineTo(18.5, 6.0),
+		gfx.CubicTo(19.8807, 6.0, 21.0, 7.11929, 21.0, 8.5),
+		gfx.CubicTo(21.0, 9.88071, 19.8807, 11.0, 18.5, 11.0),
+		gfx.MoveTo(2.0, 16.0),
+		gfx.LineTo(6.039, 6.31),
+		gfx.CubicTo(6.11666, 6.12373, 6.29869, 6.0024, 6.5005, 6.0024),
+		gfx.CubicTo(6.70231, 6.0024, 6.88434, 6.12373, 6.962, 6.31),
+		gfx.LineTo(11.0, 16.0),
+		gfx.MoveTo(3.304, 13.0),
+		gfx.LineTo(9.696, 13.0),
+	},
+}
+
 // editor-chevron-up is a compiled vector icon.
 var EditorChevronUp = gfx.Icon{
 	ViewBox: 24.0,
@@ -32,6 +150,42 @@ var EditorChevronUp = gfx.Icon{
 		gfx.MoveTo(18.0, 15.0),
 		gfx.LineTo(12.0, 9.0),
 		gfx.LineTo(6.0, 15.0),
+	},
+}
+
+// editor-clipboard-paste is a compiled vector icon.
+var EditorClipboardPaste = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(12.0, 14.0),
+		gfx.LineTo(20.0, 14.0),
+		gfx.MoveTo(16.0, 4.0),
+		gfx.LineTo(18.0, 4.0),
+		gfx.CubicTo(19.1046, 4.0, 20.0, 4.89543, 20.0, 6.0),
+		gfx.LineTo(20.0, 8.37),
+		gfx.MoveTo(17.0, 17.0),
+		gfx.LineTo(20.0, 14.0),
+		gfx.LineTo(17.0, 11.0),
+		gfx.MoveTo(8.0, 4.0),
+		gfx.LineTo(6.0, 4.0),
+		gfx.CubicTo(4.89543, 4.0, 4.0, 4.89543, 4.0, 6.0),
+		gfx.LineTo(4.0, 20.0),
+		gfx.CubicTo(4.0, 21.1046, 4.89543, 22.0, 6.0, 22.0),
+		gfx.LineTo(18.0, 22.0),
+		gfx.CubicTo(19.1046, 22.0, 20.0, 21.1046, 20.0, 20.0),
+		gfx.LineTo(20.0, 19.63),
+		gfx.MoveTo(15.0, 2.0),
+		gfx.CubicTo(15.5523, 2.0, 16.0, 2.44772, 16.0, 3.0),
+		gfx.LineTo(16.0, 5.0),
+		gfx.CubicTo(16.0, 5.55228, 15.5523, 6.0, 15.0, 6.0),
+		gfx.LineTo(9.0, 6.0),
+		gfx.CubicTo(8.44771, 6.0, 8.0, 5.55228, 8.0, 5.0),
+		gfx.LineTo(8.0, 3.0),
+		gfx.CubicTo(8.0, 2.44772, 8.44771, 2.0, 9.0, 2.0),
+		gfx.ClosePath(),
 	},
 }
 
@@ -86,6 +240,34 @@ var EditorCornerDownRight = gfx.Icon{
 		gfx.LineTo(4.0, 11.0),
 		gfx.CubicTo(4.0, 13.2091, 5.79086, 15.0, 8.0, 15.0),
 		gfx.LineTo(20.0, 15.0),
+	},
+}
+
+// editor-ellipsis is a compiled vector icon.
+var EditorEllipsis = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(13.0, 12.0),
+		gfx.CubicTo(13.0, 12.5523, 12.5523, 13.0, 12.0, 13.0),
+		gfx.CubicTo(11.4477, 13.0, 11.0, 12.5523, 11.0, 12.0),
+		gfx.CubicTo(11.0, 11.4477, 11.4477, 11.0, 12.0, 11.0),
+		gfx.CubicTo(12.5523, 11.0, 13.0, 11.4477, 13.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(20.0, 12.0),
+		gfx.CubicTo(20.0, 12.5523, 19.5523, 13.0, 19.0, 13.0),
+		gfx.CubicTo(18.4477, 13.0, 18.0, 12.5523, 18.0, 12.0),
+		gfx.CubicTo(18.0, 11.4477, 18.4477, 11.0, 19.0, 11.0),
+		gfx.CubicTo(19.5523, 11.0, 20.0, 11.4477, 20.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(6.0, 12.0),
+		gfx.CubicTo(6.0, 12.5523, 5.55228, 13.0, 5.0, 13.0),
+		gfx.CubicTo(4.44772, 13.0, 4.0, 12.5523, 4.0, 12.0),
+		gfx.CubicTo(4.0, 11.4477, 4.44772, 11.0, 5.0, 11.0),
+		gfx.CubicTo(5.55228, 11.0, 6.0, 11.4477, 6.0, 12.0),
+		gfx.ClosePath(),
 	},
 }
 
@@ -219,6 +401,24 @@ var EditorPlay = gfx.Icon{
 	},
 }
 
+// editor-redo-2 is a compiled vector icon.
+var EditorRedo2 = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(15.0, 14.0),
+		gfx.LineTo(20.0, 9.0),
+		gfx.LineTo(15.0, 4.0),
+		gfx.MoveTo(20.0, 9.0),
+		gfx.LineTo(9.5, 9.0),
+		gfx.CubicTo(6.46243, 9.0, 4.0, 11.4624, 4.0, 14.5),
+		gfx.CubicTo(4.0, 17.5376, 6.46243, 20.0, 9.5, 20.0),
+		gfx.LineTo(13.0, 20.0),
+	},
+}
+
 // editor-save is a compiled vector icon.
 var EditorSave = gfx.Icon{
 	ViewBox: 24.0,
@@ -250,6 +450,34 @@ var EditorSave = gfx.Icon{
 	},
 }
 
+// editor-scissors is a compiled vector icon.
+var EditorScissors = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(9.0, 6.0),
+		gfx.CubicTo(9.0, 7.65685, 7.65685, 9.0, 6.0, 9.0),
+		gfx.CubicTo(4.34315, 9.0, 3.0, 7.65685, 3.0, 6.0),
+		gfx.CubicTo(3.0, 4.34315, 4.34315, 3.0, 6.0, 3.0),
+		gfx.CubicTo(7.65685, 3.0, 9.0, 4.34315, 9.0, 6.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(8.12, 8.12),
+		gfx.LineTo(12.0, 12.0),
+		gfx.MoveTo(20.0, 4.0),
+		gfx.LineTo(8.12, 15.88),
+		gfx.MoveTo(9.0, 18.0),
+		gfx.CubicTo(9.0, 19.6569, 7.65685, 21.0, 6.0, 21.0),
+		gfx.CubicTo(4.34315, 21.0, 3.0, 19.6569, 3.0, 18.0),
+		gfx.CubicTo(3.0, 16.3431, 4.34315, 15.0, 6.0, 15.0),
+		gfx.CubicTo(7.65685, 15.0, 9.0, 16.3431, 9.0, 18.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(14.8, 14.8),
+		gfx.LineTo(20.0, 20.0),
+	},
+}
+
 // editor-snippet is a compiled vector icon.
 var EditorSnippet = gfx.Icon{
 	ViewBox: 24.0,
@@ -269,6 +497,64 @@ var EditorSnippet = gfx.Icon{
 		gfx.LineTo(19.0, 19.0),
 		gfx.CubicTo(19.0, 20.1046, 18.1046, 21.0, 17.0, 21.0),
 		gfx.LineTo(16.0, 21.0),
+	},
+}
+
+// editor-text-select is a compiled vector icon.
+var EditorTextSelect = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(14.0, 21.0),
+		gfx.LineTo(15.0, 21.0),
+		gfx.MoveTo(14.0, 3.0),
+		gfx.LineTo(15.0, 3.0),
+		gfx.MoveTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.MoveTo(21.0, 14.0),
+		gfx.LineTo(21.0, 15.0),
+		gfx.MoveTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.MoveTo(21.0, 9.0),
+		gfx.LineTo(21.0, 10.0),
+		gfx.MoveTo(3.0, 14.0),
+		gfx.LineTo(3.0, 15.0),
+		gfx.MoveTo(3.0, 9.0),
+		gfx.LineTo(3.0, 10.0),
+		gfx.MoveTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.MoveTo(5.0, 3.0),
+		gfx.CubicTo(3.89543, 3.0, 3.0, 3.89543, 3.0, 5.0),
+		gfx.MoveTo(7.0, 12.0),
+		gfx.LineTo(17.0, 12.0),
+		gfx.MoveTo(7.0, 16.0),
+		gfx.LineTo(13.0, 16.0),
+		gfx.MoveTo(7.0, 8.0),
+		gfx.LineTo(15.0, 8.0),
+		gfx.MoveTo(9.0, 21.0),
+		gfx.LineTo(10.0, 21.0),
+		gfx.MoveTo(9.0, 3.0),
+		gfx.LineTo(10.0, 3.0),
+	},
+}
+
+// editor-undo-2 is a compiled vector icon.
+var EditorUndo2 = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(9.0, 14.0),
+		gfx.LineTo(4.0, 9.0),
+		gfx.LineTo(9.0, 4.0),
+		gfx.MoveTo(4.0, 9.0),
+		gfx.LineTo(14.5, 9.0),
+		gfx.CubicTo(17.5376, 9.0, 20.0, 11.4624, 20.0, 14.5),
+		gfx.CubicTo(20.0, 17.5376, 17.5376, 20.0, 14.5, 20.0),
+		gfx.LineTo(11.0, 20.0),
 	},
 }
 

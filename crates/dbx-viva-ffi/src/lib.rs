@@ -10,6 +10,7 @@ mod query;
 mod quick;
 mod safety;
 mod save;
+mod script;
 mod search;
 mod session;
 mod settings;

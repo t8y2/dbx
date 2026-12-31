@@ -10,7 +10,7 @@ use dbx_core::query_execution_sql::{SearchEngineQueryRisk, classify_search_engin
 use dbx_core::sql::split_sql_statements_for_database;
 use dbx_core::sql_risk::{SqlRisk, classify_sql_risk_for_database};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::session::{Session, Target, configured};
 
@@ -110,25 +110,12 @@ impl Session {
             unlock_connection_writes_core(&state, &request.connection_id, request.seconds).await
         })
     }
-
-    /// Stop asking about dangerous SQL, on every connection. As in the web client's
-    /// settings, statements that change the schema are not blocked without it either.
-    pub(crate) fn stop_asking(&self) -> Result<(), String> {
-        self.run(|state| async move {
-            let mut settings = state.storage.load_editor_settings().await?.unwrap_or_default();
-            if !settings.is_object() {
-                settings = json!({});
-            }
-            settings[CONFIRM] = false.into();
-            settings[BLOCK_DDL] = false.into();
-            state.storage.save_editor_settings(&settings).await
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn connection(changes: Value) -> ConnectionConfig {
         let mut config = json!({

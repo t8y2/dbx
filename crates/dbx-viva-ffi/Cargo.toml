@@ -16,7 +16,11 @@ sqlite-bundled = ["dbx-core/sqlite-bundled"]
 chrono = "0.4"
 dbx-core = { path = "../dbx-core", default-features = false }
 regex = "1"
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+sha2 = "0.10"

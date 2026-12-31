@@ -135,15 +135,20 @@ func (e *sqlEditor) runAll() {
 
 // run executes the part of the script that starts at start, when the user agrees to it.
 func (e *sqlEditor) run(sql string, start int) {
-	if sql == "" || e.tab.busy || e.safety.asking {
+	if sql == "" || e.tab.busy || e.parameters.asking || e.safety.asking {
 		return
 	}
 	e.focus = true
 	e.closeCompletion()
 	script, at := e.text(), e.tab.at
-	e.safety.ask(e.tab, at, sql, func() {
-		e.outcome = outcome{script: script, sql: sql, start: start, at: -1}
-		e.tab.run(at, sql, false)
+	e.parameters.ask(e.tab, at, sql, script[:start+len(sql)], func(filled string) {
+		e.safety.ask(e.tab, at, filled, func() {
+			e.outcome = outcome{script: script, sql: filled, start: start, at: -1}
+			if filled != sql {
+				e.outcome.filled = len(sql)
+			}
+			e.tab.run(at, filled, false)
+		})
 	})
 }
 

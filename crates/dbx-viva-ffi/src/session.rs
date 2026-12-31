@@ -11,6 +11,7 @@ use serde::Deserialize;
 use tokio::runtime::Runtime;
 
 use crate::connections::{OWNER, runtime_config};
+use crate::script::ScriptTasks;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +35,7 @@ pub(crate) struct Target {
 
 pub struct Session {
     pub(crate) state: Arc<AppState>,
+    pub(crate) scripts: ScriptTasks,
     runtime: Runtime,
 }
 
@@ -79,7 +81,7 @@ impl Session {
             Ok::<_, String>(state)
         });
         let state = Arc::new(runtime.block_on(init).map_err(|error| error.to_string())??);
-        Ok(Self { state, runtime })
+        Ok(Self { state, scripts: ScriptTasks::default(), runtime })
     }
 
     pub(crate) fn database_type(&self, connection_id: &str) -> Result<DatabaseType, String> {

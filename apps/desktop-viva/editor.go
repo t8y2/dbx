@@ -17,28 +17,31 @@ import (
 // sqlEditor is the editor of a query tab with the bar above it. The zero value is an
 // empty document; a declared one must stay where it is.
 type sqlEditor struct {
-	document   *textedit.Editor
-	view       codeeditor.Editor
-	input      window.TextInput
-	tab        *queryTab // the tab it was last declared for, which its keys act on
-	dialect    *dialect
-	highlight  highlighter
-	script     script
-	matches    selectionMatches
-	markers    []components.CodeEditorGutterMarker
-	frames     [1]components.CodeEditorFrame
-	layers     [1]components.CodeEditorMarkLayer
-	completion completionList
-	find       findBar
-	goTo       goToLine
-	hover      hoverCard
-	outcome    outcome
-	target     targetBar
-	safety     safetyGate
-	path       string  // the file the script is saved to
-	lowerCase  bool    // write keywords in lower case
-	focus      bool    // the next paint gives the text the keyboard
-	cell       float32 // the width of a character
+	document    *textedit.Editor
+	view        codeeditor.Editor
+	input       window.TextInput
+	tab         *queryTab // the tab it was last declared for, which its keys act on
+	dialect     *dialect
+	highlight   highlighter
+	script      script
+	matches     selectionMatches
+	markers     []components.CodeEditorGutterMarker
+	frames      [1]components.CodeEditorFrame
+	layers      [1]components.CodeEditorMarkLayer
+	completion  completionList
+	find        findBar
+	goTo        goToLine
+	hover       hoverCard
+	outcome     outcome
+	target      targetBar
+	parameters  parameterDialog
+	safety      safetyGate
+	path        string // the file the script is saved to
+	formatting  scriptCall
+	formatted   string        // what is being formatted
+	formattedAt textedit.Span // and what was selected in it
+	focus       bool          // the next paint gives the text the keyboard
+	cell        float32       // the width of a character
 }
 
 // codeGutter is the web client's: the run button, a lane for bookmarks, the number
@@ -89,11 +92,15 @@ func (e *sqlEditor) replace(span textedit.Span, value string) {
 func (e *sqlEditor) declare(tab *queryTab) {
 	e.tab = tab
 	e.dialect = dialectFor(tab.databaseType())
+	if e.formatting.running() && e.wentOn() {
+		e.formatting.cancel(tab.workspace)
+	}
 	e.declareBar()
 	e.declareFind()
 	ui.Stack().FillWidth().Basis(0).Grow(1).Children(func() {
 		e.present()
 		box := codeeditor.View("SQL", &e.view).Fill()
+		e.declareMenu(box)
 		// The text service would take this one for a line break.
 		if ui.Canvas().Focused() == box.N().ID && ui.Shortcut(gfx.ModifierControl, "enter") {
 			e.runCurrent()
@@ -101,6 +108,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		e.declareCompletion()
 		e.declareHover()
 		e.declareGoToLine()
+		e.parameters.declare()
 		e.safety.declare()
 		if e.focus {
 			e.focus = false

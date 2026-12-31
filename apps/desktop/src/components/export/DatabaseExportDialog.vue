@@ -159,6 +159,25 @@ const sqlSplitOptions = computed<Pick<api.DatabaseExportRequest, "splitMaxMb" | 
   return splitSqlBySize.value ? { splitMaxMb: normalizedSplitSqlPartMaxMb() } : {};
 });
 
+// 偏好保留上次输入，桌面、Web 和批量任务只使用本次启用的导出设置。
+const sqlRequestOptions = computed(() => ({
+  includeStructure: includeStructure.value,
+  includeData: includeData.value,
+  includeObjects: includeObjects.value,
+  includeCreateDatabase: isMysqlFamily.value && includeCreateDatabase.value,
+  dropTableIfExists: includeStructure.value && dropTableIfExists.value,
+  omitAutoIncrement: includeStructure.value && isMysqlFamily.value && omitAutoIncrement.value,
+  omitDatabaseQualifier: includeData.value && isMysqlFamily.value && omitDatabaseQualifier.value,
+  preserveOriginalLanguage: includeData.value && preserveOriginalLanguage.value,
+  insertDialect: includeData.value ? insertDialect.value : undefined,
+  insertMode: includeData.value ? insertMode.value : undefined,
+  batchSize: 1000,
+  ...sqlSplitOptions.value,
+  rowLimitPerTable: rowsPerTableLimitRequest(),
+  rowLimitSortColumn: rowLimitSortColumnRequest(),
+  rowLimitSortDescending: rowLimitSortDescendingRequest(),
+}));
+
 // Export state
 const isExporting = ref(false);
 const exportProgress = ref<ExportProgress | null>(null);
@@ -295,7 +314,7 @@ function normalizedSplitSqlPartMaxMb(): number {
  * enabled toggle.
  */
 function rowsPerTableLimitRequest(): number | undefined {
-  if (!limitRowsPerTable.value) return undefined;
+  if (!useRowLimit.value) return undefined;
   return normalizeRowsPerTableLimit(Number(rowsPerTableLimitInput.value));
 }
 
@@ -309,7 +328,7 @@ function normalizedRowsPerTableLimit(): number {
  * limit is off or the field is blank — blank keeps the existing read order.
  */
 function rowLimitSortColumnRequest(): string | undefined {
-  if (!limitRowsPerTable.value) return undefined;
+  if (!useRowLimit.value) return undefined;
   return rowLimitSortColumnInput.value.trim() || undefined;
 }
 
@@ -521,21 +540,7 @@ async function startDesktopExport() {
     request: {
       selectedTables: selectedTablesRequest(),
       selectedObjects: selectedObjectsRequest(),
-      includeStructure: includeStructure.value,
-      includeData: includeData.value,
-      insertDialect: insertDialect.value,
-      insertMode: insertMode.value,
-      includeObjects: includeObjects.value,
-      includeCreateDatabase: includeCreateDatabase.value,
-      dropTableIfExists: dropTableIfExists.value,
-      omitAutoIncrement: omitAutoIncrement.value,
-      omitDatabaseQualifier: omitDatabaseQualifier.value,
-      preserveOriginalLanguage: preserveOriginalLanguage.value,
-      batchSize: 1000,
-      ...sqlSplitOptions.value,
-      rowLimitPerTable: rowsPerTableLimitRequest(),
-      rowLimitSortColumn: rowLimitSortColumnRequest(),
-      rowLimitSortDescending: rowLimitSortDescendingRequest(),
+      ...sqlRequestOptions.value,
     },
   };
   let destination: string;
@@ -816,22 +821,8 @@ async function startExport() {
           filePath,
           selectedTables: selectedTablesRequest(),
           selectedObjects: selectedObjectsRequest(),
-          includeStructure: includeStructure.value,
-          includeData: includeData.value,
-          insertDialect: insertDialect.value,
-          insertMode: insertMode.value,
-          includeObjects: includeObjects.value,
-          includeCreateDatabase: includeCreateDatabase.value,
-          dropTableIfExists: dropTableIfExists.value,
-          omitAutoIncrement: omitAutoIncrement.value,
-          omitDatabaseQualifier: omitDatabaseQualifier.value,
-          preserveOriginalLanguage: preserveOriginalLanguage.value,
+          ...sqlRequestOptions.value,
           snapshotSessionId,
-          batchSize: 1000,
-          ...sqlSplitOptions.value,
-          rowLimitPerTable: rowsPerTableLimitRequest(),
-          rowLimitSortColumn: rowLimitSortColumnRequest(),
-          rowLimitSortDescending: rowLimitSortDescendingRequest(),
         };
         return runDatabaseExportUntilTerminal(request, (progress) => {
           exportProgress.value = { ...progress };
@@ -971,22 +962,8 @@ async function startAllDatabasesExport() {
               database: item.database,
               schema: item.schema,
               filePath,
-              includeStructure: includeStructure.value,
-              includeData: includeData.value,
-              insertDialect: insertDialect.value,
-              insertMode: insertMode.value,
-              includeObjects: includeObjects.value,
-              includeCreateDatabase: includeCreateDatabase.value,
-              dropTableIfExists: dropTableIfExists.value,
-              omitAutoIncrement: omitAutoIncrement.value,
-              omitDatabaseQualifier: omitDatabaseQualifier.value,
-              preserveOriginalLanguage: preserveOriginalLanguage.value,
+              ...sqlRequestOptions.value,
               snapshotSessionId,
-              batchSize: 1000,
-              ...sqlSplitOptions.value,
-              rowLimitPerTable: rowsPerTableLimitRequest(),
-              rowLimitSortColumn: rowLimitSortColumnRequest(),
-              rowLimitSortDescending: rowLimitSortDescendingRequest(),
             },
             (progress) => {
               const nextRowsExported = Math.max(0, progress.rowsExported);

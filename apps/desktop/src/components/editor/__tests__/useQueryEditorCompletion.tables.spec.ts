@@ -328,4 +328,23 @@ describe("default-owner table completion (#7611)", () => {
     expect(await accept("SELECT * FROM customer_i")).toBe("SELECT * FROM CUSTOMER_INFO");
     expect(list).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["aa", "AA", "AA"],
+    ["AA", "AA", "aa"],
+    ["AA", "aa", "AA"],
+  ])("matches an unquoted default %s to active %s and metadata %s", async (configured, active, owner) => {
+    const { suggest, props } = editor("oracle", [{ ...current, schema: owner }, other], [], 0, configured);
+    props.schema = active;
+    expect(await suggest("SELECT * FROM customer")).toEqual(["CUSTOMER_INFO"]);
+  });
+
+  it("preserves case when a schema is explicitly quoted", async () => {
+    const { suggest } = editor("oracle", [current, { ...other, name: "CUSTOMER_LOWER", schema: "aa", applyName: '"aa".CUSTOMER_LOWER' }], [], 0, "AA");
+    expect(await suggest('SELECT * FROM "aa".customer')).toEqual(["CUSTOMER_LOWER"]);
+    expect(await suggest('SELECT * FROM "AA".customer')).toEqual(["CUSTOMER_INFO"]);
+    const named = editor("oracle", [current, other], [], 0, '"aa"');
+    named.props.schema = "AA";
+    expect(await named.suggest("SELECT * FROM customer")).toHaveLength(2);
+  });
 });

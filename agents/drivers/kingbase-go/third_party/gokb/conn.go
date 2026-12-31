@@ -640,6 +640,14 @@ func (cn *conn) simpleExec(q string) (res driver.Result, commandTag string, err 
 	}
 }
 
+// UnexpectedSimpleQueryMessage identifies a driver-detected protocol error.
+// Keep its text identical to the original diagnostic for ordinary queries.
+type UnexpectedSimpleQueryMessage byte
+
+func (m UnexpectedSimpleQueryMessage) Error() string {
+	return fmt.Sprintf("kb: unexpected message %q in simple query execution", byte(m))
+}
+
 func (cn *conn) simpleQuery(q string) (res *rows, err error) {
 	defer cn.errRecover(&err)
 
@@ -657,7 +665,7 @@ func (cn *conn) simpleQuery(q string) (res *rows, err error) {
 			// leaked.  A "rows" with done=true works fine for that purpose.
 			if err != nil {
 				cn.bad = true
-				errorf("unexpected message %q in simple query execution", t)
+				return nil, UnexpectedSimpleQueryMessage(t)
 			}
 			if res == nil {
 				res = &rows{

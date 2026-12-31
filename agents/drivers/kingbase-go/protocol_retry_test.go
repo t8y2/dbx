@@ -53,15 +53,17 @@ const (
 	queryError      = "E\x00\x00\x00\x0bMfail\x00\x00"
 )
 
-func TestSequenceReadDiscardsDesyncedSessionBeforeRetryAndCatalogFallback(t *testing.T) {
+func TestLostSequenceSessionUsesNewConnectionOnlyForNextRequest(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
+		metadata  bool
 		responses []string
+		wantCode  int
 		wantError string
 	}{
-		{"retry", []string{queryError + commandComplete, commandComplete + ready}, ""},
-		{"fallback", []string{queryError + commandComplete, queryError + commandComplete, commandComplete + ready}, "unexpected message 'C'"},
-		{"sql error keeps session", []string{queryError + ready + commandComplete + ready}, "fail"},
+		{"internal", true, []string{queryError + commandComplete, commandComplete + ready}, -32064, "unexpected message 'C'"},
+		{"same SQL from user", false, []string{queryError + commandComplete, commandComplete + ready}, -1, "unexpected message 'C'"},
+		{"ordinary SQL error keeps session", true, []string{queryError + ready + commandComplete + ready}, -1, "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &sequenceConnector{responses: tt.responses}
@@ -70,20 +72,21 @@ func TestSequenceReadDiscardsDesyncedSessionBeforeRetryAndCatalogFallback(t *tes
 			db.SetMaxOpenConns(1)
 			s := newServer()
 			s.db = db
-			_, err := s.executeQuery(queryOptions{SQL: `SELECT concat_ws(E'\n\n',
- concat_ws(' ', 'create sequence', quote_ident(c.relname)), 'no cycle;',
- concat(quote_ident(sys_get_userbyid(c.relowner)), ';'))
- FROM sys_catalog.sys_class c JOIN information_schema.sequences s ON s.sequence_name = c.relname`})
-			if tt.wantError == "" && err != nil {
-				t.Fatalf("retry: %v", err)
+			params := map[string]json.RawMessage{
+				"sql": []byte(`"SELECT sys_catalog.sys_sequence_last_value(c.oid)::text FROM sys_catalog.sys_class c"`),
 			}
-			if tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
-				t.Fatalf("expected %q, got %v", tt.wantError, err)
+			if tt.metadata {
+				params["kingbaseSequenceMetadata"] = []byte("true")
 			}
-			if err != nil {
-				if _, err = s.executeQuery(queryOptions{SQL: "SELECT relname FROM pg_catalog.pg_class"}); err != nil {
-					t.Fatalf("pg_catalog fallback: %v", err)
-				}
+			_, _, err := s.dispatch("execute_query", params)
+			rpc := errorResponse(nil, err).Error
+			if err == nil || !strings.Contains(rpc.Message, tt.wantError) || rpc.Code != tt.wantCode || c.opened != 1 {
+				t.Fatalf("expected original error without replay, got %+v over %d sessions", rpc, c.opened)
+			}
+			// The next request comes from the metadata owner. Only the
+			// desynchronized physical connection should have been evicted.
+			if _, err = s.executeQuery(queryOptions{SQL: "SELECT relname FROM pg_catalog.pg_class"}); err != nil {
+				t.Fatalf("pg_catalog fallback: %v", err)
 			}
 			if c.opened != len(tt.responses) {
 				t.Fatalf("opened %d connections, want %d", c.opened, len(tt.responses))
@@ -92,20 +95,52 @@ func TestSequenceReadDiscardsDesyncedSessionBeforeRetryAndCatalogFallback(t *tes
 	}
 }
 
-func TestRetryRecognizesCatalogSequenceReads(t *testing.T) {
-	for _, sql := range []string{
-		"SELECT sys_catalog.sys_sequence_last_value(c.oid)::text\r\nFROM sys_catalog.sys_class c",
-		"SELECT pg_catalog.pg_sequence_last_value(c.oid)::text FROM pg_catalog.pg_class c",
-	} {
-		if !canRetryKingbaseRead(sql) {
-			t.Errorf("expected catalog read to be retryable: %s", sql)
-		}
+func TestServerSQLMessageIsNotADriverDesync(t *testing.T) {
+	const text = "unexpected message 'C' in simple query execution"
+	if isGokbProtocolDesync(&gokb.Error{Message: text}) || isGokbProtocolDesync(errors.New("kb: "+text)) {
+		t.Fatal("ordinary SQL errors must not trigger replay")
 	}
 }
 
-func TestServerSQLMessageIsNotADriverDesync(t *testing.T) {
-	if isGokbProtocolDesync(&gokb.Error{Message: "unexpected message 'C' in simple query execution"}) {
-		t.Fatal("ordinary SQL errors must not trigger replay")
+func TestLateUserReadErrorNeverReplays(t *testing.T) {
+	for _, statement := range []string{"SELECT * FROM view_with_side_effects", "SELECT concat('a', 'b')", "SELECT 1"} {
+		t.Run(statement, func(t *testing.T) {
+			desync := gokb.UnexpectedSimpleQueryMessage('C')
+			rows := &procTestRows{
+				sets: []procTestResultSet{
+					{columns: []string{"a"}, rows: [][]driver.Value{{int64(1)}}},
+					{columns: []string{"b"}, rows: [][]driver.Value{{int64(2)}}},
+				},
+				closeErr: desync,
+			}
+			state := &procTestDriverState{queryFn: func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+				return procedureRows{rows}, nil
+			}}
+			srv, db := openProcTestServer(t, state)
+			sqlText, _ := json.Marshal(statement)
+			_, _, err := srv.dispatch("execute_query", map[string]json.RawMessage{"sql": sqlText})
+			if err != desync || len(state.queries) != 1 || rows.closeCalls != 1 || db.Stats().InUse != 0 {
+				t.Fatalf("late error=%v queries=%v closes=%d inUse=%d", err, state.queries, rows.closeCalls, db.Stats().InUse)
+			}
+		})
+	}
+}
+
+func TestPinnedConnectionNeverSignalsSequenceRetry(t *testing.T) {
+	db, state := openFakeDB(t, 1)
+	s := newServer()
+	s.db = db
+	if err := s.beginManualTransaction(""); err != nil {
+		t.Fatal(err)
+	}
+	defer s.rollbackManualTransactionQuiet()
+	desync := gokb.UnexpectedSimpleQueryMessage('C')
+	state.queryErrors = []error{desync}
+	_, _, err := s.dispatch("execute_query", map[string]json.RawMessage{
+		"sql": []byte(`"SELECT * FROM sys_catalog.sys_sequence"`), "kingbaseSequenceMetadata": []byte("true"),
+	})
+	if err != desync || errorResponse(nil, err).Error.Code != -1 || state.queryCount != 1 {
+		t.Fatalf("expected original error without retry signal, got %v after %d attempts", err, state.queryCount)
 	}
 }
 
@@ -127,7 +162,7 @@ func TestDesyncDoesNotReplayWritesOrPinnedReads(t *testing.T) {
 				}
 				defer s.rollbackManualTransactionQuiet()
 			}
-			desync := errors.New("kb: unexpected message 'C' in simple query execution")
+			desync := gokb.UnexpectedSimpleQueryMessage('C')
 			state.queryErrors = []error{desync}
 			if _, err := s.executeQuery(queryOptions{SQL: query}); !errors.Is(err, desync) || state.queryCount != 1 {
 				t.Fatalf("expected one attempt and original error, got %d and %v", state.queryCount, err)
@@ -139,7 +174,7 @@ func TestDesyncDoesNotReplayWritesOrPinnedReads(t *testing.T) {
 func TestDesyncAfterMultipleProcedureResultsDoesNotReplay(t *testing.T) {
 	for _, statement := range []string{"CALL run_proc()", "EXEC run_proc", "EXECUTE run_proc"} {
 		t.Run(statement, func(t *testing.T) {
-			desync := errors.New("kb: unexpected message 'C' in simple query execution")
+			desync := gokb.UnexpectedSimpleQueryMessage('C')
 			rows := &procTestRows{
 				sets: []procTestResultSet{
 					{columns: []string{"a"}, rows: [][]driver.Value{{int64(1)}}},

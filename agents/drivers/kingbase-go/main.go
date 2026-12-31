@@ -478,6 +478,11 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 			return results, false, err
 		}
 		result, err := s.executeQuery(opts)
+		// Only signal a lost physical session to the internal sequence reader.
+		// Even a caller supplying this flag cannot make the agent replay SQL.
+		if err != nil && s.manualConn == nil && boolParam(params, "kingbaseSequenceMetadata") && isGokbProtocolDesync(err) {
+			err = &sequenceSessionLost{err}
+		}
 		return result, false, err
 	case "execute_query_page", "start_table_read":
 		var opts queryOptions
@@ -816,17 +821,9 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	start := time.Now()
 	sqlText := trimStatementSQL(opts.SQL)
 	if isQuerySQL(sqlText) {
-		result, resultErr = s.executeReadQuery(opts, sqlText, start)
-		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) && canRetryKingbaseRead(sqlText) {
-			// gokb flags the physical connection as bad when Kingbase sends a
-			// response sequence it does not expect (`unexpected message 'C' in
-			// simple query execution`). database/sql will not hand that
-			// connection out again, and replaying an ordinary read on the
-			// replacement session is safe. This turns a one-off protocol
-			// desync into a harmless retry instead of a failed statement.
-			return s.executeReadQuery(opts, sqlText, start)
-		}
-		return result, resultErr
+		// Even SELECT can have side effects, and a late protocol error
+		// does not mean the server failed to execute the statement.
+		return s.executeReadQuery(opts, sqlText, start)
 	}
 	conn, ctx, cancel, err := s.operationConn(opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -850,71 +847,6 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	}
 	affected, _ := execResult.RowsAffected()
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
-}
-
-// isQuerySQL identifies statements that return rows, including procedures
-// and DML RETURNING. Limit replay to simple reads and the functions used by
-// our sequence metadata queries. Skip anything we cannot classify.
-func canRetryKingbaseRead(sqlText string) bool {
-	// A bare CR may end a line comment and backslash-quote depends on
-	// string settings. Either could hide a second statement from this scan.
-	sqlText = strings.ReplaceAll(sqlText, "\r\n", "\n")
-	if strings.Contains(sqlText, "\r") || strings.Contains(sqlText, "\\'") {
-		return false
-	}
-	keyword, i := sqlKeywordAt(sqlText, 0)
-	if keyword != "select" && keyword != "show" && keyword != "table" && keyword != "values" {
-		return false
-	}
-	// Keep a qualifier across whitespace and comments. An application can
-	// define a function named like a catalog builtin in another schema.
-	previous := ""
-	for i = skipSQLTrivia(sqlText, i); i < len(sqlText); i = skipSQLTrivia(sqlText, i) {
-		last := previous
-		previous = ""
-		switch sqlText[i] {
-		case '.':
-			previous = "."
-			if last == "pg_catalog" || last == "sys_catalog" {
-				previous = last + "."
-			}
-			i++
-		case ';', '(', '$', '`':
-			return false
-		case '\'', '"':
-			i = skipSQLQuoted(sqlText, i, sqlText[i])
-			if i < 0 {
-				return false
-			}
-		default:
-			if !isSQLWordStartByte(sqlText[i]) {
-				if sqlText[i] >= 0x80 {
-					return false
-				}
-				i++
-				continue
-			}
-			keyword, i = sqlKeywordAt(sqlText, i)
-			previous = keyword
-			if strings.HasSuffix(last, ".") {
-				previous = last + keyword
-			}
-			if keyword == "into" || keyword == "nextval" || keyword == "for" {
-				return false
-			}
-			i = skipSQLTrivia(sqlText, i)
-			if i < len(sqlText) && sqlText[i] == '(' {
-				switch previous {
-				case "concat_ws", "concat", "quote_ident", "coalesce", "upper", "format_type",
-					"pg_get_userbyid", "sys_get_userbyid", "pg_catalog.pg_sequence_last_value", "sys_catalog.sys_sequence_last_value":
-					i++
-				default:
-					return false
-				}
-			}
-		}
-	}
-	return true
 }
 
 func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (queryResult, error) {
@@ -983,23 +915,17 @@ func (s *server) executeReadResults(opts queryOptions, sqlText string, start tim
 	return results, nil
 }
 
-// isGokbProtocolDesync reports whether gokb aborted the connection because
-// Kingbase sent a response sequence it does not expect. The driver marks the
-// physical connection bad, so a read-only statement can be replayed safely on
-// a replacement session.
+// Paired with KINGBASE_SEQUENCE_SESSION_LOST in agent_pg_sequences.rs.
+// Do not infer a transport failure from arbitrary server error text.
+const kingbaseSequenceSessionLost = -32064
+
+type sequenceSessionLost struct{ error }
+
+func (err *sequenceSessionLost) Unwrap() error { return err.error }
+
 func isGokbProtocolDesync(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, driver.ErrBadConn) {
-		return true
-	}
-	var sqlErr *gokb.Error
-	if errors.As(err, &sqlErr) {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "unexpected message") && strings.Contains(message, "simple query execution")
+	var unexpected gokb.UnexpectedSimpleQueryMessage
+	return errors.Is(err, driver.ErrBadConn) || errors.As(err, &unexpected)
 }
 
 func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql.Rows, *sql.Conn, context.CancelFunc, error) {
@@ -2382,7 +2308,12 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+	code := -1
+	var lost *sequenceSessionLost
+	if errors.As(err, &lost) {
+		code = kingbaseSequenceSessionLost
+	}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: rpcErrorMessage(err)}}
 }
 
 // rpcErrorMessage keeps the server-reported cursor position from Kingbase's

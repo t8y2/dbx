@@ -10857,6 +10857,7 @@ watch(
 );
 
 function pauseCanvasGridWork() {
+  cancelIncrementFill();
   dataGridIsActive = false;
   releaseGridKeyboardOwnership();
   stopLoadingElapsedTimer();
@@ -12849,6 +12850,100 @@ function beginInlineBulkEdit(initialValue: string): boolean {
     if (!started) inlineBulkEditActive.value = false;
   });
   return true;
+}
+
+const incrementFillSource = computed(() => {
+  const range = selectedRange.value;
+  if (!range || range.startCol !== range.endCol || selectedCellKeys.value.size || hasColumnSelection.value || hasRowSelection.value || isSelectingCells.value) return;
+  if (showTranspose.value || editingCell.value || hasPendingDetailEditorDraft.value || gridSurfaceBusy.value || isSaving.value || !hasDataGridSaveTarget.value || resolvedConnectionConfig.value?.read_only) return;
+  const row = range.endRow;
+  const col = range.endCol;
+  const actual = actualColumnIndex(col);
+  const item = displayItemAt(row);
+  if (!item || item.isDraft || !canEditCellItem(item, actual) || !isNumericColumnType(allColumnTypes.value[actual]) || isBooleanGridCell(item, actual)) return;
+  const value = item.data[actual];
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) return;
+  } else if (typeof value !== "string" || !/^-?\d+$/.test(value)) return;
+  return { row, col, actual, start: BigInt(value) + 1n };
+});
+
+const incrementFillEnd = ref<number>();
+const incrementFillStyle = computed((): CSSProperties | undefined => {
+  const source = incrementFillSource.value;
+  const scroller = gridScrollerElement();
+  if (!source || !scroller) return;
+  const { row, col } = source;
+  const width = renderedColumnWidths.value[col] ?? 0;
+  const pinned = col < frozenColumnCount.value;
+  const left = rowNumberWidth.value + (renderedColumnOffsets.value[col] ?? 0) - (pinned ? 0 : gridHorizontalScrollLeft.value);
+  const visibleLeft = rowNumberWidth.value + (pinned ? 0 : (renderedColumnOffsets.value[frozenColumnCount.value] ?? 0));
+  const top = (row + 1) * gridRowHeight.value - (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value);
+  if (left + width <= visibleLeft || left + width > scroller.clientWidth || top <= 0 || top > scroller.clientHeight) return;
+  return {
+    left: `${Math.max(left, visibleLeft)}px`,
+    top: `${top}px`,
+    width: `${left + width - Math.max(left, visibleLeft)}px`,
+    height: `${Math.max(0, (incrementFillEnd.value ?? row) - row) * gridRowHeight.value}px`,
+  };
+});
+
+let incrementFillDrag: AbortController | undefined;
+
+function cancelIncrementFill() {
+  incrementFillDrag?.abort();
+  incrementFillDrag = undefined;
+  incrementFillEnd.value = undefined;
+}
+
+function startIncrementFill(event: PointerEvent) {
+  const source = incrementFillSource.value;
+  if (event.button !== 0 || !source || incrementFillDrag) return;
+  incrementFillDrag = new AbortController();
+  const options = { capture: true, signal: incrementFillDrag.signal };
+  const rows = displayRowModel.value;
+  const result = props.result;
+  const targetRow = (pointer: PointerEvent) => {
+    if (pointer.clientY <= event.clientY + 3) return null;
+    const rect = dataGridSelectionScroller()?.getBoundingClientRect();
+    if (!rect || pointer.clientY >= rect.bottom || pointer.clientX < rect.left || pointer.clientX >= rect.right) return null;
+    return dataGridRowFromClientPoint(pointer.clientX, pointer.clientY);
+  };
+  window.addEventListener(
+    "pointermove",
+    (pointer) => {
+      if (pointer.pointerId !== event.pointerId) return;
+      const end = targetRow(pointer);
+      incrementFillEnd.value = end !== null && end > source.row ? end : undefined;
+    },
+    options,
+  );
+  window.addEventListener(
+    "pointerup",
+    (pointer) => {
+      if (pointer.pointerId !== event.pointerId) return;
+      const end = targetRow(pointer);
+      cancelIncrementFill();
+      if (end === null || end <= source.row || !incrementFillStyle.value || source !== incrementFillSource.value || rows !== displayRowModel.value || result !== props.result) return;
+      // 只填起始格下方的可见记录。遇到只读行或草稿整段取消，不能跳过一行后把编号写到其他记录。
+      for (let index = source.row + 1; index <= end; index++) {
+        const item = displayItemAt(index);
+        if (!item || item.isDraft || !canEditCellItem(item, source.actual)) return;
+      }
+      restoreCellSelectionState({ anchor: { rowIndex: source.row + 1, colIndex: source.col }, focus: { rowIndex: end, colIndex: source.col } });
+      applyGeneratedSelectionValue("increment", source.start);
+    },
+    options,
+  );
+  window.addEventListener(
+    "keydown",
+    (key) => {
+      if (key.key === "Escape") cancelIncrementFill();
+    },
+    options,
+  );
+  window.addEventListener("pointercancel", cancelIncrementFill, options);
+  window.addEventListener("blur", cancelIncrementFill, { signal: options.signal });
 }
 
 function applyGeneratedSelectionValue(kind: CellValueGenerationKind, generationOptions?: CellValueGenerationOptions | bigint): boolean {
@@ -19580,6 +19675,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     </template>
                   </RecycleScroller>
                   <div v-if="domSelectionDragOverlayStyle" class="data-grid-selection-drag-overlay pointer-events-none absolute z-20" :style="domSelectionDragOverlayStyle" />
+                </div>
+                <div v-if="incrementFillStyle" class="pointer-events-none absolute z-20" :class="{ 'border border-dashed border-primary bg-primary/10': incrementFillEnd !== undefined }" :style="incrementFillStyle">
+                  <span data-increment-fill class="pointer-events-auto absolute -right-1 -top-1 size-2.5 cursor-crosshair touch-none border border-background bg-primary" :title="t('grid.generateIncrementId')" @pointerdown.stop.prevent="startIncrementFill" @mousedown.stop.prevent />
                 </div>
                 <!-- Infinite scroll loading indicator for RecycleScroller -->
                 <div v-if="infiniteScrollEnabled && infiniteScrollLoading && !gridSurfaceBusy" class="flex items-center justify-center py-2 text-xs text-muted-foreground">

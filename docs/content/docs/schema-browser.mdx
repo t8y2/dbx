@@ -167,6 +167,12 @@ DBX does not force every system into a relational tree. For example:
 - Dameng, Oracle, PostgreSQL, and others can expose routines, jobs, extensions, or administration objects
 - etcd, Nacos, message queues, and vector databases open dedicated workspaces from tree nodes
 
+### When TDengine may load every child table name
+
+- **Browse Objects** requests the full list of visible objects in the database, which can include all child table names. Opening this tab when you activate a database can trigger a full metadata read even if you expand only one level in the sidebar. The table count on screen does not tell you how many queries the driver sent.
+- **Searching or filtering table names** may require a full list to match children you have not expanded. A cached metadata snapshot can satisfy the request without a new scan.
+- **TDengine 2.x** builds the hierarchy locally from the parent information returned by `SHOW TABLES`. The first load can read every child table name even if you only view top-level tables.
+
 ## Safety and Performance Boundaries
 
 - The tree shows only objects visible to the current account; missing objects often indicate database permissions

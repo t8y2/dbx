@@ -3,6 +3,7 @@ import {
   customTypeCapabilities,
   databaseObjectCapabilities,
   normalizeSidebarObjectKind,
+  oracleSequenceCacheVersion,
   schemaDiffRoutineObjectTypes,
   schemaDiffRoutineObjectTypesIntersection,
   supportsOracleFamilyTypeManagement,
@@ -246,5 +247,16 @@ describe("databaseObjectCapabilities", () => {
       expect(sidebarObjectKindsForDatabase(dbType)).toEqual(["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]);
       expect(databaseObjectCapabilities(dbType).sourceReadable).toEqual(["VIEW", "PROCEDURE", "FUNCTION"]);
     }
+  });
+});
+
+describe("Oracle sequence cache invalidation", () => {
+  it.each(["objects-v8", "objects-v9", "objects-simple-v9", "objects-grouped-v9"])("invalidates %s including exact trigger scopes", (base) => {
+    for (const version of [base, base + "-oracle-trigger-exact-v1"]) {
+      expect(oracleSequenceCacheVersion("oracle", version)).toBe(version + "-oracle-sequences-v1");
+      expect(oracleSequenceCacheVersion("sundb", version)).toBe(version);
+      expect(oracleSequenceCacheVersion("oceanbase-oracle", version)).toBe(version);
+    }
+    expect(oracleSequenceCacheVersion("oracle", "schemas-v3")).toBe("schemas-v3");
   });
 });

@@ -6,7 +6,7 @@ import { ref, computed, watch, markRaw } from "vue";
 import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
-import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
+import { oracleSequenceCacheVersion, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import type { ConnectionConfig, DatabaseType, DatabaseConnectionInfo, CatalogInfo, ObjectInfo, SchemaInfo, SidebarLayout, TableNameFilter, TableInfo, TreeNode, TriggerInfo, VectorCollectionMeta } from "@/types/database";
@@ -2160,8 +2160,7 @@ export const useConnectionStore = defineStore("connection", () => {
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
     // Reload trees that predate GBase 8s routine discovery and single-owner flattening.
     if (config?.db_type === "gbase8s") return `${version}-gbase8s-routines-v1`;
-    // Oracle snapshots created before the sequence inspector trimmed quoted identifiers.
-    if ((version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9") && effectiveDatabaseTypeForConnection(config) === "oracle") return `${version}-oracle-sequences-v1`;
+    version = oracleSequenceCacheVersion(effectiveDatabaseTypeForConnection(config), version);
     // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
     if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {

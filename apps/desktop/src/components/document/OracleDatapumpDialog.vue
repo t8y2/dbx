@@ -16,7 +16,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import * as api from "@/lib/backend/api";
 import { translateBackendError } from "@/i18n/backend-errors";
 
-const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import" }>();
+const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import"; selectedTables?: string[] }>();
 const open = defineModel<boolean>("open", { default: false });
 const { t } = useI18n();
 const connectionStore = useConnectionStore();
@@ -97,7 +97,7 @@ function resetConfigure() {
   directory.value = "";
   dumpfile.value = defaultDumpfile();
   logfile.value = "";
-  jobMode.value = "schema";
+  jobMode.value = props.selectedTables?.length ? "table" : "schema";
   // 导出：源模式 = 你右键的模式（导出它自己）
   // 导入：源模式 = 空手填（必须匹配 dump 里的名字），目标 = 你右键的模式（你要放到哪）
   if (exporting.value) {
@@ -106,7 +106,7 @@ function resetConfigure() {
     schemas.value = "";
     remapTo.value = props.database;
   }
-  tables.value = "";
+  tables.value = props.selectedTables?.join(",") ?? "";
   tableExistsAction.value = "SKIP";
   compression.value = "NONE";
   localError.value = "";
@@ -244,12 +244,14 @@ async function start() {
   localError.value = "";
   cancelling.value = false;
   try {
+    const sourceSchema = jobMode.value === "table" ? parseList(tables.value)[0]?.split(".")[0] || props.database : parseList(schemas.value)[0];
+    const remap = !exporting.value && remapTo.value.trim() && remapTo.value.trim() !== sourceSchema;
     if (!exporting.value) {
       const allowed = await executeWithProductionContextGuard({
         connection: connection.value,
         database: remapTo.value.trim() || schemas.value.trim() || props.database,
         source: t("oracleDatapump.importTitle"),
-        reviewText: `IMPORT ${directory.value.trim()}:${dumpfile.value.trim()}${remapTo.value.trim() ? ` REMAP_SCHEMA=${parseList(schemas.value)[0]}:${remapTo.value.trim()}` : ""} TABLE_EXISTS_ACTION=${tableExistsAction.value}`,
+        reviewText: `IMPORT ${directory.value.trim()}:${dumpfile.value.trim()}${jobMode.value === "table" ? ` TABLES=${tables.value.trim()}` : ""}${remap ? ` REMAP_SCHEMA=${sourceSchema}:${remapTo.value.trim()}` : ""} TABLE_EXISTS_ACTION=${tableExistsAction.value}`,
         execute: async () => true,
       });
       if (!allowed || current !== generation || !open.value) return;
@@ -270,8 +272,8 @@ async function start() {
       schemas: jobMode.value === "schema" ? parseList(schemas.value) : [],
       tables: jobMode.value === "table" ? parseList(tables.value) : [],
       // 源 = 目标时不发 REMAP（同名映射无意义，Oracle 会警告）。
-      remapSchemaFrom: !exporting.value && remapTo.value.trim() && remapTo.value.trim() !== (parseList(schemas.value)[0] || parseList(tables.value)[0]?.split(".")[0] || props.database) ? parseList(schemas.value)[0] || parseList(tables.value)[0]?.split(".")[0] || props.database : null,
-      remapSchemaTo: !exporting.value && remapTo.value.trim() && remapTo.value.trim() !== (parseList(schemas.value)[0] || parseList(tables.value)[0]?.split(".")[0] || props.database) ? remapTo.value.trim() : null,
+      remapSchemaFrom: remap ? sourceSchema : null,
+      remapSchemaTo: remap ? remapTo.value.trim() : null,
       tableExistsAction: exporting.value ? null : tableExistsAction.value,
       compression: exporting.value && compression.value === "ALL",
     });
@@ -421,7 +423,7 @@ const elapsedSeconds = computed(() => (progress.value?.elapsedMs != null ? `${(p
           </div>
           <div class="space-y-1">
             <Label>{{ t("oracleDatapump.jobMode") }}</Label>
-            <Select v-model="jobMode" :disabled="running">
+            <Select v-model="jobMode" :disabled="running || !!selectedTables?.length">
               <SelectTrigger class="h-8 w-44"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="schema">{{ t("oracleDatapump.jobModes.schema") }}</SelectItem>
@@ -436,7 +438,7 @@ const elapsedSeconds = computed(() => (progress.value?.elapsedMs != null ? `${(p
           </div>
           <div v-else class="space-y-1">
             <Label>{{ t("oracleDatapump.tables") }}</Label>
-            <Input v-model="tables" class="h-8" :placeholder="t('oracleDatapump.tablesPlaceholder')" :disabled="running" />
+            <Input v-model="tables" class="h-8" :readonly="!!selectedTables?.length" :placeholder="t('oracleDatapump.tablesPlaceholder')" :disabled="running" />
             <p class="text-xs text-muted-foreground">{{ t("oracleDatapump.tablesHint") }}</p>
           </div>
           <div v-if="!exporting" class="space-y-1">

@@ -29,10 +29,12 @@ const mongoDatabaseDumpMode = ref<"dump" | "restore">("dump");
 const showDamengDumpDialog = ref(false);
 const damengDumpPrefillConnectionId = ref("");
 const damengDumpPrefillDatabase = ref("");
+const damengDumpTables = ref<string[]>([]);
 const damengDumpMode = ref<"export" | "import">("export");
 const showOracleDatapumpDialog = ref(false);
 const oracleDatapumpPrefillConnectionId = ref("");
 const oracleDatapumpPrefillDatabase = ref("");
+const oracleDatapumpTables = ref<string[]>([]);
 const oracleDatapumpMode = ref<"export" | "import">("export");
 const showTableDataGenerateDialog = ref(false);
 const tableDataGenerateSessionId = ref<string | null>(null);
@@ -366,6 +368,7 @@ export function useDialogSources() {
         if (!source) return;
         damengDumpPrefillConnectionId.value = source.connectionId;
         damengDumpPrefillDatabase.value = source.database;
+        damengDumpTables.value = source.tables ?? [];
         damengDumpMode.value = source.mode;
         showDamengDumpDialog.value = true;
         connectionStore.damengDumpSource = null;
@@ -378,6 +381,7 @@ export function useDialogSources() {
         if (!source) return;
         oracleDatapumpPrefillConnectionId.value = source.connectionId;
         oracleDatapumpPrefillDatabase.value = source.database;
+        oracleDatapumpTables.value = source.tables ?? [];
         oracleDatapumpMode.value = source.mode;
         // 已打开（可能处于最小化态）时先脉冲 false→true 强制重挂载，
         // 否则 open 不变化、resetConfigure 不触发、用户永远进不了新表单。
@@ -687,9 +691,11 @@ export function useDialogSources() {
     showOracleDatapumpDialog,
     oracleDatapumpPrefillConnectionId,
     oracleDatapumpPrefillDatabase,
+    oracleDatapumpTables,
     oracleDatapumpMode,
     damengDumpPrefillConnectionId,
     damengDumpPrefillDatabase,
+    damengDumpTables,
     damengDumpMode,
     showTableDataGenerateDialog,
     tableDataGenerateSessionId,

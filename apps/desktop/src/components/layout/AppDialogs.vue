@@ -347,8 +347,22 @@ watch(
     :database="dialogs.mongoDatabaseDumpPrefillDatabase.value"
     :mode="dialogs.mongoDatabaseDumpMode.value"
   />
-  <DamengDumpDialog v-if="dialogs.showDamengDumpDialog.value" v-model:open="dialogs.showDamengDumpDialog.value" :connection-id="dialogs.damengDumpPrefillConnectionId.value" :database="dialogs.damengDumpPrefillDatabase.value" :mode="dialogs.damengDumpMode.value" />
-  <OracleDatapumpDialog v-if="dialogs.showOracleDatapumpDialog.value" v-model:open="dialogs.showOracleDatapumpDialog.value" :connection-id="dialogs.oracleDatapumpPrefillConnectionId.value" :database="dialogs.oracleDatapumpPrefillDatabase.value" :mode="dialogs.oracleDatapumpMode.value" />
+  <DamengDumpDialog
+    v-if="dialogs.showDamengDumpDialog.value"
+    v-model:open="dialogs.showDamengDumpDialog.value"
+    :connection-id="dialogs.damengDumpPrefillConnectionId.value"
+    :database="dialogs.damengDumpPrefillDatabase.value"
+    :mode="dialogs.damengDumpMode.value"
+    :selected-tables="dialogs.damengDumpTables.value"
+  />
+  <OracleDatapumpDialog
+    v-if="dialogs.showOracleDatapumpDialog.value"
+    v-model:open="dialogs.showOracleDatapumpDialog.value"
+    :connection-id="dialogs.oracleDatapumpPrefillConnectionId.value"
+    :database="dialogs.oracleDatapumpPrefillDatabase.value"
+    :mode="dialogs.oracleDatapumpMode.value"
+    :selected-tables="dialogs.oracleDatapumpTables.value"
+  />
   <OracleDatapumpTaskIndicator />
   <DataGenerateDialog
     v-if="dialogs.showTableDataGenerateDialog.value"

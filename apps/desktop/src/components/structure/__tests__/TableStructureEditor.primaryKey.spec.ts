@@ -80,7 +80,12 @@ async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["exist
   };
 }
 
-it("keeps a pending composite key reorder when returning to the columns tab", async () => {
+it("keeps a pending composite key reorder when returning to the columns tab", async ({ onTestFinished }) => {
+  // 主键草稿的 SQL 预览也会读取约束，先单独验证禁用的删除按钮不会发起读取。
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const editor = await mountEditor({ name: pk.name, originalColumns: names, columns: [...names].reverse() });
   try {
     expect(editor.drop().disabled).toBe(true);

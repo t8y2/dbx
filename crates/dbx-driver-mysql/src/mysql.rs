@@ -2507,7 +2507,7 @@ async fn verify_or_retry_without_reset(
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
     resolved_ips: Option<&[IpAddr]>,
 ) -> Result<MySqlPool, MySqlVerifyError> {
-    let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
+    let probe_reset = pool.opts.pool_opts().reset_connection();
     match verify_pool_connection_for_mode_with_display(&pool, timeout, display_timeout, probe_reset).await {
         Ok(()) => Ok(pool),
         Err(MySqlVerifyError::ResetUnsupported(reason)) => {
@@ -2657,7 +2657,6 @@ fn verify_pool_connection_with_setup_fallback<'a>(
         let mut last_error = None;
         let mut verified_without_floor: Option<MySqlPool> = None;
         let retries_literal_floor = ladder.contains(&MySqlSetupMode::LiteralFloor);
-        let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
         for mode in ladder {
             let ladder_pool = create_pool_with_reset_mode_and_resolved_ips(
                 &retry_url,
@@ -2681,6 +2680,7 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             // and a value the server did not report is kept as it is instead of guessed at.
             let reports_server_value = mode == MySqlSetupMode::Compatible && retries_literal_floor;
             let verified = if reports_server_value {
+                let probe_reset = ladder_pool.opts.pool_opts().reset_connection();
                 match verify_pool_connection_reporting_group_concat_max_len(&ladder_pool, timeout, probe_reset).await {
                     Ok(value) => Ok((ladder_pool, value)),
                     Err(MySqlVerifyError::ResetUnsupported(reason)) => {
@@ -3102,7 +3102,8 @@ fn create_pool_with_reset_mode_and_resolved_ips(
         mysql_async::Opts::from_url(&mysql_async_url(&tls_url.url)).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
     let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
     let base_ssl_opts = opts.ssl_opts().cloned();
-    let reset_connection = reset_mode.reset_connection(max_connections);
+    // 代理可显式停用归还时重置，但 URL 不能对固定会话或已降级的池强制启用重置。
+    let reset_connection = reset_mode.reset_connection(max_connections) && opts.pool_opts().reset_connection();
     let max_connections = max_connections.max(1);
     let inactive_ttl =
         idle_timeout_secs.filter(|&s| s >= 30).map(Duration::from_secs).unwrap_or(Duration::from_secs(300));

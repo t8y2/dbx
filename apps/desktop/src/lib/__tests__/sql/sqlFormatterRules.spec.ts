@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { formatSqlForDisplay, formatSqlText } from "@/lib/sql/sqlFormatter";
 import { normalizeSqlFormatterSettings, parseSqlFormatterConfig, serializeSqlFormatterConfig, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
+import { splitSqlServerGoBatches } from "@/lib/sql/sqlServerBatchPreamble";
+import { sqlServerGoSeparatorRanges } from "@/lib/sql/semantic/diagnostics";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 const rules = (overrides: Partial<SqlFormatterSettings> = {}): Partial<SqlFormatterSettings> => ({ customRulesEnabled: true, ...overrides });
@@ -258,6 +260,32 @@ describe("configurable SQL formatting rules (issue #8570)", () => {
     const result = await formatSqlText(sql, "oracle", options);
     expect(protectedTokens(result)).toEqual(protectedTokens(sql));
     expect(await formatSqlText(result, "oracle", options)).toBe(result);
+  });
+
+  it.each(["dbx", "classic", "clauseNewline"] as const)("keeps GO counts separate with %s and custom rules disabled", async (layoutStyle) => {
+    const first = "select 1;";
+    const next = "insert into orders(id) values(2);";
+    const options = { customRulesEnabled: false, layoutStyle, keywordCase: "upper" } as const;
+    const diagnostics: string[] = [];
+    const source = `${first}\r\nGO 2\r\n${next}`;
+    const actual = await formatSqlText(source, "sqlserver", options, (diagnostic) => diagnostics.push(diagnostic));
+    const batches = await Promise.all([first, next].map((sql) => formatSqlText(sql, "sqlserver", options)));
+    expect(actual).toBe(`${batches[0]}\r\nGO 2\r\n${batches[1]}`);
+    expect(sqlServerGoSeparatorRanges(actual).map(({ from, to }) => actual.slice(from, to))).toEqual(["GO 2\r\n"]);
+    expect(splitSqlServerGoBatches(actual).map((batch) => batch.sql.trim())).toEqual(batches);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it.each([
+    [{ customRulesEnabled: true, emptyLineMode: "preserve" }, 3],
+    [{ customRulesEnabled: false, preserveEmptyLines: true }, 3],
+    [{ customRulesEnabled: true, emptyLineMode: "single" }, 2],
+    [{ customRulesEnabled: true, emptyLineMode: "remove", preserveEmptyLines: true }, 1],
+  ] as const)("respects the configured blank lines before GO for %o", async (options, breaks) => {
+    const source = "SELECT 1;\r\n\r\n\r\nGO\r\nSELECT 2;";
+    const actual = await formatSqlText(source, "sqlserver", options);
+    expect(actual).toBe(`SELECT 1;${"\r\n".repeat(breaks)}GO\r\nSELECT 2;`);
+    expect(await formatSqlText(actual, "sqlserver", options)).toBe(actual);
   });
 
   it("applies custom rules independently to SQL Server batches around a procedure", async () => {

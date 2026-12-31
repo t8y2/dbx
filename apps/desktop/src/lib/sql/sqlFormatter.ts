@@ -767,6 +767,10 @@ function protectBlockCommentLineEndings(sql: string, dialect: SqlFormatDialect):
 
 export type SqlFormatterDiagnostic = "custom-rules-fallback";
 
+function sqlFormatterEmptyLineMode({ customRulesEnabled, emptyLineMode, preserveEmptyLines }: SqlFormatterSettings) {
+  return customRulesEnabled && emptyLineMode !== "inherit" ? emptyLineMode : preserveEmptyLines ? "preserve" : "remove";
+}
+
 export function sqlFormatterLinesBetweenQueries({ customRulesEnabled, emptyLineMode, linesBetweenQueries }: SqlFormatterSettings) {
   if (customRulesEnabled && emptyLineMode === "remove") return 0;
   if (customRulesEnabled && emptyLineMode === "single" && linesBetweenQueries === 2) return 1;
@@ -801,12 +805,13 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
-  if (dialect === "sqlserver" && normalizedSettings.customRulesEnabled && /\bgo\b/i.test(sql)) {
+  if (dialect === "sqlserver" && /\bgo\b/i.test(sql)) {
     const { sqlServerGoSeparatorRanges } = await import("@/lib/sql/semantic/diagnostics");
     const separators = sqlServerGoSeparatorRanges(sql);
     if (separators.length) {
       // GO 是客户端批次边界。保留独立行、执行次数与尾注，过程块只影响自身批次的自定义布局。
       const parts: string[] = [];
+      const blankLines = sqlFormatterEmptyLineMode(normalizedSettings);
       let cursor = 0;
       let fallback = false;
       const formatBatch = (batch: string) =>
@@ -815,8 +820,13 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
         });
       for (const separator of separators) {
         const batch = sql.slice(cursor, separator.from);
-        if (batch.trim()) {
-          parts.push(await formatBatch(batch.trimEnd()), batch.endsWith("\r\n") ? "\r\n" : "\n");
+        const content = batch.trimEnd();
+        if (content) {
+          // 分隔行必须独占一行，额外空行按用户选定的空行模式保留。
+          const suffix = batch.slice(content.length);
+          const newline = suffix.endsWith("\r\n") ? "\r\n" : "\n";
+          const gap = blankLines === "preserve" ? suffix : blankLines === "single" && suffix.indexOf("\n") < suffix.length - 1 ? newline.repeat(2) : newline;
+          parts.push(await formatBatch(content), gap);
         } else {
           parts.push(batch);
         }
@@ -869,7 +879,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   const sqlFormatter = await import("sql-formatter");
   const { format, formatDialect } = sqlFormatter;
   const language = formatterLanguage(dialect);
-  const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
+  const emptyLineMode = sqlFormatterEmptyLineMode(normalizedSettings);
   const linesBetweenQueries = sqlFormatterLinesBetweenQueries(normalizedSettings);
   const settingsForLayout = { ...normalizedSettings, linesBetweenQueries };
   const options = sqlFormatterOptions(settingsForLayout, dialect);

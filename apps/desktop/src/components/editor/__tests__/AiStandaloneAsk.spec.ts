@@ -18,8 +18,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function mount(provider: AiConfig["provider"] = "ollama") {
-  const config = { provider, model: "mock-model", authMethod: "api-key", apiStyle: "completions", apiKey: "", endpoint: "" } satisfies AiConfig;
+async function mount(provider: AiConfig["provider"] = "ollama", options: Partial<AiConfig> = {}) {
+  const config = { provider, model: "mock-model", authMethod: "api-key", apiStyle: "completions", apiKey: "", endpoint: "", ...options } satisfies AiConfig;
   const app = createApp(() => h(AiStandaloneAsk, { config }));
   app.use(createI18n({ legacy: false, locale: "zh", messages: { zh: zh as DefineLocaleMessage } }));
   const host = document.body.appendChild(document.createElement("div"));
@@ -94,4 +94,16 @@ it("keeps the question available when a stream ends without a receipt", async ()
   await ask("try again?");
   expect(input.value).toBe("try again?");
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
+});
+
+it.each([
+  [true, undefined, 8192],
+  [true, 128, 8192],
+  [true, 12000, 12000],
+  [false, 512, 512],
+  [false, undefined, 2400],
+] as const)("uses the general action output budget for thinking=%s and limit=%s", async (enableThinking, maxOutputTokens, expected) => {
+  const { ask } = await mount("ollama", { enableThinking, maxOutputTokens });
+  await ask("help");
+  expect(api.aiStream.mock.calls[0]![1].maxTokens).toBe(expected);
 });

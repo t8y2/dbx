@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { aiCancelStream, aiStream, type AiMessage } from "@/lib/backend/api";
-import { isCliProvider } from "@/lib/ai/aiConfigCandidates";
+import { isCliProvider, resolveAiOutputTokens } from "@/lib/ai/aiConfigCandidates";
 import { uuid } from "@/lib/common/utils";
 import type { AiConfig } from "@/types/ai";
 
@@ -54,7 +54,7 @@ async function ask() {
         config,
         messages,
         systemPrompt: "Answer general SQL and database design questions in the user's language. No database, schema, editor context, or tools are connected. Never claim to run SQL or inspect data.",
-        maxTokens: config.maxOutputTokens,
+        maxTokens: resolveAiOutputTokens(config, "general"),
         taskContract: { action: "general", mode: "ask", userRequest: prompt },
       },
       (chunk) => {

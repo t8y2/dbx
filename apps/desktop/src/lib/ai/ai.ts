@@ -9,7 +9,7 @@ import * as api from "@/lib/backend/api";
 import { currentLocale, type Locale } from "@/i18n";
 import { aiTableMentionKey, aiTableMentionQualifier, type AiTableMention } from "@/lib/ai/aiTableMentions";
 import { applySchemaNotes, loadSchemaNotes, SchemaNoteBudget, type SchemaNotes } from "@/lib/ai/aiSchemaNotes";
-import { isCliProvider } from "@/lib/ai/aiConfigCandidates";
+import { isCliProvider, resolveAiOutputTokens } from "@/lib/ai/aiConfigCandidates";
 import { aiSkillForAction } from "@/lib/ai/aiSkills";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
@@ -285,9 +285,7 @@ export function buildAgentRequest(input: AiRequestInput, history?: api.AiMessage
     },
   ];
 
-  const params = actionParams(input.action);
-  const baseMaxTokens = input.config.maxOutputTokens ?? params.maxTokens;
-  const maxTokens = input.config.enableThinking ? Math.max(baseMaxTokens, 8192) : baseMaxTokens;
+  const maxTokens = resolveAiOutputTokens(input.config, input.action);
   return { messages, systemPrompt, taskContract, maxTokens };
 }
 
@@ -370,20 +368,6 @@ export function buildUserPrompt(action: AiAction, context: AiContext, instructio
   const skillInstruction = isZh ? skill.userInstruction.zh : skill.userInstruction.en;
   const requestPrompt = [`Action: ${action}`, skillInstruction, "", "User request:", userRequest].join("\n");
   return [requestPrompt, attachedTextData].filter(Boolean).join("\n\n");
-}
-
-function actionParams(action: AiAction): { maxTokens: number } {
-  switch (action) {
-    case "explain":
-    case "query":
-    case "exploreSchema":
-    case "executeAndExplain":
-      return { maxTokens: 3200 };
-    case "sampleData":
-      return { maxTokens: 2400 };
-    default:
-      return { maxTokens: 2400 };
-  }
 }
 
 export function extractSql(text: string): string {

@@ -21,6 +21,16 @@ describe("control character preview", () => {
     expect(transformCellValue(value, { kind: "stripControls", formatCleanJson: true })).toEqual({ ok: false, error: "invalid" });
   });
 
+  it.each(["\u0000", "\n", "\u0085"])("rejects controls interrupting the digits of a Unicode escape (%j)", (control) => {
+    const value = String.raw`{"text":"\u00` + control + '41"}';
+    expect(transformCellValue(value, { kind: "stripControls", formatCleanJson: true })).toEqual({ ok: false, error: "invalid" });
+  });
+
+  it("keeps valid Unicode escapes beside controls in the string content", () => {
+    const value = String.raw`{"text":"\u0041` + "\u0000" + String.raw`\u0042"}`;
+    expect(transformCellValue(value, { kind: "stripControls", formatCleanJson: true })).toEqual({ ok: true, text: '{\n  "text": "\\u0041\\u0042"\n}' });
+  });
+
   it("checks the original length before removal", () => {
     expect(transformCellValue("\u0000".repeat(CELL_TRANSFORM_MAX_INPUT + 1), { kind: "stripControls" })).toEqual({ ok: false, error: "tooLarge" });
   });

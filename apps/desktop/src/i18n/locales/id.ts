@@ -3993,6 +3993,7 @@ export default withEnglishFallback({
     syntaxHint: "Mendukung kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Filter",
     sourceCache: "Cache",
+    searchNextBatch: "Cari kelompok berikutnya (tersisa {count} cakupan)",
     sourceRemote: "Database terhubung",
     sourceFile: "Berkas",
     sourcePlugin: "Perintah",

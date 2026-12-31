@@ -3671,6 +3671,7 @@ export default withEnglishFallback({
     syntaxHint: "kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files dəstəklənir",
     filterLabel: "Filtrlər",
     sourceCache: "Keş",
+    searchNextBatch: "Növbəti qrupda axtar ({count} sahə qalıb)",
     sourceRemote: "Qoşulmuş verilənlər bazası",
     sourceFile: "Fayl",
     sourcePlugin: "Əmr",

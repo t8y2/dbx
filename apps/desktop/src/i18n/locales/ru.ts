@@ -4629,6 +4629,7 @@ export default withEnglishFallback({
     syntaxHint: "Поддерживаемый синтаксис: kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     filterLabel: "Фильтры",
     sourceCache: "Кэш",
+    searchNextBatch: "Искать дальше (осталось областей: {count})",
     sourceRemote: "Подключённая база данных",
     sourceFile: "Файл",
     sourcePlugin: "Команда",

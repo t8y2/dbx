@@ -7,7 +7,11 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::state::WebState;
-use dbx_core::db::redis_driver::{RedisKeyMetadata, RedisKeysExpiryResult, RedisTransfer, RedisTransferResult};
+use dbx_core::db::redis_driver::{
+    RedisCommandSafety, RedisKeyMetadata, RedisKeysExpiryResult, RedisTransfer, RedisTransferResult,
+};
+use dbx_core::mcp_access::McpAccessLevel;
+use dbx_core::redis_ops::is_redis_cli_write;
 
 /// Check if a connection is read-only and return an error if so.
 async fn ensure_writable(
@@ -979,38 +983,35 @@ pub async fn execute_command(
     headers: HeaderMap,
     Json(req): Json<RedisCommandRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
     let argv = dbx_core::db::redis_driver::parse_command_argv(&req.command)
         .map_err(|error| AppError::from(format!("Invalid Redis command: {error}")))?;
     let cmd_name = String::from_utf8_lossy(&argv[0]).to_ascii_uppercase();
     let safety = dbx_core::db::redis_driver::classify_command(&cmd_name);
     let is_mcp_request = super::mcp_policy::is_mcp_request(&headers);
-    let centrally_approved_high_risk =
-        is_mcp_request && safety == dbx_core::db::redis_driver::RedisCommandSafety::Blocked;
-    if safety != dbx_core::db::redis_driver::RedisCommandSafety::Allowed {
-        if centrally_approved_high_risk {
-            super::mcp_policy::ensure_dangerous_write(
-                &state,
-                &headers,
-                &req.connection_id,
-                &req.db.to_string(),
-                &format!("Redis command '{cmd_name}'"),
-            )
-            .await?;
+    let centrally_approved_high_risk = is_mcp_request && safety == RedisCommandSafety::Blocked;
+    if is_mcp_request {
+        if safety == RedisCommandSafety::Allowed {
+            super::mcp_policy::ensure_redis_command_access(&state, &req.connection_id, req.db, McpAccessLevel::Read)
+                .await?;
+        } else if safety == RedisCommandSafety::Write && is_redis_cli_write(&cmd_name) {
+            super::mcp_policy::ensure_redis_command_access(&state, &req.connection_id, req.db, McpAccessLevel::Write)
+                .await?;
         } else {
-            super::mcp_policy::ensure_write(
-                &state,
-                &headers,
-                &req.connection_id,
-                &req.db.to_string(),
-                &format!("Redis command '{cmd_name}'"),
-            )
-            .await?;
+            // Keep the established conservative authorization for commands
+            // whose effects have not been limited to the requested database.
+            let action = format!("Redis command '{cmd_name}'");
+            let database = req.db.to_string();
+            if centrally_approved_high_risk {
+                super::mcp_policy::ensure_dangerous_write(&state, &headers, &req.connection_id, &database, &action)
+                    .await?;
+            } else {
+                super::mcp_policy::ensure_write(&state, &headers, &req.connection_id, &database, &action).await?;
+            }
         }
     }
     // In read-only mode, only allow safe read commands
     if let Some(name) = dbx_core::query::connection_readonly_name(&state.app, &req.connection_id).await {
-        if safety != dbx_core::db::redis_driver::RedisCommandSafety::Allowed {
+        if safety != RedisCommandSafety::Allowed {
             return Err(AppError::from(format!(
                 "Read-only mode: connection '{}' has read-only protection enabled. Command '{}' blocked.",
                 name, cmd_name

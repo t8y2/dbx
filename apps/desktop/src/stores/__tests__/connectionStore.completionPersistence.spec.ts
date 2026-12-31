@@ -14,6 +14,7 @@ import {
   mongoCompletionIndexesCacheKey,
 } from "@/lib/metadata/completionCachePersistence";
 import type { ConnectionConfig } from "@/types/database";
+import { useConnectionStore } from "@/stores/connectionStore";
 
 function mysqlConnection(): ConnectionConfig {
   return {
@@ -43,53 +44,50 @@ function mongoConnection(): ConnectionConfig {
   } as ConnectionConfig;
 }
 
+// Load the store once during collection. A cold module import inside the first
+// test can outlive its timeout and make calls against the next test's mocks.
+const backend = vi.hoisted(() => ({
+  loadSchemaCache: vi.fn(),
+  saveSchemaCache: vi.fn(),
+  deleteSchemaCachePrefix: vi.fn(),
+  completionAssistantSearch: vi.fn(),
+  listTables: vi.fn(),
+  getColumns: vi.fn(),
+  connectDb: vi.fn(),
+  checkConnectionHealth: vi.fn(),
+  mongoAggregateDocuments: vi.fn(),
+  mongoListIndexSpecs: vi.fn(),
+}));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+vi.mock("@/lib/backend/api", () => backend);
+
 describe("connectionStore completion persistence", () => {
   let persisted: Map<string, unknown>;
-  let loadSchemaCache: ReturnType<typeof vi.fn>;
-  let saveSchemaCache: ReturnType<typeof vi.fn>;
-  let deleteSchemaCachePrefix: ReturnType<typeof vi.fn>;
-  let completionAssistantSearch: ReturnType<typeof vi.fn>;
-  let listTables: ReturnType<typeof vi.fn>;
-  let getColumns: ReturnType<typeof vi.fn>;
-  let mongoAggregateDocuments: ReturnType<typeof vi.fn>;
-  let mongoListIndexSpecs: ReturnType<typeof vi.fn>;
+  const { loadSchemaCache, saveSchemaCache, deleteSchemaCachePrefix, completionAssistantSearch, listTables, getColumns, mongoAggregateDocuments, mongoListIndexSpecs } = backend;
 
   beforeEach(() => {
-    vi.resetModules();
     vi.unstubAllGlobals();
     setActivePinia(createPinia());
     persisted = new Map();
-    loadSchemaCache = vi.fn(async (key: string) => persisted.get(key) ?? null);
-    saveSchemaCache = vi.fn(async (key: string, payload: unknown) => {
+    loadSchemaCache.mockReset().mockImplementation(async (key: string) => persisted.get(key) ?? null);
+    saveSchemaCache.mockReset().mockImplementation(async (key: string, payload: unknown) => {
       persisted.set(key, payload);
     });
-    deleteSchemaCachePrefix = vi.fn(async (prefix: string) => {
+    deleteSchemaCachePrefix.mockReset().mockImplementation(async (prefix: string) => {
       for (const key of persisted.keys()) {
         if (key.startsWith(prefix)) persisted.delete(key);
       }
     });
-    completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
-    listTables = vi.fn().mockResolvedValue([]);
-    getColumns = vi.fn().mockResolvedValue([]);
-    mongoAggregateDocuments = vi.fn().mockResolvedValue({ documents: [], extended_documents: [] });
-    mongoListIndexSpecs = vi.fn().mockResolvedValue([]);
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({
-      loadSchemaCache,
-      saveSchemaCache,
-      deleteSchemaCachePrefix,
-      completionAssistantSearch,
-      listTables,
-      getColumns,
-      connectDb: vi.fn().mockResolvedValue("mysql-1"),
-      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
-      mongoAggregateDocuments,
-      mongoListIndexSpecs,
-    }));
+    completionAssistantSearch.mockReset().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    listTables.mockReset().mockResolvedValue([]);
+    getColumns.mockReset().mockResolvedValue([]);
+    mongoAggregateDocuments.mockReset().mockResolvedValue({ documents: [], extended_documents: [] });
+    mongoListIndexSpecs.mockReset().mockResolvedValue([]);
+    backend.connectDb.mockReset().mockResolvedValue("mysql-1");
+    backend.checkConnectionHealth.mockReset().mockResolvedValue(undefined);
   });
 
   async function storeWithConnection(dbType: "mysql" | "postgres" | "sqlserver" | "saphana" = "mysql") {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = dbType === "saphana" ? { ...mysqlConnection(), id: "hana-1", name: "SAP HANA", db_type: dbType, port: 30015, username: "SYSTEM", database: "" } : { ...mysqlConnection(), db_type: dbType };
     store.connections = [config];
@@ -105,7 +103,6 @@ describe("connectionStore completion persistence", () => {
     const objects = [...Array.from({ length: 240 }, (_, i) => ({ name: `base_${String(i).padStart(3, "0")}`, table_type: "BASE TABLE", comment: null })), { name: "z_ads_orders", table_type: "BASE TABLE", comment: "订单明细" }, { name: "z_mv_daily", table_type: "MATERIALIZED_VIEW", comment: null }];
     listTables.mockImplementation(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
 
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = { ...mysqlConnection(), ...profile };
     store.connections = [config];
@@ -458,7 +455,6 @@ describe("connectionStore completion persistence", () => {
     expect(persisted.has(completionTablesCacheKey(config.id, "app"))).toBe(true);
 
     setActivePinia(createPinia());
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const restarted = useConnectionStore();
     restarted.connections = [config];
     const loaded = await restarted.loadPersistedCompletionTables(config.id, "app");
@@ -506,7 +502,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("serves persisted Mongo fields and indexes immediately, then revalidates once", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = mongoConnection();
     store.connections = [config];
@@ -533,7 +528,6 @@ describe("connectionStore completion persistence", () => {
 
     const renamed = { ...config, name: "Renamed", password: "rotated-password" };
     setActivePinia(createPinia());
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const restarted = useConnectionStore();
     restarted.connections = [renamed];
     const loaded = await restarted.loadPersistedCompletionTables(config.id, "app");
@@ -579,7 +573,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("discards a Mongo snapshot that finishes loading after disconnection", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = mongoConnection();
     store.connections = [config];
@@ -599,7 +592,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("retries Mongo revalidation on the next request after a failed refresh", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = mongoConnection();
     store.connections = [config];

@@ -108,8 +108,18 @@ import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, isSchemaAware, normalizeSidebarObjectKind, schemaNodeHasLoadableName, shouldShowDorisCatalogTree, sidebarObjectKindsForDatabase, supportsPackageMemberExpansion, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { normalizeProductionDatabase, productionDatabases } from "@/lib/database/productionSafety";
-import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionShouldDiscoverJdbcSchemas, connectionShouldLoadIdentifierQuote, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, gaussdbIdentifierQuoteOverride } from "@/lib/database/jdbcDialect";
+import {
+  connectionObjectTreeNodeSchema,
+  connectionObjectTreeQuerySchema,
+  connectionShouldDiscoverJdbcSchemas,
+  connectionShouldLoadIdentifierQuote,
+  connectionUsesTreeSchemaMode,
+  effectiveDatabaseTypeForConnection,
+  gaussdbIdentifierQuoteOverride,
+  isKyuubiTrinoConnection,
+} from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
+import { phoenixConnectionModeForConfig } from "@/lib/database/phoenixConnection";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
@@ -828,6 +838,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -836,12 +847,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,
@@ -856,11 +869,15 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionTableCache,
     editorCompletionCaches,
     publishSidebarForeignKeys,
+    publishCompletionCatalogs,
+    publishCompletionCatalogDatabases,
   } = createSqlCompletion({
     invalidateMetadataCaches,
     getConfig,
     connectedIds,
-    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true }),
+    // Diagnostics and queued completion reads may run after a user disconnect.
+    // Check again when the request actually starts, even if the tab is still open.
+    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true, skipIfClosedByUser: true }),
     treeNodes,
     findConnectionNode,
     setDatabaseCompatibilityModesFromDatabases,
@@ -3828,7 +3845,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function connectionDatabaseListCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
-    return schemaCacheKey(connectionId, config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system");
+    const version = isKyuubiTrinoConnection(config) ? "kyuubi-catalogs-v1" : config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4";
+    return schemaCacheKey(connectionId, version, config?.show_system_schemas === true ? "show-system" : "hide-system");
   }
 
   function connectionRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string | null {
@@ -5303,6 +5321,7 @@ export const useConnectionStore = defineStore("connection", () => {
                 return null;
               });
             }
+            if (dorisCatalogs) publishCompletionCatalogs(connectionId, dorisCatalogs);
             if (dorisCatalogs && shouldShowDorisCatalogTree(dorisCatalogs)) {
               const cacheKey = schemaCacheKey(connectionId, "doris-catalogs");
               if (!options?.force) {
@@ -5367,6 +5386,10 @@ export const useConnectionStore = defineStore("connection", () => {
                 // name; show only the database id so the sidebar stays readable.
                 displayLabel: effectiveDbType === "spanner" ? spannerDisplayDatabase : undefined,
               });
+              // Phoenix Thin允许无模式表与命名模式共存，默认库沿用空标识。
+              if (config?.db_type === "jdbc" && phoenixConnectionModeForConfig(config) === "query-server" && visibleDatabases.some((db) => db.name === "") && !allDatabaseNodes.some((node) => node.database === "")) {
+                allDatabaseNodes.unshift(...buildDatabaseTreeNodes(connectionId, [], { includeDefaultWhenEmpty: true }));
+              }
               // Mount one page of a huge list (ProxySQL can front tens of thousands
               // of schemas); the rest waits in pagedTreeLists for "load more" and
               // sidebar search.
@@ -6089,7 +6112,8 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           // Keep multi-owner databases and explicit schema visibility filters intact.
           const soleGbaseOwner = config?.db_type === "gbase8s" && !showSystemSchemas && schemas.length === 1 && schemaNodes.length === 1 && schemaNodes[0]?.schema?.toLowerCase() === "gbasedbt";
-          if (soleGbaseOwner || (schemas.length === 0 && connectionShouldDiscoverJdbcSchemas(config))) {
+          const phoenixDefault = config?.db_type === "jdbc" && database === "" && phoenixConnectionModeForConfig(config) === "query-server";
+          if (soleGbaseOwner || (schemas.length === 0 && (connectionShouldDiscoverJdbcSchemas(config) || phoenixDefault))) {
             // Generic JDBC drivers vary widely: prefer schema navigation when the
             // driver reports schemas, but keep the legacy flat object tree when it
             // reports none so non-schema engines do not expand into an empty node.
@@ -6301,6 +6325,7 @@ export const useConnectionStore = defineStore("connection", () => {
       );
       const visibleNameSet = new Set(visibleNames);
       const visibleDatabases = databases.filter((database) => visibleNameSet.has(database.name));
+      if (!isInternalDorisCatalog(node.catalogType, catalog)) publishCompletionCatalogDatabases(connectionId, catalog, visibleNames);
       let databaseNodes: TreeNode[];
       if (isInternalDorisCatalog(node.catalogType, catalog)) {
         // The internal catalog's databases are rendered as standard database
@@ -7666,10 +7691,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await loadDorisCatalogTables(node, options);
       } else {
         const config = getConfig(node.connectionId);
-        const effectiveDbType = effectiveDatabaseTypeForConnection(config);
         if (config?.db_type === "sqlserver") {
           await loadSqlServerDatabaseObjects(node.connectionId, node.database, options);
-        } else if ((usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) || connectionShouldDiscoverJdbcSchemas(config)) {
+        } else if (connectionUsesTreeSchemaMode(config) || connectionShouldDiscoverJdbcSchemas(config)) {
           await loadSchemas(node.connectionId, node.database, options);
         } else {
           await loadTables(node.connectionId, node.database, undefined, options);
@@ -9674,6 +9698,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -9682,12 +9707,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,

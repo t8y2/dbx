@@ -944,6 +944,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const unlisten: UnlistenFn = await listen<TauriAgentEvent>("ai-agent-event", (event) => {
     const payload = event.payload;
@@ -970,11 +971,24 @@ export async function aiAgentStream(
       selectedDatabases,
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     });
   } catch (e) {
     unlisten();
     throw e;
   }
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return invoke("load_web_search_config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return invoke("load_web_search_status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return invoke("save_web_search_config", { config });
 }
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
@@ -3046,7 +3060,7 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
-export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine";
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine" | "no_rollback_sql";
 
 export interface DataGridSavePreparation {
   validationError?: string;
@@ -3062,7 +3076,8 @@ export interface DataGridSavePreparation {
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return invoke("prepare_data_grid_save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return invoke("prepare_data_grid_save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {

@@ -14,13 +14,17 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use dbx_core::connection::AppState;
+use dbx_core::{connection::AppState, models::connection::DatabaseType};
+
+mod sqlserver;
+pub(crate) use sqlserver::{validate_statement as validate_sqlserver_statement, SqlServerTransactionIo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransactionState {
     Idle,
     Active,
+    RollbackOnly,
     Unknown,
 }
 
@@ -29,6 +33,7 @@ impl TransactionState {
         match self {
             Self::Idle => "idle",
             Self::Active => "active",
+            Self::RollbackOnly => "rollback_only",
             Self::Unknown => "unknown",
         }
     }
@@ -66,11 +71,25 @@ pub enum TransactionIoError {
         code: u16,
         message: String,
     },
+    /// A failed SQL Server statement with a verified post-statement state.
+    SqlServer {
+        state: TransactionState,
+        message: String,
+    },
     Transport(String),
 }
 
 #[async_trait]
 pub trait TransactionIo: Send + 'static {
+    fn database_type(&self) -> DatabaseType {
+        DatabaseType::Mysql
+    }
+
+    /// Canonical catalog returned by the server, when available.
+    fn verified_database(&self) -> Option<&str> {
+        None
+    }
+
     async fn execute(&mut self, sql: &str, max_rows: Option<usize>)
         -> Result<TransactionIoSuccess, TransactionIoError>;
 
@@ -284,6 +303,8 @@ struct TransactionOwnerInner {
 }
 
 pub struct TransactionOwner {
+    pub(crate) database_type: DatabaseType,
+    pub(crate) verified_database: Option<String>,
     inner: Arc<TransactionOwnerInner>,
 }
 
@@ -322,8 +343,10 @@ impl TransactionOwner {
             closed_token: CancellationToken::new(),
             cleanup_timeout: config.cleanup_timeout,
         });
+        let database_type = io.database_type();
+        let verified_database = io.verified_database().map(str::to_owned);
         tokio::spawn(run_owner(Box::new(io), receiver, inner.clone(), config, resource_permit));
-        Arc::new(Self { inner })
+        Arc::new(Self { inner, database_type, verified_database })
     }
 
     pub fn status(&self) -> TransactionStatus {
@@ -464,7 +487,10 @@ impl TransactionLease {
             let result = self.run_ref(Operation::Query { sql: statement, max_rows, timeout }).await;
             let stop = match &result {
                 Ok(_) => false,
-                Err(error) => error.state == TransactionState::Unknown || !continue_on_error,
+                Err(error) => {
+                    !continue_on_error
+                        || matches!(error.state, TransactionState::Unknown | TransactionState::RollbackOnly)
+                }
             };
             results.push(result);
             if stop {
@@ -542,7 +568,7 @@ async fn run_owner(
     }
 
     let status = *inner.status.lock().expect("transaction status lock");
-    if status.state == TransactionState::Active {
+    if matches!(status.state, TransactionState::Active | TransactionState::RollbackOnly) {
         let cleanup = tokio::time::timeout(config.cleanup_timeout, io.execute("ROLLBACK", None)).await;
         match cleanup {
             Ok(Ok(success)) if !success.in_transaction => {
@@ -553,6 +579,8 @@ async fn run_owner(
         }
     }
     tokio::time::timeout(config.cleanup_timeout, io.disconnect()).await.ok();
+    // Release any owned native client before reporting cleanup complete.
+    drop(io);
     inner.closed.store(true, Ordering::Release);
     inner.operation_gate.close();
     inner.closed_notify.notify_waiters();
@@ -569,6 +597,10 @@ async fn handle_command(
     let request_cancellation = command.request_cancellation.clone();
     let current = *inner.status.lock().expect("transaction status lock");
     let invalid = match &command.operation {
+        Operation::Rollback if current.state == TransactionState::RollbackOnly => None,
+        _ if current.state == TransactionState::RollbackOnly => {
+            Some(("TRANSACTION_ROLLBACK_REQUIRED", "This transaction can only be rolled back."))
+        }
         Operation::Begin if current.state == TransactionState::Active => {
             Some(("TRANSACTION_ALREADY_ACTIVE", "A transaction is already active for this session."))
         }
@@ -584,7 +616,9 @@ async fn handle_command(
 
     let is_begin = matches!(&command.operation, Operation::Begin);
     let is_commit = matches!(&command.operation, Operation::Commit);
+    let sql_server = io.database_type() == DatabaseType::SqlServer;
     let (sql, max_rows, success_outcome, timeout) = match command.operation {
+        Operation::Begin if sql_server => ("BEGIN TRANSACTION".to_string(), None, None, timeout),
         Operation::Begin => ("START TRANSACTION".to_string(), None, None, timeout),
         Operation::Query { sql, max_rows, timeout: override_timeout } => {
             (sql, max_rows, None, override_timeout.unwrap_or(timeout))
@@ -614,6 +648,7 @@ async fn handle_command(
             let expected_in_transaction = match success_outcome {
                 Some(_) => false,
                 None if is_begin => true,
+                None if sql_server => current.state == TransactionState::Active,
                 None => success.in_transaction,
             };
             if success.in_transaction != expected_in_transaction {
@@ -621,7 +656,7 @@ async fn handle_command(
                 let status = *inner.status.lock().expect("transaction status lock");
                 let _ = command.response.send(Err(failure(
                     "TRANSACTION_STATE_UNKNOWN",
-                    "MySQL acknowledged the operation with an unexpected transaction state.",
+                    "The server acknowledged the operation with an unexpected transaction state.",
                     None,
                     status,
                 )));
@@ -641,6 +676,21 @@ async fn handle_command(
         }
         Ok(Err(TransactionIoError::Policy(message))) => {
             let _ = command.response.send(Err(failure("TRANSACTION_SQL_BLOCKED", message, None, current)));
+            false
+        }
+        Ok(Err(TransactionIoError::SqlServer { state, message })) => {
+            // A count of zero proves only that the transaction ended. It
+            // cannot distinguish rollback from commit. Dispose the owner
+            // before any remaining batch statements could auto-commit.
+            if current.state != TransactionState::Idle && state == TransactionState::Idle {
+                set_unknown(inner);
+                let status = *inner.status.lock().expect("transaction status lock");
+                let _ = command.response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
+                return true;
+            }
+            let status = TransactionStatus { state, outcome: None };
+            *inner.status.lock().expect("transaction status lock") = status;
+            let _ = command.response.send(Err(failure("SQLSERVER_SERVER_ERROR", message, None, status)));
             false
         }
         Ok(Err(TransactionIoError::Server { code, message })) => {
@@ -769,6 +819,7 @@ mod tests {
         Success { in_transaction: bool },
         CheckCursorBudget(Option<(usize, usize)>),
         PolicyError,
+        SqlServerError(TransactionState),
         ServerError { code: u16, message: &'static str },
         TransportError(&'static str),
         Ping { in_transaction: bool },
@@ -777,6 +828,7 @@ mod tests {
     }
 
     struct ScriptedIo {
+        database_type: super::DatabaseType,
         steps: VecDeque<Step>,
         active_calls: Arc<AtomicUsize>,
         max_active_calls: Arc<AtomicUsize>,
@@ -802,6 +854,7 @@ mod tests {
             let executed_sql = Arc::new(Mutex::new(Vec::new()));
             (
                 Self {
+                    database_type: super::DatabaseType::Mysql,
                     steps: steps.into_iter().collect(),
                     active_calls: active_calls.clone(),
                     max_active_calls: max_active_calls.clone(),
@@ -818,6 +871,7 @@ mod tests {
             self.max_active_calls.fetch_max(active, Ordering::SeqCst);
             let result = match step {
                 Step::Success { in_transaction } => Ok(TransactionIoSuccess { result: empty_result(), in_transaction }),
+                Step::SqlServerError(state) => Err(TransactionIoError::SqlServer { state, message: "failed".into() }),
                 Step::CheckCursorBudget(expected) => {
                     let budget = super::QuerySnapshotBudget::current();
                     assert_eq!(budget.map(|b| (b.max_rows, b.remaining_bytes)), expected);
@@ -842,6 +896,10 @@ mod tests {
 
     #[async_trait]
     impl TransactionIo for ScriptedIo {
+        fn database_type(&self) -> super::DatabaseType {
+            self.database_type
+        }
+
         async fn execute(
             &mut self,
             sql: &str,
@@ -875,6 +933,7 @@ mod tests {
             Step::Success { .. } => "success",
             Step::CheckCursorBudget(_) => "cursor budget",
             Step::PolicyError => "policy error",
+            Step::SqlServerError(_) => "SQL Server error",
             Step::ServerError { .. } => "server error",
             Step::TransportError(_) => "transport error",
             Step::Ping { .. } => "ping",
@@ -891,6 +950,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: Vec::new(),
             affected_rows: 0,
@@ -911,6 +971,77 @@ mod tests {
             operation_timeout: Duration::from_secs(30),
             cleanup_timeout: Duration::from_secs(1),
         }
+    }
+
+    #[tokio::test]
+    async fn sqlserver_failed_batch_stops_on_unexpected_transaction_end_or_when_doomed() {
+        for state in [TransactionState::Idle, TransactionState::RollbackOnly] {
+            let (mut io, probe) = ScriptedIo::new([
+                Step::Success { in_transaction: true },
+                Step::SqlServerError(state),
+                Step::Success { in_transaction: false },
+            ]);
+            io.database_type = super::DatabaseType::SqlServer;
+            let owner = TransactionOwner::spawn(io, config());
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            let results = owner
+                .acquire()
+                .await
+                .unwrap()
+                .batch(vec!["UPDATE t SET v=1".into(), "DELETE FROM t".into()], None, true)
+                .await;
+            assert_eq!(results.len(), 1);
+            let error = results[0].as_ref().unwrap_err();
+            if state == TransactionState::Idle {
+                assert_eq!(error.state, TransactionState::Unknown);
+                assert_eq!(error.outcome, Some(TransactionOutcome::Unknown));
+                assert!(owner.acquire().await.is_err());
+            } else {
+                assert_eq!(error.state, TransactionState::RollbackOnly);
+                assert!(owner.acquire().await.unwrap().commit().await.is_err());
+                let error = owner.acquire().await.unwrap().query("SELECT 1", None).await.unwrap_err();
+                assert_eq!(error.code, "TRANSACTION_ROLLBACK_REQUIRED");
+                owner.acquire().await.unwrap().rollback().await.unwrap();
+            }
+            owner.close().await.unwrap();
+            let mut expected = vec!["BEGIN TRANSACTION", "UPDATE t SET v=1"];
+            if state == TransactionState::RollbackOnly {
+                expected.push("ROLLBACK");
+            }
+            assert_eq!(*probe.executed_sql.lock().unwrap(), expected);
+            assert_eq!(probe.disconnects.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlserver_lost_or_inconsistent_commit_ack_is_terminal_without_replay() {
+        for step in [Step::TransportError("connection reset"), Step::Success { in_transaction: true }] {
+            let (mut io, probe) = ScriptedIo::new([Step::Success { in_transaction: true }, step]);
+            io.database_type = super::DatabaseType::SqlServer;
+            let owner = TransactionOwner::spawn(io, config());
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            let error = owner.acquire().await.unwrap().commit().await.unwrap_err();
+            assert_eq!(error.state, TransactionState::Unknown);
+            assert_eq!(error.outcome, Some(TransactionOutcome::Unknown));
+            owner.wait_closed().await;
+            assert!(owner.acquire().await.is_err());
+            assert_eq!(*probe.executed_sql.lock().unwrap(), ["BEGIN TRANSACTION", "COMMIT"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlserver_close_rolls_back_uncommittable_transaction() {
+        let (mut io, probe) = ScriptedIo::new([
+            Step::Success { in_transaction: true },
+            Step::SqlServerError(TransactionState::RollbackOnly),
+            Step::Success { in_transaction: false },
+        ]);
+        io.database_type = super::DatabaseType::SqlServer;
+        let owner = TransactionOwner::spawn(io, config());
+        owner.acquire().await.unwrap().begin().await.unwrap();
+        owner.acquire().await.unwrap().query("INSERT INTO t VALUES (1)", None).await.unwrap_err();
+        assert_eq!(owner.close().await.unwrap().outcome, Some(TransactionOutcome::RolledBack));
+        assert_eq!(probe.executed_sql.lock().unwrap().last().unwrap(), "ROLLBACK");
     }
 
     #[tokio::test]

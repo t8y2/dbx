@@ -5342,9 +5342,10 @@ fn sqlserver_has_client_output(dml: &str) -> bool {
                 command = keyword;
                 false
             }
-            // DELETE 的第一个 FROM 可引出目标，MERGE 中的 VALUES 属于分支动作。
+            // DELETE 的第一个 FROM 可引出目标。
             FROM if command == DELETE && !follows_value => false,
-            VALUES if command == MERGE => false,
+            // MERGE 的 VALUES 后面通常是值列表，DEFAULT VALUES 则直接结束插入动作。
+            VALUES if command == MERGE => previous == DEFAULT,
             SELECT | EXEC | EXECUTE | VALUES | FROM | WHERE | OPTION => {
                 if output {
                     return true;
@@ -6967,7 +6968,7 @@ mod tests {
                 packet.extend_from_slice(&count.to_le_bytes());
                 socket.write_all(&packet).await.unwrap();
             }
-            for value in [23_i32, 29, 59, 61] {
+            for value in [23_i32, 29, 59, 61, 67, 71, 73, 79] {
                 read_mock_tds_packet(&mut socket).await.unwrap();
                 // 单列 INT4 的 COLMETADATA、ROW 和 DONE，模拟 OUTPUT inserted.id 返回的数据。
                 let mut packet =
@@ -7028,6 +7029,17 @@ mod tests {
         assert_eq!(single.rows, vec![vec![serde_json::json!(59)]]);
         let batch = super::execute_batch(&mut client, both).await.unwrap();
         assert_eq!(batch[0].rows, vec![vec![serde_json::json!(61)]]);
+
+        for (action, single_value, batch_value) in [("DEFAULT VALUES", 67, 71), ("(id) VALUES (s.id)", 73, 79)] {
+            let merge = format!(
+                "MERGE dbo.dest AS d USING dbo.source AS s ON d.id = s.id \
+                 WHEN NOT MATCHED THEN INSERT {action} OUTPUT inserted.id;"
+            );
+            let single = super::execute_query_with_max_rows(&mut client, &merge, None).await.unwrap();
+            assert_eq!(single.rows, vec![vec![serde_json::json!(single_value)]], "{merge}");
+            let batch = super::execute_batch(&mut client, &merge).await.unwrap();
+            assert_eq!(batch[0].rows, vec![vec![serde_json::json!(batch_value)]], "{merge}");
+        }
         server.await.unwrap();
     }
 
@@ -7364,6 +7376,7 @@ mod tests {
             "INSERT INTO dest OUTPUT inserted.id INTO @audit SELECT output FROM dbo.output",
             "INSERT INTO dest SELECT id AS output FROM src\nUPDATE dbo.dest SET output = 2",
             "INSERT INTO dest OUTPUT inserted.id INTO @audit VALUES (1); UPDATE dest SET output = 2",
+            "MERGE dest USING src ON dest.id = src.id WHEN NOT MATCHED THEN INSERT DEFAULT VALUES OUTPUT inserted.id INTO @audit;",
         ] {
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
             assert!(!sqlserver_dml_output_returns_rows(sql), "{sql}");

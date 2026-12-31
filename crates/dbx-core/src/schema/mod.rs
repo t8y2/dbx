@@ -94,7 +94,14 @@ impl EphemeralAgentMetadataSession {
         task_kind: &str,
         config: Option<&ConnectionConfig>,
     ) -> Self {
-        let client_session_id = ephemeral_agent_metadata_session_id(config, task_kind);
+        // 同库只读目录查询沿用列库会话。展开表时也不再为列、索引或外键重新发现节点并打开会话。
+        let client_session_id = if matches!(task_kind, "tables" | "objects" | "columns" | "indexes" | "foreign-keys")
+            && config.is_some_and(|config| crate::connection::uses_kyuubi_database_list_pool(config, database))
+        {
+            None
+        } else {
+            ephemeral_agent_metadata_session_id(config, task_kind)
+        };
         let cleanup_guard = match client_session_id.as_deref() {
             Some(client_session_id) => {
                 state.metadata_session_pool_cleanup_guard(connection_id, database, client_session_id).await
@@ -6018,6 +6025,65 @@ for line in sys.stdin:
 
         profiled_postgres.driver_profile = Some("gaussdb".to_string());
         assert!(super::is_opengauss_family_config(&profiled_postgres));
+    }
+
+    #[test]
+    fn hologres_ddl_only_routes_identified_servers_and_display_requests() {
+        let mut config = test_connection_config(DatabaseType::Postgres);
+        let display = super::TableDdlOptions::DISPLAY;
+        assert!(!super::use_hologres_display_ddl(&config, &display));
+        for (name, version, expected) in [
+            ("PostgreSQL", "PostgreSQL 16.4", false),
+            ("Hologres", "11.3", true),
+            ("PostgreSQL", "PostgreSQL 11.3 (Hologres 2.1.18)", true),
+        ] {
+            config.database_info = Some(DatabaseConnectionInfo {
+                product_name: Some(name.to_string()),
+                product_version: Some(version.to_string()),
+                ..Default::default()
+            });
+            assert_eq!(super::use_hologres_display_ddl(&config, &display), expected);
+            assert!(!super::use_hologres_display_ddl(&config, &super::TableDdlOptions::EXPORT));
+            assert!(!super::use_hologres_display_ddl(&config, &super::TableDdlOptions::TRANSFER));
+            assert!(!super::use_hologres_display_ddl(&config, &super::TableDdlOptions::SINGLE_RELATION));
+        }
+        config.db_type = DatabaseType::Redshift;
+        assert!(!super::use_hologres_display_ddl(&config, &display));
+    }
+
+    #[test]
+    fn hologres_display_explains_unavailable_or_empty_scripts_without_hiding_the_cause() {
+        for (result, reason) in [
+            (Err("function does not exist".to_string()), "function does not exist"),
+            (Ok(None), "empty definition"),
+            (Ok(Some("  ".to_string())), "empty definition"),
+        ] {
+            let error = super::hologres_display_definition(result).unwrap_err();
+            assert!(error.contains(reason) && error.contains("hg_toolkit"));
+        }
+        let ddl = "CREATE TABLE t (n int);";
+        assert_eq!(super::hologres_display_definition(Ok(Some(ddl.to_string()))).unwrap(), ddl);
+    }
+
+    #[test]
+    fn hologres_display_preserves_generic_ddl_and_reports_native_failure() {
+        let cause =
+            super::hologres_display_definition(Err("permission denied\r\nfor hg_dump_script".to_string())).unwrap_err();
+        let generic = "CREATE TABLE t (n int);";
+        let ddl = super::hologres_display_fallback(&cause, Ok(generic.to_string())).unwrap();
+        assert!(ddl.starts_with("-- ") && ddl.ends_with(generic));
+        assert!(ddl.contains("permission denied  for hg_dump_script") && ddl.contains("hg_toolkit"));
+        assert!(ddl.contains("may omit Hologres physical table properties"));
+        let error =
+            super::hologres_display_fallback(&cause, Err("table metadata unavailable".to_string())).unwrap_err();
+        assert!(error.contains("permission denied") && error.contains("table metadata unavailable"));
+    }
+
+    #[test]
+    fn hologres_ddl_encodes_a_single_qualified_relation_argument() {
+        assert_eq!(super::hologres_ddl_target("sales", "Orders"), r#""sales"."Orders""#);
+        assert_eq!(super::hologres_ddl_target("a.b", "O'Brien"), r#""a.b"."O'Brien""#);
+        assert_eq!(super::hologres_ddl_target("", "a\"b"), r#""a""b""#);
     }
 
     #[test]
@@ -13572,13 +13638,37 @@ async fn get_table_ddl_once(
             opentenbase_ddl(p, schema, table, options.include_partitions).await
         }
         PoolKind::Postgres(p) => {
-            if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
+            let hologres_error = if db_config.as_ref().is_some_and(|config| use_hologres_display_ddl(config, &options))
+            {
+                let ddl = {
+                    let client = db::postgres::checkout_postgres_client(p, None, db::connection_timeout()).await?;
+                    let target = hologres_ddl_target(schema, table);
+                    client
+                        .query_one("SELECT hg_dump_script($1::text)", &[&target])
+                        .await
+                        .and_then(|row| row.try_get::<_, Option<String>>(0))
+                        .map_err(db::postgres::pg_error_to_string_plain)
+                };
+                match hologres_display_definition(ddl) {
+                    Ok(ddl) => return Ok(ddl),
+                    Err(error) => Some(error),
+                }
+            } else {
+                None
+            };
+            let ddl = if let Some(gp_caps) =
+                state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await
+            {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
             } else if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) {
                 pg_display_ddl(p, schema, table).await
             } else {
                 pg_ddl_for_options(p, schema, table, options.include_partitions).await
+            };
+            match hologres_error {
+                Some(error) => hologres_display_fallback(&error, ddl),
+                None => ddl,
             }
         }
         PoolKind::Sqlite(p) => sqlite_ddl(p, schema, table).await,
@@ -13665,6 +13755,42 @@ fn with_agent_pg_sequence_objects(
 fn is_opengauss_family_config(config: &ConnectionConfig) -> bool {
     matches!(config.db_type, DatabaseType::OpenGauss | DatabaseType::Gaussdb)
         || matches!(config.driver_profile.as_deref(), Some("opengauss" | "gaussdb"))
+}
+
+// 原生脚本包含分布键和存储属性，只用于查看表定义，迁移与备份仍按单关系生成。
+fn use_hologres_display_ddl(config: &ConnectionConfig, options: &TableDdlOptions) -> bool {
+    options.include_postgres_access
+        && is_native_postgres_config(config)
+        && config.database_info.as_ref().is_some_and(|info| {
+            info.product_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("Hologres"))
+                || info
+                    .product_version
+                    .as_deref()
+                    .is_some_and(|version| version.to_ascii_lowercase().contains("hologres"))
+        })
+}
+
+fn hologres_display_definition(ddl: Result<Option<String>, String>) -> Result<String, String> {
+    ddl.and_then(|value| value.filter(|sql| !sql.trim().is_empty()).ok_or_else(|| "empty definition".to_string()))
+        .map_err(|reason| {
+            format!("Hologres hg_dump_script failed: {reason}. Check that hg_toolkit is installed and you can run hg_dump_script.")
+        })
+}
+
+fn hologres_display_fallback(native_error: &str, ddl: Result<String, String>) -> Result<String, String> {
+    ddl.map(|ddl| {
+        let warning = native_error.replace(['\r', '\n'], " ");
+        format!("-- {warning}\n-- This PostgreSQL definition may omit Hologres physical table properties.\n\n{ddl}")
+    })
+    .map_err(|error| format!("{native_error} The PostgreSQL definition also failed ({error})."))
+}
+
+fn hologres_ddl_target(schema: &str, table: &str) -> String {
+    if schema.trim().is_empty() {
+        pg_ident(table)
+    } else {
+        format!("{}.{}", pg_ident(schema), pg_ident(table))
+    }
 }
 
 pub(crate) fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
@@ -14946,11 +15072,33 @@ pub(crate) fn normalize_routine_object_source(source: String) -> String {
     decode_opengauss_functiondef_record(&source).unwrap_or(source)
 }
 
-async fn mysql_object_source(
+fn doris_view_definition_needed(native_doris: bool, kind: &db::ObjectSourceKind, error: &MysqlDdlQueryError) -> bool {
+    native_doris
+        && matches!(kind, db::ObjectSourceKind::View)
+        && matches!(error, MysqlDdlQueryError::Query(mysql_async::Error::Server(error)) if error.code == 1142)
+}
+
+fn doris_view_definition_result(
+    name: &str,
+    primary: MysqlDdlQueryError,
+    fallback: Result<String, MysqlDdlQueryError>,
+) -> Result<String, String> {
+    let definition = match fallback {
+        Ok(value) => db::doris::view_source_from_definition(name, &value),
+        Err(MysqlDdlQueryError::Query(err)) if !matches!(err, mysql_async::Error::Server(_)) => {
+            return Err(err.to_string());
+        }
+        Err(_) => None,
+    };
+    definition.ok_or_else(|| primary.to_string())
+}
+
+pub(crate) async fn mysql_object_source(
     pool: &db::mysql::MySqlPool,
     database: &str,
     name: &str,
     kind: &db::ObjectSourceKind,
+    native_doris: bool,
 ) -> Result<String, String> {
     let primary_sql = mysql_object_source_sql(database, name, kind);
     let primary_column_index = mysql_object_source_ddl_column_index(kind);
@@ -14958,9 +15106,13 @@ async fn mysql_object_source(
 
     match read_mysql_object_source_row(&mut conn, &primary_sql, primary_column_index).await {
         Ok(source) => Ok(source),
+        Err(primary) if doris_view_definition_needed(native_doris, kind, &primary) => {
+            let sql = db::doris::view_definition_sql(database, name);
+            doris_view_definition_result(name, primary, read_mysql_object_source_row(&mut conn, &sql, 0).await)
+        }
         Err(primary_err)
             if matches!(kind, db::ObjectSourceKind::Trigger)
-                && mysql_show_create_trigger_is_unsupported(&primary_err) =>
+                && mysql_show_create_trigger_is_unsupported(&primary_err.to_string()) =>
         {
             // Servers that predate SHOW CREATE TRIGGER (or forks that never
             // implemented it) reject the statement at the TRIGGER keyword.
@@ -14987,7 +15139,7 @@ async fn mysql_object_source(
                 )
             })
         }
-        Err(e) => Err(e),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -14995,11 +15147,11 @@ async fn read_mysql_object_source_row(
     conn: &mut mysql_async::Conn,
     sql: &str,
     ddl_column_index: usize,
-) -> Result<String, String> {
+) -> Result<String, MysqlDdlQueryError> {
     use mysql_async::prelude::*;
-    let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
-    let row = rows.first().ok_or("Object source not found")?;
+    let result = conn.query_iter(sql).await.map_err(MysqlDdlQueryError::Query)?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(MysqlDdlQueryError::Query)?;
+    let row = rows.first().ok_or_else(|| MysqlDdlQueryError::Result("Object source not found".into()))?;
     row.get_opt::<String, usize>(ddl_column_index)
         .and_then(|result| result.ok())
         .or_else(|| {
@@ -15007,7 +15159,7 @@ async fn read_mysql_object_source_row(
                 .and_then(|result| result.ok())
                 .map(|b| String::from_utf8_lossy(&b).to_string())
         })
-        .ok_or_else(|| "Failed to read object source".to_string())
+        .ok_or_else(|| MysqlDdlQueryError::Result("Failed to read object source".into()))
 }
 
 /// Reads the fallback `information_schema.TRIGGERS` row and rebuilds the
@@ -15855,8 +16007,16 @@ async fn get_object_source_once(
                     db::ob_oracle::get_object_source(pool, schema, name, &object_type).await?
                 }
                 PoolKind::Mysql(pool, _) => {
-                    mysql_object_source(pool, mysql_table_metadata_catalog(database, schema), name, &object_type)
-                        .await?
+                    mysql_object_source(
+                        pool,
+                        mysql_table_metadata_catalog(database, schema),
+                        name,
+                        &object_type,
+                        db_config.as_ref().is_some_and(|config| {
+                            db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref())
+                        }),
+                    )
+                    .await?
                 }
                 PoolKind::Postgres(pool)
                     if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss)
@@ -19453,6 +19613,66 @@ mod ddl_tests {
     }
 
     #[test]
+    fn opengauss_interval_partition_snapshot_targets_a_qualified_table() {
+        let sql = opengauss_partition_snapshot_sql("App's", "a\\b", 20);
+        assert!(sql.contains(r#"n.nspname = E'App''s' AND c.relname = E'a\\b'"#));
+        assert!(sql.contains("p.parentid = c.oid AND p.parttype = 'p'"));
+        assert!(sql.ends_with("LIMIT 20"));
+    }
+
+    #[test]
+    fn opengauss_interval_partition_snapshot_quotes_catalog_values_in_comments() {
+        let rows = vec![
+            vec![serde_json::json!("sys_p1"), serde_json::json!("2024-07-01")],
+            vec![serde_json::json!("p\"\r\nnext"), serde_json::json!("2024-08-01\nextra")],
+        ];
+        let output = render_opengauss_partition_snapshot(&rows, false);
+        assert!(output.contains(r#"PARTITION "sys_p1" VALUES LESS THAN ('2024-07-01')"#));
+        assert!(output.contains(r#"p"""#));
+        assert!(output.lines().all(|line| line.starts_with("-- ")));
+        assert!(render_opengauss_partition_snapshot(&[], false).is_empty());
+    }
+
+    #[test]
+    fn opengauss_snapshot_sorts_temporal_keys_and_preserves_null_elements() {
+        let sql = opengauss_partition_snapshot_sql("app", "orders", 20);
+        assert!(sql.contains("a.attnum = ANY(pt.partkey)"));
+        assert!(sql.contains("p.boundaries[1]::timestamptz"));
+        assert!(sql.contains("p.boundaries[1]::timestamp END"));
+        assert!(sql.contains("NULLS LAST, p.oid"));
+        assert!(sql.contains("array_length(p.boundaries, 1) = 1 THEN COALESCE(p.boundaries[1], 'MAXVALUE')"));
+        assert!(!sql.contains("array_to_string"));
+    }
+
+    #[test]
+    fn opengauss_snapshot_labels_initial_partitions_and_renders_maxvalue() {
+        let rows = vec![
+            vec![serde_json::json!("p0"), serde_json::json!("2024-03-01")],
+            vec![serde_json::json!("sys_p1"), serde_json::json!("2024-04-01 00:00:00+08")],
+            vec![serde_json::json!("last"), serde_json::json!("MAXVALUE")],
+        ];
+        let output = render_opengauss_partition_snapshot(&rows, false);
+        assert!(output.contains("-- 当前一级分区快照（含初始分区）"));
+        assert!(output.contains(r#"PARTITION "sys_p1" VALUES LESS THAN ('2024-04-01 00:00:00+08')"#));
+        assert!(output.ends_with(r#"PARTITION "last" VALUES LESS THAN (MAXVALUE)"#));
+    }
+
+    #[test]
+    fn opengauss_snapshot_marks_and_excludes_rows_beyond_the_limit() {
+        let limit = OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS;
+        let mut rows = vec![vec![serde_json::json!("p"), serde_json::json!("2024-07-01")]; limit];
+        rows.push(vec![serde_json::json!("beyond_limit"), serde_json::json!("2024-08-01")]);
+
+        let output = render_opengauss_partition_snapshot(&rows, false);
+        assert!(output.contains(&format!("仅显示前 {limit} 个一级分区")));
+        assert_eq!(output.lines().filter(|line| line.starts_with("-- PARTITION ")).count(), limit);
+        assert!(!output.contains("beyond_limit"));
+
+        let output = render_opengauss_partition_snapshot(&rows[..1], true);
+        assert!(output.contains("仅显示前 1 个一级分区"));
+    }
+
+    #[test]
     fn opengauss_table_ddl_appends_trigger_definitions() {
         let ddl = append_opengauss_trigger_definitions(
             "CREATE TABLE \"public\".\"users\" (\n  \"id\" integer\n);".to_string(),
@@ -19729,6 +19949,42 @@ COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
             message: message.to_string(),
             state: "HY000".to_string(),
         }))
+    }
+
+    #[test]
+    fn doris_view_definition_requires_native_view_denial() {
+        let view = db::ObjectSourceKind::View;
+        let refused = mysql_server_error(1142, "SHOW CREATE TABLE command denied");
+        for (db_type, profile, expected) in [
+            (DatabaseType::Doris, None, true),
+            (DatabaseType::Mysql, Some("doris"), true),
+            (DatabaseType::Mysql, Some("selectdb"), false),
+            (DatabaseType::Mysql, None, false),
+        ] {
+            let native = db::doris::is_native_profile(&db_type, profile);
+            assert_eq!(doris_view_definition_needed(native, &view, &refused), expected);
+        }
+        assert!(!doris_view_definition_needed(true, &db::ObjectSourceKind::MaterializedView, &refused));
+        assert!(!doris_view_definition_needed(true, &view, &mysql_server_error(1146, "not found")));
+        assert!(!doris_view_definition_needed(true, &view, &MysqlDdlQueryError::Result("1142".into())));
+    }
+
+    #[test]
+    fn doris_view_definition_preserves_original_denial_without_visible_definition() {
+        let denied = || mysql_server_error(1142, "SHOW CREATE TABLE command denied");
+        for fallback in [
+            Err(mysql_server_error(1142, "SELECT command denied")),
+            Err(MysqlDdlQueryError::Result("not found".into())),
+            Ok(String::new()),
+            Ok("NULL".into()),
+            Ok("(SELECT".into()),
+        ] {
+            assert_eq!(doris_view_definition_result("v", denied(), fallback), Err(denied().to_string()));
+        }
+        assert_eq!(
+            doris_view_definition_result("v", denied(), Ok("(SELECT 1)".into())),
+            Ok("CREATE VIEW `v` AS\n(SELECT 1)".into())
+        );
     }
 
     #[tokio::test]
@@ -20898,6 +21154,87 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
         &columns,
     );
     Ok(append_opengauss_trigger_definitions(ddl, &trigger_definitions))
+}
+
+/// Read volatile partition metadata separately from the cacheable table definition.
+pub async fn get_opengauss_interval_partition_snapshot_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Result<String, String> {
+    if schema.is_empty()
+        || table.is_empty()
+        || !connection_config(state, connection_id).await.as_ref().is_some_and(is_opengauss_family_config)
+    {
+        return Ok(String::new());
+    }
+    retry_metadata_connection(state, connection_id, Some(database), || async {
+        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
+        let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else {
+            return Ok(String::new());
+        };
+        // One extra row distinguishes a complete snapshot from one at the display limit.
+        let fetch_limit = OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS + 1;
+        let sql = opengauss_partition_snapshot_sql(schema, table, fetch_limit);
+        let result = db::postgres::execute_query_with_max_rows(&pool, &sql, Some(fetch_limit)).await?;
+        if !result.deferred_large_value_cells.is_empty() {
+            return Err("Incomplete openGauss interval partition snapshot".to_owned());
+        }
+        Ok(render_opengauss_partition_snapshot(&result.rows, result.truncated || result.has_more))
+    })
+    .await
+}
+
+const OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS: usize = 10_000;
+
+fn opengauss_partition_snapshot_sql(schema: &str, table: &str, fetch_limit: usize) -> String {
+    let literal = |value: &str| format!("E{}", sql_string(&value.replace('\\', "\\\\")));
+    // openGauss 间隔分区限定为单个日期或时间键。按实际时间类型排序，保留时区偏移的含义。
+    format!(
+        "SELECT p.relname::text, \
+                CASE WHEN array_length(p.boundaries, 1) = 1 THEN COALESCE(p.boundaries[1], 'MAXVALUE') END \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_partition pt ON pt.parentid = c.oid AND pt.parttype = 'r' AND pt.partstrategy = 'i' \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(pt.partkey) \
+         JOIN pg_catalog.pg_partition p ON p.parentid = c.oid AND p.parttype = 'p' \
+         WHERE n.nspname = {} AND c.relname = {} \
+         ORDER BY CASE WHEN a.atttypid = 'timestamptz'::regtype THEN p.boundaries[1]::timestamptz END NULLS LAST, \
+                  CASE WHEN a.atttypid <> 'timestamptz'::regtype THEN p.boundaries[1]::timestamp END NULLS LAST, p.oid \
+         LIMIT {fetch_limit}",
+        literal(schema),
+        literal(table)
+    )
+}
+
+fn render_opengauss_partition_snapshot(rows: &[Vec<serde_json::Value>], truncated: bool) -> String {
+    // 目录信息只作为单行注释展示，不把自动生成的分区写入可执行的初始定义。
+    let single_line = |value: &str| value.replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
+    if rows.is_empty() && !truncated {
+        return String::new();
+    }
+    let mut snapshot = "-- 当前一级分区快照（含初始分区）".to_owned();
+    let visible_rows = rows.len().min(OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS);
+    if truncated || visible_rows < rows.len() {
+        snapshot.push_str(&format!("\n-- 快照不完整，仅显示前 {visible_rows} 个一级分区"));
+    }
+    for row in &rows[..visible_rows] {
+        let Some(name) = row.first().and_then(serde_json::Value::as_str) else { continue };
+        snapshot.push_str("\n-- PARTITION ");
+        snapshot.push_str(&pg_ident(&single_line(name)));
+        if let Some(bound) = row.get(1).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty()) {
+            snapshot.push_str(" VALUES LESS THAN (");
+            if bound == "MAXVALUE" {
+                snapshot.push_str("MAXVALUE");
+            } else {
+                snapshot.push_str(&sql_string(&single_line(bound)));
+            }
+            snapshot.push(')');
+        }
+    }
+    snapshot
 }
 
 #[derive(Default)]

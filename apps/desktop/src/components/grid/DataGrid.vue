@@ -119,6 +119,7 @@ import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterP
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
 import DataGridCellDetailHexViewer from "@/components/grid/DataGridCellDetailHexViewer.vue";
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
+import DataGridCellLookupDialog from "@/components/grid/DataGridCellLookupDialog.vue";
 import DataGridCellDetailForeignKey, { type ForeignKeyRowPreviewState } from "@/components/grid/DataGridCellDetailForeignKey.vue";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import EnumCellEditor from "@/components/grid/EnumCellEditor.vue";
@@ -212,7 +213,7 @@ import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limi
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
 import { getApplicablePreviewActions, type PreviewAction } from "@/lib/dataGrid/resultPreviewRegistry";
 import "@/lib/dataGrid/geometryMapPreview";
-import { isHexGeometry, looksLikeWkt, parseWktGeometry } from "@/lib/dataGrid/geometryPreview";
+import { geometryColumnIndices, isHexGeometry, looksLikeWkt, parseWktGeometry } from "@/lib/dataGrid/geometryPreview";
 import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
@@ -325,6 +326,7 @@ import {
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
   dataGridRowHeight,
+  resolveDataGridRenderMode,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -1112,7 +1114,6 @@ const primaryKeyColumnNames = computed(() => {
 const columnIndexMap = computed(() => buildColumnIndexMap(indexes.value, primaryKeyColumnNames.value));
 const hideColumnHeaderActions = computed(() => settingsStore.editorSettings.hideColumnHeaderActions);
 const compactColumnHeaderActions = computed(() => hideColumnHeaderActions.value || settingsStore.editorSettings.compactColumnHeaderActions);
-const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
 const splitDataGridToolbar = computed(() => settingsStore.editorSettings.dataGridToolbarLayout === "split");
@@ -5941,9 +5942,12 @@ const hasSearchBarSlot = computed(() => !!slots["search-bar"]);
 const hasResultToolbarLeadingSlot = computed(() => !!slots["result-toolbar-leading"]);
 const hasResultToolbarActionsSlot = computed(() => !!slots["result-toolbar-actions"]);
 const resultStatisticsOpen = ref(false);
-const canShowResultStatistics = computed(() => isResultsContext.value && hasResultToolbarActionsSlot.value && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message);
+const canShowResultStatistics = computed(
+  () => ((isResultsContext.value && hasResultToolbarActionsSlot.value) || (props.context === "table-data" && !!props.tableMeta?.tableName)) && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message,
+);
 const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
   if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
+  if (props.context === "table-data" && props.tabId && queryStore.tabs.find((tab) => tab.id === props.tabId)?.tableMetaPending) return undefined;
   const scope = {
     connectionId: props.connectionId,
     database: props.tableMeta.database ?? props.database,
@@ -7094,6 +7098,7 @@ const displayRowModel = computed(() => {
 });
 
 const { displayRowCount, domRowIds, displayItemAt, domRowAt } = useDataGridRows(displayRowModel, rowItemFromDisplayRef);
+const dataGridRenderMode = computed(() => resolveDataGridRenderMode(settingsStore.editorSettings.dataGridRenderMode, displayRowCount.value, gridRowHeight.value));
 // Only operations that enumerate the entire display need this snapshot.
 const displayRowRefs = computed(() => displayRowModel.value.slice());
 
@@ -10857,6 +10862,7 @@ watch(
 );
 
 function pauseCanvasGridWork() {
+  cancelIncrementFill();
   dataGridIsActive = false;
   releaseGridKeyboardOwnership();
   stopLoadingElapsedTimer();
@@ -11163,6 +11169,7 @@ const {
   exportCurrentPageCsv,
   exportJson,
   exportCurrentPageJson,
+  exportCurrentPageSpatialJson,
   exportMarkdown,
   exportCurrentPageMarkdown,
   exportHtml,
@@ -11494,6 +11501,8 @@ const pageSizeMenuItems = computed(() =>
 
 const unrestrictedExportMenuItems = computed(() => {
   const hasFullResultExport = !!props.fullExportResult;
+  const spatialJsonItems =
+    resolvedDatabaseType.value === "sqlserver" && geometryColumnIndices(props.result.column_types, props.result.spatial_columns).some((index) => visibleColumnIndexes.value.includes(index)) ? [{ value: "page-spatial-json", label: `${t("grid.exportCurrentPageJson")} (GeoJSON + SRID)` }] : [];
   const canIncludeSql = props.context === "results" && !!(props.exportSql || props.sql)?.trim();
   const canTransferToDatabase = props.context === "results" && !!props.transferQueryResult;
   const allResultItems =
@@ -11623,6 +11632,7 @@ const unrestrictedExportMenuItems = computed(() => {
       { value: "xlsx", label: t("grid.exportXlsx") },
       ...(canIncludeSql ? [{ value: "xlsx-with-sql", label: t("grid.exportXlsxWithSql") }] : []),
       { value: "json", label: t("grid.exportJson") },
+      ...spatialJsonItems,
       { value: "markdown", label: t("grid.exportMarkdown") },
       { value: "html", label: t("grid.exportHtml") },
       { value: "sql", label: t("grid.exportSql") },
@@ -11647,6 +11657,7 @@ const unrestrictedExportMenuItems = computed(() => {
         ]
       : []),
     { value: "page-json", label: t("grid.exportCurrentPageJson") },
+    ...spatialJsonItems,
     { value: "page-markdown", label: t("grid.exportCurrentPageMarkdown") },
     { value: "page-html", label: t("grid.exportCurrentPageHtml") },
     { value: "page-sql", label: t("grid.exportCurrentPageSql") },
@@ -11703,6 +11714,7 @@ function selectExportMenuItem(value: string) {
     "page-xlsx": exportCurrentPageXlsx,
     "page-xlsx-with-sql": exportCurrentPageXlsxWithSql,
     "page-json": exportCurrentPageJson,
+    "page-spatial-json": exportCurrentPageSpatialJson,
     "page-markdown": () => exportDisplayedMarkdown(true),
     "page-html": exportCurrentPageHtml,
     "page-sql": exportCurrentPageSql,
@@ -12849,6 +12861,103 @@ function beginInlineBulkEdit(initialValue: string): boolean {
     if (!started) inlineBulkEditActive.value = false;
   });
   return true;
+}
+
+const incrementFillSource = computed(() => {
+  const range = selectedRange.value;
+  if (!range || isSelectingAll.value || range.startCol !== range.endCol || selectedCellKeys.value.size || hasColumnSelection.value || hasRowSelection.value || isSelectingCells.value) return undefined;
+  if (showTranspose.value || editingCell.value || hasPendingDetailEditorDraft.value || gridSurfaceBusy.value || isSaving.value || !hasDataGridSaveTarget.value || resolvedConnectionConfig.value?.read_only) return undefined;
+  const row = range.endRow;
+  const col = range.endCol;
+  const actual = actualColumnIndex(col);
+  const item = displayItemAt(row);
+  if (!item || item.isDraft || !canEditCellItem(item, actual) || !isNumericColumnType(allColumnTypes.value[actual]) || isBooleanGridCell(item, actual)) return undefined;
+  const value = item.data[actual];
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) return undefined;
+  } else if (typeof value !== "string" || !/^-?\d+$/.test(value)) return undefined;
+  return { row, col, actual, start: BigInt(value) + 1n };
+});
+
+const incrementFillEnd = ref<number>();
+const incrementFillStyle = computed((): CSSProperties | undefined => {
+  const source = incrementFillSource.value;
+  if (!source) return undefined;
+  const scroller = gridScrollerElement();
+  if (!scroller) return undefined;
+  const { row, col } = source;
+  const width = renderedColumnWidths.value[col] ?? 0;
+  const pinned = col < frozenColumnCount.value;
+  const left = rowNumberWidth.value + (renderedColumnOffsets.value[col] ?? 0) - (pinned ? 0 : gridHorizontalScrollLeft.value);
+  const visibleLeft = rowNumberWidth.value + (pinned ? 0 : (renderedColumnOffsets.value[frozenColumnCount.value] ?? 0));
+  const top = (row + 1) * gridRowHeight.value - (useCanvasGridRows.value ? canvasScrollTop.value : domGridScrollTop.value);
+  if (left + width <= visibleLeft || left + width > scroller.clientWidth || top <= 0 || top > scroller.clientHeight) return undefined;
+  return {
+    left: `${Math.max(left, visibleLeft)}px`,
+    top: `${top}px`,
+    width: `${left + width - Math.max(left, visibleLeft)}px`,
+    height: `${Math.max(0, (incrementFillEnd.value ?? row) - row) * gridRowHeight.value}px`,
+  };
+});
+
+let incrementFillDrag: AbortController | undefined;
+
+function cancelIncrementFill() {
+  incrementFillDrag?.abort();
+  incrementFillDrag = undefined;
+  incrementFillEnd.value = undefined;
+}
+
+function startIncrementFill(event: PointerEvent) {
+  const source = incrementFillSource.value;
+  if (event.button !== 0 || !source || incrementFillDrag) return;
+  incrementFillDrag = new AbortController();
+  const options = { capture: true, signal: incrementFillDrag.signal };
+  const stopTrackingRows = watch([() => props.result, displayRowModel], cancelIncrementFill);
+  options.signal.addEventListener("abort", stopTrackingRows, { once: true });
+  const rows = displayRowModel.value;
+  const result = props.result;
+  const targetRow = (pointer: PointerEvent) => {
+    if (pointer.clientY <= event.clientY + 3) return null;
+    const rect = dataGridSelectionScroller()?.getBoundingClientRect();
+    if (!rect || pointer.clientY >= rect.bottom || pointer.clientX < rect.left || pointer.clientX >= rect.right) return null;
+    return dataGridRowFromClientPoint(pointer.clientX, pointer.clientY);
+  };
+  window.addEventListener(
+    "pointermove",
+    (pointer) => {
+      if (pointer.pointerId !== event.pointerId) return;
+      const end = targetRow(pointer);
+      incrementFillEnd.value = end !== null && end > source.row ? end : undefined;
+    },
+    options,
+  );
+  window.addEventListener(
+    "pointerup",
+    (pointer) => {
+      if (pointer.pointerId !== event.pointerId) return;
+      const end = targetRow(pointer);
+      cancelIncrementFill();
+      if (end === null || end <= source.row || !incrementFillStyle.value || source !== incrementFillSource.value || rows !== displayRowModel.value || result !== props.result) return;
+      // 只填起始格下方的可见记录。遇到只读行或草稿整段取消，不能跳过一行后把编号写到其他记录。
+      for (let index = source.row + 1; index <= end; index++) {
+        const item = displayItemAt(index);
+        if (!item || item.isDraft || !canEditCellItem(item, source.actual)) return;
+      }
+      restoreCellSelectionState({ anchor: { rowIndex: source.row + 1, colIndex: source.col }, focus: { rowIndex: end, colIndex: source.col } });
+      applyGeneratedSelectionValue("increment", source.start);
+    },
+    options,
+  );
+  window.addEventListener(
+    "keydown",
+    (key) => {
+      if (key.key === "Escape") cancelIncrementFill();
+    },
+    options,
+  );
+  window.addEventListener("pointercancel", cancelIncrementFill, options);
+  window.addEventListener("blur", cancelIncrementFill, { signal: options.signal });
 }
 
 function applyGeneratedSelectionValue(kind: CellValueGenerationKind, generationOptions?: CellValueGenerationOptions | bigint): boolean {
@@ -14885,6 +14994,21 @@ watch(
       ...(loadAllRowsLoopActive && appendRequestedLimit ? { loadAll: { requestedLimit: appendRequestedLimit, totalRowCount: !loadsSqlPages.value && totalRowCountIsExact.value ? (paginationTotalRowCount.value ?? displayedTotalRowCount.value) : undefined } } : {}),
     });
     if (appendCompletion) {
+      // 追加行跨过布局上限时，旧的 DOM 滚动容器会卸载。按原逻辑像素还原到新画布，
+      // 后续显式“加载全部并转到末行”仍可覆盖该位置。
+      if (useCanvasGridRows.value && !showTranspose.value && scrollerRef.value && !(scrollerRef.value instanceof HTMLElement)) {
+        const previous = gridScrollerElement();
+        if (previous) {
+          const { scrollTop, scrollLeft } = previous;
+          nextTick(() => {
+            const scroller = canvasScrollerElement();
+            if (!scroller || props.result !== result || !useCanvasGridRows.value || showTranspose.value) return;
+            scroller.scrollLeft = scrollLeft;
+            scroller.scrollTop = canvasDomScrollTop(scrollTop, scroller.clientHeight);
+            syncCanvasViewport();
+          });
+        }
+      }
       if (infiniteScrollEnabled.value || loadAllRowsLoopActive) {
         currentPage.value = appendCompletion.loadedPage;
         lastInfiniteScrollPage = Math.max(0, appendCompletion.loadedPage - 1);
@@ -16400,6 +16524,52 @@ watch(
   },
 );
 
+const cellLookup = shallowRef<{ connectionId: string; database: string; columnName: string; value: CellValue }>();
+watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId], () => {
+  cellLookup.value = undefined;
+});
+
+function contextCellLookupItem(): ContextMenuItem | null {
+  const cell = contextCell.value;
+  const row = contextRowItem.value;
+  const connectionId = props.connectionId;
+  const database = tableStructureDatabase.value;
+  if (!cell || cell.col < 0 || !row || row.isDraft || row.isDeleted || !connectionId || !database || !props.tableMeta?.tableName) return null;
+  if (props.context !== "table-data" || resolvedConnectionConfig.value?.db_type !== "mysql" || resolvedDatabaseType.value !== "mysql") return null;
+  if ((props.database && props.database !== database) || props.tableMeta.catalog || props.loading || isLargeValuePreview(row, cell.col) || isPendingDecode(row, cell.col)) return null;
+  const type = allColumnTypes.value[cell.col];
+  const value = row.data[cell.col];
+  if (value === undefined || isBinaryCellColumnType(type) || isGeometryColumnType(type)) return null;
+  const columnName = props.result.columns[cell.col]!;
+  const source = props.result;
+  return {
+    label: t("grid.cellLookup"),
+    icon: ArrowUpRight,
+    action: () => {
+      if (source === props.result && props.connectionId === connectionId && tableStructureDatabase.value === database) cellLookup.value = { connectionId, database, columnName, value };
+    },
+  };
+}
+
+async function openCellLookup(tableName: string, columnName: string, whereInput: string) {
+  const source = cellLookup.value;
+  if (!source || !whereInput) return;
+  cellLookup.value = undefined;
+  try {
+    await openTableTarget(
+      { connectionId: source.connectionId, database: source.database, tableName, columnName, whereInput },
+      {
+        onOpened: (tabId) => {
+          const tab = queryStore.tabs.find((entry) => entry.id === tabId);
+          if (tab) tab.whereInput = whereInput;
+        },
+      },
+    );
+  } catch (error) {
+    toast(String(error), 5000);
+  }
+}
+
 function contextForeignKeyMenuItem(): ContextMenuItem | null {
   const cell = contextCell.value;
   if (!cell || cell.col < 0) return null;
@@ -17573,6 +17743,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       importItem: binaryImportItem(contextCellDetail.value),
       downloadItem: binaryDownloadSubmenu(contextCellDetail.value),
       foreignKeyItem: contextForeignKeyMenuItem(),
+      cellLookupItem: contextCellLookupItem(),
       copySubmenu: copySubmenu(),
       pasteCellItem:
         !contextHeaderColumn.value && row && cellColumn >= 0 && canEditCellItem(row, cellColumn)
@@ -17674,6 +17845,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       },
     ],
     [
+      ...(props.context === "table-data" && canShowResultStatistics.value ? [{ label: t("grid.resultQualityReport"), icon: ChartColumn, action: () => (resultStatisticsOpen.value = true) }] : []),
       { ...exportSubmenu(), cellMenuActionId: "export" },
       ...(isTauriRuntime()
         ? [
@@ -17979,7 +18151,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <p class="whitespace-nowrap">{{ t("grid.tableDataPreviewLoadPageShortTitle") }}</p>
                 </TooltipContent>
               </Tooltip>
-              <LightTooltip v-if="canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
+              <LightTooltip v-if="isResultsContext && canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
                 <Button variant="ghost" size="sm" class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs" :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }" :aria-label="t('grid.resultStatistics')" @click="resultStatisticsOpen = true">
                   <ChartColumn class="data-grid-topbar-action-icon h-3 w-3" />
                   <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.resultStatistics") }}</span>
@@ -19581,6 +19753,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   </RecycleScroller>
                   <div v-if="domSelectionDragOverlayStyle" class="data-grid-selection-drag-overlay pointer-events-none absolute z-20" :style="domSelectionDragOverlayStyle" />
                 </div>
+                <div v-if="incrementFillStyle" class="pointer-events-none absolute z-20" :class="{ 'border border-dashed border-primary bg-primary/10': incrementFillEnd !== undefined }" :style="incrementFillStyle">
+                  <span data-increment-fill class="pointer-events-auto absolute -right-1 -top-1 size-2.5 cursor-crosshair touch-none border border-background bg-primary" :title="t('grid.generateIncrementId')" @pointerdown.stop.prevent="startIncrementFill" @mousedown.stop.prevent />
+                </div>
                 <!-- Infinite scroll loading indicator for RecycleScroller -->
                 <div v-if="infiniteScrollEnabled && infiniteScrollLoading && !gridSurfaceBusy" class="flex items-center justify-center py-2 text-xs text-muted-foreground">
                   <Loader2 class="w-3 h-3 animate-spin mr-1" />
@@ -20118,6 +20293,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       />
     </div>
 
+    <DataGridCellLookupDialog v-if="cellLookup" v-bind="cellLookup" :identifier-quote="connectionStore.connectionIdentifierQuote?.(cellLookup.connectionId)" @close="cellLookup = undefined" @lookup="openCellLookup" />
+
     <MenuPreferencesDialog
       v-if="cellMenuPreferencesOpen"
       v-model:open="cellMenuPreferencesOpen"
@@ -20220,7 +20397,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
-    <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
+    <DataGridResultStatisticsDialog
+      v-if="resultStatisticsOpen && canShowResultStatistics"
+      v-model:open="resultStatisticsOpen"
+      :result="props.result"
+      :source-name="props.context === 'table-data' ? [props.tableMeta?.schema, props.tableMeta?.tableName].filter(Boolean).join('.') : undefined"
+      :column-indexes="statisticsColumnIndexes"
+      :column-types="allColumnTypes"
+      :column-kinds="allColumnTypeVisualKinds"
+    />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
     <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">

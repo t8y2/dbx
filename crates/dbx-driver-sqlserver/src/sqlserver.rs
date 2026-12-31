@@ -1041,7 +1041,8 @@ fn sqlserver_spatial_marker(value: serde_json::Value) -> (serde_json::Value, Opt
     let Ok(srid) = srid.parse::<i64>() else {
         return (serde_json::Value::String(wkt.to_string()), None);
     };
-    let srid = u32::try_from(srid).ok().filter(|value| *value != 0);
+    // 逐单元格保留 STSrid 明确返回的 0，列级提示仍由 SpatialColumnBuilder 选用首个非零值。
+    let srid = u32::try_from(srid).ok();
     (serde_json::Value::String(wkt.to_string()), srid)
 }
 
@@ -8937,12 +8938,55 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_spatial_marker_treats_non_positive_srid_as_unknown_without_leaking_ewkt() {
-        for marker in ["SRID=0;POINT(1 2)", "SRID=-1;POINT(1 2)"] {
+    fn sqlserver_spatial_marker_distinguishes_zero_from_invalid_srid_without_leaking_ewkt() {
+        for (marker, expected) in [
+            ("SRID=0;POINT(1 2)", Some(0)),
+            ("SRID=-1;POINT(1 2)", None),
+            ("SRID=4294967296;POINT(1 2)", None),
+            ("SRID=unknown;POINT(1 2)", None),
+        ] {
             let (value, srid) = sqlserver_spatial_marker(serde_json::json!(marker));
             assert_eq!(value, serde_json::json!("POINT(1 2)"));
-            assert_eq!(srid, None);
+            assert_eq!(srid, expected);
         }
+    }
+
+    #[test]
+    fn sqlserver_spatial_result_preserves_explicit_zero_independently_of_column_srid() {
+        let query = super::SqlServerUnsafeTypeQuery {
+            sql: "SELECT geom FROM places".into(),
+            spatial_columns: vec![SqlServerSpatialColumn { column_index: 0, column_type: "geometry".into() }],
+            restored_columns: vec![],
+        };
+        let mut rows = vec![
+            vec![serde_json::json!("SRID=0;POINT (1 2)")],
+            vec![serde_json::json!("SRID=3857;POINT (3 4)")],
+            vec![serde_json::json!("POINT (5 6)")],
+            vec![serde_json::Value::Null],
+        ];
+        let mut builder = super::SpatialColumnBuilder::new([0]);
+        let values = rows
+            .iter_mut()
+            .map(|row| decode_sqlserver_spatial_values(row, &query.spatial_columns, |i, srid| builder.observe(i, srid)))
+            .collect();
+        let (result, _) = super::collect_first_result_finish(
+            vec!["geom".into()],
+            vec!["nvarchar".into()],
+            rows,
+            values,
+            builder,
+            &query,
+            &query.sql,
+            Instant::now(),
+            false,
+            false,
+        )
+        .unwrap();
+        let payload = serde_json::to_value(result).unwrap();
+        assert_eq!(payload["spatial_values"], serde_json::json!([[0], [3857], [null], [null]]));
+        assert_eq!(payload["spatial_columns"][0]["srid"], 3857);
+        assert_eq!(payload["column_types"][0], "geometry");
+        assert_eq!(payload["rows"][0][0], "POINT (1 2)");
     }
 
     #[test]

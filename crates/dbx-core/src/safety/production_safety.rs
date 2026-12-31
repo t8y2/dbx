@@ -222,6 +222,12 @@ pub fn is_production_database(config: &ConnectionConfig, database: &str) -> bool
                 .any(|name| normalize_database_name(name) == normalize_database_name(database)))
 }
 
+/// Redis logical databases are numeric, including when a saved marker has leading zeros.
+pub fn is_production_redis_database(config: &ConnectionConfig, database: u32) -> bool {
+    is_production_database(config, &database.to_string())
+        || config.production_databases.iter().any(|value| value.trim().parse::<u32>() == Ok(database))
+}
+
 /// Returns whether a MongoDB aggregation write stage targets production scope.
 /// `$out` and `$merge` can name a database different from the pipeline's source
 /// database, so checking only the selected database is insufficient.

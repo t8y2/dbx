@@ -576,12 +576,12 @@ test("cloning a row clears auto-generated key columns", async () => {
   assert.deepEqual(editor.newRows.value, [[null, "Ada"]]);
 });
 
-test("cloning an Oracle keyless row clears the hidden ROWID source column", async () => {
+test.each(["__DBX_PK_0", "ROWID"])("keeps the Oracle locator %s read-only and clears it when cloning a keyless row", async (locator) => {
   setActivePinia(createPinia());
   installBrowserTestGlobals();
 
   const result = computed(() => ({
-    columns: ["ID", "PLATFORM", "__DBX_PK_0"],
+    columns: ["ID", "PLATFORM", locator],
     rows: [[72, "轻卡", "AAAPr9AAEAAAACXAAA"] as CellValue[]],
   }));
   const rowStatusFilter = ref<"all" | "changed" | "edited" | "new" | "deleted">("all");
@@ -623,6 +623,11 @@ test("cloning an Oracle keyless row clears the hidden ROWID source column", asyn
     },
     emit: () => {},
   });
+
+  assert.equal(editor.canEditColumn(1), true);
+  assert.equal(editor.canEditColumn(2), false);
+  editor.applyCellValue(0, 2, "other");
+  assert.equal(editor.dirtyRows.value.size, 0);
 
   editor.cloneRow(0);
   await nextTick();

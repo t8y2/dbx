@@ -421,6 +421,23 @@ impl<'a> FromSql<'a> for PgNumeric {
 }
 
 fn decode_pg_numeric_bytes(raw: &[u8]) -> Option<String> {
+    decode_pg_numeric_binary(raw).or_else(|| {
+        // 部分兼容库在二进制结果中返回十进制文本。仅接受完整数值，不经浮点转换，以保留精度和末尾零。
+        let text = std::str::from_utf8(raw).ok()?;
+        if matches!(text, "NaN" | "Infinity" | "-Infinity") {
+            return Some(text.to_owned());
+        }
+        let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        let valid = match unsigned.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && !fraction.is_empty() && digits(fraction),
+            None => !unsigned.is_empty() && digits(unsigned),
+        };
+        valid.then(|| normalize_pg_numeric_text(text))
+    })
+}
+
+fn decode_pg_numeric_binary(raw: &[u8]) -> Option<String> {
     const POSITIVE: u16 = 0x0000;
     const NEGATIVE: u16 = 0x4000;
     const NAN: u16 = 0xC000;
@@ -13223,6 +13240,44 @@ mod tests {
             array.into_iter().map(|value| value.map(|value| value.0)).collect::<Vec<_>>(),
             vec![Some(tiny), None, Some(huge)]
         );
+    }
+
+    #[test]
+    fn postgres_numeric_accepts_decimal_text_in_binary_results_without_losing_scale() {
+        for value in ["12345.670", "20.00", "-0.003", "123456789012345678901234567890.0100"] {
+            let decoded = PgNumeric::from_sql(&Type::NUMERIC, value.as_bytes()).unwrap();
+            assert_eq!(decoded.0, value);
+        }
+    }
+
+    #[test]
+    fn postgres_numeric_text_fallback_keeps_mixed_array_nulls_and_rejects_partial_numbers() {
+        let raw = postgres_numeric_array_binary(&[
+            Some(postgres_numeric_binary(0, 0x0000, 2, &[12, 5000])),
+            None,
+            Some(text_bytes("-.0070")),
+            Some(text_bytes("+42")),
+        ]);
+        let array = Vec::<Option<PgNumeric>>::from_sql(&Type::NUMERIC_ARRAY, &raw).unwrap();
+        let elements = array.iter().map(|v| v.as_ref().map(|n| n.0.as_str())).collect::<Vec<_>>();
+        assert_eq!(elements, [Some("12.50"), None, Some("-0.0070"), Some("+42")]);
+
+        for invalid in ["", "-", "+.", "1.", "1.2.3", "1e", "--1", " 1", "1.0 ", "NULL", "１", "1\0"] {
+            assert!(PgNumeric::from_sql(&Type::NUMERIC, invalid.as_bytes()).is_err(), "{invalid:?}");
+        }
+        assert!(PgNumeric::from_sql(&Type::NUMERIC, b"1\xff").is_err());
+    }
+
+    #[test]
+    fn postgres_numeric_text_fallback_matches_binary_special_values_only_for_exact_spellings() {
+        for (sign, text) in [(0xC000, "NaN"), (0xD000, "Infinity"), (0xF000, "-Infinity")] {
+            let binary = postgres_numeric_binary(0, sign, 0, &[]);
+            assert_eq!(decode_pg_numeric_bytes(text.as_bytes()), decode_pg_numeric_bytes(&binary));
+            assert_eq!(pg_text_fallback_value(text, Some(PgColType::Numeric)).0, serde_json::json!(text));
+        }
+        for invalid in ["nan", "NaNx", "NaN\0", "+Infinity", "Infinity ", "-Inf", "1Infinity"] {
+            assert!(decode_pg_numeric_bytes(invalid.as_bytes()).is_none(), "{invalid:?}");
+        }
     }
 
     #[test]

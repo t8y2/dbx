@@ -10,7 +10,7 @@ import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
 function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
-  const props = { connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
+  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
     getConfig: () => ({ db_type: databaseType }),
@@ -226,6 +226,43 @@ describe("unscoped and interactive table completion (#17168)", () => {
       ).toEqual(["orders", "orders_remote"]);
       await vi.advanceTimersByTimeAsync(500);
       expect(list).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the loading indicator on the latest queued prefix and clears it on invalidation", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    try {
+      const { list, completion, view, runtime } = editor("mysql", [{ name: "orders", type: "table" }], [], 150);
+      runtime.codeMirrorCompletionStatus = () => "active";
+      runtime.codeMirrorStartCompletion = vi.fn(() => true);
+      list.mockImplementation(async (_id, _database, prefix) => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return [{ name: prefix + "_remote", type: "table" }];
+      });
+
+      for (const prefix of ["or", "ord", "orde"]) {
+        const sql = "SELECT * FROM " + prefix;
+        const state = EditorState.create({ doc: sql, selection: { anchor: sql.length } });
+        view.value = { state } as EditorView;
+        const local = await completion.provideSqlCompletions(new CompletionContext(state, sql.length, false));
+        expect(local?.options.some((option) => option.label === "orders")).toBe(true);
+        expect(completion.getAsyncLoadingKind()).toBeNull();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(completion.getAsyncLoadingKind()).toBe("tables");
+      }
+      expect(list.mock.calls.map((call) => call[2])).toEqual(["or"]);
+      await vi.advanceTimersByTimeAsync(101);
+      expect(list.mock.calls.map((call) => call[2])).toEqual(["or", "orde"]);
+      expect(completion.getAsyncLoadingKind()).toBe("tables");
+      completion.invalidateRequests();
+      expect(completion.getAsyncLoadingKind()).toBeNull();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(runtime.codeMirrorStartCompletion).not.toHaveBeenCalled();
+      expect(completion.getAsyncLoadingKind()).toBeNull();
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();

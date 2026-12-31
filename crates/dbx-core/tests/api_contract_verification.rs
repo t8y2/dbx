@@ -305,6 +305,7 @@ fn column_info_serialization_roundtrip() {
         character_set: None,
         collation: None,
         metadata_capabilities: None,
+        ..Default::default()
     };
     let json = serde_json::to_value(&col).unwrap();
     assert_eq!(json.get("is_unique"), Some(&serde_json::json!(true)));
@@ -355,6 +356,7 @@ fn table_columns_result_serialization_contract() {
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         }],
         error: Some("partial".to_string()),
     };

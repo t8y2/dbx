@@ -8756,6 +8756,7 @@ mod tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }
     }
 
@@ -12436,6 +12437,7 @@ mod tests {
                     enum_values: None,
                     character_set: None,
                     collation: None,
+                    ..Default::default()
                 }),
                 target: None,
                 changes: Vec::new(),
@@ -16533,6 +16535,7 @@ mod tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }];
         let t = vec![ColumnInfo {
             name: "c".into(),
@@ -16553,6 +16556,7 @@ mod tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }];
         let diffs = diff_columns_with_options(&s, &t, false, false, false, 0.5);
         assert_eq!(diffs.len(), 1, "all changes in one diff");
@@ -19284,6 +19288,7 @@ mod dependency_scan_tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }
     }
 

@@ -37,7 +37,15 @@ import {
   normalizeVisibleDataGridCopyExtractors,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { DATA_GRID_TEXT_FILTER_PANEL_HEIGHT_DEFAULT, normalizeDataGridTextFilterPanelHeight } from "@/lib/dataGrid/dataGridTextFilterPanel";
-import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, type DataGridTypeColorScheme, normalizeActiveDataGridTypeColorSchemeId, normalizeDataGridTypeColorSchemes } from "@/lib/dataGrid/dataGridTypeColorScheme";
+import {
+  DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS,
+  type DataGridThemeTypeColorSchemeIds,
+  type DataGridTypeColorScheme,
+  normalizeActiveDataGridTypeColorSchemeId,
+  normalizeDataGridThemeTypeColorSchemeIds,
+  normalizeDataGridTypeColorSchemes,
+} from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { DEFAULT_QUERY_RESULT_MAX_ROWS, normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { normalizeExternalSqlEditorMaxMb } from "@/lib/sql/sqlFileOpen";
@@ -1291,6 +1299,7 @@ export interface EditorSettings {
   colorizeDataGridCellTypes: boolean;
   dataGridTypeColorSchemes: DataGridTypeColorScheme[];
   activeDataGridTypeColorSchemeId: string;
+  dataGridThemeTypeColorSchemeIds: DataGridThemeTypeColorSchemeIds;
   showIndexIndicatorsInHeader: boolean;
   compactColumnHeaderActions: boolean;
   queryResultHeaderClickOpensFilter: boolean;
@@ -1323,6 +1332,7 @@ export interface EditorSettings {
   multiStatementDefaultView: MultiStatementDefaultView;
   defaultExplainView: DefaultExplainView;
   dataGridAutoTransposeSingleRow: boolean;
+  dataGridAutoLoadTableText: boolean;
   dataGridCellDetailButtonVisible: boolean;
   dataGridCellDetailDialogDefault: boolean;
   dataGridSqlPreviewDialogDefault: boolean;
@@ -1768,6 +1778,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeDataGridCellTypes: false,
   dataGridTypeColorSchemes: [],
   activeDataGridTypeColorSchemeId: DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  dataGridThemeTypeColorSchemeIds: { ...DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS },
   showIndexIndicatorsInHeader: true,
   compactColumnHeaderActions: true,
   queryResultHeaderClickOpensFilter: false,
@@ -1799,6 +1810,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   multiStatementDefaultView: "result",
   defaultExplainView: "canvas",
   dataGridAutoTransposeSingleRow: false,
+  dataGridAutoLoadTableText: false,
   dataGridCellDetailButtonVisible: true,
   dataGridCellDetailDialogDefault: false,
   dataGridSqlPreviewDialogDefault: false,
@@ -2642,6 +2654,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeDataGridCellTypes: settings.colorizeDataGridCellTypes ?? DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes,
     dataGridTypeColorSchemes,
     activeDataGridTypeColorSchemeId: normalizeActiveDataGridTypeColorSchemeId(dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId),
+    dataGridThemeTypeColorSchemeIds: normalizeDataGridThemeTypeColorSchemeIds(dataGridTypeColorSchemes, settings.dataGridThemeTypeColorSchemeIds),
     showIndexIndicatorsInHeader: settings.showIndexIndicatorsInHeader ?? DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader,
     compactColumnHeaderActions: settings.compactColumnHeaderActions ?? DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions,
     queryResultHeaderClickOpensFilter: settings.queryResultHeaderClickOpensFilter === true,
@@ -2673,6 +2686,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     multiStatementDefaultView: normalizeMultiStatementDefaultView(settings.multiStatementDefaultView),
     defaultExplainView: normalizeDefaultExplainView(settings.defaultExplainView),
     dataGridAutoTransposeSingleRow: settings.dataGridAutoTransposeSingleRow === true,
+    dataGridAutoLoadTableText: settings.dataGridAutoLoadTableText === true,
     dataGridCellDetailButtonVisible: typeof settings.dataGridCellDetailButtonVisible === "boolean" ? settings.dataGridCellDetailButtonVisible : DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible,
     dataGridCellDetailDialogDefault: settings.dataGridCellDetailDialogDefault === true,
     dataGridSqlPreviewDialogDefault: settings.dataGridSqlPreviewDialogDefault === true,
@@ -3752,6 +3766,9 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.activeDataGridTypeColorSchemeId !== undefined) {
       editorSettings.value.activeDataGridTypeColorSchemeId = normalizeActiveDataGridTypeColorSchemeId(editorSettings.value.dataGridTypeColorSchemes, partial.activeDataGridTypeColorSchemeId);
     }
+    if (partial.dataGridTypeColorSchemes !== undefined || partial.dataGridThemeTypeColorSchemeIds !== undefined) {
+      editorSettings.value.dataGridThemeTypeColorSchemeIds = normalizeDataGridThemeTypeColorSchemeIds(editorSettings.value.dataGridTypeColorSchemes, partial.dataGridThemeTypeColorSchemeIds ?? editorSettings.value.dataGridThemeTypeColorSchemeIds);
+    }
     if (partial.showIndexIndicatorsInHeader !== undefined) editorSettings.value.showIndexIndicatorsInHeader = partial.showIndexIndicatorsInHeader;
     if (partial.compactColumnHeaderActions !== undefined) editorSettings.value.compactColumnHeaderActions = partial.compactColumnHeaderActions;
     if (partial.queryResultHeaderClickOpensFilter !== undefined) editorSettings.value.queryResultHeaderClickOpensFilter = partial.queryResultHeaderClickOpensFilter === true;
@@ -3784,6 +3801,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.multiStatementDefaultView !== undefined) editorSettings.value.multiStatementDefaultView = normalizeMultiStatementDefaultView(partial.multiStatementDefaultView);
     if (partial.defaultExplainView !== undefined) editorSettings.value.defaultExplainView = normalizeDefaultExplainView(partial.defaultExplainView);
     if (partial.dataGridAutoTransposeSingleRow !== undefined) editorSettings.value.dataGridAutoTransposeSingleRow = partial.dataGridAutoTransposeSingleRow === true;
+    if (partial.dataGridAutoLoadTableText !== undefined) editorSettings.value.dataGridAutoLoadTableText = partial.dataGridAutoLoadTableText === true;
     if (partial.dataGridCellDetailButtonVisible !== undefined) editorSettings.value.dataGridCellDetailButtonVisible = typeof partial.dataGridCellDetailButtonVisible === "boolean" ? partial.dataGridCellDetailButtonVisible : DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
     if (partial.dataGridCellDetailDialogDefault !== undefined) editorSettings.value.dataGridCellDetailDialogDefault = partial.dataGridCellDetailDialogDefault === true;
     if (partial.dataGridSqlPreviewDialogDefault !== undefined) editorSettings.value.dataGridSqlPreviewDialogDefault = partial.dataGridSqlPreviewDialogDefault === true;

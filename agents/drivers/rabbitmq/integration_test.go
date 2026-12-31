@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -143,6 +145,9 @@ func TestRabbitMQIntegration(t *testing.T) {
 		t.Fatalf("unexpected bindings %#v, %v", bindings, err)
 	}
 
+	t.Run("argument types", func(t *testing.T) { testArgumentTypes(t, service, connection, vhost) })
+	t.Run("exact names", func(t *testing.T) { testExactNames(t, service, vhost) })
+
 	if _, err := service.setPolicy(jsonObject{
 		"virtual_host": vhost, "name": policy, "pattern": "^" + queue + "$", "applyTo": "queues",
 		"definition": jsonObject{"max-length": 1000},
@@ -269,6 +274,125 @@ func TestRabbitMQIntegration(t *testing.T) {
 	}
 	if _, err := service.deleteNamespace(jsonObject{"namespace": vhost}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// testArgumentTypes sends every supported argument type through AMQP and reads
+// it back from the broker.
+func testArgumentTypes(t *testing.T, service *server, connection jsonObject, vhost string) {
+	const arguments = `{
+		"text":"a", "flag":true, "integer":9007199254740993, "negative":-5, "float":1.5, "exponent":2.5e-3,
+		"array":[1, 2.5, "x", false, [3], {"deep":0.25}], "table":{"inner":{"list":["y", {"b":true}]}}
+	}`
+	call := func(method, params string) error {
+		object := mustObject(t, params)
+		object["virtual_host"] = vhost
+		_, _, err := service.dispatch(method, object)
+		return err
+	}
+	binding := `{"source":"typed", "destination":"typed", "destinationType":"queue", "routingKey":"", "arguments":` + arguments + `}`
+	for _, step := range []struct{ method, params string }{
+		{"mq_create_exchange", `{"name":"typed", "type":"headers"}`},
+		{"mq_create_topic", `{"name":"typed", "configs":` + arguments + `}`},
+		{"mq_bind", binding},
+	} {
+		if err := call(step.method, step.params); err != nil {
+			t.Fatalf("%s: %v", step.method, err)
+		}
+	}
+	sameJSON := func(name string, actual any) {
+		t.Helper()
+		// Compare values, because the broker may format a float differently.
+		var got, want any
+		encoded, err := json.Marshal(actual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if json.Unmarshal(encoded, &got) != nil || json.Unmarshal([]byte(arguments), &want) != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s arguments changed: %s", name, encoded)
+		}
+		if !strings.Contains(string(encoded), "9007199254740993") {
+			t.Fatalf("%s lost integer precision: %s", name, encoded)
+		}
+	}
+	queue, err := managementGet(connection, "/api/queues/"+urlEncodeVhost(vhost)+"/typed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := queue.(map[string]any)["arguments"].(map[string]any)
+	delete(declared, "x-queue-type") // added by recent brokers
+	sameJSON("queue", declared)
+	listBindings := func() []jsonObject {
+		listed, err := service.listBindings(jsonObject{"virtual_host": vhost, "exchange": "typed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listed.(jsonObject)["bindings"].([]jsonObject)
+	}
+	bindings := listBindings()
+	if len(bindings) != 1 {
+		t.Fatalf("unexpected bindings %#v", bindings)
+	}
+	sameJSON("binding", bindings[0]["arguments"])
+
+	// Unsupported values fail before anything is written.
+	for _, value := range []string{`null`, `9223372036854775808`, `1e400`, `[null]`, `{"a":{"b":null}}`} {
+		bad := `{"ok":1, "bad":` + value + `}`
+		if err := call("mq_create_topic", `{"name":"rejected", "configs":`+bad+`}`); err == nil || !strings.Contains(err.Error(), "argument 'bad'") {
+			t.Fatalf("queue argument %s was not rejected: %v", value, err)
+		}
+		if err := call("mq_bind", `{"source":"typed", "destination":"typed", "destinationType":"queue", "arguments":`+bad+`}`); err == nil {
+			t.Fatalf("binding argument %s was not rejected", value)
+		}
+	}
+	unordered := `{"source":"typed", "destination":"typed", "destinationType":"queue", "arguments":{"t":{"a":1, "b":2}}}`
+	if err := call("mq_bind", unordered); err == nil || !strings.Contains(err.Error(), "only one key") {
+		t.Fatalf("a binding that cannot be removed was not rejected: %v", err)
+	}
+	if err := call("mq_create_topic", `{"name":"table", "configs":{"t":{"a":1, "b":2.5}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := managementGet(connection, "/api/queues/"+urlEncodeVhost(vhost)+"/rejected"); err == nil {
+		t.Fatal("a rejected queue was created")
+	}
+	if remaining := listBindings(); len(remaining) != 1 {
+		t.Fatalf("a rejected binding was created: %#v", remaining)
+	}
+
+	// The listed arguments identify the binding again.
+	listed, _ := json.Marshal(bindings[0])
+	if err := call("mq_unbind", string(listed)); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := listBindings(); len(remaining) != 0 {
+		t.Fatalf("the binding was not removed: %#v", remaining)
+	}
+}
+
+// testExactNames checks that names differing only in whitespace stay apart.
+func testExactNames(t *testing.T, service *server, vhost string) {
+	names := []string{"exact", " exact", "exact ", " exact\t"}
+	for _, name := range names {
+		if _, err := service.createTopic(jsonObject{"name": name, "virtual_host": vhost}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index, name := range names {
+		if _, err := service.getTopicStats(jsonObject{"name": name, "virtual_host": vhost}); err != nil {
+			t.Fatalf("queue %q: %v", name, err)
+		}
+		if _, err := service.deleteTopic(jsonObject{"name": name, "virtual_host": vhost}); err != nil {
+			t.Fatal(err)
+		}
+		topics, err := service.listTopics(jsonObject{"virtual_host": vhost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for other, candidate := range names {
+			if listed := containsNamedItem(topics.(jsonObject)["topics"].([]jsonObject), candidate); listed != (other > index) {
+				t.Fatalf("after deleting %q, queue %q listed: %v", name, candidate, listed)
+			}
+		}
 	}
 }
 

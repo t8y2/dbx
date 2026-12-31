@@ -119,13 +119,9 @@ func (s *server) createTopic(params jsonObject) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	arguments := amqp.Table{}
-	if configs := objectOrNil(params, "configs"); configs != nil {
-		for key, value := range configs {
-			if converted := argumentValue(value); converted != nil {
-				arguments[key] = converted
-			}
-		}
+	arguments, err := amqpTable(objectOrNil(params, "configs"))
+	if err != nil {
+		return nil, err
 	}
 	_, err = channel.QueueDeclare(name, boolOrDefault(params, "durable", true), false, false, false, arguments)
 	if err != nil {
@@ -591,11 +587,11 @@ func bindingInfoFromJSON(binding jsonObject) jsonObject {
 			if value == nil {
 				continue
 			}
-			if converted := argumentValue(value); converted != nil {
+			// Unbinding needs the exact arguments, so they keep their type.
+			if converted, err := amqpValue(value); err == nil {
 				mapped[key] = converted
 			} else {
-				encoded, _ := json.Marshal(value)
-				mapped[key] = string(encoded)
+				mapped[key] = value
 			}
 		}
 		if len(mapped) > 0 {
@@ -633,7 +629,10 @@ func (s *server) applyBinding(params jsonObject, bind bool) error {
 		return fmt.Errorf("destinationType must be 'queue' or 'exchange', got '%s'", destinationType)
 	}
 	routingKey := stringOrDefault(params, "routingKey", stringOrEmpty(params, "routing_key"))
-	arguments := bindingArguments(params)
+	arguments, err := bindingArguments(params)
+	if err != nil {
+		return err
+	}
 	channel, err := s.channelFor(params)
 	if err != nil {
 		return err
@@ -658,16 +657,38 @@ func requireBindingName(params jsonObject, key string) (string, error) {
 	return name, nil
 }
 
-func bindingArguments(params jsonObject) amqp.Table {
-	arguments := amqp.Table{}
-	if values := objectOrNil(params, "arguments"); values != nil {
-		for key, value := range values {
-			if converted := argumentValue(value); converted != nil {
-				arguments[key] = converted
+// bindingArguments also refuses nested tables with several keys. The broker
+// compares them in the order they were sent, and the client library sends them
+// in random order, so such a binding could be duplicated but not removed.
+func bindingArguments(params jsonObject) (amqp.Table, error) {
+	arguments, err := amqpTable(objectOrNil(params, "arguments"))
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range arguments {
+		if hasUnorderedTable(value) {
+			return nil, fmt.Errorf("argument '%s': a table inside binding arguments can have only one key", key)
+		}
+	}
+	return arguments, nil
+}
+
+func hasUnorderedTable(value any) bool {
+	switch typed := value.(type) {
+	case []any:
+		for _, item := range typed {
+			if hasUnorderedTable(item) {
+				return true
+			}
+		}
+	case amqp.Table:
+		for _, item := range typed {
+			if len(typed) > 1 || hasUnorderedTable(item) {
+				return true
 			}
 		}
 	}
-	return arguments
+	return false
 }
 
 func (s *server) listClientConnections(params jsonObject) (any, error) {

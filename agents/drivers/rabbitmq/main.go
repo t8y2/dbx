@@ -31,7 +31,7 @@ var capabilities = []string{
 	"mq_connect", "mq_test_connection", "mq_topics",
 	"mq_messages", "mq_config", "mq_monitoring", "mq_exchanges",
 	"mq_client_connections", "mq_user_permissions", "mq_policies",
-	"mq_management_auth",
+	"mq_management_auth", "mq_typed_arguments",
 }
 
 var allVhostsUnsupportedMethods = map[string]struct{}{

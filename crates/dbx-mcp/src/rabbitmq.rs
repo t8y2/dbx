@@ -10,6 +10,8 @@ use crate::server::ConnectionSelector;
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 500;
 const ALL_VHOSTS: &str = "*";
+/// AMQP sends names and routing keys as short strings.
+const MAX_NAME_BYTES: usize = 255;
 
 /// How an operation uses the virtual host argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,17 +26,19 @@ pub enum VhostArg {
 
 impl VhostArg {
     /// The virtual host sent to the backend. The names `_rabbitmq` and
-    /// `_flat_mq` are DBX markers that would silently fall back to the default.
+    /// `_flat_mq` are DBX markers that would silently fall back to the default,
+    /// and so would a blank name. Any other name is used exactly as given.
     pub fn resolve(&self, configured: &str) -> Result<Option<String>, String> {
         let (requested, allow_all) = match self {
             Self::None => return Ok(None),
             Self::One(requested) => (requested, false),
             Self::OneOrAll(requested) => (requested, true),
         };
-        let requested = requested.as_deref().map(str::trim).filter(|vhost| !vhost.is_empty());
-        let vhost = requested.unwrap_or(configured).trim();
-        match vhost {
-            ALL_VHOSTS if allow_all && requested.is_some() => {}
+        let requested = optional_name("vhost", requested)?;
+        let vhost = requested.as_deref().unwrap_or(configured);
+        reject_path_segment("vhost", vhost)?;
+        match vhost.trim() {
+            ALL_VHOSTS if allow_all && requested.is_some() && vhost == ALL_VHOSTS => {}
             ALL_VHOSTS => return Err("vhost must name one virtual host; '*' is not allowed here.".into()),
             "_rabbitmq" | "_flat_mq" => return Err(format!("vhost '{vhost}' is reserved.")),
             _ => {}
@@ -77,11 +81,58 @@ pub trait RabbitMqRequest {
     fn call(&self) -> Result<RabbitMqCall, String>;
 }
 
+/// A value that is sent to the broker unchanged: whitespace is part of a
+/// RabbitMQ name, so trimming it could address another resource.
 fn required(field: &str, value: &str) -> Result<String, String> {
-    match value.trim() {
-        "" => Err(format!("{field} must not be blank.")),
-        value => Ok(value.to_string()),
+    if value.trim().is_empty() {
+        return Err(format!("{field} must not be blank."));
     }
+    Ok(value.to_string())
+}
+
+/// A queue, exchange or virtual host name, or a routing key.
+fn within_amqp_limit(field: &str, value: &str) -> Result<(), String> {
+    if value.len() > MAX_NAME_BYTES {
+        return Err(format!("{field} must be at most {MAX_NAME_BYTES} bytes."));
+    }
+    Ok(())
+}
+
+/// The management API reads `.` and `..` as path steps, even when escaped, and
+/// would address something else.
+fn reject_path_segment(field: &str, value: &str) -> Result<(), String> {
+    if matches!(value, "." | "..") {
+        return Err(format!("{field} '{value}' cannot be addressed through the RabbitMQ management API."));
+    }
+    Ok(())
+}
+
+/// The name of any broker object.
+fn required_name(field: &str, value: &str) -> Result<String, String> {
+    within_amqp_limit(field, value)?;
+    reject_path_segment(field, value)?;
+    required(field, value)
+}
+
+/// An omitted or empty name means "not given"; a blank one is a mistake.
+fn optional_name(field: &str, value: &Option<String>) -> Result<Option<String>, String> {
+    value.as_deref().filter(|value| !value.is_empty()).map(|value| required_name(field, value)).transpose()
+}
+
+/// Queue arguments, refused when AMQP cannot carry one unchanged.
+fn queue_arguments(value: &Option<Map<String, Value>>) -> Result<Map<String, Value>, String> {
+    let arguments = value.clone().unwrap_or_default();
+    #[cfg(feature = "mq-admin")]
+    dbx_core::mq::adapters::rabbitmq::validate_amqp_arguments(&arguments)?;
+    Ok(arguments)
+}
+
+/// Binding arguments, which must also identify the binding again.
+fn binding_arguments(value: &Option<Map<String, Value>>) -> Result<Map<String, Value>, String> {
+    let arguments = value.clone().unwrap_or_default();
+    #[cfg(feature = "mq-admin")]
+    dbx_core::mq::adapters::rabbitmq::validate_binding_arguments(&arguments)?;
+    Ok(arguments)
 }
 
 fn optional(value: &Option<String>) -> Option<&str> {
@@ -224,7 +275,7 @@ pub struct RabbitMqQueueRequest {
 impl RabbitMqRequest for RabbitMqQueueRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let queue = required("queue", &self.queue)?;
+        let queue = required_name("queue", &self.queue)?;
         Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), json!({ "queue": queue })).for_queue(queue))
     }
 }
@@ -249,7 +300,10 @@ pub struct RabbitMqListBindingsRequest {
 impl RabbitMqRequest for RabbitMqListBindingsRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let args = json!({ "exchange": optional(&self.exchange), "queue": optional(&self.queue) });
+        let args = json!({
+            "exchange": optional_name("exchange", &self.exchange)?,
+            "queue": optional_name("queue", &self.queue)?,
+        });
         RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), args).limited(self.limit)
     }
 }
@@ -296,7 +350,7 @@ pub struct RabbitMqListChannelsRequest {
 impl RabbitMqRequest for RabbitMqListChannelsRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let args = json!({ "connection": optional(&self.connection) });
+        let args = json!({ "connection": optional_name("connection", &self.connection)? });
         RabbitMqCall::new(VhostArg::OneOrAll(self.vhost.clone()), args).limited(self.limit)
     }
 }
@@ -312,7 +366,7 @@ pub struct RabbitMqCreateQueueRequest {
     #[schemars(description = "Survive a broker restart (default true)", extend("type" = "boolean"))]
     pub durable: Option<bool>,
     #[schemars(
-        description = "Queue arguments, e.g. x-queue-type, x-dead-letter-exchange, x-message-ttl (a number)",
+        description = "Queue arguments, e.g. x-queue-type, x-dead-letter-exchange, x-message-ttl (a number). Strings, booleans, 64-bit integers, floats, arrays and objects keep their type; null is rejected",
         extend("type" = "object")
     )]
     pub arguments: Option<Map<String, Value>>,
@@ -321,11 +375,11 @@ pub struct RabbitMqCreateQueueRequest {
 impl RabbitMqRequest for RabbitMqCreateQueueRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let queue = required("queue", &self.queue)?;
+        let queue = required_name("queue", &self.queue)?;
         let args = json!({
             "queue": queue,
             "durable": self.durable.unwrap_or(true),
-            "arguments": self.arguments.clone().unwrap_or_default(),
+            "arguments": queue_arguments(&self.arguments)?,
         });
         Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args).for_queue(queue))
     }
@@ -352,7 +406,7 @@ impl RabbitMqRequest for RabbitMqCreateExchangeRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
         let args = json!({
-            "name": required("exchange", &self.exchange)?,
+            "name": required_name("exchange", &self.exchange)?,
             "type": one_of("type", &self.exchange_type, &["direct", "fanout", "topic", "headers"])?,
             "durable": self.durable.unwrap_or(true),
             "autoDelete": self.auto_delete.unwrap_or(false),
@@ -374,7 +428,7 @@ pub struct RabbitMqDeleteExchangeRequest {
 impl RabbitMqRequest for RabbitMqDeleteExchangeRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let args = json!({ "name": required("exchange", &self.exchange)? });
+        let args = json!({ "name": required_name("exchange", &self.exchange)? });
         Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
     }
 }
@@ -397,22 +451,24 @@ pub struct RabbitMqBindingRequest {
     pub destination_type: Option<String>,
     #[schemars(description = "Routing key (default empty)", extend("type" = "string"))]
     pub routing_key: Option<String>,
-    #[schemars(description = "Binding arguments, e.g. for a headers exchange", extend("type" = "object"))]
+    #[schemars(description = "Binding arguments, e.g. for a headers exchange; same value types as queue arguments, but a nested object can have only one key", extend("type" = "object"))]
     pub arguments: Option<Map<String, Value>>,
 }
 
 impl RabbitMqRequest for RabbitMqBindingRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let destination = required("destination", &self.destination)?;
+        let destination = required_name("destination", &self.destination)?;
+        let routing_key = self.routing_key.as_deref().unwrap_or_default();
+        within_amqp_limit("routing_key", routing_key)?;
         let kind = optional(&self.destination_type).unwrap_or("queue");
         let kind = one_of("destination_type", kind, &["queue", "exchange"])?;
         let args = json!({
-            "source": required("source", &self.source)?,
+            "source": required_name("source", &self.source)?,
             "destination": destination,
             "destinationType": kind,
-            "routingKey": self.routing_key.as_deref().unwrap_or_default(),
-            "arguments": self.arguments.clone().unwrap_or_default(),
+            "routingKey": routing_key,
+            "arguments": binding_arguments(&self.arguments)?,
         });
         let call = RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args);
         Ok(if kind == "queue" { call.for_queue(destination) } else { call })
@@ -447,7 +503,7 @@ impl RabbitMqRequest for RabbitMqSetPolicyRequest {
         required("pattern", &self.pattern)?;
         let apply_to = optional(&self.apply_to).unwrap_or("queues");
         let args = json!({
-            "name": required("name", &self.name)?,
+            "name": required_name("name", &self.name)?,
             "pattern": self.pattern,
             "definition": self.definition,
             "priority": self.priority.unwrap_or(0),
@@ -470,7 +526,7 @@ pub struct RabbitMqDeletePolicyRequest {
 impl RabbitMqRequest for RabbitMqDeletePolicyRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let args = json!({ "name": required("name", &self.name)? });
+        let args = json!({ "name": required_name("name", &self.name)? });
         Ok(RabbitMqCall::new(VhostArg::One(self.vhost.clone()), args))
     }
 }
@@ -544,12 +600,20 @@ mod tests {
 
     #[test]
     fn vhost_defaults_to_the_connection_and_rejects_reserved_names() {
-        for blank in [None, Some(String::new()), Some("  ".into())] {
+        for blank in [None, Some(String::new())] {
             assert_eq!(VhostArg::One(blank.clone()).resolve("orders").unwrap().as_deref(), Some("orders"));
             assert_eq!(VhostArg::OneOrAll(blank).resolve("/").unwrap().as_deref(), Some("/"));
         }
         assert_eq!(VhostArg::None.resolve("_rabbitmq").unwrap(), None, "broker-wide calls ignore the vhost");
-        assert_eq!(VhostArg::One(Some(" qa ".into())).resolve("/").unwrap().as_deref(), Some("qa"));
+        for exact in [" qa ", "QA", "a/b"] {
+            assert_eq!(VhostArg::One(Some(exact.into())).resolve("/").unwrap().as_deref(), Some(exact));
+            assert_eq!(VhostArg::One(None).resolve(exact).unwrap().as_deref(), Some(exact));
+        }
+        for unusable in ["  ", ".", ".."] {
+            assert!(VhostArg::One(Some(unusable.into())).resolve("/").is_err(), "{unusable:?}");
+        }
+        assert!(VhostArg::One(Some("v".repeat(256))).resolve("/").is_err());
+        assert!(VhostArg::OneOrAll(Some(" * ".into())).resolve("/").is_err());
         assert_eq!(VhostArg::OneOrAll(Some("*".into())).resolve("/").unwrap().as_deref(), Some("*"));
         assert!(VhostArg::One(Some(" * ".into())).resolve("/").is_err());
         assert!(VhostArg::OneOrAll(None).resolve("*").is_err(), "all vhosts must be asked for explicitly");
@@ -564,6 +628,14 @@ mod tests {
     fn blank_names_and_out_of_range_values_are_rejected() {
         for (name, result) in [
             ("queue", call::<RabbitMqQueueRequest>(json!({"queue":" "}))),
+            ("queue path step", call::<RabbitMqQueueRequest>(json!({"queue":".."}))),
+            ("long queue", call::<RabbitMqQueueRequest>(json!({"queue":"é".repeat(128)}))),
+            (
+                "long key",
+                call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":"q", "routing_key":"k".repeat(256)})),
+            ),
+            ("queue filter", call::<RabbitMqListBindingsRequest>(json!({"queue":" "}))),
+            ("connection filter", call::<RabbitMqListChannelsRequest>(json!({"connection":" "}))),
             ("create queue", call::<RabbitMqCreateQueueRequest>(json!({"queue":""}))),
             ("exchange", call::<RabbitMqCreateExchangeRequest>(json!({"exchange":" ", "type":"topic"}))),
             ("type", call::<RabbitMqCreateExchangeRequest>(json!({"exchange":"e", "type":"x-delayed"}))),
@@ -595,12 +667,39 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn arguments_are_kept_exactly_or_rejected() {
+        let queue = |arguments: &str| {
+            let request = format!(r#"{{"queue":"q","arguments":{arguments}}}"#);
+            serde_json::from_str::<RabbitMqCreateQueueRequest>(&request).unwrap().call()
+        };
+        let binding = |arguments: &str| {
+            let request = format!(r#"{{"source":"e","destination":"q","arguments":{arguments}}}"#);
+            serde_json::from_str::<RabbitMqBindingRequest>(&request).unwrap().call()
+        };
+        let exact =
+            r#"{"s":"1","b":false,"i":9223372036854775807,"f":0.1,"one":1.0,"a":[1,[2.5]],"t":{"n":{"x":true}}}"#;
+        for call in [queue(exact), binding(exact)] {
+            assert_eq!(call.unwrap().args["arguments"].to_string(), exact);
+        }
+        for bad in ["null", "9223372036854775808", "1e400", "[null]", r#"{"a":null}"#] {
+            let bad = format!(r#"{{"bad":{bad}}}"#);
+            assert!(queue(&bad).unwrap_err().contains("argument 'bad'"), "{bad}");
+            assert!(binding(&bad).is_err(), "{bad}");
+        }
+        let table = r#"{"t":{"a":1,"b":2}}"#;
+        assert!(queue(table).is_ok());
+        assert!(binding(table).unwrap_err().contains("only one key"), "it could not be removed again");
+    }
+
     #[test]
     fn only_queue_operations_carry_a_queue_scope() {
         let queue = call::<RabbitMqQueueRequest>(json!({"queue":" orders "})).unwrap();
-        assert_eq!((queue.queue.as_deref(), &queue.args["queue"]), (Some("orders"), &json!("orders")));
+        // The authorized name and the executed one are the same, unchanged.
+        assert_eq!((queue.queue.as_deref(), &queue.args["queue"]), (Some(" orders "), &json!(" orders ")));
         let bind = call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":" q "})).unwrap();
-        assert_eq!((bind.queue.as_deref(), &bind.args["destination"]), (Some("q"), &json!("q")));
+        assert_eq!((bind.queue.as_deref(), &bind.args["destination"]), (Some(" q "), &json!(" q ")));
         let exchange =
             call::<RabbitMqBindingRequest>(json!({"source":"e", "destination":"q", "destination_type":"exchange"}))
                 .unwrap();

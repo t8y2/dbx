@@ -13567,6 +13567,25 @@ mod tests {
 
     #[cfg(feature = "mq-admin")]
     #[tokio::test]
+    async fn rabbitmq_names_are_authorized_and_executed_without_trimming() {
+        use dbx_core::mcp_access::{McpAccessRule, McpSubScopeMode};
+        let rule = McpAccessRule { sub_scope: Some(McpSubScopeMode::Selected), ..Default::default() };
+        let access = rabbitmq_policy(McpAccessLevel::Full, rule, &[("orders", Some(true), None)]);
+        for (queue, allowed) in [("orders", true), (" orders", false), ("orders ", false)] {
+            let backend = Arc::new(rabbitmq_backend(Some(access.clone())));
+            let result =
+                call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_purge_queue", json!({ "queue": queue })).await;
+            assert_eq!(result.is_error != Some(true), allowed, "{queue:?}: {}", result_text(&result));
+            assert_eq!(backend.product_calls.lock().unwrap().len(), usize::from(allowed), "{queue:?}");
+        }
+        let backend = Arc::new(rabbitmq_backend(None));
+        call_rabbitmq(&rabbitmq_server(&backend), "rabbitmq_delete_queue", json!({"queue":" orders", "vhost":"qa "}))
+            .await;
+        assert_eq!(backend.product_calls.lock().unwrap()[0].args, json!({"queue":" orders", "vhost":"qa "}));
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
     async fn rabbitmq_tools_map_arguments_to_product_calls() {
         let page = |page, size, search, sort, descending| json!({"page":page, "pageSize":size, "search":search, "sort":sort, "sortDescending":descending});
         let null = serde_json::Value::Null;
@@ -13583,7 +13602,7 @@ mod tests {
             (
                 "list_exchanges",
                 json!({"vhost":" qa ", "page_size":500}),
-                json!({"pagination":page(1, 500, null.clone(), "name", false), "vhost":"qa"}),
+                json!({"pagination":page(1, 500, null.clone(), "name", false), "vhost":" qa "}),
             ),
             ("get_queue", json!({"queue":"orders", "vhost":""}), json!({"queue":"orders", "vhost":"/"})),
             ("list_consumers", json!({"queue":"orders"}), json!({"queue":"orders", "vhost":"/"})),

@@ -35,9 +35,10 @@ it("edits queue scopes for RabbitMQ and keeps other message queues unscoped", as
   expect(editor.textContent).toContain("Queue");
 
   const input = editor.querySelector("input")!;
-  input.value = "orders";
+  // Whitespace is part of a RabbitMQ queue name.
+  input.value = "orders ";
   input.dispatchEvent(new Event("input"));
   await nextTick();
   editor.querySelector<HTMLButtonElement>('[data-mcp-plugin-scope-add="rabbit"]')!.click();
-  expect(savePluginScope).toHaveBeenCalledWith("rabbit", "queue", "orders", { visible: true }, "selected");
+  expect(savePluginScope).toHaveBeenCalledWith("rabbit", "queue", "orders ", { visible: true }, "selected");
 });

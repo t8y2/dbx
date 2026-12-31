@@ -267,6 +267,9 @@ For RabbitMQ (`rabbitmq.topology` and `rabbitmq.monitoring`):
 - `"*"` lists across all vhosts, on list tools only.
 - The sub-scope is **queue**. In the access-control tree under **Permission management**, expand a RabbitMQ connection and choose all queues, selected queues, or no queues. A rule matches the queue name in every vhost.
 - Queue rules apply to the RabbitMQ queue tools and `dbx_peek_messages`, and filter queue listings. They do not limit `dbx_send_message`, which publishes to an exchange or routing key; use the connection permission to block sending.
+- Names are used exactly as given, including surrounding whitespace. Blank names, names longer than 255 bytes, and `.` or `..` are rejected because RabbitMQ cannot address them reliably.
+- Queue and binding `arguments` accept strings, booleans, signed 64-bit integers, floating-point numbers, arrays, and nested objects, and keep their type. `null` and numbers outside those ranges are rejected before anything is written. A nested object in binding arguments can have only one key, because RabbitMQ could not match the binding again to remove it.
+- Floating-point, array, and object arguments require a RabbitMQ driver version that supports them; with an older driver the call is rejected with a message asking you to update in Driver Manager.
 - `dbx_rabbitmq_purge_queue` removes only ready messages.
 - RabbitMQ user, permission, and vhost administration is not exposed.
 - The Web / Docker MCP backend does not serve these RabbitMQ product tools.

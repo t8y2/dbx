@@ -38,9 +38,22 @@ it("summarizes connection and database protection without connecting or exposing
     input.value = term;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await nextTick();
-    expect(rows()).toEqual([expect.stringContaining("east / orders")]);
+    expect(rows()).toEqual([expect.stringContaining("billing"), expect.stringContaining("east / orders")]);
   }
+  store.connections[3]!.production_databases = ["orders"];
+  await nextTick();
+  expect(rows()).toHaveLength(3);
+  expect(rows()[2]).toContain("development");
+  store.connections[3]!.production_databases = [];
   store.connections[1]!.production_databases = [];
+  await nextTick();
+  expect(rows()).toEqual([expect.stringContaining("billing")]);
+  input.value = "notConfigured";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(rows()).toEqual([expect.stringContaining("billing")]);
+  expect(host.textContent).toContain(i18n.global.t("production.wholeConnectionFilter"));
+  store.connections[0]!.is_production = false;
   await nextTick();
   expect(rows()).toHaveLength(0);
   expect(connect).not.toHaveBeenCalled();

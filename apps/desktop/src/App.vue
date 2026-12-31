@@ -131,7 +131,9 @@ import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitia
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
 import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
+import { followMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
+import { followWindowLimit } from "@/lib/settings/mainWindowSize";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
@@ -442,7 +444,22 @@ const { openSqlFile } = useSqlFilePicker();
 const isDesktop = isTauriRuntime();
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
 const windowContext = resolveWindowContext();
+followMainWindowTitle(
+  isDesktop && windowContext.kind === "main",
+  () => settingsStore.editorSettings.mainWindowTitle,
+  async (title) => (await import("@tauri-apps/api/window")).getCurrentWindow().setTitle(title),
+);
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
+if (isDesktop && windowContext.kind === "main") {
+  followWindowLimit(
+    () => settingsStore.editorSettings.allowSmallMainWindow,
+    async (size) => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const { LogicalSize } = await import("@tauri-apps/api/dpi");
+      await getCurrentWindow().setMinSize(size ? new LogicalSize(...size) : null);
+    },
+  );
+}
 const detachedContextTabId = windowContext.kind === "detached-tab" ? windowContext.tabId : undefined;
 let updateWindowReady = false;
 let updatePreparation: Awaited<ReturnType<typeof setupUpdatePreparation>> | undefined;
@@ -1359,6 +1376,7 @@ function promptActiveConnectionSelection(tabId?: string) {
 
 const {
   dangerSql,
+  pendingDangerKind,
   dangerDialogMode,
   dangerBlockedOperations,
   showResultChangesDialog,
@@ -6897,6 +6915,7 @@ onUnmounted(() => {
           :connection-initial-tab="connectionDialogInitialTab"
           :show-danger-dialog="showDangerDialog"
           :danger-sql="dangerSql"
+          :danger-kind="pendingDangerKind"
           :danger-dialog-mode="dangerDialogMode"
           :danger-blocked-operations="dangerBlockedOperations"
           :suppress-danger-confirm="suppressDangerConfirm"

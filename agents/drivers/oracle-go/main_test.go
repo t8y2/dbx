@@ -22,6 +22,7 @@ import (
 
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/sijms/go-ora/v2/configurations"
+	"github.com/sijms/go-ora/v2/network"
 )
 
 func TestHandshakeResponse(t *testing.T) {
@@ -343,7 +344,7 @@ func TestExecuteOracleSelectRetriesXMLTypeDecodeFailures(t *testing.T) {
 			}
 			return queryResult{Columns: []string{"ID", "XML_CONTENT"}, Rows: [][]any{{"1", "<root/>"}}}, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			if sqlText != originalSQL {
 				t.Fatalf("rewrite input = %q, want original SQL", sqlText)
 			}
@@ -373,7 +374,7 @@ func TestExecuteOracleSelectDoesNotRewriteSuccessfulQueries(t *testing.T) {
 			calls++
 			return want, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -401,7 +402,7 @@ func TestExecuteOracleSelectDoesNotRetryOrdinaryErrors(t *testing.T) {
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -426,7 +427,7 @@ func TestExecuteOracleSelectKeepsDecodeErrorWhenNoXMLTypeRewriteApplies(t *testi
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(input string) (string, error) {
+		func(input string, _ error) (string, error) {
 			return input, nil
 		},
 		nil,
@@ -2636,11 +2637,11 @@ func TestListSessionUserTablesQueryUsesUserDictionary(t *testing.T) {
 	})
 	sqlText := strings.ToUpper(query.SQL)
 
-	if !strings.Contains(sqlText, "USER_TABLES") || !strings.Contains(sqlText, "USER_VIEWS") || !strings.Contains(sqlText, "USER_MVIEWS") {
+	if !strings.Contains(sqlText, "USER_TABLES") || !strings.Contains(sqlText, "USER_VIEWS") || !strings.Contains(sqlText, "USER_OBJECTS") {
 		t.Fatalf("session-user table listing should use USER_* dictionaries, got: %s", query.SQL)
 	}
-	if strings.Contains(sqlText, "ALL_TABLES") || strings.Contains(sqlText, "ALL_VIEWS") || strings.Contains(sqlText, "ALL_MVIEWS") || strings.Contains(sqlText, "USER_OBJECTS") {
-		t.Fatalf("session-user table listing should avoid ALL_* dictionaries, got: %s", query.SQL)
+	if strings.Contains(sqlText, "ALL_TABLES") || strings.Contains(sqlText, "ALL_VIEWS") || strings.Contains(sqlText, "ALL_MVIEWS") || strings.Contains(sqlText, "USER_MVIEWS") {
+		t.Fatalf("session-user table listing should avoid ALL_* and USER_MVIEWS dictionaries, got: %s", query.SQL)
 	}
 	if strings.Contains(sqlText, "OWNER =") {
 		t.Fatalf("session-user table listing should not add owner predicates, got: %s", query.SQL)
@@ -2659,6 +2660,121 @@ func TestListSessionUserTablesQueryUsesUserDictionary(t *testing.T) {
 	}
 	if query.Args[0] != "%U%\\_%R%" || query.Args[1] != "TABLE" || query.Args[2] != "VIEW" || query.Args[3] != 511 || query.Args[4] != 10 {
 		t.Fatalf("constraints args were not normalized: %#v", query.Args)
+	}
+}
+
+func TestListTablesSessionUserFallsBackToUserObjectsWhenDictionaryViewIsMissing(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')",
+			args:          []driver.Value{},
+			columns:       []string{"USER"},
+			rows:          [][]driver.Value{{"APP"}},
+		},
+		{
+			queryContains: "USER_MVIEWS",
+			args:          []driver.Value{},
+			err:           &network.OracleError{ErrCode: 942, ErrMsg: "ORA-00942: table or view does not exist"},
+		},
+		{
+			queryContains: "USER_OBJECTS",
+			args:          []driver.Value{},
+			columns:       []string{"OBJECT_NAME", "TABLE_TYPE", "COMMENTS"},
+			rows:          [][]driver.Value{{"ORDERS", "TABLE", nil}, {"ORDERS_VIEW", "VIEW", "view comment"}},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	tables, err := s.listTables("APP", metadataListConstraints{})
+	if err != nil {
+		t.Fatalf("session-user table listing should fall back to USER_OBJECTS, got %v", err)
+	}
+	if scripted.next != 3 {
+		t.Fatalf("expected session-user lookup, failed primary query and fallback query; got %d queries", scripted.next)
+	}
+	if len(tables) != 2 || tables[0].Name != "ORDERS" || tables[0].TableType != "TABLE" ||
+		tables[1].Name != "ORDERS_VIEW" || tables[1].TableType != "VIEW" || tables[1].Comment == nil || *tables[1].Comment != "view comment" {
+		t.Fatalf("unexpected fallback tables: %#v", tables)
+	}
+}
+
+func TestListTablesSessionUserReportsFallbackConnectionError(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')",
+			args:          []driver.Value{},
+			columns:       []string{"USER"},
+			rows:          [][]driver.Value{{"APP"}},
+		},
+		{
+			queryContains: "USER_MVIEWS",
+			args:          []driver.Value{},
+			err:           &network.OracleError{ErrCode: 942, ErrMsg: "ORA-00942: table or view does not exist"},
+		},
+		{
+			queryContains: "USER_OBJECTS",
+			args:          []driver.Value{},
+			err:           &network.OracleError{ErrCode: 3113, ErrMsg: "ORA-03113: end-of-file on communication channel"},
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	_, err := s.listTables("APP", metadataListConstraints{})
+	if scripted.next != 3 || err == nil || !strings.Contains(err.Error(), "ORA-00942") {
+		t.Fatalf("expected both queries and the original dictionary error in the diagnostic, got %d queries, error %v", scripted.next, err)
+	}
+	data := errorResponse(nil, err, "list_tables", "test-session").Error.Data
+	if data.VendorCode == nil || *data.VendorCode != 3113 || data.Category != "connection" || data.SessionDisposition != "quarantine" {
+		t.Fatalf("expected the fallback connection failure to quarantine the session, got %#v", data)
+	}
+}
+
+func TestListObjectsSessionUserTableQueryUsesUserObjectsInsteadOfMviews(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "CURRENT_SCHEMA",
+			args:          []driver.Value{},
+			columns:       []string{"SCHEMA"},
+			rows:          [][]driver.Value{{"APP"}},
+		},
+		{
+			queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')",
+			args:          []driver.Value{},
+			columns:       []string{"USER"},
+			rows:          [][]driver.Value{{"APP"}},
+		},
+		{
+			queryContains: "FROM USER_OBJECTS mv",
+			args:          []driver.Value{"TABLE"},
+			columns:       []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"},
+			rows:          [][]driver.Value{{"ORDERS", "TABLE", "orders comment", nil, nil, nil, "2026-01-01 00:00:00", "2026-01-02 00:00:00"}},
+		},
+	})
+	s := newServer()
+	s.db = db
+	objects, err := s.listObjects("", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
+	if err != nil {
+		t.Fatalf("session-user table objects should not require USER_MVIEWS, got %v", err)
+	}
+	if scripted.next != 3 {
+		t.Fatalf("expected current schema, session-user lookup and USER_OBJECTS query; got %d queries", scripted.next)
+	}
+	if len(objects) != 1 || objects[0].Name != "ORDERS" || objects[0].ObjectType != "TABLE" || objects[0].Schema != "APP" {
+		t.Fatalf("unexpected objects: %#v", objects)
+	}
+}
+
+func TestOracleMissingDictionaryViewUsesVendorCode(t *testing.T) {
+	if !oracleMissingDictionaryView(&network.OracleError{ErrCode: 942, ErrMsg: "ORA-00942: table or view does not exist"}) {
+		t.Fatal("ORA-00942 vendor code should select the legacy USER_OBJECTS fallback")
+	}
+	if oracleMissingDictionaryView(&network.OracleError{ErrCode: 904, ErrMsg: "ORA-00904: invalid identifier"}) {
+		t.Fatal("other Oracle errors must not trigger the fallback")
+	}
+	if oracleMissingDictionaryView(errors.New("ORA-00942: table or view does not exist")) {
+		t.Fatal("the fallback must rely on the structured Oracle vendor code, not error text")
 	}
 }
 
@@ -4871,10 +4987,10 @@ func TestOracleQueryRowsFallsBackToPlaceholderOnExtprocFailure(t *testing.T) {
 	metadataStep := oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{"SDE", "TEST_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 		rows: [][]driver.Value{
-			{"ID", "NUMBER", nil},
-			{"GEOM", "ST_GEOMETRY", "SDE"},
+			{"ID", "NUMBER", nil, int64(1)},
+			{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 		},
 	}
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -4913,10 +5029,10 @@ func TestOracleQueryRowsKeepsSTAsTextErrorWhenPlaceholderAlsoFails(t *testing.T)
 	metadataStep := oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{"SDE", "TEST_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 		rows: [][]driver.Value{
-			{"ID", "NUMBER", nil},
-			{"GEOM", "ST_GEOMETRY", "SDE"},
+			{"ID", "NUMBER", nil, int64(1)},
+			{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 		},
 	}
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -4974,8 +5090,8 @@ func udtPanicFallbackSteps(rows [][]driver.Value) []oracleViewSourceQueryStep {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_UDT"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "GEOM_T", "DBXT"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "GEOM_T", "DBXT", int64(2)}},
 		},
 		{queryContains: "'<GEOM_T>'", args: []driver.Value{}, columns: []string{"ID", "G"}, rows: rows},
 	}
@@ -5039,8 +5155,8 @@ func TestManualTransactionRewritesObjectColumnsBeforeTheFirstAttempt(t *testing.
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_UDT"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "GEOM_T", "DBXT"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "GEOM_T", "DBXT", int64(2)}},
 		},
 		{queryContains: "'<GEOM_T>'", args: []driver.Value{}, columns: []string{"ID", "G"}, rows: [][]driver.Value{{int64(1), "<GEOM_T>"}}},
 		{queryContains: "SELECT 1 FROM DUAL", args: []driver.Value{}, columns: []string{"1"}, rows: [][]driver.Value{{int64(1)}}},
@@ -5084,8 +5200,8 @@ func sdoGeometryDecodeErrorFallbackSteps(decodeErr error, rows [][]driver.Value)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"GEOM", "SDO_GEOMETRY", "MDSYS"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"GEOM", "SDO_GEOMETRY", "MDSYS", int64(2)}},
 		},
 		{queryContains: "SDO_UTIL.TO_WKTGEOMETRY", args: []driver.Value{}, columns: []string{"ID", "GEOM"}, rows: rows},
 	}
@@ -5163,10 +5279,10 @@ func TestExecuteQueryPageRetriesWithPlaceholderOnRowIterationPanic(t *testing.T)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 			rows: [][]driver.Value{
-				{"ID", "NUMBER", nil},
-				{"GEOM", "ST_GEOMETRY", "SDE"},
+				{"ID", "NUMBER", nil, int64(1)},
+				{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 			},
 		},
 		{
@@ -5209,8 +5325,8 @@ func TestExecuteQueryPageSurfacesPanicWhenPlaceholderNotApplicable(t *testing.T)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}},
 		},
 	})
 	s := newServer()
@@ -5244,10 +5360,10 @@ func TestExecuteQueryPageRetriesWithWKTRewriteOnTTCError(t *testing.T) {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 			rows: [][]driver.Value{
-				{"ID", "NUMBER", nil},
-				{"GEOM", "SDO_GEOMETRY", "PUBLIC"},
+				{"ID", "NUMBER", nil, int64(1)},
+				{"GEOM", "SDO_GEOMETRY", "PUBLIC", int64(2)},
 			},
 		},
 		{
@@ -5290,8 +5406,8 @@ func TestExecuteQueryPageKeepsTTCErrorWhenNoRewriteApplies(t *testing.T) {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}},
 		},
 	})
 	s := newServer()

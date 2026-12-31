@@ -152,7 +152,15 @@ export function isExternalSqlFileTooLargeError(error: unknown): error is Externa
   return error instanceof ExternalSqlFileTooLargeError;
 }
 
-export function readBrowserSqlFile(file: Blob, maxSizeBytes = MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES): Promise<string> {
+const BROWSER_TEXT_ENCODING_LABELS: Record<string, string> = {
+  utf8: "utf-8",
+  gbk: "gbk",
+  windows1252: "windows-1252",
+  utf16le: "utf-16le",
+  utf16be: "utf-16be",
+};
+
+export function readBrowserSqlFile(file: Blob, maxSizeBytes = MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES, encoding?: string): Promise<string> {
   if (file.size > maxSizeBytes) {
     return Promise.reject(new ExternalSqlFileTooLargeError(file.size, maxSizeBytes));
   }
@@ -165,7 +173,13 @@ export function readBrowserSqlFile(file: Blob, maxSizeBytes = MAX_EXTERNAL_SQL_E
     };
     reader.onerror = () => reject(reader.error ?? new Error("Failed to read SQL file"));
     reader.onabort = () => reject(new Error("SQL file read was cancelled"));
-    reader.readAsText(file);
+    const normalized = encoding?.trim().toLowerCase();
+    const label = normalized && normalized !== "auto" ? (BROWSER_TEXT_ENCODING_LABELS[normalized] ?? encoding) : undefined;
+    if (label) {
+      reader.readAsText(file, label);
+    } else {
+      reader.readAsText(file);
+    }
   });
 }
 

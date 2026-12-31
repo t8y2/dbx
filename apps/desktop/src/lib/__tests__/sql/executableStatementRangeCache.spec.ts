@@ -10,6 +10,7 @@ import {
   statementGutterStartIndexHasStartAt,
   type ExecutableStatementRangeParser,
 } from "@/lib/sql/executableStatementRangeCache";
+import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 
 describe("executableStatementRangeCacheForDoc", () => {
   it.each([
@@ -94,6 +95,26 @@ describe("executableStatementRangeCacheForDoc", () => {
     expect(executableStatementRangeCacheForDoc(cache, doc, "postgres").softRanges).not.toBe(cache.softRanges);
   });
 
+  it("reuses upstream soft boundaries alongside named region execution indexes", () => {
+    const sql = ["-- region A", "SELECT 1;", "SELECT 2;", "-- endregion", "SELECT 3;"].join("\n");
+    const doc = Text.of(sql.split("\n"));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "mysql");
+    expect(cache.codeBlocks).toHaveLength(1);
+    expect(cache.executableCodeBlockByHeaderFrom.get(doc.line(1).from)).toBe(cache.codeBlocks[0]);
+    const hit = vi.spyOn(cache.softRanges!, "get");
+    for (let pos = 0; pos <= sql.length; pos++) {
+      for (const nested of [false, true]) {
+        expect(buildExecutionCandidates(sql, pos, "mysql", undefined, cache.statements, nested, cache.softRanges)).toEqual(buildExecutionCandidates(sql, pos, "mysql", undefined, undefined, nested));
+      }
+    }
+    expect(hit).toHaveBeenCalled();
+    expect(executableStatementRangeCacheForDoc(cache, doc, "mysql")).toBe(cache);
+    const edited = Text.of(["SELECT 3;"]);
+    const changed = executableStatementRangeCacheForDoc(cache, edited, "mysql");
+    expect(changed.softRanges).not.toBe(cache.softRanges);
+    expect(changed.executableCodeBlockByHeaderFrom.size).toBe(0);
+  });
+
   it("tracks MongoDB commands for current-statement framing", () => {
     const sql = 'db.users.find({})\n\ndb.getCollection("audit.logs").countDocuments({})';
     const doc = Text.of(sql.split("\n"));
@@ -117,6 +138,40 @@ describe("executableStatementRangeCacheForDoc", () => {
     expect(second).toBe(first);
     expect(parse).toHaveBeenCalledTimes(1);
     expect(executableStatementRangeStartingAt(second, 10)?.sql).toBe("SELECT 2");
+  });
+
+  it("rebuilds code-block results when the semantic region dialect changes", () => {
+    const doc = Text.of(["/* outer /* inner */", "-- region Nested", "SELECT 1;", "-- endregion", "*/"]);
+    const nested = executableStatementRangeCacheForDoc(null, doc, "postgres", undefined, undefined, { regionNestedBlockComments: true });
+    const flat = executableStatementRangeCacheForDoc(nested, doc, "postgres", undefined, undefined, { regionNestedBlockComments: false });
+    const equivalent = executableStatementRangeCacheForDoc(flat, doc, "postgres", undefined, undefined, { regionNestedBlockComments: false });
+
+    expect(nested.codeBlocks).toHaveLength(0);
+    expect(flat.codeBlocks).toHaveLength(1);
+    expect(flat).not.toBe(nested);
+    expect(equivalent).toBe(flat);
+  });
+
+  it("uses SQL region support for MongoDB SQL while keeping Shell excluded", () => {
+    const doc = Text.of(["-- region A", "SELECT * FROM users;", "-- endregion"]);
+    const sqlDatabaseType = queryEditorStatementDatabaseType("mongodb", "sql");
+    const sql = executableStatementRangeCacheForDoc(null, doc, sqlDatabaseType, undefined, undefined, {});
+    const shell = executableStatementRangeCacheForDoc(null, doc, "mongodb", undefined, undefined, {});
+
+    expect(sqlDatabaseType).toBeUndefined();
+    expect(sql.codeBlocks).toHaveLength(1);
+    expect(sql.executableCodeBlockByHeaderFrom.size).toBe(1);
+    expect(shell.codeBlocks).toEqual([]);
+  });
+
+  it("follows upstream region folds without permitting a partial statement to execute", () => {
+    const doc = Text.of(["SELECT #{value}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"]);
+    const enabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["mybatis"] }, undefined, { hashComments: true });
+    const disabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["shell"] }, undefined, { hashComments: true });
+
+    expect(enabled.codeBlocks).toEqual(disabled.codeBlocks);
+    expect(disabled.codeBlocks).toHaveLength(1);
+    expect(enabled.executableCodeBlockByHeaderFrom.size).toBe(0);
   });
 
   it("resolves the exact multi-line statement for a gutter run button", () => {

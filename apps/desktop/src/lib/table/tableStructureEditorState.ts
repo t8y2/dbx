@@ -1,4 +1,5 @@
 import type { ColumnInfo, DatabaseConnectionInfo, DatabaseType, ForeignKeyInfo, IndexInfo, TriggerInfo } from "@/types/database.ts";
+import { originalMysqlDirections } from "./mysqlIndexOrder";
 import type { ColumnExtra, EditableStructureColumn, EditableStructureForeignKey, EditableStructureIndex, EditableStructureTrigger } from "@/lib/table/tableStructureEditorSql.ts";
 import { getStarRocksCapabilities, STARROCKS_DATA_TYPES } from "@/lib/table/starrocksCapabilities";
 import { exactOracleTriggerMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
@@ -919,10 +920,193 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function parseExtraToColumnExtra(extra: string | null | undefined, databaseType?: DatabaseType): ColumnExtra {
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: readonly EditableStructureColumn[], firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey)): boolean {
+  if (column.extra.autoIncrement) return true;
+  if (!column.isPrimaryKey || column.markedForDrop) return false;
+  return (
+    firstKey?.id === column.id &&
+    /^(?:tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)(?:\s*\(\d+\))?(?:\s+unsigned)?$/i.test(column.dataType.trim()) &&
+    !column.defaultValue.trim() &&
+    !column.extra.identity &&
+    (!column.original?.extra?.trim() || column.original.extra.trim().toLowerCase() === "auto_increment") &&
+    !columns.some((other) => !other.markedForDrop && other.extra.autoIncrement)
+  );
+}
+
+/** Whether a SQL Server `ColumnInfo.extra` marks a computed column (with or without its definition). */
+export function isSqlServerComputedColumnExtra(extra: string | null | undefined): boolean {
+  const lower = (extra ?? "").trim().toLowerCase();
+  return lower === "computed" || lower.startsWith("computed ") || /^as\s*\(/.test(lower);
+}
+
+function findMatchingClosingParenIndex(value: string): number {
+  if (!value.startsWith("(")) return -1;
+  let depth = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inBracket = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const ch = value[index];
+    if (inSingleQuote) {
+      if (ch === "'") {
+        if (value[index + 1] === "'") index += 1;
+        else inSingleQuote = false;
+      }
+      continue;
+    }
+    if (inDoubleQuote) {
+      if (ch === '"') {
+        if (value[index + 1] === '"') index += 1;
+        else inDoubleQuote = false;
+      }
+      continue;
+    }
+    if (inBracket) {
+      if (ch === "]") {
+        if (value[index + 1] === "]") index += 1;
+        else inBracket = false;
+      }
+      continue;
+    }
+    if (ch === "'") inSingleQuote = true;
+    else if (ch === '"') inDoubleQuote = true;
+    else if (ch === "[") inBracket = true;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function stripSingleOuterParens(expression: string): string {
+  const trimmed = expression.trim();
+  if (!trimmed.startsWith("(") || !trimmed.endsWith(")")) return trimmed;
+  return findMatchingClosingParenIndex(trimmed) === trimmed.length - 1 ? trimmed.slice(1, -1).trim() : trimmed;
+}
+
+// SQL Server identifiers can be case-sensitive. Only collapse whitespace outside quoted tokens.
+function normalizeSqlServerComputedExpression(expression: string): string {
+  const unwrapped = stripSingleOuterParens(expression);
+  let normalized = "";
+  let pendingSpace = false;
+  for (let index = 0; index < unwrapped.length; index += 1) {
+    const ch = unwrapped[index]!;
+    if (ch === "'" || ch === '"' || ch === "[") {
+      const closing = ch === "[" ? "]" : ch;
+      if (pendingSpace && normalized.length > 0) normalized += " ";
+      pendingSpace = false;
+      normalized += ch;
+      index += 1;
+      while (index < unwrapped.length) {
+        const quoted = unwrapped[index]!;
+        normalized += quoted;
+        if (quoted === closing) {
+          if (unwrapped[index + 1] === closing) {
+            normalized += unwrapped[index + 1]!;
+            index += 1;
+          } else {
+            break;
+          }
+        }
+        index += 1;
+      }
+    } else if (/\s/.test(ch)) {
+      pendingSpace = normalized.length > 0;
+    } else {
+      if (pendingSpace && normalized.length > 0) normalized += " ";
+      pendingSpace = false;
+      normalized += ch;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Extracts a SQL Server computed-column definition from a raw `extra` string
+ * such as `computed AS ([QTY]*[PRICE]) PERSISTED` or `AS (QTY * PRICE)`.
+ * Returns undefined for bare `"computed"` (definition unavailable) and plain/identity columns.
+ */
+export function parseSqlServerComputedColumnExtra(extra: string): { expression: string; storage: "VIRTUAL" | "PERSISTED" } | undefined {
+  let rest = extra.trim();
+  if (/^computed\s+/i.test(rest)) {
+    rest = rest.replace(/^computed\s+/i, "");
+  }
+  if (!/^as(?:\s+|\()/i.test(rest)) return undefined;
+  const body = rest.replace(/^as\s*/i, "");
+  const close = findMatchingClosingParenIndex(body);
+  if (close <= 0) return undefined;
+  const expression = stripSingleOuterParens(body.slice(1, close).trim());
+  if (!expression) return undefined;
+  const tail = body
+    .slice(close + 1)
+    .trim()
+    .toUpperCase();
+  const storage = tail.startsWith("PERSISTED") || tail.startsWith("STORED") ? "PERSISTED" : "VIRTUAL";
+  return { expression, storage };
+}
+
+/** Whether editing an existing SQL Server column requires `DROP COLUMN` + `ADD` rebuild. */
+export function sqlServerComputedColumnNeedsRebuild(column: Pick<EditableStructureColumn, "extra" | "original" | "isNullable" | "markedForDrop">): boolean {
+  if (column.markedForDrop || !column.original) return false;
+  const origExtra = column.original.extra ?? "";
+  const origIsComputed = isSqlServerComputedColumnExtra(origExtra);
+  const generated = column.extra.generated;
+  if (generated && generated.expression.trim() === "" && generated.storage === undefined) {
+    return origIsComputed;
+  }
+  const currExpr = generated?.expression.trim() ?? "";
+  const currHasActive = currExpr !== "";
+  if (!origIsComputed) {
+    return currHasActive;
+  }
+  if (!generated) {
+    // Inherited legacy/unloaded computed column: only rebuild if user explicitly changes it.
+    return false;
+  }
+  if (!currHasActive) {
+    // Active toggle with blank expression fails validation instead of emitting rebuild DDL.
+    return false;
+  }
+  const origParsed = parseSqlServerComputedColumnExtra(origExtra);
+  if (!origParsed) return true;
+  const currPersisted = generated.storage === "PERSISTED" || generated.storage === "STORED";
+  const origPersisted = origParsed.storage === "PERSISTED";
+  if (normalizeSqlServerComputedExpression(currExpr) !== normalizeSqlServerComputedExpression(origParsed.expression) || currPersisted !== origPersisted) {
+    return true;
+  }
+  return column.isNullable !== column.original.is_nullable;
+}
+
+export function parseExtraToColumnExtra(extra: string | null | undefined, databaseType?: DatabaseType, metadata?: Pick<ColumnInfo, "identity_seed" | "identity_increment" | "identity_current">): ColumnExtra {
   const result: ColumnExtra = {};
-  if (!extra) return result;
-  const lower = extra.toLowerCase().trim();
+  const lower = (extra ?? "").toLowerCase().trim();
+
+  if (databaseType === "sqlserver") {
+    const computed = extra && parseSqlServerComputedColumnExtra(extra);
+    if (computed) return { generated: computed };
+    const structuredSeed = metadata?.identity_seed?.trim() || undefined;
+    const structuredIncrement = metadata?.identity_increment?.trim() || undefined;
+    const structuredCurrent = metadata?.identity_current?.trim() || undefined;
+    const hasStructuredIdentity = structuredSeed !== undefined || structuredIncrement !== undefined || structuredCurrent !== undefined;
+    if (!hasStructuredIdentity && !lower.includes("identity")) return result;
+    result.autoIncrement = true;
+    const identityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
+    const seedSource = structuredSeed ?? identityMatch?.[1];
+    const incrementSource = structuredIncrement ?? identityMatch?.[2];
+    const parsedSeed = seedSource !== undefined && /^-?\d+$/.test(seedSource) && Number.isSafeInteger(Number(seedSource)) ? Number(seedSource) : undefined;
+    const parsedIncrement = incrementSource !== undefined && /^-?\d+$/.test(incrementSource) && Number.isSafeInteger(Number(incrementSource)) ? Number(incrementSource) : undefined;
+    if (parsedSeed !== undefined || parsedIncrement !== undefined || structuredCurrent !== undefined) {
+      result.identity = {
+        ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
+        ...(parsedIncrement !== undefined ? { increment: parsedIncrement } : {}),
+        ...(structuredCurrent !== undefined ? { currentValue: structuredCurrent } : {}),
+      };
+    }
+    return result;
+  }
+
   if (!lower) return result;
 
   if (databaseType === "mysql" || databaseType === "sqlite") {
@@ -933,7 +1117,7 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
       result.onUpdateCurrentTimestamp = true;
     }
     if (databaseType === "mysql") {
-      const generated = parseMysqlGeneratedColumnExtra(extra);
+      const generated = parseMysqlGeneratedColumnExtra(extra ?? "");
       if (generated) result.generated = generated;
     }
   } else if (databaseType === "postgres" || databaseType === "gaussdb" || databaseType === "kwdb" || databaseType === "questdb" || databaseType === "highgo" || databaseType === "uxdb" || databaseType === "vastbase" || databaseType === "kingbase") {
@@ -948,6 +1132,7 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
         result.identity.increment = Number(sequenceMatch[2]);
       }
     } else if (databaseType === "kingbase") {
+      if (lower === "auto_increment") result.autoIncrement = true;
       // SQLServer compatibility reports IDENTITY(seed, increment) instead of PostgreSQL identity syntax.
       const sqlServerIdentityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
       if (sqlServerIdentityMatch) {
@@ -955,17 +1140,6 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
         result.identity = {
           seed: Number(sqlServerIdentityMatch[1]),
           increment: Number(sqlServerIdentityMatch[2]),
-        };
-      }
-    }
-  } else if (databaseType === "sqlserver") {
-    if (lower.includes("identity")) {
-      result.autoIncrement = true;
-      const identityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
-      if (identityMatch) {
-        result.identity = {
-          seed: Number(identityMatch[1]),
-          increment: Number(identityMatch[2]),
         };
       }
     }
@@ -1176,7 +1350,7 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
       isPrimaryKey: column.is_primary_key,
       characterSet: column.character_set ?? "",
       collation: column.collation ?? "",
-      extra: parseExtraToColumnExtra(column.extra, databaseType),
+      extra: parseExtraToColumnExtra(column.extra, databaseType, column),
       original: { ...column, data_type: dataType, column_default: column.column_default === null ? null : defaultValue },
       originalPosition: index,
       markedForDrop: false,
@@ -1201,8 +1375,8 @@ export function createCopiedColumnDrafts(columns: ColumnInfo[], databaseType: Da
 
 /** Copy only field-local extras; keys and generated-value state are table-level concerns. */
 function copyableColumnExtra(extra: ColumnExtra): ColumnExtra {
-  const { autoIncrement: _autoIncrement, identity: _identity, ...copyableExtra } = extra;
-  return copyableExtra;
+  const { autoIncrement: _autoIncrement, identity: _identity, generated, ...copyableExtra } = extra;
+  return generated ? { ...copyableExtra, generated: { ...generated } } : copyableExtra;
 }
 
 /** Clone an editable field as a new column, without linking it to persisted metadata or key state. */
@@ -1336,7 +1510,7 @@ export function sortStructureIndexColumnOptions<T extends { name: string }>(opti
   return [...picked, ...unpicked];
 }
 
-export function createIndexDrafts(indexes: IndexInfo[]): EditableStructureIndex[] {
+export function createIndexDrafts(indexes: IndexInfo[], mysql = false): EditableStructureIndex[] {
   return indexes.map((index) => ({
     id: index.owner == null ? `existing:${index.name}` : `existing-owned-index:${JSON.stringify([index.owner, index.name])}`,
     name: index.name,
@@ -1350,6 +1524,7 @@ export function createIndexDrafts(indexes: IndexInfo[]): EditableStructureIndex[
     includedColumns: index.included_columns ? [...index.included_columns] : [],
     comment: index.comment ?? "",
     columnOpclasses: index.column_opclasses ? [...index.column_opclasses] : [],
+    ...(mysql ? { keyDirections: originalMysqlDirections(index) } : {}),
     original: index,
     markedForDrop: false,
   }));
@@ -1570,21 +1745,16 @@ export function splitDataType(raw: string): { baseType: string; params: string }
   return { baseType, params };
 }
 
-function splitPostgresTemporalDataType(raw: string): { baseType: string; params: string } | null {
-  // format_type() places the precision before the time-zone qualifier. Keep
-  // that qualifier in the base selector so editing only the precision cannot
-  // silently turn timestamptz into timestamp. The anchored built-in names
-  // deliberately exclude domains and schema-qualified custom types.
-  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)\s*\(([^()]*)\)(?:\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
+function parsePostgresTemporalDataType(raw: string, dbType: DatabaseType) {
+  // format_type() places precision before the qualifier. Match built-in type
+  // names only, so domains and schema-qualified custom types stay untouched.
+  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)(?:\s*\(([^()]*)\))?(?:\s+((?:WITH(?:\s+LOCAL)?|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
   if (!match) return null;
   const typeName = match[1]!;
   const qualifier = match[3]?.replace(/\s+/g, " ");
   if (qualifier && !/^(?:TIME|TIMESTAMP)$/i.test(typeName)) return null;
-  const arraySuffix = (match[4] ?? "").replace(/\s+/g, "");
-  return {
-    baseType: `${typeName}${qualifier ? ` ${qualifier}` : ""}${arraySuffix}`,
-    params: match[2]!.trim(),
-  };
+  if (qualifier?.toUpperCase() === "WITH LOCAL TIME ZONE" && (dbType !== "kingbase" || typeName.toUpperCase() !== "TIMESTAMP")) return null;
+  return { typeName, qualifier, params: match[2]?.trim(), arraySuffix: (match[4] ?? "").replace(/\s+/g, "") };
 }
 
 function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string): { baseType: string; params: string } {
@@ -1596,9 +1766,12 @@ function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string)
     const parsed = splitDuckdbScalarDataType(raw);
     if (parsed) return parsed;
   }
-  if (dbType === "postgres") {
-    const parsed = splitPostgresTemporalDataType(raw);
-    if (parsed) return parsed;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(raw, dbType);
+    if (parsed?.params !== undefined) {
+      const qualifier = parsed.qualifier ? ` ${parsed.qualifier}` : "";
+      return { baseType: `${parsed.typeName}${qualifier}${parsed.arraySuffix}`, params: parsed.params };
+    }
   }
   if (dbType === "xugu") {
     const match = raw.trim().match(/^(TIME|TIMESTAMP)\s*\(([^()]*)\)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1764,9 +1937,10 @@ function combineQualifiedTemporalType(baseType: string, params: string, dbType: 
     const match = baseType.trim().match(/^(TIMESTAMP)\s+WITHOUT\s+TIME\s+ZONE$/i);
     return match ? (params ? `${match[1]}(${params}) WITHOUT TIME ZONE` : baseType.trim()) : null;
   }
-  if (dbType === "postgres") {
-    const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE)$/i);
-    return match ? (params ? `${match[1]}(${params}) ${match[2]!.replace(/\s+/g, " ")}` : baseType.trim()) : null;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(baseType, dbType);
+    if (!parsed?.qualifier || parsed.arraySuffix || parsed.params !== undefined) return null;
+    return params ? `${parsed.typeName}(${params}) ${parsed.qualifier}` : baseType.trim();
   }
   if (dbType !== "xugu") return null;
   const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1802,7 +1976,7 @@ function isTemporalPrecisionType(dbType: DatabaseType | undefined, baseType: str
     case "vastbase":
     case "kingbase":
     case "redshift":
-      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized);
+      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized) || (dbType === "kingbase" && normalized === "timestamp with local time zone");
     case "sqlserver":
       return ["time", "datetime2", "datetimeoffset"].includes(normalized);
     case "oracle":

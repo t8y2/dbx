@@ -229,3 +229,41 @@ it("only offers scalar target columns", async () => {
   expect(document.querySelectorAll("[data-lookup-column]")).toHaveLength(1);
   expect(document.querySelector("[data-lookup-column]")?.textContent).toContain("VARCHAR");
 });
+
+it("previews matching rows in the picker without opening a new tab or exposing masked target fields", async () => {
+  const { item, condition } = await mountGrid("  O'Brien  ");
+  const build = vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT bounded");
+  const execute = vi.spyOn(api, "executeMulti").mockResolvedValue([
+    {
+      columns: ["code", "name"],
+      rows: [
+        ["X-103", "first"],
+        ["X-107", null],
+      ],
+      execution_time_ms: 1,
+      affected_rows: 0,
+    },
+  ]);
+  const settings = useSettingsStore().editorSettings;
+  settings.columnFormatters["db::sales::::order details::code"] = { kind: "mask", prefix: 1, suffix: 1 };
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  expect(build).not.toHaveBeenCalled();
+  await click("[data-lookup-preview]");
+  const preview = () => document.querySelector("[data-lookup-results]");
+  await vi.waitFor(() => expect(preview()?.textContent).toContain("first"));
+  expect(condition).toHaveBeenCalledWith(expect.objectContaining({ columnName: "user`key", value: "  O'Brien  " }));
+  expect(build).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ databaseType: "mysql", database: "sales", includeDatabaseName: true, tableName: "order details", whereInput: "predicate", limit: 10 }));
+  expect(execute).toHaveBeenCalledExactlyOnceWith("db", "sales", "SELECT bounded", undefined, expect.any(String), expect.objectContaining({ maxRows: 10, fetchSize: 10 }));
+  expect(preview()?.textContent).toContain("X***3");
+  expect(preview()?.textContent).toContain("NULL");
+  expect(preview()?.outerHTML).not.toContain("X-10");
+  expect(openTableTarget).not.toHaveBeenCalled();
+  settings.columnFormatters["db::sales::::order details::code"] = { kind: "mask", prefix: 0, suffix: 0 };
+  await nextTick();
+  expect(preview()?.textContent).toContain("*****");
+  expect(preview()?.textContent).not.toContain("X***3");
+  await click("[data-lookup-confirm]");
+  expect(openTableTarget).toHaveBeenCalledOnce();
+});

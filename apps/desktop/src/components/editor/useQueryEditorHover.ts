@@ -6,6 +6,7 @@ import { ddlTextPreferencesFrom } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlDatabaseQualifier, applyTableDdlPreviewPreferences, ddlQuoteFoldingDialectFor, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import { mysqlRoutineVariableDeclaration } from "@/lib/sql/mysqlRoutineVariables";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { findCteColumnResolution, resolveCteColumnOrigins, type CteColumnOrigin } from "@/lib/sql/semantic/cteNavigation";
 import type { SqlSemanticModel, SqlSemanticRowSource } from "@/lib/sql/semantic/types";
@@ -103,6 +104,10 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
     const parts = splitQualifiedIdentifier(identifier);
     const name = parts[parts.length - 1] ?? identifier;
     const qualifier = parts.length > 1 ? parts[parts.length - 2] : undefined;
+    if (props.databaseType === "mysql" && parts.length === 1) {
+      const declaration = mysqlRoutineVariableDeclaration(sql, range.to, name);
+      if (declaration) return { pos: range.from, end: range.to, create: () => createHoverDom(name, declaration) };
+    }
     let semanticModel: ReturnType<typeof buildSqlSemanticModel> | null = null;
     if (SEMANTIC_SQL_COMPLETION_ENABLED) {
       try {

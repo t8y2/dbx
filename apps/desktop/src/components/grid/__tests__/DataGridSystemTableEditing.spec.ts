@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import type { ConnectionConfig, QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
@@ -36,7 +37,7 @@ async function mountGrid(config: Pick<ConnectionConfig, "db_type"> & Partial<Con
     await nextTick();
     if (key === "Enter") await vi.dynamicImportSettled();
   }
-  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; editingCell: { col: number } | null; canInsertRows: boolean; canDeleteRows: boolean } }).setupState;
+  const state = (grid.value!.$ as unknown as { setupState: { dirtyRows: Map<number, Map<number, unknown>>; editingCell: { col: number } | null; canInsertRows: boolean; canDeleteRows: boolean; showVirtualRowIdentifierControl: boolean } }).setupState;
   return { press, state, result, host };
 }
 
@@ -77,4 +78,17 @@ it("only opens the sequence value for editing, leaving the row and its name prot
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect([...state.dirtyRows.get(0)!]).toEqual([[1, 100]]));
+});
+
+it("honors temporary write access without exposing virtual identifiers on the sequence table", async () => {
+  const { press, state } = await mountGrid({ db_type: "sqlite", show_system_schemas: true, read_only: true }, "sqlite_sequence");
+  const access = useReadOnlyUnlockStore();
+  expect(state.showVirtualRowIdentifierControl).toBe(false);
+  access.rememberWindow("local", 60_000);
+  try {
+    await press(1, "Enter");
+    await vi.waitFor(() => expect(state.editingCell?.col).toBe(1));
+  } finally {
+    access.rememberWindow("local", 0);
+  }
 });

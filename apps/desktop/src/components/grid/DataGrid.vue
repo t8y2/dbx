@@ -135,6 +135,7 @@ import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
 import * as api from "@/lib/backend/api";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { dataGridCellDisplayText, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { resolveDataGridBusyStartedAt } from "@/lib/dataGrid/dataGridBusyElapsed";
 import { buildDataGridMultiColumnAlterSql, resolveDataGridAlterTargetColumns } from "@/lib/dataGrid/dataGridCopyAlterSql";
@@ -1047,7 +1048,7 @@ const sqliteSystemTable = computed(() => {
 const effectiveEditable = computed(() => {
   if (!props.editable || compatibilityReadOnly.value) return false;
   if (!sqliteSystemTable.value) return true;
-  return sqliteSystemTable.value === "sqlite_sequence" && resolvedConnectionConfig.value?.show_system_schemas === true && !resolvedConnectionConfig.value.read_only;
+  return sqliteSystemTable.value === "sqlite_sequence" && resolvedConnectionConfig.value?.show_system_schemas === true && !connectionIsEffectivelyReadOnly(resolvedConnectionConfig.value);
 });
 const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
@@ -5972,7 +5973,7 @@ const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined
 });
 const virtualRowIdentifierColumns = computed(() => props.tableMeta?.virtualPrimaryKeys ?? []);
 const showVirtualRowIdentifierControl = computed(() => {
-  if (!virtualRowIdentifierScope.value || !props.tableMeta?.columns.length || props.customSaveHandler) return false;
+  if (sqliteSystemTable.value || !virtualRowIdentifierScope.value || !props.tableMeta?.columns.length || props.customSaveHandler) return false;
   return virtualRowIdentifierColumns.value.length > 0 || props.tableMeta.primaryKeys.length === 0;
 });
 const virtualRowIdentifierDisabled = computed(() => props.loading === true || isSaving.value || hasPendingChanges.value);

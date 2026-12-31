@@ -9984,6 +9984,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "SQL 語意診斷",
     sqlSemanticDiagnosticsEnabledDescription: "預設僅在本機檢查結果欄位是否重名。關閉後再開啟，還會檢查未知的資料表和欄位。還原預設值即可回到僅檢查重名的模式。",
     confirmDangerousSqlExecution: "執行危險操作前彈出確認",
+    sqlConfirmationOperations: "編輯器中需要確認的 SQL 操作",
+    confirmUnfilteredUpdatesOnly: "僅當 UPDATE 沒有外層 WHERE 時確認",
     confirmDangerousSqlExecutionDescription: "關閉後，危險 SQL 以及表格列或文件刪除將不再彈出確認。",
     blockDdlExecution: "攔截互動式 DDL 執行（防誤操作）",
     blockDdlExecutionDescription: "開啟後，將在 SQL 編輯器、多資料庫執行、AI 自動執行及資料表結構設計器儲存前攔截 CREATE、ALTER、DROP、TRUNCATE、RENAME 等 DDL 陳述式，避免誤操作修改資料表結構。",

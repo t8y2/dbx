@@ -10720,6 +10720,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "Diagnostyka semantyczna SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Domyślnie lokalnie sprawdzane są tylko powtarzające się nazwy kolumn wynikowych. Wyłącz i włącz ponownie, aby wykrywać także nieznane tabele i kolumny. Przywróć ustawienia domyślne, aby wrócić do kontroli lokalnej.",
     confirmDangerousSqlExecution: "Potwierdzaj przed niebezpiecznymi operacjami",
+    sqlConfirmationOperations: "Operacje SQL wymagające potwierdzenia w edytorze",
+    confirmUnfilteredUpdatesOnly: "Potwierdzaj UPDATE tylko bez zewnętrznej klauzuli WHERE",
     confirmDangerousSqlExecutionDescription: "Gdy wyłączone, niebezpieczny kod SQL oraz usuwanie wierszy tabeli lub dokumentów uruchamiają się bez okna ostrzegawczego.",
     blockDdlExecution: "Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)",
     blockDdlExecutionDescription:

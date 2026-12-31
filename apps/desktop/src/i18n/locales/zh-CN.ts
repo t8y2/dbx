@@ -12428,6 +12428,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "SQL 语义诊断",
     sqlSemanticDiagnosticsEnabledDescription: "默认仅在本地检查结果列重名。关闭后再开启，还会检查未知表和字段。恢复默认设置可回到仅检查重名的模式。",
     confirmDangerousSqlExecution: "执行危险操作前弹出确认",
+    sqlConfirmationOperations: "编辑器中需要确认的 SQL 操作",
+    confirmUnfilteredUpdatesOnly: "仅当 UPDATE 没有外层 WHERE 时确认",
     confirmDangerousSqlExecutionDescription: "关闭后，危险 SQL 以及表格行或文档删除将不再弹出确认。",
     blockDdlExecution: "拦截交互式 DDL 执行（防误操作）",
     blockDdlExecutionDescription: "开启后，将在 SQL 编辑器、多库执行、AI 自动执行及表结构设计器保存前拦截 CREATE、ALTER、DROP、TRUNCATE、RENAME 等 DDL 语句，防止误操作修改表结构。",

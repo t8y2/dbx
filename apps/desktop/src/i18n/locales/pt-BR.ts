@@ -11253,6 +11253,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "Diagnóstico semântico de SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Por padrão, apenas os nomes de colunas duplicados são verificados localmente. Desative e reative para detectar também tabelas e colunas desconhecidas. Restaure os padrões para voltar à verificação local.",
     confirmDangerousSqlExecution: "Confirmar antes de operações perigosas",
+    sqlConfirmationOperations: "Operações SQL a confirmar no editor",
+    confirmUnfilteredUpdatesOnly: "Confirmar UPDATE apenas quando não houver WHERE externo",
     confirmDangerousSqlExecutionDescription: "Quando desativado, SQL perigoso e exclusões de linhas ou documentos são executados sem a caixa de diálogo de aviso.",
     blockDdlExecution: "Bloquear execução interativa de DDL (proteção contra erros)",
     blockDdlExecutionDescription:

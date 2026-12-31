@@ -1,3 +1,4 @@
+import { normalizeDangerousSqlOperations } from "@/lib/sql/sqlConfirmation";
 import { normalizeMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
@@ -1201,6 +1202,8 @@ export interface EditorSettings {
   sqlSemanticDiagnosticsMode: SqlSemanticDiagnosticsMode;
   sqlSemanticDiagnosticsEnabled: boolean;
   confirmDangerousSqlExecution: boolean;
+  dangerousSqlOperations: string[];
+  confirmUnfilteredUpdatesOnly: boolean;
   blockDdlExecution: boolean;
   confirmUnsavedSqlClose: boolean;
   appCloseUnsavedTabsMode: AppCloseUnsavedTabsMode;
@@ -1716,6 +1719,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sqlSemanticDiagnosticsMode: "auto",
   sqlSemanticDiagnosticsEnabled: sqlDiagnosticsPolicy("auto").active,
   confirmDangerousSqlExecution: true,
+  dangerousSqlOperations: normalizeDangerousSqlOperations(undefined),
+  confirmUnfilteredUpdatesOnly: false,
   blockDdlExecution: false,
   confirmUnsavedSqlClose: true,
   appCloseUnsavedTabsMode: "keep-drafts",
@@ -2602,6 +2607,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sqlSemanticDiagnosticsMode,
     sqlSemanticDiagnosticsEnabled: sqlDiagnosticsPolicy(sqlSemanticDiagnosticsMode).active,
     confirmDangerousSqlExecution: settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution,
+    dangerousSqlOperations: normalizeDangerousSqlOperations(settings.dangerousSqlOperations),
+    confirmUnfilteredUpdatesOnly: settings.confirmUnfilteredUpdatesOnly === true,
     blockDdlExecution: (settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution) && (typeof settings.blockDdlExecution === "boolean" ? settings.blockDdlExecution : DEFAULT_EDITOR_SETTINGS.blockDdlExecution),
     confirmUnsavedSqlClose: settings.confirmUnsavedSqlClose ?? DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose,
     appCloseUnsavedTabsMode: normalizeAppCloseUnsavedTabsMode(settings.appCloseUnsavedTabsMode),
@@ -3706,6 +3713,8 @@ export const useSettingsStore = defineStore("settings", () => {
         editorSettings.value.blockDdlExecution = false;
       }
     }
+    if (partial.dangerousSqlOperations !== undefined) editorSettings.value.dangerousSqlOperations = normalizeDangerousSqlOperations(partial.dangerousSqlOperations);
+    if (partial.confirmUnfilteredUpdatesOnly !== undefined) editorSettings.value.confirmUnfilteredUpdatesOnly = partial.confirmUnfilteredUpdatesOnly === true;
     if (partial.blockDdlExecution !== undefined) {
       editorSettings.value.blockDdlExecution = editorSettings.value.confirmDangerousSqlExecution && partial.blockDdlExecution === true;
     }

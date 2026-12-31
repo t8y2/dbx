@@ -9503,6 +9503,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "SQL semantik diaqnostikası",
     sqlSemanticDiagnosticsEnabledDescription: "Standart olaraq yalnız təkrarlanan nəticə sütunu adları yerli yoxlanır. Naməlum cədvəl və sütunları da yoxlamaq üçün söndürüb yenidən yandırın. Yalnız yerli yoxlamalara qayıtmaq üçün standart parametrləri bərpa edin.",
     confirmDangerousSqlExecution: "Təhlükəli əməliyyatlardan əvvəl təsdiq et",
+    sqlConfirmationOperations: "Redaktorda təsdiqlənəcək SQL əməliyyatları",
+    confirmUnfilteredUpdatesOnly: "UPDATE üçün yalnız xarici WHERE olmadıqda təsdiq istə",
     confirmDangerousSqlExecutionDescription: "Deaktiv olduqda təhlükəli SQL əmrləri, cədvəl sətirlərinin və ya sənədlərin silinməsi xəbərdarlıq dialoqu olmadan icra olunur.",
     blockDdlExecution: "İnteraktiv DDL icrasını blokla (səhv qoruması)",
     blockDdlExecutionDescription:

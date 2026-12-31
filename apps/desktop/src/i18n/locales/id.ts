@@ -10323,6 +10323,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "Diagnostik semantik SQL",
     sqlSemanticDiagnosticsEnabledDescription: "Secara default, hanya nama kolom hasil yang duplikat yang diperiksa secara lokal. Matikan lalu aktifkan kembali untuk memeriksa tabel dan kolom yang tidak dikenal. Pulihkan pengaturan default untuk kembali ke pemeriksaan lokal saja.",
     confirmDangerousSqlExecution: "Konfirmasi sebelum operasi berbahaya",
+    sqlConfirmationOperations: "Operasi SQL yang perlu dikonfirmasi di editor",
+    confirmUnfilteredUpdatesOnly: "Konfirmasi UPDATE hanya jika tidak ada WHERE di tingkat terluar",
     confirmDangerousSqlExecutionDescription: "Jika dinonaktifkan, SQL berbahaya serta penghapusan baris tabel atau dokumen dijalankan tanpa dialog peringatan.",
     blockDdlExecution: "Blokir eksekusi DDL interaktif (cegah salah klik)",
     blockDdlExecutionDescription: "Jika diaktifkan, memblokir pernyataan DDL seperti CREATE, ALTER, DROP, TRUNCATE, dan RENAME sebelum dijalankan di editor SQL, eksekusi multi-database, eksekusi otomatis AI, dan penyimpanan Editor Struktur Tabel untuk mencegah perubahan skema yang tidak disengaja.",

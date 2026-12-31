@@ -252,7 +252,7 @@ export function isSqlRiskMutation(risk: SqlRiskLevel): boolean {
   return risk !== "read";
 }
 
-export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): string {
+export function sqlSafetyText(sql: string, dialect?: DatabaseType | string, opaqueIdentifiers = false): string {
   const mysqlLexer = usesMysqlLexerRules(dialect);
   const postgresEscapeStrings = usesPostgresEscapeStrings(dialect);
   const oracleAlternativeQuotes = usesOracleAlternativeQuotes(dialect);
@@ -285,7 +285,7 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
       const executablePrefixLength = mysqlExecutableCommentPrefixLength(sql, index);
       if (executablePrefixLength > 0) {
         const bodyStart = skipExecutableCommentVersion(sql, index + executablePrefixLength);
-        output += ` ${sqlSafetyText(sql.slice(bodyStart, close))} `;
+        output += ` ${sqlSafetyText(sql.slice(bodyStart, close), opaqueIdentifiers ? dialect : undefined, opaqueIdentifiers)} `;
       } else {
         output += " ";
       }
@@ -321,6 +321,11 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
     if (char === '"' || char === "`" || (char === "[" && dialect !== "duckdb")) {
       const close = char === "[" ? "]" : char;
       const end = readQuotedEnd(sql, index, char, close, mysqlLexer);
+      if (opaqueIdentifiers) {
+        output += " _ ";
+        index = end;
+        continue;
+      }
       // Keep DuckDB query identifiers opaque so names like "comment" and "into" cannot act as keywords.
       if (dialect === "duckdb" && char === '"') {
         duckdbQuery ??= /^[\s(]*(?:from|with|select)\b/i.test(output.slice(statementStart));

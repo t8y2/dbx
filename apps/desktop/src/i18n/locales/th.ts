@@ -12891,6 +12891,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "การวินิจฉัยความหมายของ SQL",
     sqlSemanticDiagnosticsEnabledDescription: "ค่าเริ่มต้นจะตรวจเฉพาะชื่อคอลัมน์ผลลัพธ์ที่ซ้ำกันในเครื่อง ปิดแล้วเปิดอีกครั้งเพื่อตรวจหาตารางและคอลัมน์ที่ไม่รู้จักด้วย คืนค่าเริ่มต้นเพื่อกลับไปตรวจเฉพาะในเครื่อง",
     confirmDangerousSqlExecution: "ยืนยันก่อนการดำเนินการอันตราย",
+    sqlConfirmationOperations: "การดำเนินการ SQL ที่ต้องยืนยันในตัวแก้ไข",
+    confirmUnfilteredUpdatesOnly: "ยืนยัน UPDATE เฉพาะเมื่อไม่มี WHERE ในคำสั่งชั้นนอก",
     confirmDangerousSqlExecutionDescription: "เมื่อปิด SQL ที่เป็นอันตรายและการลบแถวตารางหรือเอกสารจะทำงานโดยไม่แสดง Dialog คำเตือน",
     blockDdlExecution: "บล็อกการรัน DDL แบบโต้ตอบ (ป้องกันความผิดพลาด)",
     blockDdlExecutionDescription: "เมื่อเปิดใช้งาน จะบล็อกคำสั่ง DDL เช่น CREATE, ALTER, DROP, TRUNCATE และ RENAME ก่อนการรันในตัวแก้ไข SQL การรันหลายฐานข้อมูล การรันอัตโนมัติของ AI และการบันทึกในตัวแก้ไขโครงสร้างตาราง เพื่อป้องกันการแก้โครงสร้างโดยไม่ตั้งใจ",

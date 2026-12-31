@@ -12476,6 +12476,8 @@ export default {
     sqlSemanticDiagnosticsEnabled: "SQL semantic diagnostics",
     sqlSemanticDiagnosticsEnabledDescription: "By default, the editor checks only for duplicate result column names locally. Turn this off and back on to also check for unknown tables and columns. Reset to defaults to return to local checks only.",
     confirmDangerousSqlExecution: "Confirm before dangerous operations",
+    sqlConfirmationOperations: "SQL operations to confirm in the editor",
+    confirmUnfilteredUpdatesOnly: "Confirm UPDATE only when the outer statement has no WHERE clause",
     confirmDangerousSqlExecutionDescription: "When disabled, dangerous SQL and table row or document deletions run without the warning dialog.",
     blockDdlExecution: "Block interactive DDL execution (mistake guard)",
     blockDdlExecutionDescription: "When enabled, blocks DDL statements such as CREATE, ALTER, DROP, TRUNCATE, and RENAME before execution in the SQL editor, multi-database execution, AI auto-execution, and Table Structure Editor save to prevent accidental schema changes.",

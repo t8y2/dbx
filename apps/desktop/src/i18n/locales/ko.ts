@@ -11070,6 +11070,8 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabled: "SQL 의미 진단",
     sqlSemanticDiagnosticsEnabledDescription: "기본적으로 결과 열 이름 중복만 로컬에서 검사합니다. 껐다가 다시 켜면 알 수 없는 테이블과 열도 검사합니다. 기본값으로 복원하면 로컬 검사만 수행합니다.",
     confirmDangerousSqlExecution: "위험한 작업 전에 확인",
+    sqlConfirmationOperations: "편집기에서 확인할 SQL 작업",
+    confirmUnfilteredUpdatesOnly: "외부 WHERE 절이 없는 경우에만 UPDATE 확인",
     confirmDangerousSqlExecutionDescription: "비활성화하면 위험한 SQL과 테이블 행 또는 문서 삭제가 경고 대화상자 없이 실행됩니다.",
     blockDdlExecution: "대화형 DDL 실행 차단(실수 방지)",
     blockDdlExecutionDescription: "활성화하면 실수로 스키마가 변경되는 것을 막기 위해 SQL 편집기, 다중 데이터베이스 실행, AI 자동 실행 및 테이블 구조 편집기 저장 전에 CREATE, ALTER, DROP, TRUNCATE, RENAME 등의 DDL 문을 차단합니다.",

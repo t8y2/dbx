@@ -4209,7 +4209,7 @@ mod tests {
     async fn sqlite_table_listing_applies_the_connection_flag_before_filtering_and_paging() {
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
-        let state = AppState::new(storage);
+        let state = std::sync::Arc::new(AppState::new(storage));
         let mut config = test_connection_config(DatabaseType::Sqlite);
         config.host = ":memory:".to_string();
         config.password.clear();
@@ -4217,6 +4217,8 @@ mod tests {
         state.configs.write().await.insert(config.id.clone(), config);
         let pool = db::sqlite::connect_path(":memory:").await.unwrap();
         db::sqlite::execute_query(&pool, "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT)").await.unwrap();
+        db::sqlite::execute_query(&pool, "INSERT INTO orders VALUES (42)").await.unwrap();
+        db::sqlite::execute_query(&pool, "ANALYZE").await.unwrap();
         state
             .update_connection_pools(|connections| {
                 connections.insert("test".to_string(), PoolKind::Sqlite(pool));
@@ -4225,12 +4227,42 @@ mod tests {
 
         for visible in [false, true, false] {
             state.configs.write().await.get_mut("test").unwrap().show_system_schemas = visible;
-            let page = list_tables_core(&state, "test", "main", "main", Some("sequence"), Some(1), Some(0), None, None)
-                .await
-                .unwrap();
+            let page = list_table_roots_page_core(
+                &state,
+                "test",
+                "main",
+                "main",
+                Some("sequence"),
+                Some(1),
+                Some(0),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(page.len(), usize::from(visible));
+            let regular = list_tables_core(&state, "test", "main", "main", None, None, None, None, None).await.unwrap();
+            assert_eq!(regular.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["orders"]);
             if visible {
                 assert_eq!(page[0].name, "sqlite_sequence");
+                let file = dir.path().join("orders.sql");
+                let request = serde_json::from_value(serde_json::json!({
+                    "exportId": "sqlite-system-table-export", "connectionId": "test",
+                    "database": "main", "schema": "main", "filePath": file,
+                    "includeStructure": true, "includeData": true, "includeObjects": false,
+                    "batchSize": 50, "failOnError": true
+                }))
+                .unwrap();
+                Box::pin(crate::data::database_export::export_database_sql_core(&state, &request, |_| {}))
+                    .await
+                    .unwrap();
+                let sql = std::fs::read_to_string(file).unwrap();
+                assert!(!sql.contains("sqlite_sequence") && !sql.contains("sqlite_stat1"), "{sql}");
+                let restored = rusqlite::Connection::open_in_memory().unwrap();
+                restored.execute_batch(&sql).unwrap();
+                assert_eq!(restored.query_row("SELECT id FROM orders", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+                restored.execute("INSERT INTO orders DEFAULT VALUES", []).unwrap();
+                assert_eq!(restored.last_insert_rowid(), 43);
             }
         }
     }

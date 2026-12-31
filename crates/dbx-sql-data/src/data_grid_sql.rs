@@ -13941,6 +13941,25 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_sequence_ignores_virtual_keys_without_weakening_the_original_row_guard() {
+        let mut options = sqlite_sequence_edit(json!("100"));
+        options.table_meta.primary_keys = vec!["name".into()];
+        let prepared = prepare_data_grid_save(options);
+        assert_eq!(prepared.validation_error, None);
+        assert_eq!(prepared.statements.len(), 1);
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO orders VALUES (121);",
+        )
+        .unwrap();
+        let guard = &prepared.keyless_guards[0];
+        assert_eq!((guard.min_matched_rows, guard.max_matched_rows), (1, 1));
+        assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.execute(&prepared.statements[0], []).unwrap(), 0);
+    }
+
+    #[test]
     fn sqlite_sequence_grid_save_keeps_large_integers_exact_in_attached_databases() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(

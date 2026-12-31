@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/backend/api", () => api);
 
 it("达梦导出按主键匹配乱序返回的全文，不会把预览当成原文", async () => {
+  const prefix = "达".repeat(511) + "🌏";
   const context: LegacyLargeValueContext = {
     databaseType: "dameng",
     connectionId: "dm",
@@ -17,8 +18,8 @@ it("达梦导出按主键匹配乱序返回的全文，不会把预览当成原�
     tableMeta: { schema: "APP", tableName: "LOGS", primaryKeys: ["ID"], columns: [] },
     sourceColumns: ["ID", "BODY"],
     rows: [
-      [1, "甲..."],
-      [2, "乙..."],
+      [1, prefix + "..."],
+      [2, prefix + "..."],
     ],
     identifierQuote: undefined,
     serverVersion: undefined,
@@ -26,7 +27,8 @@ it("达梦导出按主键匹配乱序返回的全文，不会把预览当成原�
     includeRowId: false,
     timeoutSecs: 10,
   };
-  const fullValues = ["甲行全文".repeat(200), "乙行全文".repeat(300)];
+  // 两行前 512 个字符相同，第二行超过 DM8 可配置的最小计算阈值 8 KiB。
+  const fullValues = [prefix + "甲", prefix + "x".repeat(8 * 1024) + "乙"];
   const read = () =>
     resolveCapturedLegacyLargeValueCells(
       context,
@@ -49,7 +51,20 @@ it("达梦导出按主键匹配乱序返回的全文，不会把预览当成原�
   expect(values.get(10)?.get(1)).toBe(fullValues[0]);
   expect(values.get(11)?.get(1)).toBe(fullValues[1]);
   expect(api.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "dameng", schema: "APP", columns: ["ID", "BODY"], whereInput: '(("ID" = 1)) OR (("ID" = 2))' }));
-  api.executeMulti.mockResolvedValueOnce([{ columns: ["ID", "BODY"], rows: [[1, "甲..."]], large_value_cells: [{ row_index: 0, column_index: 1 }] }]);
+  expect(api.buildTableSelectSql).not.toHaveBeenCalledWith(expect.objectContaining({ largeValuePreviewSize: expect.any(Number) }));
+  api.executeMulti.mockResolvedValueOnce([
+    {
+      columns: ["ID", "BODY"],
+      rows: [
+        [2, ""],
+        [1, null],
+      ],
+    },
+  ]);
+  const cleared = await read();
+  expect(cleared.get(10)?.get(1)).toBeNull();
+  expect(cleared.get(11)?.get(1)).toBe("");
+  api.executeMulti.mockResolvedValueOnce([{ columns: ["ID", "BODY"], rows: [[1, prefix + "..."]], large_value_cells: [{ row_index: 0, column_index: 1 }] }]);
   await expect(read()).rejects.toThrow("grid.largeValueLoadFailed");
 });
 

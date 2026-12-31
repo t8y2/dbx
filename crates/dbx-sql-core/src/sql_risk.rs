@@ -1514,6 +1514,27 @@ fn is_positive_mysql_builtin_aggregate(sql: &str, function: &Function, canonical
     }
 }
 
+// 只接受可确认的 MySQL 内置排名函数，窗口内的分区和排序表达式仍由访问器逐项检查。
+fn is_mysql_ranking_window(sql: &str, function: &Function) -> bool {
+    let [part] = function.name.0.as_slice() else { return false };
+    let Some(name) = part.as_ident() else { return false };
+    let Some(sqlparser::ast::WindowType::WindowSpec(window)) = &function.over else { return false };
+    let FunctionArguments::List(args) = &function.args else { return false };
+    name.quote_style.is_none()
+        && ["row_number", "rank", "dense_rank"].iter().any(|builtin| name.value.eq_ignore_ascii_case(builtin))
+        && sql_char_at(sql, name.span.end) == Some('(')
+        && !function.uses_odbc_syntax
+        && function.parameters == FunctionArguments::None
+        && function.filter.is_none()
+        && function.null_treatment.is_none()
+        && function.within_group.is_empty()
+        && args.args.is_empty()
+        && args.clauses.is_empty()
+        && args.duplicate_treatment.is_none()
+        && window.window_name.is_none()
+        && window.window_frame.is_none()
+}
+
 /// Full-statement allowlist scan. Deliberately uses the `visitor`-feature walk
 /// (covers CTE bodies, FROM subqueries, LATERAL derived tables and ORDER BY
 /// expressions) instead of `visit_expressions`, which skips FROM subqueries.
@@ -1531,6 +1552,9 @@ impl Visitor for ProofFunctionVisitor<'_> {
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let Expr::Function(function) = expr {
             if function.over.is_some() {
+                if self.mysql_source_sql.is_some_and(|sql| is_mysql_ranking_window(sql, function)) {
+                    return ControlFlow::Continue(());
+                }
                 self.rejected = true;
                 return ControlFlow::Break(());
             }
@@ -1603,6 +1627,36 @@ mod tests {
     }
 
     #[test]
+    fn mysql_proof_checks_ranking_window_arguments_and_expressions() {
+        for sql in [
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
+            "SELECT ROW_NUMBER() OVER (ORDER BY n) AS rn FROM (SELECT 1 AS n UNION ALL SELECT 2) t",
+            "SELECT '名次', rAnK() OVER (PARTITION BY code ORDER BY ship_time DESC, id) FROM orders",
+            "SELECT * FROM (SELECT DENSE_RANK() OVER (ORDER BY ABS(n)) AS r FROM t) ranked WHERE r = 1",
+        ] {
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Mysql), ReadProof::ProvenReadOnly, "{sql}");
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Postgres), ReadProof::Unproven, "{sql}");
+        }
+        for sql in [
+            "SELECT ROW_NUMBER() FROM t",
+            "SELECT RANK(1) OVER () FROM t",
+            "SELECT DENSE_RANK ( ) OVER () FROM t",
+            "SELECT RANK/**/() OVER () FROM t",
+            "SELECT `ROW_NUMBER`() OVER () FROM t",
+            "SELECT db.RANK() OVER () FROM t",
+            "SELECT unknown_fn() OVER () FROM t",
+            "SELECT ABS(n) OVER () FROM t",
+            "SELECT RANK() OVER (PARTITION BY custom_fn(n) ORDER BY id) FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY SLEEP(1)) FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t FOR UPDATE",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) INTO @n FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t; DELETE FROM t",
+        ] {
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Mysql), ReadProof::Unproven, "{sql}");
+        }
+    }
+
+    #[test]
     fn mysql_proof_rejects_session_writes_locking_and_unknown_functions() {
         for sql in [
             "SELECT @a := 1",
@@ -1630,7 +1684,6 @@ mod tests {
             "SELECT secret_schema.fn(1) FROM t",
             "SELECT id FROM users WHERE EXISTS (SELECT SLEEP(1))",
             "WITH x AS (SELECT SLEEP(1)) SELECT 1",
-            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
             "SELECT id FROM users; SELECT 1",
             "EXPLAIN ANALYZE SELECT * FROM users",
             "SELEC * FORM users",

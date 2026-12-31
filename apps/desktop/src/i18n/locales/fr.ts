@@ -1560,6 +1560,11 @@ export default withEnglishFallback({
     damengDriverModeHint: "Utilisez le pilote intégré pour DM8. Pour DM6 ou une autre version compatible, sélectionnez son JAR JDBC officiel.",
     damengCustomDriverHint: "Sélectionnez un JAR JDBC Dameng provenant d'une source sous licence. Le pilote personnalisé est isolé dans l'agent Dameng et ne nécessite pas le plugin JDBC générique.",
     damengCustomDriverRequired: "Sélectionnez un JAR de pilote JDBC Dameng.",
+    goldendbBuiltinDriver: "MySQL intégré",
+    goldendbCustomDriver: "GoldenDB / JAR personnalisé",
+    goldendbDriverModeHint: "Utilisez le pilote MySQL intégré pour un accès direct. Pour les URL de cluster officielles GoldenDB (ex. jdbc:goldendb:masterslave://...), sélectionnez le JAR JDBC officiel GoldenDB.",
+    goldendbCustomDriverHint: "Sélectionnez un JAR JDBC officiel GoldenDB. Le pilote personnalisé est isolé dans l'agent GoldenDB et conserve les fonctions natives d'import/export et de métadonnées.",
+    goldendbCustomDriverRequired: "Sélectionnez un JAR de pilote JDBC GoldenDB.",
     gbase8cCustomDriverHint:
       "L'agent GBase 8c fournit le pilote JDBC du fournisseur ; aucun JAR n'est donc nécessaire (classe de pilote com.gbase8c.Driver). Ne fournissez un JAR ici que pour charger un pilote plus récent du fournisseur ; les pilotes personnalisés sont chargés de manière isolée dans l'agent.",
     sundbCustomDriverHint:

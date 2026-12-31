@@ -2218,7 +2218,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       // Tag originals only. New input keeps the grid's existing binary editor semantics.
       for (const index of new Set([...snapshot.dirtyRows.keys(), ...snapshot.deletedRows])) {
         const row = rows[index];
-        if (row) saveRows[index] = row.map((value) => typeof value === "string" ? { $dbxSqliteText: value } : value);
+        if (row) saveRows[index] = row.map((value) => (typeof value === "string" ? { $dbxSqliteText: value } : value));
       }
       for (const { row_index, column_index, hex } of blobCells) {
         const row = saveRows[row_index];

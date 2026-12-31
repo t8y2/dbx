@@ -97,6 +97,12 @@ When production protection is active, saving still enters the shared production-
 
 <Callout type="warn">SQL preview is a final review point, not a change-approval system. Important production changes still need least-privilege accounts, backups, and team processes.</Callout>
 
+### When a PostgreSQL locator is stale
+
+If another session updates a row after you open the table, the old `ctid` and `xmin` may no longer identify it. The original predicate in the save preview can then match no rows. Keep a copy of your edits, reload the row, and compare the current database values before deciding whether to resubmit.
+
+Avoid using `__DBX_ROWID` as a lasting business identifier or removing the locator predicate to retry a write. Use a stable primary key when you need to refer to the same record across queries or sessions.
+
 ## Cell Details and Complex Value Preview
 
 Cell details handle values that do not fit well in the grid:

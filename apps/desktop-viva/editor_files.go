@@ -26,7 +26,7 @@ func (e *sqlEditor) saveFile(name string) bool {
 	path := e.path
 	if path == "" {
 		var err error
-		path, err = app.SaveFile(app.SaveFileOptions{SuggestedName: withSQLSuffix(cmp.Or(strings.TrimSpace(name), e.tab.fullTitle())), DefaultExtension: "sql", Filters: sqlFiles})
+		path, err = app.SaveFile(app.SaveFileOptions{SuggestedName: withSQLSuffix(cmp.Or(strings.TrimSpace(name), fullTitle(e.tab))), DefaultExtension: "sql", Filters: sqlFiles})
 		if errors.Is(err, app.ErrCanceled) {
 			return false
 		}

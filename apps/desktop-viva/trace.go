@@ -56,23 +56,26 @@ type tracedState struct {
 }
 
 func (t *trace) record(w *workspace) {
-	if t == nil || w.tab() == nil {
+	if t == nil {
 		return
 	}
-	pane := &w.tab().results
+	tab := w.tab()
+	if tab == nil || tab.results.current() == nil {
+		t.write(tracedTabs(w))
+		return
+	}
+	pane := &tab.results
 	current := pane.current()
-	if current == nil || pane.loading {
+	if pane.loading {
 		return
 	}
 	view := &current.grid
 	set := &view.set
-	state := tracedState{
+	state := tracedTabs(w)
+	state = tracedState{
+		Tabs: state.Tabs, Active: state.Active,
 		Rows: set.rows(), Columns: len(set.result.Columns), Editable: set.editable, SQL: current.ExecutedSQL,
 		Scroll: [2]float32{view.grid.Scroll.OffsetX, view.grid.Scroll.Offset}, Pending: set.pending(),
-	}
-	state.Active = w.tab().fullTitle()
-	for _, tab := range w.shownTabs() {
-		state.Tabs = append(state.Tabs, tab.fullTitle())
 	}
 	if selected, ok := view.grid.Selection.Range(); ok {
 		state.Selection = []int{selected.From.Row, selected.From.Column, selected.To.Row, selected.To.Column}
@@ -114,6 +117,21 @@ func (t *trace) record(w *workspace) {
 	if w.sidebar.tree.Scroll != nil {
 		state.TreeScroll = w.sidebar.tree.Scroll.Offset
 	}
+	t.write(state)
+}
+
+// tracedTabs is the state without that of a grid.
+func tracedTabs(w *workspace) (state tracedState) {
+	if page := w.page(); page != nil {
+		state.Active = fullTitle(page)
+	}
+	for _, tab := range w.shownTabs() {
+		state.Tabs = append(state.Tabs, fullTitle(tab))
+	}
+	return state
+}
+
+func (t *trace) write(state tracedState) {
 	data, err := json.Marshal(state)
 	if err != nil || string(data) == t.last {
 		return

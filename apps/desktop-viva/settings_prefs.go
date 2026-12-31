@@ -176,7 +176,7 @@ func (w *workspace) usePreferences(p preferences) {
 		return
 	}
 	p.use()
-	for _, tab := range w.tabs {
+	for _, tab := range w.queryTabs() {
 		tab.editor.followPreferences()
 	}
 }

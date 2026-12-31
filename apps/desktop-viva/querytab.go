@@ -5,30 +5,25 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
+	textedit "github.com/vivaui/viva/text"
 )
 
 // queryTab is an editor over the result of what it last ran.
 type queryTab struct {
-	workspace *workspace
-	id        int
-	title     string // "" shows the connection's name
-	at        target
-	saved     string // the SQL that is not a change: what the tab opened with
-	savedID   string // the saved query it shows, or ""
-	editor    sqlEditor
-	results   resultPane
-	busy      bool
-	runs      int        // tells the reply of the last run from one it replaced
-	output    bool       // the results are shown under the editor
-	table     *tablePage // the table the tab is on, which has no editor then
-
-	number   int    // tells it from other tabs named numbered
-	numbered string // the name number was given for
-	hit      gfx.ID // its place in the tab bar
+	tabHead
+	at      target
+	saved   string // the SQL that is not a change: what the tab opened with
+	savedID string // the saved query it shows, or ""
+	editor  sqlEditor
+	results resultPane
+	busy    bool
+	runs    int        // tells the reply of the last run from one it replaced
+	output  bool       // the results are shown under the editor
+	table   *tablePage // the table the tab is on, which has no editor then
 }
 
 func newQueryTab(w *workspace, id int, title string, at target) *queryTab {
-	tab := &queryTab{workspace: w, id: id, title: title, at: at}
+	tab := &queryTab{tabHead: tabHead{workspace: w, id: id, title: title}, at: at}
 	tab.results.init(tab)
 	return tab
 }
@@ -38,6 +33,107 @@ func (tab *queryTab) databaseType() string {
 		return connection.DatabaseType
 	}
 	return ""
+}
+
+func (tab *queryTab) kind() tabKind {
+	switch {
+	case tab.table == nil:
+		return queryKind
+	case tab.table.structure != nil:
+		return structureKind
+	}
+	return dataKind
+}
+
+func (tab *queryTab) place() target { return tab.at }
+
+func (tab *queryTab) icon() (gfx.Icon, gfx.Color) {
+	if tab.kind() == dataKind {
+		return kindIcon(dataKind), tableIconColor
+	}
+	return kindIcon(tab.kind()), queryIconColor
+}
+
+func (tab *queryTab) facts() [][2]string {
+	facts := [][2]string{{"Title:", tab.title}, {"Connection:", tab.workspace.connectionName(tab.at.ConnectionID)}, {"Database:", tab.at.Database}, {"Schema:", ""}}
+	if tab.at.Schema != tab.at.Database {
+		facts[3][1] = tab.at.Schema
+	}
+	if tab.table != nil {
+		return append(facts[1:], [2]string{"Table:", tab.table.object.Name})
+	}
+	return facts
+}
+
+func (tab *queryTab) declare() {
+	if tab.table != nil {
+		tab.table.declare()
+		return
+	}
+	tab.editor.declare(tab)
+}
+
+// load reads what a table shows. A query runs only when it is asked to.
+func (tab *queryTab) load() {
+	if tab.table != nil && tab.table.waiting {
+		tab.table.open()
+	}
+}
+
+func (tab *queryTab) changed() bool { return tab.sqlChanged() || tab.structureChanged() }
+
+func (tab *queryTab) structureChanged() bool {
+	return tab.table != nil && tab.table.structure != nil && tab.table.structure.changed()
+}
+
+func (tab *queryTab) drafted() bool { return tab.structureChanged() || tab.draftedRows() > 0 }
+
+// closed drops the reply on its way: it is for nobody.
+func (tab *queryTab) closed() { tab.runs++ }
+
+func (tab *queryTab) snapshot() savedTab {
+	saved := savedTab{
+		SQL: tab.editor.text(), SavedID: tab.savedID, Path: tab.editor.path,
+		Selection: [2]int{tab.editor.doc().Selection().Start, tab.editor.doc().Selection().End},
+		Scroll:    [2]float32{tab.editor.view.Code.ScrollX(), tab.editor.view.Code.ScrollY()},
+	}
+	saved.Object = tab.workspace.sidebar.openedOn(tab)
+	if tab.table != nil {
+		saved.State = tab.table.state()
+	}
+	if original := tab.saved; original != saved.SQL {
+		saved.Original = &original
+	}
+	return saved
+}
+
+func (w *workspace) reopenQuery(saved savedTab) *queryTab {
+	tab := w.newTab(saved.Title, saved.place(), saved.SQL)
+	if saved.Original != nil {
+		tab.saved = *saved.Original
+	}
+	tab.editor.doc().SetSelection(textedit.Range{Start: saved.Selection[0], End: saved.Selection[1]})
+	tab.editor.view.Code.SetScrollX(saved.Scroll[0])
+	tab.editor.view.Code.SetScrollY(saved.Scroll[1])
+	tab.savedID, tab.editor.path = saved.SavedID, saved.Path
+	w.sidebar.remember(tab, saved.Object)
+	return tab
+}
+
+// save stores the SQL and then the drafts of the results.
+func (tab *queryTab) save(done func(saved bool)) {
+	saveDrafts := func(saved bool) {
+		if saved {
+			tab.saveDrafts(done)
+		} else {
+			done(false)
+		}
+	}
+	if tab.sqlChanged() {
+		tab.workspace.saveTab(tab, saveDrafts)
+	} else {
+		saveDrafts(true)
+	}
 }
 
 // sqlChanged reports SQL that was typed and is nowhere else.
@@ -61,12 +157,16 @@ func (tab *queryTab) saveDrafts(done func(saved bool)) {
 	tab.results.saveAll(done)
 }
 
+func (tab *queryTab) discardDrafts() {
+	tab.results.discard()
+	if tab.table != nil && tab.table.structure != nil {
+		tab.table.structure.plan = changePlan{}
+	}
+}
+
 // unsaved reports whether closing the tab loses something.
 func (tab *queryTab) unsaved() bool {
-	if tab.table != nil && tab.table.structure != nil {
-		return tab.table.structure.changed()
-	}
-	return prefs.ConfirmClose && tab.sqlChanged() || tab.draftedRows() > 0
+	return prefs.ConfirmClose && tab.sqlChanged() || tab.drafted()
 }
 
 // pageSize is how many rows the tab reads at first.

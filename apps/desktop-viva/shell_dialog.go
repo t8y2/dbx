@@ -13,14 +13,15 @@ import (
 // the buttons on a band along the bottom.
 type dialog struct {
 	title  string
-	icon   *gfx.Icon // before the title
-	danger bool      // the title and its icon are red
+	icon   *gfx.Icon  // before the title
+	danger bool       // the title and its icon are red
+	marker *gfx.Color // a bar before the title
 	width  float32
 	// focus is the button that has the keyboard as the dialog opens.
 	focus gfx.ID
 }
 
-// declare shows the dialog over the page. It reports how the user left it: with Escape
+// declare shows the dialog over the page, without the band when footer is nil. It reports how the user left it: with Escape
 // or a press beside it, or with the close button.
 func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	iconInk, titleInk := warning, ink
@@ -37,17 +38,26 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 		Title: d.title, Bare: true, Width: d.width, Scope: scope, DismissID: dismissID, CloseID: closeID, InitialFocusID: d.focus,
 		Backdrop: scrim,
 	})
+	height := float32(16)
+	if d.icon != nil {
+		height = 20
+	}
 	box.Body(func() {
 		ui.Column().FillWidth().Children(func() {
-			ui.Row().Height(20).MarginSides(17, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
+			ui.Row().Height(height).MarginSides(17, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
+				if d.marker != nil {
+					ui.Slot().Size(4, 16).Shrink(0).Radius(2).Background(*d.marker)
+				}
 				if d.icon != nil {
 					ui.Icon(*d.icon).Size(20, 20).Color(iconInk)
 				}
 				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(titleInk).Ellipsis()
 			})
 			ui.Column().FillWidth().PadX(17).MarginTop(16).Children(body)
-			ui.Row().FillWidth().MarginTop(16).PadX(17).Height(66).Shrink(0).Gap(8).Items(ui.Center).
-				Draw(drawDialogFooter).Children(footer)
+			if footer != nil {
+				ui.Row().FillWidth().MarginTop(16).PadX(17).Height(66).Shrink(0).Gap(8).Items(ui.Center).
+					Draw(drawDialogFooter).Children(footer)
+			}
 		})
 		closing := ui.ButtonBase("Close").Hit(closeID, "Close").Absolute().Top(9).Right(9).Size(28, 28).Radius(6).
 			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
@@ -122,9 +132,9 @@ func (w *workspace) declareCloseQuestion() {
 		return
 	}
 	tab := unsaved[0]
-	message := fmt.Sprintf("%q has unsaved changes that will be lost if closed.", tab.fullTitle())
+	message := fmt.Sprintf("%q has unsaved changes that will be lost if closed.", fullTitle(tab))
 	if len(unsaved) > 1 {
-		message = fmt.Sprintf("%d SQL tabs you are closing have unsaved changes. DBX is currently showing %q.", len(unsaved), tab.fullTitle())
+		message = fmt.Sprintf("%d SQL tabs you are closing have unsaved changes. DBX is currently showing %q.", len(unsaved), fullTitle(tab))
 	}
 	ui.Key("close question")
 	ui.Part("cancel")
@@ -148,6 +158,6 @@ func (w *workspace) declareCloseQuestion() {
 		}
 	})
 	if cancel || dismissed || closed {
-		w.closing = nil
+		w.closing, w.quit = nil, quitting{}
 	}
 }

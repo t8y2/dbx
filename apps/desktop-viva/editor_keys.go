@@ -54,6 +54,7 @@ var editorShortcuts = map[shortcut]func(*sqlEditor){
 	{control, 0, "g"}:                  (*sqlEditor).openGoToLine,
 	{0, gfx.KeyF3, ""}:                 func(e *sqlEditor) { e.step(true) },
 	{shift, gfx.KeyF3, ""}:             func(e *sqlEditor) { e.step(false) },
+	{0, gfx.KeyF5, ""}:                 func(e *sqlEditor) { e.tab.refreshResults() },
 	{alt, 0, "/"}:                      (*sqlEditor).startCompletion,
 	{control, gfx.KeySpace, ""}:        (*sqlEditor).startCompletion,
 	{0, gfx.KeyEscape, ""}:             (*sqlEditor).escape,
@@ -72,7 +73,7 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	pressed := shortcut{modifiers: event.Modifiers, key: event.Key}
 	switch event.Key {
-	case gfx.KeyTab, gfx.KeyEnter, gfx.KeySpace, gfx.KeyEscape, gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyF3:
+	case gfx.KeyTab, gfx.KeyEnter, gfx.KeySpace, gfx.KeyEscape, gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyF3, gfx.KeyF5:
 	default:
 		pressed.key, pressed.letter = 0, strings.ToLower(event.Text)
 	}

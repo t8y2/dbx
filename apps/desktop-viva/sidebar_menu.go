@@ -34,7 +34,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		data := n.kind == objectNode && n.of.opensData()
 		switch {
 		case n.kind == connectionNode && s.connected(n):
-			item("Close Connection", lucide.Unplug, func() { s.contents.disconnect(n); s.stale = true })
+			if menu.Item("Close Connection").Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
+				ui.After(func() { s.contents.disconnect(n); s.stale = true })
+			}
 		case n.kind == connectionNode:
 			item("Open Connection", lucide.Database, func() { s.contents.open(n, nil); s.stale = true })
 		case data:
@@ -47,7 +49,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
 		}
 		if n.kind == connectionNode {
-			item("Edit Connection", lucide.Pencil, func() { s.workspace.editConnection(n.at.ConnectionID) })
+			if menu.Item("Edit Connection").Icon(lucide.Pencil).Keys(ui.Primary, "e").Clicked() {
+				ui.After(func() { s.workspace.editConnection(n.at.ConnectionID) })
+			}
 		}
 		if n.kind != connectionNode || n.loaded {
 			if menu.Item("Refresh").Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
@@ -59,7 +63,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			menu.Sub("Structure tools", func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)
-				if tools.Item("View DDL").Icon(lucide.FileCode).Clicked() {
+				if tools.Item("View DDL").Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
 			}).Icon(lucide.ListTree)
@@ -76,6 +80,15 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				}
 			}
 		}).Icon(lucide.Copy)
+		if n.kind == databaseNode || n.kind == schemaNode {
+			menu.Sub("Data tools", func(tools *ui.MenuItems) {
+				tools.RowHeight(24)
+				tools.FontSize(13)
+				if tools.Item("Search Database").Icon(lucide.Search).Clicked() {
+					ui.After(func() { s.workspace.openSearch(n.at) })
+				}
+			}).Icon(lucide.ArrowLeftRight)
+		}
 		if n.droppable() || n.kind == connectionNode {
 			menu.Separator()
 			menu.Sub("Dangerous operations", func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).

@@ -135,7 +135,7 @@ func (t *tablePage) changesStructure() bool {
 // openStructure shows the tab that changes the table, and opens it when there is none.
 func (t *tablePage) openStructure() {
 	w := t.tab.workspace
-	for _, tab := range w.tabs {
+	for _, tab := range w.queryTabs() {
 		if tab.table != nil && tab.table.structure != nil && tab.table.object == t.object {
 			w.activate(tab)
 			return
@@ -296,7 +296,7 @@ func (s *tableStructure) run(statements []string, done func(applied bool)) {
 
 // tableChanged has what is known of a table read again when it is next needed.
 func (w *workspace) tableChanged(object objectRequest) {
-	for _, tab := range w.tabs {
+	for _, tab := range w.queryTabs() {
 		if tab.table != nil && tab.table.object == object {
 			tab.table.stale = true
 			tab.table.drawer.forget()

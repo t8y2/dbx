@@ -127,6 +127,12 @@ type pickerLook struct {
 	search, empty string
 }
 
+func (p *picker) toggle() {
+	p.open = !p.open
+	p.failure, p.stale = "", true
+	p.query.SetText("")
+}
+
 // declare shows the button and its list, and reports the name that was chosen.
 func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 	color, weight := mutedInk, gfx.WeightRegular
@@ -136,7 +142,7 @@ func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 	if p.open {
 		color = ink
 	}
-	button := ui.ButtonBase(look.label).Height(24).PadX(6).Gap(6).Radius(8).Items(ui.Center).Shrink(0).
+	button := ui.ButtonBase(look.label).Height(24).PadX(6).Gap(6).Radius(8).Items(ui.Center).Shrink(1).MinWidth(26).Clip().
 		Hover(ui.Look{}.Background(muted))
 	if p.open {
 		button = button.Background(muted)
@@ -147,13 +153,11 @@ func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 		} else if look.icon != nil {
 			ui.Icon(*look.icon).Size(14, 14).Color(look.tint)
 		}
-		ui.Text(look.label).FontSize(12).Weight(weight).Color(color)
+		ui.Text(look.label).FontSize(12).Weight(weight).Color(color).Ellipsis().MinWidth(0)
 		ui.Icon(lucide.ChevronDown).Size(14, 14).Color(faded(color, 0.6))
 	})
 	if button.Clicked() {
-		p.open = !p.open
-		p.failure, p.stale = "", true
-		p.query.SetText("")
+		p.toggle()
 	}
 	chosen := -1
 	spec := ui.PopoverSpec{Width: look.width, Align: ui.End, Offset: 4, Padding: 6, Instant: true, Radius: 6}

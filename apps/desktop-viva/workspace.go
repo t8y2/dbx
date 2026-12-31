@@ -20,6 +20,7 @@ type connection struct {
 	Color        string `json:"color"`
 
 	DriverProfile string `json:"driver_profile"`
+	DriverLabel   string `json:"driver_label"`
 }
 
 // workspace is the window: the connections beside the open tabs. Each area keeps its
@@ -34,23 +35,36 @@ type workspace struct {
 	metadata   metadata
 	conditions conditionHistory
 	sidebar    sidebar
-	tabs       []*queryTab
-	active     int
+	tabs       []tabPage // of all groups
+	groups     []*editorGroup
+	focused    *editorGroup // the one in use; see group
+	nextGroup  int
+	stacked    bool // the groups are below each other
+	pressing   bool // the pointer was down in the last paint
 	nextTab    int
-	recent     []*queryTab // in the order they were last shown
+	recent     []tabPage // in the order they were last shown
+	visits     tabVisits
 	closed     []closedTab
-	closing    []*queryTab // asked to close, waiting for an answer
+	closing    []tabPage // asked to close, waiting for an answer
+	quit       quitting
 	trace      *trace
 
-	look     appearance
-	watching bool // the system's look
-	panes    panes
-	tabStrip tabStrip
-	dialog   connectionDialog
-	dock     dock
-	library  sqlLibrary
-	settings settingsPage
-	toaster  ui.Toaster
+	look         appearance
+	watching     bool // the system's look
+	panes        panes
+	tabDrag      tabDrag
+	renaming     tabRename
+	switcher     tabSwitcher
+	quick        quickOpen
+	recents      recents
+	groupEditor  tabGroupEditor
+	suffixEditor suffixEditor
+	dialog       connectionDialog
+	dock         dock
+	library      sqlLibrary
+	settings     settingsPage
+	sessionFile  *sessionFile
+	toaster      ui.Toaster
 }
 
 func (w *workspace) connection(id string) *connection {
@@ -62,12 +76,24 @@ func (w *workspace) connection(id string) *connection {
 	return nil
 }
 
-// tab is the active tab, or nil when none is open.
+// page is the active tab, or nil when none is open.
+func (w *workspace) page() tabPage { return w.group().active }
+
+// tab is the active tab when it has an editor or the rows of a table, and else nil.
 func (w *workspace) tab() *queryTab {
-	if w.active < 0 || w.active >= len(w.tabs) {
-		return nil
+	tab, _ := w.page().(*queryTab)
+	return tab
+}
+
+// queryTabs are the tabs with an editor or the rows of a table.
+func (w *workspace) queryTabs() []*queryTab {
+	var tabs []*queryTab
+	for _, page := range w.tabs {
+		if tab, ok := page.(*queryTab); ok {
+			tabs = append(tabs, tab)
+		}
 	}
-	return w.tabs[w.active]
+	return tabs
 }
 
 func (w *workspace) newTab(title string, at target, sql string) *queryTab {
@@ -89,10 +115,10 @@ func (w *workspace) openQuery(title string, at target, sql string) *queryTab {
 // forgetConnection drops a deleted connection and closes its tabs.
 func (w *workspace) forgetConnection(id string) {
 	w.connections = slices.DeleteFunc(w.connections, func(c connection) bool { return c.ID == id })
-	w.closed = slices.DeleteFunc(w.closed, func(tab closedTab) bool { return tab.at.ConnectionID == id })
-	var tabs []*queryTab
+	w.closed = slices.DeleteFunc(w.closed, func(tab closedTab) bool { return tab.ConnectionID == id })
+	var tabs []tabPage
 	for _, tab := range w.tabs {
-		if tab.at.ConnectionID == id {
+		if tab.place().ConnectionID == id {
 			tabs = append(tabs, tab)
 		}
 	}
@@ -109,6 +135,7 @@ func (w *workspace) report(err error) {
 
 func (w *workspace) view() {
 	w.background.apply()
+	w.refreshRestored()
 	w.followSystemLook()
 	w.declareShortcuts()
 	ui.Column().Fill().Background(paper).Children(func() {
@@ -121,6 +148,12 @@ func (w *workspace) view() {
 			w.declareDock(w.declareContent)
 		})
 	})
+	w.declareTabGhost()
+	w.recents.declare(w)
+	w.quick.declare(w)
+	w.switcher.declare(w)
+	w.groupEditor.declare(w)
+	w.suffixEditor.declare(w)
 	w.declareConnectionDialog()
 	w.declareCloseQuestion()
 	w.library.saving.declare(w)
@@ -128,46 +161,38 @@ func (w *workspace) view() {
 	w.declareSettingsQuestion()
 	ui.Toasts(&w.toaster)
 	w.keepSplitters()
+	w.keepSession()
 	w.trace.record(w)
 }
 
-// declareContent is the page beside the sidebar: the tab bar and the active tab, over
-// its results once it has any.
+// declareContent is the page beside the sidebar: the groups of tabs, over the results of
+// the query in use once it has any.
 func (w *workspace) declareContent() {
-	tab := w.tab()
-	if w.settings.open && (w.settings.front || tab == nil) {
+	page := w.page()
+	if w.settings.open && (w.settings.front || page == nil) {
 		w.settings.front = true
-		w.declareTabBar()
-		if w.settings.front {
-			w.declareSettings()
-		}
+		w.declareSettingsPage()
 		return
 	}
-	if tab == nil {
+	if page == nil {
 		w.declareWelcome()
 		return
 	}
-	if tab.table != nil {
-		w.declareTable()
-		return
-	}
-	page := ui.Column().FillWidth()
-	if tab.output {
-		page.Height(w.panes.result.Pos).Shrink(0)
+	w.followPointer(w.outputTab())
+	tab := w.outputTab()
+	output := tab != nil
+	box := ui.Column().FillWidth()
+	if output {
+		box.Height(w.panes.result.Pos).Shrink(0)
 	} else {
-		page.Basis(0).Grow(1)
+		box.Basis(0).Grow(1)
 	}
-	page.Children(func() {
-		w.declareTabBar()
-		if tab := w.tab(); tab != nil {
-			ui.KeyInt(tab.id)
-			ui.Column().FillWidth().Basis(0).Grow(1).Children(func() { tab.editor.declare(tab) })
-		}
-	})
-	if tab.output {
+	box.Children(func() { w.declareGroups(slices.Clone(w.groups)) })
+	if output {
 		w.panes.declareResultSplitter()
 		ui.KeyInt(tab.id)
-		ui.Column().FillWidth().Basis(0).Grow(1).Children(func() { tab.results.declare(tab) })
+		ui.Column().FillWidth().Basis(0).Grow(1).Draw(func(d *ui.DrawContext) { w.panes.results = d.Rect }).
+			Children(func() { tab.results.declare(tab) })
 	}
 }
 

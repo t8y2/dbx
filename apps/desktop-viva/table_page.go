@@ -17,11 +17,13 @@ type tablePage struct {
 	tab    *queryTab
 	object objectRequest
 	info   *tableInfo // nil until it was read
-	stale  bool       // the table was changed since
-	where  conditionField
-	order  conditionField
-	filter filterBuilder
-	sort   sortBuilder
+	// waiting is set until the user asks for what the tab shows, after a restart.
+	waiting bool
+	stale   bool // the table was changed since
+	where   conditionField
+	order   conditionField
+	filter  filterBuilder
+	sort    sortBuilder
 	// query is what the rows on screen were read with.
 	query  tableQuery
 	shown  *tableInfo // what the result area was told of the table
@@ -33,10 +35,11 @@ type tablePage struct {
 	structure *tableStructure
 }
 
-// openTable opens a tab on the rows of a table and shows it.
-func (w *workspace) openTable(object objectRequest) *queryTab {
+// openTable opens a tab on the rows of a table that where finds, and shows it.
+func (w *workspace) openTable(object objectRequest, where string) *queryTab {
 	tab := w.newTab(object.Name, object.target, "")
 	tab.showTable(object)
+	tab.table.where.set(where)
 	w.insertTab(len(w.tabs), tab)
 	tab.table.open()
 	return tab
@@ -54,20 +57,9 @@ func (tab *queryTab) showTable(object objectRequest) {
 	tab.results.init(tab) // tables have a page size of their own
 }
 
-// showTableAs makes tab one of the table and the conditions another tab was on, if any.
-func (tab *queryTab) showTableAs(other *tablePage) {
-	if other != nil {
-		tab.showTable(other.object)
-		tab.table.where.set(other.where.text())
-		tab.table.order.set(other.order.text())
-		if other.structure != nil {
-			tab.table.changeStructure()
-		}
-	}
-}
-
 // open reads what the tab shows: the table and its first page, or its structure.
 func (t *tablePage) open() {
+	t.waiting = false
 	if t.structure != nil {
 		t.structure.load()
 		return
@@ -240,25 +232,18 @@ func (t *tablePage) sorts(by *columnSort) bool {
 	return false
 }
 
-// declareTable is the page beside the sidebar for a table: the tab bar and the rows.
-func (w *workspace) declareTable() {
-	ui.Column().Fill().Children(func() {
-		w.declareTabBar()
-		tab := w.tab()
-		if tab == nil || tab.table == nil {
-			ui.Canvas().RequestFrame() // the tab bar went to another kind of tab
-			return
-		}
-		ui.KeyInt(tab.id)
-		if tab.table.structure != nil {
-			tab.table.structure.declare()
-			return
-		}
+func (t *tablePage) declare() {
+	switch {
+	case t.waiting:
+		t.declareReload()
+	case t.structure != nil:
+		t.structure.declare()
+	default:
 		ui.Column().FillWidth().Basis(0).Grow(1).PadBottom(3).Children(func() {
-			tab.table.declareHeading()
-			tab.results.declare(tab)
+			t.declareHeading()
+			t.tab.results.declare(t.tab)
 		})
-	})
+	}
 }
 
 // declareHeading is the first bar: where the table is, and what can be shown of it.

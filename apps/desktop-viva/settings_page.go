@@ -139,7 +139,9 @@ func (w *workspace) declareSettingsTab() {
 	id := ui.ID()
 	pill := ui.Row().Height(tabBarHeight).Shrink(0).PadX(8.5).Gap(4).Items(ui.Center).
 		HitWith(id, "Settings", gfx.HitOptions{Role: gfx.RoleTab, Selected: p.front})
-	pill.Draw(func(d *ui.DrawContext) { drawTab(d, p.front, false, tabLineActive) })
+	pill.Draw(func(d *ui.DrawContext) {
+		tabLook{shown: p.front, bottom: w.panes.layout.TabsAtBottom, color: tabLineActive}.draw(d)
+	})
 	closing := false
 	pill.Children(func() {
 		ui.Icon(lucide.Settings).Size(14, 14).Color(settingsIconColor)

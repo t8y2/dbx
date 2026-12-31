@@ -125,7 +125,7 @@ func (w *workspace) openSaved(file savedFile, here bool) *queryTab {
 			at.Database = c.Database
 		}
 	}
-	for _, tab := range w.tabs {
+	for _, tab := range w.queryTabs() {
 		if tab.savedID == file.ID {
 			tab.at = at
 			w.activate(tab)
@@ -168,7 +168,7 @@ func (w *workspace) renameSaved(id, name string) {
 			w.toaster.Show("Failed to rename SQL: "+err.Error(), "", ui.ToastError)
 			return
 		}
-		for _, tab := range w.tabs {
+		for _, tab := range w.queryTabs() {
 			if file := tab.savedQuery(); file != nil {
 				tab.title = file.Name
 			}
@@ -200,7 +200,7 @@ func (w *workspace) deleteSaved(files, folders []string, then func()) {
 		return nil
 	}, func(err error) {
 		w.report(err)
-		for _, tab := range slices.Clone(w.tabs) {
+		for _, tab := range w.queryTabs() {
 			if slices.Contains(gone, tab.savedID) && w.library.file(tab.savedID) == nil {
 				w.removeTab(tab)
 			}

@@ -5,8 +5,8 @@ import (
 )
 
 func TestRestoreTarget(t *testing.T) {
-	w := &workspace{active: -1, connections: []connection{{ID: "a", Name: "one", Database: "main"}, {ID: "b", Name: "two"}, {ID: "c", Name: "two"}}}
-	w.tabs = []*queryTab{newQueryTab(w, 1, "", target{ConnectionID: "b", Database: "shop", Schema: "sales"})}
+	w := &workspace{connections: []connection{{ID: "a", Name: "one", Database: "main"}, {ID: "b", Name: "two"}, {ID: "c", Name: "two"}}}
+	w.tabs = []tabPage{newQueryTab(w, 1, "", target{ConnectionID: "b", Database: "shop", Schema: "sales"})}
 	for _, test := range []struct {
 		name  string
 		entry historyEntry
@@ -21,7 +21,10 @@ func TestRestoreTarget(t *testing.T) {
 		{"the schema it ran in", historyEntry{ConnectionID: "b", Database: "shop", Details: `{"schema":"hr"}`}, 0, target{ConnectionID: "b", Database: "shop", Schema: "hr"}, false},
 		{"the first connection", historyEntry{}, -1, target{ConnectionID: "a", Database: "main"}, false},
 	} {
-		w.active = test.tab
+		w.group().active = nil
+		if test.tab >= 0 {
+			w.group().active = w.tabs[test.tab]
+		}
 		got, ok := w.restoreTarget(&test.entry)
 		if ok == test.fails || ok && got != test.want {
 			t.Errorf("%s: %+v, %v", test.name, got, ok)

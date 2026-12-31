@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -25,63 +26,83 @@ var _ = themed(func(pick shades) {
 var (
 	queryIconColor = gfx.RGB(81, 162, 255)
 	tableIconColor = gfx.RGB(0, 201, 80)
+	busyIconColor  = gfx.RGB(21, 93, 252)
 )
 
-// tabStrip is what the tab bar keeps between paints.
+// tabStrip is what the tab bar of a group keeps between paints.
 type tabStrip struct {
-	view      gfx.Rect  // the part of the strip that is seen
-	reveal    *queryTab // scrolled into view when it is next laid out
-	overflows bool
-	grab      float32 // where on the scrollbar's thumb a drag holds it
-	scrolling bool
-
-	drag      ui.DragState
-	dropAfter bool
+	pinned, regular tabScroller
+	reveal          tabPage         // scrolled into view when it is next laid out
+	folded          map[string]bool // the tab groups whose tabs are not shown, by ID
 
 	organizing, listing bool
 	query               string
-
-	renaming  *queryTab
-	name      ui.Field
-	nameTaken bool // the name field has had the keyboard
 }
 
-func (tab *queryTab) icon() (gfx.Icon, gfx.Color) {
-	switch {
-	case tab.table == nil:
-		return lucide.FileCode, queryIconColor
-	case tab.table.structure != nil:
-		return lucide.PencilRuler, queryIconColor
-	}
-	return lucide.Table, tableIconColor
+// tabScroller is a row of tabs that is moved sideways when it is longer than its room.
+type tabScroller struct {
+	view      gfx.Rect // the part that is seen
+	overflows bool
+	grab      float32 // where on the scrollbar's thumb a drag holds it
+	scrolling bool
 }
 
-// declareTabBar is the row of open tabs above the active one.
-func (w *workspace) declareTabBar() {
-	strip := &w.tabStrip
-	ui.Row().FillWidth().Height(tabBarHeight).Shrink(0).Items(ui.Center).Background(bar).Children(func() {
-		organize := barButton(lucide.ListFilter, "Position, grouping, sorting").MarginX(4)
+// tabDrag is the tab on its way to another place, which can be in another group.
+type tabDrag struct {
+	state ui.DragState
+	after bool // it goes behind the tab under the pointer
+}
+
+// tabRename is the name being typed over a tab.
+type tabRename struct {
+	tab   tabPage
+	name  ui.Field
+	taken bool // the field has had the keyboard
+}
+
+// declareTabBar is the rows of tabs above or below the page of a group.
+func (w *workspace) declareTabBar(group *editorGroup) {
+	strip, rows := &group.strip, w.tabRows(group)
+	ui.Row().FillWidth().Height(tabBarHeight * float32(len(rows))).Shrink(0).Background(bar).Children(func() {
+		organize := barButton(lucide.ListFilter, "Position, grouping, sorting").MarginSides(4, 4, 0, 4)
 		if organize.Clicked() {
 			strip.organizing = !strip.organizing
 		}
 		ui.Menu(organize, &strip.organizing, w.tabOrderMenu)
-		ui.Row().Basis(0).Grow(1).FillHeight().Children(w.declareTabs)
-		if barButton(lucide.FilePlus2, "New Query").Clicked() {
-			w.newQuery()
-		}
-		// Its place is kept while everything fits, so the strip does not change width
-		// with what it is measured by.
-		if !strip.overflows {
-			ui.Slot().Size(28, 28)
-			return
-		}
-		list := barButton(lucide.ChevronDown, "Open tabs")
-		if list.Clicked() {
-			strip.listing, strip.query = !strip.listing, ""
-		}
-		ui.Popover(list, &strip.listing, ui.PopoverSpec{Align: ui.End, Width: 247, Padding: 4}, func() {
-			ui.Column().FillWidth().Children(w.declareTabList)
+		ui.Column().Basis(0).Grow(1).MinWidth(0).Children(func() {
+			for i, row := range rows {
+				ui.KeyInt(i)
+				ui.Row().FillWidth().Height(tabBarHeight).Items(ui.Center).Children(func() {
+					ui.Row().Basis(0).Grow(1).MinWidth(0).FillHeight().Children(func() { w.declareTabs(group, row) })
+					if i == 0 {
+						w.declareTabActions(group)
+					}
+				})
+			}
 		})
+	})
+}
+
+// declareTabActions is the end of the first row: a new query, and the list of the tabs
+// that do not fit.
+func (w *workspace) declareTabActions(group *editorGroup) {
+	strip := &group.strip
+	if barButton(lucide.FilePlus2, "New Query").Clicked() {
+		w.focusGroup(group)
+		w.newQuery()
+	}
+	// Its place is kept while everything fits, so the strip does not change width with what
+	// it is measured by.
+	if !strip.pinned.overflows && !strip.regular.overflows {
+		ui.Slot().Size(28, 28).Shrink(0)
+		return
+	}
+	list := barButton(lucide.ChevronDown, "Open tabs")
+	if list.Clicked() {
+		strip.listing, strip.query = !strip.listing, ""
+	}
+	ui.Popover(list, &strip.listing, ui.PopoverSpec{Align: ui.End, Width: 247, Padding: 4}, func() {
+		ui.Column().FillWidth().Children(func() { w.declareTabList(group) })
 	})
 }
 
@@ -96,83 +117,103 @@ func barButton(icon gfx.Icon, label string) ui.Box {
 	return button.Children(func() { ui.Icon(icon).Size(16, 16).Color(tint) })
 }
 
-func (w *workspace) declareTabs() {
-	strip := &w.tabStrip
+func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
+	scroller := &group.strip.regular
+	if row.pinned {
+		scroller = &group.strip.pinned
+	}
 	var act func()
 	area := ui.Scroll().Basis(0).Grow(1).FillHeight().WheelSideways()
-	area.Draw(func(d *ui.DrawContext) { strip.view = d.Rect }).Children(func() {
+	area.Draw(func(d *ui.DrawContext) { scroller.view = d.Rect }).Children(func() {
 		ui.Row().Height(tabBarHeight).Children(func() {
-			for _, tab := range w.shownTabs() {
-				ui.KeyInt(tab.id)
-				if do := w.declareTab(tab, area.ScrollState()); do != nil {
-					act = do
+			for _, entry := range row.entries {
+				switch {
+				case group.strip.hidden(entry):
+				case entry.tab == nil:
+					ui.Key(entry.group.id)
+					w.declareTabGroup(group, entry.group)
+				default:
+					ui.KeyInt(entry.tab.head().id)
+					if do := w.declareTab(group, entry, scroller, area.ScrollState()); do != nil {
+						act = do
+					}
 				}
 			}
-			if w.settings.open {
+			if w.settings.open && !row.pinned && group == w.group() {
 				w.declareSettingsTab()
 			}
 		})
 	})
-	w.declareTabScrollbar(area.ScrollState())
-	w.declareTabGhost()
+	scroller.declareBar(area.ScrollState())
 	if act != nil {
 		act()
 	}
 }
 
 // declareTab shows one tab and returns what the user asked of it.
-func (w *workspace) declareTab(tab *queryTab, scroll *ui.ScrollState) (act func()) {
-	strip := &w.tabStrip
-	shown, color := tab == w.tab() && !w.settings.front, tabColor(w.connection(tab.at.ConnectionID), tab.at.ConnectionID)
-	chosen := w.connection(tab.at.ConnectionID) != nil && w.connection(tab.at.ConnectionID).Color != ""
-	tab.hit = ui.ID()
+func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tabScroller, scroll *ui.ScrollState) (act func()) {
+	tab, drag := entry.tab, &w.tabDrag
+	connection, hit := w.connection(tab.place().ConnectionID), ui.ID()
+	shown := tab == group.active && !w.settings.front
+	look := tabLook{shown: shown, bottom: w.panes.layout.TabsAtBottom, color: tabColor(connection, tab.place().ConnectionID)}
+	look.chosen = connection != nil && connection.Color != ""
+	if entry.group != nil {
+		look.grouped, look.color = true, entry.group.color
+	}
+	tab.head().hit = hit
 	pill := ui.Row().Height(tabBarHeight).Shrink(0).PadX(8.5).Gap(4).Items(ui.Center).
-		HitWith(tab.hit, tab.fullTitle(), gfx.HitOptions{Role: gfx.RoleTab, Selected: shown})
+		HitWith(hit, fullTitle(tab), gfx.HitOptions{Role: gfx.RoleTab, Selected: shown})
 	if limit := w.panes.layout.TabMaxWidth; limit > 0 {
 		pill.MaxWidth(limit)
 	}
 	if w.panes.layout.TabSort == manualOrder {
-		pill.DragSource(&strip.drag).DropTarget(&strip.drag, nil, w.dropTab)
+		pill.DragSource(&drag.state).DropTarget(&drag.state, nil, w.dropTab)
 	}
-	dragged, over := strip.drag.Source() == tab.hit && strip.drag.Dragging(), strip.drag.Target() == tab.hit
+	dragged, over := drag.state.Source() == hit && drag.state.Dragging(), drag.state.Target() == hit
 	if dragged {
 		pill.Opacity(0.4)
 	}
 	pill.Draw(func(d *ui.DrawContext) {
-		if strip.reveal == tab {
-			strip.reveal = nil
-			revealAcross(d.Canvas, scroll, strip.view, d.Rect)
+		if group.strip.reveal == tab {
+			group.strip.reveal = nil
+			revealAcross(d.Canvas, scroll, scroller.view, d.Rect)
 		}
-		drawTab(d, shown, chosen, color)
+		look.draw(d)
 		if over && !dragged {
-			strip.dropAfter = strip.drag.At().X >= d.Rect.X+d.Rect.Width/2
+			drag.after = drag.state.At().X >= d.Rect.X+d.Rect.Width/2
 			edge := gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 3, Height: d.Rect.Height}
-			if strip.dropAfter {
+			if drag.after {
 				edge.X += d.Rect.Width - 3
 			}
 			d.Canvas.Fill(edge, ring)
 		}
 	})
 	pill.Children(func() {
-		icon, tint := tab.icon()
-		ui.Icon(icon).Size(14, 14).Color(tint)
-		if strip.renaming == tab {
+		w.declareTabIcon(tab)
+		if w.renaming.tab == tab {
 			w.declareTabName()
 		} else {
 			declareTabTitle(tab, 12)
 		}
+		if tab.head().pinned {
+			unpin := tabButton("Unpin Tab").Tooltip("Unpin Tab")
+			unpin.Children(func() { declarePin(12, primaryInk) })
+			if unpin.Clicked() {
+				act = func() { w.pinTab(tab, false) }
+			}
+		}
 		if !shown {
 			ui.Slot().Size(16, 16).Shrink(0)
 		} else if closeButton("Close Tab", ink).Clicked() {
-			act = func() { w.closeTabs([]*queryTab{tab}) }
+			act = func() { w.closeTabs([]tabPage{tab}) }
 		}
 	})
-	if strip.renaming != tab && !strip.drag.Dragging() {
+	if w.renaming.tab != tab && !drag.state.Dragging() {
 		w.describeTab(tab, pill)
 	}
 	ui.ContextMenu(pill, func(menu *ui.MenuItems) { w.tabMenu(menu, tab) })
-	if event, ok := ui.Canvas().PointerOn(tab.hit); ok && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonMiddle {
-		return func() { w.closeTabs([]*queryTab{tab}) }
+	if event, ok := ui.Canvas().PointerOn(hit); ok && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonMiddle {
+		return func() { w.closeTabs([]tabPage{tab}) }
 	}
 	if act == nil && pill.Clicked() {
 		rename := pill.DoubleClicked()
@@ -186,37 +227,85 @@ func (w *workspace) declareTab(tab *queryTab, scroll *ui.ScrollState) (act func(
 	return act
 }
 
-func drawTab(d *ui.DrawContext, shown, chosen bool, color gfx.Color) {
+// declareTabIcon is the kind of a tab, or that it waits for the database.
+func (w *workspace) declareTabIcon(tab tabPage) {
+	if query, ok := tab.(*queryTab); ok && query.busy && query.table == nil {
+		ui.Spinner().Size(14, 14).Color(busyIconColor)
+		return
+	}
+	icon, tint := tab.icon()
+	ui.Icon(icon).Size(14, 14).Color(tint)
+}
+
+// pinFace is the inside of the pin, which only filled in stands for a pinned tab.
+var pinFace = func() gfx.Icon { icon := lucide.Pin; icon.Stroke = 0; return icon }()
+
+func declarePin(size float32, tint gfx.Color) {
+	ui.Stack().Size(size, size).Shrink(0).Children(func() {
+		ui.Icon(pinFace).Size(size, size).Color(tint)
+		ui.Icon(lucide.Pin).Size(size, size).Color(tint)
+	})
+}
+
+// tabLook is what the outside of a tab shows.
+type tabLook struct {
+	shown   bool
+	bottom  bool // it hangs under the page
+	grouped bool // color is that of its tab group, and else of its connection
+	chosen  bool // the user gave the connection its color
+	color   gfx.Color
+}
+
+func (t tabLook) draw(d *ui.DrawContext) {
 	r, c := d.Rect, d.Canvas
 	hovered := d.State.Hovered
-	bottom := gfx.Rect{X: r.X, Y: r.Y + r.Height - 1, Width: r.Width, Height: 1}
 	switch {
-	case shown:
-		c.Fill(r, d.Fade(color.WithAlpha(0.24)))
-		c.Fill(gfx.Rect{X: r.X + 1, Y: bottom.Y - 2, Width: r.Width - 2, Height: 2}, d.Fade(ink.WithAlpha(0.72)))
-		c.Fill(bottom, d.Fade(tabLineActive))
-		return
-	case chosen && hovered:
-		c.Fill(r, d.Fade(color.WithAlpha(0.14)))
-	case chosen:
-		c.Fill(r, d.Fade(color.WithAlpha(0.07)))
+	case t.shown && t.grouped:
+		c.Fill(r, d.Fade(paper))
+		c.FillGradient(r, 0, 180, []gfx.GradientStop{gfx.Stop(0, d.Fade(t.color.WithAlpha(0))), gfx.Stop(1, d.Fade(t.color.WithAlpha(0.12)))})
+	case t.shown:
+		c.Fill(r, d.Fade(t.color.WithAlpha(0.24)))
+	case t.chosen && !t.grouped && hovered:
+		c.Fill(r, d.Fade(t.color.WithAlpha(0.14)))
+	case t.chosen && !t.grouped:
+		c.Fill(r, d.Fade(t.color.WithAlpha(0.07)))
 	case hovered:
 		c.Fill(r, d.Fade(ink.WithAlpha(0.08)))
 	}
 	line := tabLine
-	if hovered {
+	if t.shown {
+		line = tabLineActive
+	} else if hovered {
 		line = tabLineHover
 	}
 	line = d.Fade(line)
+	bottom := gfx.Rect{X: r.X, Y: r.Y + r.Height - 1, Width: r.Width, Height: 1}
 	c.Fill(bottom, line)
-	c.Fill(gfx.Rect{X: r.X, Y: r.Y, Width: 1, Height: r.Height}, line)
-	c.Fill(gfx.Rect{X: r.X + r.Width - 1, Y: r.Y, Width: 1, Height: r.Height}, line)
+	if !t.shown || t.grouped || t.bottom {
+		c.Fill(gfx.Rect{X: r.X, Y: r.Y, Width: 1, Height: r.Height}, line)
+		c.Fill(gfx.Rect{X: r.X + r.Width - 1, Y: r.Y, Width: 1, Height: r.Height}, line)
+	}
+	if t.bottom {
+		c.Fill(gfx.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: 1}, line)
+	}
+	switch {
+	case t.grouped && t.shown:
+		c.Rounded(gfx.Rect{X: r.X, Y: r.Y + r.Height - 2.5, Width: r.Width, Height: 2.5}, 1.25, d.Fade(t.color))
+	case t.grouped:
+		under := gfx.Rect{X: r.X, Y: r.Y + r.Height - 1.5, Width: r.Width, Height: 2}
+		if t.bottom {
+			under.Y = r.Y - 0.5
+		}
+		c.Fill(under, d.Fade(t.color.WithAlpha(0.3)))
+	case t.shown:
+		c.Fill(gfx.Rect{X: r.X + 1, Y: bottom.Y - 2, Width: r.Width - 2, Height: 2}, d.Fade(ink.WithAlpha(0.72)))
+	}
 }
 
 // declareTabTitle is a tab's name with its number and, for SQL that was changed, the
-// star and the slant. So does a table whose changes were not applied.
-func declareTabTitle(tab *queryTab, size float32) {
-	changed := tab.sqlChanged() || tab.table != nil && tab.table.structure != nil && tab.table.structure.changed()
+// star and the slant.
+func declareTabTitle(tab tabPage, size float32) {
+	changed := tab.changed()
 	text := func(value string) ui.Box {
 		title := ui.Text(value).FontSize(size).Color(ink).MarginBottom(2)
 		if changed {
@@ -231,39 +320,24 @@ func declareTabTitle(tab *queryTab, size float32) {
 		ui.Text("*").FontSize(13).Bold().Color(ink).Width(8).TextCenter().Shrink(0).MarginTop(4).MarginRight(-2)
 	}
 	text(tab.baseTitle()).Ellipsis()
-	if suffix := tab.suffix(); suffix != "" {
+	if suffix := tabSuffix(tab); suffix != "" {
 		text(suffix).Shrink(0).MarginLeft(1)
 	}
 }
 
 func closeButton(label string, tint gfx.Color) ui.Box {
-	return ui.ButtonBase(label).Size(16, 16).Shrink(0).Radius(6).Hover(ui.Look{}.Background(mutedInk.WithAlpha(0.2))).
-		Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(tint) })
+	return tabButton(label).Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(tint) })
+}
+
+// tabButton is a button on a tab.
+func tabButton(label string) ui.Box {
+	return ui.ButtonBase(label).Size(16, 16).Shrink(0).Items(ui.Center).Justify(ui.Center).Radius(6).
+		Hover(ui.Look{}.Background(mutedInk.WithAlpha(0.2)))
 }
 
 // describeTab is the card under a tab the pointer rests on.
-func (w *workspace) describeTab(tab *queryTab, pill ui.Box) {
-	name := tab.at.ConnectionID
-	if connection := w.connection(name); connection != nil {
-		name = connection.Name
-	}
-	var lines [][2]string
-	line := func(label, value string) {
-		if value != "" {
-			lines = append(lines, [2]string{label, value})
-		}
-	}
-	if tab.table == nil {
-		line("Title:", tab.title)
-	}
-	line("Connection:", name)
-	line("Database:", tab.at.Database)
-	if tab.at.Schema != tab.at.Database {
-		line("Schema:", tab.at.Schema)
-	}
-	if tab.table != nil {
-		line("Table:", tab.table.object.Name)
-	}
+func (w *workspace) describeTab(tab tabPage, pill ui.Box) {
+	lines := slices.DeleteFunc(tab.facts(), func(line [2]string) bool { return line[1] == "" })
 	card := &hovercard.Card{
 		Anchor: pill, Offset: 10,
 		Body: func() {
@@ -277,7 +351,7 @@ func (w *workspace) describeTab(tab *queryTab, pill ui.Box) {
 			})
 		},
 	}
-	hovercard.View(tab.fullTitle(), card.Width(204).Delays(300*time.Millisecond, 0))
+	hovercard.View(fullTitle(tab), card.Width(204).Delays(300*time.Millisecond, 0))
 }
 
 // revealAcross scrolls a strip as little as shows all of r.
@@ -293,15 +367,14 @@ func revealAcross(canvas *gfx.Canvas, scroll *ui.ScrollState, view, r gfx.Rect) 
 	canvas.RequestFrame()
 }
 
-// declareTabScrollbar is the thin bar over a strip that is longer than its room, while
-// the pointer is on the strip.
-func (w *workspace) declareTabScrollbar(scroll *ui.ScrollState) {
-	strip := &w.tabStrip
-	if overflows := scroll.MaxX() > 0.5; overflows != strip.overflows {
-		strip.overflows = overflows
+// declareBar is the thin scrollbar over a strip that is longer than its room, while
+// the pointer is on the t.
+func (t *tabScroller) declareBar(scroll *ui.ScrollState) {
+	if overflows := scroll.MaxX() > 0.5; overflows != t.overflows {
+		t.overflows = overflows
 		ui.Canvas().RequestFrame()
 	}
-	if !strip.overflows || !strip.scrolling && !ui.CurrentPage().PointerOver(strip.view) {
+	if !t.overflows || !t.scrolling && !ui.CurrentPage().PointerOver(t.view) {
 		return
 	}
 	id := ui.ID()
@@ -314,20 +387,20 @@ func (w *workspace) declareTabScrollbar(scroll *ui.ScrollState) {
 		if event, ok := d.Canvas.PointerOn(id); ok {
 			switch event.Kind {
 			case gfx.PointerDown:
-				strip.scrolling, strip.grab = true, thumb.Width/2
+				t.scrolling, t.grab = true, thumb.Width/2
 				if event.X >= thumb.X && event.X < thumb.X+thumb.Width {
-					strip.grab = event.X - thumb.X
+					t.grab = event.X - thumb.X
 				}
 			case gfx.PointerUp:
-				strip.scrolling = false
+				t.scrolling = false
 			}
 			if event.Captured || event.Kind == gfx.PointerDown {
-				scroll.ScrollToX((event.X - strip.grab - r.X) / room * scroll.MaxX())
+				scroll.ScrollToX((event.X - t.grab - r.X) / room * scroll.MaxX())
 			}
 			d.Canvas.Consume()
 		}
 		shade := ink.WithAlpha(0.3)
-		if d.State.Hovered || strip.scrolling {
+		if d.State.Hovered || t.scrolling {
 			thumb.Height, shade = 5, ink.WithAlpha(0.52)
 		}
 		d.Canvas.Rounded(gfx.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: 2}, 1, ink.WithAlpha(0.08))
@@ -337,175 +410,93 @@ func (w *workspace) declareTabScrollbar(scroll *ui.ScrollState) {
 
 // declareTabGhost is the name that follows the pointer while a tab is dragged.
 func (w *workspace) declareTabGhost() {
-	drag := &w.tabStrip.drag
+	drag := &w.tabDrag.state
 	if !drag.Dragging() {
 		return
 	}
 	for _, tab := range w.tabs {
-		if tab.hit != drag.Source() {
+		if tab.head().hit != drag.Source() {
 			continue
 		}
 		style := gfx.TextStyle{Size: 12}
-		width := min(ui.Canvas().TextWidthStyle(tab.fullTitle(), style)+26, 200)
+		width := min(ui.Canvas().TextWidthStyle(fullTitle(tab), style)+26, 200)
 		at := gfx.Rect{X: drag.At().X + 8, Y: drag.At().Y - 14, Width: width, Height: 28}
 		ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: at}).Children(func() {
 			ui.Row().Fill().PadX(12).Items(ui.Center).Radius(10).Background(paper).Border(1, hairline).Shadow(ui.ShadowMD).Opacity(0.9).
-				Children(func() { ui.Text(tab.fullTitle()).FontSize(12).Color(ink).Ellipsis() })
+				Children(func() { ui.Text(fullTitle(tab)).FontSize(12).Color(ink).Ellipsis() })
 		})
 	}
 }
 
 func (w *workspace) dropTab(source, target gfx.ID) {
-	var tab, beside *queryTab
+	var tab, beside tabPage
 	for _, other := range w.tabs {
-		switch other.hit {
+		switch other.head().hit {
 		case source:
 			tab = other
 		case target:
 			beside = other
 		}
 	}
-	if tab != nil && beside != nil {
-		w.moveTab(tab, beside, w.tabStrip.dropAfter)
+	if tab == nil {
+		return
+	}
+	if beside != nil {
+		w.moveTab(tab, beside, w.tabDrag.after)
+		return
+	}
+	for _, group := range w.groups {
+		if group.hit == target {
+			w.moveToGroup(tab, group)
+			return
+		}
 	}
 }
 
-func (w *workspace) startRename(tab *queryTab) {
-	if tab.table != nil {
-		return // it is named after its table
+func (w *workspace) startRename(tab tabPage) {
+	if tab.kind() != queryKind {
+		return // it is named after what it shows
 	}
-	strip := &w.tabStrip
-	strip.renaming, strip.nameTaken = tab, false
-	strip.name = ui.Field{}
-	name := tab.title
-	if name == "" {
-		name = tab.baseTitle()
+	w.renaming = tabRename{tab: tab}
+	name := tab.baseTitle()
+	w.renaming.name.SetText(name)
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		name = name[:dot] // the ending of a file is seldom what changes
 	}
-	strip.name.SetText(name)
+	w.renaming.name.Select(0, len([]rune(name)))
 }
 
 // declareTabName is the field a tab is renamed in: Enter and leaving it keep the name,
 // Escape does not.
 func (w *workspace) declareTabName() {
-	strip := &w.tabStrip
-	style := gfx.TextStyle{Size: 12}
-	width := ui.Canvas().TextWidthStyle(strip.name.Text(), style)
-	field := ui.TextFieldBase(&strip.name, "Rename Tab", "", ui.SelectAllOnFocus()).
+	r := &w.renaming
+	width := ui.Canvas().TextWidthStyle(r.name.Text(), gfx.TextStyle{Size: 12})
+	field := ui.TextFieldBase(&r.name, "Rename Tab", "").
 		Size(max(width+20, 80), 20).PadX(6).FontSize(12).Radius(6).Background(paper).Border(1, ring).AutoFocus()
 	focused := field.State().Focused
-	left := strip.nameTaken && !focused
-	strip.nameTaken = strip.nameTaken || focused
+	left := r.taken && !focused
+	r.taken = r.taken || focused
 	if field.Shortcut(0, "escape") {
-		strip.renaming = nil
+		r.tab = nil
 		return
 	}
 	if field.Submitted() || left {
-		if name := strings.TrimSpace(strip.name.Text()); name != "" {
-			strip.renaming.title = name
-			numberTabs(w.tabs)
+		if name := strings.TrimSpace(r.name.Text()); name != "" {
+			w.renameTab(r.tab, name)
 		}
-		strip.renaming = nil
+		r.tab = nil
 		ui.Canvas().RequestFrame()
 	}
 }
 
-// tabMenu is the context menu of a tab.
-func (w *workspace) tabMenu(menu *ui.MenuItems, tab *queryTab) {
-	menu.RowHeight(24)
-	menu.FontSize(13)
-	menu.WidthRange(300, 0)
-	if tab.table == nil && menu.Item("Rename Tab").Icon(lucide.Pencil).Clicked() {
-		w.startRename(tab)
-	}
-	if menu.Item("Duplicate Tab").Icon(lucide.Copy).Clicked() {
-		w.duplicateTab(tab)
-	}
-	if menu.Item("Copy Tab Name").Icon(lucide.Copy).Clicked() {
-		if err := ui.SetClipboardText(tab.fullTitle()); err != nil {
-			w.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
-		} else {
-			w.toaster.Show("Copied", "", ui.ToastDefault)
-		}
-	}
-	menu.Separator()
-	if menu.Item("Reopen Closed Tab").Icon(lucide.RotateCcw).Keys(ui.Primary|gfx.ModifierShift, "t").Disabled(len(w.closed) == 0).Clicked() {
-		w.reopenClosedTab()
-	}
-	if menu.Item("Close Tab").Icon(lucide.X).Clicked() {
-		w.closeTabs([]*queryTab{tab})
-	}
-	menu.Sub("Close multiple tabs", func(menu *ui.MenuItems) {
-		shown := w.shownTabs()
-		index := 0
-		for shown[index] != tab {
-			index++
-		}
-		if menu.Item("Close Other Tabs").Icon(lucide.X).Clicked() {
-			w.closeOtherTabs(tab)
-		}
-		if menu.Item("Close Tabs to the Left").Icon(lucide.X).Disabled(index == 0).Clicked() {
-			w.closeTabs(shown[:index])
-		}
-		if menu.Item("Close Tabs to the Right").Icon(lucide.X).Disabled(index == len(shown)-1).Clicked() {
-			w.closeTabs(shown[index+1:])
-		}
-		if menu.Item("Close All Tabs").Icon(lucide.X).Clicked() {
-			w.closeTabs(shown)
-		}
-	}).Icon(lucide.X)
-	menu.Separator()
-	full := w.panes.layout.FullTabTitles
-	label, icon := "Show Full Tab Titles", lucide.Maximize2
-	if full {
-		label, icon = "Shorten Tab Titles", lucide.Minimize2
-	}
-	if menu.Item(label).Icon(icon).Clicked() {
-		w.keepLayout(func(l *layout) { l.FullTabTitles = !full })
-		numberTabs(w.tabs)
-	}
-}
-
-// tabOrderMenu is the part of the web client's tab organization menu that this client
-// has: the order of the tabs and how wide they get.
-func (w *workspace) tabOrderMenu(menu *ui.MenuItems) {
-	menu.RowHeight(28)
-	menu.Label("Sort by")
-	for _, order := range []struct {
-		sort  tabSort
-		label string
-		icon  gfx.Icon
-	}{
-		{manualOrder, "Manual order", lucide.ListOrdered}, {sortByCreation, "Creation time", lucide.Clock3},
-		{sortByUse, "Recently used", lucide.Clock3}, {sortByTitle, "Tab name", lucide.ArrowDownAZ},
-	} {
-		if menu.Item(order.label).Icon(order.icon).Chosen(w.panes.layout.TabSort == order.sort).Toggled() {
-			w.keepLayout(func(l *layout) { l.TabSort = order.sort })
-		}
-	}
-	menu.Separator()
-	menu.Label("Maximum tab width")
-	for _, limit := range []struct {
-		width float32
-		label string
-	}{{0, "Unlimited (adaptive)"}, {160, "Compact (160px)"}, {200, "Medium (200px)"}, {240, "Standard (240px)"}, {320, "Wide (320px)"}} {
-		icon := lucide.FoldHorizontal
-		if limit.width == 0 {
-			icon = lucide.Maximize2
-		}
-		if menu.Item(limit.label).Icon(icon).Chosen(w.panes.layout.TabMaxWidth == limit.width).Toggled() {
-			w.keepLayout(func(l *layout) { l.TabMaxWidth = limit.width })
-		}
-	}
-}
-
 // declareTabList is the list of all tabs behind a strip that does not show them all.
-func (w *workspace) declareTabList() {
-	strip := &w.tabStrip
+func (w *workspace) declareTabList(group *editorGroup) {
+	strip := &group.strip
 	ui.TextField(&strip.query, "Search open tabs...", "Search open tabs...").Icon(lucide.Search).MarginX(4).AutoFocus()
 	ui.Slot().FillWidth().Height(1).MarginY(4).Background(hairline)
-	var found []*queryTab
-	for _, tab := range w.tabs {
-		if strings.Contains(strings.ToLower(tab.fullTitle()), strings.ToLower(strings.TrimSpace(strip.query))) {
+	var found []tabPage
+	for _, tab := range w.tabsOf(group) {
+		if strings.Contains(strings.ToLower(fullTitle(tab)), strings.ToLower(strings.TrimSpace(strip.query))) {
 			found = append(found, tab)
 		}
 	}
@@ -516,18 +507,21 @@ func (w *workspace) declareTabList() {
 	var act func()
 	ui.Scroll().MaxHeight(448).FillWidth().Children(func() {
 		for _, tab := range found {
-			ui.KeyInt(tab.id)
+			ui.KeyInt(tab.head().id)
 			row := ui.Row().FillWidth().Height(34).Shrink(0).PadX(6).Gap(8).Items(ui.Center).Radius(6).
-				Hit(ui.ID(), tab.fullTitle()).Hover(ui.Look{}.Background(accent))
-			if tab == w.tab() {
+				Hit(ui.ID(), fullTitle(tab)).Hover(ui.Look{}.Background(accent))
+			if tab == group.active {
 				row.Background(accent.WithAlpha(0.7))
 			}
+			ui.ContextMenu(row, func(menu *ui.MenuItems) { w.tabMenu(menu, tab) })
 			row.Children(func() {
-				icon, tint := tab.icon()
-				ui.Icon(icon).Size(14, 14).Color(tint)
+				w.declareTabIcon(tab)
 				ui.Row().Basis(0).Grow(1).Gap(4).Items(ui.Center).Children(func() { declareTabTitle(tab, 14) })
+				if tab.head().pinned {
+					declarePin(12, primaryInk)
+				}
 				if closeButton("Close Tab", mutedInk).Clicked() {
-					act = func() { w.closeTabs([]*queryTab{tab}) }
+					act = func() { w.closeTabs([]tabPage{tab}) }
 				}
 			})
 			if act == nil && row.Clicked() {

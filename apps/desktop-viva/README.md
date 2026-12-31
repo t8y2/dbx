@@ -9,6 +9,10 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Area | Files | Core methods |
 |---|---|---|
 | Window bar, tabs, splitters, start page | `toolbar.go`, `shell_*.go` | |
+| Open tabs between runs | `session_file.go` | |
+| Panes of tabs | `split_group.go` | |
+| Quick open | `quick_*.go` | `quick.*` in `quick.rs` |
+| Database search | `search_*.go` | `search.*` in `search.rs`, `quick.columns` |
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
 | Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs` |
 | Sidebar | `sidebar.go` | |
@@ -31,6 +35,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 
 - `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
+- A tab is a `tabPage` (`shell_page.go`). Its text explains what a new kind of tab adds. `w.page()` is the tab on screen, `w.tab()` the same when it is a query or a table.
+- `viva-session.json` in the state directory has the open tabs with their SQL as typed, so also a password that is part of it, and nothing of a connection but its ID. A file that cannot be read in full is kept under another name.
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
 - A cell of the grid is not a cell of the result once rows are sorted or filtered or columns hidden or moved. `resultSet.place` and `resultSet.column` translate; drafts are kept by the place in the result.

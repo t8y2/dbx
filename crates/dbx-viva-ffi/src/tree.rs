@@ -338,10 +338,16 @@ impl Session {
         config.ok_or_else(|| format!("Unknown connection: {id}"))
     }
 
-    fn query_schema(&self, target: &Target) -> Result<String, String> {
+    pub(crate) fn query_schema(&self, target: &Target) -> Result<String, String> {
         let config = self.connection(&target.connection_id)?;
         Ok(query_schema_of(&config, target))
     }
+}
+
+/// Whether the databases of a connection hold schemas, or the connection itself does.
+pub(crate) fn lists_schemas(config: &ConnectionConfig) -> bool {
+    let profile = profile(&database_type(config));
+    profile.schemas || profile.root_schemas
 }
 
 /// The schema to ask for an object of a connection with.

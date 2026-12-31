@@ -24,6 +24,7 @@ type sidebar struct {
 	rows      []treeRow
 	stale     bool // the rows have to be made again before the next paint of them
 	selected  *treeNode
+	seeking   bool      // the field is to have the keyboard
 	focused   gfx.ID    // the row the keyboard was on in the last paint
 	shown     *treeNode // to scroll to in the next paint
 	flash     flash
@@ -184,6 +185,14 @@ func searchButton(name string, pressed bool, content func()) ui.Box {
 	return button
 }
 
+func (s *sidebar) focusSearch() {
+	if s.workspace.panes.layout.SidebarHidden {
+		s.workspace.showSidebar(true)
+	}
+	s.seeking = true
+	ui.Canvas().RequestFrame()
+}
+
 func (s *sidebar) declareField() {
 	edge := hairline
 	if s.invalid {
@@ -197,7 +206,7 @@ func (s *sidebar) declareField() {
 		} else {
 			ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk)
 		}
-		ui.TextFieldBase(&s.field, "Search...", "Search...").Basis(0).Grow(1).FillHeight().FontSize(12).MarginLeft(7).PlaceholderColor(mutedInk).
+		field := ui.TextFieldBase(&s.field, "Search...", "Search...").Basis(0).Grow(1).FillHeight().FontSize(12).MarginLeft(7).PlaceholderColor(mutedInk).
 			OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 				if event.Release || event.Key != gfx.KeyEscape && event.Key != gfx.KeyEnter {
 					return gfx.EventResult{}
@@ -209,6 +218,10 @@ func (s *sidebar) declareField() {
 				}
 				return gfx.EventResult{Handled: true, Repaint: true}
 			})
+		if s.seeking {
+			s.seeking = false
+			ui.Canvas().RequestFocus(field.N().ID)
+		}
 		if s.field.Text() != "" {
 			clearButton := ui.ButtonBase("Clear").Size(20, 20).Shrink(0).Radius(4).Hover(ui.Look{}.Background(accent))
 			clearButton.Children(func() { ui.Icon(lucide.X).Size(12, 12).Color(mutedInk) })
@@ -325,7 +338,13 @@ func (s *sidebar) declareTree() {
 		click, _ := canvas.ClickInfo()
 		row := s.rows[i]
 		s.selected = row.node
-		ui.After(func() { s.activate(row, click.Clicks > 1) })
+		ui.After(func() {
+			if click.Modifiers&gfx.ModifierAlt != 0 && row.node.kind == objectNode && row.node.of.opensData() {
+				s.openData(row.node, true)
+			} else {
+				s.activate(row, click.Clicks > 1)
+			}
+		})
 	}
 	s.followFocus(canvas)
 	s.shortcuts(area)
@@ -364,6 +383,20 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	n := s.selected
 	if n == nil {
 		return
+	}
+	if area.Shortcut(ui.Primary, "f") {
+		s.focusSearch()
+	}
+	connected := n.kind == connectionNode && s.connected(n)
+	if area.Shortcut(ui.Primary, "e") && n.kind == connectionNode {
+		s.workspace.editConnection(n.at.ConnectionID)
+	}
+	if area.Shortcut(ui.Primary|gfx.ModifierShift, "e") && connected {
+		s.contents.disconnect(n)
+		s.stale = true
+	}
+	if area.Shortcut(ui.Primary|gfx.ModifierShift, "d") && n.kind == objectNode && n.of.opensData() {
+		s.openSource(n)
 	}
 	if area.Shortcut(ui.Primary, "c") {
 		_ = ui.SetClipboardText(n.copyName())

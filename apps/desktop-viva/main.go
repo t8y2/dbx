@@ -70,7 +70,7 @@ func run() error {
 	}
 	defer core.close()
 
-	w := workspace{core: core, resultFile: *resultFile, active: -1}
+	w := workspace{core: core, resultFile: *resultFile}
 	if err := w.restore(stateDir, given); err != nil {
 		return err
 	}
@@ -85,14 +85,15 @@ func run() error {
 	if err := useInterfaceFonts(); err != nil {
 		return err
 	}
-	if len(given) > 0 {
+	if len(given) > 0 && (*initialSQL != "" || len(w.tabs) == 0) {
 		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL)
 	}
-	defer w.background.pending.Wait()
-	return desktop.Run(
-		app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780},
+	err = desktop.Run(
+		app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit},
 		ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate},
 	)
+	w.background.pending.Wait()
+	return errors.Join(err, w.endSession())
 }
 
 // readConnections reads the connections of a file, or none without one.
@@ -107,7 +108,7 @@ func readConnections(path string) ([]json.RawMessage, []connection, error) {
 	return parseConnections(data)
 }
 
-// restore takes up the connections, the theme and the layout of earlier runs. A window
+// restore takes up the connections, the theme, the layout and the tabs of earlier runs. A window
 // opens without a layout or a theme that cannot be read.
 func (w *workspace) restore(stateDir string, given []connection) error {
 	saved, err := w.core.savedConnections()
@@ -130,5 +131,6 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 	if kept.LibraryOpen {
 		w.openDock(libraryDock)
 	}
+	w.restoreSession(stateDir)
 	return nil
 }

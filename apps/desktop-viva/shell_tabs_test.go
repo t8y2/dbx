@@ -10,12 +10,12 @@ import (
 // testWorkspace has a connection named Orders with the ID a, and no core: what is
 // tested on it must not run anything.
 func testWorkspace() *workspace {
-	w := &workspace{active: -1, connections: []connection{{ID: "a", Name: "Orders", DatabaseType: "postgres"}}}
+	w := &workspace{connections: []connection{{ID: "a", Name: "Orders", DatabaseType: "postgres"}}}
 	w.panes.restore(layout{}.withDefaults())
 	return w
 }
 
-func (w *workspace) openTabs(titles ...string) []*queryTab {
+func (w *workspace) openTabs(titles ...string) []tabPage {
 	for _, title := range titles {
 		w.openQuery(title, target{ConnectionID: "a", Database: "shop"}, "")
 	}
@@ -26,12 +26,12 @@ func (w *workspace) expectTabs(t *testing.T, active string, titles ...string) {
 	t.Helper()
 	var got []string
 	for _, tab := range w.shownTabs() {
-		got = append(got, tab.fullTitle())
+		got = append(got, fullTitle(tab))
 	}
 	if !slices.Equal(got, titles) {
 		t.Fatalf("the tabs are %q, want %q", got, titles)
 	}
-	if shown := w.tab(); shown == nil && active != "" || shown != nil && shown.fullTitle() != active {
+	if shown := w.page(); shown == nil && active != "" || shown != nil && fullTitle(shown) != active {
 		t.Fatalf("the wrong tab is shown, want %q", active)
 	}
 }
@@ -69,7 +69,7 @@ func TestClosingShowsTheTabUsedBefore(t *testing.T) {
 func TestClosingAsksBeforeAnyTabGoes(t *testing.T) {
 	w := testWorkspace()
 	tabs := w.openTabs("a", "b", "c")
-	tabs[1].editor.setText("select 1")
+	w.queryTabs()[1].editor.setText("select 1")
 	w.closeTabs(w.tabs)
 	w.expectTabs(t, "b", "a", "b", "c")
 	if unsaved := w.unsavedClosing(); len(unsaved) != 1 || unsaved[0] != tabs[1] {
@@ -83,7 +83,7 @@ func TestClosingAsksBeforeAnyTabGoes(t *testing.T) {
 	w.expectTabs(t, "c", "c")
 	w.reopenClosedTab()
 	w.reopenClosedTab()
-	if tab := w.tabs[1]; tab.title != "b" || tab.editor.text() != "select 1" || !tab.unsaved() {
+	if tab := w.queryTabs()[1]; tab.title != "b" || tab.editor.text() != "select 1" || !tab.unsaved() {
 		t.Fatalf("reopened %q with %q, want b with the SQL that was typed", tab.title, tab.editor.text())
 	}
 }
@@ -112,7 +112,7 @@ func TestTabOrders(t *testing.T) {
 		w.expectTabs(t, "Item 2", want...)
 	}
 	w.stepTab(-1) // by title now, or whichever order came last
-	if w.tab() == tabs[1] {
+	if w.page() == tabs[1] {
 		t.Fatal("the previous tab is the same one")
 	}
 }
@@ -129,4 +129,23 @@ func TestTabColor(t *testing.T) {
 	if got := tabColor(&connection{Color: "#22c55e"}, id); got != gfx.RGB(0x22, 0xc5, 0x5e) {
 		t.Fatalf("the chosen color became %v", got)
 	}
+}
+
+func TestGoingBack(t *testing.T) {
+	w := testWorkspace()
+	tabs := w.openTabs("a", "b", "c", "d")
+	w.activate(tabs[0])
+	w.goBack(-1)
+	w.goBack(-1)
+	w.expectTabs(t, "c", "a", "b", "c", "d")
+	w.closeTabs(tabs[1:2])
+	w.goBack(-1) // b is gone
+	w.expectTabs(t, "a", "a", "c", "d")
+	w.goBack(-1)
+	w.expectTabs(t, "a", "a", "c", "d")
+	w.goBack(1)
+	w.expectTabs(t, "c", "a", "c", "d")
+	w.openTabs("e")
+	w.goBack(1) // nothing follows a tab that was just opened
+	w.expectTabs(t, "e", "a", "c", "d", "e")
 }

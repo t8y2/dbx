@@ -18,8 +18,26 @@ func (s *sidebar) openTab(n *treeNode, title, sql string) {
 }
 
 func (s *sidebar) keepOpened(n *treeNode, tab *queryTab) {
-	s.opened = slices.DeleteFunc(s.opened, func(opened openedObject) bool { return !slices.Contains(s.workspace.tabs, opened.tab) })
+	s.opened = slices.DeleteFunc(s.opened, func(opened openedObject) bool { return !slices.Contains(s.workspace.queryTabs(), opened.tab) })
 	s.opened = append(s.opened, openedObject{tab, n.at, n.object})
+}
+
+// remember is keepOpened for a tab of an earlier run, or one that was closed.
+func (s *sidebar) remember(tab *queryTab, object *treeObject) {
+	if object != nil {
+		s.opened = append(s.opened, openedObject{tab, tab.at, *object})
+	}
+}
+
+// openedOn is the object tab was opened on, or nil.
+func (s *sidebar) openedOn(tab *queryTab) *treeObject {
+	for i := range s.opened {
+		if s.opened[i].tab == tab {
+			object := s.opened[i].object
+			return &object
+		}
+	}
+	return nil
 }
 
 // ask runs a method that returns SQL and hands it to show. A failure is shown at the
@@ -43,14 +61,14 @@ func (s *sidebar) ask(n *treeNode, method string, params any, show func(sql stri
 func (s *sidebar) openData(n *treeNode, another bool) {
 	if !another {
 		for _, opened := range s.opened {
-			same := opened.tab.table != nil && opened.tab.table.structure == nil && opened.at == n.at && opened.object.Name == n.object.Name && opened.object.Kind == n.object.Kind
-			if same && slices.Contains(s.workspace.tabs, opened.tab) {
+			same := opened.tab.kind() == dataKind && opened.at == n.at && opened.object.Name == n.object.Name && opened.object.Kind == n.object.Kind
+			if same && slices.Contains(s.workspace.queryTabs(), opened.tab) {
 				s.workspace.activate(opened.tab)
 				return
 			}
 		}
 	}
-	s.keepOpened(n, s.workspace.openTable(n.request()))
+	s.keepOpened(n, s.workspace.openTable(n.request(), ""))
 }
 
 func (s *sidebar) openSource(n *treeNode) {
@@ -77,10 +95,31 @@ func (s *sidebar) newQuery(n *treeNode) {
 
 // locateTab selects what the active tab is on, opening what is around it.
 func (s *sidebar) locateTab() {
-	tab := s.workspace.tab()
-	if tab == nil {
+	if tab := s.workspace.tab(); tab != nil {
+		s.locate(tab)
+	}
+}
+
+// reveal selects a connection, a database or a schema and opens what is in it.
+func (s *sidebar) reveal(w *workspace, at target) {
+	if w.panes.layout.SidebarHidden {
+		w.showSidebar(true)
+	}
+	i := slices.IndexFunc(s.contents.roots, func(root *treeNode) bool { return root.at.ConnectionID == at.ConnectionID })
+	if i < 0 {
 		return
 	}
+	s.field.SetText("")
+	if at.Database == "" {
+		root := s.contents.roots[i]
+		s.selected, s.shown, s.flash, s.stale = root, root, flash{node: root}, true
+		s.contents.open(root, nil)
+		return
+	}
+	s.locateIn(s.contents.roots[i], at, treeObject{})
+}
+
+func (s *sidebar) locate(tab *queryTab) {
 	at, object := tab.at, treeObject{}
 	for _, opened := range s.opened {
 		if opened.tab == tab {

@@ -102,7 +102,7 @@ func (e *sqlEditor) declareBar() {
 			e.open()
 		}
 		ui.Spacer()
-		ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() { e.target.declare(e.tab) })
+		ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab) })
 	})
 	ui.Row().FillWidth().Height(1).Shrink(0).Background(hairline)
 }

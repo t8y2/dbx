@@ -13,6 +13,9 @@ func (w *workspace) declareShortcuts() {
 	if ui.Shortcut(ui.Primary, "t") {
 		w.newQuery()
 	}
+	if ui.Shortcut(ui.Primary, "p") {
+		w.openQuick()
+	}
 	if ui.Shortcut(ui.Primary, "b") {
 		w.showSidebar(w.panes.layout.SidebarHidden)
 	}
@@ -22,30 +25,47 @@ func (w *workspace) declareShortcuts() {
 	if ui.Shortcut(ui.Primary, ",") {
 		w.openSettings()
 	}
-	tab := w.tab()
+	if ui.Shortcut(ui.Primary|gfx.ModifierAlt, "left") {
+		w.goBack(-1)
+	}
+	if ui.Shortcut(ui.Primary|gfx.ModifierAlt, "right") {
+		w.goBack(1)
+	}
+	if ui.Shortcut(ui.Primary, "f") {
+		w.focusSearch()
+	}
+	w.switcher.shortcuts(w)
+	page, tab := w.page(), w.tab()
 	if w.settings.front {
 		if ui.Shortcut(ui.Primary, "w") {
 			w.closeSettings()
 		}
-	} else if tab != nil && ui.Shortcut(ui.Primary, "w") && !tab.clearResults() {
-		w.closeTabs([]*queryTab{tab})
+	} else if page != nil && ui.Shortcut(ui.Primary, "w") && (tab == nil || !tab.clearResults()) {
+		w.closeTabs([]tabPage{page})
 	}
-	if tab == nil {
+	if page == nil {
 		return
 	}
+	if tab != nil && !w.settings.front {
+		// The editor has the key to itself while it is typed in.
+		if tab.output && ui.Shortcut(0, "f5") {
+			tab.refreshResults()
+		}
+		bar := &tab.editor.target
+		for i, picker := range []*picker{&bar.connection, &bar.database, &bar.schema} {
+			if ui.Shortcut(ui.Primary|gfx.ModifierAlt, "cds"[i:i+1]) {
+				picker.toggle()
+			}
+		}
+	}
 	if ui.Shortcut(gfx.ModifierShift|gfx.ModifierAlt, "w") {
-		w.closeOtherTabs(tab)
+		w.closeOtherTabs(page)
 	}
 	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "[") {
 		w.stepTab(-1)
 	}
 	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "]") {
 		w.stepTab(1)
-	}
-	// The web client lists the tabs while Control is held. A quick press goes to the
-	// one used before, which is all there is here.
-	if ui.Shortcut(gfx.ModifierControl, "tab") && len(w.recent) > 1 {
-		w.activate(w.recent[len(w.recent)-2])
 	}
 	for i := range 9 {
 		if ui.Shortcut(ui.Primary, strconv.Itoa(i+1)) {
@@ -54,6 +74,37 @@ func (w *workspace) declareShortcuts() {
 			}
 		}
 	}
+}
+
+// refreshResults reads again what the tab shows of the database.
+func (tab *queryTab) refreshResults() {
+	switch t := tab.table; {
+	case t == nil && tab.output:
+		tab.results.refresh()
+	case t == nil:
+	case t.waiting:
+		t.open()
+	case t.structure == nil:
+		t.refresh()
+	case !t.structure.loading && !t.structure.saving && !t.structure.changed(): // which would drop the changes
+		t.structure.load()
+	}
+}
+
+// focusSearch goes to the search of the page on screen, or else to that of the sidebar,
+// which has the key to itself while the keyboard is in it.
+func (w *workspace) focusSearch() {
+	if !w.settings.front {
+		switch tab := w.page().(type) {
+		case *queryTab:
+			tab.editor.openFind()
+			return
+		case *searchTab:
+			tab.focus = true
+			return
+		}
+	}
+	w.sidebar.focusSearch()
 }
 
 // newQuery opens an empty tab where the user is working: on the database of the tab

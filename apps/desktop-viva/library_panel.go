@@ -367,7 +367,7 @@ func (p *libraryPanel) declareFile(file *savedFile) {
 		return
 	}
 	name := ui.Text(file.Name)
-	if slices.ContainsFunc(w.tabs, func(tab *queryTab) bool { return tab.savedID == file.ID && tab.sqlChanged() }) {
+	if slices.ContainsFunc(w.queryTabs(), func(tab *queryTab) bool { return tab.savedID == file.ID && tab.sqlChanged() }) {
 		name = ui.Text("* " + file.Name).Bold().Italic()
 	}
 	name.FontSize(13).Color(ink).Ellipsis().Basis(0).Grow(1).MinWidth(0)

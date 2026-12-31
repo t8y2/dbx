@@ -38,9 +38,6 @@ const structureControl = 24 // the height of what a cell or a bar holds
 func (s *tableStructure) declare() {
 	s.keepPlan()
 	s.page.tab.editor.safety.declare()
-	if ui.Shortcut(0, "f5") && !s.loading && !s.saving {
-		s.load()
-	}
 	ui.Column().FillWidth().Basis(0).Grow(1).Pad(10).Gap(8).Children(func() {
 		s.declareHeading()
 		s.declareComment()

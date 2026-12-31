@@ -5381,6 +5381,7 @@ trait MysqlBatchStatementExecutor {
 
 struct MysqlBatchConnection<'a> {
     pool: &'a db::mysql::MySqlPool,
+    protocol_desync: bool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
     conn: &'a mut mysql_async::Conn,
     cancel_token: Option<CancellationToken>,
@@ -5424,6 +5425,7 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
     }
 
     fn on_non_result_batch_protocol_desync(&mut self) {
+        self.protocol_desync = true;
         self.pool.record_multi_statement_batch_support(false);
     }
 
@@ -5648,17 +5650,22 @@ where
             };
             let outcome =
                 executor.execute_non_result_batch(&statements[statement_index..batch_end], &mut report_result).await;
-            if outcome.fewer_results_than_expected {
-                executor.on_non_result_batch_fewer_results();
-            } else if outcome.protocol_desync {
+            if outcome.protocol_desync {
                 executor.on_non_result_batch_protocol_desync();
+            } else if outcome.fewer_results_than_expected {
+                executor.on_non_result_batch_fewer_results();
             }
             let completed = outcome.results.len();
             for (offset, result) in outcome.results.into_iter().enumerate() {
                 results.push(ExecuteMultiResult::success_with_index(result, statement_index + offset));
             }
-            if let Some(error) = outcome.error {
-                let action = if outcome.fewer_results_than_expected {
+            let error = outcome
+                .error
+                .or_else(|| outcome.protocol_desync.then(|| "The MySQL batch response was out of sync".to_string()));
+            if let Some(error) = error {
+                let action = if outcome.protocol_desync {
+                    PoolErrorAction::Discard
+                } else if outcome.fewer_results_than_expected {
                     PoolErrorAction::Keep
                 } else {
                     mysql_batch_pool_error_action(db_type, &error)
@@ -6101,6 +6108,7 @@ async fn execute_multi_mysql(
 
     let mut executor = MysqlBatchConnection {
         pool,
+        protocol_desync: false,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -6130,7 +6138,18 @@ async fn execute_multi_mysql(
     )
     .await;
     let statements_ms = statements_started_at.elapsed().as_millis();
+    let protocol_desync = executor.protocol_desync;
     drop(executor);
+
+    if protocol_desync {
+        // The last status may describe an earlier statement. Close the connection
+        // immediately, without issuing a transaction status probe or ROLLBACK.
+        db::mysql::disconnect_conn_best_effort(conn).await;
+        state.remove_mysql_pool_if_current(pool_key, pool).await;
+        let statement_error =
+            results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
+        return Err(mysql_session_lost_message(statement_error, "the MySQL batch response was out of sync"));
+    }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
     // (to preserve session state like temporary tables), so an open transaction
@@ -13286,13 +13305,13 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn mysql_pipelined_batch_downgrades_and_does_not_keep_or_replay_on_protocol_desync() {
+    async fn mysql_pipelined_batch_protocol_desync_preserves_the_first_error() {
         let statements = (1..=3).map(|i| format!("INSERT INTO users(id) VALUES ({i})")).collect::<Vec<_>>();
-        let desync_error = "Input/output error: Packets out of sync".to_string();
+        let statement_error = "MySQL batch statement 2 unexpectedly returned rows";
         let mut executor = FakePipelinedMysqlBatchExecutor {
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(1)],
-                error: Some(desync_error),
+                error: Some(statement_error.to_string()),
                 fewer_results_than_expected: false,
                 protocol_desync: true,
             }]),
@@ -13323,11 +13342,8 @@ for line in sys.stdin:
         assert!(!results[0].execution_error);
         assert_eq!(results[1].statement_index, Some(1));
         assert!(results[1].execution_error);
-        assert_ne!(
-            error_action,
-            Some(PoolErrorAction::Keep),
-            "desynced connection must be discarded, not kept in the pool"
-        );
+        assert_eq!(results[1].result.rows, vec![vec![serde_json::json!(statement_error)]]);
+        assert_eq!(error_action, Some(PoolErrorAction::Discard));
     }
 
     #[tokio::test]

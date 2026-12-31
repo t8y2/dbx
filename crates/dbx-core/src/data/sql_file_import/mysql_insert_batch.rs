@@ -14,9 +14,36 @@ pub(super) enum MySqlInsertPacketProbe {
     Inconclusive,
 }
 
-pub(super) struct MySqlInsertPacketError {
-    pub(super) message: String,
-    pub(super) disable_multi_statement: bool,
+#[derive(Debug)]
+pub(super) enum MySqlInsertPacketError {
+    Query(String),
+    UnexpectedResultCount(String),
+    ProtocolDesync(String),
+}
+
+fn check_insert_packet_outcome(
+    outcome: db::mysql::MySqlNonResultBatchOutcome,
+    expected: usize,
+) -> Result<(), MySqlInsertPacketError> {
+    if outcome.protocol_desync {
+        return Err(MySqlInsertPacketError::ProtocolDesync(
+            outcome.error.unwrap_or_else(|| "The MySQL batch response was out of sync".to_string()),
+        ));
+    }
+    if let Some(message) = outcome.error {
+        return Err(if outcome.fewer_results_than_expected {
+            MySqlInsertPacketError::UnexpectedResultCount(message)
+        } else {
+            MySqlInsertPacketError::Query(message)
+        });
+    }
+    if outcome.results.len() != expected {
+        return Err(MySqlInsertPacketError::UnexpectedResultCount(db::mysql::mysql_batch_fewer_results_error(
+            expected,
+            outcome.results.len(),
+        )));
+    }
+    Ok(())
 }
 
 pub(super) async fn probe_packet_limit(conn: &mut mysql_async::Conn) -> MySqlInsertPacketProbe {
@@ -107,18 +134,8 @@ impl MySqlFilePacket<'_> {
             timeout.map(timeout_error_for).unwrap_or_default(),
         )
         .await
-        .map_err(|message| MySqlInsertPacketError { message, disable_multi_statement: false })?;
-        let disable_multi_statement = outcome.protocol_desync || outcome.fewer_results_than_expected;
-        if let Some(error) = outcome.error {
-            return Err(MySqlInsertPacketError { message: error, disable_multi_statement });
-        }
-        if outcome.results.len() != self.expected {
-            return Err(MySqlInsertPacketError {
-                message: db::mysql::mysql_batch_fewer_results_error(self.expected, outcome.results.len()),
-                disable_multi_statement: true,
-            });
-        }
-        Ok(())
+        .map_err(MySqlInsertPacketError::Query)?;
+        check_insert_packet_outcome(outcome, self.expected)
     }
 }
 
@@ -255,6 +272,22 @@ impl MySqlSqlFileExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_import_protocol_desync_preserves_the_first_error() {
+        let statement_error = "MySQL batch statement 2 unexpectedly returned rows";
+        let outcome = |protocol_desync| db::mysql::MySqlNonResultBatchOutcome {
+            results: Vec::new(),
+            error: Some(statement_error.to_string()),
+            fewer_results_than_expected: false,
+            protocol_desync,
+        };
+
+        let error = check_insert_packet_outcome(outcome(true), 2).unwrap_err();
+        assert!(matches!(error, MySqlInsertPacketError::ProtocolDesync(message) if message == statement_error));
+        let error = check_insert_packet_outcome(outcome(false), 2).unwrap_err();
+        assert!(matches!(error, MySqlInsertPacketError::Query(message) if message == statement_error));
+    }
 
     #[tokio::test]
     async fn reports_first_ack_before_packet_finishes_and_drains_before_error() {

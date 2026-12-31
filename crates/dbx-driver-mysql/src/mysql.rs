@@ -9475,7 +9475,9 @@ pub async fn execute_non_result_batch_on_conn(
         Ok(result) => result,
         Err(error) => {
             let protocol_desync = is_mysql_packets_out_of_sync_error(&error);
-            restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+            if !protocol_desync {
+                restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+            }
             return Ok(MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(error.to_string()),
@@ -9579,7 +9581,9 @@ pub async fn execute_non_result_batch_on_conn(
             }
         }
     }
-    restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+    if !protocol_desync {
+        restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+    }
 
     Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected, protocol_desync })
 }

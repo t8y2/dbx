@@ -464,14 +464,30 @@ impl MySqlSqlFileExecutor {
                 .then(|| db::mysql::session_status_from_last_ok(conn))
                 .flatten();
             let sql = packet.sql;
-            let mut disable_multi_statement = false;
             let result = if packet.expected > 1 {
+                use mysql_insert_batch::MySqlInsertPacketError;
+
                 // Only enabled on the pinned, non-retrying import transaction.
                 match packet.execute_inserts(conn, child_token, self.budget.query_timeout).await {
                     Ok(()) => Ok(()),
-                    Err(error) => {
-                        disable_multi_statement = error.disable_multi_statement;
-                        Err(error.message)
+                    Err(MySqlInsertPacketError::Query(message)) => Err(message),
+                    Err(MySqlInsertPacketError::UnexpectedResultCount(message)) => {
+                        self.insert_packet_limit = None;
+                        pool.record_multi_statement_batch_support(false);
+                        Err(message)
+                    }
+                    Err(MySqlInsertPacketError::ProtocolDesync(message)) => {
+                        // A partially read response cannot establish the current
+                        // transaction state. The import must stop on this session.
+                        self.session_interrupted = true;
+                        self.insert_packet_limit = None;
+                        pool.record_multi_statement_batch_support(false);
+                        if let Some(conn) = self.conn.take() {
+                            db::mysql::disconnect_conn_best_effort(conn).await;
+                        }
+                        state.remove_mysql_pool_if_current(&self.pool_key, pool).await;
+                        self.pool = None;
+                        return Err(message);
                     }
                 }
             } else {
@@ -483,11 +499,6 @@ impl MySqlSqlFileExecutor {
                 .await
                 .map(|result| (packet.on_result)(result.affected_rows))
             };
-            if disable_multi_statement {
-                self.insert_packet_limit = None;
-                pool.record_multi_statement_batch_support(false);
-            }
-
             if result.is_ok() {
                 // Reconnects should reopen the most recent `USE` target rather than
                 // the request's initial database value.

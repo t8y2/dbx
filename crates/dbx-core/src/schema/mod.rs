@@ -3397,9 +3397,11 @@ async fn list_tables_once(
                 db::postgres::list_tables_filtered(p, schema, filter, limit, offset).await
             }
         }
-        PoolKind::Sqlite(p) => db::sqlite::list_tables(p, schema)
-            .await
-            .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter)),
+        PoolKind::Sqlite(p) => {
+            db::sqlite::list_tables_with_system(p, schema, db_config.as_ref().is_some_and(|c| c.show_system_schemas))
+                .await
+                .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter))
+        }
         PoolKind::Rqlite(client) => db::rqlite_driver::list_tables(client, schema)
             .await
             .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter)),

@@ -1981,12 +1981,23 @@ pub async fn list_databases(pool: &SqliteHandle) -> Result<Vec<DatabaseInfo>, St
 }
 
 pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableInfo>, String> {
+    list_tables_with_system(pool, schema, false).await
+}
+
+pub async fn list_tables_with_system(
+    pool: &SqliteHandle,
+    schema: &str,
+    show_system_tables: bool,
+) -> Result<Vec<TableInfo>, String> {
+    let list_sql = move |schema: &str| {
+        let visibility = if show_system_tables { "" } else { " AND name NOT LIKE 'sqlite_%'" };
+        format!(
+            "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view'){visibility} ORDER BY name",
+            sqlite_quote_ident(schema)
+        )
+    };
     if pool.is_remote() {
-        let schema = remote_schema_name(schema);
-        let sql = format!(
-            "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            sqlite_quote_ident(&schema)
-        );
+        let sql = list_sql(&remote_schema_name(schema));
         return Ok(query_remote_rows(pool, &sql)
             .await?
             .into_iter()
@@ -2008,11 +2019,7 @@ pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableI
     tokio::task::spawn_blocking(move || {
         pool.with_connection(|conn| {
             let schema = sqlite_schema_name_for_connection(conn, &requested_schema)?;
-            let sql = format!(
-                "SELECT name, type FROM {}.sqlite_master \
-                 WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-                sqlite_quote_ident(&schema)
-            );
+            let sql = list_sql(&schema);
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |row| {

@@ -4353,7 +4353,7 @@ pub async fn import_agent_driver(am: &AgentManager, db_type: &str, source_path: 
     // 在停止现有驱动前提示误选的达梦 JDBC 包。复制后仍校验暂存文件，避免源文件在导入过程中被替换。
     if is_jar && db_type == "dameng" && !is_valid_agent_jar(source_path) {
         return Err(
-            "Select a DBX Dameng Agent JAR for the built-in driver. Import vendor JDBC JARs in JDBC Drivers instead."
+            "The JAR is damaged or is not a DBX Dameng Agent. Download the Agent again. For a vendor JDBC JAR, use JDBC Drivers."
                 .to_string(),
         );
     }
@@ -7258,6 +7258,19 @@ mod agent_jar_validation_tests {
         assert!(error.contains("JDBC") && error.contains("Dameng Agent"), "{error}");
         assert_eq!(std::fs::read(installed).unwrap(), b"existing-agent");
         assert!(!manager.load_state().installed_drivers.contains_key("dameng"));
+    }
+
+    #[tokio::test]
+    async fn manual_dameng_import_explains_damaged_agent_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().join("agents"));
+        let source = dir.path().join("agent.jar");
+        std::fs::write(&source, b"broken archive").unwrap();
+
+        let error = import_agent_driver(&manager, "dameng", &source).await.unwrap_err();
+
+        assert!(error.contains("damaged") && error.contains("Download the Agent again"), "{error}");
+        assert!(!manager.driver_jar_path("dameng").exists());
     }
 
     #[test]

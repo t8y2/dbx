@@ -62,7 +62,8 @@ import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode"
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import type { CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { useQueryStore, type QueryMetadataPatch } from "@/stores/queryStore";
+import { batchResultInsertTarget } from "@/lib/query/queryResultBatchInsert";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 
@@ -131,6 +132,8 @@ export interface DataGridExportSheet {
   sql?: string;
   captureSourceValues?: () => CapturedLegacyLargeValueExport;
   readFullResult?: UseDataGridExportOptions["fullExportResult"];
+  captureSqlReader?: () => UseDataGridExportOptions["fullExportResult"];
+  resolveInsertMetadata?: () => Promise<QueryMetadataPatch | undefined>;
 }
 
 interface RowItem {
@@ -2524,6 +2527,87 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     });
   }
 
+  async function exportAllResultsSql() {
+    if (!allowExport("sql") || context.value !== "results") return;
+    await runExclusiveExport(async () => {
+      try {
+        const sheets = allExportResults?.value;
+        if (!sheets || sheets.length < 2) return;
+        assertAmbiguousFullExportSheets(sheets);
+        const sourceCurrent = captureExportConfirmationSource(true);
+        const sources = sheets.map((sheet) => {
+          const { result } = sheet;
+          const readFullResult = sheet.captureSqlReader?.();
+          // 分页结果只允许使用该结果自己的只读补全入口，不能用当前标签或整段脚本代替。
+          if (result.execution_error || result.server_message || (result.sourceExecutionTarget && result.sourceExecutionTarget.connectionId !== connectionId.value) || (sheet.captureSqlReader && !readFullResult)) {
+            throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          }
+          return { sheet, result, rows: result.rows, columns: [...result.columns], readFullResult };
+        });
+        const assertCurrent = () => {
+          if (!sourceCurrent() || allExportResults?.value !== sheets || sources.some(({ sheet, result, rows }) => sheet.result !== result || result.rows !== rows)) throw new Error(t("tabs.batchResultsChanged"));
+        };
+        const mode = await showSqlInsertModeDialog();
+        if (!mode) return;
+        assertCurrent();
+        const settings = useSettingsStore().editorSettings;
+        const fileName = exportFileName("query-results", "sql", { allResults: true });
+        const desktop = isTauriRuntime();
+        const path = desktop ? await promptExportSavePath({ defaultFileName: fileName, filters: [{ name: "SQL", extensions: ["sql"] }], preferredPath: settings.preferredExportPath }) : undefined;
+        if (desktop && !path) return;
+        const parts: string[] = [];
+        let totalRows = 0;
+        for (const [index, { sheet, result, columns, readFullResult }] of sources.entries()) {
+          assertCurrent();
+          const data = readFullResult ? await readBatchSheet({ sheetName: sheet.sheetName, readFullResult }, columns) : result;
+          if (data.truncated || data.has_more || data.page_has_more || data.large_value_cells?.some((cell) => !cell.value_ref)) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          if (!data.rows.length) continue;
+          totalRows += data.rows.length;
+          if (settings.exportRowLimitEnabled && totalRows > settings.exportRowLimit) throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
+          const rows = await materializeExportSnapshot(data, () => sourceCurrent() && allExportResults?.value === sheets);
+          assertCurrent();
+          const metadata = result.sourceStatementAmbiguous ? undefined : await sheet.resolveInsertMetadata?.();
+          assertCurrent();
+          // 快照中的大字段已还原，映射仍取该结果自身的来源语句，不能借用当前表格的元数据。
+          const target = batchResultInsertTarget({ ...result, large_value_cells: undefined }, metadata, databaseType.value);
+          // 无唯一来源时按结果序号隔离占位表，避免将联表、聚合列误写入当前结果的表。
+          const names = columns.map((column, ordinal) => target?.mapping[ordinal] ?? column);
+          const hidden = new Set([...(result.hidden_column_indexes ?? []), ...(data.hidden_column_indexes ?? [])]);
+          const visible = sqlExportColumnChoices(names).filter((column) => !hidden.has(column.sourceIndex));
+          if (!visible.length || visible.length !== names.length - hidden.size || new Set(visible.map((column) => column.name)).size !== visible.length) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          const types = data.column_types ?? result.column_types;
+          const projected = captureSqlInsertExportData({ columns: names, rows, columnTypes: types, spatialColumns: data.spatial_columns, spatialValues: data.spatial_values }, visible, {
+            columns: names,
+            columnTypes: types,
+            context: "results",
+            sourceColumns: undefined,
+            databaseType: databaseType.value,
+            tableMeta: target?.tableMeta,
+          })(rows);
+          const sqlText = await formatSqlInsert({
+            ...projected,
+            databaseType: databaseType.value,
+            identifierQuote: identifierQuote?.value,
+            schema: sqlInsertTargetSchema(target?.tableMeta),
+            tableName: target?.tableMeta.tableName ?? `query_result_${index + 1}`,
+            insertMode: mode.insertMode,
+            excludeColumns: target ? captureSqlExportExcludedColumns(target.tableMeta)(projected.columns) : undefined,
+          });
+          if (!sqlText.trim()) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          parts.push(sqlText);
+        }
+        assertCurrent();
+        if (!parts.length) throw new Error(t("tabs.batchCopyNoCompatibleResults"));
+        const content = parts.join("\n\n");
+        if (path) await writeExportText(path, content);
+        else await saveTextFile(content, fileName, "SQL", "sql");
+        notifyExportSuccess(path);
+      } catch (error) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
+      }
+    });
+  }
+
   async function exportAllResultsXlsx() {
     await exportResultSheetsXlsxResult(undefined, false);
   }
@@ -2615,12 +2699,12 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return captureSqlExportExcludedColumns()(columnNames);
   }
 
-  function captureSqlExportExcludedColumns() {
+  function captureSqlExportExcludedColumns(meta = tableMeta.value) {
     const mode = extractorOptionsOption?.value?.sql.primaryKeyMode ?? "include";
     if (mode === "include") return (_columnNames?: readonly string[]) => undefined;
-    const primaryKeys = [...(tableMeta.value?.primaryKeys ?? [])];
-    const excluded = mode === "exclude-all" ? primaryKeys : primaryKeys.filter((column) => isAutoGeneratedColumn(databaseType.value, column, tableMeta.value));
-    const knownColumns = tableMeta.value?.columns?.length ? tableMeta.value.columns.map((column) => column.name) : [...allColumns.value];
+    const primaryKeys = [...(meta?.primaryKeys ?? [])];
+    const excluded = mode === "exclude-all" ? primaryKeys : primaryKeys.filter((column) => isAutoGeneratedColumn(databaseType.value, column, meta));
+    const knownColumns = meta?.columns?.length ? meta.columns.map((column) => column.name) : [...allColumns.value];
     const type = databaseType.value;
     return (columnNames?: readonly string[]) => {
       const projectedExcluded = columnNames ? columnNames.filter((column) => isSqlExportPrimaryKeyExcluded(type, column, knownColumns, excluded)) : excluded;
@@ -3360,6 +3444,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportXlsxWithSql,
     exportCurrentPageXlsx,
     exportCurrentPageXlsxWithSql,
+    exportAllResultsSql,
     exportAllResultsXlsx,
     exportAllResultsXlsxWithSql,
     exportAllResultsMergedXlsx,

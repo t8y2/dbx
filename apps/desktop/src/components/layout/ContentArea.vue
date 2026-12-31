@@ -853,6 +853,8 @@ const allResultExportSheets = computed(() => {
     result: activeEffectiveDatabaseType.value === "neo4j" ? projectNeo4jNodeResult(item.result) : item.result,
     sql: item.index === props.activeTab.activeResultIndex ? queryResultExecutionSql(props.activeTab) : queryResultSqlWithPreamble(item.result),
     captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result),
+    captureSqlReader: isBatchResultIncomplete(item.result, props.activeTab) ? () => queryStore.captureTabResultForExport(tabId, item.result) : undefined,
+    resolveInsertMetadata: () => queryStore.resolveResultMetadataForBatch(tabId, item.result),
   }));
 });
 

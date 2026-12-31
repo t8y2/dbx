@@ -641,7 +641,7 @@ pub struct RabbitMqCloseConnectionRequest {
 impl RabbitMqRequest for RabbitMqCloseConnectionRequest {
     impl_selector!();
     fn call(&self) -> Result<RabbitMqCall, String> {
-        let mut args = json!({ "name": required_name("name", &self.name)? });
+        let mut args = json!({ "name": path_name("name", &self.name)? });
         if let Some(reason) = optional(&self.reason) {
             // It is sent as an HTTP header.
             if reason.len() > MAX_REASON_BYTES || reason.chars().any(char::is_control) {
@@ -853,6 +853,8 @@ mod tests {
         assert_eq!(policy.args["name"], json!(long));
         let channels = call::<RabbitMqListChannelsRequest>(json!({ "connection": long })).unwrap();
         assert_eq!(channels.args["connection"], json!(long));
+        let close = call::<RabbitMqCloseConnectionRequest>(json!({ "name": long })).unwrap();
+        assert_eq!(close.args["name"], json!(long));
         assert!(call::<RabbitMqDeletePolicyRequest>(json!({"name":".."})).is_err());
     }
 

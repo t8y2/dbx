@@ -111,6 +111,7 @@ function buildExportHarness(
     allExportResults?: Array<{ sheetName: string; result: QueryResult; sql?: string }>;
     completeLocalResult?: QueryResult;
     tableMeta?: DataGridTableMeta;
+    uniqueQueryTarget?: boolean;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
     compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
@@ -148,29 +149,32 @@ function buildExportHarness(
   const fullExportResult = vi.fn(async () => {
     throw new Error("fullExportResult should not be called for streaming CSV/XLSX query exports");
   });
-  const queryResultExportRequest = vi.fn(async (options: { exportId: string; filePath: string; format: "csv" | "xlsx" | "txt" | "sql"; includeSqlSheet?: boolean; exportTableName?: string; exportColumnTypes?: Array<string | null | undefined>; insertMode?: "batch" | "single" }) => ({
-    exportId: options.exportId,
-    connectionId: "conn-1",
-    database: "db",
-    schema: "public",
-    sql: "SELECT * FROM users",
-    queryBaseSql: "SELECT * FROM users",
-    databaseType: "postgres" as const,
-    useAgentCursor: false,
-    filePath: options.filePath,
-    format: options.format,
-    includeSqlSheet: options.includeSqlSheet,
-    exportTableName: options.exportTableName,
-    exportColumnTypes: options.exportColumnTypes,
-    ...(options.insertMode ? { insertMode: options.insertMode } : {}),
-    pageSize: 1000,
-    rowLimit: 100000,
-    totalRows: 2,
-    timeoutSecs: 30,
-    keysetOptimizationEnabled: true,
-    clientSessionId: "tab-1:export",
-    executionId: "exec-1",
-  }));
+  const queryResultExportRequest = vi.fn(
+    async (options: { exportId: string; filePath: string; format: "csv" | "xlsx" | "txt" | "sql"; includeSqlSheet?: boolean; exportTableName?: string; exportSchema?: string; exportColumnTypes?: Array<string | null | undefined>; insertMode?: "batch" | "single" }) => ({
+      exportId: options.exportId,
+      connectionId: "conn-1",
+      database: "db",
+      schema: "public",
+      sql: "SELECT * FROM users",
+      queryBaseSql: "SELECT * FROM users",
+      databaseType: "postgres" as const,
+      useAgentCursor: false,
+      filePath: options.filePath,
+      format: options.format,
+      includeSqlSheet: options.includeSqlSheet,
+      exportTableName: options.exportTableName,
+      exportSchema: options.exportSchema,
+      exportColumnTypes: options.exportColumnTypes,
+      ...(options.insertMode ? { insertMode: options.insertMode } : {}),
+      pageSize: 1000,
+      rowLimit: 100000,
+      totalRows: 2,
+      timeoutSecs: 30,
+      keysetOptimizationEnabled: true,
+      clientSessionId: "tab-1:export",
+      executionId: "exec-1",
+    }),
+  );
 
   const composable = useDataGridExport({
     columns: computed(() => exportColumns),
@@ -179,6 +183,7 @@ function buildExportHarness(
     exportSql: computed(() => options.exportSql ?? "SELECT * FROM users ORDER BY id DESC"),
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
+    hasUniqueQueryInsertTarget: computed(() => options.uniqueQueryTarget === true),
     databaseType: computed(() => options.databaseType ?? "postgres"),
     compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
@@ -1671,4 +1676,47 @@ test("postgres SQL export choices keep regular tsvector columns and omit generat
     dialogArg.columns.map((column: { name: string }) => column.name),
     ["id", "title", "search_vector"],
   );
+});
+
+test("query INSERT target names never redirect the source SQL or change the next export", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/query-target.sql");
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "batch", insertTarget: { schema: "archive", tableName: "people" } });
+  const { composable } = buildExportHarness({ tableMeta: { tableName: "users", schema: "public", primaryKeys: ["id"] }, uniqueQueryTarget: true });
+  await composable.exportSql();
+  assert.deepEqual(sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0].insertTarget, { schema: "public", tableName: "users" });
+  const request = apiMock.startQueryResultExport.mock.calls[0][0];
+  assert.equal(request.exportTableName, "people");
+  assert.equal(request.exportSchema, "archive");
+  assert.equal(request.schema, "public");
+  assert.equal(request.sql, "SELECT * FROM users");
+  await composable.exportSql();
+  assert.equal(apiMock.startQueryResultExport.mock.calls[1][0].exportTableName, "users");
+  assert.equal(apiMock.startQueryResultExport.mock.calls[1][0].exportSchema, "public");
+});
+
+test.each(["all", "page"])("local %s SQL exports use the selected INSERT target and preserve source data", async (scope) => {
+  const download = installTextDownloadCapture();
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "single", insertTarget: { schema: "archive", tableName: "people" } });
+  apiMock.buildExportSqlInsert.mockResolvedValueOnce("INSERT INTO archive.people (id) VALUES (1);");
+  try {
+    const completeLocalResult: QueryResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, has_more: false };
+    const { composable } = buildExportHarness({ columns: ["id"], rows: [[1]], completeLocalResult, uniqueQueryTarget: true, tableMeta: { tableName: "users", schema: "public", primaryKeys: ["id"] } });
+    await (scope === "all" ? composable.exportSql() : composable.exportCurrentPageSql());
+    const request = apiMock.buildExportSqlInsert.mock.calls[0][0];
+    assert.equal(request.tableName, "people");
+    assert.equal(request.schema, "archive");
+    assert.deepEqual(request.rows, [[1]]);
+    assert.equal(request.batchSize, 1);
+  } finally {
+    download.restore();
+  }
+});
+
+test("does not offer a target override for results without a unique source", async () => {
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce(null);
+  const { composable } = buildExportHarness({ tableMeta: { tableName: "users", schema: "public", primaryKeys: ["id"] } });
+  await composable.exportSql();
+  assert.equal(sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0].insertTarget, undefined);
+  assert.equal(apiMock.startQueryResultExport.mock.calls.length, 0);
 });

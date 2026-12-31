@@ -6140,13 +6140,14 @@ fn list_routines_sql_for_query(
     .filter_map(|(routine_type, requested)| requested.then_some(format!("'{}'", routine_type)))
     .collect::<Vec<_>>()
     .join(", ");
-    let timestamps = match query {
-        RoutineMetadataQuery::Timestamps => "CREATED AS created_at, LAST_ALTERED AS updated_at",
-        RoutineMetadataQuery::Legacy => "NULL AS created_at, NULL AS updated_at",
+    let metadata = match query {
+        RoutineMetadataQuery::Timestamps => {
+            "ROUTINE_COMMENT AS object_comment, CREATED AS created_at, LAST_ALTERED AS updated_at"
+        }
+        RoutineMetadataQuery::Legacy => "NULL AS object_comment, NULL AS created_at, NULL AS updated_at",
     };
     format!(
-        "SELECT ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type, NULL AS object_comment, \
-           {timestamps}, \
+        "SELECT ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type, {metadata}, \
            NULL AS parent_schema, NULL AS parent_name, \
            CASE WHEN ROUTINE_TYPE = 'PROCEDURE' THEN 2 ELSE 3 END AS sort_order \
          FROM information_schema.ROUTINES \
@@ -6181,7 +6182,7 @@ async fn query_routine_rows(
             Err(error) => {
                 if query == RoutineMetadataQuery::Timestamps {
                     log::debug!(
-                        "Routine timestamps are unavailable for database `{database}`; retrying legacy metadata: {error}"
+                        "Routine metadata columns are unavailable for database `{database}`; retrying legacy metadata: {error}"
                     );
                 }
                 last_error = Some(error.to_string());
@@ -12089,6 +12090,7 @@ mod tests {
         assert!(!sql.contains("UNION"));
         assert!(sql.contains("'PROCEDURE'"));
         assert!(sql.contains("'FUNCTION'"));
+        assert!(sql.contains("ROUTINE_COMMENT AS object_comment"));
         assert!(sql.contains("CREATED AS created_at"));
         assert!(sql.contains("LAST_ALTERED AS updated_at"));
     }
@@ -12109,6 +12111,8 @@ mod tests {
         let sql =
             list_routines_sql_for_query("app", Some(&object_types), Some(101), Some(200), RoutineMetadataQuery::Legacy);
 
+        assert!(sql.contains("NULL AS object_comment"));
+        assert!(!sql.contains("ROUTINE_COMMENT"));
         assert!(sql.contains("NULL AS created_at, NULL AS updated_at"));
         assert!(!sql.contains("CREATED AS created_at"));
         assert!(sql.contains("ROUTINE_TYPE IN ('FUNCTION')"));
@@ -12122,7 +12126,7 @@ mod tests {
     }
 
     #[test]
-    fn mysql_routine_row_preserves_creation_and_update_times() {
+    fn mysql_routine_row_preserves_comment_and_timestamps() {
         let columns = [
             "object_name",
             "object_type",
@@ -12140,7 +12144,7 @@ mod tests {
             vec![
                 Value::Bytes(b"refresh_orders".to_vec()),
                 Value::Bytes(b"PROCEDURE".to_vec()),
-                Value::NULL,
+                Value::Bytes("核对订单总数".as_bytes().to_vec()),
                 Value::Bytes(b"2026-08-13 04:00:00".to_vec()),
                 Value::Bytes(b"2026-08-13 04:05:00".to_vec()),
                 Value::NULL,
@@ -12152,8 +12156,24 @@ mod tests {
 
         let object = row_to_object(&row, "app");
 
+        assert_eq!(object.comment.as_deref(), Some("核对订单总数"));
         assert_eq!(object.created_at.as_deref(), Some("2026-08-13 04:00:00"));
         assert_eq!(object.updated_at.as_deref(), Some("2026-08-13 04:05:00"));
+    }
+
+    #[test]
+    fn mysql_routine_row_skips_missing_and_empty_comments() {
+        for comment in [Value::NULL, Value::Bytes(Vec::new())] {
+            let columns = ["object_name", "object_type", "object_comment"]
+                .into_iter()
+                .map(|name| Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_name(name.as_bytes()))
+                .collect();
+            let row = mysql_test_row_with_columns(
+                vec![Value::Bytes(b"f_state".to_vec()), Value::Bytes(b"FUNCTION".to_vec()), comment],
+                columns,
+            );
+            assert!(row_to_object(&row, "app").comment.is_none());
+        }
     }
 
     #[test]

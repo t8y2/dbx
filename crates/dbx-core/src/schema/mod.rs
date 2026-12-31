@@ -4206,6 +4206,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_table_listing_applies_the_connection_flag_before_filtering_and_paging() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let mut config = test_connection_config(DatabaseType::Sqlite);
+        config.host = ":memory:".to_string();
+        config.password.clear();
+        config.database = None;
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(&pool, "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT)").await.unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert("test".to_string(), PoolKind::Sqlite(pool));
+            })
+            .await;
+
+        for visible in [false, true, false] {
+            state.configs.write().await.get_mut("test").unwrap().show_system_schemas = visible;
+            let page = list_tables_core(&state, "test", "main", "main", Some("sequence"), Some(1), Some(0), None, None)
+                .await
+                .unwrap();
+            assert_eq!(page.len(), usize::from(visible));
+            if visible {
+                assert_eq!(page[0].name, "sqlite_sequence");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn turso_schema_dispatch_lists_databases_and_tables() {
         let (base_url, server) = spawn_turso_table_server().await;
         let (state, dir) = turso_test_state(&base_url).await;

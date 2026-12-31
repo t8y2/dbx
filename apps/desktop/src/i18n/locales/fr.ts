@@ -3064,6 +3064,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Compter le total des lignes",
     calculateTotalRowsInline: "(compter le total des lignes)",
     calculateTotalRowsFailed: "Échec du comptage : {message}",
+    notACondition: "WHERE et ORDER BY acceptent une condition et un tri, pas d'autres instructions. Rien n'a été exécuté.",
     tableOperationFailed: "Échec de l'opération sur la table : {message}",
     rowsAffected: "{count} lignes affectées",
     agentExecuteTime: "Exécution : {duration}",

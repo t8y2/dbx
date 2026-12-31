@@ -3458,6 +3458,7 @@ export default {
     calculateTotalRows: "Count total rows",
     calculateTotalRowsInline: "(count total rows)",
     calculateTotalRowsFailed: "Count failed: {message}",
+    notACondition: "WHERE and ORDER BY take a condition and an order, not other statements. Nothing was run.",
     tableOperationFailed: "Table operation failed: {message}",
     rowsAffected: "{count} rows affected",
     agentExecuteTime: "Execution: {duration}",

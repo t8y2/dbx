@@ -7148,6 +7148,32 @@ mod tests {
     }
 
     #[test]
+    fn declared_insert_select_preserves_affected_row_routing_without_a_semicolon() {
+        let insert = "INSERT OPENQUERY([linked], 'SELECT id FROM remote_table') SELECT @id FROM dbo.source";
+        assert!(sqlserver_batch_can_use_execute(&insert.replace("@id", "1")));
+        for prefix in ["DECLARE @id INT = 1; ", "DECLARE @id INT = 1\n", "DECLARE @id INT\nSET @id = 1\n"] {
+            let sql = format!("{prefix}{insert}");
+            assert!(sqlserver_batch_can_use_execute(&sql), "{sql}");
+        }
+        assert!(sqlserver_batch_can_use_execute(
+            "DECLARE @id INT = 1 -- SELECT\nINSERT INTO dbo.archive (id) SELECT @id UNION ALL SELECT 2"
+        ));
+    }
+
+    #[test]
+    fn declared_insert_keeps_client_result_sets_on_the_query_path() {
+        for sql in [
+            "DECLARE @id INT = 1\nINSERT OPENQUERY([linked], 'SELECT id FROM remote_table') SELECT @id\nSELECT @@ROWCOUNT",
+            "DECLARE @id INT = 1\nINSERT INTO dbo.archive SELECT @id\nEXEC dbo.report",
+            "DECLARE @id INT = 1\nINSERT INTO dbo.archive OUTPUT inserted.id SELECT @id",
+            "DECLARE @id INT = 1\nSELECT @id\nINSERT INTO dbo.archive SELECT @id",
+            "DECLARE @insert INT = 1\nSELECT @insert",
+        ] {
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
     fn sqlserver_balanced_transaction_dml_batches_use_execute_for_affected_rows() {
         assert!(sqlserver_batch_can_use_execute(
             "BEGIN TRANSACTION; UPDATE dbo.users SET active = 0 WHERE id = 1; COMMIT TRANSACTION;"

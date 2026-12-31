@@ -2823,6 +2823,8 @@ export default withEnglishFallback({
     batchResultsChanged: "產生期間結果已變更。未複製任何內容；請重新選取結果。",
     compareSelectedResults: "比較選取的結果",
     compareResultsTitle: "結果集比較",
+    compareResultsCellLimit: "合併預覽已截斷，最多 {count} 個儲存格，顯示 {rows} 列",
+    compareResultsUnknownSource: "來源不明的欄位已隱藏",
     compareResultsLoadedOnly: "僅顯示已載入的資料列。",
     batchResultActions: "批次操作",
     batchSelectedCount: "已選取 {count}/{total}",

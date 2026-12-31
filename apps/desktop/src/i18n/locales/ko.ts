@@ -2835,6 +2835,8 @@ export default withEnglishFallback({
     recentTabsTitle: "최근 탭",
     compareSelectedResults: "선택한 결과 비교",
     compareResultsTitle: "결과 집합 비교",
+    compareResultsCellLimit: "미리보기가 {count}개 셀로 제한되어 {rows}개 행을 표시합니다.",
+    compareResultsUnknownSource: "출처를 확인할 수 없는 필드는 숨깁니다.",
     compareResultsLoadedOnly: "로드된 행만 표시합니다.",
   },
   databaseBrowser: {

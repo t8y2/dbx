@@ -2256,6 +2256,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Son Sekmeler",
     compareSelectedResults: "Seçili sonuçları karşılaştır",
     compareResultsTitle: "Sonuç Kümesi Karşılaştırması",
+    compareResultsCellLimit: "Önizleme {count} hücreyle sınırlı. {rows} satır gösteriliyor.",
+    compareResultsUnknownSource: "Kaynağı bilinmeyen alanlar gizlendi.",
     compareResultsLoadedOnly: "Yalnızca yüklenen satırlar gösterilir.",
     batchIncompleteResult: "Tam yüklenmedi",
   },

@@ -2871,6 +2871,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Onglets récents",
     compareSelectedResults: "Comparer les résultats sélectionnés",
     compareResultsTitle: "Comparaison des jeux de résultats",
+    compareResultsCellLimit: "Aperçu limité à {count} cellules. {rows} lignes affichées.",
+    compareResultsUnknownSource: "Les champs de source inconnue sont masqués.",
     compareResultsLoadedOnly: "Afficher uniquement les lignes chargées.",
   },
   databaseBrowser: {

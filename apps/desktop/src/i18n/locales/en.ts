@@ -3145,6 +3145,8 @@ export default {
     batchResultsChanged: "Results changed during generation. Nothing was copied; select the results again.",
     compareSelectedResults: "Compare selected results",
     compareResultsTitle: "Compare results",
+    compareResultsCellLimit: "Merged preview truncated at {count} cells. Showing {rows} rows.",
+    compareResultsUnknownSource: "Fields with unknown sources are hidden.",
     compareResultsLoadedOnly: "Only rows already loaded are shown.",
     batchResultActions: "Batch actions",
     batchSelectedCount: "{count}/{total} selected",

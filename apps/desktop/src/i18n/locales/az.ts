@@ -2259,6 +2259,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Son tablar",
     compareSelectedResults: "Seçilmiş nəticələri müqayisə et",
     compareResultsTitle: "Nəticə dəsti müqayisəsi",
+    compareResultsCellLimit: "Önbaxış {count} xana ilə məhdudlaşıb. {rows} sətir göstərilir.",
+    compareResultsUnknownSource: "Mənbəyi məlum olmayan sahələr gizlədilib.",
     compareResultsLoadedOnly: "Yalnız yüklənmiş sətirlər göstərilir.",
     batchIncompleteResult: "Tam yüklənməyib",
   },

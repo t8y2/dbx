@@ -3014,6 +3014,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Pestañas recientes",
     compareSelectedResults: "Comparar resultados seleccionados",
     compareResultsTitle: "Comparación de conjuntos de resultados",
+    compareResultsCellLimit: "Vista limitada a {count} celdas. Se muestran {rows} filas.",
+    compareResultsUnknownSource: "Los campos de origen desconocido están ocultos.",
     compareResultsLoadedOnly: "Mostrar solo las filas cargadas.",
   },
   executionSummary: {

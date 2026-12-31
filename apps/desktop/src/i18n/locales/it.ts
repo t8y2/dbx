@@ -2914,6 +2914,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Schede recenti",
     compareSelectedResults: "Confronta risultati selezionati",
     compareResultsTitle: "Confronto set di risultati",
+    compareResultsCellLimit: "Anteprima limitata a {count} celle. Righe mostrate: {rows}.",
+    compareResultsUnknownSource: "I campi di origine sconosciuta sono nascosti.",
     compareResultsLoadedOnly: "Mostra solo le righe caricate.",
   },
   executionSummary: {

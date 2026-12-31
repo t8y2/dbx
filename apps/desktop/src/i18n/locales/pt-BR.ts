@@ -3013,6 +3013,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Abas recentes",
     compareSelectedResults: "Comparar resultados selecionados",
     compareResultsTitle: "Comparação de conjuntos de resultados",
+    compareResultsCellLimit: "Prévia limitada a {count} células. Exibindo {rows} linhas.",
+    compareResultsUnknownSource: "Os campos de origem desconhecida estão ocultos.",
     compareResultsLoadedOnly: "Exibir apenas as linhas carregadas.",
   },
   executionSummary: {

@@ -2924,6 +2924,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Недавние вкладки",
     compareSelectedResults: "Сравнить выбранные результаты",
     compareResultsTitle: "Сравнение наборов результатов",
+    compareResultsCellLimit: "Предпросмотр ограничен до {count} ячеек. Отображается строк: {rows}.",
+    compareResultsUnknownSource: "Поля с неизвестным источником скрыты.",
     compareResultsLoadedOnly: "Отображаются только загруженные строки.",
   },
   databaseBrowser: {

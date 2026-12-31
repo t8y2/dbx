@@ -2519,6 +2519,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Tab Terbaru",
     compareSelectedResults: "Bandingkan hasil yang dipilih",
     compareResultsTitle: "Perbandingan kumpulan hasil",
+    compareResultsCellLimit: "Pratinjau dibatasi hingga {count} sel. Menampilkan {rows} baris.",
+    compareResultsUnknownSource: "Kolom dengan sumber yang tidak diketahui disembunyikan.",
     compareResultsLoadedOnly: "Hanya menampilkan baris yang telah dimuat.",
     batchIncompleteResult: "Belum dimuat lengkap",
   },

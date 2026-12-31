@@ -2554,6 +2554,8 @@ export default withEnglishFallback({
     recentTabsTitle: "Ostatnie karty",
     compareSelectedResults: "Porównaj wybrane wyniki",
     compareResultsTitle: "Porównanie zestawów wyników",
+    compareResultsCellLimit: "Podgląd ograniczono do {count} komórek. Wyświetlono {rows} wierszy.",
+    compareResultsUnknownSource: "Ukryto pola o nieznanym źródle.",
     compareResultsLoadedOnly: "Wyświetlaj tylko załadowane wiersze.",
   },
   databaseBrowser: {

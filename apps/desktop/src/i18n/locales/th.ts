@@ -3074,6 +3074,8 @@ export default withEnglishFallback({
     recentTabsTitle: "แท็บล่าสุด",
     compareSelectedResults: "เปรียบเทียบผลลัพธ์ที่เลือก",
     compareResultsTitle: "เปรียบเทียบชุดผลลัพธ์",
+    compareResultsCellLimit: "จำกัดตัวอย่างไว้ที่ {count} เซลล์ แสดง {rows} แถว",
+    compareResultsUnknownSource: "ซ่อนฟิลด์ที่ไม่ทราบแหล่งที่มา",
     compareResultsLoadedOnly: "แสดงเฉพาะแถวที่โหลดแล้ว",
   },
   databaseBrowser: {

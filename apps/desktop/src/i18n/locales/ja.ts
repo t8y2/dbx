@@ -3188,6 +3188,8 @@ export default withEnglishFallback({
     recentTabsTitle: "最近のタブ",
     compareSelectedResults: "選択した結果を比較",
     compareResultsTitle: "結果セットの比較",
+    compareResultsCellLimit: "プレビューは {count} セルまでです。{rows} 行を表示しています。",
+    compareResultsUnknownSource: "出所が不明なフィールドは非表示です。",
     compareResultsLoadedOnly: "読み込み済みの行のみを表示します。",
   },
   executionSummary: {

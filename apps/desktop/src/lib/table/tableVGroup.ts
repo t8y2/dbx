@@ -539,7 +539,7 @@ interface TableVGroupFlatRow {
 
 /** 双索引成员行查找：rowType 精确键 O(1)；无 rowType（历史条目与表）走同名首行索引 O(1)。 */
 interface TableVGroupRowLookup {
-  pagedTables: boolean;
+  missingMembers?: ReadonlySet<string>;
   byKey: Map<string, TableVGroupFlatRow>;
   byLabel: Map<string, TableVGroupFlatRow>;
 }
@@ -629,7 +629,7 @@ function buildVGroupChildNodes(entries: TableVGroupOrderEntry[], layout: TableVG
       vgroupId: entry.id,
       vgroupKind: scope.objectType ?? "tables",
       isExpanded: !group.collapsed,
-      ...(lookup.pagedTables && entryChildren(entry).length ? { hasMembers: true } : {}),
+      ...(lookup.missingMembers && entryChildren(entry).some((child) => child.type === "table" && (!child.rowType || child.rowType === "table") && lookup.missingMembers!.has(child.name)) ? { hasMembers: true } : {}),
       children: buildVGroupChildNodes(entryChildren(entry), layout, lookup, scope),
     });
   }
@@ -665,7 +665,7 @@ function buildVGroupRootNodes(entries: TableVGroupOrderEntry[], layout: TableVGr
         vgroupId: entry.id,
         vgroupKind: scope.objectType ?? "tables",
         isExpanded: !group.collapsed,
-        ...(lookup.pagedTables && entryChildren(entry).length ? { hasMembers: true } : {}),
+        ...(lookup.missingMembers && entryChildren(entry).some((child) => child.type === "table" && (!child.rowType || child.rowType === "table") && lookup.missingMembers!.has(child.name)) ? { hasMembers: true } : {}),
         children: buildVGroupChildNodes(entryChildren(entry), layout, lookup, scope),
       },
       // -1e6 keeps every group above flat rows while preserving layout order among groups.
@@ -682,7 +682,7 @@ function buildVGroupRootNodes(entries: TableVGroupOrderEntry[], layout: TableVGr
  * loaded children) survives projection. Members missing from the loaded page
  * simply stay absent (sidebar pagination); stale names are skipped.
  */
-export function applyTableVGroupsToChildren(children: TreeNode[], layout: TableVGroupLayout | null | undefined, scope: TableVGroupScope): TreeNode[] {
+export function applyTableVGroupsToChildren(children: TreeNode[], layout: TableVGroupLayout | null | undefined, scope: TableVGroupScope, filter?: TableNameFilter): TreeNode[] {
   if (!layout || !tableVGroupsEnabled(layout) || (!children.length && !layout.groups.length)) {
     if (scope.objectType === "databases") {
       const flat = stripTableVGroupsFromChildren(children);
@@ -698,7 +698,13 @@ export function applyTableVGroupsToChildren(children: TreeNode[], layout: TableV
 
   // scope.objectType 决定哪些行参与分组；缺省 tables 维持既有表分组行为。
   const rowTypes = TABLE_VGROUP_KIND_ROW_TYPES[scope.objectType ?? "tables"];
-  const rows: TableVGroupRowLookup = { byKey: new Map(), byLabel: new Map(), pagedTables: (scope.objectType ?? "tables") === "tables" && hasTableTreeLoadMore(flatChildren) };
+  const rows: TableVGroupRowLookup = { byKey: new Map(), byLabel: new Map() };
+  // A nested cursor can page the children of one table (e.g. TDengine).
+  // Only a cursor belonging to this list can hide another root member.
+  if ((scope.objectType ?? "tables") === "tables" && flatChildren.some((child) => child.type === "load-more")) {
+    const loaded = new Set(flatChildren.filter((child) => child.type === "table").map((child) => child.label));
+    rows.missingMembers = new Set(missingTableVGroupMemberNames(activeLayout, loaded, filter));
+  }
   const passthrough: Array<{ node: TreeNode; sortIndex: number }> = [];
   for (let i = 0; i < flatChildren.length; i++) {
     const node = flatChildren[i]!;

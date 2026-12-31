@@ -1884,7 +1884,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (shouldApplyVGroups) {
       const vgroupResolved = resolveTableVGroupScope(parent);
       if (vgroupResolved) {
-        children = applyTableVGroupsToChildren(children, tableVGroupLayouts.value[vgroupResolved.scopeKey], vgroupResolved.scope);
+        children = applyTableVGroupsToChildren(children, tableVGroupLayouts.value[vgroupResolved.scopeKey], vgroupResolved.scope, tableVGroupFilter(parent));
       }
     } else if (children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       children = stripTableVGroupsFromChildren(children);
@@ -8717,7 +8717,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const container = findTableVGroupContainerNode(treeNodes.value, scope, tableName, rowType);
     if (!container?.children) return;
     if (scope.objectType === "databases") {
-      container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope);
+      container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope, tableVGroupFilter(container));
       return;
     }
     if (container.children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
@@ -8728,7 +8728,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (parent?.children && !isDatabaseVGroupContainer(parent) && parent.children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       parent.children = stripTableVGroupsFromChildren(parent.children);
     }
-    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope);
+    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope, tableVGroupFilter(container));
   }
 
   async function loadMissingTableVGroupMembers(node: TreeNode, children: TreeNode[], load: TreeNodeLoadHandle, querySchema: string, effectiveSchema?: string, searchFilter?: string, tableNameFilter?: TableNameFilter, groupId?: string): Promise<TreeNode[]> {
@@ -8778,13 +8778,9 @@ export const useConnectionStore = defineStore("connection", () => {
     return [...children, ...members.filter((child) => child.type === "table")];
   }
 
-  // The parent's page and offset are independent of virtual folders. Only
-  // append members still missing when a folder finishes loading.
-  async function loadExpandedTableVGroup(parent: TreeNode, load: TreeNodeLoadHandle, groupId?: string) {
-    if (!parent.connectionId || parent.database == null || !parent.children) return;
+  function tableVGroupFilter(parent: TreeNode) {
+    if (!parent.connectionId || parent.database == null || tableVGroupKindOfContainerNode(parent) !== "tables") return;
     const connectionId = parent.connectionId;
-    const isSearching = () => activeTreeLoadSearchFilter() || sidebarTableSearchQueries.value[parent.id]?.trim() || filteredObjectGroupChildrenIds.has(parent.id);
-    if (isSearching() || !connectedIds.value.has(connectionId)) return;
     const config = getConfig(connectionId);
     const catalogDatabase = !!parent.catalog && parent.type === "database";
     const querySchema = catalogDatabase ? "" : connectionObjectTreeQuerySchema(config, parent.database, parent.schema);
@@ -8797,11 +8793,25 @@ export const useConnectionStore = defineStore("connection", () => {
       schema: grouped || catalogDatabase ? parent.schema : (effectiveSchema ?? querySchema),
       nodeKind: grouped ? parent.type : "simple-tables",
     });
+    return effectiveTableNameFilterForNode(parent, filter);
+  }
+
+  // The parent's page and offset are independent of virtual folders. Only
+  // append members still missing when a folder finishes loading.
+  async function loadExpandedTableVGroup(parent: TreeNode, load: TreeNodeLoadHandle, groupId?: string) {
+    if (!parent.connectionId || parent.database == null || !parent.children) return;
+    const connectionId = parent.connectionId;
+    const isSearching = () => activeTreeLoadSearchFilter() || sidebarTableSearchQueries.value[parent.id]?.trim() || filteredObjectGroupChildrenIds.has(parent.id);
+    if (isSearching() || !connectedIds.value.has(connectionId)) return;
+    const config = getConfig(connectionId);
+    const catalogDatabase = !!parent.catalog && parent.type === "database";
+    const querySchema = catalogDatabase ? "" : connectionObjectTreeQuerySchema(config, parent.database, parent.schema);
+    const effectiveSchema = catalogDatabase ? undefined : connectionObjectTreeNodeSchema(config, parent.database, parent.schema);
     const epoch = treeNodeLoads.observe(parent.id);
     const current = () => epoch.isCurrent() && !isSearching() && treeNodeLoadTarget(load)?.isExpanded && treeNodeLoadRelatedTarget(load, parent) === parent;
     try {
       const before = parent.children;
-      const result = await loadMissingTableVGroupMembers(parent, before, load, querySchema, effectiveSchema, undefined, effectiveTableNameFilterForNode(parent, filter), groupId);
+      const result = await loadMissingTableVGroupMembers(parent, before, load, querySchema, effectiveSchema, undefined, tableVGroupFilter(parent), groupId);
       if (!current() || result === before || !parent.children || !hasTableTreeLoadMore(parent.children)) return;
       const loaded = collectTableTreeNames(parent.children);
       const added = result.slice(before.length).filter((node) => !loaded.has(node.label));

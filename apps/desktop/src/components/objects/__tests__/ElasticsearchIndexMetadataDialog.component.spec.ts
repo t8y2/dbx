@@ -22,9 +22,9 @@ let app: App;
 function settings(index: string, replicas: unknown = "1", auto?: string) {
   return { [index]: { settings: { index: { number_of_replicas: replicas, number_of_shards: "3", auto_expand_replicas: auto } } } };
 }
-async function mount(index = "events") {
+async function mount(index = "events", kind: "settings" | "mapping" = "settings") {
   const state = reactive({ index, open: true });
-  app = createApp({ render: () => h(ElasticsearchIndexMetadataDialog, { ...state, connectionId: "es-demo", kind: "settings", "onUpdate:open": (open) => (state.open = open) }) });
+  app = createApp({ render: () => h(ElasticsearchIndexMetadataDialog, { ...state, connectionId: "es-demo", kind, "onUpdate:open": (open) => (state.open = open) }) });
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(document.createElement("div"));
   await nextTick();
@@ -102,4 +102,28 @@ it("ignores a response for the previous index that arrives after a switch", asyn
   await Promise.resolve();
   await nextTick();
   expect(input()?.value).toBe("2");
+});
+
+it("does not offer a draft for a disconnected index", async () => {
+  mocks.connectedIds.clear();
+  mocks.metadata.mockResolvedValue(settings("events", 0));
+  await mount();
+  await vi.waitFor(() => expect(document.querySelector("pre")?.textContent).toContain("number_of_replicas"));
+  expect(input()).toBeNull();
+});
+
+it("keeps field creation scoped to the mapping endpoint", async () => {
+  mocks.metadata.mockResolvedValue({ events: { mappings: { properties: {} } } });
+  await mount("events", "mapping");
+  await vi.waitFor(() => expect(document.querySelector("#es-new-field")).not.toBeNull());
+  expect(input()).toBeNull();
+  const field = document.querySelector<HTMLInputElement>("#es-new-field")!;
+  field.value = "region";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  field.closest("form")!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+  expect(mocks.createTab).toHaveBeenCalledOnce();
+  const request = mocks.createTab.mock.calls[0]![5] as string;
+  expect(request).toMatch(/^PUT \/events\/_mapping\n/);
+  expect(JSON.parse(request.slice(request.indexOf("\n")))).toEqual({ properties: { region: { type: "keyword" } } });
 });

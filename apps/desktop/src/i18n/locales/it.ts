@@ -8867,7 +8867,8 @@ export default withEnglishFallback({
     dailyPause: "Sospendi pianificazione",
     dailyReview: "Controlla la tabella di destinazione",
     dailyEnable: "Conferma l'aggiunta giornaliera dei dati",
-    dailyHint: "Valido solo mentre la finestra desktop corrente è aperta. È necessario salvare l'attività, mantenere entrambi i MySQL online, la destinazione deve essere un database scrivibile non di produzione; è supportata solo l'aggiunta di dati senza filtri e senza rinomina. Aggiunte ripetute possono generare righe duplicate.",
+    dailyHint:
+      "Valido solo mentre la finestra desktop corrente è aperta. È necessario salvare l'attività, mantenere entrambi i MySQL online, la destinazione deve essere un database scrivibile non di produzione; è supportata solo l'aggiunta di dati senza filtri e senza rinomina. Aggiunte ripetute possono generare righe duplicate.",
   },
   tableImport: {
     title: "Importa Dati Tabella",

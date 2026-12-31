@@ -7461,7 +7461,8 @@ export default withEnglishFallback({
     dailyPause: "Planı duraklat",
     dailyReview: "Hedef tabloyu kontrol et",
     dailyEnable: "Her gün veri eklemeyi onayla",
-    dailyHint: "Yalnızca geçerli masaüstü penceresi açıkken geçerlidir. Görevi kaydetmeniz, her iki uçtaki MySQL'in çevrimiçi kalması ve hedefin üretim dışı yazılabilir bir veritabanı olması gerekir; yalnızca filtreleme yapmadan ve yeniden adlandırmadan saf veri ekleme desteklenir. Yinelenen ekleme yinelenen satırlar oluşturabilir.",
+    dailyHint:
+      "Yalnızca geçerli masaüstü penceresi açıkken geçerlidir. Görevi kaydetmeniz, her iki uçtaki MySQL'in çevrimiçi kalması ve hedefin üretim dışı yazılabilir bir veritabanı olması gerekir; yalnızca filtreleme yapmadan ve yeniden adlandırmadan saf veri ekleme desteklenir. Yinelenen ekleme yinelenen satırlar oluşturabilir.",
   },
   tableImport: {
     title: "Tablo Verisi İçe Aktar",

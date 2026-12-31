@@ -8246,7 +8246,8 @@ export default withEnglishFallback({
     dailyPause: "Jeda jadwal",
     dailyReview: "Periksa tabel tujuan",
     dailyEnable: "Konfirmasi penambahan data harian",
-    dailyHint: "Hanya berlaku selama jendela desktop saat ini terbuka. Perlu menyimpan tugas, menjaga kedua sisi MySQL tetap online, target harus basis data non-produksi yang dapat ditulis, hanya mendukung penambahan data murni tanpa filter dan tanpa mengganti nama. Penambahan berulang dapat menghasilkan baris duplikat.",
+    dailyHint:
+      "Hanya berlaku selama jendela desktop saat ini terbuka. Perlu menyimpan tugas, menjaga kedua sisi MySQL tetap online, target harus basis data non-produksi yang dapat ditulis, hanya mendukung penambahan data murni tanpa filter dan tanpa mengganti nama. Penambahan berulang dapat menghasilkan baris duplikat.",
   },
 
   tableImport: {

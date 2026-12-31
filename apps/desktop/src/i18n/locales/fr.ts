@@ -9273,7 +9273,8 @@ export default withEnglishFallback({
     dailyPause: "Suspendre le plan",
     dailyReview: "Vérifier la table cible",
     dailyEnable: "Confirmer l'ajout quotidien de données",
-    dailyHint: "Valable uniquement tant que la fenêtre de bureau actuelle est ouverte. Vous devez enregistrer la tâche, garder les deux instances MySQL en ligne, la cible doit être une base non productive accessible en écriture, et seul l'ajout de données pur, sans filtrage ni renommage, est pris en charge. Des ajouts répétés peuvent créer des lignes en double.",
+    dailyHint:
+      "Valable uniquement tant que la fenêtre de bureau actuelle est ouverte. Vous devez enregistrer la tâche, garder les deux instances MySQL en ligne, la cible doit être une base non productive accessible en écriture, et seul l'ajout de données pur, sans filtrage ni renommage, est pris en charge. Des ajouts répétés peuvent créer des lignes en double.",
   },
   tableImport: {
     title: "Importer des données de table",

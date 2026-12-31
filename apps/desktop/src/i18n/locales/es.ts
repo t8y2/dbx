@@ -9081,7 +9081,8 @@ export default withEnglishFallback({
     dailyPause: "Pausar plan",
     dailyReview: "Revisar tabla de destino",
     dailyEnable: "Confirmar que se añadirán datos a diario",
-    dailyHint: "Solo está vigente mientras la ventana actual de escritorio permanezca abierta. Debes guardar la tarea y mantener ambos extremos de MySQL en línea; el destino debe ser una base de datos escribible que no sea de producción. Solo se admite la adición pura de datos sin filtros ni cambios de nombre. Las adiciones repetidas pueden generar filas duplicadas.",
+    dailyHint:
+      "Solo está vigente mientras la ventana actual de escritorio permanezca abierta. Debes guardar la tarea y mantener ambos extremos de MySQL en línea; el destino debe ser una base de datos escribible que no sea de producción. Solo se admite la adición pura de datos sin filtros ni cambios de nombre. Las adiciones repetidas pueden generar filas duplicadas.",
   },
   tableImport: {
     title: "Importar datos a tabla",

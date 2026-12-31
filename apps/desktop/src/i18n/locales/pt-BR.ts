@@ -9169,7 +9169,8 @@ export default withEnglishFallback({
     dailyPause: "Pausar plano",
     dailyReview: "Verificar tabela de destino",
     dailyEnable: "Confirmar acréscimo diário de dados",
-    dailyHint: "Só funciona enquanto a janela atual da área de trabalho estiver aberta. É necessário salvar a tarefa, manter as duas instâncias MySQL online e o destino deve ser um banco gravável não produtivo. Só é compatível com acréscimo puro de dados sem filtros e sem renomeação. Acréscimos repetidos podem gerar linhas duplicadas.",
+    dailyHint:
+      "Só funciona enquanto a janela atual da área de trabalho estiver aberta. É necessário salvar a tarefa, manter as duas instâncias MySQL online e o destino deve ser um banco gravável não produtivo. Só é compatível com acréscimo puro de dados sem filtros e sem renomeação. Acréscimos repetidos podem gerar linhas duplicadas.",
   },
   tableImport: {
     title: "Importar Dados da Tabela",

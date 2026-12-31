@@ -7574,7 +7574,8 @@ export default withEnglishFallback({
     dailyPause: "Planı dayandır",
     dailyReview: "Hədəf cədvəlini yoxla",
     dailyEnable: "Hər gün məlumat əlavə etməyi təsdiqlə",
-    dailyHint: "Yalnız cari masaüstü pəncərəsi açıq olduğu müddətdə qüvvədədir. Tapşırıq yadda saxlanılmalıdır, hər iki tərəfdə MySQL onlayn olmalıdır, hədəf istehsal olmayan yazıla bilən baza olmalıdır, yalnız filtrsiz və adı dəyişdirilmədən təmiz məlumat əlavəsi dəstəklənir. Təkrar əlavə təkrar sətirlər yarada bilər.",
+    dailyHint:
+      "Yalnız cari masaüstü pəncərəsi açıq olduğu müddətdə qüvvədədir. Tapşırıq yadda saxlanılmalıdır, hər iki tərəfdə MySQL onlayn olmalıdır, hədəf istehsal olmayan yazıla bilən baza olmalıdır, yalnız filtrsiz və adı dəyişdirilmədən təmiz məlumat əlavəsi dəstəklənir. Təkrar əlavə təkrar sətirlər yarada bilər.",
   },
   tableImport: {
     title: "Cədvəl məlumatlarını idxal et",

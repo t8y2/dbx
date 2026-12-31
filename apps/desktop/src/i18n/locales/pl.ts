@@ -8280,7 +8280,8 @@ export default withEnglishFallback({
     dailyPause: "Wstrzymaj harmonogram",
     dailyReview: "Sprawdź tabelę docelową",
     dailyEnable: "Potwierdź codzienne dopisywanie danych",
-    dailyHint: "Działa tylko po otwarciu bieżącego okna pulpitu. Należy zapisać zadanie, utrzymywać oba końce połączenia MySQL online oraz wybrać docelową bazę nieprodukcyjną z prawem zapisu. Obsługiwane jest wyłącznie czyste dopisywanie danych bez filtrowania i zmiany nazw. Wielokrotne dopisywanie może powodować powstawanie zduplikowanych wierszy.",
+    dailyHint:
+      "Działa tylko po otwarciu bieżącego okna pulpitu. Należy zapisać zadanie, utrzymywać oba końce połączenia MySQL online oraz wybrać docelową bazę nieprodukcyjną z prawem zapisu. Obsługiwane jest wyłącznie czyste dopisywanie danych bez filtrowania i zmiany nazw. Wielokrotne dopisywanie może powodować powstawanie zduplikowanych wierszy.",
   },
   tableImport: {
     title: "Aktualizacja zabezpieczeń danych",

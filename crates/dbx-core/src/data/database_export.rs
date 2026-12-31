@@ -1,6 +1,7 @@
 use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{BufRead, BufWriter, Read, Seek, Write};
@@ -1099,7 +1100,7 @@ fn format_standard_sql_literal(
         }
     }
 
-    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let text = value.as_str().map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed);
     if is_mysql_compatible_export_literal_target(database_type) {
         return quote_mysql_compatible_export_sql_string(&text);
     }
@@ -1122,7 +1123,7 @@ fn format_export_sql_literal_for_database(value: &Value, database_type: Option<D
     if let Some(arr) = value.as_array() {
         return format_pg_array_sql_literal(arr);
     }
-    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let text = value.as_str().map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed);
     quote_export_sql_string_for_database(&text, database_type)
 }
 
@@ -1414,15 +1415,8 @@ fn quote_mysql_compatible_export_sql_string(text: &str) -> String {
 }
 
 fn quote_backslash_escaped_export_sql_string(text: &str, sub_control: SubControlEscape) -> String {
-    format!("'{}'", escape_backslash_escaped_export_sql_string(text, sub_control))
-}
-
-fn escape_mysql_compatible_export_sql_string(text: &str) -> String {
-    escape_backslash_escaped_export_sql_string(text, SubControlEscape::BackslashZ)
-}
-
-fn escape_backslash_escaped_export_sql_string(text: &str, sub_control: SubControlEscape) -> String {
-    let mut escaped = String::with_capacity(text.len());
+    let mut escaped = String::with_capacity(text.len() + 2);
+    escaped.push('\'');
     for ch in text.chars() {
         match ch {
             // Keep control characters out of the physical script layout while
@@ -1442,6 +1436,7 @@ fn escape_backslash_escaped_export_sql_string(text: &str, sub_control: SubContro
             _ => escaped.push(ch),
         }
     }
+    escaped.push('\'');
     escaped
 }
 
@@ -1726,7 +1721,7 @@ fn format_mysql_bit_literal(value: &Value) -> String {
             if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte == b'0' || byte == b'1') {
                 return format!("b'{trimmed}'");
             }
-            format!("b'{}'", escape_mysql_compatible_export_sql_string(value))
+            format!("b{}", quote_mysql_compatible_export_sql_string(value))
         }
         other => format_export_sql_literal(other),
     }
@@ -2041,26 +2036,27 @@ fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
-    let lower = column_type.to_ascii_lowercase();
-    [
-        "int",
-        "integer",
-        "bigint",
-        "smallint",
-        "tinyint",
-        "mediumint",
-        "serial",
-        "number",
-        "numeric",
-        "decimal",
-        "dec",
-        "fixed",
-        "float",
-        "double",
-        "real",
-    ]
-    .iter()
-    .any(|part| lower.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| token == *part))
+    // 每个字段值都走类型判断；按完整词元扫描一次，避免对非数值列反复切分类型名。
+    column_type.to_ascii_lowercase().split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| {
+        matches!(
+            token,
+            "int"
+                | "integer"
+                | "bigint"
+                | "smallint"
+                | "tinyint"
+                | "mediumint"
+                | "serial"
+                | "number"
+                | "numeric"
+                | "decimal"
+                | "dec"
+                | "fixed"
+                | "float"
+                | "double"
+                | "real"
+        )
+    })
 }
 
 fn format_export_numeric_literal(value: &Value) -> Option<String> {
@@ -2913,6 +2909,23 @@ pub(crate) fn is_dameng_auto_increment_ddl(ddl: &str) -> bool {
         }
     }
     current_word.eq_ignore_ascii_case("auto_increment") || current_word.eq_ignore_ascii_case("autoincrement")
+}
+
+fn export_table_ddl_dialect(
+    db_type: DatabaseType,
+    metadata_pool: Option<&PoolKind>,
+    identifier_quote: Option<&str>,
+    has_functions: bool,
+) -> DatabaseType {
+    // 金仓驱动把索引和触发器附在表后。仅在 PG 模式且本次导出函数时按 PG 规则拆分。
+    if db_type != DatabaseType::Kingbase || !has_functions || identifier_quote == Some("`") {
+        return db_type;
+    }
+    let Some(PoolKind::Agent(client)) = metadata_pool else { return db_type };
+    match client.compatibility_mode().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("pg" | "postgres" | "postgresql") => DatabaseType::Postgres,
+        _ => db_type,
+    }
 }
 
 /// PostgreSQL database export: split the statements that may depend on
@@ -5515,6 +5528,34 @@ fn postgres_create_schema_sql(schema: &str, db_type: &DatabaseType, identifier_q
     format!("CREATE SCHEMA IF NOT EXISTS {};", quote_identifier_with_explicit_quote(schema, db_type, identifier_quote))
 }
 
+fn write_postgres_export_schemas(
+    file: &mut impl Write,
+    request: &DatabaseExportRequest,
+    schemas: &[String],
+    db_type: DatabaseType,
+    identifier_quote: Option<&str>,
+) -> std::io::Result<()> {
+    if request.schema.trim().is_empty() {
+        writeln!(file, "-- PostgreSQL schemas: {}", schemas.join(", "))?;
+        for schema_name in schemas {
+            writeln!(file, "{}", postgres_create_schema_sql(schema_name, &db_type, identifier_quote))?;
+        }
+    } else if db_type == DatabaseType::Postgres
+        && identifier_quote.is_none()
+        && (request.include_structure || request.include_objects)
+        && request.output_compression != DatabaseExportOutputCompression::Nb3
+    {
+        // 按模式备份的 SQL 可单独恢复。已有模式时绕过数据库级 CREATE 权限检查。
+        let body = format!(
+            "BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = {}) THEN {} END IF; END;",
+            quote_postgres_string_literal(&request.schema),
+            postgres_create_schema_sql(&request.schema, &db_type, identifier_quote),
+        );
+        writeln!(file, "DO {};", quote_postgres_string_literal(&body))?;
+    }
+    Ok(())
+}
+
 fn combine_schema_sql_export<W: Write>(source: &mut dyn BufRead, destination: &mut W) -> std::io::Result<()> {
     let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Postgres));
     let mut chunk = String::new();
@@ -5713,14 +5754,8 @@ async fn export_postgres_schemas_sql_core(
         writeln!(file, "-- Database export: {}", request.database).map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file, "-- Date: {timestamp}").map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file, "-- Generated by DBX").map_err(|e| format!("Failed to write file: {e}"))?;
-        if all_schemas {
-            writeln!(file, "-- PostgreSQL schemas: {}", schemas.join(", "))
-                .map_err(|e| format!("Failed to write file: {e}"))?;
-            for schema_name in &schemas {
-                writeln!(file, "{}", postgres_create_schema_sql(schema_name, &db_type, database_quote.as_deref()))
-                    .map_err(|e| format!("Failed to write file: {e}"))?;
-            }
-        }
+        write_postgres_export_schemas(&mut file, request, &schemas, db_type, database_quote.as_deref())
+            .map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
         if let Some(sql) = cleanup_sql {
             file.write_sql_unit(sql.as_bytes()).map_err(|e| format!("Failed to write PostgreSQL cleanup: {e}"))?;
@@ -5946,6 +5981,17 @@ async fn export_database_sql_core_inner_with_phases(
     writeln!(file, "-- Database export: {}", request.database).map_err(|e| format!("Failed to write file: {e}"))?;
     writeln!(file, "-- Date: {timestamp}").map_err(|e| format!("Failed to write file: {e}"))?;
     writeln!(file, "-- Generated by DBX").map_err(|e| format!("Failed to write file: {e}"))?;
+    // 合并导出由外层在清理语句前写入模式，临时分片不重复输出。
+    if db_type == DatabaseType::Postgres && !preserve_table_boundaries {
+        write_postgres_export_schemas(
+            &mut file,
+            request,
+            std::slice::from_ref(&request.schema),
+            db_type,
+            identifier_quote,
+        )
+        .map_err(|e| format!("Failed to write file: {e}"))?;
+    }
     writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
 
     // Declare the script's encoding before the first statement that can carry non-ASCII
@@ -6358,6 +6404,8 @@ async fn export_database_sql_core_inner_with_phases(
         // 建池失败时不预取，让写出循环的直查路径按原有方式报告错误
         Err(_) => None,
     };
+    let table_ddl_dialect =
+        export_table_ddl_dialect(db_type, metadata_prefetch_pool.as_ref(), identifier_quote, !functions.is_empty());
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
     let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
         && request.include_structure
@@ -6672,7 +6720,7 @@ async fn export_database_sql_core_inner_with_phases(
             match ddl_result {
                 Ok(ddl) => {
                     table_ddl_text = Some(ddl.clone());
-                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, db_type);
+                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, table_ddl_dialect);
                     deferred_postgres_indexes.extend(indexes);
                     deferred_postgres_triggers.extend(triggers);
                     // Defer inline foreign keys so restore never has to satisfy
@@ -9472,6 +9520,62 @@ mod tests {
     }
 
     #[test]
+    fn postgres_single_schema_backup_prepares_namespace_before_qualified_ddl() {
+        let mut request = export_request(true, true, true, vec!["orders".into()]);
+        request.schema = "tenant\"s'日志;".into();
+        let mut script = Vec::new();
+        super::write_postgres_export_schemas(
+            &mut script,
+            &request,
+            std::slice::from_ref(&request.schema),
+            DatabaseType::Postgres,
+            None,
+        )
+        .unwrap();
+        let preamble = String::from_utf8(script).unwrap();
+        let create = r#"CREATE TABLE "tenant""s'日志;"."orders" (id integer)"#;
+        let statements =
+            crate::sql::split_sql_statements_for_database(&format!("{preamble}{create};"), DatabaseType::Postgres);
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert!(statements[0].contains("IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace"));
+        assert!(statements[0].contains("nspname = ''tenant\"s''''日志;''"));
+        assert!(statements[0].contains(r#"CREATE SCHEMA IF NOT EXISTS "tenant""s''日志;";"#));
+        assert_eq!(statements[1], create);
+    }
+
+    #[test]
+    fn postgres_single_schema_backup_creates_namespace_for_objects_without_tables() {
+        let mut request = export_request(false, false, true, Vec::new());
+        request.schema = "reports".into();
+        let mut script = Vec::new();
+        super::write_postgres_export_schemas(
+            &mut script,
+            &request,
+            std::slice::from_ref(&request.schema),
+            DatabaseType::Postgres,
+            None,
+        )
+        .unwrap();
+        assert!(String::from_utf8(script).unwrap().contains(r#"CREATE SCHEMA IF NOT EXISTS "reports";"#));
+    }
+
+    #[test]
+    fn postgres_single_schema_backup_skips_data_only_archives_and_compatibility_modes() {
+        let mut request = export_request(false, true, false, Vec::new());
+        let mut script = Vec::new();
+        let schemas = vec![request.schema.clone()];
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::Postgres, None).unwrap();
+        request.include_structure = true;
+        request.output_compression = super::DatabaseExportOutputCompression::Nb3;
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::Postgres, None).unwrap();
+        request.output_compression = super::DatabaseExportOutputCompression::None;
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::Postgres, Some("`"))
+            .unwrap();
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::OpenGauss, None).unwrap();
+        assert!(script.is_empty());
+    }
+
+    #[test]
     fn postgres_extension_member_filter_keeps_user_overload_with_same_name() {
         let mut members = PostgresExtensionMembers::default();
         members.function_keys.insert(("similarity".to_string(), "text, text".to_string()));
@@ -9494,6 +9598,49 @@ mod tests {
         assert!(!table_ddl.contains("CREATE TRIGGER"));
         assert_eq!(triggers.len(), 1);
         assert!(triggers[0].starts_with("CREATE TRIGGER trg_work_log"));
+    }
+
+    fn kingbase_table_ddl_dialect(mode: Option<&str>, quote: Option<&str>, has_functions: bool) -> DatabaseType {
+        let client = crate::db::agent_driver::AgentDriverClient::test_stub();
+        let pool =
+            crate::db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode.map(str::to_owned));
+        let pool = PoolKind::Agent(Arc::new(pool));
+        super::export_table_ddl_dialect(DatabaseType::Kingbase, Some(&pool), quote, has_functions)
+    }
+
+    #[test]
+    fn kingbase_pg_export_defers_function_indexes_and_triggers_with_their_comments() {
+        let table = r#"CREATE TABLE "public"."orders" ("id" integer, "note" text DEFAULT ';');"#;
+        let comment = r#"COMMENT ON TABLE "public"."orders" IS 'orders; CREATE INDEX';"#;
+        let index = "CREATE UNIQUE INDEX orders_id_idx ON public.orders USING btree (public.normalize_id(id));";
+        let index_comment = r#"COMMENT ON INDEX "public"."orders_id_idx" IS 'lookup; index';"#;
+        let trigger =
+            "CREATE TRIGGER orders_audit BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION audit_orders();";
+        let ddl = [table, comment, index, index_comment, trigger].join("\n\n");
+
+        let dialect = kingbase_table_ddl_dialect(Some("pg"), Some("\""), true);
+        let (structure, indexes, triggers) = split_postgres_export_table_ddl(&ddl, dialect);
+        assert_eq!(structure, format!("{table}\n{comment}"));
+        assert_eq!(indexes, [index, index_comment]);
+        assert_eq!(triggers, [trigger]);
+    }
+
+    #[test]
+    fn kingbase_export_preserves_native_ddl_outside_pg_function_exports() {
+        for mode in [" PostgreSQL ", "POSTGRES"] {
+            assert_eq!(kingbase_table_ddl_dialect(Some(mode), Some("\""), true), DatabaseType::Postgres);
+        }
+        for (mode, quote, has_functions) in [
+            (Some("mysql"), Some("`"), true),
+            (Some("oracle"), Some("\""), true),
+            (Some("sqlserver"), Some("\""), true),
+            (None, None, true),
+            (Some("pg"), Some("`"), true),
+            (Some("pg"), Some("\""), false),
+        ] {
+            let dialect = kingbase_table_ddl_dialect(mode, quote, has_functions);
+            assert_eq!(dialect, DatabaseType::Kingbase, "{mode:?} {quote:?} {has_functions}");
+        }
     }
 
     #[test]
@@ -12222,6 +12369,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             )]
         );
         assert!(!statements[0].contains('\0'));
+    }
+
+    #[test]
+    fn mysql_backup_numeric_types_match_whole_tokens_and_keep_text_values_quoted() {
+        for name in ["int", "SMALLINT(6)", "unsigned BIGINT", "DeCiMaL(20, 4)", "DOUBLE PRECISION", "自定义.NUMERIC"]
+        {
+            assert!(super::is_export_numeric_type(name), "{name}");
+        }
+        for name in ["", "point", "interval", "varchar(80)", "INT4", "fixedstring", "longtext"] {
+            assert!(!super::is_export_numeric_type(name), "{name}");
+        }
+        let render = |ty, text: &str| {
+            super::format_export_sql_literal_typed(&json!(text), Some(DatabaseType::Mysql), Some(ty), false)
+        };
+        assert_eq!(render("decimal(14,4)", "12345.6700"), "12345.6700");
+        assert_eq!(render("varchar(80)", "00001234"), "'00001234'");
+        assert_eq!(render("TEXT", "中😀文\\n\n\r\t\0\x1a'"), "'中😀文\\\\n\\n\\r\\t\\0\\Z'''");
     }
 
     #[test]

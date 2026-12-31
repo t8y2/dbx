@@ -6244,11 +6244,14 @@ mod tests {
             "serverAddr": base_url,
             "implementation": "nacos",
             "versionMode": "v2",
+            // 代理路径中的数字不是服务端返回的状态码，不能将握手失败误报为权限不足。
+            "contextPath": "/gateway-401/nacos",
             "auth": { "kind": "usernamePassword", "username": "test", "password": "test" }
         }))
         .unwrap();
         assert!(!cfg.tls_skip_verify);
         let error = NacosOpenApiAdmin::new(cfg).unwrap().list_namespaces().await.unwrap_err();
+        assert!(!error.contains("managedNamespacesRequired"), "{error}");
         assert!(error.contains("Nacos request to /v1/auth/login failed"), "{error}");
         assert!(tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().is_err());
     }

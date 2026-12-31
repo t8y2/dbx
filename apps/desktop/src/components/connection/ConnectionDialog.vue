@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
+import JdbcUrlBuilder from "./JdbcUrlBuilder.vue";
 import type { ObjectDirective } from "vue";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
@@ -8525,6 +8526,9 @@ function openExternalUrl(url: string) {
                     <div class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.jdbcUrl") }}</Label>
                       <Input v-model="form.connection_string" class="col-span-3" :placeholder="t('connection.jdbcUrlPlaceholder')" @blur="syncJdbcProfileModeFromUrl" />
+                    </div>
+                    <div v-if="selectedType === 'jdbc' && !form.connection_string" class="grid grid-cols-4 gap-4">
+                      <JdbcUrlBuilder class="col-span-3 col-start-2" @apply="form.connection_string = $event" />
                     </div>
                     <div v-if="isJdbcxConnection" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelTopClass">{{ t("connection.jdbcxExtensions") }}</Label>

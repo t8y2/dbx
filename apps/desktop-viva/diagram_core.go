@@ -107,6 +107,7 @@ type diagramLayer struct {
 	Tables []string `json:"tables"`
 	Hidden bool     `json:"hidden"`
 	Folded bool     `json:"folded"`
+	Locked bool     `json:"locked"` // Auto Layout leaves its tables as they are to each other
 }
 
 // arrangement is what the user made of a diagram. It is kept between runs, and a step of
@@ -182,7 +183,7 @@ const (
 type schemaDiagram struct {
 	open, full bool
 	place      placeFields
-	whole      bool     // all schemas of the database
+	schemas    []string // those shown of the ones in place, in their order
 	focus      []string // the tables it was opened for
 	unfocused  bool     // the others are shown too
 
@@ -211,20 +212,19 @@ type schemaDiagram struct {
 	edges     []diagram.Edge
 	matches   int // suggestions the user has not turned down
 
-	panels diagramPanels
+	opening string // the table whose rows are to be opened
+	panels  diagramPanels
+	edit    diagramEdit
+	reveal  [2]string // the schema and the name of a table to show once it is read
 }
 
-func (d *schemaDiagram) at() target {
-	at := d.place.at
-	if d.whole {
-		at.Schema = ""
-	}
-	return at
-}
-
+// key is what the arrangement is kept under.
 func (d *schemaDiagram) key() string {
-	at := d.at()
-	return strings.Join([]string{at.ConnectionID, at.Database, at.Schema}, "\x00")
+	at, schemas := d.place.at, strings.Join(d.schemas, ",")
+	if len(d.schemas) > 1 && len(d.schemas) == len(d.place.schemas) {
+		schemas = "" // however many there are the next time
+	}
+	return strings.Join([]string{at.ConnectionID, at.Database, schemas}, "\x00")
 }
 
 // openDiagram opens the diagram of a database or a schema, or of what tables are related to.
@@ -246,12 +246,13 @@ func (d *schemaDiagram) close() {
 
 // choosePlace takes the usual schema where none is chosen, and reads the diagram.
 func (d *schemaDiagram) choosePlace(w *workspace) {
-	if schemas := d.place.schemas; len(schemas) > 0 && d.place.at.Schema == "" && !d.whole {
-		d.place.at.Schema = schemas[0]
+	d.schemas = nil
+	if schemas := d.place.schemas; len(schemas) > 0 {
+		usual := schemas[0]
 		if slices.Contains(schemas, "public") {
-			d.place.at.Schema = "public"
+			usual = "public"
 		}
-		d.place.shown = d.place.at
+		d.schemas = []string{cmp.Or(d.place.at.Schema, usual)}
 	}
 	d.read(w)
 }
@@ -265,9 +266,16 @@ func (d *schemaDiagram) read(w *workspace) {
 	d.loaded, d.total, d.loading = 0, 0, false
 	d.arrangement = w.diagrams.all[d.key()].clone()
 	d.arrange()
-	at := d.at()
-	if at.ConnectionID == "" || at.Database == "" {
+	at := d.place.at
+	if at.ConnectionID == "" || at.Database == "" || len(d.place.schemas) > 0 && len(d.schemas) == 0 {
 		return
+	}
+	request := struct {
+		target
+		Schemas []string `json:"schemas,omitempty"`
+	}{at, d.schemas}
+	if len(d.schemas) == len(d.place.schemas) {
+		request.Schemas = nil
 	}
 	d.loading = true
 	load := d.load
@@ -281,7 +289,7 @@ func (d *schemaDiagram) read(w *workspace) {
 		}
 	}
 	w.background.run(func() func() {
-		news := followTask(ctx, w.core.call, "diagram.read", at, func(updates []diagramUpdate) {
+		news := followTask(ctx, w.core.call, "diagram.read", request, func(updates []diagramUpdate) {
 			w.background.post(func() {
 				if d.load == load {
 					hear(updates)
@@ -359,7 +367,14 @@ func (d *schemaDiagram) take(w *workspace, update diagramUpdate) {
 	} else {
 		d.placeNew()
 	}
-	d.view.Reset()
+	if d.view.Reset(); d.reveal[1] != "" {
+		for node, i := range d.shown {
+			if d.tables[i].Name == d.reveal[1] && (d.reveal[0] == "" || d.tables[i].Schema == d.reveal[0]) {
+				d.view.Choose(node)
+			}
+		}
+		d.reveal = [2]string{}
+	}
 	if d.skipped > 0 {
 		w.toaster.Show(fmt.Sprintf("Skipped metadata for %d tables that failed to load", d.skipped), "", ui.ToastWarning)
 	}
@@ -410,8 +425,8 @@ func (d *schemaDiagram) layerOf(id string) int {
 // arrange works out what is shown.
 func (d *schemaDiagram) arrange() {
 	chosen, chosenEnds := "", ""
-	if node, ok := d.view.Chosen(); ok && node < len(d.shown) {
-		chosen = d.tables[d.shown[node]].id
+	if node, ok := d.view.Chosen(); ok && node < len(d.nodes) { // the tables may be gone already
+		chosen = d.nodes[node].Label
 	}
 	if edge, ok := d.view.ChosenEdge(); ok && edge < len(d.relations) {
 		chosenEnds = d.relations[edge].ends()
@@ -605,7 +620,12 @@ func (d *schemaDiagram) layOut() {
 			}
 		}
 		gaps.Width = float32(3 * (tableWidth + diagramAcross))
-		one.offsets = diagram.Layout(sizes, edges, gaps)
+		if one.offsets = diagram.Layout(sizes, edges, gaps); d.Layers[one.layer].Locked {
+			frame, _ := d.frame(one.layer)
+			for i, node := range one.tables {
+				one.offsets[i] = gfx.Point{X: d.nodes[node].Bounds.X - frame.X - layerPad, Y: d.nodes[node].Bounds.Y - frame.Y - layerPad - layerHead}
+			}
+		}
 		for i := range one.offsets {
 			one.offsets[i].X += layerPad
 			one.offsets[i].Y += layerPad + layerHead
@@ -674,16 +694,33 @@ func (d *schemaDiagram) frame(layer int) (gfx.Rect, bool) {
 		found = true
 		left, top, right, bottom = min(left, r.X), min(top, r.Y), max(right, r.X+r.Width), max(bottom, r.Y+r.Height)
 	}
-	left, top = max(left-layerPad, 0), max(top-layerPad-layerHead, 0)
+	left, top = left-layerPad, top-layerPad-layerHead
 	return gfx.Rect{X: left, Y: top, Width: right + layerPad - left, Height: bottom + layerPad - top}, found
 }
 
-// moveTo is a drag of a card.
-func (d *schemaDiagram) moveTo(node int, to gfx.Point) {
+// startMove makes a drag one step of Undo.
+func (d *schemaDiagram) startMove() {
 	if !d.moving {
 		d.moving = true
 		d.undo, d.redo = append(d.undo, d.arrangement.clone()), nil
 	}
+}
+
+// moveLayer is a drag of the frame of a layer, which takes its tables along.
+func (d *schemaDiagram) moveLayer(layer int, to gfx.Point) {
+	d.startMove()
+	frame, _ := d.frame(layer)
+	for node := range d.nodes {
+		if d.layerOf(d.nodes[node].Label) == layer {
+			at := d.nodes[node].Bounds
+			d.moveTo(node, gfx.Point{X: at.X + to.X - frame.X, Y: at.Y + to.Y - frame.Y})
+		}
+	}
+}
+
+// moveTo is a drag of a card.
+func (d *schemaDiagram) moveTo(node int, to gfx.Point) {
+	d.startMove()
 	d.Places[d.nodes[node].Label] = to
 	d.nodes[node].Bounds.X, d.nodes[node].Bounds.Y = to.X, to.Y
 }

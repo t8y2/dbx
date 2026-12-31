@@ -83,10 +83,11 @@ func (w *workspace) declareAdvanced() {
 			checkRow(&d.config.ReadOnly, "Read Only", "Block all write operations (INSERT, UPDATE, DELETE, etc.)")
 		})
 		w.declareProduction()
+		d.declareAdministrator()
 	})
 	if d.kind.isRedis() {
 		section("Object browsing", w.declareRedisBrowsing)
-	} else if !d.kind.singleDatabase() && !d.kind.isType("clickhouse") {
+	} else if d.kind.hidesSystem() {
 		section("Object browsing", func() {
 			label, about := "Show System Databases", "Show built-in system databases (information_schema, performance_schema, mysql, sys) in the sidebar and database pickers for this connection."
 			if d.kind.hasSchemas() {
@@ -131,6 +132,7 @@ func (d *connectionDialog) declareBehavior() {
 	for _, l := range timeLimitFields[3:] {
 		limit(l)
 	}
+	d.declareLegacyCharset()
 }
 
 func (d *connectionDialog) effective(name string) int {

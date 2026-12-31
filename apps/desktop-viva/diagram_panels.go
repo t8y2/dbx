@@ -15,6 +15,10 @@ import (
 type diagramPanels struct {
 	layers, model, export bool
 
+	schemas       bool // their list is open
+	schemaFilter  ui.Field
+	pickedSchemas []string
+
 	active   int // the layer the tables below are added to, counted from one
 	filter   ui.Field
 	picked   map[string]bool
@@ -119,6 +123,13 @@ func (d *schemaDiagram) declareLayer(w *workspace, i int) {
 			if small("Rename", lucide.Pencil, mutedInk) {
 				p.renaming = i + 1
 				p.name.SetText(layer.Name)
+			}
+			lock, shut := "Lock layer (skip auto-layout inside)", lucide.LockOpen
+			if layer.Locked {
+				lock, shut = "Unlock layer (allow auto-layout inside)", lucide.Lock
+			}
+			if small(lock, shut, mutedInk) {
+				ui.After(func() { d.change(w, func() { d.Layers[i].Locked = !layer.Locked }) })
 			}
 			eye, look := "Hide layer", lucide.Eye
 			if layer.Hidden {
@@ -327,8 +338,11 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 		})
 	})
 	rule()
-	ui.Row().FillWidth().Pad(12).Children(func() {
-		if ui.Button("View Data").Outline().Small().FontSize(12).FillWidth().Height(32).Clicked() {
+	ui.Row().FillWidth().Pad(12).Gap(8).Children(func() {
+		if ui.Button("Edit Structure").Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Disabled(!d.edits(w)).Clicked() {
+			d.editTable(w, table.Schema, table.Name)
+		}
+		if ui.Button("View Data").Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Clicked() {
 			ui.After(func() { d.openTable(w, table.id) })
 		}
 	})

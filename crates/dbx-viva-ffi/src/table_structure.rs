@@ -17,8 +17,9 @@ use dbx_core::schema::{
     list_indexes_core, list_invalid_indexes_core, list_triggers_core, table_partition_status_core,
 };
 use dbx_core::table_structure_sql::{
-    ColumnExtra, ColumnIdentity, EditableStructureColumn, EditableStructureForeignKey, EditableStructureIndex,
-    EditableStructureTrigger, TableStructureSqlOptions, apply_sqlite_table_structure_change,
+    ColumnExtra, ColumnIdentity, CreateTableDialectOptions, EditableStructureColumn, EditableStructureForeignKey,
+    EditableStructureIndex, EditableStructureTrigger, MysqlTableCharsetChange, TableStructureSqlOptions,
+    TableStructureSqlResult, apply_sqlite_table_structure_change, build_create_table_sql_with_dialect_options,
     build_table_structure_change_sql_plan, preview_sqlite_table_structure_change,
 };
 use regex::Regex;
@@ -80,6 +81,9 @@ pub(crate) struct Draft {
     mysql: Option<MysqlTable>,
     #[serde(default)]
     options: Option<MysqlOptions>,
+    /// There is no such table yet.
+    #[serde(default)]
+    creating: bool,
 }
 
 /// The statements that make a change, and what is wrong with it.
@@ -161,11 +165,39 @@ impl Session {
         })
     }
 
+    /// A table without anything in it yet, and what there is to choose from for it.
+    pub(crate) fn new_table_structure(&self, target: Target) -> Result<Structure, String> {
+        self.run(move |state| async move {
+            let config = configured(&state, &target.connection_id).await?;
+            let types = list_data_types_core(&state, &target.connection_id, &target.database).await.unwrap_or_default();
+            let mysql = config.db_type == DatabaseType::Mysql;
+            let table = mysql.then(MysqlTable::default);
+            Ok(Structure {
+                columns: Vec::new(),
+                indexes: Vec::new(),
+                foreign_keys: Vec::new(),
+                triggers: Vec::new(),
+                comment: String::new(),
+                owner: None,
+                types: data_types(config.db_type, types),
+                partitioned: false,
+                foreign: false,
+                options: table.as_ref().map(MysqlTable::options),
+                choices: if mysql { Some(mysql::Choices::read(&state, &target).await) } else { None },
+                mysql: table,
+            })
+        })
+    }
+
     /// The statements that make the change, or what is wrong with it.
     pub(crate) fn plan_table_change(&self, draft: Draft) -> Result<Plan, String> {
         self.run(move |state| async move {
             let target = draft.object.target.clone();
             let config = configured(&state, &target.connection_id).await?;
+            if draft.creating {
+                let plan = creation(&config, draft)?;
+                return Ok(Plan { statements: plan.statements, warnings: plan.warnings, rebuilds: None });
+            }
             if config.db_type == DatabaseType::Sqlite && changes_type(&draft.columns) {
                 let options = change_options(&config, draft)?;
                 let (id, database) = (&target.connection_id, &target.database);
@@ -216,6 +248,21 @@ impl Session {
             result.map(|_| ())
         })
     }
+}
+
+/// The statements that make a new table.
+fn creation(config: &ConnectionConfig, mut draft: Draft) -> Result<TableStructureSqlResult, String> {
+    draft.object.name = draft.object.name.trim().into();
+    if draft.object.name.is_empty() {
+        return Ok(TableStructureSqlResult { statements: Vec::new(), warnings: vec!["Table name is required".into()] });
+    }
+    let filled = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
+    let charset = draft.options.as_ref().and_then(|options| {
+        let charset = filled(&options.charset)?;
+        Some(MysqlTableCharsetChange { charset, collation: filled(&options.collation) })
+    });
+    let dialect = CreateTableDialectOptions { mysql_table_charset: charset, ..Default::default() };
+    Ok(build_create_table_sql_with_dialect_options(change_options(config, draft)?, None, dialect))
 }
 
 /// What `dbx-core` makes the statements from.
@@ -595,6 +642,41 @@ fn starting_length(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_table_is_created_with_what_was_drafted() {
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "1", "name": "", "db_type": "mysql", "host": "", "port": 3306, "username": "", "password": ""
+        }))
+        .unwrap();
+        let draft = |name: &str| -> Draft {
+            serde_json::from_value(json!({
+                "connectionId": "1", "database": "shop", "name": name, "kind": "TABLE", "creating": true,
+                "columns": [{
+                    "id": "new:1", "name": "id", "dataType": "bigint", "isNullable": false, "defaultValue": "", "comment": "",
+                    "isPrimaryKey": true, "extra": {"autoIncrement": true}, "markedForDrop": false
+                }],
+                "indexes": [], "foreignKeys": [], "comment": "all of them", "originalComment": "", "partitioned": false, "foreign": false,
+                "mysql": MysqlTable::default(),
+                "options": {"engine": "InnoDB", "charset": "utf8mb4", "collation": "", "counter": ""}
+            }))
+            .unwrap()
+        };
+        assert_eq!(creation(&config, draft(" ")).unwrap().warnings, ["Table name is required"]);
+        let plan = creation(&config, draft("parts")).unwrap();
+        let sql = plan.statements.join("\n");
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        for part in [
+            "CREATE TABLE `parts`",
+            "`id` bigint AUTO_INCREMENT",
+            "PRIMARY KEY (`id`)",
+            "ENGINE",
+            "utf8mb4",
+            "all of them",
+        ] {
+            assert!(sql.contains(part), "{part} is not in {sql}");
+        }
+    }
 
     #[test]
     fn a_text_default_loses_the_cast_the_server_adds() {

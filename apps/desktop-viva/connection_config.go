@@ -27,9 +27,20 @@ type connectionConfig struct {
 	Password      string `json:"password"`
 	SavePassword  bool   `json:"save_password"`
 	Database      string `json:"database"`
-	// ConnectionString says everything in place of the fields, for MongoDB.
-	ConnectionString string `json:"connection_string"`
-	Color            string `json:"color"`
+	Color         string `json:"color"`
+
+	// ConnectionString is what the driver gets in place of the address, where it has one.
+	ConnectionString string          `json:"connection_string"`
+	OracleType       string          `json:"oracle_connection_type"`
+	SysDBA           bool            `json:"sysdba"`
+	GBaseServer      string          `json:"gbase_server"`
+	InformixServer   string          `json:"informix_server"`
+	DriverClass      string          `json:"jdbc_driver_class"`
+	DriverPaths      []string        `json:"jdbc_driver_paths"`
+	JavaOptions      []string        `json:"agent_java_options"`
+	InitScript       string          `json:"init_script"`
+	External         json.RawMessage `json:"external_config"` // what only one type has
+
 	// Info is what the server said about itself when the connection was last tested.
 	Info *databaseInfo `json:"database_info"`
 
@@ -132,14 +143,25 @@ func newConfig(kind *connectionKind) connectionConfig {
 
 // become makes a new connection one of another kind, with what is usual for that.
 func (c *connectionConfig) become(kind *connectionKind) {
-	c.DatabaseType, c.DriverProfile, c.DriverLabel = kind.databaseType, kind.profile, kind.driverLabel()
+	c.DatabaseType, c.DriverProfile, c.DriverLabel = kind.databaseType, kind.storedProfile(), kind.driverLabel()
 	if kind.customName() {
 		c.DriverLabel = "" // the user gives it
 	}
-	c.Port, c.Username, c.URLParams = kind.port, kind.user, ""
+	c.Port, c.Username, c.URLParams = kind.port, kind.user, kind.usualParameters()
+	c.ConnectionString, c.OracleType, c.SysDBA, c.GBaseServer, c.InformixServer = "", "", false, "", ""
+	c.DriverClass, c.DriverPaths, c.JavaOptions, c.InitScript, c.External = "", nil, nil, "", nil
 	c.redisSettings.reset(kind)
 	switch {
-	case kind.isFile() || kind.isType("turso"):
+	case kind.isType("h2"):
+		c.Host, c.Port = "", 0 // a file, until the user wants a server
+	case kind.isType("jdbc"):
+		c.Host, c.Port = "", 0
+		if modes := jdbcModesOf(kind); modes != nil {
+			c.ConnectionString, c.DriverClass = modes[0].url, modes[0].class
+		}
+	case kind.is("bigquery"):
+		c.Host = "https://www.googleapis.com/bigquery/v2"
+	case kind.isFile() || kind.isType("turso", "spanner"):
 		c.Host = ""
 	case c.Host == "":
 		c.Host = "127.0.0.1"
@@ -286,6 +308,11 @@ func (c *connectionConfig) complete() error {
 	}
 	if c.DatabaseType == "manticoresearch" {
 		c.URLParams = ""
+	}
+	if kind != nil {
+		if err := c.completeDriver(kind); err != nil {
+			return err
+		}
 	}
 	if err := c.completeRedis(); err != nil {
 		return err

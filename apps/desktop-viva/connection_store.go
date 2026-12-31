@@ -143,6 +143,12 @@ func (w *workspace) connect(id string) {
 			w.sidebar.noteFailure(id, err)
 			w.report(err)
 			w.noteOpenConnections()
+			if c := w.connection(id); err != nil && c != nil {
+				config := connectionConfig{DatabaseType: c.DatabaseType, DriverProfile: c.DriverProfile}
+				if tab, driver, ok := driverForFailure(err.Error(), &config); ok {
+					w.openDrivers(tab, driver)
+				}
+			}
 		}
 	})
 }
@@ -167,7 +173,7 @@ func (c *connection) typeLabel() string {
 // left out as connectionRedactedOptionSubtitle does.
 func (c *connection) subtitle() string {
 	label := c.typeLabel()
-	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil && kind.isFile() {
+	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil && (kind.isFile() || kind.isType("h2") && c.Port == 0) {
 		return label + " · " + cmp.Or(c.Host, c.Database, "local")
 	}
 	host := redactHost(strings.TrimSpace(c.Host))

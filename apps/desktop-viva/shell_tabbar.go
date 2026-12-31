@@ -142,8 +142,8 @@ func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
 					}
 				}
 			}
-			if w.settings.open && !row.pinned && group == w.group() {
-				w.declareSettingsTab()
+			if !row.pinned && group == w.group() {
+				w.declareAsideTabs()
 			}
 		})
 	})
@@ -157,7 +157,7 @@ func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
 func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tabScroller, scroll *ui.ScrollState) (act func()) {
 	tab, drag := entry.tab, &w.tabDrag
 	connection, hit := w.connection(tab.place().ConnectionID), ui.ID()
-	shown := tab == group.active && !w.settings.front
+	shown := tab == group.active && !w.aside()
 	look := tabLook{shown: shown, bottom: w.panes.layout.TabsAtBottom, color: tabColor(connection, tab.place().ConnectionID)}
 	look.chosen = connection != nil && connection.Color != ""
 	if entry.group != nil {

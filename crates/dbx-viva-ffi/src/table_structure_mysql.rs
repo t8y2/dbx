@@ -34,8 +34,8 @@ pub(crate) struct MysqlTable {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct MysqlOptions {
     engine: String,
-    charset: String,
-    collation: String,
+    pub(crate) charset: String,
+    pub(crate) collation: String,
     counter: String,
 }
 

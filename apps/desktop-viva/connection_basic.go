@@ -37,9 +37,62 @@ func (d *connectionDialog) applyURL() {
 func (w *workspace) declareBasics() {
 	d := &w.dialog
 	config, kind, grid := &d.config, d.kind, basicGrid
+	if !kind.isType("jdbc") { // which has the URL below
+		d.declareURL()
+	}
+
+	grid.row("Name", func() {
+		lineField(&config.Name, "Name", "Connection name, auto-generated if empty").AutoFocus()
+	})
+	grid.row("Type", func() { d.declareType() })
+	d.declareModes()
+	if kind.customName() {
+		grid.row("Driver Name", func() { lineField(&config.DriverLabel, "Driver Name", "Vendor or environment name") })
+	}
+	grid.row("Color", func() { d.declareColors(w.sidebar.groups.layout.paths()) })
+	switch {
+	case kind.isType("h2"):
+		w.declareH2()
+	case kind.isType("jdbc"):
+		w.declareJDBCDriver()
+	case kind.isType("duckdb", "access"):
+		w.declareFileDatabase()
+	case kind.isFile():
+		d.declareFile()
+	case kind.isType("turso"):
+		d.declareTurso()
+	case kind.isMongo():
+		d.declareMongo()
+	case kind.isRedis():
+		d.declareRedis()
+	default:
+		w.declareServer()
+	}
+	d.declareInfo()
+	grid.tall("Notes", func() {
+		ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
+			ui.TextArea(&config.Note, "Notes", "Do not store passwords in plaintext in notes").Basis(0).Grow(1).MinHeight(32).MaxHeight(160)
+			ui.Row().Shrink(0).MarginTop(6).Gap(8).Items(ui.Center).Children(func() {
+				const about = "Show the note in the connection list"
+				ui.Row().Gap(4).Items(ui.Center).Children(func() {
+					ui.Text("Show").FontSize(14).Color(mutedInk)
+					help(about)
+				})
+				settingSwitch(about, &d.showNotes, 32, 18)
+			})
+		})
+	})
+}
+
+func (d *connectionDialog) declareURL() {
+	config, kind, grid := &d.config, d.kind, basicGrid
+	example := kind.urlExample
+	if config.isH2File() {
+		example = "jdbc:h2:file:/path/to/database"
+	}
 	grid.row("URL (optional)", func() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-			field := ui.TextField(&d.url, "URL (optional)", kind.urlExample).Basis(0).Grow(1)
+			field := ui.TextField(&d.url, "URL (optional)", example).Basis(0).Grow(1)
 			if enabled(squareButton("Parse connection URL", lucide.Link2).Size(36, 36), strings.TrimSpace(d.url) != "").Clicked() || field.Submitted() {
 				d.applyURL()
 			}
@@ -57,52 +110,6 @@ func (w *workspace) declareBasics() {
 			})
 		}
 	}
-	grid.row("Name", func() {
-		lineField(&config.Name, "Name", "Connection name, auto-generated if empty").AutoFocus()
-	})
-	grid.row("Type", func() { d.declareType() })
-	if kind.is("polardb", "polardb-postgres") {
-		grid.row("Connection Mode", func() {
-			ui.Row().Gap(8).Children(func() {
-				for _, mode := range []struct{ profile, label string }{{"polardb", "MySQL"}, {"polardb-postgres", "PostgreSQL"}} {
-					ui.Key(mode.profile)
-					if choiceButton(mode.label, kind.is(mode.profile)).Clicked() {
-						d.choose(kindByProfile(mode.profile))
-					}
-				}
-			})
-		})
-	}
-	if kind.customName() {
-		grid.row("Driver Name", func() { lineField(&config.DriverLabel, "Driver Name", "Vendor or environment name") })
-	}
-	grid.row("Color", func() { d.declareColors(w.sidebar.groups.layout.paths()) })
-	switch {
-	case kind.isFile():
-		d.declareFile()
-	case kind.isType("turso"):
-		d.declareTurso()
-	case kind.isMongo():
-		d.declareMongo()
-	case kind.isRedis():
-		d.declareRedis()
-	default:
-		d.declareServer()
-	}
-	d.declareInfo()
-	grid.tall("Notes", func() {
-		ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
-			ui.TextArea(&config.Note, "Notes", "Do not store passwords in plaintext in notes").Basis(0).Grow(1).MinHeight(32).MaxHeight(160)
-			ui.Row().Shrink(0).MarginTop(6).Gap(8).Items(ui.Center).Children(func() {
-				const about = "Show the note in the connection list"
-				ui.Row().Gap(4).Items(ui.Center).Children(func() {
-					ui.Text("Show").FontSize(14).Color(mutedInk)
-					help(about)
-				})
-				settingSwitch(about, &d.showNotes, 32, 18)
-			})
-		})
-	})
 }
 
 func (d *connectionDialog) declareType() {
@@ -126,26 +133,22 @@ func (d *connectionDialog) declareType() {
 	}
 }
 
-func (d *connectionDialog) declareServer() {
-	config, kind, grid := &d.config, d.kind, basicGrid
-	grid.row("Host", func() {
-		ui.Row().FillWidth().Gap(16).Children(func() {
-			ui.TextField(&config.Host, "Host", "").Basis(0).Grow(2.11)
-			d.number("port", "Port", &config.Port).Basis(0).Grow(1)
-		})
-	})
-	grid.row("User", func() { lineField(&config.Username, "User", "") })
-	grid.row("Password", func() { d.secret(&config.Password, "Password", "") })
-	d.declareSavePassword()
-	if kind.hasDatabase() {
-		placeholder := "Optional"
-		if kind.defaultDatabase != "" {
-			placeholder = "Optional, defaults to " + kind.defaultDatabase
-		}
-		grid.row("Database", func() { lineField(&config.Database, "Database", placeholder) })
+func (w *workspace) declareServer() {
+	d := &w.dialog
+	config, grid := &d.config, basicGrid
+	if d.kind.isType("ignite", "ignite3") {
+		d.declareIgnite()
 	}
-	d.declareDataCharset()
-	d.declareParameters()
+	d.declareDriverMode()
+	w.declareAddress()
+	d.declareServerName()
+	if !d.kind.isType("spanner") { // which takes who the program runs as
+		grid.row("User", func() { lineField(&config.Username, "User", "") })
+		grid.row("Password", func() { d.secret(&config.Password, "Password", "") })
+		d.declareSavePassword()
+	}
+	d.declareDatabase()
+	w.declareOwn()
 }
 
 func (d *connectionDialog) declareFile() {
@@ -154,6 +157,7 @@ func (d *connectionDialog) declareFile() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
 			ui.TextField(&config.Host, "File Path", "/path/to/database.db or :memory:").Basis(0).Grow(1)
 			d.browse(&config.Host, "Browse", true)
+			d.create(&config.Host, "Create SQLite file", "database.db")
 		})
 		hint("Use :memory: to create an in-memory SQLite or DuckDB database.")
 	})
@@ -161,6 +165,7 @@ func (d *connectionDialog) declareFile() {
 		d.secret(&config.Password, "SQLite Encryption Key", "Leave empty for unencrypted SQLite")
 	})
 	d.declareSavePassword()
+	d.declareSQLiteEncoding()
 	grid.tall("SQLite Extensions", func() {
 		paths := config.sqliteExtensions()
 		before := paths
@@ -208,7 +213,7 @@ func (d *connectionDialog) declareParameters() {
 	basicGrid.row("Connection parameters", func() {
 		ui.Row().FillWidth().Height(32).PadLeft(11).PadRight(3).Items(ui.Center).Radius(6).Border(1, hairline).Children(func() {
 			summary := "Default"
-			if n := parseParameters(d.config.URLParams, parametersOf(d.kind.databaseType)).configured(); n > 0 {
+			if n := parseParameters(d.config.URLParams, parametersOf(&d.config)).configured(); n > 0 {
 				summary = fmt.Sprintf("%d configured", n)
 			}
 			ui.Text(summary).FontSize(14).Color(mutedInk)

@@ -13,7 +13,7 @@ typedef struct dbx_viva_session dbx_viva_session;
 uint32_t dbx_viva_abi_version(void);
 
 /*
- * Open a core session from UTF-8 JSON with stateDir and connections (an array of
+ * Open a core session from UTF-8 JSON with stateDir, ownDir and connections (an array of
  * DBX ConnectionConfig). On success sets session and returns NULL. On failure
  * returns a UTF-8 JSON object with an error string.
  */

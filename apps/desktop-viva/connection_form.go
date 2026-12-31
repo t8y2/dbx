@@ -115,10 +115,11 @@ func lineField(value *string, label, placeholder string) ui.Box {
 type fieldStates struct {
 	numbers map[string]*string // as they are typed
 	reveal  map[string]bool    // the passwords that are shown
+	texts   map[string]*string // that stand for something else
 }
 
 func newFieldStates() fieldStates {
-	return fieldStates{numbers: map[string]*string{}, reveal: map[string]bool{}}
+	return fieldStates{numbers: map[string]*string{}, reveal: map[string]bool{}, texts: map[string]*string{}}
 }
 
 // secret is a field for a password, which the user can have shown.

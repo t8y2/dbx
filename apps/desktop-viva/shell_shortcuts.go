@@ -36,9 +36,9 @@ func (w *workspace) declareShortcuts() {
 	}
 	w.switcher.shortcuts(w)
 	page, tab := w.page(), w.tab()
-	if w.settings.front {
+	if w.aside() {
 		if ui.Shortcut(ui.Primary, "w") {
-			w.closeSettings()
+			w.closeAside()
 		}
 	} else if page != nil && ui.Shortcut(ui.Primary, "w") && (tab == nil || !tab.clearResults()) {
 		w.closeTabs([]tabPage{page})
@@ -46,7 +46,7 @@ func (w *workspace) declareShortcuts() {
 	if page == nil {
 		return
 	}
-	if tab != nil && !w.settings.front {
+	if tab != nil && !w.aside() {
 		// The editor has the key to itself while it is typed in.
 		if tab.output && ui.Shortcut(0, "f5") {
 			tab.refreshResults()
@@ -94,7 +94,7 @@ func (tab *queryTab) refreshResults() {
 // focusSearch goes to the search of the page on screen, or else to that of the sidebar,
 // which has the key to itself while the keyboard is in it.
 func (w *workspace) focusSearch() {
-	if !w.settings.front {
+	if !w.aside() {
 		switch tab := w.page().(type) {
 		case *queryTab:
 			tab.editor.openFind()

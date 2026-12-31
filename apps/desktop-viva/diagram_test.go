@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"image"
+	"image/color"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 )
@@ -86,7 +90,20 @@ func TestLayersHideTheirTables(t *testing.T) {
 			t.Errorf("%s is in the frame of another layer", other)
 		}
 	}
-	d.change(w, func() { d.Layers[0].Hidden = true })
+	d.change(w, func() { d.Layers[0].Tables, d.Layers[0].Locked = []string{"products", "buyers"}, true })
+	d.Places["products"], d.Places["buyers"] = gfx.Point{X: 400, Y: 900}, gfx.Point{X: 1000, Y: 1000}
+	d.arrange()
+	d.layOut()
+	if a, b := d.Places["products"], d.Places["buyers"]; b.X-a.X != 600 || b.Y-a.Y != 100 || a.Y > 800 {
+		t.Fatal("the tables of a locked layer moved apart, or it stayed far away:", a, b)
+	}
+	frame, _ = d.frame(0)
+	d.moveLayer(0, gfx.Point{X: frame.X + 30, Y: frame.Y + 10})
+	if moved, _ := d.frame(0); moved.X != frame.X+30 || moved.Y != frame.Y+10 || moved.Width != frame.Width {
+		t.Fatal(frame, moved)
+	}
+	d.moving = false
+	d.change(w, func() { d.Layers[0].Tables, d.Layers[0].Hidden = []string{"products"}, true })
 	if len(d.nodes) != 2 || len(d.edges) != 1 {
 		t.Fatalf("%d tables and %d relations are shown", len(d.nodes), len(d.edges))
 	}
@@ -141,5 +158,101 @@ func TestDiagramsAreWritten(t *testing.T) {
 	}
 	if request := d.dbmlRequest(); len(request.Tables) != 3 || *request.Relations[0].From.Schema != "shop" || request.Relations[0].FromOne {
 		t.Errorf("%+v", request.Relations)
+	}
+}
+
+func TestAPictureHasTheShapesInPlace(t *testing.T) {
+	s := &pictureSheet{picture: image.NewRGBA(image.Rect(0, 0, 80, 80)), scale: 2}
+	s.box(gfx.Rect{Width: 40, Height: 40}, 0, sheetWhite, gfx.Color{})
+	s.box(gfx.Rect{X: 5, Y: 5, Width: 20, Height: 20}, 6, sheetBlue, gfx.Color{})
+	s.line([]gfx.Point{{X: 30, Y: 5}, {X: 30, Y: 30}, {X: 5, Y: 30}}, 2, sheetInk, false, "")
+	s.line([]gfx.Point{{X: 2, Y: 36}, {X: 38, Y: 36}}, 2, sheetInk, true, "")
+	at := func(x, y int) color.RGBA { return s.picture.RGBAAt(x, y) }
+	white, blue, black := rgba(sheetWhite), rgba(sheetBlue), rgba(sheetInk)
+	for _, c := range []struct {
+		what string
+		got  color.RGBA
+		want color.RGBA
+	}{
+		{"the middle of the box", at(30, 30), blue}, {"its cut corner", at(10, 10), white}, {"beside it", at(8, 30), white},
+		{"down the line", at(60, 40), black}, {"its corner", at(61, 61), black}, {"its end", at(12, 60), black}, {"after its end", at(6, 60), white},
+		{"a dash", at(6, 72), black}, {"a gap", at(18, 72), white},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %v, want %v", c.what, c.got, c.want)
+		}
+	}
+}
+
+func TestReadingADiagramAgainKeepsNothingOfTheOldOne(t *testing.T) {
+	w, d := shopDiagramOf(t)
+	d.view.Choose(2)
+	d.read(w) // without a connection there is nothing to read
+	if len(d.nodes) != 0 || d.selected() {
+		t.Fatalf("%d tables are shown, one is chosen: %v", len(d.nodes), d.selected())
+	}
+	d.view.ChooseEdge(0)
+	d.arrange()
+	if d.selected() {
+		t.Fatal("a relation is chosen that is not there")
+	}
+}
+
+func TestADoubleClickOpensTheRowsOfATable(t *testing.T) {
+	w, d := shopDiagramOf(t)
+	w.core = (&recordedCore{}).session(t) // which knows nothing about the table
+	d.open, d.place.at, d.place.shown = true, target{ConnectionID: "m", Database: "shop"}, target{ConnectionID: "m", Database: "shop"}
+	canvas := &gfx.Canvas{}
+	driver := openWindow(t, w, canvas)
+	for range 3 { // the diagram fits itself into the window
+		if err := driver.Advance(200 * time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, hit := range canvas.Hits() {
+		if hit.Label == "orders" && hit.Bounds.Height > 40 {
+			if err := driver.DoubleClick(hit.Bounds.X+30, hit.Bounds.Y+10); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			w.settle()
+			if d.open || len(w.tabs) != 1 || w.tabs[0].(*queryTab).table.object.Name != "orders" {
+				t.Fatalf("the diagram is open: %v, %d tabs are", d.open, len(w.tabs))
+			}
+			return
+		}
+	}
+	t.Fatal("the table is not shown")
+}
+
+// Its server does not answer, so that reading it again and editing a table fail as well.
+func TestRandomPressesOnADiagram(t *testing.T) {
+	library := os.Getenv("DBX_VIVA_LIBRARY")
+	if library == "" {
+		t.Skip("DBX_VIVA_LIBRARY names no library")
+	}
+	before := []bool{onMac, ownTitlebar}
+	defer func() { onMac, ownTitlebar = before[0], before[1] }()
+	defer applyTheme(false)
+	defer func(p preferences) { prefs = p }(prefs)
+	given := json.RawMessage(`{"id": "m", "name": "Shop", "db_type": "mysql", "host": "127.0.0.1", "port": 1, "username": "", "password": ""}`)
+	for seed := range uint64(60) {
+		alive := pressAtRandom(t, library, seed, []json.RawMessage{given}, func(w *workspace) {
+			w.connections = []connection{{ID: "m", Name: "Shop", DatabaseType: "mysql"}}
+			var update diagramUpdate
+			if err := json.Unmarshal([]byte(shopDiagram), &update); err != nil {
+				t.Fatal(err)
+			}
+			at := target{ConnectionID: "m", Database: "shop"}
+			w.diagram = schemaDiagram{open: true, place: placeFields{at: at, shown: at, databases: []string{"shop"}}, unfolded: map[string]bool{}, panels: diagramPanels{layers: true, model: seed%2 == 0}}
+			d := &w.diagram
+			d.arrangement = arrangement{Layers: []diagramLayer{{Name: "Layer 1", Tables: []string{"products"}}}}.clone()
+			d.take(w, update)
+		})
+		if !alive {
+			return
+		}
 	}
 }

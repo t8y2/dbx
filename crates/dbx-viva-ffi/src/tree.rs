@@ -709,7 +709,12 @@ fn chosen_database(config: &ConnectionConfig, name: &str) -> Option<bool> {
     Some(listed || patterns.iter().any(|pattern| like(pattern, name)))
 }
 
-fn shows_schema(config: &ConnectionConfig, database: &str, name: &str) -> bool {
+/// Whether the schemas of a connection are what its tree starts with.
+pub(crate) fn starts_with_schemas(config: &ConnectionConfig) -> bool {
+    profile(&database_type(config)).root_schemas
+}
+
+pub(crate) fn shows_schema(config: &ConnectionConfig, database: &str, name: &str) -> bool {
     if let Some(visible) = config.visible_schemas.as_ref().and_then(|schemas| schemas.get(database)) {
         return visible.iter().any(|visible| visible == name);
     }

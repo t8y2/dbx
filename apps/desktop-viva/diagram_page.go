@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -22,6 +23,10 @@ func (l diagramLayer) tint() gfx.Color {
 
 func (w *workspace) declareDiagram() {
 	d := &w.diagram
+	if d.opening != "" { // a double click, which came between two paints
+		d.openTable(w, d.opening)
+		d.opening = ""
+	}
 	if !d.open {
 		return
 	}
@@ -38,8 +43,9 @@ func (w *workspace) declareDiagram() {
 			d.declareBody(w)
 		})
 	}, nil)
+	d.declareEditor(w)
 	before := d.place.at
-	d.place.follow(w, func() { d.whole = false; d.choosePlace(w) })
+	d.place.follow(w, func() { d.choosePlace(w) })
 	if d.place.at != before { // another connection or database
 		d.focus, d.unfocused = nil, false
 	}
@@ -67,6 +73,83 @@ func (d *schemaDiagram) selected() bool {
 
 const wholeDatabase = "Entire database (All schemas)"
 
+// declareSchemas chooses the schemas whose tables are shown together.
+func (d *schemaDiagram) declareSchemas(w *workspace) {
+	all, p := d.place.schemas, &d.panels
+	text := "Select schema"
+	switch {
+	case len(d.schemas) == 1:
+		text = d.schemas[0]
+	case len(d.schemas) == len(all):
+		text = wholeDatabase
+	case len(d.schemas) > 1:
+		text = fmt.Sprintf("%d schemas selected", len(d.schemas))
+	}
+	button := ui.ButtonBase("Select schema").Width(170).Height(32).Shrink(0).PadX(10).Gap(6).Radius(6).Border(1, fieldLine).Items(ui.Center).Focus(focusLook()).Children(func() {
+		ui.Text(text).FontSize(12).Basis(0).Grow(1).Ellipsis()
+		ui.Icon(ChevronDown).Size(14, 14).Color(mutedInk)
+	})
+	if button.Clicked() {
+		p.schemas = !p.schemas
+		p.schemaFilter.SetText("")
+		p.pickedSchemas = slices.Clone(d.schemas)
+	}
+	open := p.schemas
+	ui.Popover(button, &p.schemas, ui.PopoverSpec{Width: 280, Align: ui.Start, Padding: 8}, func() {
+		row := func(name string, on, only bool) (pressed, alone bool) {
+			ui.Key(name)
+			row := ui.Row().FillWidth().Height(28).Shrink(0).PadX(4).Gap(4).Items(ui.Center)
+			row.Children(func() {
+				pressed = ui.Checkbox(&on, name).FontSize(12).Basis(0).Grow(1).Clicked()
+				if only {
+					alone = ui.Button("Only").Ghost().Small().Height(20).PadX(6).FontSize(11).Clicked()
+				}
+			})
+			return pressed, alone
+		}
+		ui.TextField(&p.schemaFilter, "Search schemas...", "Search schemas...").FillWidth().Height(28).FontSize(12).AutoFocus()
+		if pressed, _ := row(wholeDatabase, len(p.pickedSchemas) == len(all), false); pressed {
+			if len(p.pickedSchemas) == len(all) {
+				p.pickedSchemas = nil
+			} else {
+				p.pickedSchemas = slices.Clone(all)
+			}
+		}
+		rule()
+		query := strings.ToLower(strings.TrimSpace(p.schemaFilter.Text()))
+		ui.Scroll().FillWidth().MaxHeight(240).Children(func() {
+			for _, name := range all {
+				if !strings.Contains(strings.ToLower(name), query) {
+					continue
+				}
+				at := slices.Index(p.pickedSchemas, name)
+				switch pressed, alone := row(name, at >= 0, true); {
+				case alone:
+					p.pickedSchemas, p.schemas = []string{name}, false
+				case pressed && at >= 0:
+					p.pickedSchemas = slices.Delete(p.pickedSchemas, at, at+1)
+				case pressed:
+					p.pickedSchemas = append(p.pickedSchemas, name)
+				}
+			}
+		})
+	})
+	if !open || p.schemas {
+		return
+	}
+	// They are read once the list is closed, not after each of them.
+	var picked []string
+	for _, name := range all {
+		if slices.Contains(p.pickedSchemas, name) {
+			picked = append(picked, name)
+		}
+	}
+	if !slices.Equal(picked, d.schemas) && len(picked) > 0 {
+		d.schemas, d.focus, d.unfocused = picked, nil, false
+		d.read(w)
+	}
+}
+
 func (d *schemaDiagram) declareToolbar(w *workspace) {
 	at := &d.place.at
 	idle, some := !d.loading, len(d.tables) > 0
@@ -93,24 +176,17 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 		ui.Row().Width(150).Children(func() {
 			choice("Select database", "Select database", &at.Database, d.place.databases, itself).Disabled(len(d.place.databases) == 0)
 		})
-		if schemas := d.place.schemas; len(schemas) > 0 {
-			chosen := at.Schema
-			if d.whole {
-				chosen = wholeDatabase
-			}
-			before := chosen
-			ui.Row().Width(170).Children(func() {
-				choice("Select schema", "Select schema", &chosen, append([]string{wholeDatabase}, schemas...), itself)
-			})
-			if chosen != before {
-				if d.whole = chosen == wholeDatabase; !d.whole {
-					at.Schema = chosen
-				}
-				d.place.shown, d.focus, d.unfocused = *at, nil, false
-				d.read(w)
-			}
+		if len(d.place.schemas) > 0 {
+			d.declareSchemas(w)
 		}
 		ui.TextField(&d.search, "Search tables, columns, keys...", "Search tables, columns, keys...").Icon(lucide.Search).Width(220).Height(32).FontSize(12)
+		if tool("New table", lucide.Plus, false, idle && d.edits(w) && at.Database != "") {
+			schema := ""
+			if len(d.schemas) > 0 {
+				schema = d.schemas[0]
+			}
+			d.editTable(w, schema, "")
+		}
 		if tool("Model Relationships", lucide.Link2, d.panels.model, some) {
 			d.panels.model = !d.panels.model
 			d.view.Unchoose()
@@ -148,11 +224,12 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 		if save.Clicked() {
 			d.panels.export = !d.panels.export
 		}
+		canvas := ui.Canvas()
 		ui.Menu(save, &d.panels.export, func(menu *ui.MenuItems) {
 			smallMenu(menu)
 			for i, format := range diagramFormats {
 				if menu.Item(format.name).Clicked() {
-					ui.After(func() { d.export(w, i) })
+					ui.After(func() { d.export(w, canvas, i) })
 				}
 			}
 		})
@@ -174,7 +251,7 @@ func (d *schemaDiagram) copyJoins(w *workspace) {
 	request := struct {
 		target
 		dbmlRequest
-	}{d.at(), d.dbmlRequest()}
+	}{d.place.at, d.dbmlRequest()}
 	request.Snapshot = nil // the relations are enough
 	w.background.run(func() func() {
 		var sql string
@@ -226,12 +303,26 @@ func (d *schemaDiagram) declareBody(w *workspace) {
 
 func (d *schemaDiagram) declareCanvas(w *workspace) {
 	chosen, any := d.view.Chosen()
+	// A layer is dragged by the head of its frame.
+	var grips []diagram.Node
+	var framed []int
+	for i, layer := range d.Layers {
+		if frame, ok := d.frame(i); ok && !layer.Hidden {
+			frame.Height = layerHead
+			grips, framed = append(grips, diagram.Node{Bounds: frame, Label: layer.Name}), append(framed, i)
+		}
+	}
 	ui.Stack().Basis(0).Grow(1).FillHeight().Children(func() {
 		view := d.view.View(diagram.Spec{
 			Label: "Relationship Diagram", Nodes: d.nodes, Edges: d.edges, Margin: diagramMargin,
 			Grid: 24, GridColor: hairline.WithAlpha(hairline.Alpha * 0.5), ChosenColor: gfx.RGB(0x25, 0x63, 0xeb), BadgeFill: paper, LabelColor: ink,
 			Free: true, MinZoom: 0.05, MaxZoom: 2,
-			Back:    d.declareFrames,
+			Back:  d.declareFrames,
+			Grips: grips, MoveGrip: func(i int, to gfx.Point) { d.moveLayer(framed[i], to) },
+			MovedGrip: func(int) {
+				d.moving = false
+				d.settle(w)
+			},
 			Content: d.declareCard,
 			Node: func(i int, zoom float32, box ui.Box) {
 				box.Radius(6*zoom).Background(paper).Border(1, hairline).Shadow(gfx.ShadowSM)
@@ -244,15 +335,17 @@ func (d *schemaDiagram) declareCanvas(w *workspace) {
 				d.moving = false
 				d.settle(w)
 			},
-			Open: func(node int) {
-				ui.After(func() { d.openTable(w, d.nodes[node].Label) })
-			},
+			Open: func(node int) { d.opening = d.nodes[node].Label },
 		}).Fill()
 		if view.Shortcut(ui.Primary, "z") {
 			d.step(w, &d.undo, &d.redo)
 		}
 		if view.Shortcut(ui.Primary|gfx.ModifierShift, "z") {
 			d.step(w, &d.redo, &d.undo)
+		}
+		if room := ui.PageBounds(); room.Width > 1000 && room.Height > 640 { // else it is over the tables
+			d.view.Overview("Overview", diagram.OverviewColors{Node: mutedInk.WithAlpha(mutedInk.Alpha * 0.4), Shade: ink.WithAlpha(0.08)}).
+				Absolute().Right(16).Bottom(16).Size(200, 150).Radius(6).Border(1, hairline).Background(paper.WithAlpha(0.95))
 		}
 		ui.Column().Absolute().Left(12).Bottom(12).Gap(4).Children(func() {
 			tool := func(label string, icon gfx.Icon, enabled bool) bool {
@@ -304,7 +397,12 @@ func (d *schemaDiagram) declareFrames(zoom float32) {
 		ui.Column().Absolute().Left(frame.X*zoom).Top(frame.Y*zoom).Size(frame.Width*zoom, frame.Height*zoom).Radius(8*zoom).
 			Border(2*zoom, tint).Background(paper.WithAlpha(0.4)).Clip().Children(func() {
 			ui.Row().FillWidth().Height(layerHead * zoom).PadX(16 * zoom).Items(ui.Center).Background(tint.WithAlpha(0.2)).Children(func() {
-				ui.Text(layer.Name).FontSize(14 * zoom).Weight(gfx.WeightSemibold).Color(tint).Ellipsis()
+				ui.Text(layer.Name).FontSize(14 * zoom).Weight(gfx.WeightSemibold).Color(tint).Basis(0).Grow(1).Ellipsis()
+				lock := lucide.LockOpen
+				if layer.Locked {
+					lock = lucide.Lock
+				}
+				ui.Icon(lock).Size(12*zoom, 12*zoom).Shrink(0).Color(tint.WithAlpha(0.7))
 			})
 		})
 	}

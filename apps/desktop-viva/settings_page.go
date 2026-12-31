@@ -44,6 +44,7 @@ type settingsPage struct {
 	formatter            formatterForm
 	variablesOf          string // the database type whose variables are shown
 	asking               bool   // whether to drop the draft
+	productionSearch     string
 }
 
 func (p *settingsPage) current() settingsDraft {
@@ -93,6 +94,7 @@ func (p *settingsPage) reset() {
 // changed.
 func (w *workspace) openSettings() {
 	p := &w.settings
+	w.drivers.front = false
 	if p.open {
 		p.front = true
 		return
@@ -153,28 +155,11 @@ func (w *workspace) applySettings() {
 func (w *workspace) declareSettingsTab() {
 	p := &w.settings
 	ui.Key("settings")
-	id := ui.ID()
-	pill := ui.Row().Height(tabBarHeight).Shrink(0).PadX(8.5).Gap(4).Items(ui.Center).
-		HitWith(id, "Settings", gfx.HitOptions{Role: gfx.RoleTab, Selected: p.front})
-	pill.Draw(func(d *ui.DrawContext) {
-		tabLook{shown: p.front, bottom: w.panes.layout.TabsAtBottom, color: tabLineActive}.draw(d)
-	})
-	closing := false
-	pill.Children(func() {
-		ui.Icon(lucide.Settings).Size(14, 14).Color(settingsIconColor)
-		ui.Text("Settings").FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginBottom(2)
-		if !p.front {
-			ui.Slot().Size(16, 16).Shrink(0)
-		} else {
-			closing = closeButton("Close Tab", ink).Clicked()
-		}
-	})
-	event, pressed := ui.Canvas().PointerOn(id)
-	middle := pressed && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonMiddle
-	if closing || middle {
+	chosen, closing := asideTab("Settings", lucide.Settings, settingsIconColor, p.front, w.panes.layout.TabsAtBottom)
+	if closing {
 		w.closeSettings()
-	} else if pill.Clicked() {
-		p.front = true
+	} else if chosen {
+		p.front, w.drivers.front = true, false
 	}
 }
 
@@ -418,6 +403,7 @@ func (w *workspace) declareEditorSettings() {
 		})
 		switchCard("Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog.", &d.ConfirmClose)
 	})
+	w.declareProductionScopes()
 	d.declareDangerSettings()
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	w.declareVariableSettings()

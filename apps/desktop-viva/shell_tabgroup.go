@@ -146,7 +146,7 @@ func (w *workspace) tabRows(group *editorGroup) []tabRow {
 	switch {
 	case len(pinned) == 0:
 		return rows[:1]
-	case len(regular) == 0 && !(w.settings.open && group == w.group()):
+	case len(regular) == 0 && !((w.settings.open || w.drivers.open) && group == w.group()):
 		return rows[1:]
 	case w.panes.layout.TabsAtBottom:
 		slices.Reverse(rows)
@@ -249,7 +249,7 @@ func (s *tabStrip) fold(id string, folded bool) {
 // declareTabGroup is the heading of a group: a press folds its tabs away.
 func (w *workspace) declareTabGroup(pane *editorGroup, group *tabGroup) {
 	strip := &pane.strip
-	active := pane == w.group() && !w.settings.front && slices.Contains(group.tabs, pane.active)
+	active := pane == w.group() && !w.aside() && slices.Contains(group.tabs, pane.active)
 	folded := strip.folded[group.id]
 	id := ui.ID()
 	heading := ui.Row().Height(tabBarHeight).Shrink(0).PadSides(0, 8, 0, 6.4).Gap(4).MarginLeft(2.4).MarginRight(0.8).Items(ui.Center).

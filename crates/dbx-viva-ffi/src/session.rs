@@ -22,6 +22,9 @@ use crate::tasks::Tasks;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OpenOptions {
     state_dir: PathBuf,
+    /// The directory of this client, for what it must not put into that of another.
+    #[serde(default)]
+    own_dir: PathBuf,
     /// Connections for this run, besides the saved ones. A saved connection of the
     /// same ID wins: it is what the user made of it in the application.
     connections: Vec<ConnectionConfig>,
@@ -89,6 +92,21 @@ async fn open_storage(state_dir: &Path) -> Result<Storage, String> {
     })
 }
 
+/// Where the drivers go: beside the data, but never into that of the desktop client, which
+/// may be running with the drivers a preview would replace. Those the desktop client has
+/// installed, in ~/.dbx, are neither used nor changed.
+fn driver_dir<'a>(state_dir: &'a Path, own_dir: &'a Path) -> &'a Path {
+    let desktop = key_policy(state_dir) == SecretKeyPolicy::PlatformDefault || state_dir.ends_with("com.dbx.app");
+    if desktop { own_dir } else { state_dir }
+}
+
+/// The version of DBX this client is built with. Drivers name the oldest that can run them.
+fn dbx_version() -> &'static str {
+    let manifest = include_str!("../../../src-tauri/Cargo.toml");
+    let version = manifest.lines().find_map(|line| line.strip_prefix("version = "));
+    version.map_or("0.0.0", |version| version.trim_matches('"'))
+}
+
 impl Session {
     pub(crate) fn open(options: OpenOptions) -> Result<Self, String> {
         if !options.state_dir.is_absolute() {
@@ -105,15 +123,16 @@ impl Session {
             .enable_all()
             .build()
             .map_err(|error| error.to_string())?;
-        let state_dir = options.state_dir;
+        let (state_dir, own_dir) = (options.state_dir, options.own_dir);
         let init = runtime.spawn(async move {
             std::fs::create_dir_all(&state_dir).map_err(|error| error.to_string())?;
+            let drivers = driver_dir(&state_dir, &own_dir).to_path_buf();
             let storage = open_storage(&state_dir).await?;
             let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
                 storage,
-                state_dir.join("plugins"),
-                state_dir.join("agents"),
-                env!("CARGO_PKG_VERSION"),
+                drivers.join("plugins"),
+                drivers.join("agents"),
+                dbx_version(),
             );
             let saved = state.storage.load_connections().await?;
             let mut configs = state.configs.write().await;
@@ -192,7 +211,16 @@ mod tests {
             assert_eq!(key_policy(&desktop), SecretKeyPolicy::PlatformDefault);
             drop(open_storage(&desktop).await.unwrap());
             assert!(!managed_key_path(&desktop).exists());
+
+            assert_eq!(driver_dir(&own, &root), own);
+            assert_eq!(driver_dir(&desktop, &root), root);
+            assert_eq!(driver_dir(Path::new("/data/com.dbx.app"), &root), root);
         });
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_version_is_that_of_a_release() {
+        assert!(dbx_version().split('.').filter_map(|part| part.parse::<u32>().ok()).count() == 3, "{}", dbx_version());
     }
 }

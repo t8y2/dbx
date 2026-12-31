@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -48,6 +49,15 @@ type connectionDialog struct {
 	outcomes  []byte // the connection it was said about
 	explain   bool   // the error is shown in full
 	showsInfo bool   // the information about the server is shown in full
+
+	needs    neededDriver
+	away     bool              // while the driver manager is shown in its place
+	asked    bool              // for the JDBC drivers there are
+	manual   bool              // the files of the driver are shown
+	kerberos bool              // chosen, while there is no principal yet
+	spanner  string            // how the database is named
+	urls     map[string]string // of the other modes of a product
+	builder  urlBuilder
 
 	deleting []connection // asked about
 }
@@ -123,7 +133,7 @@ func (w *workspace) fillDialog(id string) {
 func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
 	d.kind, d.config, d.tab = kind, config, basicTab
 	d.byURL = config.ConnectionString != ""
-	d.fieldStates, d.custom = newFieldStates(), new(ui.ColorPickerState)
+	d.fieldStates, d.custom, d.urls = newFieldStates(), new(ui.ColorPickerState), map[string]string{}
 	d.tested, d.showNotes = config.tested(), prefs.ConnectionNotes
 	d.protects = config.Production || len(config.ProductionDatabases) > 0
 	if len(config.Layers) > 0 {
@@ -145,6 +155,8 @@ func (d *connectionDialog) choose(kind *connectionKind) {
 	if d.kind != kind {
 		d.kind = kind
 		d.config.become(kind)
+		d.fieldStates, d.urls, d.builder = newFieldStates(), map[string]string{}, urlBuilder{}
+		d.manual, d.kerberos, d.spanner = false, false, ""
 		d.forget()
 	}
 }
@@ -179,6 +191,9 @@ func (d *connectionDialog) ready() (connectionDraft, error) {
 	}
 	config.Layers = append([]transportLayer{}, d.config.Layers...)
 	config.ProductionDatabases = append([]string{}, d.config.ProductionDatabases...)
+	if d.kerberos && d.kind.isHive() && config.hiveLogin().principal == "" {
+		return connectionDraft{}, errors.New("Kerberos principal is required")
+	}
 	if err := config.complete(); err != nil {
 		return connectionDraft{}, err
 	}
@@ -197,6 +212,22 @@ func (w *workspace) attempt(kind dialogWork, work func(connectionDraft) (apply f
 	d.forget()
 	d.busy = kind
 	task := d.task
+	run := func() { w.runAttempt(kind, task, draft, work) }
+	if kind == tunnelWork {
+		run()
+		return
+	}
+	w.withDriver(map[string]any{"draft": draft}, run, func(message string) {
+		if d.task == task {
+			d.busy = noWork
+			d.said(message, message != "")
+			d.explain = false // the installation has shown it
+		}
+	})
+}
+
+func (w *workspace) runAttempt(kind dialogWork, task int, draft connectionDraft, work func(connectionDraft) (apply func(), err error)) {
+	d := &w.dialog
 	w.background.run(func() func() {
 		apply, err := work(draft)
 		return func() {
@@ -239,6 +270,7 @@ func (w *workspace) testTunnel() {
 
 func (w *workspace) saveConnection() {
 	connect := !w.dialog.editing
+	reaches := connect && !w.dialog.kind.isType("jdbc") // which the web client leaves to the user
 	w.attempt(saveWork, func(draft connectionDraft) (func(), error) {
 		saved, err := w.core.saveConnection(draft)
 		return func() {
@@ -248,7 +280,7 @@ func (w *workspace) saveConnection() {
 				w.sidebar.putInGroup(w.dialog.group, saved.ID)
 			}
 			w.closeDialog()
-			if connect {
+			if reaches {
 				w.connect(saved.ID)
 			}
 		}, err
@@ -262,7 +294,10 @@ func (w *workspace) declareConnectionDialog() {
 	if len(d.deleting) > 0 {
 		w.declareDeleteQuestion()
 	}
-	if !d.open {
+	if d.away && !w.drivers.front {
+		d.away, d.needs, d.asked = false, neededDriver{}, false
+	}
+	if !d.open || d.away {
 		return
 	}
 	ui.Key("connection dialog")
@@ -295,10 +330,16 @@ func (d *connectionDialog) tabs() []connectionTab {
 	if d.kind.hasTLS() {
 		tabs = append(tabs, tlsTab)
 	}
-	if d.kind.hasTunnels() {
+	if d.hasTunnels() {
 		tabs = append(tabs, tunnelTab)
 	}
 	return append(tabs, advancedTab)
+}
+
+// hasTunnels reports whether the server can be behind others. A SQLite file on another
+// machine is reached with a driver, which the web client shows in its own part of the form.
+func (d *connectionDialog) hasTunnels() bool {
+	return !d.kind.isFile() && !d.config.isH2File() && !(d.kind.isType("oracle") && d.config.oracleMode() == oracleTNS)
 }
 
 func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
@@ -328,7 +369,7 @@ func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
 			})
 		})
 		if d.explain {
-			d.declareFailure()
+			w.declareFailure()
 		}
 		d.databases.declare(d)
 	}, w.declareConnectionButtons)
@@ -373,7 +414,8 @@ func (w *workspace) declareConnectionButtons() {
 			w.copyText(d.outcome)
 		}
 	})
-	complete := strings.TrimSpace(d.config.Host) != "" || strings.TrimSpace(d.url) != ""
+	complete := strings.TrimSpace(d.config.Host) != "" || strings.TrimSpace(d.url) != "" ||
+		(d.kind.isType("jdbc", "goldendb") && strings.TrimSpace(d.config.ConnectionString) != "") || d.kind.isType("oracle", "spanner")
 	idle := d.busy == noWork
 	if d.kind.choosesDatabases() {
 		button := textButton(d.config.visibleSummary(d.databases.names), outlineButton, &lucide.ListFilter)
@@ -389,7 +431,7 @@ func (w *workspace) declareConnectionButtons() {
 		w.testConnection()
 	}
 	label = "Save & Connect"
-	if d.editing {
+	if d.editing || d.kind.isType("jdbc") {
 		label = "Save"
 	}
 	if d.busy == saveWork {
@@ -400,15 +442,26 @@ func (w *workspace) declareConnectionButtons() {
 	}
 }
 
-func (d *connectionDialog) declareFailure() {
+func (w *workspace) declareFailure() {
+	d := &w.dialog
 	ui.Key("connection failure")
-	if declareErrorText("Connection failed", d.outcome) {
+	tab, driver, fixable := driverForFailure(d.outcome, &d.config)
+	action := ""
+	if fixable {
+		action = "Driver Manager"
+	}
+	done, fix := declareErrorText("Connection failed", d.outcome, action)
+	if done {
 		d.explain = false
+	}
+	if fix {
+		ui.After(func() { w.visitDrivers(tab, driver) })
 	}
 }
 
-// declareErrorText shows an error in full. It reports when the user has seen it.
-func declareErrorText(title, text string) (done bool) {
+// declareErrorText shows an error in full. It reports when the user has seen it, and when
+// the user wants what the action does about it, if there is one.
+func declareErrorText(title, text, action string) (done, acted bool) {
 	dismissed, closed := dialog{title: title, width: 680}.declare(func() {
 		ui.Text("Full error message").FontSize(14).Color(mutedInk)
 		ui.Scroll().FillWidth().MaxHeight(288).MarginTop(8).Pad(12).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.3)).
@@ -420,9 +473,12 @@ func declareErrorText(title, text string) (done bool) {
 		if textButton("Copy error", outlineButton, &lucide.Copy).Clicked() {
 			_ = ui.SetClipboardText(text)
 		}
+		if action != "" {
+			acted = textButton(action, outlineButton, &lucide.FolderOpen).Clicked()
+		}
 		done = textButton("Close", primaryButton, nil).Clicked()
 	})
-	return done || dismissed || closed
+	return done || dismissed || closed, acted
 }
 
 func (w *workspace) declareDeleteQuestion() {

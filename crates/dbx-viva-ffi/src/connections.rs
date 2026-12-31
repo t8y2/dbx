@@ -146,7 +146,8 @@ impl ConnectionDraft {
             serde_json::from_value(Value::Object(fields)).map_err(|error| error.to_string())?;
         // Surrounding spaces can be part of a password or a file name, and are a slip
         // of the clipboard anywhere else.
-        if !is_file(config.db_type) {
+        let h2_file = config.db_type == DatabaseType::H2 && config.port == 0;
+        if !is_file(config.db_type) && !h2_file {
             config.host = config.host.trim().into();
         }
         config.name = config.name.trim().into();
@@ -156,6 +157,13 @@ impl ConnectionDraft {
             config.database.map(|database| database.trim().to_string()).filter(|database| !database.is_empty());
         config.url_params = config.url_params.filter(|params| !params.is_empty());
         config.init_script = config.init_script.filter(|script| !script.trim().is_empty());
+        for text in [&mut config.connection_string, &mut config.jdbc_driver_class, &mut config.oracle_connection_type] {
+            *text = text.take().filter(|text| !text.is_empty());
+        }
+        if config.db_type != DatabaseType::Oracle {
+            config.oracle_connection_type = None;
+            config.sysdba = false;
+        }
         config.production_databases = distinct(&config.production_databases);
         config.visible_databases = config.visible_databases.filter(|databases| !databases.is_empty());
         for layer in &mut config.transport_layers {
@@ -192,7 +200,8 @@ impl ConnectionDraft {
     ) -> Result<ConnectionConfig, String> {
         self.limit(settings);
         let saved = state.configs.read().await.get(self.id()).cloned();
-        let config = self.apply(saved.as_ref())?;
+        let mut config = self.apply(saved.as_ref())?;
+        crate::drivers::use_managed_jars(state, &mut config)?;
         validate(&config)?;
         Ok(config)
     }
@@ -402,24 +411,34 @@ impl Session {
         })
     }
 
-    /// The databases a draft reaches, to choose from.
+    /// The databases a draft reaches, to choose from, or its schemas where they come first.
     pub(crate) fn draft_databases(&self, draft: ConnectionDraft) -> Result<Vec<DatabaseChoice>, String> {
         self.run(move |state| async move {
             let mut config = draft.resolved(&state).await?;
             config.visible_databases = None;
             config.visible_database_patterns = None;
+            config.visible_schemas = None;
             config.show_system_schemas = false;
             let hidden = config.clone();
-            let databases = probe(&state, config, async |state, id| {
+            let schemas = crate::tree::starts_with_schemas(&config);
+            let names = probe(&state, config, async |state, id| {
                 state.get_or_create_pool(id, None).await?;
-                crate::redis::list_databases(state, id).await
+                if schemas {
+                    return dbx_core::schema::list_schemas_core_with_visible_filter(state, id, "", false).await;
+                }
+                let databases = crate::redis::list_databases(state, id).await?;
+                Ok(databases.into_iter().map(|database| database.name).collect())
             })
             .await?;
-            Ok(databases
+            Ok(names
                 .into_iter()
-                .map(|database| DatabaseChoice {
-                    system: !crate::tree::shows_database(&hidden, &database.name),
-                    name: database.name,
+                .map(|name| DatabaseChoice {
+                    system: if schemas {
+                        !crate::tree::shows_schema(&hidden, "", &name)
+                    } else {
+                        !crate::tree::shows_database(&hidden, &name)
+                    },
+                    name,
                 })
                 .collect())
         })

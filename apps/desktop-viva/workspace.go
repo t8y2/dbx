@@ -92,6 +92,7 @@ type workspace struct {
 	dock         dock
 	library      sqlLibrary
 	settings     settingsPage
+	drivers      driverStore
 	sessionFile  *sessionFile
 	toaster      ui.Toaster
 	changes      changes
@@ -208,6 +209,7 @@ func (w *workspace) view() {
 	w.menuEditor.declare(w)
 	w.suffixEditor.declare(w)
 	w.declareConnectionDialog()
+	w.declareDriverPrompt()
 	w.declareDatabaseExport()
 	w.declareTableExport()
 	w.declareImport()
@@ -243,8 +245,11 @@ func (w *workspace) view() {
 // the query in use once it has any.
 func (w *workspace) declareContent() {
 	page := w.page()
-	if w.settings.open && (w.settings.front || page == nil) {
-		w.settings.front = true
+	if (w.settings.open || w.drivers.open) && (w.aside() || page == nil) {
+		if !w.aside() {
+			w.drivers.front = w.drivers.open
+			w.settings.front = !w.drivers.open
+		}
 		w.declareSettingsPage()
 		return
 	}

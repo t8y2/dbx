@@ -15,6 +15,7 @@ type parameters struct {
 	prefix  string
 	syntax  parameterSyntax
 	entries []parameter
+	rest    string // what is after the parameters of a session, for Hive
 }
 
 type parameterSyntax uint8
@@ -22,7 +23,35 @@ type parameterSyntax uint8
 const (
 	queryParameters     parameterSyntax = iota // a=b&c=d, with percent escapes
 	sqlServerParameters                        // a=b;c={d}, also separated by &
+	teradataParameters                         // a=b,c='d', also separated by the others
+	hiveParameters                             // a=b;c=d, with percent escapes, also separated by &
+	literalParameters                          // a=b;c=d as they are
+	literalQuery                               // a=b&c=d as they are
 )
+
+// quotes are around a value with a separator in it.
+func (s parameterSyntax) quotes() (open, end byte, ok bool) {
+	switch s {
+	case sqlServerParameters:
+		return '{', '}', true
+	case teradataParameters:
+		return '\'', '\'', true
+	}
+	return 0, 0, false
+}
+
+func (s parameterSyntax) escapes() bool { return s == queryParameters || s == hiveParameters }
+
+// separates reports whether c is between two parameters.
+func (s parameterSyntax) separates(c byte) bool {
+	switch s {
+	case sqlServerParameters, hiveParameters:
+		return c == ';' || c == '&'
+	case teradataParameters:
+		return c == ',' || c == ';' || c == '&'
+	}
+	return c == s.separator()[0]
+}
 
 // parameter is one of a list. An empty raw is one that was added.
 type parameter struct {
@@ -39,16 +68,44 @@ func (p parameter) state() string {
 	return p.key + "\x00" + p.value + "\x00" + strconv.FormatBool(p.flag)
 }
 
-func parametersOf(databaseType string) parameterSyntax {
-	if databaseType == "sqlserver" {
+func parametersOf(c *connectionConfig) parameterSyntax {
+	url := strings.ToLower(strings.TrimSpace(c.ConnectionString))
+	jdbc := func(prefixes ...string) bool {
+		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(url, "jdbc:"+prefix+":") })
+	}
+	switch c.DatabaseType {
+	case "sqlserver":
 		return sqlServerParameters
+	case "teradata":
+		return teradataParameters
+	case "hive", "argo", "transwarp", "kyuubi", "impala":
+		return hiveParameters
+	case "db2", "informix", "gbase8s", "exasol", "bigquery", "spanner":
+		return literalParameters
+	case "oceanbase-oracle":
+		return literalQuery
+	}
+	switch {
+	case jdbc("sqlserver"):
+		return sqlServerParameters
+	case jdbc("teradata"):
+		return teradataParameters
+	case jdbc("hive2", "kyuubi", "inceptor2", "transwarp2", "impala"):
+		return hiveParameters
+	case jdbc("db2", "informix-sqli", "gbasedbt-sqli", "exa", "dremio", "phoenix"):
+		return literalParameters
+	case jdbc("oracle"):
+		return literalQuery
 	}
 	return queryParameters
 }
 
 func (s parameterSyntax) separator() string {
-	if s == sqlServerParameters {
+	switch s {
+	case sqlServerParameters, hiveParameters, literalParameters:
 		return ";"
+	case teradataParameters:
+		return ","
 	}
 	return "&"
 }
@@ -58,6 +115,11 @@ func parseParameters(text string, syntax parameterSyntax) parameters {
 	if strings.HasPrefix(text, "?") {
 		list.prefix, text = "?", text[1:]
 	}
+	if syntax == hiveParameters { // the settings of Hive and its variables are left as they are
+		if end := strings.IndexAny(text, "?#"); end >= 0 {
+			text, list.rest = text[:end], text[end:]
+		}
+	}
 	start, separator := 0, ""
 	named, quoted := false, false
 	add := func(end int, unclosed bool) {
@@ -66,37 +128,39 @@ func parseParameters(text string, syntax parameterSyntax) parameters {
 		p.key, p.value, p.flag = key, value, !hasValue
 		p.blank = strings.TrimSpace(p.raw) == ""
 		var keyErr, valueErr error
-		if syntax == queryParameters {
+		opening, closing, quotes := syntax.quotes()
+		if syntax.escapes() {
 			p.key, keyErr = url.QueryUnescape(key)
 			p.value, valueErr = url.QueryUnescape(value)
 			if keyErr != nil || valueErr != nil {
 				p.key, p.value = key, value
 			}
-		} else if trimmed := strings.TrimSpace(value); strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && len(trimmed) > 1 {
-			p.value = strings.ReplaceAll(trimmed[1:len(trimmed)-1], "}}", "}")
+		} else if trimmed := strings.TrimSpace(value); quotes && len(trimmed) > 1 && trimmed[0] == opening && trimmed[len(trimmed)-1] == closing {
+			p.value = strings.ReplaceAll(trimmed[1:len(trimmed)-1], string([]byte{closing, closing}), string(closing))
 		}
 		p.opaque = unclosed || keyErr != nil || valueErr != nil || strings.TrimSpace(p.key) == ""
 		p.before = p.state()
 		list.entries = append(list.entries, p)
 	}
+	opening, closing, quotes := syntax.quotes()
 	for i := 0; i < len(text); i++ {
 		c := text[i]
-		if syntax == sqlServerParameters {
+		if quotes {
 			switch {
-			case quoted && c == '}' && i+1 < len(text) && text[i+1] == '}':
+			case quoted && c == closing && i+1 < len(text) && text[i+1] == closing:
 				i++
 				continue
 			case quoted:
-				quoted = c != '}'
+				quoted = c != closing
 				continue
 			case c == '=':
 				named = true
-			case c == '{' && named:
+			case c == opening && named:
 				quoted = true
 				continue
 			}
 		}
-		if c == '&' || c == ';' && syntax == sqlServerParameters {
+		if syntax.separates(c) {
 			add(i, false)
 			start, separator, named = i+1, string(c), false
 		}
@@ -107,7 +171,10 @@ func parseParameters(text string, syntax parameterSyntax) parameters {
 	return list
 }
 
-var errParameterName = errors.New("a parameter needs a name")
+var (
+	errParameterName  = errors.New("a parameter needs a name")
+	errParameterValue = errors.New("the driver has no way to write this value")
+)
 
 func (p parameter) text(syntax parameterSyntax) (string, error) {
 	if p.raw != "" && p.state() == p.before || p.blank {
@@ -117,15 +184,21 @@ func (p parameter) text(syntax parameterSyntax) (string, error) {
 		return "", errParameterName
 	}
 	key, value := p.key, p.value
-	if syntax == queryParameters {
+	opening, closing, quotes := syntax.quotes()
+	switch {
+	case syntax == hiveParameters: // a principal stays readable
+		plain := strings.NewReplacer("%2F", "/", "%40", "@")
+		key, value = escapeURL(key), plain.Replace(escapeURL(value))
+	case syntax.escapes():
 		key, value = escapeURL(key), escapeURL(value)
-	} else {
-		if strings.ContainsAny(key, ";&={}") {
-			return "", errParameterName
+	case strings.ContainsAny(key, ";&={}") || syntax == teradataParameters && strings.Contains(key, ","):
+		return "", errParameterName
+	case !quotes:
+		if strings.Contains(value, syntax.separator()) {
+			return "", errParameterValue
 		}
-		if strings.ContainsAny(value, ";&={}") || value != strings.TrimSpace(value) {
-			value = "{" + strings.ReplaceAll(value, "}", "}}") + "}"
-		}
+	case strings.ContainsAny(value, ";&={},") || value != strings.TrimSpace(value):
+		value = string(opening) + strings.ReplaceAll(value, string(closing), string([]byte{closing, closing})) + string(closing)
 	}
 	if p.flag {
 		return key, nil
@@ -150,7 +223,7 @@ func (l parameters) text() (string, error) {
 		}
 		out.WriteString(text)
 	}
-	return l.prefix + out.String(), nil
+	return l.prefix + out.String() + l.rest, nil
 }
 
 // configured counts the parameters that say something.
@@ -288,12 +361,18 @@ func parameterCatalog(kind *connectionKind) []parameterDefinition {
 		return known
 	case "postgres", "redshift":
 		return postgresParameters
+	case "oracle":
+		return []parameterDefinition{{name: "DBX_LEGACY_CHARSET", about: "Historical byte compatibility for US7ASCII databases using the Thin driver.",
+			choices: []string{"ZHS16GBK", "ZHS32GB18030", "AL32UTF8", "ZHT16MSWIN950"}}}
 	case "sqlserver":
 		return []parameterDefinition{
 			{name: "sqlserverEncryption", aliases: []string{"encrypt"}, about: "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.", choices: []string{"disabled"}, shared: true},
 		}
 	case "sqlite":
-		return []parameterDefinition{{name: "sqlite_extension", about: "An explicitly configured SQLite extension to load.", repeats: true}}
+		return []parameterDefinition{
+			{name: "dbx_sqlite_encoding", about: "Text encoding for new local SQLite databases only.", choices: sqliteEncodings, shared: true},
+			{name: "sqlite_extension", about: "An explicitly configured SQLite extension to load.", repeats: true},
+		}
 	}
 	return nil
 }

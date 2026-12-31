@@ -21,7 +21,7 @@ func check(library string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(state)) }()
-	core, err := openCore(library, sessionOptions{StateDir: state, Connections: []json.RawMessage{}})
+	core, err := openCore(library, sessionOptions{StateDir: state, OwnDir: state, Connections: []json.RawMessage{}})
 	if err != nil {
 		return err
 	}

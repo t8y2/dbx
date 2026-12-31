@@ -61,7 +61,7 @@ func (w *workspace) tabsOf(group *editorGroup) []tabPage {
 }
 
 func (w *workspace) focusGroup(group *editorGroup) {
-	w.focused, w.settings.front = group, false
+	w.focused, w.settings.front, w.drivers.front = group, false, false
 }
 
 func (w *workspace) canSplit() bool { return len(w.groups) < maxGroups && len(w.tabs) > 1 }
@@ -138,7 +138,7 @@ func (w *workspace) followPointer(results *queryTab) {
 	pressed := page.PointerDown()
 	began := pressed && !w.pressing
 	w.pressing = pressed
-	if !began || page.Overlay() || w.settings.front {
+	if !began || page.Overlay() || w.aside() {
 		return
 	}
 	for _, group := range w.groups {
@@ -253,7 +253,7 @@ func (w *workspace) takesTab(source, target gfx.ID) bool {
 	return false
 }
 
-// declareSettingsPage shows the settings below the tabs of all groups.
+// declareSettingsPage shows the settings or the drivers below the tabs of all groups.
 func (w *workspace) declareSettingsPage() {
 	bars := func() {
 		for _, group := range slices.Clone(w.groups) {
@@ -265,7 +265,9 @@ func (w *workspace) declareSettingsPage() {
 	if !bottom {
 		bars()
 	}
-	if w.settings.front {
+	if w.drivers.front {
+		w.declareDrivers()
+	} else if w.settings.front {
 		w.declareSettings()
 	}
 	if bottom {

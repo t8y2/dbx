@@ -39,6 +39,20 @@ func (w *workspace) declareToolbar() {
 		if len(w.connections) > 0 && toolbarText("Data Transfer", lucide.ArrowRightLeft).Clicked() {
 			w.transferFrom(target{})
 		}
+		drivers := toolbarButton("Driver Manager").PadX(8).Gap(4)
+		drivers.Children(func() {
+			ui.Icon(lucide.Package).Size(14, 14).Color(ink)
+			ui.Text("Driver Manager").FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
+			if w.drivers.outdated() > 0 {
+				ui.Slot().Size(8, 8).Radius(4).Background(newsDot)
+			}
+		})
+		if w.drivers.front {
+			drivers.Background(accent)
+		}
+		if drivers.Clicked() {
+			w.openDrivers("", "")
+		}
 		ui.Spacer()
 		labels := w.panes.layout.ToolbarLabels
 		ui.Row().Gap(2).Children(func() {

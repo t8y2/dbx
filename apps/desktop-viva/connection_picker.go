@@ -22,8 +22,8 @@ func (p *kindPicker) begin() { p.search, p.category = "", relational }
 // show opens the picker on the category of a kind.
 func (p *kindPicker) show(kind *connectionKind) { p.search, p.category = "", kind.category }
 
-// kinds are those of a category that the search finds. PolarDB is one entry, whose form
-// has both of its modes.
+// kinds are those of a category that the search finds. Some are one entry, whose form has
+// the modes.
 func (p *kindPicker) kinds(category kindCategory) []*connectionKind {
 	query := strings.ToLower(strings.TrimSpace(p.search))
 	if query == "" && category != p.category {
@@ -33,7 +33,7 @@ func (p *kindPicker) kinds(category kindCategory) []*connectionKind {
 	for i := range connectionKinds {
 		kind := &connectionKinds[i]
 		text := strings.ToLower(kind.label + " " + kind.profile + " " + kind.databaseType + " " + string(category))
-		if kind.category == category && !kind.is("polardb-postgres") && strings.Contains(text, query) {
+		if kind.category == category && kind.entry() == kind && strings.Contains(text, query) {
 			found = append(found, kind)
 		}
 	}
@@ -41,9 +41,7 @@ func (p *kindPicker) kinds(category kindCategory) []*connectionKind {
 }
 
 func (p *kindPicker) offers(kind *connectionKind) bool {
-	if kind.is("polardb-postgres") {
-		kind = kindByProfile("polardb")
-	}
+	kind = kind.entry()
 	return slices.Contains(p.kinds(kind.category), kind)
 }
 
@@ -152,7 +150,7 @@ func (d *connectionDialog) declareKinds() {
 
 func (d *connectionDialog) declareKind(kind *connectionKind, categorized bool) {
 	ui.Key(kind.profile)
-	chosen := d.kind == kind || kind.is("polardb") && d.kind.is("polardb-postgres")
+	chosen := d.kind.entry() == kind
 	card := ui.ButtonBase(kind.label).Radius(4).Background(raised).Border(1, hairline).
 		Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4)).Border(primaryInk.WithAlpha(0.4))).Focus(focusLook())
 	if chosen {

@@ -378,7 +378,7 @@ func (p *resultPane) declareWindowButtons() {
 // fullResults is the tab whose results fill the window, until Escape or another tab.
 func (w *workspace) fullResults() *queryTab {
 	tab := w.panes.full
-	if tab != nil && (tab != w.outputTab() || !tab.output || tab.hidden || w.settings.front || ui.Shortcut(0, "escape")) {
+	if tab != nil && (tab != w.outputTab() || !tab.output || tab.hidden || w.aside() || ui.Shortcut(0, "escape")) {
 		w.panes.full, tab = nil, nil
 	}
 	return tab

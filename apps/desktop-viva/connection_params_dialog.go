@@ -42,7 +42,7 @@ type parameterRow struct {
 
 func (e *parameterEditor) begin(d *connectionDialog) {
 	*e = parameterEditor{
-		open: true, catalog: parameterCatalog(d.kind), syntax: parametersOf(d.kind.databaseType), filter: allParameters,
+		open: true, catalog: parameterCatalog(d.kind), syntax: parametersOf(&d.config), filter: allParameters,
 		text: d.config.URLParams, fieldStates: newFieldStates(),
 	}
 	e.read()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
@@ -30,12 +31,45 @@ func (d *connectionDialog) declareTLS() {
 				ui.Text("Enable encrypted connection").FontSize(14).Color(mutedInk).LabelFor(on.N().ID)
 			})
 		})
-		if d.kind.isType("clickhouse") {
+		if d.kind.isType("dameng") {
+			d.declareDamengTLS()
+		}
+		if d.kind.isType("clickhouse", "tdengine") {
 			grid.row("CA Certificate", func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", config.SSL) })
 		}
 		if d.kind.isRedis() {
 			d.declareRedisTLS()
 		}
+	}
+}
+
+func (d *connectionDialog) declareDamengTLS() {
+	config, grid := &d.config, basicGrid
+	files, password, protocol := config.damengTLS()
+	before := [3]string{files, password, protocol}
+	field := func(box ui.Box) {
+		if !config.SSL {
+			box.Disabled(true)
+		}
+	}
+	grid.tall("Certificate directory", func() {
+		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+			field(ui.TextField(&files, "Certificate directory", "/path/to/dmcert").Basis(0).Grow(1))
+			if enabled(squareButton("Select certificate directory", lucide.FolderOpen), config.SSL).Clicked() {
+				if chosen, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: "Select certificate directory"}); err == nil && chosen != "" {
+					files = chosen
+				}
+			}
+		})
+		hint("DM8 JDBC reads the SSL certificates from this directory and passes both fields through URL parameters.")
+	})
+	grid.row("Keystore password", func() { field(d.secret(&password, "Keystore password", "")) })
+	grid.row("SSL protocol", func() { field(lineField(&protocol, "SSL protocol", "Optional, e.g. TLSv1.2")) })
+	grid.row("", func() {
+		hint("Certificate verification is controlled by the DM8 server ENABLE_ENCRYPT setting. Mode 5 verifies the server certificate; mode 4 encrypts without certificate verification.")
+	})
+	if before != [3]string{files, password, protocol} {
+		config.setDamengTLS(files, password, protocol)
 	}
 }
 

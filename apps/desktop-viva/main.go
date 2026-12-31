@@ -91,7 +91,11 @@ func run() error {
 	}
 	defer only.claim.Close()
 	recordCrashes(stateDir)
-	core, err := openCore(*library, sessionOptions{StateDir: stateDir, Connections: configs})
+	own, err := ownDirectory()
+	if err != nil {
+		own = stateDir // no home, as in a container
+	}
+	core, err := openCore(*library, sessionOptions{StateDir: stateDir, OwnDir: own, Connections: configs})
 	if err != nil {
 		return err
 	}

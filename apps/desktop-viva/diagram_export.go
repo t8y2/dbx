@@ -1,13 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+	"image"
+	"image/png"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -15,15 +16,14 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/diagram"
 )
 
 // diagramFormats are the files a diagram is written to, with their extensions.
 var diagramFormats = []struct{ name, extension, kind string }{
-	{"Export SVG", "svg", "table-structure"}, {"Export JSON", "json", "diagram"}, {"Export DBML", "dbml", "schema"}, {"Export Mermaid", "mmd", "er"},
+	{"Export SVG", "svg", "table-structure"}, {"Export PNG", "png", "table-structure"}, {"Export JSON", "json", "diagram"}, {"Export DBML", "dbml", "schema"}, {"Export Mermaid", "mmd", "er"},
 }
 
-func (d *schemaDiagram) export(w *workspace, format int) {
+func (d *schemaDiagram) export(w *workspace, canvas *gfx.Canvas, format int) {
 	kind := diagramFormats[format]
 	name := []string{"dbx"}
 	for _, part := range []string{w.connectionName(d.place.at.ConnectionID), d.place.at.Database} {
@@ -45,7 +45,12 @@ func (d *schemaDiagram) export(w *workspace, format int) {
 		return
 	}
 	text := ""
+	var picture *image.RGBA
 	switch kind.extension {
+	case "png":
+		if err == nil {
+			picture, err = d.picture(canvas)
+		}
 	case "svg":
 		text = d.svg()
 	case "json":
@@ -58,8 +63,14 @@ func (d *schemaDiagram) export(w *workspace, format int) {
 		if err == nil && kind.extension == "dbml" {
 			err = w.core.call("diagram.dbml", request, &text)
 		}
+		data := []byte(text)
+		if err == nil && picture != nil {
+			var file bytes.Buffer
+			err = png.Encode(&file, picture)
+			data = file.Bytes()
+		}
 		if err == nil {
-			err = os.WriteFile(path, []byte(text), 0o600)
+			err = os.WriteFile(path, data, 0o600)
 		}
 		return func() {
 			if err != nil {
@@ -140,10 +151,10 @@ func (d *schemaDiagram) json(w *workspace, now time.Time) string {
 			"position": object{"x": frame.X, "y": frame.Y}, "width": frame.Width, "height": frame.Height,
 		})
 	}
-	at := d.at()
+	at := d.place.at
 	data, err := json.MarshalIndent(object{
 		"meta": object{
-			"connectionName": w.connectionName(at.ConnectionID), "database": at.Database, "schema": at.Schema, "mode": "table",
+			"connectionName": w.connectionName(at.ConnectionID), "database": at.Database, "schema": strings.Join(d.schemas, ","), "mode": "table",
 			"exportedAt": now.UTC().Format("2006-01-02T15:04:05.000Z"),
 		},
 		"tables": tables, "relationships": relations, "positions": places, "layers": layers, "customRelationships": modeled,
@@ -192,86 +203,6 @@ func (d *schemaDiagram) mermaid() string {
 		line := map[[2]bool]string{{true, true}: "||--||", {true, false}: "||--o{", {false, true}: "}o--||", {false, false}: "}o--o{"}[[2]bool{r.FromOne, r.ToOne}]
 		fmt.Fprintf(&b, "  %s %s %s : \"%s\"\n", word(r.From), line, word(r.To), note(r.FromColumn+" -> "+r.ToColumn))
 	}
-	return b.String()
-}
-
-// svg draws the diagram in the light colors of buildTableDiagramSvg in the web client.
-func (d *schemaDiagram) svg() string {
-	var width, height float32
-	for _, node := range d.nodes {
-		width, height = max(width, node.Bounds.X+node.Bounds.Width), max(height, node.Bounds.Y+node.Bounds.Height)
-	}
-	width, height = width+diagramMargin, height+diagramMargin
-	n := func(v float32) string { return strconv.FormatFloat(float64(v), 'f', -1, 32) }
-	var b strings.Builder
-	text := func(s string, x, y, size float32, more string) {
-		if !strings.Contains(more, "fill=") {
-			more += ` fill="#18181b"`
-		}
-		fmt.Fprintf(&b, `<text x="%s" y="%s" font-size="%s" dominant-baseline="middle" %s>%s</text>`, n(x), n(y), n(size), more, html.EscapeString(s))
-	}
-	const mono, quiet = ` font-family="Menlo, Consolas, monospace"`, ` fill="#71717a"`
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%s" height="%s" viewBox="0 0 %s %s" font-family="Inter, system-ui, sans-serif"><rect width="100%%" height="100%%" fill="#fafafa"/>`,
-		n(width), n(height), n(width), n(height))
-	for i, layer := range d.Layers {
-		frame, ok := d.frame(i)
-		if !ok {
-			continue
-		}
-		color := layerColors[layer.Color%len(layerColors)]
-		fmt.Fprintf(&b, `<rect x="%s" y="%s" width="%s" height="%s" rx="8" fill="%s" fill-opacity="0.08" stroke="%s" stroke-opacity="0.55" stroke-width="1.5"/>`,
-			n(frame.X), n(frame.Y), n(frame.Width), n(frame.Height), color, color)
-		text(layer.Name, frame.X+12, frame.Y+18, 12, `font-weight="600" fill="`+color+`"`)
-	}
-	for i, r := range d.relations {
-		points := diagram.Route(d.nodes, d.edges, i)
-		var path strings.Builder
-		for j, p := range points {
-			fmt.Fprintf(&path, "%c %s %s ", "ML"[min(j, 1)], n(p.X), n(p.Y))
-		}
-		dashes := ""
-		if d.edges[i].Dashed {
-			dashes = ` stroke-dasharray="5,5"`
-		}
-		fmt.Fprintf(&b, `<path d="%s" fill="none" stroke="#2563eb" stroke-opacity="0.58" stroke-width="1.6"%s><title>%s</title></path>`,
-			strings.TrimSpace(path.String()), dashes, html.EscapeString(fmt.Sprintf("%s.%s -> %s.%s", r.From, r.FromColumn, r.To, r.ToColumn)))
-		for at, one := range map[gfx.Point]bool{diagram.Along(points, 0.18): r.FromOne, diagram.Along(points, 0.82): r.ToOne} {
-			text(oneOrMany(one), at.X, at.Y, 11, `font-weight="700" text-anchor="middle"`)
-		}
-	}
-	for i, node := range d.nodes {
-		table, r := &d.tables[d.shown[i]], node.Bounds
-		fmt.Fprintf(&b, `<g transform="translate(%s %s)"><rect width="%d" height="%s" rx="6" fill="#ffffff" stroke="#d4d4d8"/><rect width="%d" height="%d" rx="6" fill="#f4f4f5"/><path d="M 0 %d H %d" stroke="#e4e4e7"/>`,
-			n(r.X), n(r.Y), tableWidth, n(r.Height), tableWidth, cardHead, cardHead, tableWidth)
-		text(table.id, 36, cardHead/2, 13, `font-weight="600"`)
-		text(strconv.Itoa(len(table.Columns)), tableWidth-18, cardHead/2, 10, `text-anchor="end"`+quiet)
-		y := float32(cardHead)
-		if table.Comment != "" {
-			text(table.Comment, 36, y+cardComment/2, 9, quiet)
-			y += cardComment
-		}
-		visible := d.visibleColumns(table)
-		for _, c := range table.Columns[:visible] {
-			fmt.Fprintf(&b, `<path d="M 0 %s H %d" stroke="#f0f0f1"/>`, n(y), tableWidth)
-			switch {
-			case c.Key:
-				text("PK", 14, y+cardRow/2, 9, `font-weight="700" fill="#d97706"`)
-			case table.refers(c.Name):
-				text("FK", 14, y+cardRow/2, 9, `font-weight="700" fill="#2563eb"`)
-			}
-			text(c.Name, 38, y+cardRow/2, 11, mono)
-			text(c.DataType, tableWidth-12, y+cardRow/2, 10, `text-anchor="end"`+quiet)
-			if y += cardRow; c.Comment != "" {
-				text(c.Comment, 38, y+cardComment/2, 9, quiet)
-				y += cardComment
-			}
-		}
-		if more := len(table.Columns) - visible; more > 0 {
-			text(moreFields(more), tableWidth/2, y+cardRow/2, 10, `text-anchor="middle"`+quiet)
-		}
-		b.WriteString("</g>")
-	}
-	b.WriteString("</svg>")
 	return b.String()
 }
 

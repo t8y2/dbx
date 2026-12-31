@@ -4,6 +4,7 @@ mod admin;
 mod bundles;
 mod connections;
 mod diagram;
+mod drivers;
 mod editor;
 mod explain;
 mod export;

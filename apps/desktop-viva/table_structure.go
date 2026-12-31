@@ -16,6 +16,8 @@ import (
 // happens to the table before the statements are applied.
 type tableStructure struct {
 	page        *tablePage
+	creating    bool           // there is no such table yet
+	applied     func()         // the statements ran; nil where the page goes on with the table
 	was         *structureInfo // nil until it was read
 	columns     []*columnDraft
 	indexes     []*indexDraft
@@ -233,10 +235,16 @@ func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t, l
 func (s *tableStructure) load() {
 	s.loading = true
 	s.reads++
+	creating := s.creating
 	read, core, object := s.reads, s.page.tab.workspace.core, s.page.object
 	s.page.tab.workspace.background.run(func() func() {
 		info := new(structureInfo)
-		err := core.call("table.structure", object, info)
+		var err error
+		if creating {
+			err = core.call("table.newStructure", object.target, info)
+		} else {
+			err = core.call("table.structure", object, info)
+		}
 		return func() {
 			if s.reads != read {
 				return
@@ -271,7 +279,10 @@ func (s *tableStructure) take(info *structureInfo) {
 		trigger.number = s.number()
 	}
 	s.page.drawer.forget()
-	s.planned = s.draft()
+	if s.planned = s.draft(); s.creating {
+		s.planned = "" // it needs statements as it is
+		s.addKeyColumn()
+	}
 	s.showPlan()
 }
 
@@ -294,7 +305,8 @@ func (s *tableStructure) draft() string {
 		Mysql           json.RawMessage    `json:"mysql,omitempty"`
 		Options         tableOptions       `json:"options"`
 		Triggers        []*triggerDraft    `json:"triggers"`
-	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql, s.options, s.triggers})
+		Creating        bool               `json:"creating,omitempty"`
+	}{s.page.object, s.columns, s.indexes, s.foreignKeys, s.comment, s.was.Comment, s.was.Partitioned, s.was.Foreign, s.was.Mysql, s.options, s.triggers, s.creating})
 	return string(draft)
 }
 
@@ -378,11 +390,19 @@ func (s *tableStructure) run(plan changePlan, draft string, done func(applied bo
 				done(false)
 				return
 			}
-			w.toaster.Show("Table structure updated", "", ui.ToastDefault)
+			if s.plan = (changePlan{}); s.creating {
+				s.creating = false
+				w.toaster.Show("Table created successfully", "", ui.ToastDefault)
+				w.tablesChanged(object.target)
+			} else {
+				w.toaster.Show("Table structure updated", "", ui.ToastDefault)
+			}
 			w.tableChanged(object)
-			s.plan = changePlan{}
+			if done(true); s.applied != nil {
+				s.applied()
+				return
+			}
 			s.load()
-			done(true)
 		}
 	})
 }
@@ -414,6 +434,19 @@ func (w *workspace) tableChanged(object objectRequest) {
 	} else {
 		w.metadata.forget(object.ConnectionID)
 	}
+}
+
+// theTableName is where the keyboard goes when it is not to a draft.
+const theTableName = -1
+
+// addKeyColumn starts a new table with a number that tells its rows apart.
+func (s *tableStructure) addKeyColumn() {
+	c := &columnDraft{Name: "id", DataType: "bigint", Key: true}
+	if s.page.tab.databaseType() == "sqlite" {
+		c.DataType = "INTEGER" // the type that counts up by itself there
+	}
+	s.insertColumn(0, c)
+	s.focus = theTableName // it comes first
 }
 
 func (s *tableStructure) addColumn() {

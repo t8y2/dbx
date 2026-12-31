@@ -62,17 +62,22 @@ struct Relation {
     to_one: bool,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ReadRequest {
+    #[serde(flatten)]
+    target: Target,
+    /// All of them when empty.
+    #[serde(default)]
+    schemas: Vec<String>,
+}
+
 impl Session {
-    /// Read the tables of a schema, or of all of them without one, as a task. Its last
-    /// update has the diagram.
-    pub(crate) fn read_diagram(&self, target: Target) -> Result<String, String> {
+    /// Read the tables of some schemas as a task. Its last update has the diagram.
+    pub(crate) fn read_diagram(&self, request: ReadRequest) -> Result<String, String> {
         self.start(move |state, task| async move {
+            let ReadRequest { target, schemas } = request;
             let config = configured(&state, &target.connection_id).await?;
-            let schemas = match target.schema.filter(|schema| !schema.is_empty()) {
-                Some(schema) => vec![schema],
-                None if lists_schemas(&config) => Vec::new(),
-                None => vec![target.database.clone()],
-            };
+            let schemas = if lists_schemas(&config) { schemas } else { vec![target.database.clone()] };
             let options = CollectOptions {
                 database: target.database,
                 schemas,

@@ -21,7 +21,13 @@ type connectionText struct {
 // texts are the ways a connection can be written that differ from one another.
 func (c *connectionConfig) texts() []connectionText {
 	kind := kindOf(c.DatabaseType, c.DriverProfile)
-	if kind == nil || kind.isFile() || kind.isType("turso") || strings.TrimSpace(c.Host) == "" {
+	if kind == nil || kind.isFile() || kind.isType("turso", "bigquery", "spanner") || c.isH2File() {
+		return nil
+	}
+	if c.ConnectionString != "" && !kind.isMongo() {
+		return c.givenTexts()
+	}
+	if strings.TrimSpace(c.Host) == "" {
 		return nil
 	}
 	var texts []connectionText
@@ -31,11 +37,11 @@ func (c *connectionConfig) texts() []connectionText {
 		}
 	}
 	// Without a password there can still be a secret among the parameters.
-	secret := c.Password != "" || slices.ContainsFunc(parseParameters(c.URLParams, parametersOf(c.DatabaseType)).entries, func(p parameter) bool {
+	secret := c.Password != "" || slices.ContainsFunc(parseParameters(c.URLParams, parametersOf(c)).entries, func(p parameter) bool {
 		return p.value != "" && secretParameter.MatchString(p.key)
 	})
 	if !kind.isType("opengauss") {
-		add("Connection URL", generatedURL(c, kind), false)
+		add("Connection URL", connectionURLText(c, kind, false), false)
 		if secret {
 			add("Connection URL (with password)", connectionURLText(c, kind, true), true)
 		}
@@ -45,7 +51,7 @@ func (c *connectionConfig) texts() []connectionText {
 		add("JDBC URL (with credentials)", c.jdbcURL(kind, true), true)
 	}
 	add("Host:Port", c.address(), false)
-	if kind.isType("postgres", "redshift", "questdb", "kwdb") {
+	if kind.isType("postgres", "redshift", "questdb", "kwdb", "gaussdb", "yashandb", "kingbase", "highgo", "uxdb", "vastbase", "sundb") {
 		add("DSN (key=value)", c.libpq(false), false)
 		if secret {
 			add("DSN (with password)", c.libpq(true), true)
@@ -56,9 +62,140 @@ func (c *connectionConfig) texts() []connectionText {
 	return texts
 }
 
+// givenTexts are those of a connection whose driver gets a string that the user has given.
+func (c *connectionConfig) givenTexts() []connectionText {
+	given := c.ConnectionString
+	redacted := redactString(given)
+	texts := []connectionText{{"JDBC URL", redacted, false}}
+	if redacted != given {
+		texts = append(texts, connectionText{"JDBC URL (with credentials)", given, true})
+	}
+	if c.Password != "" {
+		texts = append(texts, connectionText{"Password (plain)", c.Password, true})
+	}
+	return texts
+}
+
+var (
+	secretInString = regexp.MustCompile(`(?i)([?&;,:/][^?&;,:/=]*(?:password|passwd|pwd|passphrase|token|secret|credential|private.?key|access.?key|api.?key)[^=]*=)[^&;,]*`)
+	loginInString  = regexp.MustCompile(`(://[^:/@?]*):[^@/]*@`)
+)
+
+// redactString leaves the secrets out of a connection string.
+func redactString(text string) string {
+	return secretInString.ReplaceAllString(loginInString.ReplaceAllString(text, "$1:***@"), "${1}***")
+}
+
+// jdbcPrefixes are the URLs of the drivers that take the address and then a query.
+var jdbcPrefixes = map[string]string{
+	"goldendb": "mysql", "gaussdb": "postgresql", "kingbase": "kingbase8", "highgo": "highgo", "dameng": "dm", "hive": "hive2", "kyuubi": "hive2",
+	"argo": "hive2", "impala": "impala", "trino": "trino", "prestosql": "presto", "vertica": "vertica", "firebird": "firebirdsql", "databend": "databend",
+	"cassandra": "cassandra", "ignite": "ignite:thin", "ignite3": "ignite:thin", "iotdb": "iotdb", "iris": "IRIS", "oscar": "oscar", "xugu": "xugu", "tdengine": "TAOS-RS",
+}
+
+// specialJDBC is the URL of a driver with a form of its own for it. ok is false for the
+// others. Without a text the driver cannot be told these values in a URL.
+func (c *connectionConfig) specialJDBC(kind *connectionKind, secret bool) (text string, ok bool) {
+	database, user := strings.TrimSpace(c.Database), strings.TrimSpace(c.Username)
+	params := strings.Trim(strings.TrimSpace(c.URLParams), "?&;:")
+	if !secret {
+		params = redactString("&" + params)[1:]
+	}
+	join := func(separator string, parts ...string) string {
+		return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "" }), separator)
+	}
+	login := func(separator string) string {
+		if !secret {
+			return ""
+		}
+		parts := []string{}
+		if user != "" {
+			parts = append(parts, "user="+user)
+		}
+		if c.Password != "" {
+			parts = append(parts, "password="+c.Password)
+		}
+		return strings.Join(parts, separator)
+	}
+	after := func(mark, text string) string {
+		if text == "" {
+			return ""
+		}
+		return mark + text
+	}
+	switch kind.databaseType {
+	case "oracle":
+		if secret && oracleBreaks.MatchString(user+c.Password) {
+			return "", true
+		}
+		database = firstText(database, "ORCL")
+		query := after("?", join("&", login("&"), params))
+		switch c.OracleType {
+		case oracleSID:
+			return oracleThin + c.address() + ":" + database + query, true
+		case "legacy_service_name":
+			return oracleThin + c.address() + "/" + database + query, true
+		case "descriptor_sid", "descriptor_service_name":
+			if secret {
+				return "", true
+			}
+			name := map[bool]string{true: "SID", false: "SERVICE_NAME"}[c.OracleType == "descriptor_sid"]
+			return oracleThin + "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=" + strings.TrimSpace(c.Host) + ")(PORT=" + strconv.Itoa(c.Port) + "))(CONNECT_DATA=(" + name + "=" + database + ")))", true
+		}
+		return oracleThin + "//" + c.address() + "/" + database + query, true
+	case "db2":
+		if secret && strings.ContainsAny(user+c.Password, ";\r\n") {
+			return "", true
+		}
+		text = "jdbc:db2://" + c.address() + "/" + escapeURL(database)
+		if properties := join(";", params, login(";")); properties != "" {
+			text += ":" + properties + ";"
+		}
+		return text, true
+	case "saphana":
+		tenant := ""
+		if database != "" && !hasParameter(strings.ReplaceAll(params, ";", "&"), "databasename") {
+			tenant = "databaseName=" + escapeURL(database)
+		}
+		credentials := ""
+		if secret {
+			credentials = join("&", after("user=", escapeURL(user)), after("password=", escapeURL(c.Password)))
+		}
+		return "jdbc:sap://" + c.address() + after("/?", join("&", tenant, credentials, params)), true
+	case "exasol":
+		return "jdbc:exa:" + c.address() + after(";", join(";", after("schema=", database), login(";"), strings.ReplaceAll(params, "&", ";"))), true
+	case "transwarp":
+		tls := ""
+		if c.SSL && !hasParameter(strings.ReplaceAll(params, ";", "&"), "ssl") {
+			tls = "ssl=true"
+		}
+		return "jdbc:inceptor2://" + c.address() + "/" + firstText(database, "default") + after(";", join(";", params, tls)), true
+	case "informix", "gbase8s":
+		driver := map[string]string{"informix": "informix-sqli", "gbase8s": "gbasedbt-sqli"}[kind.databaseType]
+		return "jdbc:" + driver + "://" + c.address() + "/" + database + after(":", join(";", params, login(";"))), true
+	}
+	return "", false
+}
+
+var oracleBreaks = regexp.MustCompile(`[^A-Za-z0-9^%#_+!*'()-]`)
+
 func (c *connectionConfig) jdbcURL(kind *connectionKind, secret bool) string {
+	if text, ok := c.specialJDBC(kind, secret); ok {
+		return text
+	}
 	prefix, tls, given := "", "", []string{"ssl", "sslmode"}
 	switch {
+	case kind.is("cache"):
+		prefix = "jdbc:Cache"
+	case jdbcPrefixes[kind.databaseType] != "":
+		prefix = "jdbc:" + jdbcPrefixes[kind.databaseType]
+		if kind.isType("gaussdb", "kingbase", "highgo") {
+			tls = "ssl=true"
+		} else if kind.isType("tdengine") {
+			tls, given = "useSSL=true", []string{"ssl", "usessl"}
+		} else if kind.isType("goldendb") {
+			tls, given = "sslMode=REQUIRED", []string{"usessl", "sslmode", "requiressl"}
+		}
 	case kind.isType("sqlserver"):
 		return c.sqlServerJDBC(secret)
 	case kind.is("mariadb", "oceanbase"):
@@ -100,7 +237,7 @@ func (c *connectionConfig) jdbcURL(kind *connectionKind, secret bool) string {
 	if params != "" {
 		query = append(query, params)
 	}
-	if c.SSL && !hasParameter(params, given...) {
+	if c.SSL && tls != "" && !hasParameter(params, given...) {
 		query = append(query, tls)
 	}
 	text := prefix + "://" + c.address()

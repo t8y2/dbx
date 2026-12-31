@@ -58,7 +58,11 @@ func (s *tableStructure) declare() {
 		s.declarePlan()
 		ui.Row().FillWidth().Height(structureControl).Shrink(0).Justify(ui.End).Children(func() {
 			ready := s.ready() && !s.page.tab.editor.safety.asking
-			if structureButton("Apply Changes", lucide.Save, ready).Clicked() {
+			apply := "Apply Changes"
+			if s.creating {
+				apply = "Create Table"
+			}
+			if structureButton(apply, lucide.Save, ready).Clicked() {
 				s.apply(func(bool) {})
 			}
 		})
@@ -94,6 +98,9 @@ func (s *tableStructure) declareHeading() {
 		ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
 			ui.Text(s.limits().name).FontSize(12).Weight(gfx.WeightMedium)
 		})
+		if s.creating {
+			return // there is nothing to read again
+		}
 		enabled := !s.loading && !s.saving
 		refresh := ui.ButtonBase("Refresh Structure").Height(structureControl).PadX(8).Gap(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Disabled(!enabled)
 		refresh.Children(func() {
@@ -107,6 +114,18 @@ func (s *tableStructure) declareHeading() {
 }
 
 func (s *tableStructure) declareComment() {
+	if s.creating {
+		ui.Row().Height(structureControl).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
+			ui.Text("Table Name").FontSize(11).Color(mutedInk).Shrink(0)
+			ui.Row().Width(320).FillHeight().Children(func() {
+				field := structureField(&s.page.object.Name, "Table Name", "Table Name", s.was != nil && !s.saving).Border(1, hairline)
+				if s.focus == theTableName {
+					field.RequestFocus()
+					s.focus = 0
+				}
+			})
+		})
+	}
 	ui.Row().Height(structureControl).Shrink(0).Gap(12).Items(ui.Center).Children(func() {
 		ui.Text("Comment").FontSize(11).Color(mutedInk).Shrink(0)
 		ui.Row().Width(320).FillHeight().Children(func() {
@@ -214,7 +233,7 @@ func (s *tableStructure) declareBar() {
 	bar().Children(func() {
 		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
 			for _, tab := range structureTabOrder {
-				if tab == structureConstraints && !s.limits().constraints {
+				if tab == structureConstraints && !s.limits().constraints || s.creating && (tab == structureConstraints || tab == structureDDL) {
 					continue
 				}
 				about := structureTabs[tab]

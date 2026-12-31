@@ -72,6 +72,8 @@ pub(crate) struct Passwords {
     /// The connections the user opened without a password.
     without: Mutex<HashSet<String>>,
     dismissed: Mutex<HashMap<String, u64>>,
+    /// Why the servers that turned a login away did so, until the user connects again.
+    refused: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Serialize)]
@@ -159,6 +161,58 @@ fn lacks_password(config: &ConnectionConfig, error: &str) -> bool {
         }
 }
 
+/// Whether a server would turn the next login away for the same reason, as
+/// `connectionHealth.ts` has it. To try on without the user can lock the account.
+fn refuses_login(config: &ConnectionConfig, error: &str) -> bool {
+    let error = error.to_lowercase();
+    let numbered = |codes: &[&str], before: &[&str]| {
+        let marks = codes.iter().flat_map(|code| before.iter().map(move |before| format!("{before}{code}")));
+        marks
+            .into_iter()
+            .any(|mark| error.split(&mark).skip(1).any(|rest| !rest.starts_with(|c: char| c.is_ascii_digit())))
+    };
+    match config.db_type {
+        // The text is in the language of the server.
+        DatabaseType::SqlServer => {
+            let codes = ["4060", "18452", "18456", "18470", "18486", "18487", "18488", "18489"];
+            error.contains("(code:") && numbered(&codes, &["(code: "])
+        }
+        DatabaseType::Mysql => {
+            let codes = [
+                "1040", "1043", "1044", "1045", "1129", "1130", "1203", "1226", "1251", "1524", "1698", "1820", "1862",
+                "3118", "3159",
+            ];
+            numbered(&codes, &["error ", "errno ", "("]) || error.contains("access denied")
+        }
+        _ => [
+            "access denied",
+            "account is locked",
+            "password authentication failed",
+            "28p01",
+            "no pg_hba.conf entry",
+            "is not permitted to log in",
+            "too many clients already",
+            "ora-01017",
+            "ora-28000",
+            "ora-28001",
+            "invalid username/password",
+            "login failed for user",
+            "authentication failed",
+            "invalid credentials",
+            "certificate verify failed",
+            "invalid peer certificate",
+            "self signed certificate",
+            "self-signed certificate",
+            "unknown ca",
+            "bad certificate",
+            "certificate has expired",
+            "unknown issuer",
+        ]
+        .iter()
+        .any(|sign| error.contains(sign)),
+    }
+}
+
 impl Session {
     /// Run a call. When it opens a connection that lacks its password, ask for that.
     pub(crate) fn with_login<T>(
@@ -176,6 +230,9 @@ impl Session {
                 self.state.session_credentials.clear_connection(&id);
             }
         }
+        if method == "connections.save" {
+            self.passwords.refused.lock().unwrap().clear(); // another login may be right
+        }
         if !opening && !starting && !passive {
             return run();
         }
@@ -185,12 +242,48 @@ impl Session {
         }
         let (ids, passive) = (connections(&params), passive || params["passive"] == true);
         for id in &ids {
+            let mut refused = self.passwords.refused.lock().unwrap();
+            if !passive {
+                refused.remove(id);
+            } else if let Some(error) = refused.get(id) {
+                return Err(error.clone());
+            }
+            drop(refused);
+        }
+        let result = self.reached(&ids, passive, starting, run);
+        if let Err(error) = &result {
+            for id in &ids {
+                self.note_refusal(id, error);
+            }
+        }
+        result
+    }
+
+    /// Keep in mind that a server does not let the user in.
+    fn note_refusal(&self, id: &str, error: &str) {
+        let refused = self.wait(async {
+            let config = configured(&self.state, id).await.ok()?;
+            (refuses_login(&config, error) && !self.state.is_connection_open(id).await).then_some(())
+        });
+        if refused.is_some() {
+            self.passwords.refused.lock().unwrap().insert(id.into(), error.into());
+        }
+    }
+
+    fn reached<T>(
+        &self,
+        ids: &[String],
+        passive: bool,
+        starting: bool,
+        run: impl Fn() -> Result<T, String>,
+    ) -> Result<T, String> {
+        for id in ids {
             self.log_in(id, passive)?;
             if starting {
                 self.retry(id, || self.reach(id))?;
             }
         }
-        match ids.as_slice() {
+        match ids {
             _ if passive || starting => run(),
             [id] => self.retry(id, run),
             ids => {
@@ -364,6 +457,24 @@ mod tests {
         assert!(expired(&config(json!({})), error));
         assert!(!expired(&config(json!({"db_type": "postgres"})), error));
         assert!(!expired(&config(json!({})), "Access denied"));
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_login_is_told_from_one_that_is_away() {
+        let sql = |code: u32| format!("SQL Server connection failed: 拒绝 (code: {code}, state: 1, class: 14)");
+        for (kind, error, refuses) in [
+            ("sqlserver", sql(18456), true),
+            ("sqlserver", sql(4060), true),
+            ("sqlserver", sql(184560), false),
+            ("sqlserver", "SQL Server connection failed: timeout on port 18456".into(), false),
+            ("mysql", "ERROR 28000 (1045): Access denied for user 'u'".into(), true),
+            ("mysql", "connection refused (10450)".into(), false),
+            ("postgres", "password authentication failed for user \"u\"".into(), true),
+            ("oracle", "ORA-01017: invalid username/password".into(), true),
+            ("oracle", "connection refused".into(), false),
+        ] {
+            assert_eq!(refuses_login(&config(json!({ "db_type": kind })), &error), refuses, "{error}");
+        }
     }
 
     #[test]

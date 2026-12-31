@@ -12,6 +12,34 @@ import (
 
 const dataCharsetReadOnly = "This compatibility mode is read-only and cannot be unlocked. Editing, imports and session SET commands are disabled. Chinese WHERE/LIKE conditions are not converted. Use a SELECT-only database account for server-enforced protection."
 
+var sqliteEncodings = []string{"UTF-8", "UTF-16LE", "UTF-16BE"}
+
+// declareSQLiteEncoding chooses how a new file has its text. A file that is there has the
+// encoding it was made with, which a test finds out.
+func (d *connectionDialog) declareSQLiteEncoding() {
+	const label, name = "Database encoding", "dbx_sqlite_encoding"
+	config := &d.config
+	basicGrid.tall(label, func() {
+		if info := d.verified(); info != nil && info.Charset != "" {
+			lineField(&info.Charset, label, "").ReadOnly(true)
+			hint("Last detected encoding. SQLite cannot change the encoding of an existing database.")
+			return
+		}
+		value := strings.ToUpper(strings.TrimSpace(queryParameter(config.URLParams, name)))
+		choices := options{{"", "Default"}}
+		for _, encoding := range sqliteEncodings {
+			choices = append(choices, struct{ value, name string }{encoding, encoding})
+		}
+		ui.Row().FillWidth().Children(func() {
+			chosen, box := choose(label, value, choices)
+			if box.FillWidth().Disabled(config.ReadOnly); chosen != value {
+				config.URLParams = setQueryParameter(config.URLParams, name, chosen)
+			}
+		})
+		hint("Applies only when creating the first table in a new database. Test the connection to see an existing database’s encoding.")
+	})
+}
+
 var dataCharsets = []string{"GBK", "GB18030", "BIG5"}
 
 func (d *connectionDialog) declareDataCharset() {

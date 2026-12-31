@@ -15,6 +15,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Database search | `search_*.go` | `search.*` in `search.rs`, `quick.columns` |
 | Theme | `theme.go` | `appearance.*` in `settings.rs` |
 | Connections and their dialog | `connection_*.go` | `connections.*` in `connections.rs`, `tunnels.*` in `tunnels.rs`, `prompts.*` in `prompts.rs` and `passwords.rs`, `bundles.*` in `bundles.rs` and `foreign.rs` |
+| Driver manager | `driver_*.go` | `drivers.*` and `jdbc.*` in `drivers.rs` |
 | Groups of connections in the sidebar | `group_*.go` | `groups.*` and `connections.duplicate` in `groups.rs` |
 | Sidebar | `sidebar.go` | |
 | Editor and its bar | `editor.go`, `editor_*.go`, `metadata.go` | `editor.*` in `editor.rs`, `safety.rs` and `script.rs`, `tree.*` |
@@ -66,6 +67,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - A menu or a form that changes a database asks with `workspace.changes.ask`, which shows the statements, asks once more on a production or read-only connection, and runs them with `runChange`.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
 - The connection dialog edits a `connectionConfig`, which has the field names of the core's `ConnectionConfig`. `connections.rs` puts it over the saved connection, so what the dialog does not have stays. A new setting is a field there and a control on one of the tabs. `connectionKinds` in `connection_kinds.go` are the database types it offers and the settings each has.
+- `connection_driver.go` has what the databases with a driver to install keep of their own in a connection, and `completeDriver` checks it before a test or a save. `connection_driver_form.go` has their part of the form.
+- `drivers.rs` calls the functions of dbx-core that the web client's routes call, so what is downloaded is checked against the SHA-256 of the registry. `required_driver` says which driver a connection needs; `workspace.withDriver` installs one that is missing before it goes on. Work that takes long is a task, and one driver is installed at a time: the others wait in `driverStore.queue`.
+- A passive call does not try a login again that the server has refused, until the user connects or saves a connection. `refuses_login` in `passwords.rs` knows the refusals.
 - `prompts.rs` hands what the core asks during an SSH login to `connection_prompt.go`. The core fails such a login when nobody listens.
 - `methods.rs` runs every call through `with_login` in `passwords.rs`. A method in its `OPENING` list that needs a password nobody saved, or meets an expired one, asks for it in the window and waits. Calls the user did not make, such as those for completion, are `PASSIVE` or say so with `passive`, and fail instead. A new method that opens a connection belongs in one of the lists.
 - `group_layout.go` holds the layout of the groups, which is the web client's `sidebarLayout.ts` and stored as that does. The tree makes its first levels from it in `sidebar.arrange`; the connections themselves stay in `sidebarTree.roots`.
@@ -153,6 +157,7 @@ The identifier is `com.dbx.viva`, so the client can be installed beside the DBX 
 
 - Connections, settings, history and the SQL library are shared, passwords included. The client reads the desktop client's key for saved passwords from the credential store of the system (macOS asks for permission) and never writes one there. A directory the client makes has its own key, `.dbx/secret.key`, and the credential store is not used at all.
 - It refuses data that an older DBX left unencrypted: the desktop client upgrades that, after a backup.
+- Drivers, the Java runtime and the JDBC plugin are not shared. They are in the state directory, or in this client's own directory (`com.dbx.viva`) while it uses the data of the desktop client. Those the desktop client has in `~/.dbx` are neither used nor changed, because it can be running with them; a connection asks to install its driver here once more.
 - Both can be open at once. SQLite lets them take turns, but neither sees what the other changes until it is started again, and the last to save wins. The desktop client writes all its connections when one is edited, which undoes what this client changed or deleted since the desktop client was started.
 - A second window on the same directory is not opened: starting the client again shows the first one.
 

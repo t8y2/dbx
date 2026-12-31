@@ -24,6 +24,7 @@ type databaseChoice struct {
 type databasePicker struct {
 	open       bool
 	production bool
+	schemas    bool // they are the schemas of the only database there is
 	names      []databaseChoice
 	rules      []string // patterns another client set, which show what they match too
 	failure    string
@@ -72,7 +73,13 @@ func (w *workspace) pickDatabases(production bool) {
 func (p *databasePicker) begin(production bool, config *connectionConfig, names []databaseChoice) {
 	slices.SortFunc(names, func(a, b databaseChoice) int { return strings.Compare(a.Name, b.Name) })
 	*p = databasePicker{open: true, production: production, names: names, selected: map[string]bool{}, checked: [2]map[string]bool{{}, {}}}
-	if !production && !slices.Equal(config.VisiblePatterns, everyDatabase) {
+	kind := kindOf(config.DatabaseType, config.DriverProfile)
+	p.schemas = !production && kind != nil && kind.startsWithSchemas()
+	chosen := config.VisibleDatabases
+	if own, ok := config.VisibleSchemas[""]; ok && p.schemas {
+		chosen = own
+	}
+	if !production && !p.schemas && !slices.Equal(config.VisiblePatterns, everyDatabase) {
 		p.rules = config.VisiblePatterns
 	}
 	for _, choice := range names {
@@ -80,10 +87,10 @@ func (p *databasePicker) begin(production bool, config *connectionConfig, names 
 		case production:
 			p.selected[choice.Name] = len(config.ProductionDatabases) == 0 ||
 				slices.ContainsFunc(config.ProductionDatabases, func(name string) bool { return strings.EqualFold(name, choice.Name) })
-		case len(config.VisiblePatterns) > 0 && p.rules == nil:
+		case len(config.VisiblePatterns) > 0 && p.rules == nil && !p.schemas:
 			p.selected[choice.Name] = true
-		case config.VisibleDatabases != nil || p.rules != nil:
-			p.selected[choice.Name] = slices.Contains(config.VisibleDatabases, choice.Name)
+		case chosen != nil || p.rules != nil:
+			p.selected[choice.Name] = slices.Contains(chosen, choice.Name)
 		default:
 			p.selected[choice.Name] = !choice.System
 		}
@@ -127,6 +134,13 @@ func matchesSearch(name, query string) bool {
 	return strings.HasSuffix(name, parts[last])
 }
 
+func (p *databasePicker) noun() string {
+	if p.schemas {
+		return "schemas"
+	}
+	return "databases"
+}
+
 // chosen are the selected names in their order.
 func (p *databasePicker) chosen() []string {
 	names := []string{}
@@ -142,6 +156,15 @@ func (p *databasePicker) save(config *connectionConfig) {
 	names := p.chosen()
 	if p.production {
 		config.Production, config.ProductionDatabases = false, names
+		return
+	}
+	if p.schemas {
+		config.VisibleDatabases, config.VisiblePatterns = nil, nil
+		config.VisibleSchemas = maps.Clone(config.VisibleSchemas)
+		if config.VisibleSchemas == nil {
+			config.VisibleSchemas = map[string][]string{}
+		}
+		config.VisibleSchemas[""] = names
 		return
 	}
 	if p.rules != nil {
@@ -161,6 +184,13 @@ func (p *databasePicker) save(config *connectionConfig) {
 
 // visibleSummary is what the button says that chooses the databases to show.
 func (c *connectionConfig) visibleSummary(names []databaseChoice) string {
+	if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil && kind.startsWithSchemas() {
+		chosen, ok := c.VisibleSchemas[""]
+		if !ok && c.VisibleDatabases == nil {
+			return "Visible Object Filter"
+		}
+		return fmt.Sprintf("%d/%d selected", max(len(chosen), len(c.VisibleDatabases)), len(names))
+	}
 	if c.VisibleDatabases == nil && (len(c.VisiblePatterns) == 0 || slices.Equal(c.VisiblePatterns, everyDatabase)) {
 		return "Select Visible Databases"
 	}
@@ -179,11 +209,15 @@ func (p *databasePicker) declare(d *connectionDialog) {
 	}
 	ui.Key("visible databases")
 	cancel := false
-	dismissed, closed := dialog{title: "Visible Databases", width: 720}.declare(func() {
+	title, one, all := "Visible Databases", "database", "databases"
+	if p.schemas {
+		title, one, all = "Schema Filter", "schema", "schemas"
+	}
+	dismissed, closed := dialog{title: title, width: 720}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(fmt.Sprintf("Choose which databases are shown under %q.", name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(fmt.Sprintf("Choose which %s are shown under %q.", all, name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if p.failure != "" {
-				failureBox("Failed to load databases: " + p.failure)
+				failureBox("Failed to load " + all + ": " + p.failure)
 				return
 			}
 			if p.rules != nil {
@@ -195,12 +229,12 @@ func (p *databasePicker) declare(d *connectionDialog) {
 				}
 				ui.Text(fmt.Sprintf("%s · %d matching", strings.Join(p.rules, ", "), matching)).FontSize(12).Color(mutedInk).Ellipsis()
 			} else if len(p.selected) == 0 {
-				ui.Text("Select at least one database, or use Show all to clear the filter.").FontSize(12).Color(danger)
+				ui.Text("Select at least one " + one + ", or use Show all to clear the filter.").FontSize(12).Color(danger)
 			}
 			if slices.ContainsFunc(p.names, func(c databaseChoice) bool { return c.System }) {
 				ui.Row().Gap(8).Items(ui.Center).Children(func() {
-					box := ui.Checkbox(&p.showSystem, "Show system databases").Size(14, 14)
-					ui.Text("Show system databases").FontSize(12).Color(mutedInk).LabelFor(box.N().ID)
+					box := ui.Checkbox(&p.showSystem, "Show system "+all).Size(14, 14)
+					ui.Text("Show system " + all).FontSize(12).Color(mutedInk).LabelFor(box.N().ID)
 				})
 			}
 			p.declareTransfer()
@@ -208,7 +242,10 @@ func (p *databasePicker) declare(d *connectionDialog) {
 	}, func() {
 		if textButton("Show all", quietButton, nil).Clicked() {
 			d.config.VisibleDatabases, d.config.VisiblePatterns = nil, nil
-			if p.showSystem {
+			if p.schemas {
+				d.config.VisibleSchemas = maps.Clone(d.config.VisibleSchemas)
+				delete(d.config.VisibleSchemas, "")
+			} else if p.showSystem {
 				d.config.VisiblePatterns = everyDatabase
 			}
 			p.open = false
@@ -293,7 +330,7 @@ func (p *databasePicker) declareSide(side int, title string) {
 			ui.Text(fmt.Sprintf("%s (%s)", title, count)).FontSize(12).Bold().Color(ink)
 			label := "Search " + strings.ToLower(title) + "..."
 			ui.TextField(&p.search[side], label, label).Icon(lucide.Search).FillWidth().Height(34).
-				Tooltip("Search supports the % wildcard: app_% shows only databases starting with app_")
+				Tooltip("Search supports the % wildcard: app_% shows only " + p.noun() + " starting with app_")
 			ui.Row().Height(28).Gap(8).Items(ui.Center).Children(func() {
 				marked := 0
 				for _, name := range names {

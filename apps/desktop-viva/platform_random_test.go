@@ -42,8 +42,14 @@ func TestRandomPressesOnANewClient(t *testing.T) {
 	}
 }
 
-// What opens a window of the system or a page in the browser.
-var leavesTheWindow = []string{"DBX", "GitHub", "Learn more", "Open SQL file", "Import Connections", "Import Result Archive"}
+// What opens a window of the system or a page in the browser, or downloads a driver.
+var leavesTheWindow = []string{
+	"DBX", "GitHub", "Learn more", "Open SQL file", "Import Connections", "Import Result Archive",
+	"Install", "Reinstall", "Install JDBC plugin", "Install from Maven", "Local install", "Import JAR", "Import local driver file",
+	"Import offline package", "Offline driver downloads", "View JDBC docs", "View Phoenix docs", "Choose JDBC driver JAR",
+	"Create DuckDB file", "Create SQLite file", "Select the TNS_ADMIN directory", "Select certificate directory",
+	"Export SVG", "Export PNG", "Export JSON", "Export DBML", "Export Mermaid",
+}
 
 // prepare opens what is pressed on, with the connections there are.
 func pressAtRandom(t *testing.T, library string, seed uint64, connections []json.RawMessage, prepare func(*workspace)) (alive bool) {
@@ -56,7 +62,7 @@ func pressAtRandom(t *testing.T, library string, seed uint64, connections []json
 		}
 	}()
 	state := t.TempDir()
-	core, err := openCore(library, sessionOptions{StateDir: state, Connections: connections})
+	core, err := openCore(library, sessionOptions{StateDir: state, OwnDir: state, Connections: connections})
 	if err != nil {
 		t.Fatal(err)
 	}

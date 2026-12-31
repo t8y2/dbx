@@ -13,6 +13,7 @@ import (
 
 type sessionOptions struct {
 	StateDir    string            `json:"stateDir"`
+	OwnDir      string            `json:"ownDir"` // of this client, whatever StateDir is
 	Connections []json.RawMessage `json:"connections"`
 }
 

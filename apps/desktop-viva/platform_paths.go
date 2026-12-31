@@ -48,6 +48,11 @@ func dataDirectory() (string, error) {
 	if path := os.Getenv("DBX_DATA_DIR"); path != "" {
 		return path, nil
 	}
+	return ownDirectory()
+}
+
+// ownDirectory is the place of this client alone, also when it works on the data of another.
+func ownDirectory() (string, error) {
 	base, err := os.UserConfigDir() // Application Support and AppData\Roaming
 	if runtime.GOOS == "linux" {
 		if base, err = os.Getenv("XDG_DATA_HOME"), nil; !filepath.IsAbs(base) {

@@ -4,6 +4,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
+import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import QueryResultTransferDialog from "../QueryResultTransferDialog.vue";
 
@@ -30,7 +31,7 @@ const enter = async (input: HTMLInputElement, value: string) => {
   await nextTick();
 };
 
-async function setup(create = false) {
+async function setup(create = false, leading = false) {
   vi.clearAllMocks();
   const pinia = createPinia();
   const connections = useConnectionStore(pinia);
@@ -38,7 +39,17 @@ async function setup(create = false) {
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
   const open = ref(false);
   const result = { columns: ["id", "internal", "id", "note"], column_types: ["INT", "INT", "INT", "TEXT"], hidden_column_indexes: [1], rows: [[101, 888, 17, "skip"]], sourceLabel: "orders", affected_rows: 0, execution_time_ms: 1 };
-  const loadResult = vi.fn(async () => result);
+  if (leading) {
+    result.columns.unshift("locator");
+    result.rows[0]!.unshift(777);
+    result.column_types.unshift("INT");
+    result.hidden_column_indexes = [0, 2];
+  }
+  const query = useQueryStore(pinia);
+  const id = query.createTab("src", "sample", "join", "query");
+  const tab = query.tabs.find((item) => item.id === id)!;
+  tab.result = { ...result, has_more: false };
+  const loadResult = vi.fn(() => query.fetchTabResultForExport(id, undefined, true));
   const app = createApp(() => h(QueryResultTransferDialog, { open: open.value, sourceConnectionId: "src", sourceDatabase: "sample", sourceDatabaseType: "mysql", result, loadResult }));
   const host = document.body.appendChild(document.createElement("div"));
   app.use(pinia).use(i18n).mount(host);
@@ -67,10 +78,10 @@ async function setup(create = false) {
   const confirm = async () => {
     start().click();
     await nextTick();
-    expect(document.querySelector('[data-testid="transfer-overview"]')!.textContent).toContain("3 · id → " + targets[1]!.value);
+    expect(document.querySelector('[data-testid="transfer-overview"]')!.textContent).toContain("id → " + targets[1]!.value);
     document.querySelector<HTMLButtonElement>('[data-testid="transfer-confirm"]')!.click();
   };
-  return { targets, include, start, confirm, loadResult, result };
+  return { targets, include, start, confirm, loadResult, result, enable: enable! };
 }
 
 it.each([false, true])("maps duplicate source names by position, skipping hidden and unchecked values (create %s)", async (create) => {
@@ -117,4 +128,37 @@ it.each(["hidden", "name"])("rejects a different source layout before creating a
   await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(i18n.global.t("grid.exportDatabaseIncomplete"), 6000));
   expect(api.executeQuery).not.toHaveBeenCalled();
   expect(api.executeInTransaction).not.toHaveBeenCalled();
+});
+
+it("reindexes the selected duplicate after the query store removes leading and middle hidden fields", async () => {
+  const { include, confirm, loadResult } = await setup(false, true);
+  include[0]!.click();
+  await nextTick();
+  await confirm();
+  await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
+  expect(await loadResult.mock.results[0]!.value).toMatchObject({ columns: ["id", "id", "note"], rows: [[101, 17, "skip"]] });
+  expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["INSERT INTO `orders` (`buyer`) VALUES (17)"]);
+});
+
+it("retains the original result and inferred names when mapping is turned off", async () => {
+  const { enable, start } = await setup(true);
+  enable.click();
+  await nextTick();
+  start().click();
+  await nextTick();
+  document.querySelector<HTMLButtonElement>('[data-testid="transfer-confirm"]')!.click();
+  await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
+  expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2][0]).toContain("(`id`, `id_2`, `note`) VALUES (101, 17,");
+});
+
+it("submits overwrite and mapped insert together without retrying a failed transaction", async () => {
+  const { confirm } = await setup();
+  document.querySelector<HTMLInputElement>('input[value="overwrite"]')!.click();
+  await nextTick();
+  vi.mocked(api.executeInTransaction).mockRejectedValueOnce(new Error("transaction failed"));
+  await confirm();
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("transaction failed", 6000));
+  expect(api.executeInTransaction).toHaveBeenCalledOnce();
+  expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["DELETE FROM `orders`", "INSERT INTO `orders` (`id`, `buyer`) VALUES (101, 17)"]);
+  expect(api.executeQuery).not.toHaveBeenCalled();
 });

@@ -13784,6 +13784,17 @@ export default withEnglishFallback({
     unavailable: "Szczegóły partycji są niedostępne.",
     searchPlaceholder: "Szukaj partycji…",
   },
+  influxdb: {
+    openWindowFallback: "Nie udało się ustalić czasu najnowszych danych dla {table}; zapytano tylko o ostatnią 1 godzinę. Jeśli potrzebujesz starszych danych, możesz zmienić zakres czasu w WHERE.",
+    olderSegment: "Starsze",
+    newerSegment: "Nowsze",
+    olderSegmentHint: "Przejdź do poprzedniego przedziału czasu z danymi; przedziały bez danych są automatycznie pomijane",
+    newerSegmentHint: "Przejdź do następnego przedziału czasu z danymi; przedziały bez danych są automatycznie pomijane",
+    segmentHint: "Odczytuj dane segmentami według shardów InfluxDB. Możesz przewijać w tym przedziale czasu lub przełączyć się na starszy albo nowszy przedział.",
+    noOlderSegment: "Brak starszych danych.",
+    noNewerSegment: "Brak nowszych danych.",
+    segmentFailed: "Nie udało się znaleźć następnego przedziału czasu: {message}",
+  },
   sessionDiagnostics: {
     sqlChanged: "Sesja przeszła do innego polecenia SQL. Dane na poziomie sesji pozostają aktualne, ale SQL, plan i statystyki nie są dostępne dla pierwotnego zrzutu SQL. Wybierz „Diagnozuj najnowszy SQL”, aby zastąpić zrzut.",
     diagnoseLatestSql: "Diagnozuj najnowszy SQL",

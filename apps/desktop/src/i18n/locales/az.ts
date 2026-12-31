@@ -12829,6 +12829,17 @@ export default withEnglishFallback({
     unavailable: "Bölmə təfərrüatları əlçatan deyil.",
     searchPlaceholder: "Bölmələri axtar…",
   },
+  influxdb: {
+    openWindowFallback: "{table} üçün ən son məlumatın vaxtını müəyyən etmək mümkün olmadı, yalnız son 1 saat üçün sorğu aparıldı. Daha köhnə məlumat lazımdırsa, WHERE daxilində vaxt aralığını dəyişə bilərsiniz.",
+    olderSegment: "Daha köhnə",
+    newerSegment: "Daha yeni",
+    olderSegmentHint: "Məlumat olan əvvəlki vaxt intervalına keçin; məlumat olmayan vaxtlar avtomatik olaraq atlanılır.",
+    newerSegmentHint: "Məlumat olan növbəti vaxt intervalına keçin; məlumat olmayan vaxtlar avtomatik olaraq atlanılır.",
+    segmentHint: "InfluxDB seqmentləri üzrə məlumatı hissə-hissə oxuyun. Bu zaman aralığında səhifələyə, həmçinin daha əvvəlki və ya daha yaxın zaman aralığına keçə bilərsiniz.",
+    noOlderSegment: "Daha əvvəlki məlumat yoxdur.",
+    noNewerSegment: "Daha yeni məlumat yoxdur.",
+    segmentFailed: "Növbəti zaman aralığı tapılmadı: {message}",
+  },
   sessionDiagnostics: {
     sqlChanged: 'Sessiya başqa SQL bəyanatına keçdi. Sessiya səviyyəli məlumatlar cari qalır, lakin ilkin SQL snapshot-u üçün SQL, plan və statistika əlçatan deyil. Snapshot-u əvəz etmək üçün "Ən son SQL-i diaqnostika et" seçin.',
     diagnoseLatestSql: "Ən son SQL-i diaqnostika et",

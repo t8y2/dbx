@@ -13729,6 +13729,17 @@ export default withEnglishFallback({
     unavailable: "Detail partisi tidak tersedia.",
     searchPlaceholder: "Cari partisi…",
   },
+  influxdb: {
+    openWindowFallback: "Tidak dapat menentukan waktu data terbaru {table}, hanya mengkueri 1 jam terakhir. Jika memerlukan data yang lebih lama, Anda dapat mengubah rentang waktu di WHERE.",
+    olderSegment: "Lebih lama",
+    newerSegment: "Lebih baru",
+    olderSegmentHint: "Lompat ke periode waktu sebelumnya yang memiliki data; periode tanpa data akan dilewati otomatis",
+    newerSegmentHint: "Lompat ke periode waktu berikutnya yang memiliki data; periode tanpa data akan dilewati otomatis",
+    segmentHint: "Membaca data segmen demi segmen berdasarkan shard InfluxDB. Anda dapat berpindah halaman dalam periode waktu ini, atau beralih ke periode waktu yang lebih lama atau lebih baru.",
+    noOlderSegment: "Tidak ada data yang lebih lama.",
+    noNewerSegment: "Tidak ada data yang lebih baru.",
+    segmentFailed: "Tidak dapat menemukan periode waktu berikutnya: {message}",
+  },
   sessionDiagnostics: {
     sqlChanged: 'Sesi beralih ke pernyataan SQL lain. Data tingkat sesi tetap terbaru, tetapi SQL, rencana, dan statistik tidak tersedia untuk snapshot SQL asli. Pilih "Diagnosis SQL terbaru" untuk mengganti snapshot.',
     diagnoseLatestSql: "Diagnosis SQL terbaru",

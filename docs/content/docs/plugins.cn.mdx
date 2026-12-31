@@ -28,8 +28,8 @@ Desktop 导入的是本机 JAR；Docker/Web 中 JAR 和插件安装在服务器�
 
 | 项目                       |     是否必需 | 说明                                                        |
 | -------------------------- | -----------: | ----------------------------------------------------------- |
-| DBX JDBC 插件              |         必需 | 在驱动管理中安装，用来让 DBX 调用 JDBC                    |
-| Java Runtime               |         必需 | 运行插件的主机需要 Java 21 或更高版本                     |
+| DBX JDBC 插件              |         必需 | 在驱动管理中安装，用来让 DBX 调用 JDBC                      |
+| Java Runtime               |         必需 | 运行插件的主机需要 Java 21 或更高版本                       |
 | 数据库厂商 JDBC driver JAR |         必需 | 例如 PostgreSQL、MySQL、达梦、Oracle、H2、SQLite 等驱动 JAR |
 | JDBC URL                   |         必需 | JDBC URL 通常已经包含主机、端口、数据库名和参数             |
 | 用户名/密码                | 视数据库而定 | 文件型数据库或部分认证方式可能不需要                        |
@@ -88,9 +88,7 @@ java -version
 
 ## 第二步：安装 DBX JDBC 插件
 
-在 DBX 桌面版中打开：
-
-1. 从顶部工具栏打开 **驱动管理**
+1. 从桌面版顶部工具栏打开 **驱动管理**
 2. 选择 **JDBC 驱动**
 3. 点击 **安装 JDBC 插件**
 
@@ -127,8 +125,6 @@ DBX 不会自动下载数据库厂商驱动。你需要从数据库官网或 Mav
 <Callout type="info">Oracle 驱动请同时导入与 `ojdbc` 同版本的 `com.oracle.database.nls:orai18n`。基础 ojdbc jar 不支持 `ZHS16GBK` 等多字节字符集，缺少它时表/字段注释等元数据无法加载。通过 Maven 安装 `com.oracle.database.jdbc:ojdbc*` 时会自动附带同版本的 `orai18n`。使用 DBX 内置 Oracle 连接（默认驱动）则无需额外 JAR，已支持这些字符集。</Callout>
 
 ## 第四步：导入 JDBC 驱动 JAR
-
-在 DBX 中打开：
 
 1. 从顶部工具栏打开 **驱动管理**
 2. 选择 **JDBC 驱动**
@@ -233,13 +229,15 @@ jdbc:postgresql://localhost:5432/postgres?sslmode=require
 
 ### 提示找不到 Java
 
-确认终端里可以运行：
+在 **驱动管理 → 内置驱动 → Java 运行时** 查看当前选择。使用托管模式时检查 JRE 21 是否已安装。使用系统 Java 时，若刚修改过 `JAVA_HOME` 或 `PATH`，请重新启动 DBX，让它读取新的环境变量。
 
-```bash
-java -version
-```
+### 提示 `Plugin 'jdbc' closed its output stream`
 
-如果终端可用但 DBX 不可用，重启 DBX。macOS 上如果 Java 只安装在 Homebrew 路径，也可以配置 `JAVA_HOME`。
+这表示 DBX 在收到完整响应前失去了插件的输出。仅凭这一行无法判断是 Java、插件还是驱动的问题。请查看同一次测试连接的错误详情。
+
+- 出现 `UnsupportedClassVersionError` 时，核对报错中的类名和 Java 版本。当前 DBX 插件主类需要 Java 21 或更高版本。若报错指向厂商驱动类，还需满足该驱动的版本要求。
+- 出现 `Missing Java class` 时，先检查连接中填写的驱动类。如果缺少的是依赖类，请确认该连接同时选中了所需的依赖 JAR。
+- 若只有输出流关闭提示，请记录 DBX 和 JDBC 插件版本、所选 Java 运行时和驱动版本。反馈时附上同一时间的插件启动日志，先移除账号、密码和连接串等敏感信息。
 
 ### 提示 `No JDBC driver was discovered`
 
@@ -271,7 +269,7 @@ JDBC 元数据依赖数据库驱动和账号权限。检查：
 
 ### 一个驱动需要多个 JAR 怎么办
 
-在连接表单的 **驱动 JAR** 文本框中每行填写一个 JAR 路径，或在设置里分别导入多个 JAR 后选择/补充路径。
+在 **驱动管理 → JDBC 驱动** 中一次选中驱动和全部依赖 JAR，再将它们绑定到同一连接。也可以在连接表单的 **驱动 JAR** 文本框中每行填写一个运行插件的主机可访问的 JAR 路径。
 
 ## 卸载插件
 

@@ -28,8 +28,8 @@ Use JDBC when:
 
 | Item                   |         Required | Notes                                                                                  |
 | ---------------------- | ---------------: | -------------------------------------------------------------------------------------- |
-| DBX JDBC plugin        |              Yes | Install in Driver Manager to let DBX call JDBC                                       |
-| Java Runtime           |              Yes | The host running the plugin needs Java 21 or later                                    |
+| DBX JDBC plugin        |              Yes | Install in Driver Manager to let DBX call JDBC                                         |
+| Java Runtime           |              Yes | The host running the plugin needs Java 21 or later                                     |
 | Vendor JDBC driver JAR |              Yes | For example PostgreSQL, MySQL, Dameng DM, Oracle, H2, SQLite, or another vendor driver |
 | JDBC URL               |              Yes | The URL usually contains host, port, database name, and parameters                     |
 | Username/password      |          Depends | File databases or some auth modes may not need them                                    |
@@ -88,11 +88,9 @@ This command checks the Java resolved by your shell. If you use `JAVA_HOME` or a
 
 ## Step 2: Install the DBX JDBC Plugin
 
-In DBX Desktop:
-
-1. Open **Driver Manager** from the toolbar
+1. Open **Driver Manager** from the Desktop toolbar
 2. Go to **JDBC Drivers**
-3. Click **Install JDBC Plugin**
+3. Click **Install JDBC plugin**
 
 After installation, DBX shows a status like:
 
@@ -127,8 +125,6 @@ Common examples:
 <Callout type="info">For Oracle, also import `com.oracle.database.nls:orai18n` with the same version as `ojdbc`. The base ojdbc jar cannot convert multibyte charsets such as `ZHS16GBK`, so table and column comments fail to load without it. Maven installs of `com.oracle.database.jdbc:ojdbc*` fetch the matching `orai18n` jar automatically. DBX's built-in Oracle connection (default driver) supports these charsets without any extra JAR.</Callout>
 
 ## Step 4: Import JDBC Driver JARs
-
-In DBX:
 
 1. Open **Driver Manager** from the toolbar
 2. Go to **JDBC Drivers**
@@ -233,13 +229,15 @@ Check whether your network can access DBX GitHub Releases. DBX tries proxy URLs 
 
 ### Java cannot be found
 
-Verify in a terminal:
+Check the selection under **Driver Manager → Built-in Drivers → Java Runtime**. For managed Java, check that JRE 21 is installed. For system Java, restart DBX after changing `JAVA_HOME` or `PATH` so it can read the new environment.
 
-```bash
-java -version
-```
+### `Plugin 'jdbc' closed its output stream`
 
-If the terminal works but DBX does not, restart DBX. On macOS, if Java is only installed under a Homebrew path, configure `JAVA_HOME`.
+DBX lost the plugin's output before receiving a complete response. This message alone cannot identify the cause. Check the error details from the same connection test.
+
+- For `UnsupportedClassVersionError`, check the class name and Java version in the error. The current plugin's main class requires Java 21 or later. If the error names a vendor class, check that driver's Java requirements too.
+- For `Missing Java class`, check the driver class in the connection. If a dependency class is missing, verify that the required JARs are selected for the same connection.
+- If the output stream message is the only clue, record the DBX and JDBC plugin versions, selected Java runtime, and driver version. Include the plugin startup logs from that time when reporting the issue. Remove usernames, passwords, connection strings, and other sensitive information first.
 
 ### `No JDBC driver was discovered`
 
@@ -271,7 +269,7 @@ JDBC metadata depends on the database driver and account permissions. Check:
 
 ### A driver requires multiple JARs
 
-Enter one JAR path per line in the **Driver JARs** field, or import each required JAR in settings and add the remaining paths manually.
+Select the driver and all its dependencies together in **Driver Manager → JDBC Drivers** and assign the bundle to the connection. Alternatively, enter one path per line in **Driver JARs**. The host running the plugin must be able to read each path.
 
 ## Uninstalling
 

@@ -4,7 +4,7 @@ use base64::Engine;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Instant;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
@@ -16,6 +16,7 @@ tokio::task_local! {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const NOT_CONNECTED_RETRY_DELAY: Duration = Duration::from_millis(10);
 const MAX_HTTP_RESPONSE_SIZE: usize = 8192;
 const MAX_HTTP_INTERIM_RESPONSES: usize = 5;
 
@@ -327,31 +328,31 @@ async fn socks5_authenticate(stream: &mut TcpStream, proxy: &ProxyEndpoint) -> R
 }
 
 // ---------------------------------------------------------------------------
-// Retry helpers for proxy endpoint testing
+// Retry helpers for proxy test and runtime handshakes
 // ---------------------------------------------------------------------------
-// These wrap tokio read/write with ENOTCONN/WouldBlock retry logic,
-// which is needed on macOS where async connect can resolve before the
-// TCP handshake is fully complete.
+// Tokio's TCP I/O waits internally on WouldBlock. The brief NotConnected
+// state seen during connection setup does not clear Tokio's socket readiness,
+// so wait before retrying under the caller's handshake timeout.
 
-async fn write_all_retry(stream: &mut TcpStream, mut data: &[u8]) -> Result<(), String> {
+async fn write_all_retry<W: AsyncWrite + Unpin>(stream: &mut W, mut data: &[u8]) -> Result<(), String> {
     loop {
         // 短写后只重试剩余字节，避免把握手报文的前缀重复发给代理。
         match stream.write_all_buf(&mut data).await {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotConnected || e.kind() == std::io::ErrorKind::WouldBlock => {
-                stream.writable().await.map_err(|e| format!("writable wait failed: {e}"))?;
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {
+                tokio::time::sleep(NOT_CONNECTED_RETRY_DELAY).await;
             }
             Err(e) => return Err(format!("write failed: {e}")),
         }
     }
 }
 
-async fn read_with_retry(stream: &mut TcpStream, buf: &mut [u8]) -> Result<usize, String> {
+async fn read_with_retry<R: AsyncRead + Unpin>(stream: &mut R, buf: &mut [u8]) -> Result<usize, String> {
     loop {
         match stream.read(buf).await {
             Ok(n) => return Ok(n),
-            Err(e) if e.kind() == std::io::ErrorKind::NotConnected || e.kind() == std::io::ErrorKind::WouldBlock => {
-                stream.readable().await.map_err(|e| format!("readable wait failed: {e}"))?;
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {
+                tokio::time::sleep(NOT_CONNECTED_RETRY_DELAY).await;
             }
             Err(e) => return Err(format!("read failed: {e}")),
         }
@@ -671,6 +672,85 @@ pub async fn test_proxy_endpoint(
 mod tests {
     use super::*;
     use crate::models::connection::ProxyType;
+
+    #[derive(Default)]
+    struct TransientlyUnconnectedIo {
+        interrupted: bool,
+        written: Vec<u8>,
+    }
+
+    impl AsyncWrite for TransientlyUnconnectedIo {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            data: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.written.is_empty() {
+                let count = data.len().min(2);
+                self.written.extend_from_slice(&data[..count]);
+                return std::task::Poll::Ready(Ok(count));
+            }
+            if !self.interrupted {
+                self.interrupted = true;
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into()));
+            }
+            self.written.extend_from_slice(data);
+            std::task::Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncRead for TransientlyUnconnectedIo {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into()));
+            }
+            buf.put_slice(b"ok");
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn proxy_handshake_write_retries_after_waiting_and_preserves_short_write() {
+        let mut stream = TransientlyUnconnectedIo::default();
+        let started = tokio::time::Instant::now();
+
+        write_all_retry(&mut stream, b"hello").await.unwrap();
+
+        assert!(started.elapsed() >= NOT_CONNECTED_RETRY_DELAY);
+        assert_eq!(stream.written, b"hello");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn proxy_handshake_read_retries_after_waiting() {
+        let mut stream = TransientlyUnconnectedIo::default();
+        let mut response = [0; 2];
+        let started = tokio::time::Instant::now();
+
+        let count = read_with_retry(&mut stream, &mut response).await.unwrap();
+
+        assert!(started.elapsed() >= NOT_CONNECTED_RETRY_DELAY);
+        assert_eq!(count, response.len());
+        assert_eq!(&response, b"ok");
+    }
 
     #[tokio::test]
     async fn transport_proxy_registration_cancellation_preserves_published_listener() {

@@ -412,6 +412,8 @@ const {
   clipboardCompareOpen,
   clipboardCompareSnapshot,
   openClipboardCompare,
+  applyClipboardCompareResult,
+  refreshClipboardCompareSnapshot,
   openCodeSnapshot,
   openDelimitedListDialog,
   applyDelimitedListResult,
@@ -4032,7 +4034,18 @@ defineExpose({
     />
     <SnippetQuickAddDialog v-model:open="snippetQuickAddOpen" :prefill-body="snippetQuickAddPrefillBody" />
     <CodeSnapshotDialog v-model:open="codeSnapshotOpen" :source="codeSnapshotSource" />
-    <ClipboardCompareDialog v-model:open="clipboardCompareOpen" :snapshot="clipboardCompareSnapshot" />
+    <ClipboardCompareDialog
+      v-model:open="clipboardCompareOpen"
+      :snapshot="clipboardCompareSnapshot"
+      :read-only="!!props.readOnly"
+      :dialect="props.dialect"
+      :syntax-dialect="sqlSyntaxDialect()"
+      :database-type="props.databaseType"
+      :driver-profile="sqlDriverProfile"
+      :parameter-options="sqlStatementParameterOptions()"
+      :apply="applyClipboardCompareResult"
+      @refresh="refreshClipboardCompareSnapshot"
+    />
     <QueryEditorIntentionPopup :state="intentionPopup" @close="closeIntentionPopup" @confirm="executeIntentionAction" @select="intentionPopup && (intentionPopup.selectedIndex = $event)" />
   </div>
 </template>

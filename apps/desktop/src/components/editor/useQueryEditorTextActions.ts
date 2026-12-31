@@ -5,7 +5,7 @@ import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { CodeSnapshotSource } from "@/lib/codeSnapshot/codeSnapshot";
-import type { ClipboardCompareSnapshot } from "./ClipboardCompareDialog.vue";
+import { applyClipboardCompareSnapshot, captureClipboardCompareSnapshot, type ClipboardCompareApplyOutcome, type ClipboardCompareSnapshot } from "@/lib/editor/clipboardCompare";
 import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { blankLineDeletionChanges, replaceSelectedEditorText } from "@/lib/editor/queryEditorTextEdits";
 import { queryEditorClipboardPasteChange } from "@/lib/editor/queryEditorClipboardPaste";
@@ -307,9 +307,8 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
   async function openClipboardCompare() {
     const currentView = view.value;
     if (!currentView) return;
-    const selection = currentView.state.selection.main;
-    const selectionOnly = !selection.empty;
-    const editorText = selectionOnly ? currentView.state.sliceDoc(selection.from, selection.to) : sqlDocumentText(currentView.state.doc);
+    // Capture the range and text before awaiting the clipboard so they belong together.
+    const captured = captureClipboardCompareSnapshot(currentView, "");
     let clipboardText: string;
     try {
       clipboardText = await readTextFromClipboard();
@@ -321,8 +320,24 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
       toast(t("editor.clipboardCompare.clipboardEmpty"), 3000);
       return;
     }
-    clipboardCompareSnapshot.value = { editorText, clipboardText, selectionOnly };
+    clipboardCompareSnapshot.value = { ...captured, clipboardText };
     clipboardCompareOpen.value = true;
+  }
+
+  function applyClipboardCompareResult(text: string): ClipboardCompareApplyOutcome {
+    const outcome = applyClipboardCompareSnapshot(view.value, clipboardCompareSnapshot.value, text, props.readOnly);
+    if (outcome === "applied") {
+      clipboardCompareOpen.value = false;
+    }
+    return outcome;
+  }
+
+  // Re-captures the editor side against the current document/selection; the clipboard side is fixed.
+  function refreshClipboardCompareSnapshot() {
+    const currentView = view.value;
+    const previous = clipboardCompareSnapshot.value;
+    if (!currentView || !previous) return;
+    clipboardCompareSnapshot.value = captureClipboardCompareSnapshot(currentView, previous.clipboardText);
   }
 
   function openCodeSnapshot() {
@@ -340,6 +355,8 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     clipboardCompareOpen,
     clipboardCompareSnapshot,
     openClipboardCompare,
+    applyClipboardCompareResult,
+    refreshClipboardCompareSnapshot,
     openCodeSnapshot,
     openDelimitedListDialog,
     applyDelimitedListResult,

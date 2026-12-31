@@ -2200,6 +2200,7 @@ export default withEnglishFallback({
     pinResultRun: "Nəticə vərəqini sabitlə",
     unpinResultRun: "Nəticə vərəqinin sabitlənməsini ləğv et",
     unpinAllResultRuns: "Bütün nəticə vərəqlərinin sabitlənməsini ləğv et",
+    closeAllResultRuns: "Bütün nəticə vərəqlərini bağla",
     closeOtherResultRuns: "Digər nəticə vərəqlərini bağla",
     closeResultRunsToLeft: "Soldakı nəticə vərəqlərini bağla",
     closeResultRunsToRight: "Sağdakı nəticə vərəqlərini bağla",

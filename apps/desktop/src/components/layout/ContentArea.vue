@@ -2253,6 +2253,14 @@ async function closeResultRange(runId: string, action: "closeOtherResultRuns" | 
   if ((await queryStore[action](tab.id, runId)) && current() && tab.activeResultRunId === runId) emit("update:activeOutputView", tab.id, "result");
 }
 
+async function closeAllResultRuns(runId: string) {
+  const tab = props.activeTab;
+  const current = beginResultInteraction();
+  if (executionCompletion) executionCompletion.revoked = true;
+  dispatchBeforeResultTabSwitch();
+  if ((await queryStore.closeAllResultRuns(tab.id, runId)) && current()) emit("update:activeOutputView", tab.id, "result");
+}
+
 function openResultRunRename(run: (typeof resultRuns.value)[number]) {
   resultRunRenameId.value = run.id;
   resultRunRenameTitle.value = run.title || run.sourceLabel || t("tabs.runN", { n: run.sequence });
@@ -2295,6 +2303,12 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     },
     { label: "", separator: true },
     {
+      label: t("tabs.closeResult"),
+      action: () => void removeResultRun(run.id),
+      disabled: index < 0,
+      icon: X,
+    },
+    {
       label: t("tabs.closeOtherResultRuns"),
       action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
       disabled: savedRuns.length <= 1,
@@ -2310,6 +2324,12 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
       label: t("tabs.closeResultRunsToRight"),
       action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
       disabled: index >= savedRuns.length - 1,
+      icon: X,
+    },
+    {
+      label: t("tabs.closeAllResultRuns"),
+      action: () => void closeAllResultRuns(run.id),
+      disabled: index < 0 || props.activeTab.isExecuting,
       icon: X,
     },
   ];

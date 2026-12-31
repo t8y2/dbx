@@ -2460,6 +2460,7 @@ export default withEnglishFallback({
     pinResultRun: "Sematkan tab hasil",
     unpinResultRun: "Lepas sematan tab hasil",
     unpinAllResultRuns: "Lepas sematan semua tab hasil",
+    closeAllResultRuns: "Tutup semua tab hasil",
     closeOtherResultRuns: "Tutup tab hasil lainnya",
     closeResultRunsToLeft: "Tutup tab hasil di sebelah kiri",
     closeResultRunsToRight: "Tutup tab hasil di sebelah kanan",

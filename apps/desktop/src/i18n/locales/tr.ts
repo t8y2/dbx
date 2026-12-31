@@ -2197,6 +2197,7 @@ export default withEnglishFallback({
     pinResultRun: "Sonuç sekmesini sabitle",
     unpinResultRun: "Sonuç sekmesinin sabitlemesini kaldır",
     unpinAllResultRuns: "Tüm sonuç sekmelerinin sabitlemesini kaldır",
+    closeAllResultRuns: "Tüm sonuç sekmelerini kapat",
     closeOtherResultRuns: "Diğer sonuç sekmelerini kapat",
     closeResultRunsToLeft: "Soldaki sonuç sekmelerini kapat",
     closeResultRunsToRight: "Sağdaki sonuç sekmelerini kapat",

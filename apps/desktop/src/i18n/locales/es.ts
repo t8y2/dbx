@@ -2943,6 +2943,7 @@ export default withEnglishFallback({
     pinResultRun: "Fijar pestaña de resultado",
     unpinResultRun: "Desfijar pestaña de resultado",
     unpinAllResultRuns: "Desfijar todas las pestañas de resultado",
+    closeAllResultRuns: "Cerrar todas las pestañas de resultado",
     closeOtherResultRuns: "Cerrar otras pestañas de resultado",
     closeResultRunsToLeft: "Cerrar pestañas de resultado a la izquierda",
     closeResultRunsToRight: "Cerrar pestañas de resultado a la derecha",

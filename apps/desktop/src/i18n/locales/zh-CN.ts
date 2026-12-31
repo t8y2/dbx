@@ -3086,6 +3086,7 @@ export default withEnglishFallback({
     pinResultRun: "固定结果标签",
     unpinResultRun: "取消固定结果标签",
     unpinAllResultRuns: "取消固定所有结果标签",
+    closeAllResultRuns: "关闭全部结果标签",
     closeOtherResultRuns: "关闭其他结果标签",
     closeResultRunsToLeft: "关闭左侧结果标签",
     closeResultRunsToRight: "关闭右侧结果标签",

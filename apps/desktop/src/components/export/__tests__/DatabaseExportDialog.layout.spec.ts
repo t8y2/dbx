@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   listDatabases: vi.fn(),
   listSchemas: vi.fn(),
   listTables: vi.fn(),
+  exportDatabaseSql: vi.fn(),
+  desktop: true,
   connections: [] as ConnectionConfig[],
 }));
 
@@ -15,7 +17,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDatabases: mocks.listDatabases,
   listSchemas: mocks.listSchemas,
   listTables: mocks.listTables,
-  exportDatabaseSql: vi.fn(),
+  exportDatabaseSql: mocks.exportDatabaseSql,
   beginDatabaseBackupSnapshot: vi.fn(),
   rollbackManualTransaction: vi.fn(),
   cancelDatabaseExport: vi.fn(),
@@ -31,7 +33,7 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate" } }),
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock("@/lib/export/exportPath", () => ({
   promptExportSavePath: vi.fn(async () => undefined),
   revealExportedPath: vi.fn(async () => undefined),
@@ -95,6 +97,7 @@ const mounted: Array<{ app: App; host: HTMLElement }> = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.desktop = true;
   localStorage.clear();
   mocks.connections = [mysqlConnection, postgresConnection];
   mocks.listDatabases.mockResolvedValue([{ name: "analytics_dw" }, { name: "order_center" }]);
@@ -247,4 +250,32 @@ it("does not create MySQL-only settings on PostgreSQL or remove the INSERT contr
   expect(batch.disabled).toBe(true);
   expect(host.textContent).not.toContain("databaseExport.omitAutoIncrement");
   expect(host.textContent).not.toContain("databaseExport.omitDatabaseQualifier");
+});
+
+it("keeps saved row settings out of a structure-only request", async () => {
+  mocks.desktop = false;
+  mocks.exportDatabaseSql.mockImplementation(async (request, progress) => progress({ exportId: request.exportId, status: "Cancelled", currentObject: "", objectIndex: 0, totalObjects: 0, rowsExported: 0, totalRows: null }));
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
+  option(host, "limitRowsPerTable").click();
+  option(host, "omitDatabaseQualifier").click();
+  option(host, "preserveOriginalLanguage").click();
+  option(host, "splitSqlByTable").click();
+  await nextTick();
+  const sort = host.querySelector<HTMLInputElement>("#database-export-row-limit-sort-column")!;
+  sort.value = "created_at";
+  sort.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  option(host, "includeData").click();
+  await nextTick();
+  option(host, "export").click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
+  const request = mocks.exportDatabaseSql.mock.calls[0]![0];
+  expect(request).toMatchObject({ includeData: false, includeStructure: true, outputCompression: "zipByTable" });
+  expect(request.rowLimitPerTable).toBeUndefined();
+  expect(request.rowLimitSortColumn).toBeUndefined();
+  expect(request.rowLimitSortDescending).toBeUndefined();
+  expect(request.insertMode).toBeUndefined();
+  expect(request.insertDialect).toBeUndefined();
+  expect(request.omitDatabaseQualifier).toBeFalsy();
+  expect(request.preserveOriginalLanguage).toBeFalsy();
 });

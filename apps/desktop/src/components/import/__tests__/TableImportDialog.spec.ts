@@ -159,6 +159,19 @@ describe("TableImportDialog", () => {
     expect(backend.previewTableImportCreateSql).not.toHaveBeenCalled();
   });
 
+  it.each([[["a.csv", "b.csv"]], [["many.xlsx"]]])("falls back to positions when no header matches in %j", async (files) => {
+    backend.getColumns.mockResolvedValue([{ name: "customer_key", data_type: "integer", is_nullable: false, is_primary_key: true }]);
+    backend.importTableFile.mockImplementation(async (request: TableImportRequest) => ({ importId: request.importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers", files);
+    await click("Next");
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(files.length === 1 ? 3 : 2));
+    for (const [request] of backend.importTableFile.mock.calls) {
+      expect(request).toMatchObject({ table: "customers", createTable: false, mode: "append", mappings: [{ sourceColumn: "id", targetColumn: "customer_key" }] });
+    }
+  });
+
   it("keeps append and create separate when switching sheets in the same file", async () => {
     backend.importTableFile.mockImplementation(async (request: TableImportRequest) => ({ importId: request.importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
     await openWithCsv("customers", ["many.xlsx"]);

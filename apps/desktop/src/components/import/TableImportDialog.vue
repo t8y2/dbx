@@ -337,7 +337,7 @@ const isBatchImport = computed(() => batchTasks.value.length > 1);
 function batchMapping(columns: string[], format: BatchImportTask["format"], mode = targetMode.value) {
   if (mode === "create") return Object.fromEntries(columns.map((column) => [column, column]));
   const headerless = titleRow.value === 0 && (isDelimitedFormat(format) || format === "excel");
-  return autoMapImportColumns(columns, targetColumnNames.value, headerless ? "position" : "name");
+  return autoMapImportColumns(columns, targetColumnNames.value, headerless ? "position" : "auto");
 }
 
 function resetBatchMappings() {

@@ -893,6 +893,7 @@ const editShowStatementRunButtons = ref(settingsStore.editorSettings.showStateme
 const editLocateCursorOnGutterExecute = ref(settingsStore.editorSettings.locateCursorOnGutterExecute);
 const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlowQueryCompletion);
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
+const editShowStatementEndFoldMarkers = ref(settingsStore.editorSettings.showStatementEndFoldMarkers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
@@ -1525,6 +1526,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     locateCursorOnGutterExecute: editLocateCursorOnGutterExecute.value,
     notifySlowQueryCompletion: editNotifySlowQueryCompletion.value,
     showLineNumbers: editShowLineNumbers.value,
+    showStatementEndFoldMarkers: editShowStatementEndFoldMarkers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
@@ -2425,6 +2427,7 @@ function syncEditorSettingsDraftFromStore() {
   editLocateCursorOnGutterExecute.value = settingsStore.editorSettings.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = settingsStore.editorSettings.notifySlowQueryCompletion;
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
+  editShowStatementEndFoldMarkers.value = settingsStore.editorSettings.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
@@ -2662,6 +2665,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   locateCursorOnGutterExecute: editLocateCursorOnGutterExecute,
   notifySlowQueryCompletion: editNotifySlowQueryCompletion,
   showLineNumbers: editShowLineNumbers,
+  showStatementEndFoldMarkers: editShowStatementEndFoldMarkers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
   showConnectionGroupPath: editShowConnectionGroupPath,
@@ -3382,6 +3386,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
     editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
+    editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
@@ -3647,6 +3652,7 @@ function resetAllDefaults() {
   editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
+  editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
@@ -9803,6 +9809,16 @@ onUnmounted(() => {
                     </HelpTooltip>
                   </div>
                   <Switch id="editor-show-line-numbers" v-model="editShowLineNumbers" size="sm" />
+                </div>
+
+                <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
+                  <div class="flex min-w-0 items-center gap-1">
+                    <Label for="editor-show-statement-end-fold-markers" class="truncate text-xs">{{ t("settings.showStatementEndFoldMarkers") }}</Label>
+                    <HelpTooltip :label="t('settings.showStatementEndFoldMarkers')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
+                      {{ t("settings.showStatementEndFoldMarkersDescription") }}
+                    </HelpTooltip>
+                  </div>
+                  <Switch id="editor-show-statement-end-fold-markers" v-model="editShowStatementEndFoldMarkers" size="sm" />
                 </div>
 
                 <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">

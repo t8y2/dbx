@@ -8,7 +8,8 @@
 //! the objects in dependency order.
 
 const DEPENDENCY_CAPTURE_AND_DROP_SQL: &str = r#"
-DECLARE @dbx_qualified_table nvarchar(517) =
+DECLARE @dbx_qualified_table nvarchar(517);
+SET @dbx_qualified_table =
     QUOTENAME(OBJECT_SCHEMA_NAME(@dbx_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(@dbx_object_id));
 
 DECLARE @dbx_unsupported_index sysname;
@@ -28,10 +29,12 @@ WHERE idx.object_id = @dbx_object_id
   );
 IF @dbx_unsupported_index IS NOT NULL
 BEGIN
-    DECLARE @dbx_unsupported_index_message nvarchar(2048) =
+    DECLARE @dbx_unsupported_index_message nvarchar(2048);
+    SET @dbx_unsupported_index_message =
         N'DBX cannot safely preserve affected SQL Server index ' + QUOTENAME(@dbx_unsupported_index) +
         N' because its index type is not a supported rowstore type.';
-    ;THROW 50001, @dbx_unsupported_index_message, 1;
+    RAISERROR (N'%s', 16, 1, @dbx_unsupported_index_message);
+    RETURN;
 END;
 
 IF EXISTS (
@@ -58,11 +61,14 @@ IF EXISTS (
       )
 )
 BEGIN
-    ;THROW 50002, 'DBX could not resolve the partition column for an affected SQL Server index.', 1;
+    RAISERROR (N'DBX could not resolve the partition column for an affected SQL Server index.', 16, 1);
+    RETURN;
 END;
 
-DECLARE @dbx_started_transaction bit = 0;
-DECLARE @dbx_has_savepoint bit = 0;
+DECLARE @dbx_started_transaction bit;
+SET @dbx_started_transaction = 0;
+DECLARE @dbx_has_savepoint bit;
+SET @dbx_has_savepoint = 0;
 
 BEGIN TRY
     IF @@TRANCOUNT = 0
@@ -76,6 +82,33 @@ BEGIN TRY
         SET @dbx_has_savepoint = 1;
     END;
 
+    -- Filtered indexes and sys.sql_expression_dependencies appeared in
+    -- SQL Server 2008. Compile those catalog references only on that path.
+    DECLARE @dbx_filters TABLE (kind char(1), id int, filter_sql nvarchar(max) NOT NULL);
+    DECLARE @dbx_checks TABLE (constraint_id int);
+    IF CONVERT(int, PARSENAME(CONVERT(varchar(128), SERVERPROPERTY('ProductVersion')), 4)) = 9
+    BEGIN
+        INSERT INTO @dbx_checks
+        SELECT sd.object_id FROM sys.sql_dependencies AS sd
+        WHERE sd.referenced_major_id = @dbx_object_id AND sd.referenced_minor_id = @dbx_column_id;
+    END
+    ELSE
+    BEGIN
+        INSERT INTO @dbx_checks
+        EXEC sys.sp_executesql
+            N'SELECT sed.referencing_id FROM sys.sql_expression_dependencies AS sed
+              WHERE sed.referenced_id = @object_id AND sed.referenced_minor_id = @column_id',
+            N'@object_id int, @column_id int', @dbx_object_id, @dbx_column_id;
+        INSERT INTO @dbx_filters
+        EXEC sys.sp_executesql
+            N'SELECT ''I'', idx.index_id, idx.filter_definition FROM sys.indexes AS idx
+              WHERE idx.object_id = @object_id AND idx.has_filter = 1
+              UNION ALL
+              SELECT ''S'', stats.stats_id, stats.filter_definition FROM sys.stats AS stats
+              WHERE stats.object_id = @object_id AND stats.has_filter = 1',
+            N'@object_id int', @dbx_object_id;
+    END;
+
     DECLARE @dbx_dependencies TABLE (
         dependency_id int IDENTITY(1, 1) NOT NULL,
         drop_order tinyint NOT NULL,
@@ -85,7 +118,7 @@ BEGIN TRY
     );
 
     -- Foreign keys are captured first and dropped before key constraints.  The
-    -- predicate covers outgoing, inbound, composite, and self-referencing FKs.
+    -- filter_sql covers outgoing, inbound, composite, and self-referencing FKs.
     INSERT INTO @dbx_dependencies (drop_order, create_order, drop_sql, create_sql)
     SELECT
         10,
@@ -154,10 +187,7 @@ BEGIN TRY
     WHERE cc.parent_object_id = @dbx_object_id
       AND (cc.parent_column_id = @dbx_column_id OR EXISTS (
           SELECT 1
-          FROM sys.sql_expression_dependencies AS sed
-          WHERE sed.referencing_id = cc.object_id
-            AND sed.referenced_id = @dbx_object_id
-            AND sed.referenced_minor_id = @dbx_column_id
+          FROM @dbx_checks WHERE constraint_id = cc.object_id
       ));
 
     -- Index-owned statistics disappear with their index.  Only independent,
@@ -179,7 +209,7 @@ BEGIN TRY
                 ORDER BY sc.stats_column_id
                 FOR XML PATH(''), TYPE
             ).value('.', 'nvarchar(max)'), 1, 2, N'') + N')' +
-            CASE WHEN stats.has_filter = 1 THEN N' WHERE ' + stats.filter_definition ELSE N'' END +
+            COALESCE((SELECT N' WHERE ' + filter_sql FROM @dbx_filters WHERE kind = 'S' AND id = stats.stats_id), N'') +
             CASE WHEN stats.no_recompute = 1 THEN N' WITH NORECOMPUTE' ELSE N'' END + N';'
     FROM sys.stats AS stats
     WHERE stats.object_id = @dbx_object_id
@@ -239,7 +269,7 @@ BEGIN TRY
                 ORDER BY include_ic.index_column_id
                 FOR XML PATH(''), TYPE
             ).value('.', 'nvarchar(max)'), 1, 2, N'') + N')' ELSE N'' END +
-            CASE WHEN idx.has_filter = 1 THEN N' WHERE ' + idx.filter_definition ELSE N'' END +
+            COALESCE((SELECT N' WHERE ' + filter_sql FROM @dbx_filters WHERE kind = 'I' AND id = idx.index_id), N'') +
             N' WITH (PAD_INDEX = ' + CASE WHEN idx.is_padded = 1 THEN N'ON' ELSE N'OFF' END +
             CASE WHEN idx.fill_factor > 0
                  THEN N', FILLFACTOR = ' + CONVERT(nvarchar(3), idx.fill_factor)
@@ -397,7 +427,10 @@ BEGIN CATCH
     ELSE IF @dbx_has_savepoint = 1 AND XACT_STATE() = 1
         ROLLBACK TRANSACTION dbx_alter_column_dependencies;
 
-    THROW;
+    DECLARE @dbx_error_message nvarchar(4000);
+    SET @dbx_error_message = ERROR_MESSAGE();
+    RAISERROR (N'%s', 16, 1, @dbx_error_message);
+    RETURN;
 END CATCH;
 "#;
 
@@ -428,13 +461,13 @@ pub(super) fn build_dependency_aware_alter_column_batch(table: &str, column_name
          SET CONCAT_NULL_YIELDS_NULL ON;\n\
          SET ARITHABORT ON;\n\
          SET NUMERIC_ROUNDABORT OFF;\n\
-         DECLARE @dbx_object_id int = OBJECT_ID(N'",
+         DECLARE @dbx_object_id int;\nSET @dbx_object_id = OBJECT_ID(N'",
     );
     batch.push_str(&table_literal);
-    batch.push_str("');\nDECLARE @dbx_column_id int = COLUMNPROPERTY(@dbx_object_id, N'");
+    batch.push_str("');\nDECLARE @dbx_column_id int;\nSET @dbx_column_id = COLUMNPROPERTY(@dbx_object_id, N'");
     batch.push_str(&column_literal);
     batch.push_str("', 'ColumnId');\nIF @dbx_object_id IS NULL OR @dbx_column_id IS NULL\n");
-    batch.push_str("    THROW 50000, 'DBX could not resolve the SQL Server column before ALTER COLUMN.', 1;\n");
+    batch.push_str("BEGIN\n    RAISERROR (N'DBX could not resolve the SQL Server column before ALTER COLUMN.', 16, 1);\n    RETURN;\nEND;\n");
     batch.push_str(DEPENDENCY_CAPTURE_AND_DROP_SQL);
     batch.push('\n');
     batch.push_str("    ");
@@ -484,7 +517,7 @@ mod tests {
             assert!(sql.contains(catalog), "missing {catalog}: {sql}");
         }
 
-        assert!(sql.contains("fkc.referenced_object_id = @dbx_object_id"), "inbound FK predicate: {sql}");
+        assert!(sql.contains("fkc.referenced_object_id = @dbx_object_id"), "inbound FK filter_sql: {sql}");
         assert!(sql.contains("ORDER BY fkc.constraint_column_id"), "composite FK order: {sql}");
         assert!(sql.contains("fk.delete_referential_action_desc"), "delete action: {sql}");
         assert!(sql.contains("fk.update_referential_action_desc"), "update action: {sql}");
@@ -512,7 +545,9 @@ mod tests {
         );
 
         let guard = sql.find("idx.type NOT IN (1, 2)").expect("unsupported-index guard");
-        let rejection = sql.find("THROW 50001").expect("unsupported-index THROW");
+        let rejection = sql
+            .find("RAISERROR (N'%s', 16, 1, @dbx_unsupported_index_message);\n    RETURN;")
+            .expect("unsupported-index error and abort");
         let drop_cursor = sql.find("dbx_dependency_drop_cursor CURSOR").expect("drop cursor");
         assert!(guard < rejection && rejection < drop_cursor, "guard must run before every dependency drop: {sql}");
     }
@@ -531,7 +566,26 @@ mod tests {
         assert!(sql.contains("SAVE TRANSACTION dbx_alter_column_dependencies"), "{sql}");
         assert!(sql.contains("ROLLBACK TRANSACTION dbx_alter_column_dependencies"), "{sql}");
         assert!(sql.contains("IF @dbx_started_transaction = 1\n        COMMIT TRANSACTION"), "{sql}");
-        assert!(sql.contains("THROW;\nEND CATCH"), "{sql}");
+        assert!(sql.contains("RAISERROR (N'%s', 16, 1, @dbx_error_message);\n    RETURN;\nEND CATCH"), "{sql}");
+        assert!(sql.find("ROLLBACK TRANSACTION;") < sql.find("SET @dbx_error_message = ERROR_MESSAGE();"));
+    }
+
+    #[test]
+    fn legacy_dependency_batch_avoids_modern_syntax_and_isolates_new_catalog_columns() {
+        let sql = build_dependency_aware_alter_column_batch(
+            "[db].[t]",
+            "col%1",
+            "ALTER TABLE [db].[t] ALTER COLUMN [col%1] int NULL",
+        );
+        assert!(!sql.contains("THROW"), "{sql}");
+        assert!(!sql.lines().any(|line| line.trim_start().starts_with("DECLARE @") && line.contains(" = ")));
+        assert_eq!(sql.matches("RAISERROR (").count(), 4);
+        assert_eq!(sql.matches("RETURN;").count(), 4);
+        assert!(sql.contains("SERVERPROPERTY('ProductVersion')), 4)) = 9"));
+        assert!(sql.contains("sys.sql_dependencies AS sd"));
+        assert!(sql.contains("N'SELECT ''I'', idx.index_id, idx.filter_definition"));
+        assert!(sql.contains("kind = 'S' AND id = stats.stats_id"));
+        assert!(sql.contains("kind = 'I' AND id = idx.index_id"));
     }
 
     #[test]

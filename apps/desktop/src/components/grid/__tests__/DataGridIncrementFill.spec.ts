@@ -66,3 +66,44 @@ it.each(["dom", "canvas"] as const)("extends only the numeric column in one undo
   expect(state.undoGridChange()).toBe(true);
   expect(state.dirtyRows.size).toBe(0);
 });
+
+it.each([null, 1.25, Number.MAX_SAFE_INTEGER + 1, "0x10", "1.5", ""])("does not offer numbering for %s", async (value) => {
+  expect((await mountGrid("dom", value)).handle).toBeNull();
+});
+
+it("leaves read-only results unchanged", async () => {
+  expect((await mountGrid("dom", 9, false)).handle).toBeNull();
+});
+
+it("keeps high precision integer text exact", async () => {
+  const { state, drag } = await mountGrid("canvas", "9007199254740992");
+  drag("pointerdown", 26);
+  drag("pointermove", 64);
+  drag("pointerup", 64);
+  expect(state.dirtyRows.get(1)?.get(1)).toBe("9007199254740993");
+  expect(state.dirtyRows.get(2)?.get(1)).toBe("9007199254740994");
+  expect(state.dirtyRows.has(3)).toBe(false);
+});
+
+it.each(["escape", "cancel", "blur", "switch", "outside", "click"])("cancels a pending drag on %s", async (reason) => {
+  const { state, drag, result } = await mountGrid("dom", 9);
+  drag("pointerdown", 26);
+  drag("pointermove", 85);
+  if (reason === "escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  if (reason === "cancel") drag("pointercancel", 85);
+  if (reason === "blur") window.dispatchEvent(new Event("blur"));
+  if (reason === "switch") {
+    result.value = {
+      ...result.value,
+      rows: [
+        [5, 111],
+        [6, 222],
+        [7, 333],
+        [8, 444],
+      ],
+    };
+    await nextTick();
+  }
+  drag("pointerup", reason === "outside" ? 300 : reason === "click" ? 27 : 85);
+  expect(state.dirtyRows.size).toBe(0);
+});

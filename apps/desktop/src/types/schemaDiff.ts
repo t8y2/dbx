@@ -194,6 +194,7 @@ export interface SchemaDiffCompareOptions {
   sequenceLastValues: boolean;
   compareColumnOrder: boolean;
   compareCharset: boolean;
+  autoIncrementMode?: "keep" | "reset" | "sync";
   ignoreTableNameCase: boolean;
   ignoreColumnNameCase: boolean;
   /**

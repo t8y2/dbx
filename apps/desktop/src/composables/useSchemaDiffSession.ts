@@ -1,3 +1,4 @@
+import { addSchemaCounterChanges } from "@/lib/schema/schemaDiffAutoIncrement";
 import { reactive, shallowReactive } from "vue";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
@@ -397,6 +398,8 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
         })) || [],
     });
 
+    signal.throwIfAborted();
+    if (options.autoIncrementMode === "sync" || options.autoIncrementMode === "reset") await addSchemaCounterChanges(result, input, sourceTables, targetTables, api.executeQuery, signal);
     signal.throwIfAborted();
     publishProgress(session, { phase: "generating" });
     if (handoff) {

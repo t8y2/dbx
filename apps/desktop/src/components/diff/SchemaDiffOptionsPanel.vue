@@ -9,6 +9,7 @@ import type { BooleanSchemaDiffCompareOptionKey, SchemaDiffCompareOptions, Schem
 import { normalizeSchemaDiffCompareOptions } from "@/types/schemaDiff";
 
 const props = defineProps<{
+  allowCounters?: boolean;
   options: SchemaDiffCompareOptions;
   optionTree: SchemaDiffOptionItem[];
 }>();
@@ -138,6 +139,17 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
           <p v-if="tableStructureOptions.some((item) => item.id === 'compareCharset')" class="mt-2 px-2 text-xs text-muted-foreground">
             {{ t("schemaDiff.options.compareCharsetHelp") }}
           </p>
+          <div v-if="allowCounters && localOptions.tables" class="mt-3 space-y-1 px-2">
+            <label class="flex items-center gap-2 text-xs">
+              AUTO_INCREMENT
+              <select class="rounded border bg-background px-2 py-1" :value="localOptions.autoIncrementMode ?? 'keep'" @change="localOptions.autoIncrementMode = ($event.target as HTMLSelectElement).value as SchemaDiffCompareOptions['autoIncrementMode']">
+                <option value="keep">{{ t("schemaDiff.options.counterKeep") }}</option>
+                <option value="reset">{{ t("schemaDiff.options.counterReset") }}</option>
+                <option value="sync">{{ t("schemaDiff.options.counterSync") }}</option>
+              </select>
+            </label>
+            <p v-if="localOptions.autoIncrementMode && localOptions.autoIncrementMode !== 'keep'" class="text-xs text-muted-foreground">{{ t("contextMenu.mysqlAutoIncrementNonemptyHint") }}</p>
+          </div>
         </section>
 
         <section v-if="behaviorOptions.length" data-section="compare-behavior" class="border-t pt-4">

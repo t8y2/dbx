@@ -218,6 +218,7 @@ export interface TableDiff {
   triggers?: TriggerDiff[];
   ddl?: string;
   targetDdl?: string;
+  autoIncrementChange?: { next: string; previous?: string };
   sourceTableComment?: string | null;
   tableCharset?: {
     source: { characterSet?: string | null; collation?: string | null };
@@ -780,7 +781,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
               parentId: tableId,
               parentName: diff.name,
             })),
-            ...(diff.sourceTableComment !== diff.targetTableComment || diff.tableCharset
+            ...(diff.sourceTableComment !== diff.targetTableComment || diff.tableCharset || diff.autoIncrementChange
               ? [
                   {
                     id: tableOptionObjectId(diff.name),
@@ -789,6 +790,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
                     name: "tableOption",
                     selected: true,
                     changes: [
+                      ...(diff.autoIncrementChange ? [`AUTO_INCREMENT: ${diff.autoIncrementChange.previous ?? "-"} → ${diff.autoIncrementChange.next}`] : []),
                       ...(diff.sourceTableComment !== diff.targetTableComment ? [`comment: ${diff.targetTableComment ?? ""} -> ${diff.sourceTableComment ?? ""}`] : []),
                       ...(diff.tableCharset?.source.characterSet && diff.tableCharset?.target.characterSet && diff.tableCharset.source.characterSet.toLowerCase() !== diff.tableCharset.target.characterSet.toLowerCase()
                         ? [`character set: ${diff.tableCharset.target.characterSet} → ${diff.tableCharset.source.characterSet}`]
@@ -950,6 +952,7 @@ export function selectSchemaDiffInput(result: SchemaDiffPreparation, objects: Sc
         sourceTableComment: includeTableOptions ? diff.sourceTableComment : undefined,
         targetTableComment: includeTableOptions ? diff.targetTableComment : undefined,
         tableCharset: includeTableOptions ? diff.tableCharset : undefined,
+        autoIncrementChange: includeTableOptions ? diff.autoIncrementChange : undefined,
         syncSql: undefined,
       },
     ];

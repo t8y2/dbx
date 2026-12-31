@@ -8682,6 +8682,44 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_spatial_result_preserves_explicit_zero_independently_of_column_srid() {
+        let query = super::SqlServerUnsafeTypeQuery {
+            sql: "SELECT geom FROM places".into(),
+            spatial_columns: vec![SqlServerSpatialColumn { column_index: 0, column_type: "geometry".into() }],
+            restored_columns: vec![],
+        };
+        let mut rows = vec![
+            vec![serde_json::json!("SRID=0;POINT (1 2)")],
+            vec![serde_json::json!("SRID=3857;POINT (3 4)")],
+            vec![serde_json::json!("POINT (5 6)")],
+            vec![serde_json::Value::Null],
+        ];
+        let mut builder = super::SpatialColumnBuilder::new([0]);
+        let values = rows
+            .iter_mut()
+            .map(|row| decode_sqlserver_spatial_values(row, &query.spatial_columns, |i, srid| builder.observe(i, srid)))
+            .collect();
+        let (result, _) = super::collect_first_result_finish(
+            vec!["geom".into()],
+            vec!["nvarchar".into()],
+            rows,
+            values,
+            builder,
+            &query,
+            &query.sql,
+            Instant::now(),
+            false,
+            false,
+        )
+        .unwrap();
+        let payload = serde_json::to_value(result).unwrap();
+        assert_eq!(payload["spatial_values"], serde_json::json!([[0], [3857], [null], [null]]));
+        assert_eq!(payload["spatial_columns"][0]["srid"], 3857);
+        assert_eq!(payload["column_types"][0], "geometry");
+        assert_eq!(payload["rows"][0][0], "POINT (1 2)");
+    }
+
+    #[test]
     fn sqlserver_only_decodes_described_spatial_columns() {
         let mut values = vec![serde_json::json!("SRID=4326;POINT(1 2)"), serde_json::json!("SRID=3857;POINT(3 4)")];
         let mut srids = Vec::new();

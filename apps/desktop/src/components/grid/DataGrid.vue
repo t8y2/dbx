@@ -9728,7 +9728,7 @@ const CELL_FORMAT_CACHE_PRUNE_COUNT = 5_000;
 const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
-const unmaskedVisibleColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
+const statisticsColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
 const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
@@ -17996,7 +17996,7 @@ function gridSnapshotVisibleColumnIndexes(): number[] {
 const rowComparison = shallowRef<GridRowComparison | null>(null);
 // A newly hidden or masked column must not remain visible in an open snapshot.
 watch(
-  () => (rowComparison.value ? [props.result, unmaskedVisibleColumnIndexes.value] : null),
+  () => (rowComparison.value ? [props.result, statisticsColumnIndexes.value] : null),
   (current, previous) => {
     if (current && previous) rowComparison.value = null;
   },
@@ -18038,7 +18038,7 @@ function compareSelectedRows() {
       return [{ label: rowNumberText(item), data: item.data, isPartial: (column: number) => isLargeValuePreview(item, column) || isPendingDecode(item, column) }];
     });
   if (records.length < 2) return;
-  const comparison = buildGridRowComparison(records, unmaskedVisibleColumnIndexes.value, displayColumnNames.value);
+  const comparison = buildGridRowComparison(records, statisticsColumnIndexes.value, displayColumnNames.value);
   if (!comparison) toast(t("grid.compareRowsTooLarge", { count: MAX_COMPARISON_ROWS }));
   else rowComparison.value = comparison;
 }
@@ -20542,7 +20542,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       v-model:open="resultStatisticsOpen"
       :result="props.result"
       :source-name="props.context === 'table-data' ? [props.tableMeta?.schema, props.tableMeta?.tableName].filter(Boolean).join('.') : undefined"
-      :column-indexes="unmaskedVisibleColumnIndexes"
+      :column-indexes="statisticsColumnIndexes"
       :column-types="allColumnTypes"
       :column-kinds="allColumnTypeVisualKinds"
     />

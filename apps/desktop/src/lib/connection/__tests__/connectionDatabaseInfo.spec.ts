@@ -47,7 +47,9 @@ describe("connectionDatabaseInfo", () => {
   });
 
   it("keeps the normal database fallback when there is no HANA override", () => {
-    expect(normalizeConnectionTestResult("ok", config({ db_type: "saphana", database: "APP", url_params: "encrypt=true" })).databaseInfo?.currentDatabase).toBe("APP");
+    for (const url_params of ["encrypt=true", "? databaseName=OTHER"]) {
+      expect(normalizeConnectionTestResult("ok", config({ db_type: "saphana", database: "APP", url_params })).databaseInfo?.currentDatabase).toBe("APP");
+    }
     expect(normalizeConnectionTestResult("ok", config({ database: "APP", url_params: "databaseName=OTHER" })).databaseInfo?.currentDatabase).toBe("APP");
   });
 

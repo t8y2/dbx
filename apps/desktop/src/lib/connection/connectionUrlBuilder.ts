@@ -1,4 +1,4 @@
-import { hasSapHanaDatabaseName } from "@/lib/connection/connectionDatabaseInfo";
+import { parseSapHanaUrlParameters } from "@/lib/connection/connectionDatabaseInfo";
 import { elasticsearchAuthTypeFromConfig } from "@/lib/connection/elasticsearchKibanaProxy";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
 import { GAUSSDB_M_JDBC_DRIVER_PROFILE } from "@/lib/database/jdbcDialect";
@@ -447,9 +447,9 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
     }
     case "saphana": {
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
-      const raw = rawParams.replace(/^\?+/, "");
+      const { raw, hasDatabaseName } = parseSapHanaUrlParameters(config.url_params);
       // Agent 用 NON_ALPHANUMERIC 编码字段值，用户已有的参数则保持原样。
-      const tenant = database && !hasSapHanaDatabaseName(raw) ? encodeURIComponent(database).replace(/[!~*'()._-]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`) : "";
+      const tenant = database && !hasDatabaseName ? encodeURIComponent(database).replace(/[!~*'()._-]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`) : "";
       const query = joinNonEmpty("&", [tenant && `databaseName=${tenant}`, ...credentials, raw]);
       return `jdbc:sap://${formatHostForUrl(host)}${portPart}${query ? `/?${query}` : ""}`;
     }

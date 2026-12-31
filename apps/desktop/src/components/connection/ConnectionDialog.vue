@@ -146,7 +146,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, hasSapHanaDatabaseName, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, parseSapHanaUrlParameters, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
 import { JDBCX_DEFAULT_URL, JDBCX_DRIVER_PROFILE, JDBCX_JDBC_DRIVER_CLASS, ensureJdbcxRuntimeDrivers, isJdbcxRuntimeBundle, isJdbcxRuntimePath, jdbcxHighPrivilegeExtensionsEnabled, setJdbcxHighPrivilegeExtensionsEnabled } from "@/lib/database/jdbcxBuiltinDriver";
@@ -3685,7 +3685,7 @@ watch(
   { immediate: true },
 );
 
-const hanaTenantFromParams = computed(() => form.value.db_type === "saphana" && hasSapHanaDatabaseName(form.value.url_params));
+const hanaTenantFromParams = computed(() => form.value.db_type === "saphana" && parseSapHanaUrlParameters(form.value.url_params).hasDatabaseName);
 const databaseLabel = computed(() => {
   if (form.value.db_type === "saphana") return t("connection.sapHanaTenant");
   if (form.value.db_type === "oracle" && form.value.oracle_connection_type === "tns") return t("connection.oracleTnsAlias");

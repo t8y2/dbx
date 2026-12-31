@@ -37,13 +37,14 @@ export function configuredDatabaseProductName(config: Pick<ConnectionConfig, "db
   return config.driver_label?.trim() || config.db_type;
 }
 
-export function hasSapHanaDatabaseName(urlParams?: string): boolean {
-  // 与 Agent 保持一致，显式的 databaseName（包括空值）优先于数据库字段。
-  return /(?:^|[&;])databaseName=/i.test((urlParams ?? "").trim().replace(/^\?+/, ""));
+export function parseSapHanaUrlParameters(urlParams?: string): { raw: string; hasDatabaseName: boolean } {
+  // Match the Agent: trim the input before removing '?' and preserve each parameter's spelling.
+  const raw = (urlParams ?? "").trim().replace(/^\?+/, "");
+  return { raw, hasDatabaseName: /(?:^|[&;])databaseName=/i.test(raw) };
 }
 
 export function configuredCurrentDatabase(config: Pick<ConnectionConfig, "db_type" | "database" | "url_params">): string | undefined {
-  return config.db_type === "saphana" && hasSapHanaDatabaseName(config.url_params) ? undefined : config.database;
+  return config.db_type === "saphana" && parseSapHanaUrlParameters(config.url_params).hasDatabaseName ? undefined : config.database;
 }
 
 export function normalizeDatabaseConnectionInfo(value: unknown, fallbackProductName?: string, fallbackCurrentDatabase?: string): DatabaseConnectionInfo | undefined {

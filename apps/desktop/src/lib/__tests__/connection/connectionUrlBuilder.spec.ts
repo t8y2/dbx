@@ -547,6 +547,7 @@ describe("SAP HANA tenant URL", () => {
     ["X&Y", "", "/?databaseName=X%26Y"],
     ["", "", ""],
     ["APP", "databaseName=&trace=false", "/?databaseName=&trace=false"],
+    ["APP", "? databaseName=OTHER", "/?databaseName=APP& databaseName=OTHER"],
     ["APP", "tenant=other;DATABASEname=PROD", "/?tenant=other;DATABASEname=PROD"],
   ])("mirrors the agent for database %s and parameters %s", (database, url_params, suffix) => {
     expect(buildConnectionUrlCopy({ ...hana, database, url_params }, "jdbcUrl")).toBe(endpoint + suffix);

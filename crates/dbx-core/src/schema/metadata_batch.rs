@@ -51,7 +51,7 @@ pub(crate) async fn load_with_concurrency(
         }
         let config = connection_config(state, &connection_id).await;
         if !config.as_ref().is_some_and(|c| {
-            mysql_browser_can_share_database_list_pool(c)
+            is_native_mysql_browser_config(c)
                 && c.mysql_connection_limit == 0
                 && !c
                     .transport_layers
@@ -61,7 +61,11 @@ pub(crate) async fn load_with_concurrency(
             return Ok(Vec::new());
         }
         return retry_metadata_connection(state, &connection_id, Some(&database), || async {
-            let key = state.mysql_table_read_pool(&connection_id).await?;
+            let key = if config.as_ref().is_some_and(mysql_browser_can_share_database_list_pool) {
+                state.mysql_table_read_pool(&connection_id, &database).await?
+            } else {
+                state.get_or_create_metadata_pool_for_session(&connection_id, Some(&database), None).await?
+            };
             let Some(PoolKind::Mysql(pool, MysqlMode::Normal)) = clone_metadata_pool(state, &key).await else {
                 return Ok(Vec::new());
             };

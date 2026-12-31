@@ -4858,7 +4858,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     };
     let sql = browser_page.as_deref().unwrap_or(sql);
     let pool_key = if browser_page.is_some() {
-        state.mysql_table_read_pool(connection_id).await
+        state.mysql_table_read_pool(connection_id, database).await
     } else {
         state.get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref()).await
     }

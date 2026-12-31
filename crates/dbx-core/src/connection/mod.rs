@@ -2419,7 +2419,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         }?;
-        let pool_database = metadata_pool_database(Some(&config), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(Some(&config), connection_id, database, client_session_id).await;
         let mut base_pool_keys =
             vec![base_pool_key_for_config(Some(&config), connection_id, pool_database, None, false)];
         // A native MySQL workload may already have opened just the target
@@ -3940,6 +3941,28 @@ impl AppState {
         .await
     }
 
+    pub(crate) async fn mysql_admin_pool(&self, connection_id: &str) -> bool {
+        matches!(self.connections.read().await.get(connection_id), Some(PoolKind::Mysql(pool, _)) if pool.admin_only())
+    }
+
+    async fn routed_metadata_database<'a>(
+        &self,
+        config: Option<&ConnectionConfig>,
+        connection_id: &str,
+        database: Option<&'a str>,
+        client_session_id: Option<&str>,
+    ) -> Option<&'a str> {
+        let selected = metadata_pool_database(config, database, client_session_id);
+        if selected.is_none()
+            && database.is_some_and(|name| !name.is_empty())
+            && config.is_some_and(|c| c.db_type == DatabaseType::Mysql && c.mysql_connection_limit == 0)
+            && self.mysql_admin_pool(connection_id).await
+        {
+            return database;
+        }
+        selected
+    }
+
     pub(crate) async fn get_or_create_metadata_pool_for_session(
         &self,
         connection_id: &str,
@@ -3950,7 +3973,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await;
         self.get_or_create_pool_for_session_inner(
             connection_id,
             pool_database,
@@ -4277,10 +4301,11 @@ impl AppState {
     /// A bounded table read validates the physical connection on checkout in
     /// execute_multi_mysql. A separate probe can strand the only idle socket
     /// in the async recycler just as the real checkout starts.
-    pub(crate) async fn mysql_table_read_pool(&self, connection_id: &str) -> Result<String, String> {
+    pub(crate) async fn mysql_table_read_pool(&self, connection_id: &str, database: &str) -> Result<String, String> {
+        let database = if self.mysql_admin_pool(connection_id).await { Some(database) } else { None };
         self.get_or_create_pool_for_session_inner_with_receipt(
             connection_id,
-            None,
+            database,
             None,
             None,
             AgentSessionRole::Workload,
@@ -7168,7 +7193,7 @@ impl AppState {
         };
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
         let pool_database = if session_role == AgentSessionRole::Metadata {
-            metadata_pool_database(config.as_ref(), database, client_session_id)
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await
         } else {
             database
         };
@@ -7341,7 +7366,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await;
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -7360,7 +7386,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await;
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);

@@ -71,6 +71,7 @@ export function releaseResultObjectPayload(result: QueryResult): void {
   result.spatial_columns = undefined;
   result.spatial_values = undefined;
   result.hidden_column_indexes = undefined;
+  result.oracleRowIdProjection = undefined;
   result.local_column_filters = undefined;
   result.local_hidden_column_keys = undefined;
   result.mongo_documents = undefined;

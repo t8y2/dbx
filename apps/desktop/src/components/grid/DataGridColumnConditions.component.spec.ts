@@ -43,3 +43,32 @@ it("shows all values, routes row actions to the original source and reorders by 
     app.unmount();
   }
 });
+
+it("uses the selection count without computing all local labels until the panel opens", async () => {
+  const host = document.createElement("div");
+  const compact = ref(true);
+  const labels = vi.fn(() => ["A", "B", "C", "D"]);
+  const rows: ColumnCondition[] = [
+    {
+      columnName: "city",
+      columnIndex: 0,
+      mode: "local",
+      count: 4,
+      paused: false,
+      get labels() {
+        return labels();
+      },
+    },
+  ];
+  const app = createApp(() => h(DataGridColumnConditions, { rows, compact: compact.value }));
+  app.use(i18n).mount(host);
+  try {
+    expect(host.textContent).toContain("city IN (4)");
+    expect(labels).not.toHaveBeenCalled();
+    compact.value = false;
+    await nextTick();
+    expect(host.querySelector("details")?.textContent).toContain("D");
+  } finally {
+    app.unmount();
+  }
+});

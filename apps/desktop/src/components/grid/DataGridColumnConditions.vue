@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { GripVertical, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
-export type ColumnCondition = { columnIndex: number; columnName: string; mode: "local" | "server"; labels: string[]; paused: boolean };
+export type ColumnCondition = { columnIndex: number; columnName: string; mode: "local" | "server"; labels: string[]; count?: number; paused: boolean };
 const props = defineProps<{ rows: ColumnCondition[]; compact?: boolean; busy?: boolean; serverLocked?: boolean }>();
 const emit = defineEmits<{ edit: [row: ColumnCondition]; toggle: [row: ColumnCondition]; remove: [row: ColumnCondition] }>();
 const { t } = useI18n();
@@ -52,7 +52,9 @@ defineExpose({ focusColumn });
         <input type="checkbox" class="mt-0.5" :checked="!row.paused" :disabled="locked(row)" :aria-label="t(row.paused ? 'grid.filterBuilderEnableRule' : 'grid.filterBuilderDisableRule')" @change="emit('toggle', row)" />
         <span class="shrink-0 rounded bg-muted px-1 text-muted-foreground">{{ t(row.mode === "local" ? "grid.localFilter" : "grid.databaseValueFilter") }}</span>
       </template>
-      <button type="button" class="break-all text-left font-medium text-primary hover:underline disabled:text-muted-foreground" :disabled="!compact && (row.paused || locked(row))" @click="emit('edit', row)">{{ row.columnName }} IN {{ compact ? "(" + row.labels.length + ")" : "" }}</button>
+      <button type="button" class="break-all text-left font-medium text-primary hover:underline disabled:text-muted-foreground" :disabled="!compact && (row.paused || locked(row))" @click="emit('edit', row)">
+        {{ row.columnName }} IN {{ compact ? "(" + (row.count ?? row.labels.length) + ")" : "" }}
+      </button>
       <details v-if="!compact" class="min-w-0 flex-1">
         <summary class="cursor-pointer break-all">
           {{ row.labels.slice(0, 3).join(", ") }}<span v-if="row.labels.length > 3"> … ({{ row.labels.length }})</span>

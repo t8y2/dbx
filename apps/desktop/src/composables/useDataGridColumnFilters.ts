@@ -13,6 +13,8 @@ import {
   type DataGridLocalFilterOption,
 } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import type { DataGridCachedServerColumnFilter } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
+import { buildDataGridContextFilterCondition } from "@/lib/dataGrid/dataGridSql";
+import type { ResultClientFilter } from "@/lib/dataGrid/gridClientFilter";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT, useDataGridDistinctValueLoader } from "@/composables/useDataGridDistinctValueLoader";
 import type { ColumnInfo, ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
@@ -147,6 +149,38 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       if (found.size === keys.size) break;
     }
     return found;
+  }
+
+  async function resultFilterDraftConditions(cellFilters: Record<number, ResultClientFilter>) {
+    const result = options.getResult();
+    const local = state.localColumnFilters.value;
+    const columns = new Set([...Object.keys(local), ...Object.keys(cellFilters)].map(Number));
+    // 结果中的辅助列、预览片段及二进制显示文本不代表原查询可用的筛选值。
+    if (result.large_value_cells?.some((cell) => columns.has(cell.column_index)) || result.raw_blob_cells?.some((cell) => columns.has(cell.column_index))) return [];
+    const conditions: (() => Promise<string | undefined>)[] = [];
+    for (const index of columns) {
+      const columnName = result.columns[index];
+      if (!columnName || result.hidden_column_indexes?.includes(index)) return [];
+      const type = result.column_types?.[index];
+      const target = {
+        databaseType: options.resolvedDatabaseType.value,
+        identifierQuote: options.getIdentifierQuote(),
+        compatibilityMode: options.getCompatibilityMode(),
+        columnName,
+        columnInfo: type ? { name: columnName, data_type: type, is_nullable: true } : undefined,
+      };
+      const keys = local[index];
+      if (keys?.size) {
+        // 使用原值而非显示标签，换页后缺失的选项不能静默丢弃。
+        const selected = selectedOptions(index, keys);
+        if (selected.size !== keys.size) return [];
+        const values = [...selected.values()].map((option) => option.value);
+        conditions.push(() => buildColumnValuesFilterCondition({ ...target, values }));
+      }
+      const cell = cellFilters[index];
+      if (cell) conditions.push(() => buildDataGridContextFilterCondition({ ...target, mode: cell.mode, value: cell.value }));
+    }
+    return Promise.all(conditions.map((build) => build()));
   }
 
   function buildLocalFilterOptions(columnIndex: number): DataGridLocalFilterOption[] {
@@ -480,6 +514,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   }
 
   return {
+    resultFilterDraftConditions,
     localFilterActive,
     localFilterCount,
     serverColumnFilterCount,

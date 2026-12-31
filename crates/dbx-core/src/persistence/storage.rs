@@ -3461,6 +3461,22 @@ pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
     read_preference().unwrap_or(false)
 }
 
+/// Read the window preference before desktop storage opens and the main window is shown.
+/// Missing, locked or unmigrated profiles keep the default minimum.
+pub fn prefers_small_main_window(path: &Path) -> bool {
+    let read = || -> Option<bool> {
+        let conn = open_read_only_sqlite(path).ok()?;
+        conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+        let json: String = conn
+            .query_row("SELECT value_json FROM app_state WHERE key = ?1", [APP_STATE_EDITOR_SETTINGS_KEY], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        serde_json::from_str::<serde_json::Value>(&json).ok()?.get("allowSmallMainWindow")?.as_bool()
+    };
+    read().unwrap_or(false)
+}
+
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
     for table_name in USER_DATA_TABLES {
         if sqlite_table_has_rows(conn, table_name)? {

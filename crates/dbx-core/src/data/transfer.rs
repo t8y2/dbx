@@ -768,10 +768,28 @@ pub(crate) async fn opengauss_pool_identifier_quote(
     pool_key: &str,
     db_type: &DatabaseType,
 ) -> Result<Option<String>, String> {
-    opengauss_pool_identifier_quote_for_transfer(state, connection_id, pool_key, db_type, None).await
+    resolve_opengauss_pool_quote(state, connection_id, pool_key, db_type, None).await
 }
 
-pub(crate) async fn opengauss_pool_identifier_quote_for_transfer(
+pub(crate) async fn transfer_pool_identifier_quote(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+    transfer_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if *db_type == DatabaseType::Kingbase {
+        // The native Agent reports the selected database's quote at connect time.
+        // Only MySQL mode needs conversion to and from PostgreSQL DDL.
+        return Ok(match state.pool_handle(pool_key).await {
+            Some(PoolKind::Agent(client)) if client.identifier_quote() == Some("`") => Some("`".to_string()),
+            _ => None,
+        });
+    }
+    resolve_opengauss_pool_quote(state, connection_id, pool_key, db_type, transfer_id).await
+}
+
+async fn resolve_opengauss_pool_quote(
     state: &AppState,
     connection_id: &str,
     pool_key: &str,
@@ -1898,6 +1916,50 @@ pub fn mysql_object_source_query(kind: &TransferObjectKind, database: &str, name
         _ => return Err(format!("MySQL object source not supported for {:?}", kind)),
     };
     Ok(ddl)
+}
+
+/// Use the same typed SHOW CREATE error handling as the object editor for
+/// native Doris sources. Replacement backups still require exact target DDL,
+/// including the original definer, which VIEW_DEFINITION cannot guarantee.
+async fn mysql_transfer_object_source(
+    state: &AppState,
+    pool_key: &str,
+    kind: &TransferObjectKind,
+    database: &str,
+    name: &str,
+) -> Result<String, String> {
+    let query = mysql_object_source_query(kind, database, name)?;
+    let native_doris_view = *kind == TransferObjectKind::View && {
+        let configs = state.configs.read().await;
+        config_for_pool_key(pool_key, &configs)
+            .is_some_and(|config| db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref()))
+    };
+    if native_doris_view {
+        let source = with_transfer_pool_recovery(state, pool_key, TransferExecutionSafety::WriteNoReplay, |key| {
+            let query = &query;
+            async move {
+                crate::query::check_read_only_for_connection(state, &key, query).await?;
+                let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, &key).await? else {
+                    return Ok(None);
+                };
+                let (_, _, _, seconds) = transfer_pool_context(state, &key).await;
+                let read = crate::schema::mysql_object_source(&pool, database, name, &db::ObjectSourceKind::View, true);
+                let result = match query_timeout_duration(seconds) {
+                    Some(limit) => tokio::time::timeout(limit, read)
+                        .await
+                        .map_err(|_| format!("Query timed out after {} seconds", limit.as_secs()))?,
+                    None => read.await,
+                };
+                result.map(Some)
+            }
+        })
+        .await?;
+        if let Some(source) = source {
+            return Ok(source);
+        }
+    }
+    let result = execute_on_pool(state, pool_key, &query).await?;
+    mysql_object_ddl_from_result(kind, database, &result.rows)
 }
 
 /// Maps a MySQL DDL query result row to a single DDL string.
@@ -4714,6 +4776,42 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     format!("'{}'", trimmed.replace('\'', "''"))
 }
 
+/// PostgreSQL reports a default as an expression. Kept are the constants and the current time, which
+/// MySQL can say too; a sequence, a function or a default of a type that takes none is left out.
+fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
+    static CONSTANT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?s)\A\(?('(?:[^']|'')*'|-?[0-9.]+)\)?(?:::[a-zA-Z_ ."]+(?:\([0-9, ]+\)[a-zA-Z_ ]*)?)?\z"#)
+            .expect("valid constant regex")
+    });
+    static NOW: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\A(?:NOW\(\)|(?:CURRENT_TIMESTAMP|LOCALTIMESTAMP)(?:\(([0-6])\))?)\z").expect("valid time regex")
+    });
+    // An offset, `infinity` or a date before Christ would refuse the table.
+    static MOMENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\A'(?:\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?|\d\d:\d\d:\d\d(?:\.\d+)?)'\z")
+            .expect("valid moment regex")
+    });
+    let (base, precision) =
+        target_type.strip_suffix(')').and_then(|kind| kind.split_once('(')).unwrap_or((target_type, "0"));
+    let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
+    match base.trim().to_ascii_uppercase().as_str() {
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "BLOB" | "LONGBLOB" | "JSON" => None,
+        "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
+        "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
+        "DATETIME" => match NOW.captures(&value.to_ascii_uppercase()) {
+            // Native MySQL timestamp defaults must use the column precision. A
+            // different explicit source precision is an unsupported default.
+            Some(parts) if parts.get(1).is_some_and(|digits| digits.as_str() != precision) => None,
+            Some(_) if precision == "0" => Some("CURRENT_TIMESTAMP".into()),
+            Some(_) => Some(format!("CURRENT_TIMESTAMP({precision})")),
+            None => constant.filter(|value| MOMENT.is_match(value)),
+        },
+        "DATE" | "TIME" => constant.filter(|value| MOMENT.is_match(value)),
+        // A backslash is an ordinary character in PostgreSQL's constants.
+        _ => constant.map(|value| value.replace('\\', r"\\")),
+    }
+}
+
 fn dameng_to_postgres_default(value: &str, target_type: &str) -> Option<String> {
     static STRING_LITERAL: std::sync::LazyLock<Regex> =
         std::sync::LazyLock::new(|| Regex::new(r"\A'([^'\x00]|'')*'\z").expect("valid string literal regex"));
@@ -4762,6 +4860,9 @@ fn column_default_clause(
         let default_value = column.column_default.as_deref()?.trim();
         if default_value.is_empty() {
             return None;
+        }
+        if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
+            return postgres_to_mysql_default(default_value, target_type).map(|value| format!("DEFAULT {value}"));
         }
         return Some(format!("DEFAULT {}", format_mysql_default_literal(default_value, &column.data_type)));
     }
@@ -5998,7 +6099,9 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             if let Some(temporal_literal) = format_oracle_temporal_sql_literal(s, db_type, column_type) {
                 return temporal_literal;
             }
-            if *db_type == DatabaseType::H2 && column_type.is_some_and(is_binary_transfer_column_type) {
+            if matches!(db_type, DatabaseType::H2 | DatabaseType::Sqlite)
+                && column_type.is_some_and(is_binary_transfer_column_type)
+            {
                 if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
                     if hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                         return format!("X'{hex}'");
@@ -6739,6 +6842,16 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     // `CHAR(1)` — every transferred value was blank-padded to the declared width and
     // anything longer than a single character was rejected outright. A real `char`
     // column still reports `character`, so it keeps taking the CHAR arm.
+    if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
+        // MySQL keeps no decimals of a number and no fraction of a second unless the type says so.
+        let digits = t.split(['(', ')']).nth(1).and_then(|digits| digits.trim().parse::<u8>().ok()).unwrap_or(6);
+        match base.split(' ').next().unwrap_or(base) {
+            "numeric" | "decimal" if !t.contains('(') => return "DECIMAL(65,30)".into(),
+            "timestamp" | "timestamptz" if digits > 0 => return format!("DATETIME({digits})"),
+            "time" | "timetz" if digits > 0 => return format!("TIME({digits})"),
+            _ => {}
+        }
+    }
     base = match base {
         "character varying" => "varchar",
         _ => base.split(' ').next().unwrap_or(base).trim(),
@@ -6963,7 +7076,8 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
         },
         "bytea" => match target_db {
             target_db if is_postgres_transfer_dialect(target_db) => "BYTEA".into(),
-            DatabaseType::Mysql => "BLOB".into(),
+            // A bytea holds up to 1 GiB, a BLOB of MySQL 64 KiB.
+            DatabaseType::Mysql => "LONGBLOB".into(),
             _ => "BLOB".into(),
         },
         "json" | "jsonb" => match target_db {
@@ -11602,12 +11716,27 @@ async fn execute_on_pool_with_options(
     max_rows: Option<usize>,
     safety: TransferExecutionSafety,
 ) -> Result<db::QueryResult, String> {
-    let (connection_id, database, db_type, _query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+    with_transfer_pool_recovery(state, pool_key, safety, |key| async move {
+        execute_on_pool_once(state, &key, sql, max_rows).await
+    })
+    .await
+}
+
+async fn with_transfer_pool_recovery<T, F>(
+    state: &AppState,
+    pool_key: &str,
+    safety: TransferExecutionSafety,
+    execute: impl Fn(String) -> F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let (connection_id, database, db_type, _) = transfer_pool_context(state, pool_key).await;
     let client_session_id = client_session_id_from_pool_key(pool_key).map(str::to_string);
     let mut current_pool_key = pool_key.to_string();
 
     for attempt in 0..2 {
-        let result = execute_on_pool_once(state, &current_pool_key, sql, max_rows).await;
+        let result = execute(current_pool_key.clone()).await;
         let Some(error) = result.as_ref().err() else {
             return result;
         };
@@ -12891,9 +13020,7 @@ where
             } else {
                 None
             };
-            let query = mysql_object_source_query(&kind, source_db, &name)?;
-            let result = execute_on_pool(state, source_pool_key, &query).await?;
-            let raw_ddl = mysql_object_ddl_from_result(&kind, source_db, &result.rows)?;
+            let raw_ddl = mysql_transfer_object_source(state, source_pool_key, &kind, source_db, &name).await?;
             let ddl = strip_mysql_definer(&raw_ddl);
             let ddl = rewrite_mysql_schema_qualifier(&ddl, source_db, target_db);
             let statements = if exists && replace_existing {
@@ -13350,27 +13477,26 @@ where
                 progress(&mut outcome, TransferStatus::Running, None);
                 continue;
             }
-            let query = match source_family {
-                TransferObjectFamily::Mysql => mysql_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::SqlServer => sqlserver_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::Oracle => oracle_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::Postgres => {
-                    return Err(format!("跨库传输暂不支持 Postgres 源: {name}"));
-                }
-            };
-            let result = execute_on_pool(state, source_pool_key, &query).await?;
             let raw_ddl = match source_family {
-                TransferObjectFamily::Mysql => mysql_object_ddl_from_result(&kind, &source_schema, &result.rows)?,
+                TransferObjectFamily::Mysql => {
+                    mysql_transfer_object_source(state, source_pool_key, &kind, &source_schema, &name).await?
+                }
                 TransferObjectFamily::SqlServer => {
+                    let query = sqlserver_object_source_query(&kind, &source_schema, &name)?;
+                    let result = execute_on_pool(state, source_pool_key, &query).await?;
                     sqlserver_object_ddl_from_result(&result, &source_schema, &name, &kind)?
                 }
-                TransferObjectFamily::Oracle => result
-                    .rows
-                    .first()
-                    .and_then(|row| row.first())
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| format!("No DDL returned for Oracle {:?} {name}", kind))?
-                    .to_string(),
+                TransferObjectFamily::Oracle => {
+                    let query = oracle_object_source_query(&kind, &source_schema, &name)?;
+                    let result = execute_on_pool(state, source_pool_key, &query).await?;
+                    result
+                        .rows
+                        .first()
+                        .and_then(|row| row.first())
+                        .and_then(|value| value.as_str())
+                        .ok_or_else(|| format!("No DDL returned for Oracle {:?} {name}", kind))?
+                        .to_string()
+                }
                 TransferObjectFamily::Postgres => {
                     return Err(format!("跨库传输暂不支持 Postgres 源: {name}"));
                 }
@@ -13770,11 +13896,12 @@ fn postgres_table_dependency_selection_sql(
     }
     let refclass_list = refclasses.join(", ");
     let extension_union = if has_pg_extension {
-        " UNION SELECT 'EXTENSION'::text, e.extname \
+        " UNION ALL SELECT 'EXTENSION'::text, e.extname \
          FROM selected_dependencies d JOIN pg_catalog.pg_extension e ON d.classid = 'pg_catalog.pg_extension'::regclass AND d.objid = e.oid"
     } else {
         ""
     };
+    // 客户端按类别排序和去重，源库无须对合并结果再做全局排序。
     Some(format!(
         "WITH RECURSIVE selected_tables AS ( \
              SELECT c.oid FROM pg_catalog.pg_class c \
@@ -13800,12 +13927,11 @@ fn postgres_table_dependency_selection_sql(
          FROM selected_dependencies d JOIN pg_catalog.pg_type t ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
          WHERE t.typtype = 'e' AND n.nspname = {source_schema} \
-         UNION \
+         UNION ALL \
          SELECT 'DOMAIN'::text, t.typname \
          FROM selected_dependencies d JOIN pg_catalog.pg_type t ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-         WHERE t.typtype = 'd' AND n.nspname = {source_schema}{extension_union} \
-         ORDER BY 1, 2"
+         WHERE t.typtype = 'd' AND n.nspname = {source_schema}{extension_union}"
     ))
 }
 
@@ -13824,9 +13950,18 @@ async fn get_postgres_table_dependency_selection(
     ) else {
         return Ok(PostgresTableDependencySelection::default());
     };
-    let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
+    let result = execute_on_pool(state, pool_key, &sql).await?;
+    postgres_table_dependency_selection_from_result(result)
+}
+
+fn postgres_table_dependency_selection_from_result(
+    result: db::QueryResult,
+) -> Result<PostgresTableDependencySelection, String> {
+    if result.truncated {
+        return Err("PostgreSQL table dependencies exceeded the result limit. Select fewer tables and retry.".into());
+    }
     let mut selection = PostgresTableDependencySelection::default();
-    for row in rows {
+    for row in result.rows {
         let (Some(kind), Some(name)) = (json_string_cell(&row, 0), json_string_cell(&row, 1)) else {
             continue;
         };
@@ -14364,7 +14499,7 @@ fn rebuild_rename_table_sql(
         schema: if target_schema.is_empty() { None } else { Some(target_schema.to_string()) },
         old_name: old_name.to_string(),
         new_name: new_name.to_string(),
-        identifier_quote: None,
+        identifier_quote: target_quote.map(str::to_owned),
     })
 }
 
@@ -14390,7 +14525,7 @@ fn rebuild_drop_table_sql(
         // been broken explicitly, so CASCADE is a narrow safety net for objects that
         // metadata could not see, not the mechanism the cleanup relies on.
         cascade: Some(true),
-        identifier_quote: None,
+        identifier_quote: target_quote.map(str::to_owned),
     })
 }
 
@@ -14488,7 +14623,7 @@ async fn build_rebuild_preview(
     )
     .await?;
 
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -15669,6 +15804,38 @@ fn xugu_transfer_projection(columns: &[db::ColumnInfo], clob_indexes: &[usize]) 
     projection.join(", ")
 }
 
+fn normalize_postgres_transfer_bytea(
+    rows: &mut [Vec<serde_json::Value>],
+    columns: &[db::ColumnInfo],
+    source: &DatabaseType,
+    target: &DatabaseType,
+) {
+    if !is_postgres_family_target(source)
+        || !matches!(
+            target,
+            DatabaseType::Mysql
+                | DatabaseType::SqlServer
+                | DatabaseType::Sqlite
+                | DatabaseType::H2
+                | DatabaseType::Db2
+                | DatabaseType::Xugu
+        )
+    {
+        return;
+    }
+    // Text protocol returns \x-prefixed bytea; these targets' binary literal
+    // formatters accept DBX's 0x form. Only source metadata identifies bytes.
+    for (index, _) in columns.iter().enumerate().filter(|(_, column)| column.data_type.eq_ignore_ascii_case("bytea")) {
+        for row in rows.iter_mut() {
+            if let Some(serde_json::Value::String(value)) = row.get_mut(index) {
+                if value.strip_prefix(r"\x").is_some_and(is_postgres_bytea_hex_payload) {
+                    value.replace_range(..2, "0x");
+                }
+            }
+        }
+    }
+}
+
 fn normalize_xugu_transfer_clobs(
     rows: &mut [Vec<serde_json::Value>],
     columns: &[db::ColumnInfo],
@@ -15987,7 +16154,7 @@ where
 
     // Execute the renames. Any failure after the first successful rename leaves retained
     // backups behind; the annotate pass below appends every one of them to the error.
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -16428,7 +16595,7 @@ where
     if *target_db_type == DatabaseType::Db2 {
         db2::validate_request(request)?;
     }
-    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+    let source_quote = transfer_pool_identifier_quote(
         state,
         &request.source_connection_id,
         source_pool_key,
@@ -16436,7 +16603,7 @@ where
         Some(&request.transfer_id),
     )
     .await?;
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -17644,6 +17811,7 @@ where
                     row.clear();
                 }
             }
+            normalize_postgres_transfer_bytea(&mut result.rows, &writable_columns, source_db_type, target_db_type);
             let write_rows = result.rows;
             let elapsed_encode = &mut elapsed_encode;
             let elapsed_write = &mut elapsed_write;
@@ -18176,7 +18344,7 @@ pub async fn drop_backup_tables(
     leftovers.sort();
     ordered.extend(leftovers);
 
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -18400,7 +18568,7 @@ where
         return Ok(());
     }
 
-    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+    let source_quote = transfer_pool_identifier_quote(
         state,
         &request.source_connection_id,
         source_pool_key,
@@ -18408,7 +18576,7 @@ where
         Some(&request.transfer_id),
     )
     .await?;
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -18418,14 +18586,6 @@ where
     .await?;
     let (source_quote, target_quote) = (source_quote.as_deref(), target_quote.as_deref());
 
-    ensure_postgres_transfer_schema_exists(
-        state,
-        target_pool_key,
-        &request.target_schema,
-        &target_db_type,
-        target_quote,
-    )
-    .await?;
     let source_capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
 
     let selection_mode = request.object_selection_mode();
@@ -18443,6 +18603,14 @@ where
             .await?,
         )
     };
+    ensure_postgres_transfer_schema_exists(
+        state,
+        target_pool_key,
+        &request.target_schema,
+        &target_db_type,
+        target_quote,
+    )
+    .await?;
     let extensions = get_postgres_extension_sources_for_transfer(
         state,
         source_pool_key,
@@ -18652,7 +18820,7 @@ where
         return Ok(TransferObjectOutcome::default());
     }
 
-    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+    let source_quote = transfer_pool_identifier_quote(
         state,
         &request.source_connection_id,
         source_pool_key,
@@ -18660,7 +18828,7 @@ where
         Some(&request.transfer_id),
     )
     .await?;
-    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+    let target_quote = transfer_pool_identifier_quote(
         state,
         &request.target_connection_id,
         target_pool_key,
@@ -21478,6 +21646,163 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     mod transfer_mysql_source_tests {
         use super::*;
 
+        // Refuse SHOW CREATE VIEW and return a definition from the metadata route.
+        async fn serve_view_source(
+            listener: &tokio::net::TcpListener,
+            queries: &mut Vec<String>,
+            disconnect_on_fallback: bool,
+        ) {
+            use mysql_async::consts::{CapabilityFlags as Caps, ColumnType, StatusFlags};
+            use mysql_common::proto::MySerialize;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            async fn send(socket: &mut tokio::net::TcpStream, seq: u8, body: &[u8]) {
+                socket.write_all(&[u8::try_from(body.len()).unwrap(), 0, 0, seq]).await.unwrap();
+                socket.write_all(body).await.unwrap();
+            }
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.44-test"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            send(&mut socket, 0, &payload).await;
+            let ok = [0, 0, 0, 2, 0, 0, 0];
+            loop {
+                let mut header = [0; 4];
+                socket.read_exact(&mut header).await.unwrap();
+                let size = u32::from_le_bytes([header[0], header[1], header[2], 0]);
+                payload.resize(size as usize, 0);
+                socket.read_exact(&mut payload).await.unwrap();
+                if header[3] == 1 || payload.first() != Some(&0x03) {
+                    // Handshake response, ping or pool reset.
+                    send(&mut socket, header[3] + 1, &ok).await;
+                    continue;
+                }
+                let sql = String::from_utf8_lossy(&payload[1..]).to_string();
+                if sql.starts_with("SHOW CREATE VIEW") {
+                    queries.push(sql);
+                    let mut denied = vec![0xff];
+                    denied.extend_from_slice(&1142_u16.to_le_bytes());
+                    denied.extend_from_slice(b"#42000SHOW CREATE TABLE command denied");
+                    send(&mut socket, 1, &denied).await;
+                } else if sql.contains("information_schema.VIEWS") {
+                    queries.push(sql);
+                    if disconnect_on_fallback {
+                        return;
+                    }
+                    send(&mut socket, 1, &[1]).await;
+                    let mut column = Vec::new();
+                    mysql_async::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)
+                        .with_name(b"VIEW_DEFINITION")
+                        .with_character_set(33)
+                        .serialize(&mut column);
+                    send(&mut socket, 2, &column).await;
+                    send(&mut socket, 3, b"\x0a(SELECT 1)").await;
+                    send(&mut socket, 4, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
+                } else {
+                    send(&mut socket, 1, &ok).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn transfer_recovers_view_on_1142_only_for_native_doris() {
+            let (state, dir) = test_app_state().await;
+            for profile in ["doris", "mysql", "selectdb"] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                    "id": profile, "name": profile, "db_type": "mysql", "driver_profile": profile,
+                    "host": "127.0.0.1", "port": port, "username": "test", "password": "", "read_only": true
+                }))
+                .unwrap();
+                state.configs.write().await.insert(profile.to_owned(), config);
+                let key = format!("{profile}:shop");
+                let url = format!("mysql://test@127.0.0.1:{port}/shop?max_allowed_packet=65536&wait_timeout=60");
+                let pool = db::mysql::MySqlPool::new(url.as_str(), 1);
+                state
+                    .update_connection_pools(|pools| {
+                        pools.insert(key.clone(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                    })
+                    .await;
+
+                let mut queries = Vec::new();
+                let result = tokio::select! {
+                    result = mysql_transfer_object_source(&state, &key, &TransferObjectKind::View, "shop", "v1") => result,
+                    _ = serve_view_source(&listener, &mut queries, false) => unreachable!(),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out: {profile}"),
+                };
+                let show = "SHOW CREATE VIEW `shop`.`v1`";
+                if profile == "doris" {
+                    assert_eq!(result.unwrap(), "CREATE VIEW `v1` AS\n(SELECT 1)");
+                    assert_eq!(queries, [show.to_owned(), db::doris::view_definition_sql("shop", "v1")]);
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.contains("SHOW CREATE TABLE command denied"), "{profile}: {error}");
+                    assert_eq!(queries, [show], "{profile}");
+                }
+                state.remove_pool_by_key(&key).await;
+            }
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[tokio::test]
+        async fn transfer_recovers_doris_pool_without_replaying_failed_view_source() {
+            let (state, dir) = test_app_state().await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "doris", "name": "doris", "db_type": "mysql", "driver_profile": "doris",
+                "host": "127.0.0.1", "port": port, "username": "test", "password": "", "read_only": true,
+                "url_params": "max_allowed_packet=65536&wait_timeout=60"
+            }))
+            .unwrap();
+            state.configs.write().await.insert("doris".to_owned(), config);
+            let key = "doris:shop";
+            let url = format!("mysql://test@127.0.0.1:{port}/shop?max_allowed_packet=65536&wait_timeout=60");
+            let pool = db::mysql::MySqlPool::new(url.as_str(), 1);
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(key.to_owned(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                })
+                .await;
+
+            let mut queries = Vec::new();
+            let serve = async {
+                serve_view_source(&listener, &mut queries, true).await;
+                serve_view_source(&listener, &mut queries, false).await;
+            };
+            let result = tokio::select! {
+                result = mysql_transfer_object_source(&state, key, &TransferObjectKind::View, "shop", "v1") => result,
+                _ = serve => panic!("replacement connection closed before recovery completed"),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out"),
+            };
+            let error = result.unwrap_err();
+            assert!(crate::query::is_connection_error(&error), "{error}");
+            assert_eq!(
+                queries,
+                ["SHOW CREATE VIEW `shop`.`v1`".to_owned(), db::doris::view_definition_sql("shop", "v1")]
+            );
+            assert!(state.pool_handle(key).await.is_some(), "pool was not replaced for later transfer work");
+            state.remove_pool_by_key(key).await;
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
         #[test]
         fn builds_mysql_object_source_queries() {
             let sql = mysql_object_source_query(&TransferObjectKind::View, "shop", "v1").unwrap();
@@ -21960,6 +22285,44 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(sql.contains("'ENUM'::text"));
             assert!(sql.contains("'DOMAIN'::text"));
             assert!(sql.contains("'EXTENSION'::text"));
+        }
+
+        #[test]
+        fn postgres_table_dependencies_only_deduplicate_during_recursion() {
+            for has_extension in [false, true] {
+                let sql =
+                    postgres_table_dependency_selection_sql("public", &["orders".into()], has_extension, true).unwrap();
+                let (dependencies, names) = sql.split_once("SELECT 'ENUM'::text").unwrap();
+                assert!(dependencies.contains("UNION SELECT d.refclassid, d.refobjid"));
+                assert!(!names.contains("ORDER BY"));
+                assert!(names.contains("UNION ALL SELECT 'DOMAIN'::text"));
+                assert_eq!(names.contains("UNION ALL SELECT 'EXTENSION'::text"), has_extension);
+            }
+        }
+
+        #[test]
+        fn postgres_table_dependency_selection_rejects_truncated_results() {
+            let mut result = test_query_result(vec![vec!["ENUM".into(), "status".into()]]);
+            result.truncated = true;
+
+            let error = postgres_table_dependency_selection_from_result(result).unwrap_err();
+            assert!(error.contains("table dependencies exceeded the result limit"));
+        }
+
+        #[test]
+        fn postgres_table_dependency_selection_groups_complete_results() {
+            let result = test_query_result(vec![
+                vec!["DOMAIN".into(), "positive".into()],
+                vec!["ENUM".into(), "status".into()],
+                vec!["EXTENSION".into(), "hstore".into()],
+                vec!["ENUM".into(), "access".into()],
+                vec!["ENUM".into(), "status".into()],
+            ]);
+
+            let selection = postgres_table_dependency_selection_from_result(result).unwrap();
+            assert_eq!(selection.domain_names, ["positive"]);
+            assert_eq!(selection.enum_type_names, ["access", "status"]);
+            assert_eq!(selection.extension_names, ["hstore"]);
         }
 
         #[test]
@@ -26730,6 +27093,17 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn kingbase_rebuild_sql_uses_target_identifier_quote() {
+        let db = DatabaseType::Kingbase;
+        assert_eq!(
+            rebuild_rename_table_sql(db, "dst", "Order.Items", "bak`1", Some("`")).unwrap(),
+            "ALTER TABLE `dst`.`Order.Items` RENAME TO `bak``1`;"
+        );
+        assert_eq!(rebuild_drop_table_sql(db, "dst", "bak`1", Some("`")), "DROP TABLE `dst`.`bak``1` CASCADE;");
+        assert_eq!(rebuild_drop_table_sql(db, "dst", "backup", None), r#"DROP TABLE "dst"."backup" CASCADE;"#);
+    }
+
+    #[test]
     fn opengauss_b_expression_and_partial_index_normalizes_for_postgres_and_b_targets() {
         let index = db::IndexInfo {
             name: "idx_expr".into(),
@@ -28000,7 +28374,7 @@ $body$"#;
         assert_eq!(cleared.len(), 2);
 
         // Subsequent quote lookup for the same pool reuses the cached result instead of re-probing.
-        let reused = opengauss_pool_identifier_quote_for_transfer(
+        let reused = transfer_pool_identifier_quote(
             &state,
             "og-cached-src",
             source_pool_key,
@@ -31985,7 +32359,83 @@ SELECT 1 FROM dual"#
         );
         assert_eq!(
             map_column_type("timestamp with time zone", &DatabaseType::Postgres, &DatabaseType::Mysql),
-            "DATETIME"
+            "DATETIME(6)"
+        );
+    }
+
+    #[test]
+    fn postgres_defaults_are_left_out_of_mysql_when_it_cannot_say_them() {
+        for (value, target, expected) in [
+            ("'it''s; new'::character varying", "VARCHAR(20)", Some("'it''s; new'")),
+            (r"'C:\tmp'::text", "VARCHAR(20)", Some(r"'C:\\tmp'")),
+            ("0.5", "DECIMAL(10,2)", Some("0.5")),
+            ("(-1)", "INT", Some("-1")),
+            ("'-1'::integer", "INT", Some("'-1'")),
+            ("true", "TINYINT(1)", Some("1")),
+            ("now()", "DATETIME(6)", Some("CURRENT_TIMESTAMP(6)")),
+            ("CURRENT_TIMESTAMP", "DATETIME", Some("CURRENT_TIMESTAMP")),
+            ("CURRENT_TIMESTAMP(0)", "DATETIME", Some("CURRENT_TIMESTAMP")),
+            ("LOCALTIMESTAMP(3)", "DATETIME(3)", Some("CURRENT_TIMESTAMP(3)")),
+            ("LOCALTIMESTAMP(0)", "DATETIME(6)", None),
+            ("CURRENT_TIMESTAMP(6)", "DATETIME(3)", None),
+            ("'2024-01-01 00:00:00'::timestamp(3) without time zone", "DATETIME(3)", Some("'2024-01-01 00:00:00'")),
+            ("'12:30:00'::time(3) without time zone", "TIME(3)", Some("'12:30:00'")),
+            ("'2024-01-01'::date", "DATE", Some("'2024-01-01'")),
+            ("'2024-01-01 00:00:00+00'::timestamp with time zone", "DATETIME(6)", None),
+            ("'infinity'::timestamp without time zone", "DATETIME(6)", None),
+            ("nextval('boats_nr_seq'::regclass)", "INT", None),
+            ("'{}'::jsonb", "JSON", None),
+            ("'none'::text", "TEXT", None),
+            ("lower('A'::text)", "VARCHAR(20)", None),
+            ("'a'::text || 'b'::text", "VARCHAR(20)", None),
+        ] {
+            assert_eq!(postgres_to_mysql_default(value, target).as_deref(), expected, "{value}");
+        }
+        // The other databases of the family take other types, so their defaults stay as they were.
+        let column = db::ColumnInfo { column_default: Some("now()".into()), ..test_column("at", "timestamp") };
+        assert_eq!(
+            column_default_clause(&column, "app", "app", &DatabaseType::Postgres, &DatabaseType::Doris, "TIMESTAMP"),
+            Some("DEFAULT now()".into())
+        );
+    }
+
+    #[test]
+    fn postgres_columns_keep_their_digits_and_bytes_in_mysql() {
+        for (source, target) in [
+            ("timestamp without time zone", "DATETIME(6)"),
+            ("timestamp(3) without time zone", "DATETIME(3)"),
+            ("timestamp(0) without time zone", "DATETIME"),
+            ("time without time zone", "TIME(6)"),
+            ("numeric", "DECIMAL(65,30)"),
+            ("numeric(20,6)", "DECIMAL(20,6)"),
+            ("bytea", "LONGBLOB"),
+        ] {
+            assert_eq!(map_column_type(source, &DatabaseType::Postgres, &DatabaseType::Mysql), target, "{source}");
+        }
+        for (target, kind, literal) in [
+            (DatabaseType::Mysql, "LONGBLOB", "0x00ff10"),
+            (DatabaseType::Sqlite, "BLOB", "X'00ff10'"),
+            (DatabaseType::SqlServer, "VARBINARY(MAX)", "0x00ff10"),
+            (DatabaseType::Postgres, "BYTEA", "decode('00ff10', 'hex')"),
+            (DatabaseType::Kingbase, "BYTEA", r"'\x00ff10'"),
+            (DatabaseType::Mysql, "TEXT", r"'\\x00ff10'"),
+        ] {
+            let columns = [test_column("data", if kind == "TEXT" { "text" } else { "bytea" })];
+            let mut rows = vec![vec![json!(r"\x00ff10")]];
+            normalize_postgres_transfer_bytea(&mut rows, &columns, &DatabaseType::Postgres, &target);
+            assert_eq!(escape_value_typed(&rows[0][0], &target, Some(kind)), literal, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn postgres_transfer_bytea_normalization_preserves_source_text_in_binary_targets() {
+        let columns = [test_column("bytes", "bytea"), test_column("text", "text"), test_column("empty", "bytea")];
+        let mut rows = vec![vec![json!(r"\x4142"), json!(r"\x4142"), json!(r"\x")]];
+        normalize_postgres_transfer_bytea(&mut rows, &columns, &DatabaseType::Postgres, &DatabaseType::SqlServer);
+        assert_eq!(rows[0], vec![json!("0x4142"), json!(r"\x4142"), json!("0x")]);
+        assert_eq!(
+            escape_value_typed(&rows[0][1], &DatabaseType::SqlServer, Some("VARBINARY(MAX)")),
+            r"CONVERT(VARBINARY(MAX), N'\x4142')"
         );
     }
 

@@ -178,6 +178,9 @@ type server struct {
 	mode                            vastbaseMode
 	usePgDefaultExpression          bool
 	catalogIdentityUnsupported      bool
+	columnFunctionUnavailable       bool
+	columnCatalogUnavailable        bool
+	columnClassOID                  uint32
 	infoColumnTypeUnsupported       bool
 	infoUdtNameUnsupported          bool
 	constraintDefinitionUnsupported bool
@@ -531,6 +534,9 @@ func (s *server) connect(cp connectParams) error {
 	s.mode = detectAgentMode(db, cp.MySQLCompatMode)
 	s.usePgDefaultExpression = false
 	s.catalogIdentityUnsupported = false
+	s.columnFunctionUnavailable = false
+	s.columnCatalogUnavailable = false
+	s.columnClassOID = 0
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.constraintDefinitionUnsupported = false
@@ -557,6 +563,9 @@ func (s *server) connectWithRuntime(cp connectParams, connectionRuntime *connect
 	s.mode = detectAgentMode(connectionRuntime.database(), cp.MySQLCompatMode)
 	s.usePgDefaultExpression = false
 	s.catalogIdentityUnsupported = false
+	s.columnFunctionUnavailable = false
+	s.columnCatalogUnavailable = false
+	s.columnClassOID = 0
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.constraintDefinitionUnsupported = false
@@ -636,6 +645,9 @@ func (s *server) disconnect() error {
 	s.closeAllQuerySessions()
 	s.usePgDefaultExpression = false
 	s.catalogIdentityUnsupported = false
+	s.columnFunctionUnavailable = false
+	s.columnCatalogUnavailable = false
+	s.columnClassOID = 0
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.constraintDefinitionUnsupported = false

@@ -29,6 +29,20 @@ export function splitHiveParameterSections(source: string) {
   return end < 0 ? { session: source, suffix: "" } : { session: source.slice(0, end), suffix: source.slice(end) };
 }
 
+export function impalaSessionAuth(urlParams?: string) {
+  const params = parseHiveSession(splitHiveParameterSections(urlParams ?? "").session);
+  const auth = decodeHiveParam(getHiveUrlParam(params, "auth")).trim().toLowerCase();
+  return { ldap: auth === "ldap", jdbcAuthMechOnly: !auth && decodeHiveParam(getHiveUrlParam(params, "authmech")).trim() === "3" };
+}
+
+export function setImpalaLdap(urlParams: string | undefined, enabled: boolean): string {
+  const { session, suffix } = splitHiveParameterSections(urlParams ?? "");
+  // 内置驱动读取会话中的 auth，不能依据 JDBC 的 AuthMech 自动启用密码认证。
+  const params = parseHiveSession(session).filter((param) => !["auth", "principal"].includes(normalizeHiveParameterKey(param.key)));
+  if (enabled) params.push({ key: "auth", value: "LDAP" });
+  return serializeHiveUrlParams(params) + suffix;
+}
+
 function hiveAuthFields(urlParams?: string): HiveAuthFields {
   const params = parseHiveSession(splitHiveParameterSections(urlParams ?? "").session);
   const auth = decodeHiveParam(getHiveUrlParam(params, "auth")).toLowerCase();

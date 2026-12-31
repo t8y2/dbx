@@ -1,3 +1,6 @@
+import { createPinia, setActivePinia } from "pinia";
+import * as api from "@/lib/backend/api";
+import { DEFAULT_DESKTOP_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { ref, nextTick } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import { followDockAppearance } from "../dockAppearance";
@@ -204,4 +207,34 @@ it("retries a failed subscription without polling after it succeeds", async () =
     log.mockRestore();
   }
   expect(remove).toHaveBeenCalledOnce();
+});
+
+it("does not overwrite desktop preferences with defaults when their first load fails", async () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  const load = vi
+    .spyOn(api, "loadDesktopSettings")
+    .mockRejectedValueOnce(new Error("startup"))
+    .mockResolvedValue({ ...DEFAULT_DESKTOP_SETTINGS, show_tray_icon: false });
+  const save = vi.spyOn(api, "saveDesktopSettings").mockResolvedValue(undefined);
+  vi.useFakeTimers();
+  const stop = followDockAppearance(
+    () => store.isDesktopSettingsLoaded,
+    async () => true,
+    () => store.desktopSettings.icon_theme,
+    (icon_theme) => store.updateDesktopSettings({ icon_theme }),
+    async () => vi.fn(),
+  );
+  try {
+    await store.initDesktopSettings();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).not.toHaveBeenCalled();
+    await store.initDesktopSettings();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ icon_theme: "black", show_tray_icon: false }));
+  } finally {
+    stop();
+    load.mockRestore();
+    save.mockRestore();
+  }
 });

@@ -681,7 +681,12 @@ jobs:
             # Native macOS/Windows builds read the OS keychain key that DBX
             # Desktop provisions during the data security upgrade, so the MCP
             # works against desktop-migrated profiles without env overrides.
-            cargo build --release -p dbx-mcp --features os-keyring --target "${{ matrix.target }}"
+            features=os-keyring
+            # 仅在独立 Windows MCP 构建中让 Nacos 使用 Schannel 校验企业证书，避免特性合并影响 CLI 和 Web。
+            if [[ "${{ runner.os }}" == "Windows" ]]; then
+              features+=,reqwest/native-tls
+            fi
+            cargo build --release -p dbx-mcp --features "$features" --target "${{ matrix.target }}"
           fi
 
       - uses: actions/setup-node@v7

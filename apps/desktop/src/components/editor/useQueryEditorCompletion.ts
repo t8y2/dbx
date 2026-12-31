@@ -1601,7 +1601,13 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
     }
     // 本地 DDL 和缓存可能同时包含多个 schema，显式限定后只展示对应的表
-    if (!schema || !context?.suggestTables || !context.qualifier) return merged;
+    if (!schema || !context?.suggestTables) return merged;
+    if (!context.qualifier) {
+      // Oracle 全局搜索会同时返回多个所有者。只在当前模式就是连接默认模式时收起同名项，保留其他模式独有的表。
+      if (!props.connectionId || !isOracleCompletionDatabase(props.databaseType) || connectionStore.getConfig(props.connectionId)?.default_schema !== schema) return merged;
+      const owned = new Set(merged.filter((table) => table.schema === schema).map((table) => table.name));
+      return merged.filter((table) => !table.schema || table.schema === schema || !owned.has(table.name));
+    }
     const quoted = context.qualifierQuoted;
     return merged.filter((table) => !table.schema || localSchemaNameMatches(table.schema, false, schema, quoted?.[quoted.length - 1]));
   }

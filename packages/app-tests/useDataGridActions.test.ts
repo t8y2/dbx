@@ -139,7 +139,7 @@ test.each(["invalidated", "expired", "reconnected", "different key", "changed wh
   const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
   const { loadTableMetadata, tableMetadataToDataTabMeta, invalidateTableMetadataCache } = await import("../../apps/desktop/src/lib/metadata/tableMetadataCache.ts");
   const api = await import("../../apps/desktop/src/lib/backend/api.ts");
-  const scope = { connectionId: "cached-refresh", database: "shop", schema: "shop", tableName: "orders", databaseType: "mysql", tableType: "TABLE" } as const;
+  const scope = { connectionId: "cached-refresh", database: "shop", schema: "shop", tableName: "orders", databaseType: "mysql", tableType: scenario === "expired" ? "TABLE" : "BASE TABLE" } as const;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json(null);
 

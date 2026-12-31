@@ -12914,6 +12914,7 @@ pub async fn get_table_owner_core(
 #[derive(Clone, Copy)]
 struct TableDdlOptions {
     include_postgres_access: bool,
+    include_postgres_rules: bool,
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
@@ -12922,30 +12923,35 @@ struct TableDdlOptions {
 impl TableDdlOptions {
     const SINGLE_RELATION: Self = Self {
         include_postgres_access: false,
+        include_postgres_rules: true,
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
     };
     const RELATION_EXPORT: Self = Self {
         include_postgres_access: false,
+        include_postgres_rules: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const TRANSFER: Self = Self {
         include_postgres_access: false,
+        include_postgres_rules: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const EXPORT: Self = Self {
         include_postgres_access: false,
+        include_postgres_rules: true,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
     };
     const DISPLAY: Self = Self {
         include_postgres_access: true,
+        include_postgres_rules: true,
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
@@ -13576,11 +13582,11 @@ async fn get_table_ddl_once(
             if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
-            } else if options.include_partitions && db_config.as_ref().is_some_and(is_native_postgres_config) {
+            } else if options.include_postgres_rules && db_config.as_ref().is_some_and(is_native_postgres_config) {
                 if options.include_postgres_access {
                     pg_display_ddl(p, schema, table).await
                 } else {
-                    pg_ddl_with_rules(p, schema, table).await
+                    pg_ddl_with_rules(p, schema, table, options.include_partitions).await
                 }
             } else {
                 pg_ddl_for_options(p, schema, table, options.include_partitions).await
@@ -17906,6 +17912,16 @@ mod ddl_tests {
     }
 
     #[test]
+    fn postgres_table_rules_are_independent_of_partition_expansion() {
+        for options in [TableDdlOptions::SINGLE_RELATION, TableDdlOptions::EXPORT, TableDdlOptions::DISPLAY] {
+            assert!(options.include_postgres_rules);
+        }
+        for options in [TableDdlOptions::RELATION_EXPORT, TableDdlOptions::TRANSFER] {
+            assert!(!options.include_postgres_rules);
+        }
+    }
+
+    #[test]
     fn table_transfer_requests_portable_oracle_ddl_for_one_relation() {
         // Reused Oracle DDL must not carry source tablespaces into the target (#11939).
         assert_table_ddl_options(TableDdlOptions::TRANSFER, false, true, false);
@@ -20658,9 +20674,16 @@ fn render_postgres_partition_tree_node(
     }
 }
 
-async fn pg_ddl_with_rules(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
-    let mut ddl = pg_ddl_with_partitions(pool, schema, table).await?;
-    for rule in postgres_table_rules::table_rules(pool, schema, &[table]).await? {
+async fn pg_ddl_with_rules(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    include_partitions: bool,
+) -> Result<String, String> {
+    let schema = if schema.is_empty() { "public" } else { schema };
+    let mut ddl = pg_ddl_for_options(pool, schema, table, include_partitions).await?;
+    let relations = postgres_table_rules::rendered_relations(&ddl).collect::<Vec<_>>();
+    for rule in postgres_table_rules::table_rules(pool, &relations).await? {
         ddl.push_str("\n\n");
         ddl.push_str(&rule);
     }
@@ -20669,7 +20692,7 @@ async fn pg_ddl_with_rules(pool: &deadpool_postgres::Pool, schema: &str, table: 
 
 async fn pg_display_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
     let (ddl, access) =
-        tokio::join!(pg_ddl_with_rules(pool, schema, table), db::postgres::get_table_access(pool, schema, table));
+        tokio::join!(pg_ddl_with_rules(pool, schema, table, true), db::postgres::get_table_access(pool, schema, table));
     let ddl = ddl?;
     match access {
         Ok(access) => Ok(append_postgres_access_ddl(ddl, schema, table, &access)),

@@ -6725,7 +6725,7 @@ async fn export_database_sql_core_inner_with_phases(
                     let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
                     writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
                     if native_postgres && !ddl.trim().is_empty() {
-                        rule_tables.push(table_name.as_str());
+                        rule_tables.extend(crate::schema::postgres_table_rules::rendered_relations(&ddl));
                     }
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
@@ -7655,7 +7655,7 @@ async fn export_database_sql_core_inner_with_phases(
             Some(PoolKind::Postgres(pool)) => pool,
             _ => return Err("PostgreSQL table rules require a native PostgreSQL connection".into()),
         };
-        let rules = crate::schema::postgres_table_rules::table_rules(&pool, &request.schema, &rule_tables);
+        let rules = crate::schema::postgres_table_rules::table_rules(&pool, &rule_tables);
         match await_export_operation(&request.export_id, Box::pin(rules)).await {
             Ok(rules) => match deferred_table_rules {
                 Some(all_rules) => all_rules.extend(rules),

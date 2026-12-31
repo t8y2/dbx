@@ -6099,6 +6099,13 @@ mod tests {
     /// endpoints. Returns (base_url, ca_pem_path, tempdir) — the caller must
     /// hold the tempdir so the certificate file stays readable for the test.
     async fn spawn_self_signed_https_server() -> (String, std::path::PathBuf, tempfile::TempDir) {
+        let (url, ca, dir, _) = spawn_observed_https_server().await;
+        (url, ca, dir)
+    }
+
+    // 确认服务端接受了连接但没有收到 HTTP 请求，避免把 DNS 失败或端口拒绝误判为证书校验生效。
+    async fn spawn_observed_https_server(
+    ) -> (String, std::path::PathBuf, tempfile::TempDir, tokio::task::JoinHandle<std::io::Result<()>>) {
         let dir = tempfile::tempdir().unwrap();
         let ca_key = dir.path().join("ca.key");
         let ca_pem = dir.path().join("ca.pem");
@@ -6177,7 +6184,7 @@ mod tests {
         // tempdir is dropped when this function returns, deleting the files.
         let server_cert_bytes = std::fs::read(&server_pem).unwrap();
         let server_key_bytes = std::fs::read(&server_key).unwrap();
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             use std::io::BufReader;
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -6197,13 +6204,16 @@ mod tests {
             let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
 
             let (stream, _) = listener.accept().await.unwrap();
-            let mut tls = acceptor.accept(stream).await.unwrap();
+            let mut tls = acceptor.accept(stream).await?;
             let mut request = Vec::new();
             let mut buffer = [0_u8; 1024];
             loop {
-                let count = tls.read(&mut buffer).await.unwrap();
+                let count = tls.read(&mut buffer).await?;
+                if count == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
                 request.extend_from_slice(&buffer[..count]);
-                if count == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
             }
@@ -6219,9 +6229,57 @@ mod tests {
                 body
             );
             tls.write_all(response.as_bytes()).await.unwrap();
+            Ok(())
         });
 
-        (format!("https://{address}"), ca_pem, dir)
+        (format!("https://{address}"), ca_pem, dir, server)
+    }
+
+    #[tokio::test]
+    async fn nacos_https_rejects_untrusted_login_certificate() {
+        use dbx_core::nacos::{http::NacosOpenApiAdmin, port::NacosAdmin, NacosConfig};
+
+        let (base_url, _cert, _dir, server) = spawn_observed_https_server().await;
+        let cfg: NacosConfig = serde_json::from_value(json!({
+            "serverAddr": base_url,
+            "implementation": "nacos",
+            "versionMode": "v2",
+            "auth": { "kind": "usernamePassword", "username": "test", "password": "test" }
+        }))
+        .unwrap();
+        assert!(!cfg.tls_skip_verify);
+        let error = NacosOpenApiAdmin::new(cfg).unwrap().list_namespaces().await.unwrap_err();
+        assert!(error.contains("Nacos request to /v1/auth/login failed"), "{error}");
+        assert!(tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn nacos_https_default_backend_checks_hostname_with_trusted_ca() {
+        // 仅向测试客户端注入临时 CA，保持系统证书库不变。
+        for matching_name in [true, false] {
+            let (base_url, ca_pem, _dir, server) = spawn_observed_https_server().await;
+            let mut url = reqwest::Url::parse(&base_url).unwrap();
+            let address = url.socket_addrs(|| None).unwrap()[0];
+            let ca = reqwest::Certificate::from_pem(&std::fs::read(ca_pem).unwrap()).unwrap();
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .add_root_certificate(ca)
+                .resolve("wrong.example.com", address)
+                .build()
+                .unwrap();
+            if !matching_name {
+                url.set_host(Some("wrong.example.com")).unwrap();
+            }
+            let response = client.get(url).send().await;
+            let received = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+            if matching_name {
+                received.unwrap();
+                assert!(response.unwrap().status().is_success());
+            } else {
+                assert!(response.unwrap_err().is_connect());
+                assert!(received.is_err());
+            }
+        }
     }
 
     #[tokio::test]

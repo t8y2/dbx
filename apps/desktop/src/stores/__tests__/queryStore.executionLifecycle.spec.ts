@@ -161,6 +161,22 @@ describe("query execution ownership", () => {
       expect(tab.queryWriteTargets).toBeUndefined();
     });
 
+    it("binds a qualified Oracle ROWID across multiple qualified stars without borrowing joined columns", async () => {
+      const { store, id, tab } = oracle();
+      const sql = "SELECT t.ROWID AS RID, t.*, u.* FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B";
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["RID", "ID_A", "ID_B", "V_1", "ID_B", "V_2"])]);
+
+      await store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+      expect(tab.queryEditabilityReason).toBeUndefined();
+      expect(tab.tableMeta?.tableName).toBe("TEMP_IDS_A");
+      expect(tab.tableMeta?.primaryKeys).toEqual(["__DBX_ROWID"]);
+      expect(tab.querySourceColumns).toEqual(["__DBX_ROWID", "ID_A", "ID_B", "V_1", undefined, undefined]);
+      expect(tab.queryWriteTargets).toBeUndefined();
+    });
+
     it("sends one batch, keeps source ranges and rebinds each hidden locator after refresh and pagination", async () => {
       const { store, id, tab, execute } = oracle();
       await store.executeTabSql(id, batch, { sourceOffset: 0 });

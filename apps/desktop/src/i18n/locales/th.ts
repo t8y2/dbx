@@ -14168,6 +14168,7 @@ export default withEnglishFallback({
     options: "Options",
     includeStructure: "โครงสร้างตาราง (DDL)",
     includeCreateDatabase: "รวมการตั้งค่าฐานข้อมูล (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "เพิ่ม DROP IF EXISTS สำหรับโครงสร้างตาราง วิว โพรซีเยอร์ ฟังก์ชัน ทริกเกอร์ และอีเวนต์ที่เลือก",
     dropTableIfExists: "เพิ่ม DROP TABLE IF EXISTS ก่อน DDL",
     dropTableIfExistsWithoutObjects: "หากฐานข้อมูลปลายทางมีวิวที่พึ่งพาตารางและไม่ได้รวมอยู่ในการส่งออก การกู้คืนจะหยุดและเก็บอ็อบเจ็กต์เดิมไว้",
     omitAutoIncrement: "ละเว้น AUTO_INCREMENT (สำหรับ Script ติดตั้งใหม่)",

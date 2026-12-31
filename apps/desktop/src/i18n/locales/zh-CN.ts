@@ -13643,6 +13643,7 @@ export default withEnglishFallback({
     options: "选项",
     includeStructure: "表结构 (DDL)",
     includeCreateDatabase: "导出建库语句（CREATE DATABASE / USE）",
+    mysqlDropIfExists: "为所选表结构、视图、过程、函数、触发器和事件添加 DROP IF EXISTS",
     dropTableIfExists: "导出前添加 DROP TABLE IF EXISTS",
     dropTableIfExistsWithoutObjects: "如果目标库有未包含在导出中的依赖视图，还原会停止并保留现有对象。",
     omitAutoIncrement: "省略 AUTO_INCREMENT（用于全新安装的初始化脚本）",

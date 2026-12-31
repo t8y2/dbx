@@ -10709,6 +10709,7 @@ export default withEnglishFallback({
     options: "Seçimlər",
     includeStructure: "Cədvəlin quruluşu (DDL)",
     includeCreateDatabase: "Verilənlər bazasının qurulmasını daxil et (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "Seçilmiş cədvəl strukturları, görünüşlər, prosedurlar, funksiyalar, triggerlər və hadisələr üçün DROP IF EXISTS əlavə et",
     dropTableIfExists: "DDL-dən əvvəl DROP TABLE IF EXISTS ifadəsini əlavə et",
     dropTableIfExistsWithoutObjects: "Hədəf bazasında ixraca daxil edilməyən asılı görünüş varsa, bərpa dayanır və mövcud obyektlər qorunur.",
     omitAutoIncrement: "AUTO_INCREMENT parametrini daxil etmə (yeni quraşdırma skriptləri üçün)",

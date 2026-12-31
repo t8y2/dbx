@@ -146,6 +146,7 @@ function persistExportOptions() {
 // `AUTO_INCREMENT` stripping is a MySQL-only DDL transform (backend gates on
 // db_type == mysql, which also covers MariaDB / TiDB / OceanBase-MySQL-mode).
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
+const canDropIfExists = computed(() => includeStructure.value || (isMysqlFamily.value && includeObjects.value));
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
 const supportsSplitSqlByTable = computed(() => exportAllDatabases.value || !isPostgresAllSchemas.value);
@@ -165,7 +166,7 @@ const sqlRequestOptions = computed(() => ({
   includeData: includeData.value,
   includeObjects: includeObjects.value,
   includeCreateDatabase: isMysqlFamily.value && includeCreateDatabase.value,
-  dropTableIfExists: includeStructure.value && dropTableIfExists.value,
+  dropTableIfExists: canDropIfExists.value && dropTableIfExists.value,
   omitAutoIncrement: includeStructure.value && isMysqlFamily.value && omitAutoIncrement.value,
   omitDatabaseQualifier: includeData.value && isMysqlFamily.value && omitDatabaseQualifier.value,
   preserveOriginalLanguage: includeData.value && preserveOriginalLanguage.value,
@@ -1409,10 +1410,10 @@ watch(
               <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.includeCreateDatabase") }}
             </div>
-            <button type="button" class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50" :disabled="!includeStructure" :aria-pressed="includeStructure && dropTableIfExists" @click="dropTableIfExists = !dropTableIfExists">
-              <CheckSquare v-if="includeStructure && dropTableIfExists" class="w-3.5 h-3.5 text-primary shrink-0" />
+            <button type="button" class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50" :disabled="!canDropIfExists" :aria-pressed="canDropIfExists && dropTableIfExists" @click="dropTableIfExists = !dropTableIfExists">
+              <CheckSquare v-if="canDropIfExists && dropTableIfExists" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 shrink-0" />
-              {{ t("databaseExport.dropTableIfExists") }}
+              {{ isMysqlFamily ? t("databaseExport.mysqlDropIfExists") : t("databaseExport.dropTableIfExists") }}
             </button>
             <p v-if="isPostgresFamily" :class="{ invisible: !includeStructure || !dropTableIfExists || includeObjects }" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
               {{ t("databaseExport.dropTableIfExistsWithoutObjects") }}

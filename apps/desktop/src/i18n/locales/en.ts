@@ -13692,6 +13692,7 @@ export default {
     options: "Options",
     includeStructure: "Table structure (DDL)",
     includeCreateDatabase: "Include database setup (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "Add DROP IF EXISTS for selected table definitions, views, procedures, functions, triggers and events",
     dropTableIfExists: "Add DROP TABLE IF EXISTS before DDL",
     dropTableIfExistsWithoutObjects: "Restore stops and preserves existing objects if a dependent view in the target is missing from the export.",
     omitAutoIncrement: "Omit AUTO_INCREMENT (for fresh-install scripts)",

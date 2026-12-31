@@ -12307,6 +12307,7 @@ export default withEnglishFallback({
     options: "옵션",
     includeStructure: "테이블 구조 (DDL)",
     includeCreateDatabase: "데이터베이스 설정 포함 (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "선택한 테이블 정의, 뷰, 프로시저, 함수, 트리거 및 이벤트에 DROP IF EXISTS 추가",
     dropTableIfExists: "DDL 앞에 DROP TABLE IF EXISTS 추가",
     dropTableIfExistsWithoutObjects: "대상에 내보내기에 포함되지 않은 종속 뷰가 있으면 복원을 중지하고 기존 객체를 보존합니다.",
     omitAutoIncrement: "AUTO_INCREMENT 생략 (초기 설치 스크립트용)",

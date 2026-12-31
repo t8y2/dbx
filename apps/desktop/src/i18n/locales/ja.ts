@@ -12629,6 +12629,7 @@ export default withEnglishFallback({
     options: "オプション",
     includeStructure: "テーブル構造 (DDL)",
     includeCreateDatabase: "データベース作成文を含める（CREATE DATABASE / USE）",
+    mysqlDropIfExists: "選択したテーブル定義、ビュー、プロシージャ、関数、トリガー、イベントに DROP IF EXISTS を追加",
     dropTableIfExists: "DDLの前にDROP TABLE IF EXISTSを追加",
     dropTableIfExistsWithoutObjects: "エクスポートに含まれない依存ビューが復元先にある場合、復元を中止して既存のオブジェクトを保持します。",
     omitAutoIncrement: "AUTO_INCREMENT を省略（新規インストール用スクリプト向け）",

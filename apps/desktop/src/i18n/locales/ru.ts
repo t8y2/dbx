@@ -13812,6 +13812,7 @@ export default withEnglishFallback({
     options: "Параметры",
     includeStructure: "Структура таблиц (DDL)",
     includeCreateDatabase: "Включить создание базы данных (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "Добавить DROP IF EXISTS для выбранных определений таблиц, представлений, процедур, функций, триггеров и событий",
     dropTableIfExists: "Добавлять DROP TABLE IF EXISTS перед DDL",
     dropTableIfExistsWithoutObjects: "Если в целевой базе есть зависимое представление, не включённое в экспорт, восстановление остановится и сохранит существующие объекты.",
     omitAutoIncrement: "Пропускать AUTO_INCREMENT (для скриптов чистой установки)",

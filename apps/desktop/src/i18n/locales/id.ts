@@ -11541,6 +11541,7 @@ export default withEnglishFallback({
     options: "Opsi",
     includeStructure: "Struktur tabel (DDL)",
     includeCreateDatabase: "Sertakan pengaturan database (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "Tambahkan DROP IF EXISTS untuk struktur tabel, tampilan, prosedur, fungsi, pemicu, dan peristiwa yang dipilih",
     dropTableIfExists: "Tambahkan DROP TABLE IF EXISTS sebelum DDL",
     dropTableIfExistsWithoutObjects: "Pemulihan berhenti dan mempertahankan objek yang ada jika target memiliki view dependen yang tidak disertakan dalam ekspor.",
     omitAutoIncrement: "Abaikan AUTO_INCREMENT (untuk skrip instalasi baru)",

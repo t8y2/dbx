@@ -10603,6 +10603,7 @@ export default withEnglishFallback({
     options: "Seçenekler",
     includeStructure: "Tablo yapısı (DDL)",
     includeCreateDatabase: "Veritabanı kurulumunu dâhil et (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "Seçilen tablo tanımları, görünümler, prosedürler, işlevler, tetikleyiciler ve olaylar için DROP IF EXISTS ekle",
     dropTableIfExists: "DDL'den önce DROP TABLE IF EXISTS ekle",
     dropTableIfExistsWithoutObjects: "Hedefte dışa aktarıma dahil edilmemiş bir bağımlı görünüm varsa geri yükleme durur ve mevcut nesneler korunur.",
     omitAutoIncrement: "AUTO_INCREMENT'i atla (sıfırdan kurulum betikleri için)",

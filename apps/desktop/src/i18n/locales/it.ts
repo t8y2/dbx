@@ -12207,6 +12207,7 @@ export default withEnglishFallback({
     options: "Opzioni",
     includeStructure: "Struttura tabella (DDL)",
     includeCreateDatabase: "Includi creazione database (CREATE DATABASE / USE)",
+    mysqlDropIfExists: "Aggiungi DROP IF EXISTS per le strutture di tabella, viste, procedure, funzioni, trigger ed eventi selezionati",
     dropTableIfExists: "Aggiungi DROP TABLE IF EXISTS prima del DDL",
     dropTableIfExistsWithoutObjects: "Se la destinazione contiene una vista dipendente non inclusa nell’esportazione, il ripristino si interrompe e conserva gli oggetti esistenti.",
     omitAutoIncrement: "Ometti AUTO_INCREMENT (per script di installazione pulita)",

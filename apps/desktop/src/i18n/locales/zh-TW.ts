@@ -11300,6 +11300,7 @@ export default withEnglishFallback({
     options: "選項",
     includeStructure: "資料表結構 (DDL)",
     includeCreateDatabase: "匯出建庫語句（CREATE DATABASE / USE）",
+    mysqlDropIfExists: "為所選資料表結構、檢視、程序、函式、觸發程序和事件加入 DROP IF EXISTS",
     dropTableIfExists: "匯出前新增 DROP TABLE IF EXISTS",
     dropTableIfExistsWithoutObjects: "如果目標資料庫有未包含在匯出中的相依檢視，還原會停止並保留現有物件。",
     omitAutoIncrement: "省略 AUTO_INCREMENT（用於全新安裝的初始化腳本）",

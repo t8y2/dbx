@@ -177,6 +177,37 @@ describe("query execution ownership", () => {
       expect(tab.queryWriteTargets).toBeUndefined();
     });
 
+    it("locates a quoted Oracle ROWID alias after the other table's star", async () => {
+      const { store, id, tab } = oracle();
+      vi.mocked(api.executeMulti).mockResolvedValue([rows(["ID_B", "V_2", "rid", "ID_A", "ID_B", "V_1"])]);
+      await store.executeTabSql(id, 'SELECT u.*, t.rowid AS "rid", t.* FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.querySourceColumns).toEqual([undefined, undefined, "__DBX_ROWID", "ID_A", "ID_B", "V_1"]);
+      expect(tab.queryAnalysis?.allowDelete).toBe(false);
+      expect(tab.queryAnalysis?.allowInsertDelete).toBe(false);
+    });
+
+    it.each([
+      { reason: "missing joined column", columns: ["RID", "ID_A", "ID_B", "V_1", "V_2"] },
+      { reason: "misordered columns", columns: ["RID", "ID_B", "ID_A", "V_1", "ID_B", "V_2"] },
+      { reason: "unqualified locator", locator: "ROWID" },
+      { reason: "quoted physical column", locator: 't."rowid"' },
+      { reason: "null locator", ids: [null] },
+      { reason: "repeated target", ids: ["row1", "row1"] },
+    ])("keeps Oracle joined stars read-only with a $reason", async ({ columns, locator, ids }) => {
+      const { store, id, tab } = oracle();
+      const result = rows(columns ?? ["RID", "ID_A", "ID_B", "V_1", "ID_B", "V_2"]);
+      vi.mocked(api.executeMulti).mockResolvedValue([{ ...result, rows: (ids ?? ["row1"]).map((value) => [value, ...result.rows[0]!.slice(1)]) }]);
+
+      await store.executeTabSql(id, `SELECT ${locator ?? "t.ROWID"} AS RID, t.*, u.* FROM APP.TEMP_IDS_A t JOIN APP.TEMP_IDS_B u ON u.ID_B = t.ID_B`);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.queryEditabilityReason).toBe("primary-key-not-returned");
+      expect(tab.querySourceColumns).toBeUndefined();
+      expect(tab.queryWriteTargets).toBeUndefined();
+    });
+
     it("sends one batch, keeps source ranges and rebinds each hidden locator after refresh and pagination", async () => {
       const { store, id, tab, execute } = oracle();
       await store.executeTabSql(id, batch, { sourceOffset: 0 });

@@ -28,10 +28,11 @@ const selectedColumnSet = computed(() => new Set(selectedColumnIndexes.value));
 const selectedColumns = computed(() => props.columns?.filter((column) => selectedColumnSet.value.has(column.sourceIndex)) ?? []);
 const targetTable = ref(props.insertTarget?.tableName ?? "");
 const targetSchema = ref(props.insertTarget?.schema ?? "");
-const targetChanged = computed(() => props.insertTarget && (targetTable.value !== props.insertTarget.tableName || targetSchema.value !== (props.insertTarget.schema ?? "")));
+const tableChanged = computed(() => !!props.insertTarget && targetTable.value !== props.insertTarget.tableName);
+const schemaChanged = computed(() => !!props.insertTarget && targetSchema.value !== (props.insertTarget.schema ?? ""));
 // 手填目标只收单个名称，限定符和引号由原有方言生成器负责。
 const simpleName = /^[\p{L}_][\p{L}\p{N}_$]*$/u;
-const validTarget = computed(() => !targetChanged.value || (simpleName.test(targetTable.value.trim()) && (!targetSchema.value.trim() || simpleName.test(targetSchema.value.trim()))));
+const validTarget = computed(() => (!tableChanged.value || simpleName.test(targetTable.value.trim())) && (!schemaChanged.value || !targetSchema.value.trim() || simpleName.test(targetSchema.value.trim())));
 const canConfirm = computed(() => validTarget.value && (!columnSelectionEnabled.value || selectedColumns.value.length > 0));
 const duplicateColumnNames = computed(() => {
   const counts = new Map<string, number>();
@@ -53,11 +54,18 @@ function normalizedSplitSqlPartMaxMb(): number {
 function onConfirm() {
   if (!canConfirm.value) return;
   const selectedBatchSize = props.defaultBatchSize === undefined ? undefined : normalizeExportBatchSize(batchSize.value, props.defaultBatchSize);
+  const insertTarget =
+    props.insertTarget && (tableChanged.value || schemaChanged.value)
+      ? {
+          tableName: tableChanged.value ? targetTable.value.trim() : props.insertTarget.tableName,
+          schema: schemaChanged.value ? targetSchema.value.trim() || undefined : props.insertTarget.schema,
+        }
+      : undefined;
   outcomeEmitted = true;
   open.value = false;
   emit("confirm", {
     insertMode: selected.value,
-    ...(targetChanged.value ? { insertTarget: { tableName: targetTable.value.trim(), schema: targetSchema.value.trim() || undefined } } : {}),
+    ...(insertTarget ? { insertTarget } : {}),
     splitMaxMb: props.allowSplit && splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
     ...(columnSelectionEnabled.value ? { selectedColumns: selectedColumns.value } : {}),
     ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),

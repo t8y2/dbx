@@ -1,3 +1,4 @@
+import { resetRowIdLocatorStateForTests } from "@/lib/table/tableRowIdSupport";
 import { useToast } from "@/composables/useToast";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
@@ -1165,6 +1166,24 @@ describe("query execution ownership", () => {
     await store.executeTabSql(id, sql);
     expect(api.listTables).toHaveBeenCalledWith("original", "db", "demo", "ext_orders");
     expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2].trim().replace(/;$/, "")).toBe(sql);
+  });
+
+  it("retries the original filtered SELECT once when TimescaleDB rejects the hidden locator", async ({ onTestFinished }) => {
+    onTestFinished(resetRowIdLocatorStateForTests);
+    const { store, id, tab } = setupPostgresExternalTable(true);
+    const sql = "SELECT * FROM demo.ext_orders WHERE payload = 'order' LIMIT 2";
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [["heap", "r"]] });
+    vi.mocked(api.executeMulti).mockRejectedValueOnce(new Error("ERROR: transparent decompression only supports tableoid system column"));
+
+    await store.executeTabSql(id, sql);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const calls = vi.mocked(api.executeMulti).mock.calls;
+    expect(calls[0]?.[2]).toContain("ctid");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.[2].trim().replace(/;$/, "")).toBe(sql);
+    expect(tab.result?.rows).toEqual([["order"]]);
+    expect(tab.tableMeta?.primaryKeys).toEqual([]);
   });
 
   it("does not restore a locator for a confirmed PostgreSQL non-heap table", async () => {

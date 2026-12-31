@@ -579,21 +579,23 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const existing = persistedCompletionTablesInFlight.get(cacheKey);
     if (existing) return existing;
     const requestRevision = completionCacheRevision(connectionId, database);
-    const promise = (async () => {
-      const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
-      if (requestRevision !== completionCacheRevision(connectionId, database)) return null;
-      const decoded = decodeCompletionTablesCache(payload);
-      const fingerprint = completionConnectionFingerprint(connectionId);
-      if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint) {
-        rememberPersistedCompletionTables(cacheKey, null);
-        return null;
-      }
-      indexCompletionTables(connectionId, database, schema, decoded.tables, catalog);
-      rememberPersistedCompletionTables(cacheKey, decoded);
-      return decoded;
-    })().finally(() => {
-      if (persistedCompletionTablesInFlight.get(cacheKey) === promise) persistedCompletionTablesInFlight.delete(cacheKey);
-    });
+    const promise = loadSchemaCacheOptional<unknown>(cacheKey)
+      .then((payload): PersistedCompletionTables | null => {
+        if (requestRevision !== completionCacheRevision(connectionId, database)) return null;
+        if (persistedCompletionTablesInFlight.get(cacheKey) !== promise) return persistedCompletionTablesMemo.get(cacheKey) ?? null;
+        const decoded = decodeCompletionTablesCache(payload);
+        const fingerprint = completionConnectionFingerprint(connectionId);
+        if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint) {
+          rememberPersistedCompletionTables(cacheKey, null);
+          return null;
+        }
+        indexCompletionTables(connectionId, database, schema, decoded.tables, catalog);
+        rememberPersistedCompletionTables(cacheKey, decoded);
+        return decoded;
+      })
+      .finally(() => {
+        if (persistedCompletionTablesInFlight.get(cacheKey) === promise) persistedCompletionTablesInFlight.delete(cacheKey);
+      });
     persistedCompletionTablesInFlight.set(cacheKey, promise);
     return promise;
   }
@@ -604,6 +606,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (!fingerprint) return;
     const cacheKey = completionTablesCacheKey(connectionId, database, schema, catalog);
     const payload = encodeCompletionTablesCache(fingerprint, tables, complete);
+    // A disk read started before this save may return an older snapshot.
+    persistedCompletionTablesInFlight.delete(cacheKey);
     rememberPersistedCompletionTables(cacheKey, payload);
     saveSchemaCacheOptional(cacheKey, payload);
   }

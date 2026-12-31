@@ -1917,20 +1917,27 @@ async fn mysql_transfer_object_source(
             .is_some_and(|config| db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref()))
     };
     if native_doris_view {
-        crate::query::check_read_only_for_connection(state, pool_key, &query).await?;
-        if let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, pool_key).await? {
-            let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
-            let read = crate::schema::mysql_object_source(&pool, database, name, &db::ObjectSourceKind::View, true);
-            return match query_timeout_duration(seconds) {
-                Some(limit) => match tokio::time::timeout(limit, read).await {
-                    Ok(result) => result,
-                    Err(_) => {
-                        state.remove_pool_by_key(pool_key).await;
-                        Err(format!("Query timed out after {} seconds", limit.as_secs()))
-                    }
-                },
-                None => read.await,
-            };
+        let source = with_transfer_pool_recovery(state, pool_key, TransferExecutionSafety::WriteNoReplay, |key| {
+            let query = &query;
+            async move {
+                crate::query::check_read_only_for_connection(state, &key, query).await?;
+                let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, &key).await? else {
+                    return Ok(None);
+                };
+                let (_, _, _, seconds) = transfer_pool_context(state, &key).await;
+                let read = crate::schema::mysql_object_source(&pool, database, name, &db::ObjectSourceKind::View, true);
+                let result = match query_timeout_duration(seconds) {
+                    Some(limit) => tokio::time::timeout(limit, read)
+                        .await
+                        .map_err(|_| format!("Query timed out after {} seconds", limit.as_secs()))?,
+                    None => read.await,
+                };
+                result.map(Some)
+            }
+        })
+        .await?;
+        if let Some(source) = source {
+            return Ok(source);
         }
     }
     let result = execute_on_pool(state, pool_key, &query).await?;
@@ -11642,12 +11649,27 @@ async fn execute_on_pool_with_options(
     max_rows: Option<usize>,
     safety: TransferExecutionSafety,
 ) -> Result<db::QueryResult, String> {
-    let (connection_id, database, db_type, _query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+    with_transfer_pool_recovery(state, pool_key, safety, |key| async move {
+        execute_on_pool_once(state, &key, sql, max_rows).await
+    })
+    .await
+}
+
+async fn with_transfer_pool_recovery<T, F>(
+    state: &AppState,
+    pool_key: &str,
+    safety: TransferExecutionSafety,
+    execute: impl Fn(String) -> F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let (connection_id, database, db_type, _) = transfer_pool_context(state, pool_key).await;
     let client_session_id = client_session_id_from_pool_key(pool_key).map(str::to_string);
     let mut current_pool_key = pool_key.to_string();
 
     for attempt in 0..2 {
-        let result = execute_on_pool_once(state, &current_pool_key, sql, max_rows).await;
+        let result = execute(current_pool_key.clone()).await;
         let Some(error) = result.as_ref().err() else {
             return result;
         };
@@ -21514,9 +21536,12 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     mod transfer_mysql_source_tests {
         use super::*;
 
-        // Reply to both routes with the same 1142. A transfer that skips the
-        // typed Doris reader, or invokes it for SelectDB, will fail this test.
-        async fn serve_view_source(listener: tokio::net::TcpListener, queries: &mut Vec<String>) {
+        // Refuse SHOW CREATE VIEW and return a definition from the metadata route.
+        async fn serve_view_source(
+            listener: &tokio::net::TcpListener,
+            queries: &mut Vec<String>,
+            disconnect_on_fallback: bool,
+        ) {
             use mysql_async::consts::{CapabilityFlags as Caps, ColumnType, StatusFlags};
             use mysql_common::proto::MySerialize;
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21565,6 +21590,9 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                     send(&mut socket, 1, &denied).await;
                 } else if sql.contains("information_schema.VIEWS") {
                     queries.push(sql);
+                    if disconnect_on_fallback {
+                        return;
+                    }
                     send(&mut socket, 1, &[1]).await;
                     let mut column = Vec::new();
                     mysql_async::Column::new(ColumnType::MYSQL_TYPE_VAR_STRING)
@@ -21604,7 +21632,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 let mut queries = Vec::new();
                 let result = tokio::select! {
                     result = mysql_transfer_object_source(&state, &key, &TransferObjectKind::View, "shop", "v1") => result,
-                    _ = serve_view_source(listener, &mut queries) => unreachable!(),
+                    _ = serve_view_source(&listener, &mut queries, false) => unreachable!(),
                     _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out: {profile}"),
                 };
                 let show = "SHOW CREATE VIEW `shop`.`v1`";
@@ -21618,6 +21646,49 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 }
                 state.remove_pool_by_key(&key).await;
             }
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[tokio::test]
+        async fn transfer_recovers_doris_pool_without_replaying_failed_view_source() {
+            let (state, dir) = test_app_state().await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "doris", "name": "doris", "db_type": "mysql", "driver_profile": "doris",
+                "host": "127.0.0.1", "port": port, "username": "test", "password": "", "read_only": true,
+                "url_params": "max_allowed_packet=65536&wait_timeout=60"
+            }))
+            .unwrap();
+            state.configs.write().await.insert("doris".to_owned(), config);
+            let key = "doris:shop";
+            let url = format!("mysql://test@127.0.0.1:{port}/shop?max_allowed_packet=65536&wait_timeout=60");
+            let pool = db::mysql::MySqlPool::new(url.as_str(), 1);
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(key.to_owned(), PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal));
+                })
+                .await;
+
+            let mut queries = Vec::new();
+            let serve = async {
+                serve_view_source(&listener, &mut queries, true).await;
+                serve_view_source(&listener, &mut queries, false).await;
+            };
+            let result = tokio::select! {
+                result = mysql_transfer_object_source(&state, key, &TransferObjectKind::View, "shop", "v1") => result,
+                _ = serve => panic!("replacement connection closed before recovery completed"),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("view lookup timed out"),
+            };
+            let error = result.unwrap_err();
+            assert!(crate::query::is_connection_error(&error), "{error}");
+            assert_eq!(
+                queries,
+                ["SHOW CREATE VIEW `shop`.`v1`".to_owned(), db::doris::view_definition_sql("shop", "v1")]
+            );
+            assert!(state.pool_handle(key).await.is_some(), "pool was not replaced for later transfer work");
+            state.remove_pool_by_key(key).await;
             drop(state);
             let _ = std::fs::remove_dir_all(dir);
         }

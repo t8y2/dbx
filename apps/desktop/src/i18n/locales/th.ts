@@ -469,6 +469,7 @@ export default withEnglishFallback({
     updateFailed: "ไม่สามารถอัปเดตคุณสมบัติได้",
   },
   cellTransform: {
+    stripControlsHint: "รวมการขึ้นบรรทัดใหม่และแท็บ คงลำดับอักขระหลีกในรูปข้อความไว้ เปลี่ยนเฉพาะตัวอย่าง",
     title: "ดูตัวอย่างการแปลงค่า",
     description: "แปลงค่าปัจจุบันเพื่อดูหรือคัดลอก ค่าต้นฉบับและฉบับร่างในตัวแก้ไขจะไม่เปลี่ยนแปลง",
     format: "การแปลง",
@@ -497,6 +498,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Timestamp → วันที่/เวลา",
       json: "จัดรูปแบบ JSON",
+      stripControls: "ลบอักขระควบคุม",
       jsonCompact: "JSON แบบกะทัดรัด",
       xml: "จัดรูปแบบ XML",
       html: "ตัวอย่าง HTML",

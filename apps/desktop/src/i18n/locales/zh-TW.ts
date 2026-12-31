@@ -496,6 +496,7 @@ export default withEnglishFallback({
   damengDump,
   oracleDatapump,
   cellTransform: {
+    stripControlsHint: "包括換行和定位字元。保留文字形式的跳脫序列，僅影響預覽。",
     title: "轉換預覽",
     description: "將目前內容轉換後檢視或複製，不改變原值和編輯草稿。",
     format: "轉換方式",
@@ -524,6 +525,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "時間戳記 → 日期時間",
       json: "JSON 格式化",
+      stripControls: "移除控制字元",
       jsonCompact: "JSON 壓縮",
       xml: "XML 格式化",
       html: "HTML 渲染預覽",

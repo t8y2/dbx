@@ -513,6 +513,7 @@ export default withEnglishFallback({
   damengDump,
   oracleDatapump,
   cellTransform: {
+    stripControlsHint: "Inclui quebras de linha e tabulações. Mantém as sequências de escape literais e altera somente a prévia.",
     title: "Prévia da conversão",
     description: "Converte o valor atual para visualizar ou copiar. O valor original e o rascunho permanecem inalterados.",
     format: "Conversão",
@@ -541,6 +542,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Timestamp → data/hora",
       json: "Formatar JSON",
+      stripControls: "Remover caracteres de controle",
       jsonCompact: "Compactar JSON",
       xml: "Formatar XML",
       html: "HTML preview",

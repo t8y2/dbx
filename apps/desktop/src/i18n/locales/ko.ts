@@ -510,6 +510,7 @@ export default withEnglishFallback({
   damengDump,
   oracleDatapump,
   cellTransform: {
+    stripControlsHint: "줄 바꿈과 탭을 포함합니다. 이스케이프 표기는 유지되며 미리보기에만 적용됩니다.",
     title: "변환 미리보기",
     description: "현재 값을 변환하여 보거나 복사합니다. 원래 값과 편집 초안은 변경되지 않습니다.",
     format: "변환 방식",
@@ -538,6 +539,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "타임스탬프 → 날짜/시간",
       json: "JSON 서식 지정",
+      stripControls: "제어 문자 제거",
       jsonCompact: "JSON 압축",
       xml: "XML 서식 지정",
       html: "HTML preview",

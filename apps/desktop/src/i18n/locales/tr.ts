@@ -366,6 +366,7 @@ export default withEnglishFallback({
     batchUninstallDependentsSkipped: "Bu eklentilerin hâlâ kayıtlı bağlantıları var ve kaldırılmadılar: {names}. Kullandıkları bağlantıları inceleyip kaldırmak için eklentileri tek tek kaldırın.",
   },
   cellTransform: {
+    stripControlsHint: "Satır sonları ve sekmeler dahildir. Metin olarak yazılan kaçış dizileri korunur. Yalnızca önizleme değişir.",
     title: "Dönüştürme önizlemesi",
     description: "Geçerli değeri görüntülemek veya kopyalamak için dönüştürür. Özgün değer ve düzenleme taslağı değişmez.",
     format: "Dönüştürme",
@@ -394,6 +395,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Zaman damgası → tarih/saat",
       json: "JSON biçimlendir",
+      stripControls: "Kontrol karakterlerini kaldır",
       jsonCompact: "JSON sıkıştır",
       xml: "XML biçimlendir",
       html: "HTML preview",

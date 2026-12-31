@@ -489,6 +489,7 @@ export default withEnglishFallback({
   docs,
   dataDictionary,
   cellTransform: {
+    stripControlsHint: "Включает переносы строк и табуляцию. Текстовые escape-последовательности сохраняются. Меняется только предпросмотр.",
     title: "Предпросмотр преобразования",
     description: "Преобразуйте текущее значение для просмотра или копирования. Исходное значение и черновик редактора не изменяются.",
     format: "Преобразование",
@@ -517,6 +518,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Timestamp → дата/время",
       json: "Форматировать JSON",
+      stripControls: "Удалить управляющие символы",
       jsonCompact: "Сжать JSON",
       xml: "Форматировать XML",
       html: "HTML preview",

@@ -398,6 +398,7 @@ export default withEnglishFallback({
     updateFailed: "La propriété n'a pas pu être mise à jour.",
   },
   cellTransform: {
+    stripControlsHint: "Comprend les sauts de ligne et les tabulations. Les séquences d’échappement littérales sont conservées. Seul l’aperçu change.",
     title: "Aperçu de conversion",
     description: "Convertit la valeur actuelle pour l'afficher ou la copier. La valeur source et le brouillon de l'éditeur restent inchangés.",
     format: "Conversion",
@@ -422,6 +423,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "Horodatage → date/heure",
       json: "Formater le JSON",
+      stripControls: "Retirer les caractères de contrôle",
       jsonCompact: "JSON compact",
       xml: "Formater le XML",
       html: "Aperçu HTML",

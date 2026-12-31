@@ -59,6 +59,7 @@ const zones = [...new Set(["UTC", timezone.value, ...getSupportedTimeZoneOptions
 const pattern = ref("YYYY-MM-DD HH:mm:ss");
 const fromBase = ref(10);
 const toBase = ref(16);
+const formatCleanJson = ref(false);
 const result = ref<CellTransformResult | null>(null);
 const formatOverride = ref("");
 
@@ -101,6 +102,7 @@ watch(
   () => props.identity,
   () => {
     open.value = false;
+    formatCleanJson.value = false;
     result.value = null;
     formatOverride.value = "";
     clearPluginResult();
@@ -108,7 +110,7 @@ watch(
   { flush: "sync" },
 );
 watch(
-  [() => props.source, () => props.incomplete, () => props.unsafeNumber, () => props.columnType, kind, unit, timezone, pattern, fromBase, toBase, pluginCodecKey, open],
+  [() => props.source, () => props.incomplete, () => props.unsafeNumber, () => props.columnType, kind, unit, timezone, pattern, fromBase, toBase, formatCleanJson, pluginCodecKey, open],
   () => {
     result.value = null;
     formatOverride.value = "";
@@ -165,7 +167,7 @@ function convert() {
     void decodeWithPlugin();
     return;
   }
-  result.value = transformCellValue(props.source, { kind: kind.value, unit: unit.value, timezone: timezone.value, pattern: pattern.value, fromBase: fromBase.value, toBase: toBase.value });
+  result.value = transformCellValue(props.source, { kind: kind.value, unit: unit.value, timezone: timezone.value, pattern: pattern.value, fromBase: fromBase.value, toBase: toBase.value, formatCleanJson: formatCleanJson.value });
 }
 
 const textResult = computed(() => {
@@ -258,6 +260,10 @@ async function saveResult() {
                 <option v-for="codec in pluginCodecs" :key="codec.key" :value="codec.key">{{ codec.label }}</option>
               </select>
             </label>
+            <label v-if="kind === 'stripControls'" class="inline-flex h-7 items-center gap-1.5">
+              <input v-model="formatCleanJson" type="checkbox" class="accent-primary" />
+              {{ t("cellTransform.kinds.json") }}
+            </label>
             <template v-if="kind === 'timestamp'">
               <label class="flex flex-col gap-1">
                 {{ t("cellTransform.unit") }}
@@ -294,6 +300,7 @@ async function saveResult() {
             <Button size="sm" class="h-7" :disabled="!!blockedReason || pluginLoading" @click="convert">{{ t("cellTransform.convert") }}</Button>
           </div>
           <p v-if="kind === 'plugin'" class="text-xs text-muted-foreground">{{ t("cellTransform.pluginHint") }}</p>
+          <p v-if="kind === 'stripControls'" class="text-xs text-muted-foreground">{{ t("cellTransform.stripControlsHint") }}</p>
           <p v-if="kind === 'radix'" class="text-xs text-muted-foreground">{{ t("cellTransform.radixHint") }}</p>
           <p v-if="kind === 'urlEncode' || kind === 'urlDecode'" class="text-xs text-muted-foreground">{{ t("cellTransform.urlHint") }}</p>
           <p v-if="kind === 'base64File'" class="text-xs text-muted-foreground">{{ t("cellTransform.fileHint") }}</p>

@@ -687,6 +687,7 @@ export default withEnglishFallback({
   damengDump,
   oracleDatapump,
   cellTransform: {
+    stripControlsHint: "改行とタブも対象です。文字列中のエスケープ表記はそのまま残ります。プレビューにのみ適用されます。",
     title: "変換プレビュー",
     description: "現在の値を変換して表示またはコピーします。元の値と編集中の内容は変更されません。",
     format: "変換方法",
@@ -715,6 +716,7 @@ export default withEnglishFallback({
     kinds: {
       timestamp: "タイムスタンプ → 日時",
       json: "JSON 整形",
+      stripControls: "制御文字を削除",
       jsonCompact: "JSON 圧縮",
       xml: "XML 整形",
       html: "HTMLプレビュー",

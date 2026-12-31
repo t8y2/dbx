@@ -8224,8 +8224,29 @@ export const useQueryStore = defineStore("query", () => {
       // true for an empty key set, so joined results must exclude such sources.
       const candidates = loadedSources
         .map((loaded) => {
-          const metadataAnalysis = expandStarProjectionColumnsForSource(bindColumnsForSource(dbType, loaded.analysis, loaded.source, loaded.tableMeta.columns, allSourceColumns), loaded.source, loaded.tableMeta.columns);
+          let metadataAnalysis = expandStarProjectionColumnsForSource(bindColumnsForSource(dbType, loaded.analysis, loaded.source, loaded.tableMeta.columns, allSourceColumns), loaded.source, loaded.tableMeta.columns);
           const primaryKeys = loaded.tableMeta.primaryKeys;
+          const expandOracleJoin = dbType === "oracle" && loadedSources.length > 1 && metadataAnalysis.columns.some((column) => column.star) && shouldIncludeSyntheticRowId(dbType, primaryKeys, loaded.tableMeta.tableType);
+          if (expandOracleJoin) {
+            // 只接受明确属于当前表的唯一 ROWID，不从联查结果的列名猜测定位键。
+            const locators = metadataAnalysis.columns.filter((column) => !column.sourceNameQuoted && column.sourceName === "ROWID");
+            const locator = locators[0];
+            if (locators.length !== 1 || !locator?.sourceQualifier || locator.sourceKey !== loaded.source.key || metadataAnalysis.distinct || allSourceColumns.some(({ columns }) => !columns.length)) return undefined;
+
+            // 其他表的星号会占用多列。列数和顺序必须与所有投影吻合，不能按相似标签回填。
+            metadataAnalysis = allSourceColumns.reduce((current, entry) => expandStarProjectionColumnsForSource(current, entry.source, entry.columns), metadataAnalysis);
+            const { columns, rows } = tab.result!;
+            if (metadataAnalysis.columns.length !== columns.length || metadataAnalysis.columns.some((column, index) => column.star || normalizeUppercaseFoldedMetadataIdentifier(dbType, column.resultName, column.resultNameQuoted) !== columns[index])) return undefined;
+
+            // 外连接的空定位值和一对多联查中的重复目标不能作为独立可编辑行。
+            const locatorIndex = metadataAnalysis.columns.indexOf(locator);
+            const seen = new Set<string>();
+            for (const row of rows) {
+              const rowId = row[locatorIndex];
+              if (typeof rowId !== "string" || !rowId || seen.has(rowId)) return undefined;
+              seen.add(rowId);
+            }
+          }
           const sourceColumns = sourceColumnsForResult(metadataAnalysis, tab.result!.columns, loaded.source.key, dbType as DatabaseType, primaryKeys);
           const primaryKeysPresent = primaryKeysPresentForSource(dbType, primaryKeys, tab.result!.columns, metadataAnalysis, loaded.source.key, loaded.tableMeta.columns);
           const keylessAllowed = sources.length === 1 && canUseQueryKeylessRowPredicate(dbType as DatabaseType, loaded);
@@ -8237,9 +8258,11 @@ export const useQueryStore = defineStore("query", () => {
             sourceColumns,
             primaryKeysPresent,
             keylessAllowed,
+            expandOracleJoin,
             editableSourceColumnCount,
           };
         })
+        .filter((loaded) => loaded !== undefined)
         .filter((loaded) => ((loaded.primaryKeysPresent && loaded.tableMeta.primaryKeys.length > 0) || loaded.keylessAllowed) && !!loaded.sourceColumns && loaded.editableSourceColumnCount > 0);
 
       if (loadedSources.length === 1) {
@@ -8344,7 +8367,7 @@ export const useQueryStore = defineStore("query", () => {
         // when that source's complete primary key is present in the projection.
         // The candidate filter above guarantees that identity before enabling
         // the primary-key based delete SQL.
-        allowDelete: true,
+        allowDelete: !target.expandOracleJoin,
         allowInsertDelete: false,
         multiSource: true,
       };

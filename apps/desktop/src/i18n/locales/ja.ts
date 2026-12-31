@@ -2546,6 +2546,11 @@ export default withEnglishFallback({
     damengDriverModeHint: "DM8 では内蔵ドライバーを使用します。DM6 またはその他の互換バージョンでは、対応する公式 JDBC JAR を選択してください。",
     damengCustomDriverHint: "正規の提供元から入手した Dameng JDBC JAR を選択してください。カスタムドライバーは Dameng エージェント内で分離して読み込まれ、汎用 JDBC プラグインは不要です。",
     damengCustomDriverRequired: "Dameng JDBC ドライバー JAR を選択してください。",
+    goldendbBuiltinDriver: "内蔵 MySQL",
+    goldendbCustomDriver: "GoldenDB / カスタム JAR",
+    goldendbDriverModeHint: "直接接続には内蔵 MySQL ドライバーを使用します。GoldenDB 公式クラスター URL（例: jdbc:goldendb:masterslave://...）を使う場合は、公式 GoldenDB JDBC JAR を選択してください。",
+    goldendbCustomDriverHint: "公式 GoldenDB JDBC JAR を選択してください。カスタムドライバーは GoldenDB エージェント内で分離して読み込まれ、ネイティブのインポート/エクスポートやメタデータ機能を維持します。",
+    goldendbCustomDriverRequired: "GoldenDB JDBC ドライバー JAR を選択してください。",
     gbase8cCustomDriverHint:
       "GBase 8c エージェントにはベンダー製 JDBC ドライバーが同梱されているため、JAR の指定は不要です（ドライバークラス com.gbase8c.Driver）。より新しいベンダー製ドライバーを読み込む場合にのみ、ここで JAR を指定してください。カスタムドライバーはエージェント内で分離して読み込まれます。",
     sundbCustomDriverHint:

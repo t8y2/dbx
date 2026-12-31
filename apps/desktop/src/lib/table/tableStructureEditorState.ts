@@ -920,11 +920,7 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function canEditKingbaseAutoIncrement(
-  column: EditableStructureColumn,
-  columns: readonly EditableStructureColumn[],
-  firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey),
-): boolean {
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: readonly EditableStructureColumn[], firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey)): boolean {
   if (column.extra.autoIncrement) return true;
   if (!column.isPrimaryKey || column.markedForDrop) return false;
   return (

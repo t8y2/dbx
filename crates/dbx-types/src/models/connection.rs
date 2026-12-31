@@ -1515,7 +1515,14 @@ impl ConnectionConfig {
             DatabaseType::Uxdb => format!("uxdb://{host}:{port}{db_part}"),
             DatabaseType::Vastbase => format!("vastbase://{host}:{port}{db_part}"),
             DatabaseType::Gbase8c => format!("gbase8c://{host}:{port}{db_part}"),
-            DatabaseType::Goldendb => format!("goldendb://{host}:{port}{db_part}"),
+            DatabaseType::Goldendb => {
+                if is_multi_host(raw_host) {
+                    format!("goldendb://{raw_host}{db_part}")
+                } else {
+                    let (goldendb_host, goldendb_port) = gaussdb_single_host_port(raw_host, port);
+                    format!("goldendb://{goldendb_host}:{goldendb_port}{db_part}")
+                }
+            }
             DatabaseType::Gaussdb | DatabaseType::OpenGauss => {
                 let scheme = if self.db_type == DatabaseType::OpenGauss { "opengauss" } else { "gaussdb" };
                 if is_multi_host(raw_host) {
@@ -1720,7 +1727,12 @@ impl ConnectionConfig {
                 format!("gbase8c://{}:{}@{host}:{port}{db_part}", username, password)
             }
             DatabaseType::Goldendb => {
-                format!("goldendb://{}:{}@{host}:{port}{db_part}", username, password)
+                if is_multi_host(raw_host) {
+                    format!("goldendb://{}:{}@{raw_host}{db_part}", username, password)
+                } else {
+                    let (goldendb_host, goldendb_port) = gaussdb_single_host_port(raw_host, port);
+                    format!("goldendb://{}:{}@{goldendb_host}:{goldendb_port}{db_part}", username, password)
+                }
             }
             DatabaseType::Gaussdb | DatabaseType::OpenGauss => {
                 let scheme = if self.db_type == DatabaseType::OpenGauss { "opengauss" } else { "gaussdb" };

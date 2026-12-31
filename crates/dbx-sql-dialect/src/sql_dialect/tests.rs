@@ -1325,7 +1325,8 @@ fn dameng_previews_only_non_key_text_lobs_across_rownum_pages() {
     assert_eq!(sql.matches("LENGTHB(").count(), 4);
     for (column, marker) in [("BODY", "__DBX_LARGE_VALUE_BYTES_T_1"), ("DETAIL", "__DBX_LARGE_VALUE_BYTES_T_2")] {
         let prefix = format!(
-            r#"CASE WHEN LENGTHB("{column}") = 0 THEN '' ELSE DBMS_LOB.SUBSTR("{column}", 65, 1) END AS "{column}""#
+            "CASE WHEN LENGTHB(\"{column}\") = 0 THEN \"{column}\" ELSE \
+             TO_CLOB(SUBSTR(CAST(\"{column}\" AS VARCHAR(260)), 1, 65)) END AS \"{column}\""
         );
         assert!(sql.contains(&prefix), "{sql}");
         let length_marker = format!("CONCAT('T:64:', CAST(LENGTHB(\"{column}\") AS VARCHAR(20))) AS \"{marker}\"");
@@ -1350,10 +1351,11 @@ fn dameng_bounds_multibyte_lob_prefixes_and_reads_full_values_by_key() {
         limit: Some(1),
         ..Default::default()
     };
-    for (budget, size) in [(512, 512), (usize::MAX, 8190)] {
+    for (budget, size, bytes) in [(512, 512, 2052), (usize::MAX, 8190, 32764)] {
         options.large_value_preview_size = Some(budget);
         let sql = build_table_data_select_sql(options.clone());
-        assert!(sql.contains(&format!("DBMS_LOB.SUBSTR(\"BODY\", {}, 1)", size + 1)), "{sql}");
+        let prefix = format!(r#"TO_CLOB(SUBSTR(CAST("BODY" AS VARCHAR({bytes})), 1, {}))"#, size + 1);
+        assert!(sql.contains(&prefix), "{sql}");
         assert!(sql.contains(&format!("CONCAT('T:{size}:', CAST(LENGTHB(\"BODY\") AS VARCHAR(20)))")), "{sql}");
     }
 

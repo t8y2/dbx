@@ -229,8 +229,13 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             ),
             // 达梦多取一个字符供原有预览标记判断截断，短文本无需再回表读取。
             // 普通 SUBSTR 受 CLOB_MAX_CALC_LEN 限制，DBMS_LOB.SUBSTR 对空 LOB 返回 NULL，需按字节长度区分。
+            // 先将输入限定为每字符最多 4 字节的 VARCHAR，再按字符截取。两分支保持 LOB 类型，避免模式 2 将空 LOB 转成 NULL。
             Some(DatabaseType::Dameng) => (
-                format!("CASE WHEN LENGTHB({quoted}) = 0 THEN '' ELSE DBMS_LOB.SUBSTR({quoted}, {prefix_size}, 1) END AS {quoted}"),
+                format!(
+                    "CASE WHEN LENGTHB({quoted}) = 0 THEN {quoted} ELSE \
+                     TO_CLOB(SUBSTR(CAST({quoted} AS VARCHAR({})), 1, {prefix_size})) END AS {quoted}",
+                    prefix_size * 4
+                ),
                 "T",
             ),
             Some(DatabaseType::Oracle) if kind == LargeValuePreviewKind::Binary => (

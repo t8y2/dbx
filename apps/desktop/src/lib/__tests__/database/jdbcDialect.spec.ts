@@ -967,8 +967,18 @@ it.each([
 describe("自定义Kyuubi JDBC的Trino引擎", () => {
   const config = { db_type: "jdbc", jdbc_driver_paths: ["/drivers/kyuubi-hive-jdbc-shaded-1.12.0.jar"], connection_string: "jdbc:hive2://example.test/default" } satisfies Partial<ConnectionConfig>;
 
-  it.each(["?kyuubi.engine.type=TRINO", "#kyuubi.engine.type=trino", ";hivevar:kyuubi.engine.type=%54RINO"])("按显式参数%s生成双引号并保留所选模式", (suffix) => {
-    const connection = { ...config, connection_string: config.connection_string + suffix };
+  it.each([
+    ["?kyuubi.engine.type=TRINO", ""],
+    ["#kyuubi.engine.type=trino", ""],
+    ["?x=1;kyuubi.engine.type=%54RINO", ""],
+    ["?kyuubi.engine.type=SPARK_SQL;kyuubi.engine.type=TRINO", ""],
+    ["", "other=foo%3Bkyuubi.engine.type%3DTRINO"],
+    ["?", "?kyuubi.engine.type=TRINO"],
+    ["?user=", "kyuubi.engine.type=TRINO"],
+    ["?kyuubi.engine.type=TRINO#kyuubi.engine.type=ignored=value", ""],
+    ["#kyuubi.engine.type=trino", "kyuubi.engine.type=TRINO"],
+  ])("按显式参数%s和附加参数%s生成双引号并保留所选模式", (suffix, url_params) => {
+    const connection = { ...config, connection_string: config.connection_string + suffix, url_params };
     const databaseType = effectiveDatabaseTypeForConnection(connection);
     expect(qualifiedTableName({ databaseType, schema: "order", tableName: 'a"b' })).toBe('"order"."a""b"');
     expect(databaseType).toBe("trino");
@@ -978,15 +988,33 @@ describe("自定义Kyuubi JDBC的Trino引擎", () => {
     expect(connectionQueryExecutionSchema(connection, "iceberg", "sales", true)).toBe("sales");
   });
 
-  it("保留未指定引擎和后续覆盖为Spark的反引号路径", () => {
-    const connection = config;
-    expect(inferJdbcDialect(connection)).toBe("mysql");
-    expect(inferJdbcDialect({ ...connection, connection_string: config.connection_string + "?kyuubi.engine.type=TRINO", url_params: "kyuubi.engine.type=SPARK" })).toBe("mysql");
-    expect(inferJdbcDialect({ ...connection, url_params: "other=foo%3Bkyuubi.engine.type%3DTRINO" })).toBe("mysql");
-    expect(inferJdbcDialect({ db_type: "jdbc", connection_string: "jdbc:mysql://example.test/db", url_params: "kyuubi.engine.type=TRINO" })).toBe("mysql");
+  it.each([
+    ["", ""],
+    ["?x=1", "kyuubi.engine.type=TRINO"],
+    ["?x=1&kyuubi.engine.type=TRINO", ""],
+    ["?user=;kyuubi.engine.type=TRINO", ""],
+    ["?kyuubi.engine.type=TRINO", "kyuubi.engine.type=SPARK_SQL"],
+    [";hivevar:kyuubi.engine.type=%54RINO", ""],
+    [";kyuubi.engine.type=TRINO", ""],
+    ["?kyuubi.engine.type=TRINO;kyuubi.engine.type=SPARK_SQL", ""],
+    ["?kyuubi.engine.type=SPARK_SQL#kyuubi.engine.type=TRINO", ""],
+    ["#kyuubi.engine.type=SPARK_SQL", "kyuubi.engine.type=TRINO"],
+    ["?KYUUBI.ENGINE.TYPE=TRINO", ""],
+    ["?x=%ZZ;kyuubi.engine.type=TRINO", ""],
+    ["#kyuubi.engine.type=TRINO", "#kyuubi.engine.type=TRINO"],
+  ])("驱动未明确提交Trino时保留反引号路径（%s，%s）", (suffix, url_params) => {
+    const connection = { ...config, connection_string: config.connection_string + suffix, url_params };
+    const databaseType = effectiveDatabaseTypeForConnection(connection);
+    expect(databaseType).toBe("mysql");
+    expect(qualifiedTableName({ databaseType, tableName: "order" })).toBe("`order`");
+    expect(connectionDatabaseMetadataSchema(connection, "default")).toBe("default");
   });
 
-  it("连接参数和驱动类能在URL不可见时确认引擎", () => {
-    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_class: "org.apache.kyuubi.jdbc.KyuubiHiveDriver", url_params: "kyuubi.engine.type=TRINO" })).toBe("trino");
+  it("仅根据可见的HiveServer2地址判断最终参数", () => {
+    const url_params = "kyuubi.engine.type=TRINO";
+    expect(inferJdbcDialect({ ...config, connection_string: "jdbc:kyuubi://example.test/default", url_params })).toBe("trino");
+    expect(inferJdbcDialect({ db_type: "jdbc", connection_string: "jdbc:mysql://example.test/db", url_params })).toBe("mysql");
+    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_class: "org.apache.kyuubi.jdbc.KyuubiHiveDriver", url_params })).toBe("mysql");
+    expect(inferJdbcDialect({ ...config, connection_string: "__DBX_SAVED_CREDENTIAL__:sample", url_params })).toBe("mysql");
   });
 });

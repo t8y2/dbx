@@ -1033,7 +1033,7 @@ const hiveAuthMode = ref<HiveKerberosAuthMode>("none");
 const impalaAuth = computed(() => (form.value.db_type === "impala" ? impalaSessionAuth(form.value.url_params) : undefined));
 const impalaLdapSelected = computed(() => hiveAuthMode.value === "none" && !!impalaAuth.value?.ldap);
 function selectHivePasswordMode(ldap: boolean) {
-  if (impalaAuth.value && (ldap || impalaAuth.value.ldap)) {
+  if (impalaAuth.value && (ldap || impalaAuth.value.ldap || hiveAuthMode.value === "kerberos")) {
     applyConnectionParameters(setImpalaLdap(form.value.url_params, ldap));
   }
   hiveAuthMode.value = "none";

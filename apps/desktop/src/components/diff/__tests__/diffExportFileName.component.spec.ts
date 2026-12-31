@@ -229,9 +229,10 @@ async function openDeployConfirmation(dbType: "clickhouse" | "mysql" = "clickhou
       targetDbType: dbType,
       options: { ...DEFAULT_MYSQL_OPTIONS, functions: false },
     },
-    result: { diffs: ["orders", "products"].map((name) => ({ type: "added", objectType: "table", name })), syncSql: "" },
+    result: { diffs: ["orders", "products", "items"].map((name) => ({ type: "added", objectType: "table", name })), syncSql: "" },
   });
-  const sql = "CREATE TABLE orders (id UInt32) ENGINE=Memory;\nCREATE TABLE products (id UInt32) ENGINE=Memory;";
+  const definition = dbType === "clickhouse" ? "(id UInt32) ENGINE=Memory" : "(id INT)";
+  const sql = ["orders", "products", "items"].map((name) => `CREATE TABLE ${name} ${definition};`).join("\n");
   executeQuery.mockResolvedValue({ rows: [["24.3.2.23"]] });
   generateSchemaSyncPlan.mockResolvedValue({ syncSql: sql });
   props.open = true;
@@ -262,9 +263,51 @@ it("requires explicit approval before deploying native ClickHouse statements out
   checkbox!.click();
   await nextTick();
   expect(confirm.disabled).toBe(false);
-  executeMulti.mockResolvedValue([{ statement_index: 0 }, { statement_index: 1 }]);
+  executeMulti.mockResolvedValue([{ statement_index: 0 }, { statement_index: 1 }, { statement_index: 2 }]);
   confirm.click();
   await vi.waitFor(() => expect(executeMulti).toHaveBeenCalledWith("target", "dest", sql, undefined, undefined, { continueOnError: false, maxRows: 1 }));
   expect(executeMulti).toHaveBeenCalledTimes(1);
   expect(executeScriptWith2pc).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("only reports continued execution when ClickHouse continue-on-error is selected (%s)", async (allowContinue) => {
+  const { confirm } = await openDeployConfirmation();
+  const dialog = confirm.closest('[role="dialog"]')!;
+  const consent = dialog.querySelector<HTMLInputElement>("input[data-clickhouse-autocommit]")!;
+  const resume = dialog.querySelector<HTMLInputElement>("input[type=checkbox]:not([data-clickhouse-autocommit])")!;
+  if (allowContinue) resume.click();
+  await nextTick();
+  expect(confirm.disabled).toBe(true);
+  consent.click();
+  await nextTick();
+  executeMulti.mockResolvedValue([{ statement_index: 0 }, { statement_index: 1, execution_error: true }, ...(allowContinue ? [{ statement_index: 2 }] : [])]);
+
+  confirm.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Statement failed"));
+  expect(executeMulti).toHaveBeenCalledTimes(1);
+  expect(executeMulti.mock.calls[0]?.[5].continueOnError).toBe(allowContinue);
+  expect(executeScriptWith2pc).not.toHaveBeenCalled();
+  expect(document.body.textContent?.includes(en.diff.deployCompletedWithErrorsTitle)).toBe(allowContinue);
+  if (!allowContinue) expect(document.body.textContent).toContain("#2: Statement failed");
+});
+
+it("rejects an approved ClickHouse deploy after its destination changes", async () => {
+  const { confirm, connections } = await openDeployConfirmation();
+  confirm.closest('[role="dialog"]')!.querySelector<HTMLInputElement>("input[data-clickhouse-autocommit]")!.click();
+  connections.connections[0]!.host = "other.invalid";
+  await nextTick();
+  confirm.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain(en.processList.oracleConnectionChanged));
+  expect(executeMulti).not.toHaveBeenCalled();
+  expect(executeScriptWith2pc).not.toHaveBeenCalled();
+});
+
+it("retains the normal deploy channel for other engines", async () => {
+  const { confirm } = await openDeployConfirmation("mysql");
+  expect(confirm.disabled).toBe(false);
+  expect(document.querySelector("input[data-clickhouse-autocommit]")).toBeNull();
+  executeScriptWith2pc.mockResolvedValue({ status: "committed" });
+  confirm.click();
+  await vi.waitFor(() => expect(executeScriptWith2pc).toHaveBeenCalledTimes(1));
+  expect(executeMulti).not.toHaveBeenCalled();
 });

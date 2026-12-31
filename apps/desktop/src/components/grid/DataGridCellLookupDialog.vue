@@ -9,7 +9,7 @@ import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { isBinaryCellColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { isGeometryColumnType } from "@/lib/dataGrid/cellDetailPresentation";
 import { isNumericColumnType } from "@/lib/dataGrid/dataGridColumnType";
-import { plainSelectionNumericValue } from "@/lib/dataGrid/gridSelection";
+import { isNumericLiteral } from "@/lib/dataGrid/dataGridColumnFilter";
 import { buildDataGridContextFilterCondition } from "@/lib/dataGrid/dataGridSql";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import type { ColumnInfo } from "@/types/database";
@@ -83,15 +83,15 @@ watch(table, async (name, _, onCleanup) => {
 });
 
 // MySQL 将非数字文本与数字列作比较时可能把文本隐式转换为 0，不能据此匹配记录。
-const numericValue = computed(() => props.value === null || typeof props.value === "boolean" || plainSelectionNumericValue(props.value) !== undefined);
+const numericValue = computed(() => typeof props.value !== "string" || isNumericLiteral(props.value.trim()));
 
 async function lookup() {
   const field = column.value;
-  if (!field || submitting.value) return;
+  if (!field || submitting.value || (isNumericColumnType(field.data_type) && !numericValue.value)) return;
   submitting.value = true;
   error.value = "";
   try {
-    const value = props.value === null || typeof props.value === "boolean" ? props.value : String(props.value);
+    const value = props.value === null || (typeof props.value === "boolean" && isNumericColumnType(field.data_type)) ? props.value : String(props.value);
     const condition = await buildDataGridContextFilterCondition({ databaseType: "mysql", identifierQuote: props.identifierQuote, columnName: field.name, columnInfo: field, mode: "equals", value });
     if (!condition) error.value = t("grid.filterSqlPreviewEmpty");
     else emit("lookup", table.value, field.name, condition);
@@ -114,7 +114,17 @@ async function lookup() {
         <div class="flex min-w-0 flex-col gap-2">
           <Input v-model="filter" :disabled="submitting" class="h-8 text-xs" :placeholder="t('sidebar.searchTablesInCurrentScope')" :aria-label="t('common.table')" />
           <div class="h-52 overflow-auto rounded-md border p-1">
-            <button v-for="name in tables" :key="name" type="button" data-lookup-table :aria-pressed="name === table" :disabled="submitting" class="block w-full truncate rounded px-2 py-1.5 text-left hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:text-primary" @click="table = name">
+            <button
+              v-for="name in tables"
+              :key="name"
+              type="button"
+              data-lookup-table
+              :title="name"
+              :aria-pressed="name === table"
+              :disabled="submitting"
+              class="block w-full truncate rounded px-2 py-1.5 text-left hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:text-primary"
+              @click="table = name"
+            >
               {{ name }}
             </button>
             <div v-if="loadingTables || !tables.length" class="p-2 text-muted-foreground">{{ t(loadingTables ? "common.loading" : "common.noResults") }}</div>
@@ -129,6 +139,7 @@ async function lookup() {
               :key="field.name"
               type="button"
               data-lookup-column
+              :title="field.name"
               :aria-pressed="column === field"
               :disabled="submitting || (isNumericColumnType(field.data_type) && !numericValue)"
               class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-muted disabled:opacity-50 aria-pressed:bg-primary/10 aria-pressed:text-primary"

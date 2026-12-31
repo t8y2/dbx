@@ -148,3 +148,23 @@ it("never opens an unfiltered table on missing or failed predicate generation", 
   expect(openTableTarget).not.toHaveBeenCalled();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("lookup failed");
 });
+
+it.each(["0x11", " ", "unknown"])("does not implicitly match numeric zero for %j", async (text) => {
+  const { item, columns } = await mountGrid(text);
+  columns.mockResolvedValueOnce([{ name: "id", data_type: "BIGINT", is_nullable: true, is_primary_key: false, column_default: null, extra: null }]);
+  item!.action!();
+  await click("[data-lookup-table]");
+  await click("[data-lookup-column]");
+  expect(document.querySelector<HTMLButtonElement>("[data-lookup-column]")!.disabled).toBe(true);
+  expect(document.querySelector<HTMLButtonElement>("[data-lookup-confirm]")!.disabled).toBe(true);
+});
+
+it("leaves lookup disabled on denied metadata access", async () => {
+  const { item, columns } = await mountGrid(1);
+  columns.mockRejectedValueOnce(new Error("Access denied"));
+  item!.action!();
+  await click("[data-lookup-table]");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Access denied"));
+  expect(document.querySelector<HTMLButtonElement>("[data-lookup-confirm]")!.disabled).toBe(true);
+  expect(openTableTarget).not.toHaveBeenCalled();
+});

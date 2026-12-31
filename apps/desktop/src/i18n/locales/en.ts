@@ -4543,6 +4543,7 @@ export default {
     columnSpatialIndexHint: "Spatial index: speeds up queries on geometric and geospatial data",
     tableInfoForeignKeys: "Foreign Keys",
     cellLookup: "Look up this value in another table",
+    cellLookupPreview: "Preview first {count} rows",
     foreignKeyNavigate: "Go to {table}",
     openUrl: "Open URL in browser",
     tableInfoConstraints: "Constraints",

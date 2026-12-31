@@ -258,7 +258,18 @@ import {
 } from "@/lib/dataGrid/dataGridDetail";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
-import { applyColumnFormatter, DataGridDateTimePatterns, displayTimeZoneOption, formatIoTDBTimestampEditorValue, iotdbTimestampFractionDigits, iotdbTimestampPrecision, parseIoTDBTimestampEditorValue, resolveColumnFormatter, type ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
+import {
+  applyColumnFormatter,
+  DataGridDateTimePatterns,
+  displayTimeZoneOption,
+  formatIoTDBTimestampEditorValue,
+  iotdbTimestampFractionDigits,
+  iotdbTimestampPrecision,
+  parseIoTDBTimestampEditorValue,
+  resolveColumnFormatter,
+  withNumberGrouping,
+  type ColumnFormatterConfig,
+} from "@/lib/dataGrid/columnFormatter";
 import { temporalCellEditorConfig, type TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
 import {
   BOOLEAN_CELL_EDITOR_VALUES,
@@ -3578,12 +3589,9 @@ function measureColumnHeaderMetadata(column: string, actualColIdx: number | unde
 }
 
 let columnFormatterForWidth: ((columnIndex: number) => ColumnFormatterConfig | undefined) | undefined;
-const groupedNumberDisplay: ColumnFormatterConfig = { kind: "number", useGrouping: true };
 
 function displayColumnFormatter(columnIndex: number, configured: ColumnFormatterConfig | undefined): ColumnFormatterConfig | undefined {
-  if (configured || !settingsStore.editorSettings.globalNumberGrouping) return configured;
-  const kind = allColumnTypeVisualKinds.value[columnIndex];
-  return kind === "integer" || kind === "numeric" ? groupedNumberDisplay : undefined;
+  return withNumberGrouping(configured, allColumnTypeVisualKinds.value[columnIndex], settingsStore.editorSettings.globalNumberGrouping);
 }
 const gridViewportWidth = ref(0);
 

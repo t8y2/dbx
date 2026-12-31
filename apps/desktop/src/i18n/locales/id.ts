@@ -3571,6 +3571,7 @@ export default withEnglishFallback({
     columnSpatialIndexHint: "Indeks spasial: mempercepat kueri pada data geometris dan geospasial",
     tableInfoForeignKeys: "Kunci Asing",
     cellLookup: "Cari nilai ini di tabel lain",
+    cellLookupPreview: "Pratinjau {count} baris pertama",
     foreignKeyNavigate: "Buka {table}",
     openUrl: "Buka URL di browser",
     tableInfoConstraints: "Constraint",

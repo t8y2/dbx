@@ -3852,6 +3852,7 @@ export default withEnglishFallback({
     columnSpatialIndexHint: "Indice spaziale: accelera le query su dati geometrici e geospaziali",
     tableInfoForeignKeys: "Chiavi Esterne",
     cellLookup: "Cerca questo valore in un’altra tabella",
+    cellLookupPreview: "Anteprima delle prime {count} righe",
     foreignKeyNavigate: "Vai a {table}",
     openUrl: "Apri URL nel browser",
     tableInfoConstraints: "Vincoli",

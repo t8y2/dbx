@@ -31,7 +31,7 @@ const generated = computed(() => {
 </script>
 
 <template>
-  <details class="ml-[25%] rounded border px-3 py-2">
+  <details class="rounded border px-3 py-2">
     <summary class="cursor-pointer text-xs font-medium">{{ t("connection.jdbcUrlBuilder") }}</summary>
     <div class="mt-3 grid grid-cols-3 gap-2 text-xs">
       <label class="grid min-w-0 gap-1">

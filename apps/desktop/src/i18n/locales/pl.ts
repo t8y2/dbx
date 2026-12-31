@@ -2116,6 +2116,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "Zainstaluj lub odinstaluj domyślne środowisko uruchomieniowe w ",
     phoenixDriverManagerHintSuffix: ". Ręcznie wybrane ścieżki zgodnych sterowników mają pierwszeństwo.",
     phoenixDocs: "Wyświetl dokumentację Phoenix",
+    jdbcUrlBuilder: "Utwórz adres URL JDBC",
     jdbcUrl: "Adres JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Klasa sterownika (opcjonalnie)",

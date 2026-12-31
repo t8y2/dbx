@@ -2193,6 +2193,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "既定のランタイムは",
     phoenixDriverManagerHintSuffix: "でインストールまたはアンインストールできます。手動で選択した互換性のあるドライバーパスが優先されます。",
     phoenixDocs: "Phoenix ドキュメントを表示",
+    jdbcUrlBuilder: "JDBC URL を生成",
     jdbcUrl: "JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "ドライバークラス（任意）",

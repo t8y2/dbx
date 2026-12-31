@@ -2245,6 +2245,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "Installez ou désinstallez le runtime par défaut dans ",
     phoenixDriverManagerHintSuffix: ". Les chemins de pilote compatibles sélectionnés manuellement sont prioritaires.",
     phoenixDocs: "Voir la documentation Phoenix",
+    jdbcUrlBuilder: "Générer une URL JDBC",
     jdbcUrl: "URL JDBC",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Classe du pilote (facultatif)",

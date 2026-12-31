@@ -2751,6 +2751,7 @@ export default {
     phoenixDriverManagerHintPrefix: "Install or uninstall the default runtime in ",
     phoenixDriverManagerHintSuffix: ". Manually selected compatible driver paths take precedence.",
     phoenixDocs: "View Phoenix docs",
+    jdbcUrlBuilder: "Build a JDBC URL",
     jdbcUrl: "JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Driver Class (optional)",

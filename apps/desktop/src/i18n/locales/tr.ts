@@ -1819,6 +1819,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "Varsayılan çalışma zamanını şuradan kurun veya kaldırın: ",
     phoenixDriverManagerHintSuffix: ". Elle seçilen uyumlu sürücü yolları önceliklidir.",
     phoenixDocs: "Phoenix belgelerini görüntüle",
+    jdbcUrlBuilder: "JDBC URL oluştur",
     jdbcUrl: "JDBC URL'si",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Sürücü Sınıfı (isteğe bağlı)",

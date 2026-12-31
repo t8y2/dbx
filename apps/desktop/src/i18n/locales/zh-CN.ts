@@ -2682,6 +2682,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "请在",
     phoenixDriverManagerHintSuffix: "中安装或卸载默认运行时；手动选择的兼容驱动路径优先。",
     phoenixDocs: "查看 Phoenix 文档",
+    jdbcUrlBuilder: "生成 JDBC URL",
     jdbcUrl: "JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "驱动类（可选）",

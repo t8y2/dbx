@@ -2357,6 +2357,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "Установите или удалите среду выполнения по умолчанию в ",
     phoenixDriverManagerHintSuffix: ". Вручную выбранные пути к совместимым драйверам имеют приоритет.",
     phoenixDocs: "Открыть документацию Phoenix",
+    jdbcUrlBuilder: "Создать JDBC URL",
     jdbcUrl: "JDBC URL",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "Класс драйвера (необязательно)",

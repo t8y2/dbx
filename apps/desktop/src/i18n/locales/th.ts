@@ -2502,6 +2502,7 @@ export default withEnglishFallback({
     phoenixDriverManagerHintPrefix: "ติดตั้งหรือถอนการติดตั้ง Runtime เริ่มต้นใน ",
     phoenixDriverManagerHintSuffix: " Path ของ Driver ที่เลือกเองและเข้ากันได้จะมีลำดับความสำคัญกว่า",
     phoenixDocs: "ดูเอกสาร Phoenix",
+    jdbcUrlBuilder: "สร้าง URL ของ JDBC",
     jdbcUrl: "URL JDBC",
     jdbcUrlPlaceholder: "jdbc:postgresql://localhost:5432/database",
     jdbcDriverClass: "คลาส Driver (ไม่บังคับ)",

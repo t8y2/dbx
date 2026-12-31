@@ -1,4 +1,5 @@
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
+import { CONNECTION_PROFILES } from "@/types/generated/connectionProfiles";
 import { h2JdbcUrlHasPasswordParam, h2JdbcUrlHasUserParam, parseH2JdbcUrl } from "@/lib/database/h2Connection";
 import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
@@ -545,6 +546,11 @@ export function connectionProfileForScheme(scheme: string, preferredProfile?: st
   }
   if (normalizedScheme === "oceanbase" && normalizedPreferredProfile === "oceanbase-oracle") {
     return OCEANBASE_ORACLE_PROFILE;
+  }
+  // StarRocks 复用 MySQL 协议，保留用户选定的 FE 端口和 Catalog 方言。
+  if (normalizedScheme === "mysql" && normalizedPreferredProfile === "starrocks") {
+    const { type, label, port } = CONNECTION_PROFILES.starrocks;
+    return { type, profile: normalizedPreferredProfile, label, defaultPort: port };
   }
   if (normalizedPreferredProfile === "polardb" || normalizedPreferredProfile === "polardb-postgres") {
     if (normalizedScheme === "mysql") return SCHEME_PROFILES.polardb;

@@ -194,7 +194,7 @@ function isXlsxBigintColumn(dataType?: string): boolean {
   return !normalized.includes("[") && /^(?:bigint|ubigint|bigserial|int8|int64|uint64)(?:[ (]|$)/.test(normalized);
 }
 
-function worksheetXml(segment: XlsxWorksheetSegment): string {
+function* worksheetXml(segment: XlsxWorksheetSegment): Generator<string> {
   const data = segment.worksheet;
   const columns = data.columns;
   const rows = data.rows;
@@ -209,7 +209,16 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
   const headerXml = `<row r="1">${columns.map((column, index) => cellXml(hasCommentRow ? column : data.columnComments?.[index] || column, 0, index, 1)).join("")}</row>${
     hasCommentRow ? `<row r="2">${columns.map((_, index) => cellXml(data.columnComments?.[index] ?? null, 1, index, 1)).join("")}</row>` : ""
   }`;
-  const bodyXml = Array.from({ length: segment.rowEnd - segment.rowStart }, (_, rowIndex) => {
+  yield `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="${range}"/>
+  <sheetViews><sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+  <sheetFormatPr defaultRowHeight="15"/>
+  <cols>${colsXml}</cols>
+  <sheetData>${headerXml}`;
+  // 按整行分块编码，避免整张表的 XML 超出引擎的单字符串上限。
+  let chunk = "";
+  for (let rowIndex = 0; rowIndex < segment.rowEnd - segment.rowStart; rowIndex += 1) {
     const row = rows[segment.rowStart + rowIndex]!;
     const excelRowIndex = rowIndex + headerRows + 1;
     const cells = columns
@@ -223,18 +232,16 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
         return cellXml(value, excelRowIndex - 1, colIndex, style, columnType, colName);
       })
       .join("");
-    return `<row r="${excelRowIndex}">${cells}</row>`;
-  }).join("");
-
+    chunk += `<row r="${excelRowIndex}">${cells}</row>`;
+    if (chunk.length >= 256 * 1024) {
+      yield chunk;
+      chunk = "";
+    }
+  }
+  if (chunk) yield chunk;
   const autoFilterXml = data.autoFilter === false ? "" : `\n  <autoFilter ref="${range}"/>`;
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="${range}"/>
-  <sheetViews><sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
-  <sheetFormatPr defaultRowHeight="15"/>
-  <cols>${colsXml}</cols>
-  <sheetData>${headerXml}${bodyXml}</sheetData>${autoFilterXml}
+  yield `</sheetData>${autoFilterXml}
 </worksheet>`;
 }
 

@@ -77,13 +77,27 @@ func (s *sidebar) pickWith(keys gfx.Modifiers, n *treeNode) bool {
 	return true
 }
 
+// pickable are the connections that the box of a row chooses: none for an empty group.
+func (s *sidebar) pickable(n *treeNode) []string {
+	switch n.kind {
+	case connectionGroupNode:
+		return s.groups.layout.connections(n.group)
+	case connectionNode:
+		return []string{n.at.ConnectionID}
+	}
+	return nil
+}
+
 // declarePick is the box at the end of a row that chooses its connection, or all of its
 // group. It shows on the row the pointer is on, and on all once one is chosen.
 func (s *sidebar) declarePick(n *treeNode) {
-	ids := []string{n.at.ConnectionID}
+	ids := s.pickable(n)
+	if len(ids) == 0 {
+		return
+	}
 	name, all := "Select connection", "Deselect connection"
 	if n.kind == connectionGroupNode {
-		ids, name, all = s.groups.layout.connections(n.group), "Select group", "Deselect group"
+		name, all = "Select group", "Deselect group"
 	}
 	count := 0
 	for _, id := range ids {
@@ -116,7 +130,7 @@ func (s *sidebar) declarePick(n *treeNode) {
 
 // paintPick shows the box of a row that the pointer is on, before any is chosen.
 func (s *sidebar) paintPick(canvas *gfx.Canvas, row gfx.Rect, n *treeNode) {
-	if len(s.picks.ids) == 0 && n.entryID() != "" {
+	if len(s.picks.ids) == 0 && len(s.pickable(n)) > 0 {
 		canvas.DrawIcon(lucide.Square, gfx.Rect{X: row.X + row.Width - 22, Y: row.Y + (row.Height-12)/2, Width: 12, Height: 12}, mutedInk.WithAlpha(0.55))
 	}
 }

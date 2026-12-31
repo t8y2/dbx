@@ -23,6 +23,8 @@ func TestRandomPressesOnANewClient(t *testing.T) {
 	}
 	before := []bool{onMac, ownTitlebar}
 	defer func() { onMac, ownTitlebar = before[0], before[1] }()
+	defer applyTheme(false)
+	defer func(p preferences) { prefs = p }(prefs)
 	seeds := make([]uint64, 120)
 	for i := range seeds {
 		seeds[i] = uint64(i)

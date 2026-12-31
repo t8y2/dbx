@@ -101,8 +101,10 @@ fn command_error(error: String) -> CliError {
     // Both driver details and Web error envelopes can contain keys, arguments or credentials.
     // Only use known error tags to select a fixed message; never echo the source text.
     let web = error
-        .strip_prefix("API request /api/redis/execute-command failed: 500 Internal Server Error ")
-        .and_then(|body| serde_json::from_str::<Value>(body).ok());
+        .strip_prefix("API request ")
+        .and_then(|error| error.split_once(" failed: 500 Internal Server Error "))
+        .filter(|(path, _)| matches!(*path, "/api/connection/connect" | "/api/redis/execute-command"))
+        .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok());
     let message = web.as_ref().and_then(|body| body.get("detail")).and_then(Value::as_str).unwrap_or(&error);
     let cause = message.strip_prefix("Redis connection failed: ").unwrap_or(message);
     let tag = cause.split_once(':').map_or(cause, |(tag, _)| tag);
@@ -370,6 +372,28 @@ mod tests {
                 assert!(result.message.contains(expected));
                 assert!(!result.message.contains("private-value"));
             }
+        }
+    }
+
+    #[test]
+    fn backend_diagnostics_cover_the_initial_web_redis_connection() {
+        use dbx_core::backend_error::BackendError;
+
+        for (detail, expected) in [
+            (
+                r#"Redis connection failed: "WRONGPASS": private-value"#,
+                "Redis authentication failed. Check the saved credentials.",
+            ),
+            (
+                "Redis connection failed: Connection refused at private-address",
+                "Redis connection failed. Check connectivity and credentials.",
+            ),
+        ] {
+            let envelope = serde_json::to_string(&BackendError::from_legacy_string(detail)).unwrap();
+            let error = format!("API request /api/connection/connect failed: 500 Internal Server Error {envelope}");
+            let result = command_error(error);
+            assert_eq!(result.code, "REDIS_COMMAND_ERROR");
+            assert_eq!(result.message, expected);
         }
     }
 

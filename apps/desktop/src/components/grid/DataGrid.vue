@@ -213,7 +213,7 @@ import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limi
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
 import { getApplicablePreviewActions, type PreviewAction } from "@/lib/dataGrid/resultPreviewRegistry";
 import "@/lib/dataGrid/geometryMapPreview";
-import { isHexGeometry, looksLikeWkt, parseWktGeometry } from "@/lib/dataGrid/geometryPreview";
+import { geometryColumnIndices, isHexGeometry, looksLikeWkt, parseWktGeometry } from "@/lib/dataGrid/geometryPreview";
 import {
   BINARY_CELL_DOWNLOAD_MODES,
   BINARY_COLUMN_FORMATS,
@@ -11169,6 +11169,7 @@ const {
   exportCurrentPageCsv,
   exportJson,
   exportCurrentPageJson,
+  exportCurrentPageSpatialJson,
   exportMarkdown,
   exportCurrentPageMarkdown,
   exportHtml,
@@ -11500,6 +11501,8 @@ const pageSizeMenuItems = computed(() =>
 
 const unrestrictedExportMenuItems = computed(() => {
   const hasFullResultExport = !!props.fullExportResult;
+  const spatialJsonItems =
+    resolvedDatabaseType.value === "sqlserver" && geometryColumnIndices(props.result.column_types, props.result.spatial_columns).some((index) => visibleColumnIndexes.value.includes(index)) ? [{ value: "page-spatial-json", label: `${t("grid.exportCurrentPageJson")} (GeoJSON + SRID)` }] : [];
   const canIncludeSql = props.context === "results" && !!(props.exportSql || props.sql)?.trim();
   const canTransferToDatabase = props.context === "results" && !!props.transferQueryResult;
   const allResultItems =
@@ -11629,6 +11632,7 @@ const unrestrictedExportMenuItems = computed(() => {
       { value: "xlsx", label: t("grid.exportXlsx") },
       ...(canIncludeSql ? [{ value: "xlsx-with-sql", label: t("grid.exportXlsxWithSql") }] : []),
       { value: "json", label: t("grid.exportJson") },
+      ...spatialJsonItems,
       { value: "markdown", label: t("grid.exportMarkdown") },
       { value: "html", label: t("grid.exportHtml") },
       { value: "sql", label: t("grid.exportSql") },
@@ -11653,6 +11657,7 @@ const unrestrictedExportMenuItems = computed(() => {
         ]
       : []),
     { value: "page-json", label: t("grid.exportCurrentPageJson") },
+    ...spatialJsonItems,
     { value: "page-markdown", label: t("grid.exportCurrentPageMarkdown") },
     { value: "page-html", label: t("grid.exportCurrentPageHtml") },
     { value: "page-sql", label: t("grid.exportCurrentPageSql") },
@@ -11709,6 +11714,7 @@ function selectExportMenuItem(value: string) {
     "page-xlsx": exportCurrentPageXlsx,
     "page-xlsx-with-sql": exportCurrentPageXlsxWithSql,
     "page-json": exportCurrentPageJson,
+    "page-spatial-json": exportCurrentPageSpatialJson,
     "page-markdown": () => exportDisplayedMarkdown(true),
     "page-html": exportCurrentPageHtml,
     "page-sql": exportCurrentPageSql,

@@ -337,7 +337,8 @@ const props = defineProps<
 
 const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [button: HTMLElement] }>();
 
-const { t } = useI18n();
+const i18n = useI18n();
+const { t } = i18n;
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const resultDockedRight = computed(() => props.resultFullscreen === false && settingsStore.editorSettings.queryResultsOnRight);
 const queryStore = useQueryStore();
@@ -823,9 +824,10 @@ const queryErrorHint = computed(() => {
   const tab = props.activeTab;
   const connection = connectionStore.getConfig(resultRunConnectionId(tab.activeResultRunId));
   if (effectiveDatabaseTypeForConnection(connection) !== "oracle") return undefined;
-  const message = tab.result?.error?.detail || activeQueryError.value;
-  const prefix = t("backendErrors.jdbc.legacyFailure");
-  const hint = oracleQueryErrorHint(message.startsWith(prefix) ? message.slice(prefix.length) : message);
+  // 保留的错误行可能使用执行时的语言。只移除已加载的后端摘要，避免把嵌套异常当成主错误。
+  const error = tab.result?.error;
+  const summaries = error?.detail ? [] : i18n.availableLocales.map((locale) => t(error?.messageKey ?? "backendErrors.jdbc.legacyFailure", error?.messageParams ?? {}, { locale }));
+  const hint = oracleQueryErrorHint(error?.detail || activeQueryError.value, summaries);
   return hint ? { title: hint.title, message: t(hint.messageKey) } : undefined;
 });
 

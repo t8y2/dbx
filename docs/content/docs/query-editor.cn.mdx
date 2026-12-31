@@ -180,6 +180,18 @@ PostgreSQL、MySQL 和 SQLite 还会从整个编辑器文档读取未执行的 D
 
 导航依赖 SQL 解析和当前元数据。动态 SQL、同名对象或缺少 Schema 的引用可能需要手动确认目标。
 
+### PostgreSQL 外部表能打开，查询却找不到
+
+先对照表页路径和 SQL 标签工具栏中的连接、数据库。对象树可以同时展开多个库。即使 SQL 写了 `ext.orders`，PostgreSQL 也只在当前数据库的 `ext` Schema 中查找。若标签选的是 `postgres`，而外部表导入到了 `reporting`，请先在查询标签选择 `reporting`，再用只读查询验证。
+
+在报错的标签单独执行以下语句。把 `ext.orders` 换成导入后使用的本地名称，区分大小写时保留双引号，例如 `'ext."RemoteOrders"'`。
+
+```sql
+SELECT current_database(), current_schema(), to_regclass('ext.orders') AS local_relation;
+```
+
+`local_relation` 为 `NULL` 时，核对所选数据库、Schema、大小写及重命名后的本地表名。能解析名称时，再按[常见问题](/cn/docs/faq)中的步骤区分本地对象和远端连接问题。
+
 ## 跨 SQL 标签页书签
 
 点击 **更多 → 书签**，或选择右侧 **SQL 文件** 旁的 **书签** 标签。面板按文件汇总主窗口内所有已打开 SQL 标签页的书签，包括分屏中的标签页。支持搜索文件名、路径、SQL 内容和行号；点击结果会激活对应标签页并跳转到书签所在行，搜索框按 Enter 可跳转到第一条结果。

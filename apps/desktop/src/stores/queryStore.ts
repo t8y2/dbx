@@ -9604,7 +9604,15 @@ export const useQueryStore = defineStore("query", () => {
       let runOriginalMysqlQuery = false;
       if (tab.mode === "query" && conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && settingsStore.editorSettings.mysqlQueryAutoPagination === false && !options?.pagination && !options?.appendResult && !options?.querySort && !options?.resultSortedSql) {
         const assessment = classifySqlRisk(sqlToExecute, { dialect: effectiveDbType });
-        runOriginalMysqlQuery = assessment.risk === "read" && assessment.statements.length === 1 && assessment.statements[0]?.firstKeyword === "select";
+        if (assessment.risk === "read" && assessment.statements.length === 1) {
+          const first = assessment.statements[0]?.firstKeyword;
+          runOriginalMysqlQuery = first === "select";
+          if (first === "with") {
+            // 只看公共表表达式之外的主查询，保留 SELECT INTO 的原有执行路径。
+            const topLevel = tokenizeSqlSemantic(sqlToExecute, "mysql", { mysqlDashCommentRequiresWhitespace: true, mysqlBackslashEscape: true }).filter((token) => token.depth === 0 && token.kind === "word");
+            runOriginalMysqlQuery = topLevel.some((token) => token.normalized === "select") && !topLevel.some((token) => token.normalized === "into");
+          }
+        }
       }
 
       // An implicit T-SQL batch uses the regular query limit. A leading USE

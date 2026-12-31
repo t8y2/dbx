@@ -1637,6 +1637,11 @@ export default withEnglishFallback({
     damengDriverModeHint: "Используйте встроенный драйвер для DM8. Для DM6 или другой совместимой версии выберите её официальный JDBC JAR.",
     damengCustomDriverHint: "Выберите Dameng JDBC JAR из лицензированного источника. Пользовательский драйвер изолирован внутри агента Dameng и не требует универсального плагина JDBC.",
     damengCustomDriverRequired: "Выберите JAR-файл драйвера Dameng JDBC.",
+    goldendbBuiltinDriver: "Встроенный MySQL",
+    goldendbCustomDriver: "GoldenDB / Пользовательский JAR",
+    goldendbDriverModeHint: "Используйте встроенный драйвер MySQL для прямого подключения. Для официальных кластерных URL GoldenDB (например, jdbc:goldendb:masterslave://...) выберите официальный JDBC JAR GoldenDB.",
+    goldendbCustomDriverHint: "Выберите официальный GoldenDB JDBC JAR. Пользовательский драйвер изолирован внутри агента GoldenDB и сохраняет встроенные функции импорта/экспорта и метаданных.",
+    goldendbCustomDriverRequired: "Выберите JAR-файл драйвера GoldenDB JDBC.",
     gbase8cCustomDriverHint:
       "Агент GBase 8c уже включает драйвер JDBC от производителя, поэтому JAR указывать не нужно (класс драйвера com.gbase8c.Driver). Укажите JAR здесь, только чтобы загрузить более новую версию драйвера производителя; пользовательский драйвер загружается изолированно внутри агента.",
     sundbCustomDriverHint:

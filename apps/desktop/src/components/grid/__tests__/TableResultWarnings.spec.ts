@@ -12,12 +12,17 @@ it("shows only warnings from the latest table response, even without matching ro
   try {
     expect(host.querySelector("details")).toBeNull();
     messages.value = [
-      { severity: "Warning", code: "1292", message: "Truncated <b>DOUBLE</b>" },
+      { severity: "Warning", code: "1292", message: "Truncated <b>DOUBLE</b>", detail: "column <b>price</b>", hint: "Check input" },
       { severity: "INFO", message: "done" },
       { severity: "WARNING", message: "2 warnings" },
     ];
     await nextTick();
     expect(host.querySelector("summary")?.textContent).toBe("2");
+    expect(host.querySelector("summary")?.hasAttribute("role")).toBe(false);
+    expect(host.querySelector("summary [aria-live=polite]")?.textContent).toBe("2");
+    expect(host.querySelector("li")?.textContent).toContain("column <b>price</b>");
+    expect(host.querySelector("li")?.textContent).toContain("Check input");
+    expect(host.querySelector("li:last-child div")).toBeNull();
     expect(host.textContent).toContain("1292");
     expect(host.textContent).toContain("<b>DOUBLE</b>");
     expect(host.querySelector("b")).toBeNull();

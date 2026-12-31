@@ -13,7 +13,10 @@ default = ["sqlite-bundled"]
 sqlite-bundled = ["dbx-core/sqlite-bundled"]
 
 [dependencies]
+chrono = "0.4"
 dbx-core = { path = "../dbx-core", default-features = false }
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }

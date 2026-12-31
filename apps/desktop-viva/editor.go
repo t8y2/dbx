@@ -35,8 +35,7 @@ type sqlEditor struct {
 	outcome    outcome
 	target     targetBar
 	safety     safetyGate
-	path       string // the file the script is saved to
-	wrap       bool
+	path       string  // the file the script is saved to
 	lowerCase  bool    // write keywords in lower case
 	focus      bool    // the next paint gives the text the keyboard
 	cell       float32 // the width of a character
@@ -57,8 +56,13 @@ func (e *sqlEditor) doc() *textedit.Editor {
 func (e *sqlEditor) setText(sql string) {
 	e.document = textedit.NewEditor(sql)
 	e.document.SetSelection(textedit.Range{})
-	e.document.SetCode(textedit.CodeOptions{TabWidth: 2, AutoIndent: true, AutoClose: true, LineComment: "--"})
+	e.followPreferences()
 	e.view.Document = e.document
+}
+
+// followPreferences gives the document the settings that it keeps itself.
+func (e *sqlEditor) followPreferences() {
+	e.doc().SetCode(textedit.CodeOptions{TabWidth: 2, AutoIndent: true, AutoClose: prefs.AutoClose, LineComment: "--"})
 }
 
 func (e *sqlEditor) text() string { return e.doc().String() }
@@ -120,19 +124,20 @@ func (e *sqlEditor) present() {
 			return &e.input
 		}
 		*snapshot = components.CodeEditorSnapshot{
-			Style: &codeStyle, Gutter: &codeGutter, FontSize: 13, TabWidth: 4,
-			LineNumbers: true, MarkerGutter: true, FoldGutter: true, MatchBrackets: true, ShowCaret: true,
+			Style: &codeStyle, Gutter: &codeGutter, TabWidth: 4,
+			FoldGutter: true, MatchBrackets: true, ShowCaret: true,
 			HighlightLine: e.highlight.line,
 			ScrollbarID:   codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
 		}
 	}
+	snapshot.FontSize, snapshot.LineNumbers, snapshot.MarkerGutter = prefs.FontSize, prefs.LineNumbers, prefs.RunButtons
 	e.cell = ui.Canvas().MonoAdvance(snapshot.FontSize, snapshot.MonoFace)
 	e.input.EnterRouting = len(e.completion.items) > 0
-	snapshot.Wrap, snapshot.CaretColor = e.wrap, caretInk
+	snapshot.Wrap, snapshot.CaretColor = prefs.WordWrap, caretInk
 	snapshot.CurrentLine = true
 	snapshot.GutterMarkers = e.gutterMarkers(sql)
 	snapshot.Frames = nil
-	if selection := e.selection(); selection.Start == selection.End {
+	if selection := e.selection(); prefs.StatementFrame && selection.Start == selection.End {
 		if statement, ok := e.script.at(e.caret()); ok {
 			e.frames[0] = components.CodeEditorFrame{
 				Span: textedit.Span{Start: statement.Start, End: statement.Delimited}, Color: frameLine,
@@ -157,6 +162,9 @@ func (e *sqlEditor) present() {
 // gutterMarkers puts a run button on each line that a statement starts.
 func (e *sqlEditor) gutterMarkers(sql string) []components.CodeEditorGutterMarker {
 	e.markers = e.markers[:0]
+	if !prefs.RunButtons {
+		return nil
+	}
 	parts := e.view.Parts()
 	line, at := 0, 0
 	for i, statement := range e.script.statements {

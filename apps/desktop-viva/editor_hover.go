@@ -105,7 +105,7 @@ func (e *sqlEditor) wordAt(point gfx.Point) (textedit.Span, gfx.Rect, bool) {
 		}
 		if token.Start <= offset && offset < token.End && (token.kind == wordToken || token.kind == quotedToken) {
 			line, _ := e.view.Code.OffsetBounds(name)
-			line.Height = codeTextBottom
+			line.Height = prefs.codeTextBottom()
 			return textedit.Span{Start: token.Start, End: token.End}, line, true
 		}
 	}

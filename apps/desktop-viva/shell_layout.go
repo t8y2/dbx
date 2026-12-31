@@ -32,6 +32,11 @@ type layout struct {
 	TabSort       tabSort `json:"tabSort"`
 	TabMaxWidth   float32 `json:"tabMaxWidth"`
 	FullTabTitles bool    `json:"fullTabTitles"`
+
+	LibraryOpen  bool    `json:"libraryOpen"`
+	LibraryWidth float32 `json:"libraryWidth"`
+	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
+	LibraryFolders string `json:"libraryFolders"`
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.

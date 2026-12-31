@@ -111,7 +111,7 @@ func (e *sqlEditor) suggest(before editMark) {
 	if !list.active || list.start != context.start {
 		anchor := min(before.from, context.start)
 		bounds, _ := e.view.Code.OffsetBounds(anchor)
-		list.origin = gfx.Point{X: bounds.X + float32(textCells(e.text()[anchor:context.start]))*e.cell, Y: bounds.Y + codeTextBottom}
+		list.origin = gfx.Point{X: bounds.X + float32(textCells(e.text()[anchor:context.start]))*e.cell, Y: bounds.Y + prefs.codeTextBottom()}
 	}
 	list.active, list.start, list.prefix = true, context.start, context.prefix
 	list.selected, list.top = 0, 0
@@ -176,6 +176,9 @@ var placeholder = regexp.MustCompile(`\$\{([^}]*)\}`)
 func (e *sqlEditor) accept(item completion) {
 	start, end := e.completion.start, e.caret()
 	insert := item.apply
+	if !prefs.SpaceAfterCompletion {
+		insert = strings.TrimSuffix(insert, " ")
+	}
 	if strings.HasSuffix(insert, " ") && end < len(e.text()) && e.text()[end] == ' ' {
 		insert = insert[:len(insert)-1]
 	}
@@ -225,8 +228,8 @@ const (
 	completionLabelMin  = 62.6
 )
 
-// codeTextBottom is from the top of a row to the bottom of its text.
-const codeTextBottom = 17
+// popupCell is the width of a character of SQL at another size than the editor's.
+func (e *sqlEditor) popupCell(size float32) float32 { return e.cell * size / prefs.FontSize }
 
 // declareCompletion shows the list over the page.
 func (e *sqlEditor) declareCompletion() {
@@ -248,9 +251,9 @@ func (e *sqlEditor) declareCompletion() {
 		list.draw = e.drawCompletion
 		list.handlers = ui.Handlers{Pointer: e.completionPointer, Scroll: e.completionScroll}
 	}
-	width := float32(0)
+	width, cell, detailCell := float32(0), e.popupCell(prefs.popupFont()), e.popupCell(prefs.popupFont()-1)
 	for _, item := range list.items {
-		width = max(width, max(float32(textCells(item.label))*e.cell, completionLabelMin)+10+detailWidth(ui.Canvas(), item.detail, e.cell*12/13))
+		width = max(width, max(float32(textCells(item.label))*cell, completionLabelMin)+10+detailWidth(ui.Canvas(), item.detail, detailCell))
 	}
 	width += 15 + 7.6 + 2*10 + 2*4 + 2
 	if len(list.items) > completionRows {
@@ -258,7 +261,8 @@ func (e *sqlEditor) declareCompletion() {
 	}
 	width = max(280, min(width, 760))
 	height := float32(min(len(list.items), completionRows)*completionRowHeight + 10)
-	line := gfx.Rect{X: list.origin.X, Y: list.origin.Y - codeTextBottom, Height: codeTextBottom}
+	text := prefs.codeTextBottom()
+	line := gfx.Rect{X: list.origin.X, Y: list.origin.Y - text, Height: text}
 	bounds := gfx.Rect{Width: width, Height: height}
 	ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: bounds}).Below(line, 0, ui.Start).Children(func() {
 		ui.Control("Completions", &list.handlers).Fill().Draw(list.draw)

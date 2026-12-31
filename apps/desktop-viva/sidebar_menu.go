@@ -15,6 +15,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 	if n.kind == moreNode {
 		return
 	}
+	if n.kind == queriesNode || n.kind == queryNode {
+		s.declareQueryMenu(row, n)
+		return
+	}
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {
 		if s.selected != n {
 			s.selected = n
@@ -219,9 +223,11 @@ func (d *dangerDialog) execute(s *sidebar) {
 		var result any
 		err := s.contents.call("query.run", struct {
 			target
-			SQL string `json:"sql"`
-		}{dialog.node.at, dialog.sql}, &result)
+			SQL     string    `json:"sql"`
+			History recording `json:"history"`
+		}{dialog.node.at, dialog.sql, recording{dialog.node.label}}, &result)
 		return func() {
+			s.workspace.historyChanged()
 			d.running = false
 			if err != nil {
 				d.failure = err.Error()

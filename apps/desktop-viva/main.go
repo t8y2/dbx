@@ -115,6 +115,7 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 		return fmt.Errorf("load saved connections: %w", err)
 	}
 	w.connections = mergeConnections(saved, given)
+	w.loadPreferences()
 	mode, err := w.core.themeMode()
 	w.report(err)
 	w.look.system = app.SystemAppearance
@@ -124,5 +125,9 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 	w.report(err)
 	w.panes.restore(kept)
 	w.toaster.Position = ui.ToastBottomCenter
+	w.loadLibrary()
+	if kept.LibraryOpen {
+		w.openDock(libraryDock)
+	}
 	return nil
 }

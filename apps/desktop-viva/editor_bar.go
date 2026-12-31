@@ -84,18 +84,18 @@ func (e *sqlEditor) declareBar() {
 			e.recaseKeywords()
 		}
 		wrap := toolButton{icon: &EditorWrapText, label: "Word wrap", tip: "Word wrap", color: faded(mutedInk, 0.5), hover: muted}
-		if e.wrap {
+		if prefs.WordWrap {
 			wrap.color, wrap.background, wrap.hover = wrapInk, faded(skyTint, 0.1), faded(skyTint, 0.2)
 		}
 		if wrap.clicked() {
-			e.wrap = !e.wrap
+			e.tab.workspace.keepPreferences(func(p *preferences) { p.WordWrap = !p.WordWrap })
 			e.focus = true
 		}
-		save := "Save SQL file (Ctrl + S)"
+		save := "Save to SQL Library (Ctrl + S)"
 		if e.path != "" {
 			save = "Save to Original File (Ctrl + S)"
 		}
-		if (toolButton{icon: &EditorSave, label: "Save SQL file", tip: save, color: saveInk, disabled: empty}).clicked() {
+		if (toolButton{icon: &EditorSave, label: "Save SQL", tip: save, color: saveInk, disabled: empty}).clicked() {
 			e.save()
 		}
 		if (toolButton{icon: &EditorFolderOpen, label: "Open SQL file", tip: "Open SQL file", color: openInk}).clicked() {

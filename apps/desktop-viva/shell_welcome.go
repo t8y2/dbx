@@ -19,6 +19,7 @@ func (w *workspace) declareWelcome() {
 				w.declareQuickStart()
 				w.declareStartActions()
 			})
+			w.declareUsedQueries()
 			declareAgentHint()
 		})
 	})
@@ -101,6 +102,9 @@ func (w *workspace) declareStartActions() {
 			}
 			if len(w.connections) > 0 && startAction("New Query", lucide.FilePlus2) {
 				w.newQuery()
+			}
+			if startAction("History", lucide.History) {
+				ui.After(func() { w.openDock(historyDock) })
 			}
 			ui.Row().FillWidth().MarginTop(8).PadX(12).PadY(8).Gap(8).Radius(6).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 				ui.Icon(lucide.Search).Size(14, 14).Color(mutedInk).MarginTop(3)

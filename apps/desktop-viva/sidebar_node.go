@@ -21,7 +21,9 @@ const (
 	extensionNode
 	eventTriggersNode
 	eventTriggerNode
-	moreNode // loads the next page of a group
+	moreNode    // loads the next page of a group
+	queriesNode // the saved queries of a database
+	queryNode
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -49,6 +51,7 @@ type treeNode struct {
 	nullable bool      // of a column
 	standard bool      // the database the connection opens by default
 	offset   int       // where the page starts that a moreNode loads
+	savedID  string    // of a queryNode
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty
@@ -58,7 +61,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode:
 		return false
 	case objectNode:
 		return n.of.opensData() || n.of == typeObjectKind && n.object.HasMembers
@@ -78,6 +81,7 @@ type identity struct {
 	kind            nodeKind
 	of              objectKind
 	name, signature string
+	savedID         string
 }
 
 func (n *treeNode) identity() identity {
@@ -85,7 +89,7 @@ func (n *treeNode) identity() identity {
 	if n.kind == objectNode {
 		name = n.object.Name
 	}
-	return identity{n.kind, n.of, name, n.object.Signature}
+	return identity{n.kind, n.of, name, n.object.Signature, n.savedID}
 }
 
 // adopt gives the node the children a load returned. A child that was there before

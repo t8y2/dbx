@@ -18,8 +18,14 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Result bars, messages, cell details | `result_toolbar.go`, `result_status.go`, `result_messages.go`, `result_detail.go` | |
 | Result grid: headings, sorting, filters | `result_grid.go`, `result_header.go`, `result_view.go` | `grid.extract` in `query.rs` |
 | Drafts and values | `resultset.go`, `value.go`, `columntype.go` | |
+| Panels on the right | `library_dock.go` | |
+| History of what ran | `history_*.go` | `history.*` in `history.rs` |
+| SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
+| Settings | `settings_*.go` | `settings.*` in `settings.rs` |
 | Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |
 
+- `query.run` stores what it ran in the history when it is called with `history`, and `grid.save` always does. `history.rs` masks passwords and the credentials of connection strings before anything is stored; dbx-core and the web client store SQL as it is.
+- `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
 - A result keeps the `target` it was read from. Reading, counting and saving use that one and not the tab's, which the user can change while the result is shown.

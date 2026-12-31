@@ -116,9 +116,6 @@ func enabled(button ui.Box, on bool) ui.Box {
 }
 
 // declareCloseQuestion asks about tabs that are closing with something to lose.
-//
-// As the web client it offers to save, but only the drafts of a result: typed SQL has no
-// library to go to yet.
 func (w *workspace) declareCloseQuestion() {
 	unsaved := w.unsavedClosing()
 	if len(unsaved) == 0 {
@@ -146,7 +143,7 @@ func (w *workspace) declareCloseQuestion() {
 				w.discardClosing(tab)
 			}
 		}
-		if tab.draftedRows() > 0 && !tab.sqlChanged() && textButton("Save", primaryButton, nil).Clicked() {
+		if textButton("Save", primaryButton, nil).Clicked() {
 			w.saveClosing(tab)
 		}
 	})

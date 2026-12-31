@@ -47,7 +47,9 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 			}
 		}
 	}
-	s.ask(n, "tree.open", n.request(), func(sql string) { s.openTab(n, n.label, sql, true) })
+	request := n.request()
+	request.Limit = prefs.TablePageSize
+	s.ask(n, "tree.open", request, func(sql string) { s.openTab(n, n.label, sql, true) })
 }
 
 func (s *sidebar) openSource(n *treeNode) {

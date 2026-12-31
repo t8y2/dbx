@@ -101,8 +101,13 @@ func (e *sqlEditor) selected() (string, int) {
 	return sql, selection.Start + strings.Index(selected, sql)
 }
 
-// runCurrent runs the selection, and otherwise the statement at the caret.
+// runCurrent runs the selection, and otherwise the statement at the caret or, when the
+// settings say so, the whole script.
 func (e *sqlEditor) runCurrent() {
+	if prefs.ExecuteMode == executeAll {
+		e.runAll()
+		return
+	}
 	sql, start := e.selected()
 	if sql == "" {
 		found, ok := e.statement()

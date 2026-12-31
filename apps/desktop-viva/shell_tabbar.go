@@ -105,6 +105,9 @@ func (w *workspace) declareTabs() {
 					act = do
 				}
 			}
+			if w.settings.open {
+				w.declareSettingsTab()
+			}
 		})
 	})
 	w.declareTabScrollbar(area.ScrollState())
@@ -117,7 +120,7 @@ func (w *workspace) declareTabs() {
 // declareTab shows one tab and returns what the user asked of it.
 func (w *workspace) declareTab(tab *queryTab, scroll *ui.ScrollState) (act func()) {
 	strip := &w.tabStrip
-	shown, color := tab == w.tab(), tabColor(w.connection(tab.at.ConnectionID), tab.at.ConnectionID)
+	shown, color := tab == w.tab() && !w.settings.front, tabColor(w.connection(tab.at.ConnectionID), tab.at.ConnectionID)
 	chosen := w.connection(tab.at.ConnectionID) != nil && w.connection(tab.at.ConnectionID).Color != ""
 	tab.hit = ui.ID()
 	pill := ui.Row().Height(tabBarHeight).Shrink(0).PadX(8.5).Gap(4).Items(ui.Center).

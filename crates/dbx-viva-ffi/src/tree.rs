@@ -99,6 +99,9 @@ pub(crate) struct ObjectRequest {
     table_type: Option<String>,
     #[serde(default)]
     signature: Option<String>,
+    /// How many rows `tree.open` reads.
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -287,7 +290,7 @@ impl Session {
     pub(crate) fn tree_open(&self, request: ObjectRequest) -> Result<String, String> {
         let config = self.connection(&request.target.connection_id)?;
         let options = TableDataSelectSqlOptions {
-            limit: Some(TABLE_LIMIT),
+            limit: Some(request.limit.unwrap_or(TABLE_LIMIT)),
             offset: Some(0),
             guard_unbounded_scan: true,
             ..select_options(&config, request)

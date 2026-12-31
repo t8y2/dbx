@@ -13,6 +13,7 @@ use dbx_core::query::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::history::SaveRecord;
 use crate::session::{Session, Target};
 
 /// What the web client says when it cannot tell which rows a save without a primary
@@ -54,7 +55,9 @@ impl Session {
                 return Err("This connection is read-only.".into());
             }
             let (target, confirmed) = (request.target.clone(), request.confirmed);
+            let changes = request.changes.clone();
             let prepared = prepare(&connection, request)?;
+            let record = SaveRecord::new(&target, &changes, &prepared);
             let statements = prepared.statements;
             if statements.is_empty() {
                 return Ok(SaveReply { statements, needs_confirmation: false, affected_rows: 0 });
@@ -71,13 +74,14 @@ impl Session {
             let (id, database, several) = (&target.connection_id, &target.database, statements.len() > 1);
             let bound = &prepared.bound_statements;
             let result = if !bound.is_empty() {
-                execute_blob_bound_statements(&state, id, database, &statements, bound, schema, several, None).await?
+                execute_blob_bound_statements(&state, id, database, &statements, bound, schema, several, None).await
             } else if several {
-                execute_statements_in_transaction(&state, id, database, &statements, schema, None).await?
+                execute_statements_in_transaction(&state, id, database, &statements, schema, None).await
             } else {
-                execute_statements_with_transaction_option(&state, id, database, &statements, schema, false, None)
-                    .await?
+                execute_statements_with_transaction_option(&state, id, database, &statements, schema, false, None).await
             };
+            record.finish(&state, result.as_ref().map(|result| result.affected_rows).map_err(Clone::clone)).await;
+            let result = result?;
             Ok(SaveReply { statements, needs_confirmation: false, affected_rows: result.affected_rows })
         })
     }

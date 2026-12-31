@@ -2,6 +2,8 @@
 
 mod connections;
 mod editor;
+mod history;
+mod library;
 mod methods;
 mod query;
 mod safety;

@@ -46,17 +46,23 @@ type databaseSort struct {
 
 // query runs sql and reads the first page of each of its results. The error of a
 // single statement is returned; one among several is kept with it.
-func (core *coreSession) query(at target, sql string, pageSize int) (queryPageReply, error) {
-	return core.readPage(at, sql, resultPage{Size: pageSize})
+// record is set for what the user wrote, which goes into the history.
+func (core *coreSession) query(at target, sql string, pageSize int, record *recording) (queryPageReply, error) {
+	return core.runQuery(at, sql, resultPage{Size: pageSize}, record)
 }
 
 func (core *coreSession) readPage(at target, sql string, page resultPage) (queryPageReply, error) {
+	return core.runQuery(at, sql, page, nil)
+}
+
+func (core *coreSession) runQuery(at target, sql string, page resultPage, record *recording) (queryPageReply, error) {
 	var reply queryPageReply
 	err := core.call("query.run", struct {
 		target
 		SQL string `json:"sql"`
 		resultPage
-	}{at, sql, page}, &reply)
+		History *recording `json:"history,omitempty"`
+	}{at, sql, page, record}, &reply)
 	if err != nil {
 		return reply, locateError(err)
 	}

@@ -19,12 +19,19 @@ func (w *workspace) declareShortcuts() {
 	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "t") {
 		w.reopenClosedTab()
 	}
+	if ui.Shortcut(ui.Primary, ",") {
+		w.openSettings()
+	}
 	tab := w.tab()
+	if w.settings.front {
+		if ui.Shortcut(ui.Primary, "w") {
+			w.closeSettings()
+		}
+	} else if tab != nil && ui.Shortcut(ui.Primary, "w") && !tab.clearResults() {
+		w.closeTabs([]*queryTab{tab})
+	}
 	if tab == nil {
 		return
-	}
-	if ui.Shortcut(ui.Primary, "w") && !tab.clearResults() {
-		w.closeTabs([]*queryTab{tab})
 	}
 	if ui.Shortcut(gfx.ModifierShift|gfx.ModifierAlt, "w") {
 		w.closeOtherTabs(tab)

@@ -34,9 +34,13 @@ func (w *workspace) declareToolbar() {
 		ui.Spacer()
 		labels := w.panes.layout.ToolbarLabels
 		ui.Row().Gap(2).Children(func() {
+			w.dockToggle("SQL Library", lucide.BookMarked, labels, libraryDock)
+			w.dockToggle("History", lucide.History, labels, historyDock)
 			icon := map[themeMode]gfx.Icon{lightMode: lucide.Sun, darkMode: lucide.Moon, systemMode: lucide.SunMoon}[w.look.mode]
 			if toolbarIcon("Theme", icon, labels).Tooltip("Theme").Clicked() {
-				w.setTheme(w.look.mode.next())
+				mode := w.look.mode.next()
+				w.setTheme(mode)
+				w.toaster.Show("Theme: "+mode.label(), "", ui.ToastDefault)
 			}
 			if toolbarIcon("GitHub", lucide.GitHub, labels).Tooltip("GitHub").Clicked() {
 				w.openURL("https://github.com/t8y2/dbx")
@@ -50,6 +54,13 @@ func (w *workspace) declareToolbar() {
 		toggle.Children(func() { ui.Icon(chevrons).Size(16, 16).Color(ink) })
 		if toggle.Clicked() {
 			w.keepLayout(func(l *layout) { l.ToolbarLabels = !labels })
+		}
+		settings := toolbarIcon("Settings", lucide.Settings, false).Tooltip("Settings (Ctrl + ,)")
+		if w.settings.front {
+			markOpen(settings)
+		}
+		if settings.Clicked() {
+			w.openSettings()
 		}
 	})
 }

@@ -54,7 +54,7 @@ type statementResult struct {
 }
 
 func (p *resultPane) init(tab *queryTab) {
-	p.tab, p.size = tab, pageSize
+	p.tab, p.size = tab, tab.pageSize()
 }
 
 // current is the result on screen, or nil.

@@ -7,9 +7,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-// pageSize is how many rows a query reads at first, the web client's default.
-const pageSize = 100
-
 // queryTab is an editor over the result of what it last ran.
 type queryTab struct {
 	workspace *workspace
@@ -18,6 +15,7 @@ type queryTab struct {
 	at        target
 	data      bool   // the rows of a table, not a query
 	saved     string // the SQL that is not a change: what the tab opened with
+	savedID   string // the saved query it shows, or ""
 	editor    sqlEditor
 	results   resultPane
 	busy      bool
@@ -58,7 +56,17 @@ func (tab *queryTab) draftedRows() int { return tab.results.pending() }
 func (tab *queryTab) saveDrafts(done func(saved bool)) { tab.results.saveAll(done) }
 
 // unsaved reports whether closing the tab loses something.
-func (tab *queryTab) unsaved() bool { return tab.sqlChanged() || tab.draftedRows() > 0 }
+func (tab *queryTab) unsaved() bool {
+	return prefs.ConfirmClose && tab.sqlChanged() || tab.draftedRows() > 0
+}
+
+// pageSize is how many rows the tab reads at first.
+func (tab *queryTab) pageSize() int {
+	if tab.data {
+		return prefs.TablePageSize
+	}
+	return prefs.PageSize
+}
 
 // clearResults takes the results away and reports whether there were any to take. It
 // leaves results with drafts alone.
@@ -91,12 +99,16 @@ func (tab *queryTab) execute(sql string) {
 		}
 	}
 	size := tab.results.size
+	var record *recording
+	if !tab.data {
+		record = &recording{}
+	}
 	w.background.run(func() func() {
-		reply, err := w.core.query(at, sql, size)
+		reply, err := w.core.query(at, sql, size, record)
 		if err == nil && w.resultFile != "" {
 			err = os.WriteFile(w.resultFile, reply.Query, 0o600)
 		}
-		return finish(func() {
+		shown := finish(func() {
 			if err != nil {
 				tab.busy = false
 				tab.results.fail(err)
@@ -117,5 +129,9 @@ func (tab *queryTab) execute(sql string) {
 				})
 			})
 		})
+		return func() {
+			w.historyChanged()
+			shown()
+		}
 	})
 }

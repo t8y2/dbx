@@ -116,6 +116,7 @@ func TestTreeLoadsWhatIsOpened(t *testing.T) {
        name (text)
      +Indexes
    +Views
+  +Queries
  +other
 `)
 	if columns.children[0].index != primaryIndex || columns.children[1].index != uniqueIndex {
@@ -248,7 +249,7 @@ func TestSearchLooksIntoSchemasInUse(t *testing.T) {
     +pilgrims
 `)
 	// What the search loaded does not open or count anything in the tree itself.
-	expect(t, tree.rows(tree.roots, &sidebarSearch{}, nil), "\n-Server\n -dbx\n  +journey\n +other\n")
+	expect(t, tree.rows(tree.roots, &sidebarSearch{}, nil), "\n-Server\n -dbx\n  +journey\n  +Queries\n +other\n")
 	folded[tree.roots[0].children[0]] = true
 	expect(t, tree.rows(tree.roots, search, folded), "\n-Server\n +dbx\n")
 	// A comment counts, and only what open branches show when that is asked for.

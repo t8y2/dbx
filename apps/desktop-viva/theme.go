@@ -150,7 +150,6 @@ func (core *coreSession) saveThemeMode(mode themeMode) error {
 // setTheme switches the theme after this paint and keeps the choice.
 func (w *workspace) setTheme(mode themeMode) {
 	ui.After(func() { w.look.use(mode) })
-	w.toaster.Show("Theme: "+mode.label(), "", ui.ToastDefault)
 	w.background.run(func() func() {
 		err := w.core.saveThemeMode(mode)
 		return func() { w.report(err) }

@@ -139,7 +139,9 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			nodes = append(nodes, &treeNode{kind: extensionsNode, label: "Extensions", at: n.at},
 				&treeNode{kind: eventTriggersNode, label: "Event Triggers", at: n.at})
 		}
-		return nodes, nil
+		return append(nodes, &treeNode{kind: queriesNode, label: "Queries", at: n.at}), nil
+	case queriesNode:
+		return t.fetchQueries(n)
 	case schemaNode:
 		return groupNodes(n.at, profile.Groups), nil
 	case groupNode:

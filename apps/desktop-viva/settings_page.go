@@ -1,0 +1,465 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+type settingsSection string
+
+const (
+	appearanceSettings settingsSection = "Appearance"
+	editorSettings     settingsSection = "Editor"
+	dataSettings       settingsSection = "Data"
+)
+
+// settingsDraft is what the page changes: nothing of it counts before Apply.
+type settingsDraft struct {
+	preferences
+	retention, mcpRetention int
+}
+
+// settingsPage is the settings in a tab of their own, as in the web client.
+type settingsPage struct {
+	stored  storedSettings
+	open    bool
+	front   bool // it is the tab on screen
+	section settingsSection
+	draft   settingsDraft
+
+	fontSize, lineHeight ui.SliderState
+	tableRows, queryRows string // as typed
+	asking               bool   // whether to drop the draft
+}
+
+func (p *settingsPage) current() settingsDraft {
+	return settingsDraft{prefs, p.stored.Retention, p.stored.MCPRetention}
+}
+
+func (p *settingsPage) changed() bool { return p.draft != p.current() }
+
+// edit starts the page's controls from draft.
+func (p *settingsPage) edit(draft settingsDraft) {
+	p.draft = draft
+	p.fontSize.Value, p.lineHeight.Value = draft.FontSize, draft.LineHeight
+	p.tableRows, p.queryRows = strconv.Itoa(draft.TablePageSize), strconv.Itoa(draft.PageSize)
+}
+
+// reset drafts the defaults of the section on screen.
+func (p *settingsPage) reset() {
+	draft, defaults := p.draft, defaultPreferences
+	switch p.section {
+	case editorSettings:
+		// The editor has all of the settings but those of the data.
+		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
+		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
+		defaults.IndexIndicators, defaults.StripedRows = draft.IndexIndicators, draft.StripedRows
+		draft.preferences = defaults
+	case dataSettings:
+		draft.TablePageSize, draft.PageSize = defaults.TablePageSize, defaults.PageSize
+		draft.ColumnComments, draft.ColumnTypes = defaults.ColumnComments, defaults.ColumnTypes
+		draft.IndexIndicators, draft.StripedRows = defaults.IndexIndicators, defaults.StripedRows
+		draft.retention, draft.mcpRetention = defaultRetention, defaultRetention
+	}
+	p.edit(draft)
+}
+
+// openSettings shows the page with what is stored now, which another client may have
+// changed.
+func (w *workspace) openSettings() {
+	p := &w.settings
+	if p.open {
+		p.front = true
+		return
+	}
+	p.open, p.front, p.asking = true, true, false
+	if p.section == "" {
+		p.section = appearanceSettings
+	}
+	p.edit(p.current())
+	w.background.run(func() func() {
+		stored, err := w.core.settings()
+		return func() {
+			if err != nil {
+				w.report(err)
+				return
+			}
+			untouched := !p.changed()
+			p.stored = stored
+			w.usePreferences(readPreferences(stored.Editor))
+			if untouched {
+				p.edit(p.current())
+			}
+		}
+	})
+}
+
+// closeSettings closes the page, or asks when there is something to lose.
+func (w *workspace) closeSettings() {
+	p := &w.settings
+	if p.changed() {
+		p.front, p.asking = true, true
+		return
+	}
+	p.open, p.front, p.asking = false, false, false
+}
+
+func (w *workspace) applySettings() {
+	p := &w.settings
+	draft := p.draft
+	draft.preferences = draft.preferences.normal()
+	patch := settingsPatch{Editor: draft.preferences.changed(prefs)}
+	if draft.retention != p.stored.Retention {
+		patch.Retention = &draft.retention
+	}
+	if draft.mcpRetention != p.stored.MCPRetention {
+		patch.MCPRetention = &draft.mcpRetention
+	}
+	p.stored.Retention, p.stored.MCPRetention = draft.retention, draft.mcpRetention
+	w.usePreferences(draft.preferences)
+	p.edit(draft)
+	w.background.run(func() func() {
+		err := w.core.updateSettings(patch)
+		return func() { w.report(err) }
+	})
+}
+
+// declareSettingsTab is the page's tab, after those of the queries.
+func (w *workspace) declareSettingsTab() {
+	p := &w.settings
+	ui.Key("settings")
+	id := ui.ID()
+	pill := ui.Row().Height(tabBarHeight).Shrink(0).PadX(8.5).Gap(4).Items(ui.Center).
+		HitWith(id, "Settings", gfx.HitOptions{Role: gfx.RoleTab, Selected: p.front})
+	pill.Draw(func(d *ui.DrawContext) { drawTab(d, p.front, false, tabLineActive) })
+	closing := false
+	pill.Children(func() {
+		ui.Icon(lucide.Settings).Size(14, 14).Color(settingsIconColor)
+		ui.Text("Settings").FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginBottom(2)
+		if !p.front {
+			ui.Slot().Size(16, 16).Shrink(0)
+		} else {
+			closing = closeButton("Close Tab", ink).Clicked()
+		}
+	})
+	event, pressed := ui.Canvas().PointerOn(id)
+	middle := pressed && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonMiddle
+	if closing || middle {
+		w.closeSettings()
+	} else if pill.Clicked() {
+		p.front = true
+	}
+}
+
+var (
+	settingsIconColor = gfx.RGB(0, 132, 209)
+	settingSlider     ui.SliderStyle
+)
+
+var _ = themed(func(shades) {
+	settingSlider = ui.SliderStyle{TrackHeight: 8, ThumbSize: 16, TrackColor: fieldLine, ActiveColor: primaryInk, ThumbColor: primaryInk, ThumbBorder: primaryInk}
+})
+
+func (w *workspace) declareSettings() {
+	p := &w.settings
+	ui.Key("settings page")
+	if ui.Shortcut(ui.Primary, "s") && p.changed() {
+		ui.After(w.applySettings)
+	}
+	ui.Column().Basis(0).Grow(1).FillWidth().PadSides(16, 17, 16, 16).Background(paper).Children(func() {
+		ui.Row().Height(16).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.Settings).Size(16, 16).Color(ink)
+			ui.Text("Settings").FontSize(16).Weight(gfx.WeightMedium).Color(ink)
+		})
+		ui.Row().Basis(0).Grow(1).FillWidth().MarginTop(16).Children(func() {
+			ui.Column().Width(159).Shrink(0).Gap(4).Children(func() {
+				for _, section := range []settingsSection{appearanceSettings, editorSettings, dataSettings} {
+					p.declareSection(section)
+				}
+			})
+			ui.Slot().Width(1).FillHeight().Shrink(0).Background(hairline)
+			ui.Key(string(p.section))
+			ui.Scroll().Basis(0).Grow(1).FillHeight().Children(func() {
+				ui.Column().FillWidth().PadSides(4, 23, 20, 20).Gap(16).Children(func() {
+					switch p.section {
+					case appearanceSettings:
+						w.declareAppearanceSettings()
+					case editorSettings:
+						p.declareEditorSettings()
+					case dataSettings:
+						p.declareDataSettings()
+					}
+				})
+			})
+		})
+		ui.Slot().FillWidth().Height(1).MarginTop(16).Shrink(0).Background(hairline.WithAlpha(hairline.Alpha * 0.6))
+		ui.Row().FillWidth().Height(32).MarginTop(12).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+			if p.section != appearanceSettings && textButton("Reset Defaults", outlineButton, nil).Clicked() {
+				p.reset()
+			}
+			ui.Spacer()
+			if textButton("Close", outlineButton, nil).Clicked() {
+				w.closeSettings()
+			}
+			if enabled(textButton("Apply", primaryButton, nil), p.changed()).Clicked() {
+				ui.After(w.applySettings)
+			}
+			if textButton("Apply and Close", primaryButton, nil).Clicked() {
+				ui.After(func() {
+					if p.changed() {
+						w.applySettings()
+					}
+					w.closeSettings()
+				})
+			}
+		})
+	})
+}
+
+func (p *settingsPage) declareSection(section settingsSection) {
+	tint, active := mutedInk, p.section == section
+	button := ui.ButtonBase(string(section)).Width(132).Height(36).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
+	if active {
+		tint = onPrimary
+		button.Background(primaryInk)
+	} else {
+		button.Hover(ui.Look{}.Background(muted))
+		if button.State().Hovered {
+			tint = ink
+		}
+	}
+	button.Children(func() { ui.Text(string(section)).FontSize(14).Color(tint) })
+	if button.Clicked() {
+		p.section = section
+	}
+}
+
+func settingLabel(label string) {
+	ui.Text(label).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink)
+}
+
+// settingCard is a setting: what it is called and does, and its control.
+func settingCard(label, about string, control func()) ui.Box {
+	return ui.Row().FillWidth().Basis(0).Grow(1).PadX(12).PadY(8).Gap(16).Items(ui.Center).Justify(ui.Between).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			settingLabel(label)
+			ui.Wrap(about).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+		})
+		control()
+	})
+}
+
+func switchCard(label, about string, on *bool) {
+	settingCard(label, about, func() { settingSwitch(label, on, 32, 18) })
+}
+
+func settingSwitch(label string, on *bool, width, height float32) {
+	ui.SwitchBase(on, label).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
+		r, track, thumb := d.Rect, fieldLine, paper
+		x := r.X + 1
+		if *on {
+			track, x = primaryInk, r.X+r.Width-r.Height+1
+		}
+		d.Canvas.Rounded(r, r.Height/2, track)
+		d.Canvas.Rounded(gfx.Rect{X: x, Y: r.Y + 1, Width: r.Height - 2, Height: r.Height - 2}, r.Height/2-1, thumb)
+	})
+}
+
+func settingRow(content func()) {
+	ui.Row().FillWidth().Shrink(0).Gap(16).Items(ui.Stretch).Children(content)
+}
+
+// declareAppearanceSettings has the theme, which changes at once as in the web client.
+func (w *workspace) declareAppearanceSettings() {
+	ui.Column().Gap(8).Children(func() {
+		settingLabel("Theme")
+		ui.Row().Gap(8).Children(func() {
+			for _, choice := range []struct {
+				mode  themeMode
+				label string
+				icon  gfx.Icon
+			}{{lightMode, "Light", lucide.Sun}, {darkMode, "Dark", lucide.Moon}, {systemMode, "Follow System", lucide.SunMoon}} {
+				button := ui.ButtonBase(choice.label).Height(32).PadX(12).Gap(6).Items(ui.Center).Radius(6).Border(1, hairline).
+					Background(paper).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+				if w.look.mode == choice.mode {
+					button.Background(primaryInk.WithAlpha(0.1)).Border(1, primaryInk.WithAlpha(0.4)).Ring(1, primaryInk.WithAlpha(0.3))
+				}
+				button.Children(func() {
+					ui.Icon(choice.icon).Size(14, 14).Color(ink)
+					ui.Text(choice.label).FontSize(13).Weight(gfx.WeightMedium).Color(ink)
+				})
+				if button.Clicked() && w.look.mode != choice.mode {
+					w.setTheme(choice.mode)
+				}
+			}
+		})
+	})
+}
+
+func (p *settingsPage) declareEditorSettings() {
+	d := &p.draft
+	if declareSetting("Font Size", fmt.Sprintf("%gpx", d.FontSize), &p.fontSize, minFontSize, maxFontSize, 1) {
+		d.FontSize = p.fontSize.Value
+	}
+	ui.Row().FillWidth().MarginTop(-8).Children(func() {
+		ui.Text(fmt.Sprintf("%dpx", minFontSize)).FontSize(12).Mono().Color(mutedInk)
+		ui.Spacer()
+		ui.Text(fmt.Sprintf("%dpx", maxFontSize)).FontSize(12).Mono().Color(mutedInk)
+	})
+	if declareSetting("Line Height", fmt.Sprintf("%.1f×", d.LineHeight), &p.lineHeight, minLineHeight, maxLineHeight, 0.1) {
+		d.LineHeight = float32(math.Round(float64(p.lineHeight.Value)*10) / 10)
+	}
+	ui.Row().FillWidth().Shrink(0).Gap(8).Children(func() {
+		smallSwitch("Show left-side run buttons", "Show per-statement run buttons in the SQL editor gutter. Keyboard shortcuts and context menu execution still work when disabled.", &d.RunButtons)
+		smallSwitch("Show line numbers", "Show line numbers in the SQL editor gutter", &d.LineNumbers)
+		smallSwitch("Show current statement frame", "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden.", &d.StatementFrame)
+	})
+	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
+	settingRow(func() {
+		settingCard("Execute mode", "Run SQL shortcut: Ctrl + ↵. Controls whether it executes all SQL or the statement at the cursor by default.", func() {
+			settingSelect("Execute mode", 192, &d.ExecuteMode, []string{executeAll, executeCurrent},
+				map[string]string{executeAll: "Execute all SQL", executeCurrent: "Execute statement at cursor"})
+		})
+	})
+	settingRow(func() {
+		switchCard("Auto-close brackets", "Automatically insert closing brackets and quotes when typing an opening one", &d.AutoClose)
+		switchCard("Insert a space after completion", "Append a space after accepting a keyword, table, or column completion when the next character allows it", &d.SpaceAfterCompletion)
+	})
+	settingRow(func() {
+		switchCard("Automatically add table aliases", "When selecting a table completion in FROM or JOIN, insert a generated alias such as order_items AS oi.", &d.AutoAlias)
+		switchCard("Word wrap", "Wrap long lines within the editor width", &d.WordWrap)
+	})
+	settingRow(func() {
+		about := "Use the connection, database, and schema stored with the SQL file."
+		if d.SavedTarget == currentTarget {
+			about = "Use the active tab’s connection, database, schema, and catalog when available; otherwise use the saved target."
+		}
+		settingCard("Default target for saved SQL", about, func() {
+			settingSelect("Default target for saved SQL", 144, &d.SavedTarget, []string{savedTarget, currentTarget},
+				map[string]string{savedTarget: "Saved target", currentTarget: "Current tab"})
+		})
+		switchCard("Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog.", &d.ConfirmClose)
+	})
+}
+
+// declareSetting is a number on a slider. It reports a change.
+func declareSetting(label, value string, state *ui.SliderState, least, most, step float32) (changed bool) {
+	ui.Column().FillWidth().Shrink(0).Gap(8).Children(func() {
+		ui.Row().FillWidth().Items(ui.Center).Children(func() {
+			settingLabel(label)
+			ui.Spacer()
+			ui.Text(value).FontSize(12).Mono().Color(mutedInk)
+		})
+		changed = ui.Slider(state).SliderStyle(&settingSlider).FillWidth().Label(label).Range(least, most).Step(step).Changed()
+	})
+	return changed
+}
+
+func smallSwitch(label, about string, on *bool) {
+	ui.Row().Basis(0).Grow(1).MinWidth(0).Height(30).PadX(8).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
+		ui.ButtonBase(about).Size(14, 14).Shrink(0).Radius(7).Tooltip(about).Children(func() {
+			ui.Icon(lucide.CircleQuestionMark).Size(12, 12).Color(mutedInk)
+		})
+		ui.Spacer()
+		settingSwitch(label, on, 24, 14)
+	})
+}
+
+func settingSelect[T comparable](label string, width float32, value *T, choices []T, names map[T]string) {
+	ui.Select(value, choices, func(choice T) string { return names[choice] }).Label(label).Width(width).Height(32).Shrink(0)
+}
+
+const defaultRetention = 1000
+
+// retentions are how many records of the history are kept, with 0 for all of them.
+var retentions = []int{200, 1000, 5000, 10000, 0}
+
+func declareRetention(label string, value *int) {
+	names := map[int]string{0: "Unlimited"}
+	choices := retentions
+	if !slices.Contains(choices, *value) {
+		choices = append(slices.Clone(choices), *value)
+	}
+	for _, count := range choices {
+		if count > 0 {
+			names[count] = strconv.Itoa(count)
+		}
+	}
+	settingSelect(label, 160, value, choices, names)
+}
+
+func (p *settingsPage) declareDataSettings() {
+	d := &p.draft
+	settingRow(func() {
+		settingCard("Query history retention", "Lowering the limit removes older records the next time query history is recorded. Increasing the limit or choosing Unlimited does not restore deleted records. The limit applies to all connections and execution sources.",
+			func() { declareRetention("Query history retention", &d.retention) })
+	})
+	settingRow(func() {
+		settingCard("MCP history retention", "Controls MCP call history independently from SQL history.",
+			func() { declareRetention("MCP history retention", &d.mcpRetention) })
+	})
+	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
+	ui.Text("Data grid display").FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(mutedInk)
+	settingRow(func() {
+		settingCard("Default rows per page when opening tables", "Rows loaded per page when opening a new table. Temporary changes do not update this default; only choosing “Set default” does.",
+			func() { declareRows("Default rows per page when opening tables", &p.tableRows, &d.TablePageSize) })
+	})
+	settingRow(func() {
+		settingCard("Default query rows per page", "Rows loaded per query result page. The maximum supported page size is 1,000,000.",
+			func() { declareRows("Default query rows per page", &p.queryRows, &d.PageSize) })
+	})
+	settingRow(func() {
+		switchCard("Show column comments under names", "Display table column comments directly below grid column names.", &d.ColumnComments)
+	})
+	settingRow(func() {
+		switchCard("Show column types under names", "Display each column's data type directly below grid column names.", &d.ColumnTypes)
+	})
+	settingRow(func() {
+		switchCard("Show index indicators beside column names", "Use icons to indicate each column's index type in the grid header: primary key (orange), unique index (red), regular index (green).", &d.IndexIndicators)
+	})
+	settingRow(func() {
+		switchCard("Zebra stripes", "When enabled, alternating rows in the data grid display different background colors.", &d.StripedRows)
+	})
+}
+
+// declareRows is the field of a page size. What is no number changes nothing.
+func declareRows(label string, typed *string, rows *int) {
+	ui.TextField(typed, label, "").Width(96).Height(28).FontSize(14).Shrink(0)
+	if size, err := strconv.Atoi(strings.TrimSpace(*typed)); err == nil {
+		*rows = min(max(size, minPageSize), maxPageSize)
+	}
+}
+
+// declareSettingsQuestion asks before a draft is dropped.
+func (w *workspace) declareSettingsQuestion() {
+	p := &w.settings
+	if !p.asking {
+		return
+	}
+	ui.Key("settings question")
+	ui.Part("keep")
+	keepID := ui.ID()
+	keep := false
+	dismissed, closed := dialog{title: "Unsaved changes", width: 420, focus: keepID}.declare(func() {
+		ui.Wrap("You have unsaved settings changes that will be lost if you close now. Discard these changes?").FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+	}, func() {
+		ui.Spacer()
+		keep = textButton("Keep editing", outlineButton, nil).Hit(keepID, "Keep editing").Clicked()
+		if textButton("Discard changes", dangerButton, nil).Clicked() {
+			p.edit(p.current())
+			w.closeSettings()
+		}
+	})
+	if keep || dismissed || closed {
+		p.asking = false
+	}
+}

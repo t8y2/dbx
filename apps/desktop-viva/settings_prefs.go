@@ -1,0 +1,224 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"reflect"
+
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/datagrid"
+)
+
+// preferences are the settings of the other DBX clients that this one follows, by their
+// names in settingsStore.ts. The storage has only those that were changed.
+type preferences struct {
+	FontSize       float32 `json:"fontSize"`
+	LineHeight     float32 `json:"sqlLineHeight"` // as a multiple of the font size
+	RunButtons     bool    `json:"showStatementRunButtons"`
+	LineNumbers    bool    `json:"showLineNumbers"`
+	StatementFrame bool    `json:"showCurrentStatementFrame"`
+	WordWrap       bool    `json:"wordWrap"`
+	AutoClose      bool    `json:"autoCloseBrackets"`
+
+	ExecuteMode string `json:"executeMode"`
+	// ExecuteVersion tells a choice of ExecuteMode from the default of an old DBX, which
+	// ran all of the SQL.
+	ExecuteVersion int `json:"executeModeDefaultVersion"`
+
+	AutoAlias            bool `json:"autoAliasTables"`
+	SpaceAfterCompletion bool `json:"insertSpaceAfterCompletion"`
+
+	SavedTarget  string `json:"savedSqlOpenTargetMode"`
+	ConfirmClose bool   `json:"confirmUnsavedSqlClose"`
+
+	TablePageSize   int  `json:"tableOpenPageSize"`
+	PageSize        int  `json:"pageSize"`
+	ColumnComments  bool `json:"showColumnCommentsInHeader"`
+	ColumnTypes     bool `json:"showColumnTypesInHeader"`
+	IndexIndicators bool `json:"showIndexIndicatorsInHeader"`
+	StripedRows     bool `json:"dataGridStripedRows"`
+}
+
+const (
+	executeCurrent = "current"
+	executeAll     = "all"
+
+	savedTarget   = "saved"
+	currentTarget = "current"
+
+	executeModeVersion = 1
+)
+
+var defaultPreferences = preferences{
+	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
+	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
+	SavedTarget: savedTarget, ConfirmClose: true, TablePageSize: 100, PageSize: 100,
+	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true,
+}
+
+// The least and most of the settings that are numbers.
+const (
+	minFontSize, maxFontSize     = 10, 24
+	minLineHeight, maxLineHeight = 1.2, 2.4
+)
+
+// prefs are the settings in use. They belong to the UI thread, as the theme's colors do.
+var prefs = defaultPreferences
+
+// normal brings settings that another version stored into range.
+func (p preferences) normal() preferences {
+	p.FontSize = min(max(p.FontSize, minFontSize), maxFontSize)
+	p.LineHeight = min(max(float32(math.Round(float64(p.LineHeight)*10)/10), minLineHeight), maxLineHeight)
+	if p.ExecuteMode != executeAll || p.ExecuteVersion < executeModeVersion {
+		p.ExecuteMode, p.ExecuteVersion = executeCurrent, executeModeVersion
+	}
+	if p.SavedTarget != currentTarget {
+		p.SavedTarget = savedTarget
+	}
+	p.TablePageSize = min(max(p.TablePageSize, minPageSize), maxPageSize)
+	p.PageSize = min(max(p.PageSize, minPageSize), maxPageSize)
+	return p
+}
+
+// use puts the settings to work. Do it between paints.
+func (p preferences) use() {
+	prefs = p.normal()
+	codeStyle.LineHeight = prefs.codeLine()
+	themeRevision++ // what is made for a paint of before is made again
+}
+
+// codeLine is the height of a line of SQL.
+func (p preferences) codeLine() float32 { return p.FontSize * p.LineHeight }
+
+// codeTextBottom is from the top of a line of SQL to the bottom of its text.
+func (p preferences) codeTextBottom() float32 { return p.codeLine()/2 + p.FontSize*0.508 }
+
+// popupFont is the size of the text in the list of completions.
+func (p preferences) popupFont() float32 { return min(max(p.FontSize, 12), 14) }
+
+// changed are the settings that differ from those of before, by their names.
+func (p preferences) changed(before preferences) map[string]any {
+	changed := map[string]any{}
+	now, then := reflect.ValueOf(p), reflect.ValueOf(before)
+	for i := range now.NumField() {
+		if value := now.Field(i).Interface(); value != then.Field(i).Interface() {
+			changed[now.Type().Field(i).Tag.Get("json")] = value
+		}
+	}
+	if _, ok := changed["executeMode"]; ok {
+		changed["executeModeDefaultVersion"] = executeModeVersion
+	}
+	return changed
+}
+
+// storedSettings are the settings in the core's storage.
+type storedSettings struct {
+	Editor       json.RawMessage `json:"editor"`
+	Retention    int             `json:"historyRetention"`
+	MCPRetention int             `json:"mcpHistoryRetention"`
+}
+
+func (core *coreSession) settings() (stored storedSettings, err error) {
+	return stored, core.call("settings.load", struct{}{}, &stored)
+}
+
+type settingsPatch struct {
+	Editor       map[string]any `json:"editor"`
+	Retention    *int           `json:"historyRetention,omitempty"`
+	MCPRetention *int           `json:"mcpHistoryRetention,omitempty"`
+}
+
+func (core *coreSession) updateSettings(patch settingsPatch) error {
+	return core.call("settings.update", patch, new(any))
+}
+
+// readPreferences are stored settings over the defaults. One that is not of its type
+// keeps its default.
+func readPreferences(stored json.RawMessage) preferences {
+	read := defaultPreferences
+	if err := json.Unmarshal(stored, &read); err == nil {
+		read.keepVersion(stored)
+		return read.normal()
+	}
+	read = defaultPreferences
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(stored, &fields)
+	for name, value := range fields {
+		one := read
+		if field, err := json.Marshal(map[string]json.RawMessage{name: value}); err == nil && json.Unmarshal(field, &one) == nil {
+			read = one
+		}
+	}
+	read.keepVersion(stored)
+	return read.normal()
+}
+
+// keepVersion takes back the default version from settings that have none.
+func (p *preferences) keepVersion(stored json.RawMessage) {
+	var version struct {
+		ExecuteVersion int `json:"executeModeDefaultVersion"`
+	}
+	_ = json.Unmarshal(stored, &version)
+	p.ExecuteVersion = version.ExecuteVersion
+}
+
+// loadPreferences takes up the stored settings, before the first paint.
+func (w *workspace) loadPreferences() {
+	stored, err := w.core.settings()
+	w.report(err)
+	w.settings.stored = stored
+	readPreferences(stored.Editor).use()
+}
+
+// usePreferences puts settings to work in the open tabs too. Do it between paints.
+func (w *workspace) usePreferences(p preferences) {
+	if p == prefs {
+		return
+	}
+	p.use()
+	for _, tab := range w.tabs {
+		tab.editor.followPreferences()
+	}
+}
+
+// keepPreferences changes settings after this paint and stores what changed.
+func (w *workspace) keepPreferences(change func(*preferences)) {
+	ui.After(func() {
+		p := prefs
+		change(&p)
+		changed := p.normal().changed(prefs)
+		if len(changed) == 0 {
+			return
+		}
+		w.usePreferences(p.normal())
+		w.background.run(func() func() {
+			err := w.core.updateSettings(settingsPatch{Editor: changed})
+			return func() { w.report(err) }
+		})
+	})
+}
+
+// keepPageSize makes size the default for tabs like this one.
+func (tab *queryTab) keepPageSize(size int) {
+	tab.workspace.keepPreferences(func(p *preferences) {
+		if tab.data {
+			p.TablePageSize = size
+		} else {
+			p.PageSize = size
+		}
+	})
+}
+
+// hideInHeader takes out of a column's heading what the settings do not show. Its hint
+// has all of it.
+func hideInHeader(column *datagrid.Column) {
+	if !prefs.ColumnTypes {
+		column.Subtitle = ""
+	}
+	if !prefs.ColumnComments {
+		column.Note = ""
+	}
+	if !prefs.IndexIndicators {
+		column.Icon = nil
+	}
+}

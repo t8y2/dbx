@@ -374,6 +374,8 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if area.Shortcut(0, "delete") {
 		if n.kind == connectionNode {
 			s.workspace.deleteConnection(n.at.ConnectionID)
+		} else if n.kind == queryNode {
+			s.workspace.library.panel.ask(s.workspace, n.savedID)
 		} else if n.droppable() {
 			ui.After(func() { s.alter(n, dropAction) })
 		}
@@ -403,6 +405,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 	case n.kind == moreNode:
 		s.contents.loadMore(n)
 		s.stale = true
+	case n.kind == queryNode:
+		s.openQuery(n)
 	case n.kind == objectNode && n.of.opensData():
 		s.openData(n, false)
 	case n.kind == objectNode && n.of.hasSource():

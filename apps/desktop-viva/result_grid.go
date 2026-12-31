@@ -141,12 +141,20 @@ func (view *resultGrid) declare() ui.Box {
 	set := &view.set
 	style := gridStyle
 	style.HeaderHeight = gridHeaderHeight
+	if !prefs.StripedRows {
+		style.Stripe = style.Background
+	}
+	notes := false
 	for i := range view.columns {
 		column := &view.columns[i]
-		if column.Note != "" {
-			style.HeaderHeight = 54.4
-		}
+		notes = notes || column.Note != ""
 		column.Buttons = view.headerButtons(i)
+	}
+	switch {
+	case notes && prefs.ColumnTypes:
+		style.HeaderHeight = 54.4
+	case !notes && !prefs.ColumnTypes:
+		style.HeaderHeight = 33
 	}
 	spec := datagrid.Spec{
 		Label: "Query results", Columns: view.columns, Rows: set.rows(), Style: style,
@@ -462,6 +470,7 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 			column.Icon, column.IconColor = &Hash, gfx.RGB(0, 201, 80)
 			column.Hint += "\nIndexes  Index"
 		}
+		hideInHeader(column)
 		if width, ok := view.widths[i]; ok {
 			column.Width = width
 		} else {

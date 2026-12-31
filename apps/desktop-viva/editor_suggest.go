@@ -141,7 +141,7 @@ func (s *suggester) tables(schema string) {
 		if schema == "" && object.Schema != "" && object.Schema != s.preferredSchema() {
 			apply = object.Schema + "." + apply
 		}
-		if c.aliases {
+		if c.aliases && prefs.AutoAlias {
 			if alias := tableAlias(s.dialect, object.Name, taken); alias != "" {
 				apply += " " + alias
 			}

@@ -64,7 +64,7 @@ var _ = themed(func(pick shades) {
 	caretInk = pick(ui.RGB(0, 0, 0), ui.RGB(82, 139, 255))
 	selection := ui.RGBA(148, 163, 184, 0.38)
 	codeStyle = components.CodeEditorStyle{
-		Flush: true, LineHeight: 20.8, NaturalPitch: true, TextInset: 2, ScrollPastEnd: true,
+		Flush: true, LineHeight: prefs.codeLine(), NaturalPitch: true, TextInset: 2, ScrollPastEnd: true,
 		Foreground: codeColors[plainInk], Background: codePaper,
 		CurrentLine: pick(ui.RGB(232, 232, 232), ui.RGB(56, 63, 75)), GutterBorder: selection, Selection: selection,
 		LineNumber: pick(ui.RGB(35, 120, 147), ui.RGB(125, 135, 153)), CurrentLineNumber: pick(ui.RGB(11, 33, 111), ui.RGB(125, 135, 153)),

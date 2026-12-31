@@ -82,6 +82,7 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 	p.load(func() func() {
 		reply, err := core.save(request)
 		return func() {
+			p.tab.workspace.historyChanged()
 			p.saving, set.saving = false, false
 			switch {
 			case err != nil:

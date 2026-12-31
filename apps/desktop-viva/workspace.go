@@ -46,6 +46,9 @@ type workspace struct {
 	panes    panes
 	tabStrip tabStrip
 	dialog   connectionDialog
+	dock     dock
+	library  sqlLibrary
+	settings settingsPage
 	toaster  ui.Toaster
 }
 
@@ -80,6 +83,7 @@ func (w *workspace) newTab(title string, at target, sql string) *queryTab {
 func (w *workspace) openQuery(title string, at target, sql string, run bool) *queryTab {
 	tab := w.newTab(title, at, sql)
 	tab.data = run
+	tab.results.init(tab) // tables have a page size of their own
 	w.insertTab(len(w.tabs), tab)
 	if run {
 		tab.execute(sql)
@@ -119,11 +123,14 @@ func (w *workspace) view() {
 				ui.Column().Width(w.panes.sidebar.Pos).Shrink(0).FillHeight().Children(func() { w.sidebar.declare(w) })
 				w.panes.declareSidebarSplitter()
 			}
-			ui.Column().Basis(0).Grow(1).FillHeight().Children(w.declareContent)
+			w.declareDock(w.declareContent)
 		})
 	})
 	w.declareConnectionDialog()
 	w.declareCloseQuestion()
+	w.library.saving.declare(w)
+	w.library.panel.question.declare(w)
+	w.declareSettingsQuestion()
 	ui.Toasts(&w.toaster)
 	w.keepSplitters()
 	w.trace.record(w)
@@ -133,6 +140,14 @@ func (w *workspace) view() {
 // its results once it has any.
 func (w *workspace) declareContent() {
 	tab := w.tab()
+	if w.settings.open && (w.settings.front || tab == nil) {
+		w.settings.front = true
+		w.declareTabBar()
+		if w.settings.front {
+			w.declareSettings()
+		}
+		return
+	}
 	if tab == nil {
 		w.declareWelcome()
 		return

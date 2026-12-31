@@ -190,6 +190,11 @@ func stepInk(enabled bool) gfx.Color {
 
 var pageSizes = []int{50, 100, 500, 1000}
 
+func sizeButton(label string, tint ui.Color) ui.Box {
+	return ui.ButtonBase(label).Basis(0).Grow(1).Height(28).Radius(6).Center().Focus(focusLook()).
+		Children(func() { ui.Text(label).FontSize(12).Color(tint) })
+}
+
 func (p *resultPane) declarePageSize(r *statementResult) {
 	pages := &p.pages
 	trigger := ui.ButtonBase("Rows per page").Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
@@ -217,18 +222,22 @@ func (p *resultPane) declarePageSize(r *statementResult) {
 		rule()
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
 			ui.Text("Custom rows").FontSize(12).Weight(gfx.WeightMedium)
-			ui.Text(fmt.Sprintf("Current: %d · Default: %d", r.page.Size, pageSize)).FontSize(11).Color(mutedInk)
+			ui.Text(fmt.Sprintf("Current: %d · Default: %d", r.page.Size, p.tab.pageSize())).FontSize(11).Color(mutedInk)
 			custom := func() {
 				if size, err := strconv.Atoi(strings.TrimSpace(pages.size.Text())); err == nil {
 					apply(size)
 				}
 			}
-			ui.Row().FillWidth().Gap(6).Children(func() {
-				if ui.TextField(&pages.size, "Custom rows", "").Basis(0).Grow(1).Height(28).FontSize(14).Submitted() {
+			if ui.TextField(&pages.size, "Custom rows", "").FillWidth().Height(28).FontSize(14).Submitted() {
+				custom()
+			}
+			ui.Row().FillWidth().Gap(6).MarginTop(4).Children(func() {
+				if sizeButton("For now", mutedInk).Border(1, hairline).Hover(ui.Look{}.Background(accent)).Clicked() {
 					custom()
 				}
-				if ui.Button("For now").Outline().Small().Height(28).Clicked() {
+				if sizeButton("Set default", onPrimary).Background(primaryInk).Clicked() {
 					custom()
+					p.tab.keepPageSize(p.size)
 				}
 			})
 		})

@@ -11,7 +11,7 @@ use crate::settings::Nothing;
 
 pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
     match method {
-        "query.run" => with(params, |request| session.query(request)),
+        "query.run" => with(params, |request| session.user_query(request)),
         "query.count" => with(params, |request| session.count(request)),
         "query.describe" => with(params, |request| session.describe(request)),
         "grid.extract" => with(params, query::extract),
@@ -30,6 +30,16 @@ pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<
         "connections.delete" => with(params, |request| session.delete_connection(request)),
         "connections.connect" => with(params, |request| session.connect(request)),
         "connections.test" => with(params, |request| session.test_connection(request)),
+        "history.search" => with(params, |request| session.search_history(request)),
+        "history.connections" => with(params, |_: Nothing| session.history_connections()),
+        "history.delete" => with(params, |request| session.delete_history(request)),
+        "history.clear" => with(params, |request| session.clear_history(request)),
+        "library.load" => with(params, |_: Nothing| session.library()),
+        "library.save" => with(params, |request| session.save_library(request)),
+        "library.deleteFile" => with(params, |request| session.delete_saved_file(request)),
+        "library.deleteFolder" => with(params, |request| session.delete_saved_folder(request)),
+        "settings.load" => with(params, |_: Nothing| session.preferences()),
+        "settings.update" => with(params, |patch| session.update_preferences(patch)),
         "appearance.load" => with(params, |_: Nothing| session.appearance()),
         "appearance.update" => with(params, |patch| session.update_appearance(patch)),
         "tree.profile" => with(params, |target| session.tree_profile(target)),

@@ -38,9 +38,9 @@ func (e *sqlEditor) drawCompletion(d *ui.DrawContext) {
 		canvas.DrawIcon(*look.icon, gfx.Rect{X: line.X + 10.5, Y: line.Y + 7, Width: 14, Height: 14}, tint)
 		x := line.X + 10 + 15 + 7.6
 		e.drawLabel(canvas, item.label, list.prefix, x, line.Y+6)
-		x += max(float32(textCells(item.label))*e.cell, completionLabelMin) + 10
+		x += max(float32(textCells(item.label))*e.popupCell(prefs.popupFont()), completionLabelMin) + 10
 		canvas.Clip(gfx.Rect{X: x, Y: line.Y, Width: line.X + line.Width - 10 - x, Height: line.Height})
-		drawDetail(canvas, item.detail, x, line.Y+7, e.cell*12/13)
+		drawDetail(canvas, item.detail, x, line.Y+7, e.popupCell(prefs.popupFont()-1))
 		canvas.Unclip()
 	}
 	canvas.Unclip()
@@ -49,6 +49,8 @@ func (e *sqlEditor) drawCompletion(d *ui.DrawContext) {
 // drawLabel paints the name of a completion with what matches the typed word in color.
 func (e *sqlEditor) drawLabel(canvas *gfx.Canvas, label, typed string, x, y float32) {
 	marks := matchedBytes(label, typed)
+	size := prefs.popupFont()
+	cell := e.popupCell(size)
 	for start := 0; start < len(label); {
 		end := start
 		for end < len(label) && marks[end] == marks[start] {
@@ -58,8 +60,8 @@ func (e *sqlEditor) drawLabel(canvas *gfx.Canvas, label, typed string, x, y floa
 		if marks[start] {
 			color, weight = popupMatch, gfx.WeightBold
 		}
-		width := float32(textCells(label[start:end])) * e.cell
-		monoText(canvas, label[start:end], gfx.Rect{X: x, Y: y, Width: width, Height: 15}, 13, weight, color, e.cell)
+		width := float32(textCells(label[start:end])) * cell
+		monoText(canvas, label[start:end], gfx.Rect{X: x, Y: y, Width: width, Height: 15}, size, weight, color, cell)
 		x += width
 		start = end
 	}
@@ -72,7 +74,7 @@ func drawDetail(canvas *gfx.Canvas, detail string, x, y, cell float32) {
 		width := detailWidth(canvas, part, cell)
 		bounds := gfx.Rect{X: x, Y: y, Width: width, Height: 15}
 		if part[0] < utf8.RuneSelf {
-			monoText(canvas, part, bounds, 12, 0.1, popupDetail, cell)
+			monoText(canvas, part, bounds, prefs.popupFont()-1, 0.1, popupDetail, cell)
 		} else {
 			canvas.Label(part, bounds, gfx.TextStyle{Size: 12, Color: popupDetail})
 		}

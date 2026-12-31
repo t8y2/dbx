@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,27 +14,34 @@ import (
 
 var sqlFiles = []app.FileFilter{{Name: "SQL", Pattern: "*.sql"}}
 
-// save writes the script to the file it came from, and asks for one at first.
+// save saves the script where it came from, and in the library at first.
 func (e *sqlEditor) save() {
+	e.tab.workspace.saveTab(e.tab, func(bool) { e.focus = true })
+}
+
+// saveFile writes the script to the file it came from, and asks for one at first,
+// proposing a name. It reports whether the script was saved.
+func (e *sqlEditor) saveFile(name string) bool {
 	e.focus = true
 	path := e.path
 	if path == "" {
 		var err error
-		path, err = app.SaveFile(app.SaveFileOptions{SuggestedName: strings.TrimSuffix(e.tab.fullTitle(), ".sql") + ".sql", DefaultExtension: "sql", Filters: sqlFiles})
+		path, err = app.SaveFile(app.SaveFileOptions{SuggestedName: withSQLSuffix(cmp.Or(strings.TrimSpace(name), e.tab.fullTitle())), DefaultExtension: "sql", Filters: sqlFiles})
 		if errors.Is(err, app.ErrCanceled) {
-			return
+			return false
 		}
 		if err != nil {
 			e.tab.workspace.toaster.Show("Failed to save file: "+err.Error(), "", ui.ToastError)
-			return
+			return false
 		}
 	}
 	if err := os.WriteFile(path, []byte(e.text()), 0o644); err != nil {
 		e.tab.workspace.toaster.Show("Failed to save file: "+err.Error(), "", ui.ToastError)
-		return
+		return false
 	}
 	e.path, e.tab.saved = path, e.text()
 	e.tab.workspace.toaster.Show("Saved", filepath.Base(path), ui.ToastSuccess)
+	return true
 }
 
 // open puts a file in the editor, in a tab of its own unless this one is empty.

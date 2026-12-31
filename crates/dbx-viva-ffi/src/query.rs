@@ -28,8 +28,8 @@ const QUERY_RESULT_MAX_ROWS: usize = 100_000;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QueryRequest {
     #[serde(flatten)]
-    target: Target,
-    sql: String,
+    pub(crate) target: Target,
+    pub(crate) sql: String,
     /// Rows on a page. Without it the statements run as written.
     #[serde(default)]
     page_size: Option<usize>,
@@ -63,7 +63,7 @@ pub(crate) struct StatementRequest {
 /// What each statement of a query did.
 #[derive(Serialize)]
 pub(crate) struct QueryRun {
-    statements: Vec<StatementRun>,
+    pub(crate) statements: Vec<StatementRun>,
 }
 
 #[derive(Serialize)]
@@ -75,8 +75,8 @@ pub(crate) struct StatementRun {
     /// Counts the rows of the whole result; missing when it has no pages.
     count_sql: Option<String>,
     /// Missing for a statement after one that failed.
-    query: Option<QueryResult>,
-    error: Option<String>,
+    pub(crate) query: Option<QueryResult>,
+    pub(crate) error: Option<String>,
 }
 
 /// What a result grid needs to know about the table a query reads.

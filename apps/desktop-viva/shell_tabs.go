@@ -24,6 +24,7 @@ const (
 // closedTab is what it takes to open a tab again.
 type closedTab struct {
 	name, sql, saved string
+	savedID          string
 	at               target
 	data             bool
 	index, number    int
@@ -145,6 +146,7 @@ func (w *workspace) activate(tab *queryTab) {
 	w.active = slices.Index(w.tabs, tab)
 	w.recent = append(slices.DeleteFunc(w.recent, func(other *queryTab) bool { return other == tab }), tab)
 	w.tabStrip.reveal = tab
+	w.settings.front = false
 }
 
 // insertTab opens tab at index and shows it.
@@ -162,7 +164,7 @@ func (w *workspace) removeTab(tab *queryTab) {
 	}
 	shown := w.tab()
 	tab.runs++ // a reply on its way is for nobody
-	w.closed = append(w.closed, closedTab{tab.title, tab.editor.text(), tab.saved, tab.at, tab.data, index, tab.number})
+	w.closed = append(w.closed, closedTab{tab.title, tab.editor.text(), tab.saved, tab.savedID, tab.at, tab.data, index, tab.number})
 	w.tabs = slices.Delete(w.tabs, index, index+1)
 	w.recent = slices.DeleteFunc(w.recent, func(other *queryTab) bool { return other == tab })
 	numberTabs(w.tabs)
@@ -215,17 +217,27 @@ func (w *workspace) discardClosing(tab *queryTab) {
 	w.continueClosing()
 }
 
-// saveClosing saves the drafts of tab and goes on closing. A save that fails, or that
+// saveClosing saves the SQL and the drafts of tab and goes on closing. A save that fails, or that
 // the user takes back, leaves the tabs open.
 func (w *workspace) saveClosing(tab *queryTab) {
 	closing := w.closing
 	w.closing = nil
 	w.activate(tab)
-	tab.saveDrafts(func(saved bool) {
-		if saved {
-			w.closeTabs(slices.DeleteFunc(closing, func(tab *queryTab) bool { return !slices.Contains(w.tabs, tab) }))
+	saveDrafts := func(saved bool) {
+		if !saved {
+			return
 		}
-	})
+		tab.saveDrafts(func(saved bool) {
+			if saved {
+				w.closeTabs(slices.DeleteFunc(closing, func(tab *queryTab) bool { return !slices.Contains(w.tabs, tab) }))
+			}
+		})
+	}
+	if tab.sqlChanged() {
+		w.saveTab(tab, saveDrafts)
+	} else {
+		saveDrafts(true)
+	}
 }
 
 func (w *workspace) closeOtherTabs(keep *queryTab) {
@@ -242,7 +254,8 @@ func (w *workspace) reopenClosedTab() {
 	last := w.closed[len(w.closed)-1]
 	w.closed = w.closed[:len(w.closed)-1]
 	tab := w.newTab(last.name, last.at, last.sql)
-	tab.saved, tab.data = last.saved, last.data
+	tab.saved, tab.savedID, tab.data = last.saved, last.savedID, last.data
+	tab.results.init(tab)
 	taken := slices.ContainsFunc(w.tabs, func(other *queryTab) bool {
 		return other.number == last.number && other.baseTitle() == tab.baseTitle()
 	})
@@ -261,6 +274,7 @@ func (w *workspace) duplicateTab(tab *queryTab) {
 	sql := tab.editor.text()
 	copied := w.newTab(tab.title, tab.at, sql)
 	copied.saved, copied.data = "", tab.data
+	copied.results.init(copied)
 	w.insertTab(slices.Index(w.tabs, tab)+1, copied)
 	if copied.data {
 		copied.saved = sql

@@ -2812,10 +2812,13 @@ dependencies = [
 name = "dbx-viva-ffi"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dbx-core",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

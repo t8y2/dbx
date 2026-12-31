@@ -233,6 +233,7 @@ import {
   isBinaryCellColumnType,
   isBinaryColumnFormat,
   isOpaqueAggregateStateColumnType,
+  isOracleBlobCell,
   mergeOpaqueReadonlyColumnIndexes,
   openBinaryCellFile,
   parseBinaryCellBytes,
@@ -14023,7 +14024,7 @@ function canImportDetailBinaryValue(detail: DataGridCellDetail | null): boolean 
 
 const canEncodeBlobText = computed(() => {
   const detail = activeCellDetail.value;
-  if (resolvedDatabaseType.value !== "oracle" || !detail || detail.isSourceTruncated || !canImportDetailBinaryValue(detail)) return false;
+  if (!detail?.isEditable || detail.isSourceTruncated || !isOracleBlobCell(resolvedDatabaseType.value, detail.type)) return false;
   // 可读文本在提交时已按 UTF-8 转换，只有原值为空或二进制时才需显式转换。
   return binaryCellUtf8Text(detail.value, detail.type, resolvedDatabaseType.value) === null;
 });

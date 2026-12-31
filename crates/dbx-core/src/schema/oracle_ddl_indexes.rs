@@ -603,7 +603,7 @@ pub(super) async fn index_metadata_query(
 ) -> Result<db::QueryResult, String> {
     let config = connection_config(state, connection_id).await.ok_or("connection not found")?;
     let timeout = agent_metadata_timeout(Some(&config));
-    let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
+    let pool_key = Box::pin(state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None)).await?;
     let response: oracle_type_management::QueryResponse = match clone_metadata_pool(state, &pool_key)
         .await
         .ok_or("Pool not found")?

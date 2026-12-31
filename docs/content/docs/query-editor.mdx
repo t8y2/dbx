@@ -150,6 +150,14 @@ The execution target picker marks executable statements and shows a preview when
 
 Use [SQL File Execution](/en/docs/sql-file) for large `.sql` files or tasks that need per-statement progress and file-level statistics.
 
+### Running the original MySQL query
+
+By default, DBX adds a page limit to queries it can paginate. For a `DISTINCT` or `GROUP BY` query without an explicit sort, DBX may also add a positional `ORDER BY` to keep pages in a more consistent order.
+
+To time the original query, turn off **Paginate MySQL queries automatically** in **Settings → Data** and apply the change. Run a single read-only `SELECT` in the native MySQL editor. Try `SELECT DISTINCT tenant_id FROM events;` and check the executed SQL in the results bar. DBX keeps any sorting or limits you wrote.
+
+DBX also skips adding hidden columns for editing, so some results may no longer be editable. The result row cap still applies, but individual requests can return more data. Start with a narrow query. Table data tabs, batch scripts, and explicit page or sort requests keep their existing behavior.
+
 ## Completion and Semantic Diagnostics
 
 Completion uses the active database dialect and metadata to suggest:

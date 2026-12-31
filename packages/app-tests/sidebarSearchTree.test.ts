@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
-import { test } from "vitest";
+import { test, vi } from "vitest";
+import { refreshSidebarDatabaseAliases, sidebarDatabaseAliasKey } from "../../apps/desktop/src/lib/sidebar/sidebarDatabaseAlias.ts";
 import { filterSidebarSearchRootsByConnectionState, filterSidebarTree, mergeSidebarRegexIndexScopes, nodeMatchesRegexScopeIdentity, resolveSidebarObjectSearchFilter, reuseLiveSidebarTreeNodes } from "../../apps/desktop/src/lib/sidebar/sidebarSearchTree.ts";
 import type { TreeNode, TreeNodeType } from "../../apps/desktop/src/types/database.ts";
 
@@ -1411,4 +1412,80 @@ test("preserves unexpanded database containers when filtering by table type with
     filtered[0]?.children?.[1]?.children?.map((child) => child.label),
     ["users"],
   );
+});
+
+test("global search keeps navigation available without treating a database name as a table match", () => {
+  const folder: TreeNode = {
+    id: "tables",
+    type: "group-tables",
+    label: "tree.tables",
+    children: [
+      { id: "orders", type: "table", label: "orders" },
+      { id: "users", type: "table", label: "users" },
+    ],
+  };
+  const database: TreeNode = { id: "db", type: "database", label: "orders", children: [folder] };
+  const group: TreeNode = { id: "group", type: "connection-group", label: "Other", children: [{ id: "offline", type: "connection", label: "Offline" }] };
+  const nodes: TreeNode[] = [{ id: "live", type: "connection", label: "Live", children: [database] }, group];
+
+  const [live, other] = filterSidebarTree(nodes, "orders", new Set(), undefined, { keepNavigation: true });
+  assert.equal(live.isExpanded, true);
+  assert.deepEqual(
+    live.children?.[0].children?.[0].children?.map((node) => node.id),
+    ["orders"],
+  );
+  assert.equal(other.children?.[0].id, "offline");
+  assert.equal(other.isExpanded, false);
+});
+
+test("a matching database reveals its path but still filters unrelated tables and respects manual collapse", () => {
+  const database: TreeNode = { id: "db", type: "database", label: "archive", children: [{ id: "users", type: "table", label: "users" }] };
+  const nodes: TreeNode[] = [{ id: "group", type: "connection-group", label: "Team", children: [{ id: "conn", type: "connection", label: "Local", children: [database] }] }];
+  const [group] = filterSidebarTree(nodes, "archive", new Set(), undefined, { keepNavigation: true });
+  assert.equal(group.isExpanded, true);
+  assert.equal(group.children?.[0].isExpanded, true);
+  assert.deepEqual(group.children?.[0].children?.[0].children, []);
+  assert.equal(filterSidebarTree(nodes, "archive", new Set(["group"]), undefined, { keepNavigation: true })[0].isExpanded, false);
+});
+
+test("unmatched service directories remain manually expandable during search", () => {
+  const types: TreeNodeType[] = ["vector-database", "mq-tenant", "nacos-namespace", "etcd-root", "zookeeper-root", "consul-root", "mongo-gridfs", "mongo-buckets", "linked-server-root"];
+  const nodes: TreeNode[] = types.map((type) => ({ id: type, type, label: type }));
+  nodes.push({ id: "root", type: "linked-server-root", label: "Servers", children: [{ id: "server", type: "linked-server", label: "Remote" }] });
+  const result = filterSidebarTree(nodes, "absent", new Set(), undefined, { keepNavigation: true, searchExpandedIds: new Set(["root"]) });
+  assert.deepEqual(
+    result.map((node) => node.id),
+    [...types, "root"],
+  );
+  assert.equal(result.at(-1)?.isExpanded, true);
+  assert.equal(result.at(-1)?.children?.[0].id, "server");
+});
+
+test("navigation reveals database aliases and comments only outside exact mode", () => {
+  const db: TreeNode = { id: "db", type: "database", connectionId: "c", database: "sales", label: "sales", comment: "warehouse" };
+  const nodes: TreeNode[] = [{ id: "c", type: "connection", label: "server", children: [db] }];
+  const search = (query: string, matchMode: "fuzzy" | "exact") => filterSidebarTree(nodes, query, new Set(), undefined, { keepNavigation: true, matchMode })[0];
+  vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({ [sidebarDatabaseAliasKey(db)!]: "reports" }) });
+  try {
+    refreshSidebarDatabaseAliases();
+    for (const query of ["reports", "warehouse"]) {
+      assert.equal(search(query, "fuzzy").isExpanded, true);
+      assert.equal(search(query, "exact").isExpanded, false);
+    }
+    assert.equal(search("sales", "exact").isExpanded, true);
+  } finally {
+    vi.unstubAllGlobals();
+    refreshSidebarDatabaseAliases();
+  }
+});
+
+test("pinyin reveals connections but not database names or unrelated navigation paths", () => {
+  const db: TreeNode = { id: "db", type: "database", label: "财务系统" };
+  const connection: TreeNode = { id: "c", type: "connection", label: "生产环境", children: [db] };
+  const nodes: TreeNode[] = [{ id: "g", type: "connection-group", label: "group", children: [connection] }];
+  const search = (query: string) => filterSidebarTree(nodes, query, new Set(), undefined, { keepNavigation: true, matchMode: "fuzzy" })[0];
+  assert.equal(search("schj").isExpanded, true);
+  assert.equal(search("cwxt").isExpanded, false);
+  assert.equal(search("cwxt").children?.[0].isExpanded, false);
+  assert.equal(search("").children?.[0], connection);
 });

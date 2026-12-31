@@ -1321,6 +1321,125 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void implicitOracleResultFeedsDirectAndPagedReadersWithoutReplayingTheBlock() throws Exception {
+        for (String method : List.of("executeQuery", "executeQueryPage")) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery(method,
+                "/* demo */ DECLARE c SYS_REFCURSOR; BEGIN OPEN c FOR SELECT 1 FROM dual; dbms_sql.return_result(c); END;", calls, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("one", response.path("result").path("rows").path(0).path(0).asText());
+            assertEquals(List.of("execute", "getMoreResults", "getResultSet"), calls);
+            if (method.equals("executeQueryPage")) {
+                assertEquals("two", response.path("next").path("rows").path(0).path(0).asText());
+                assertFalse(response.path("next").path("has_more").asBoolean());
+            } else {
+                assertEquals("two", response.path("result").path("rows").path(1).path(0).asText());
+            }
+        }
+    }
+
+    @Test
+    void implicitOracleResultRecognizesQuotedCallsAndHashInIdentifiers() throws Exception {
+        for (String sql : List.of(
+            "BEGIN \"SYS\".\"DBMS_SQL\".\"RETURN_RESULT\"(c); END;",
+            "BEGIN v# := 1; DBMS_SQL /* cursor */ . \"RETURN_RESULT\"(c); END;",
+            "DECLARE v# NUMBER; BEGIN \"DBMS_SQL\".return_result(c); END;"
+        )) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, true);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("one", response.path("result").path("rows").path(0).path(0).asText(), sql);
+            assertEquals(List.of("execute", "getMoreResults", "getResultSet"), calls);
+        }
+    }
+
+    @Test
+    void implicitOracleResultDoesNotMatchQuotedTextOrPartOfAName() throws Exception {
+        for (String sql : List.of(
+            "BEGIN v := q'[it's DBMS_SQL.RETURN_RESULT(c)]'; END;",
+            "BEGIN v := \"DBMS_SQL.RETURN_RESULT(c)\"; END;",
+            "BEGIN custom#DBMS_SQL.RETURN_RESULT(c); END;",
+            "BEGIN \"dbms_sql\".\"RETURN_RESULT\"(c); END;"
+        )) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, false);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("execute"), calls, sql);
+        }
+    }
+
+    @Test
+    void implicitOracleResultIgnoresCommentsStringsAndDml() throws Exception {
+        for (String sql : List.of("BEGIN NULL; -- DBMS_SQL.RETURN_RESULT(c);\nEND;",
+                "BEGIN v := 'dbms_sql.return_result(c)'; END;", "UPDATE t SET n = 2")) {
+            List<String> calls = new ArrayList<>();
+            JsonNode response = implicitOracleQuery("executeQuery", sql, calls, false);
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("execute"), calls);
+            assertEquals(1, response.path("result").path("affected_rows").asInt());
+        }
+    }
+
+    @Test
+    void implicitOracleResultPreservesCountWhenThereIsNoCursor() throws Exception {
+        List<String> calls = new ArrayList<>();
+        JsonNode response = implicitOracleQuery("executeQuery", "BEGIN IF FALSE THEN DBMS_SQL.RETURN_RESULT(c); END IF; END;", calls, false);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(List.of("execute", "getMoreResults"), calls);
+        assertEquals(1, response.path("result").path("affected_rows").asInt());
+    }
+
+    private JsonNode implicitOracleQuery(String method, String sql, List<String> calls, boolean hasCursor) throws Exception {
+        Statement statement = (Statement) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Statement.class },
+            (proxy, action, args) -> switch (action.getName()) {
+                case "execute" -> {
+                    calls.add("execute");
+                    yield false;
+                }
+                case "executeQuery" -> throw new SQLException("unexpected replay");
+                case "getUpdateCount" -> calls.contains("getMoreResults") ? -1 : 1;
+                case "getMoreResults" -> {
+                    calls.add("getMoreResults");
+                    yield hasCursor;
+                }
+                case "getResultSet" -> {
+                    calls.add("getResultSet");
+                    yield rowsResultSet(new String[] { "VALUE" }, new Object[][] { { "one" }, { "two" } });
+                }
+                default -> defaultValue(action.getReturnType());
+            }
+        );
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, action, args) -> switch (action.getName()) {
+                case "createStatement" -> statement;
+                case "getAutoCommit", "isValid" -> true;
+                default -> defaultValue(action.getReturnType());
+            }
+        );
+        Driver driver = testDriver("jdbc:oracle:implicit:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:oracle:implicit:demo" }
+            """;
+        try {
+            JsonNode response = request(method, """
+                { "connection": %s, "sql": %s, "pageSize": 1, "maxRows": 10 }
+                """.formatted(connection, MAPPER.writeValueAsString(sql)));
+            if (response.path("result").path("has_more").asBoolean()) {
+                JsonNode next = request("fetchQueryPage", """
+                    { "connection": %s, "sessionId": "%s", "pageSize": 1 }
+                    """.formatted(connection, response.path("result").path("session_id").asText()));
+                ((ObjectNode) response).set("next", next.path("result"));
+            }
+            return response;
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
     void pagedQueryPreservesOracleDateTimeAcrossPages() throws Exception {
         List<String> calls = new ArrayList<>();
         Driver driver = new OracleDateDriver(
@@ -2811,6 +2930,119 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void wrappedHive2OmitsUnsupportedTimeoutProperties() throws Exception {
+        RecordingConnectDriver driver = new RecordingConnectDriver("jdbc:dualsecurity:hive2:");
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default", "connect_timeout_secs": 45 }
+            """;
+        int previousTimeout = DriverManager.getLoginTimeout();
+        DriverManager.registerDriver(driver);
+        try {
+            JsonNode response = request("testConnection", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(45, DriverManager.getLoginTimeout());
+            assertFalse(driver.properties.get(0).containsKey("loginTimeout"));
+            assertFalse(driver.properties.get(0).containsKey("connectTimeout"));
+        } finally {
+            DriverManager.setLoginTimeout(previousTimeout);
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2ReadsViewSourceFromSelectedDatabase() throws Exception {
+        List<String> sql = new ArrayList<>();
+        Connection conn = new Hive2ViewDdlDriver(sql).connect("jdbc:hive2://hive2-view-ddl-test:10000", new Properties());
+        Driver driver = testDriver("jdbc:dualsecurity:hive2:", conn);
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default" }
+            """;
+        DriverManager.registerDriver(driver);
+        try {
+            JsonNode response = request("getObjectSource", """
+                { "connection": %s, "database": "ods", "name": "active_users", "object_type": "VIEW" }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("SHOW CREATE TABLE `ods`.`active_users`"), sql);
+            assertEquals("CREATE VIEW `ods`.`active_users` AS SELECT 1\n", response.path("result").path("source").asText());
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2ListsSchemaDatabasesAndAppliesSelectedDatabase() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Connection base = hiveMetadataConnection(calls);
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> {
+                if (method.getName().equals("createStatement")) {
+                    return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Statement.class },
+                        (statement, action, values) -> {
+                            if (action.getName().equals("execute")) {
+                                calls.add((String) values[0]);
+                                return false;
+                            }
+                            return action.invoke(emptyQueryResultStatement(), values);
+                        });
+                }
+                return method.invoke(base, args);
+            }
+        );
+        Driver driver = testDriver("jdbc:dualsecurity:hive2:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:dualsecurity:hive2://example.test/default" }
+            """;
+        try {
+            JsonNode response = request("listDatabases", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(2, response.path("result").size());
+            assertEquals("warehouse", response.path("result").get(1).path("name").asText());
+            JsonNode query = request("executeQuery", """
+                { "connection": %s, "database": "warehouse", "sql": "SELECT 1" }
+                """.formatted(connection));
+            assertFalse(query.has("error"), query.toString());
+            assertEquals(List.of("getCatalogs", "getSchemas", "USE warehouse", "SELECT 1"), calls);
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2FallsBackToShowDatabasesWhenCatalogsAreUnsupported() throws Exception {
+        String url = "jdbc:dualsecurity:hive2://example.test/default";
+        Driver driver = new HiveCatalogsUnsupportedDriver(url);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "%s" }
+            """.formatted(url);
+        try {
+            JsonNode response = request("listDatabases", """
+                { "connection": %s }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertFalse(response.path("result").isEmpty());
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void wrappedHive2DetectionDoesNotMatchUnrelatedDriversOrUrlParameters() throws Exception {
+        for (String url : List.of("jdbc:dualsecurity:mysql://demo", "jdbc:custom://demo?target=jdbc:dualsecurity:hive2:")) {
+            var quirks = DbxJdbcPlugin.driverQuirks(MAPPER.createObjectNode().put("connection_string", url));
+            assertFalse(quirks.schemasAsDatabasesFallback());
+            assertFalse(quirks.useCatalogFallbackSql());
+        }
+    }
+
+    @Test
     void listDatabasesFallsBackToSchemasForHiveJdbc() throws Exception {
         List<String> calls = new ArrayList<>();
         Driver driver = new HiveMetadataDriver(calls);
@@ -3129,6 +3361,127 @@ final class DbxJdbcPluginTest {
             assertEquals(List.of("SELECT name FROM users", "SELECT /*+ adhoc */ name FROM users"), executedSql);
         } finally {
             DriverManager.deregisterDriver(driver);
+        }
+    }
+
+    @Test
+    void dlcScopesTablePagesAndObjectsBeforeApplyingLimits() throws Exception {
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getTableTypes" -> tableTypesResultSet(new String[] { "TABLE" });
+                case "getTables" -> rowsResultSet(
+                    new String[] { "TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "TABLE_TYPE", "REMARKS" },
+                    new Object[][] {
+                        { "DataLakeCatalog", "ads", "other", "TABLE", null },
+                        { "AnotherCatalog", "dim", "other_catalog", "TABLE", null },
+                        { "DataLakeCatalog", "dim", "first", "TABLE", null },
+                        { "DataLakeCatalog", "dim", "second", "TABLE", null }
+                    }
+                );
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getMetaData" -> metadata;
+                case "getAutoCommit", "isValid" -> true;
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        String connection = """
+            { "connection_string": "jdbc:dlc://metadata" }
+            """;
+        Driver driver = testDriver("jdbc:dlc:", conn);
+        DriverManager.registerDriver(driver);
+        try {
+            for (String method : List.of("listTables", "listObjects")) {
+                JsonNode page = request(method, """
+                    { "connection": %s, "database": "DataLakeCatalog", "schema": "dim",
+                      "object_types": ["TABLE"], "limit": 1, "offset": 1 }
+                    """.formatted(connection));
+                assertFalse(page.has("error"), page.toString());
+                assertEquals("second", page.path("result").path(0).path("name").asText(), method);
+                JsonNode empty = request(method, """
+                    { "connection": %s, "database": "test", "object_types": ["TABLE"] }
+                    """.formatted(connection));
+                assertFalse(empty.has("error"), empty.toString());
+                assertTrue(empty.path("result").isEmpty(), method);
+            }
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void dlcReadsDdlOnlyFromSelectedSchema() throws Exception {
+        List<String> sql = new ArrayList<>();
+        DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getColumns", "getPrimaryKeys" -> rowsResultSet(new String[0], new Object[0][]);
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Connection conn = (Connection) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getMetaData" -> metadata;
+                case "getAutoCommit", "isValid" -> true;
+                case "createStatement" -> Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { Statement.class },
+                    (statement, operation, params) -> {
+                        if (!operation.getName().equals("executeQuery")) return defaultValue(operation.getReturnType());
+                        sql.add((String) params[0]);
+                        return rowsResultSet(new String[] { "ddl" }, new Object[][] { { "CREATE TABLE demo (" }, { "id INT)" } });
+                    }
+                );
+                default -> defaultValue(method.getReturnType());
+            }
+        );
+        Driver driver = testDriver("jdbc:dlc:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:dlc://source" }
+            """;
+        try {
+            JsonNode response = request("getObjectSource", """
+                { "connection": %s, "database": "ExternalCatalog", "schema": "dim",
+                  "name": "daily`items", "object_type": "TABLE" }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals(List.of("SHOW CREATE TABLE `ExternalCatalog`.`dim`.`daily``items`"), sql);
+            assertEquals("CREATE TABLE demo (\nid INT)\n", response.path("result").path("source").asText());
+        } finally {
+            closeAndDeregister(connection, driver);
+        }
+    }
+
+    @Test
+    void dlcReadsViewSourceWithTheViewCommandOnly() throws Exception {
+        List<String> sql = new ArrayList<>();
+        Connection conn = new Hive2ViewDdlDriver(sql).connect("jdbc:hive2://hive2-view-ddl-test:10000", new Properties());
+        Driver driver = testDriver("jdbc:dlc:", conn);
+        DriverManager.registerDriver(driver);
+        String connection = """
+            { "connection_string": "jdbc:dlc://view" }
+            """;
+        try {
+            JsonNode response = request("getObjectSource", """
+                { "connection": %s, "database": "DataLakeCatalog", "schema": "ods",
+                  "name": "active_users", "object_type": "VIEW" }
+                """.formatted(connection));
+            assertFalse(response.has("error"), response.toString());
+            assertEquals("VIEW", response.path("result").path("object_type").asText());
+            assertEquals("CREATE VIEW `ods`.`active_users` AS SELECT 1\n", response.path("result").path("source").asText());
+            JsonNode materialized = request("getObjectSource", """
+                { "connection": %s, "database": "ods", "name": "daily", "object_type": "MATERIALIZED_VIEW" }
+                """.formatted(connection));
+            assertTrue(materialized.has("error"));
+            assertEquals(List.of("SHOW CREATE VIEW `DataLakeCatalog`.`ods`.`active_users`"), sql);
+        } finally {
+            closeAndDeregister(connection, driver);
         }
     }
 

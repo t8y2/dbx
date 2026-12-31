@@ -21963,6 +21963,19 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn postgres_table_dependencies_only_deduplicate_during_recursion() {
+            for has_extension in [false, true] {
+                let sql =
+                    postgres_table_dependency_selection_sql("public", &["orders".into()], has_extension, true).unwrap();
+                let (dependencies, names) = sql.split_once("SELECT 'ENUM'::text").unwrap();
+                assert!(dependencies.contains("UNION SELECT d.refclassid, d.refobjid"));
+                assert!(!names.contains("ORDER BY"));
+                assert!(names.contains("UNION ALL SELECT 'DOMAIN'::text"));
+                assert_eq!(names.contains("UNION ALL SELECT 'EXTENSION'::text"), has_extension);
+            }
+        }
+
+        #[test]
         fn postgres_table_dependency_recursive_cte_unifies_classid_to_oid() {
             let sql = postgres_table_dependency_selection_sql("public", &["orders".into()], true, true).unwrap();
             for needle in [

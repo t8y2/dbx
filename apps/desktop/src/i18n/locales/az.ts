@@ -3265,6 +3265,7 @@ export default withEnglishFallback({
     columnSpatialIndexHint: "Məkan indeksi: həndəsi və coğrafi məkan məlumatları üzrə sorğuları sürətləndirir",
     tableInfoForeignKeys: "Xarici açarlar",
     cellLookup: "Bu dəyəri başqa cədvəldə axtar",
+    cellLookupPreview: "İlk {count} sətrə ön baxış",
     foreignKeyNavigate: "{table} cədvəlinə keç",
     openUrl: "URL-i brauzerdə aç",
     tableInfoConstraints: "Məhdudiyyətlər",

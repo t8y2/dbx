@@ -4289,6 +4289,7 @@ export default withEnglishFallback({
     columnSpatialIndexHint: "Spatial Index: ช่วยให้การสอบถามข้อมูลเชิงเรขาคณิตและภูมิสารสนเทศเร็วขึ้น",
     tableInfoForeignKeys: "Foreign Key",
     cellLookup: "ค้นหาค่านี้ในตารางอื่น",
+    cellLookupPreview: "ดูตัวอย่าง {count} แถวแรก",
     foreignKeyNavigate: "ไปยัง {table}",
     openUrl: "เปิด URL ใน Browser",
     tableInfoConstraints: "Constraint",

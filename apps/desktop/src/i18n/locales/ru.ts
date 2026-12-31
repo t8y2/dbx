@@ -4112,6 +4112,7 @@ export default withEnglishFallback({
     columnSpatialIndexHint: "Пространственный индекс: ускоряет запросы по геометрическим и географическим данным",
     tableInfoForeignKeys: "Внешние ключи",
     cellLookup: "Найти это значение в другой таблице",
+    cellLookupPreview: "Первые {count} строк",
     foreignKeyNavigate: "Перейти к {table}",
     openUrl: "Открыть URL в браузере",
     tableInfoConstraints: "Ограничения",

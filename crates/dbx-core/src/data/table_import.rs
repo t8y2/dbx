@@ -8346,8 +8346,9 @@ enum DelimitedStreamMessage {
     Done,
 }
 
-fn delimited_batch_target_bytes(_db_type: &DatabaseType, default_batch_size: usize) -> usize {
-    if default_batch_size > DEFAULT_BATCH_SIZE {
+fn delimited_batch_target_bytes(db_type: &DatabaseType, default_batch_size: usize) -> usize {
+    // Oracle 的行数上限无法约束宽行的内存占用，解析队列也需要按字节提前交付整行。
+    if *db_type == DatabaseType::Oracle || default_batch_size > DEFAULT_BATCH_SIZE {
         ROW_BATCH_TARGET_BYTES
     } else {
         usize::MAX

@@ -46,15 +46,6 @@ pub fn sql_may_change_object_metadata(sql: &str, db_type: Option<DatabaseType>) 
         None => crate::sql::split_sql_statements(sql),
     };
     statements.iter().any(|statement| {
-        // A Dameng file import can concatenate thousands of TO_CLOB chunks.
-        // Parsing and then dropping that left-deep AST can exhaust a worker
-        // stack. A top-level UPDATE cannot change the schema. Only skip this
-        // cache check for the individual statement, never the rest of a file.
-        if db_type == Some(DatabaseType::Dameng)
-            && crate::sql::starts_with_executable_sql_keyword_for_database(statement, &["UPDATE"], DatabaseType::Dameng)
-        {
-            return false;
-        }
         let risk = match db_type {
             Some(db_type) => crate::sql_risk::classify_sql_risk_for_database(statement, db_type),
             None => crate::sql_risk::classify_sql_risk(statement, "generic"),
@@ -115,10 +106,17 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
-                let dm = Some(DatabaseType::Dameng);
-                assert!(!sql_may_change_object_metadata(&sql, dm));
-                assert!(sql_may_change_object_metadata(&format!("{sql} ALTER TABLE records ADD n INT;"), dm));
-                assert!(sql_may_change_object_metadata("UPDATE t SET x = 1; COMMIT;", dm));
+                for db in [
+                    Some(DatabaseType::Dameng),
+                    Some(DatabaseType::Oracle),
+                    Some(DatabaseType::OceanbaseOracle),
+                    Some(DatabaseType::Jdbc),
+                    None,
+                ] {
+                    assert!(!sql_may_change_object_metadata(&sql, db));
+                    assert!(sql_may_change_object_metadata(&format!("{sql} ALTER TABLE records ADD n INT;"), db));
+                    assert!(sql_may_change_object_metadata(&format!("{sql} COMMIT;"), db));
+                }
             })
             .unwrap()
             .join()

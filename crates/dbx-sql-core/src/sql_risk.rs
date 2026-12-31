@@ -683,6 +683,45 @@ fn query_calls_known_side_effect_function(query: &Query) -> bool {
     .is_break()
 }
 
+/// Repeated concatenation (e.g. generated TO_CLOB chunks) produces a
+/// left-deep tree. Even dropping a *successfully* parsed tree can exhaust
+/// a worker stack, so bound the number of operators before building any AST.
+/// Skip tokenization on ordinary SQL and ignore quoted and commented pipes.
+fn exceeds_concat_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
+    const LIMIT: usize = 128;
+    if sql.match_indices("||").nth(LIMIT - 1).is_none() {
+        return false;
+    }
+    let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() else {
+        return true;
+    };
+    tokens.iter().filter(|token| matches!(token, Token::StringConcat)).nth(LIMIT - 1).is_some()
+}
+
+/// Preserve the ordinary UPDATE classification used by object caching.
+/// Keep opaque statements at high risk and respect transaction boundaries
+/// across the entire batch, including statements after the large update.
+fn long_concat_risk(sql: &str, database_type: Option<DatabaseType>) -> SqlRisk {
+    let statements = match database_type {
+        Some(db) => crate::sql::split_sql_statements_for_database(sql, db),
+        None => crate::sql::split_sql_statements(sql),
+    };
+    let mut risk = SqlRisk::Write;
+    for statement in &statements {
+        let starts_with = |keywords: &[&str]| match database_type {
+            Some(db) => crate::sql::starts_with_executable_sql_keyword_for_database(statement, keywords, db),
+            None => crate::sql::starts_with_executable_sql_keyword(statement, keywords),
+        };
+        if starts_with(&["BEGIN", "COMMIT", "ROLLBACK", "START", "END", "SAVEPOINT", "RELEASE", "ABORT"]) {
+            return SqlRisk::Transaction;
+        }
+        if !starts_with(&["UPDATE"]) {
+            risk = SqlRisk::Ddl;
+        }
+    }
+    risk
+}
+
 /// Classify SQL risk using sqlparser AST analysis.
 ///
 /// If parsing fails (non-standard SQL, non-SQL databases), falls back to
@@ -744,6 +783,10 @@ pub fn is_dangerous_sql_for_database(sql: &str, database_type: DatabaseType) -> 
     let database_type_name = format!("{database_type:?}");
     let normalized = normalize_dialect(&database_type_name);
     let parser_dialect = resolve_dialect(normalized);
+    // An oversized mutation has no AST proof of an effective predicate.
+    if exceeds_concat_budget(sql, parser_dialect.as_ref()) {
+        return true;
+    }
     let detect_select_into = supports_select_into_table_creation(database_type);
     let has_locking_clause = sql_contains_locking_clause(sql, parser_dialect.as_ref());
     // PostgreSQL-family and SQL Server SELECT INTO forms are represented in
@@ -798,12 +841,15 @@ pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseT
 }
 
 fn sql_has_use_statement(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
-    if let Ok(statements) = Parser::parse_sql(dialect, sql) {
-        return statements.iter().any(|statement| matches!(statement, Statement::Use(_)));
+    let oversized = exceeds_concat_budget(sql, dialect);
+    if !oversized {
+        if let Ok(statements) = Parser::parse_sql(dialect, sql) {
+            return statements.iter().any(|statement| matches!(statement, Statement::Use(_)));
+        }
     }
 
     let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() else {
-        return false;
+        return oversized;
     };
     let mut statement_start = true;
     for token in tokens {
@@ -847,6 +893,9 @@ fn classify_sql_risk_with_database(
     database_type: Option<DatabaseType>,
 ) -> Result<SqlRisk, String> {
     let parser_dialect = resolve_dialect(normalized_dialect);
+    if exceeds_concat_budget(sql, parser_dialect.as_ref()) {
+        return Ok(long_concat_risk(sql, database_type));
+    }
     let detect_select_into = database_type.is_none();
     let has_locking_clause = sql_contains_locking_clause(sql, parser_dialect.as_ref());
     let has_dialect_specific_write = match database_type {
@@ -1372,6 +1421,9 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType)
         return ReadProof::Unproven;
     }
 
+    if exceeds_concat_budget(sql, &OracleDialect {}) {
+        return ReadProof::Unproven;
+    }
     let Ok(statements) = Parser::parse_sql(&OracleDialect {}, sql) else {
         // Oracle-only syntax the parser cannot handle (`AS OF TIMESTAMP` /
         // `AS OF SCN` flashback reads, `VERSIONS BETWEEN`) must not lose a
@@ -1418,6 +1470,9 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     }
     // The strict proof has NO keyword fallback: parse failure is Unproven, and
     // the API stays fail-closed even for callers that skipped pre-splitting.
+    if exceeds_concat_budget(sql, parser_dialect.as_ref()) {
+        return ReadProof::Unproven;
+    }
     let Ok(statements) = Parser::parse_sql(parser_dialect.as_ref(), sql) else {
         return ReadProof::Unproven;
     };
@@ -2119,6 +2174,41 @@ mod tests {
         ] {
             assert!(is_dangerous_sql_for_database(sql, DatabaseType::Postgres), "expected dangerous write: {sql}");
         }
+    }
+
+    #[test]
+    fn long_clob_updates_are_bounded_before_all_risk_parsers() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let sql = format!(
+                    "/* importing */ UPDATE t SET body = {} WHERE id = 7;",
+                    vec!["TO_CLOB('x')"; 16_000].join("||")
+                );
+                for db in
+                    [DatabaseType::Dameng, DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Jdbc]
+                {
+                    assert_eq!(classify_sql_risk_for_database(&sql, db), Ok(SqlRisk::Write));
+                    assert!(is_dangerous_sql_for_database(&sql, db));
+                    assert!(!mcp_sql_has_forbidden_database_switch(&sql, db));
+                    assert!(mcp_sql_has_forbidden_database_switch(&format!("{sql} USE other_db;"), db));
+                }
+                assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::Write));
+                assert_eq!(classify_sql_risk(&format!("{sql} ALTER TABLE t ADD n INT;"), "generic"), Ok(SqlRisk::Ddl));
+                assert_eq!(classify_sql_risk(&format!("{sql} COMMIT;"), "generic"), Ok(SqlRisk::Transaction));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn concat_budget_ignores_literals_and_comments_and_does_not_affect_short_updates() {
+        let pipes = "||".repeat(200);
+        let sql = format!("SELECT '{pipes}' /* {pipes} */");
+        assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::ReadOnly));
+        let update = "UPDATE t SET body = TO_CLOB('a') || TO_CLOB('b') WHERE id = 7";
+        assert!(!is_dangerous_sql_for_database(update, DatabaseType::Oracle));
     }
 
     #[test]

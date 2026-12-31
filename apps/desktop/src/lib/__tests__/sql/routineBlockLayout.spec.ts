@@ -239,6 +239,23 @@ it("声明对齐在游标和BEGIN处分组，不改执行块内的语句间距",
   expect(await formatSqlText(result, "oracle", options)).toBe(result);
 });
 
+it.each(["oracle", "dameng"] as const)("为混合%s脚本内的后续过程和包体保留右对齐与独立斜线", async (dialect) => {
+  const preceding = "SELECT 1 FROM dual;";
+  const procedure = "CREATE PROCEDURE p IS v_id NUMBER; BEGIN SELECT id INTO v_id FROM items WHERE id > 0; END p;";
+  const packageBody = "CREATE PACKAGE BODY pkg AS PROCEDURE q IS v_id NUMBER; BEGIN SELECT id INTO v_id FROM orders WHERE id > 0; END q; END pkg;";
+  const following = "SELECT 2 FROM dual;";
+  const source = `${preceding}\n-- routine comment\n${procedure}\n/\n${packageBody}\n/\n${following}`;
+  const options = { indentStyle: "tabularRightFirstKeyword" as const };
+  const formatted = await formatSqlText(source, dialect, options);
+
+  expect(formatted).toContain(await formatSqlText(preceding, dialect, options));
+  expect(formatted).toContain((await formatSqlText(procedure, dialect, options)) + "\n/");
+  expect(formatted).toContain((await formatSqlText(packageBody, dialect, options)) + "\n/");
+  expect(formatted).toContain(await formatSqlText(following, dialect, options));
+  expect(tokenStream(formatted, dialect)).toEqual(tokenStream(source, dialect));
+  expect(await formatSqlText(formatted, dialect, options)).toBe(formatted);
+});
+
 describe("首关键字右对齐的嵌套声明和语句设置", () => {
   const options = { indentStyle: "tabularRightFirstKeyword" } as const;
 

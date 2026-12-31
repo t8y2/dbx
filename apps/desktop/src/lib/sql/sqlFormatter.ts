@@ -773,6 +773,13 @@ export function sqlFormatterLinesBetweenQueries({ customRulesEnabled, emptyLineM
   return linesBetweenQueries;
 }
 
+const TABULAR_ORACLE_ROUTINE_TYPES = new Set(["procedure", "function", "package"]);
+
+function oracleRoutineType(sql: string, dialect: "oracle" | "dameng"): string {
+  const tokens = tokenizeSqlSemantic(sql, dialect);
+  return tokens[routineDefinitionPosition(tokens)]?.normalized ?? "";
+}
+
 export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void, requestOwner?: string): Promise<string> {
   if (!sql.trim()) return sql;
   if (sql.length > MAX_SQL_FORMAT_CHARS) {
@@ -794,30 +801,34 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
-  if ((dialect === "oracle" || dialect === "dameng") && /\btrigger\b/i.test(sql)) {
-    return formatTriggerScript(sql, dialect, normalizedSettings, onDiagnostic);
+  if (dialect === "oracle" || dialect === "dameng") {
+    return formatOracleRoutineScript(sql, dialect, normalizedSettings, onDiagnostic);
   }
   return formatSqlBatch(sql, dialect, normalizedSettings, onDiagnostic);
 }
 
 // The routine formatter recognizes a block only at the start of its input.
-// Isolate complete PL/SQL triggers, leaving ordinary DDL in contiguous batches.
-async function formatTriggerScript(sql: string, dialect: "oracle" | "dameng", settings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
+// Isolate the routines that need their own block layout, leaving ordinary SQL in contiguous batches.
+async function formatOracleRoutineScript(sql: string, dialect: "oracle" | "dameng", settings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
   const formatPart = (part: string) => formatSqlBatch(part, dialect, settings, onDiagnostic);
+  const tabular = settings.indentStyle === "tabularRightFirstKeyword";
+  const candidate = tabular ? /\b(?:trigger|procedure|function|package)\b/i : /\btrigger\b/i;
+  if (!candidate.test(sql)) return formatPart(sql);
+
   const ranges = splitSqlStatementRanges(sql, dialect);
   const parts: string[] = [];
   let cursor = 0;
   for (const [index, range] of ranges.entries()) {
-    if (!/\btrigger\b/i.test(range.sql)) continue;
-    const tokens = tokenizeSqlSemantic(range.sql, dialect);
-    if (tokens[routineDefinitionPosition(tokens)]?.normalized !== "trigger") continue;
+    if (!candidate.test(range.sql)) continue;
+    const type = oracleRoutineType(range.sql, dialect);
+    if (type !== "trigger" && !(tabular && TABULAR_ORACLE_ROUTINE_TYPES.has(type))) continue;
     const before = sql.slice(cursor, range.from).trim();
     if (before) parts.push(await formatPart(before));
-    const trigger = await formatPart(range.sql);
+    const routine = await formatPart(range.sql);
     // The splitter excludes a standalone SQL*Plus slash. Keep it and any
     // trailing comment out of the formatter for the following statement.
     cursor = ranges[index + 1]?.hitFrom ?? sql.length;
-    parts.push(trigger + sql.slice(range.to, cursor).trimEnd());
+    parts.push(routine + sql.slice(range.to, cursor).trimEnd());
   }
   if (!parts.length) return formatPart(sql);
   const after = sql.slice(cursor).trim();
@@ -839,12 +850,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
     cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
   });
-  let tabularRoutine = false;
-  if ((dialect === "oracle" || dialect === "dameng") && normalizedSettings.indentStyle === "tabularRightFirstKeyword" && /\bcreate\b/i.test(sql)) {
-    const tokens = tokenizeSqlSemantic(sql, "oracle");
-    const definition = tokens[routineDefinitionPosition(tokens)];
-    tabularRoutine = definition?.normalized === "procedure" || definition?.normalized === "function" || definition?.normalized === "package";
-  }
+  const tabularRoutine = (dialect === "oracle" || dialect === "dameng") && normalizedSettings.indentStyle === "tabularRightFirstKeyword" && /\bcreate\b/i.test(sql) && TABULAR_ORACLE_ROUTINE_TYPES.has(oracleRoutineType(sql, "oracle"));
   const routineComments = dialect === "oracle" || tabularRoutine ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.

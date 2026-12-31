@@ -1080,10 +1080,8 @@ fn format_standard_sql_literal(
     }
     // 标准 INSERT 保留普通字符串写法，bytea 需要 PostgreSQL 的十六进制前缀才能按字节还原。
     if is_postgres_bytea_export_column(database_type, column_type) {
-        if let Some(hex) = value
-            .as_str()
-            .and_then(strip_postgres_bytea_hex_prefix)
-            .filter(|hex| is_postgres_bytea_hex_payload(hex))
+        if let Some(hex) =
+            value.as_str().and_then(strip_postgres_bytea_hex_prefix).filter(|hex| is_postgres_bytea_hex_payload(hex))
         {
             return format!(r"'\x{hex}'");
         }
@@ -13129,6 +13127,17 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         // Matches the Source dialect: malformed binary-column values keep the
         // existing quoted fallback instead of emitting invalid binary syntax.
         assert_eq!(format_standard_sql_literal(&json!("0xzz"), Some(DatabaseType::Mysql), Some("blob")), "'0xzz'");
+    }
+
+    #[test]
+    fn postgres_standard_bytea_only_converts_complete_hex_with_known_type() {
+        let pg = Some(DatabaseType::Postgres);
+        let bytea = Some("pg_catalog.bytea");
+        assert_eq!(format_standard_sql_literal(&json!("0X00Ff"), pg, bytea), r"'\x00Ff'");
+        assert_eq!(format_standard_sql_literal(&json!("0xabc"), pg, bytea), "'0xabc'");
+        assert_eq!(format_standard_sql_literal(&json!("0xg1"), pg, bytea), "'0xg1'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, None), "'0x00ff'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, Some("text")), "'0x00ff'");
     }
 
     #[test]

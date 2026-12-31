@@ -10323,11 +10323,7 @@ fn postgres_relation_case_insensitive_sql() -> &'static str {
        AND lower(c.relname) = lower($2) \
        AND (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN pg_catalog.pg_table_is_visible(c.oid) \
                  ELSE lower(n.nspname) = lower($1) END) \
-       AND 1 = (SELECT count(*) FROM pg_catalog.pg_class c2 \
-                JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace \
-                WHERE n2.nspname = n.nspname AND lower(c2.relname) = lower(c.relname) \
-                  AND c2.relkind IN ('r','p','f','v','m')) \
-     LIMIT 1"
+     LIMIT 2"
 }
 
 async fn resolve_relation_case_insensitive(
@@ -10337,11 +10333,9 @@ async fn resolve_relation_case_insensitive(
 ) -> Result<Option<(String, String)>, PgError> {
     let client = &EncodingClient::new(client);
     let rows = postgres_query_cached(client, postgres_relation_case_insensitive_sql(), &[&schema, &table]).await?;
-    Ok(rows.first().and_then(|row| {
-        let schema = row.try_get::<_, Option<String>>(0).ok().flatten()?;
-        let table = row.try_get::<_, Option<String>>(1).ok().flatten()?;
-        Some((schema, table))
-    }))
+    // 模式名和表名都可能只差大小写，只有整个候选集唯一时才能作为写入目标。
+    let [row] = rows.as_slice() else { return Ok(None) };
+    Ok(Some((row.try_get(0)?, row.try_get(1)?)))
 }
 
 async fn get_columns_with_tiers(
@@ -17821,8 +17815,8 @@ cat >&3"#,
         let sql = postgres_relation_case_insensitive_sql();
 
         assert!(sql.contains("lower(c.relname) = lower($2)"), "{sql}");
-        assert!(sql.contains("AND 1 = (SELECT count(*)"), "{sql}");
-        assert!(sql.contains("n2.nspname = n.nspname"), "{sql}");
+        assert!(sql.contains("lower(n.nspname) = lower($1)"), "{sql}");
+        assert!(sql.ends_with("LIMIT 2"), "{sql}");
         assert!(sql.contains("pg_table_is_visible(c.oid)"), "{sql}");
         assert!(sql.contains("c.relkind IN ('r','p','f','v','m')"), "{sql}");
     }

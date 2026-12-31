@@ -1,7 +1,7 @@
 import { reactive, computed, watch } from "vue";
 import * as api from "@/lib/backend/api";
 import { isTerminalTransferProgress } from "@/lib/backend/transferProgress";
-import { runTableTransfer } from "@/lib/backend/parallelTableTransfer";
+import { runTableTransfer, type GroupProgress } from "@/lib/backend/parallelTableTransfer";
 import { uuid } from "@/lib/common/utils";
 import { formatQueryDuration } from "@/lib/format/duration";
 import { autoRevealExportedPathIfConfigured } from "@/lib/export/exportPath";
@@ -858,11 +858,17 @@ export function useExportTracker() {
         await runTableTransfer(
           request,
           options.tableConcurrency ?? 1,
-          { start: api.startTransfer, cancel: (id) => api.cancelTransfer(id), keys: (...args) => api.listForeignKeys(...args), id: uuid },
+          { start: api.startTransfer, cancel: (id) => api.cancelTransfer(id), keys: (...args) => api.listForeignKeysForDatabase(...args), id: uuid },
           (cancel) => {
             taskCancelHandlers.set(request.transferId, async () => {
               markDataTransferTaskCancelling(request.transferId);
-              await cancel();
+              try {
+                await cancel();
+              } catch (error) {
+                restoreDataTransferTaskRunning(request.transferId);
+                if (task.status === "Running") task.errorMessage = error instanceof Error ? error.message : String(error);
+                throw error;
+              }
             });
           },
           (progress) => {
@@ -1000,7 +1006,7 @@ export function useExportTracker() {
     task.totalRows = null;
   }
 
-  function updateDataTransferTask(transferId: string, progress: api.TransferProgress) {
+  function updateDataTransferTask(transferId: string, progress: GroupProgress) {
     const task = taskMap.get(transferId);
     if (!task || progress.transferId !== transferId) return;
     const pendingConfirmation = packageTransferConfirmations.get(task);
@@ -1048,7 +1054,7 @@ export function useExportTracker() {
     if (task.status === "Done") task.overallPercent = 100;
     else if (!packageEvent && progress.totalTables && progress.table && (!task.dataTransferRequest || task.dataTransferRequest.tables.includes(progress.table))) {
       const fraction = progress.status === "tableDone" ? 1 : task.totalRows ? Math.min(1, task.rowsExported / task.totalRows) : 0;
-      const units = progress.tableIndex + fraction;
+      const units = progress.completedUnits ?? progress.tableIndex + fraction;
       task.overallPercent = units || task.totalRows ? Math.min(99, Math.round((units / progress.totalTables) * 100)) : undefined;
     }
     // 终态收尾放在字段全部更新之后：finishDataTransferTask 会把 errorMessage、

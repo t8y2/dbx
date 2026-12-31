@@ -3394,6 +3394,7 @@ export interface TransferTaskConfig {
   quoteTargetColumnNames: boolean;
   /** Omit NOT NULL constraints on non-primary-key columns when creating target tables. */
   stripNotNull?: boolean;
+  tableConcurrency?: number;
   transactionPerTable?: boolean;
   /** 0 selects a batch size automatically. */
   batchSize: number;

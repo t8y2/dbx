@@ -71,6 +71,7 @@ import { useExportTracker, type ExportTask } from "@/composables/useExportTracke
 import { openDataTransferTask, openSchemaDiffSession } from "@/composables/useDialogSources";
 import { startSchemaDiffSession } from "@/composables/useSchemaDiffSession";
 import { createSchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableList";
+import { transferConcurrency } from "@/lib/backend/parallelTableTransfer";
 import { useTransferTaskStore, TransferTaskNameConflictError, nextTransferTaskCopyName } from "@/stores/transferTaskStore";
 import { useToast } from "@/composables/useToast";
 import type { CatalogInfo } from "@/types/database";
@@ -1308,7 +1309,7 @@ function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: bool
   const task = startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
     sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
-    tableConcurrency: independentAppend.value ? Number(tableConcurrency.value) : 1,
+    tableConcurrency: independentAppend.value ? transferConcurrency(Number(tableConcurrency.value)) : 1,
     onRemove: deployment
       ? () => {
           void disposeOracleRoutineDeployment(deployment);
@@ -1386,6 +1387,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
+    ...(independentAppend.value && transferConcurrency(Number(tableConcurrency.value)) > 1 ? { tableConcurrency: Number(tableConcurrency.value) } : {}),
     ...(transactionPerTable.value ? { transactionPerTable: true } : {}),
     stripNotNull: stripNotNullPairSupported.value && stripNotNull.value,
     batchSize: requestedBatchSize.value,
@@ -1433,7 +1435,7 @@ watch(
   { flush: "sync" },
 );
 watch(activeTaskId, cancelPendingTransfer, { flush: "sync" });
-watch(transactionPerTable, cancelPendingTransfer, { flush: "sync" });
+watch([transactionPerTable, tableConcurrency], cancelPendingTransfer, { flush: "sync" });
 watch(skipTargetForeignKeyChecks, cancelPendingTransfer, { flush: "sync" });
 watch(
   open,
@@ -1499,7 +1501,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   targetTableNameCase.value = config.targetTableNameCase;
   targetColumnNameCase.value = config.targetColumnNameCase ?? "preserve";
   quoteTargetColumnNames.value = config.quoteTargetColumnNames;
-  tableConcurrency.value = 1;
+  tableConcurrency.value = transferConcurrency(config.tableConcurrency);
   transactionPerTable.value = config.transactionPerTable === true;
   stripNotNull.value = config.stripNotNull === true;
   batchSize.value = config.batchSize || "";
@@ -1608,6 +1610,7 @@ async function handleReexecuteTask(task: ExportTask) {
     });
   }
   const config = transferConfigFromRequest(task.dataTransferRequest);
+  config.tableConcurrency = transferConcurrency(task.dataTransferOptions?.tableConcurrency);
   if ((await loadConfigIntoForm(config)) && open.value) await requestStartTransfer();
 }
 

@@ -12827,13 +12827,23 @@ second</t></si>
     }
 
     #[test]
+    fn oceanbase_oracle_delimited_batches_share_oracle_byte_target() {
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let default = default_import_batch_size(&db_type, None);
+            assert_eq!(delimited_batch_target_bytes(&db_type, default), ROW_BATCH_TARGET_BYTES);
+            assert_eq!(effective_import_batch_size(&db_type, 50), 50);
+        }
+        assert_eq!(delimited_batch_target_bytes(&DatabaseType::Sqlite, DEFAULT_BATCH_SIZE), usize::MAX);
+    }
+
+    #[test]
     fn oracle_delimited_batches_bound_wide_rows_without_losing_records() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wide.csv");
         let payload = "x".repeat(ROW_BATCH_TARGET_BYTES / 2);
         std::fs::write(&path, format!("id,payload\n1,{payload}\n2,{payload}\n3,end\n")).unwrap();
         let batch_size = default_import_batch_size(&DatabaseType::Oracle, None);
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(5);
         stream_delimited_rows_to_channel(
             path.to_str().unwrap(),
             TableImportSourceFormat::Csv,

@@ -1408,6 +1408,77 @@ mod tests {
         }
     }
 
+    async fn recovery_admin(proxy: bool) -> (RocketMqAdmin, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("agent.py");
+        let calls = dir.path().join("calls.txt");
+        std::fs::write(
+            &script,
+            r#"import json, os, sys, time
+
+reconnected = os.path.exists(sys.argv[1])
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with open(sys.argv[1], "a") as calls:
+        calls.write(method + "\n")
+    reply = {"jsonrpc": "2.0", "id": request["id"], "result": {}}
+    if method == "handshake":
+        reply["result"] = {"capabilities": ["rocketmq_proxy_grpc"]}
+    if method == "connect":
+        reply["result"] = {"channels": {"management": {"status": "degraded" if reconnected else "ready"}}}
+    if method == "mq_create_topic":
+        time.sleep(30)
+    if method == "mq_delete_topic":
+        sys.exit(1)
+    if method == "mq_get_topic_config":
+        del reply["result"]
+        reply["error"] = {"code": -1, "message": "Topic authorization failed"}
+    if method == "mq_list_topics":
+        reply["result"] = {"topics": [{"name": "orders"}]}
+    print(json.dumps(reply), flush=True)
+"#,
+        )
+        .unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+        let mut cfg = rocketmq_config(
+            serde_json::json!({
+                "namesrvAddr": "broker:9876",
+                "connectionMode": if proxy { "proxy" } else { "remoting" },
+                "proxyEndpoint": "broker:8081",
+                "managementEnabled": true
+            }),
+            MqAuth::None,
+        );
+        cfg.query_timeout_secs = 1;
+        (RocketMqAdmin::new(cfg, launch).await.unwrap(), dir)
+    }
+
+    async fn recovered_topics(admin: &RocketMqAdmin) {
+        let ns = NamespaceRef { tenant: "_flat_mq".into(), namespace: "_flat_mq".into() };
+        let topics = admin.list_topics(&ns, ListTopicsOpts::default()).await.unwrap();
+        assert_eq!(topics[0].name, "orders");
+    }
+
+    #[tokio::test]
+    async fn rocketmq_recovers_once_for_concurrent_topic_reads_after_timeout() {
+        let (admin, dir) = recovery_admin(false).await;
+        let topic = TopicRef { topic: "events".into(), ..Default::default() };
+        let error = admin.create_topic(&topic, None).await.unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+
+        tokio::join!(recovered_topics(&admin), recovered_topics(&admin));
+
+        let calls = std::fs::read_to_string(dir.path().join("calls.txt")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["handshake", "connect", "mq_create_topic", "handshake", "connect", "mq_list_topics", "mq_list_topics"]
+        );
+    }
+
     #[tokio::test]
     async fn rocketmq_proxy_official_agent_integration() {
         if std::env::var("ROCKETMQ_PROXY_INTEGRATION").as_deref() != Ok("1") {

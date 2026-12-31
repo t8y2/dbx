@@ -513,7 +513,7 @@ export function expandSidebarLocatePath(path: readonly TreeNode[], canToggleLoad
   for (let index = 0; index < path.length; index++) {
     const node = path[index]!;
     const next = path[index + 1];
-    const runtimeSqlAncestor = (node.type === "saved-sql-root" || node.type === "saved-sql-folder") && !!next && !!node.children?.some((child) => child.id === next.id);
+    const runtimeSqlAncestor = ((node.type === "connection" && next?.type === "saved-sql-root") || node.type === "saved-sql-root" || node.type === "saved-sql-folder") && !!next && !!node.children?.some((child) => child.id === next.id);
     // Keep unloaded table/collection leaves collapsed: their columns were not fetched.
     if (!node.isExpanded && (runtimeSqlAncestor || canToggleLoaded(node))) node.isExpanded = true;
   }

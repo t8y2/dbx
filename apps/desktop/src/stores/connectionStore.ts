@@ -5815,17 +5815,21 @@ export const useConnectionStore = defineStore("connection", () => {
       if (!targetNode) return;
       setChildren(
         targetNode,
-        [...tables]
-          .sort((left, right) => compareSidebarNames(left.name, right.name))
-          .map((table) => ({
-            id: `${connectionId}:__dynamodb_table:${table.id}`,
-            label: table.name,
-            type: "dynamodb-table" as const,
-            connectionId,
-            database: region,
-            tableName: table.name,
-            isExpanded: false,
-          })),
+        withSavedSqlRoot(
+          connectionId,
+          [...tables]
+            .sort((left, right) => compareSidebarNames(left.name, right.name))
+            .map((table) => ({
+              id: `${connectionId}:__dynamodb_table:${table.id}`,
+              label: table.name,
+              type: "dynamodb-table" as const,
+              connectionId,
+              database: region,
+              tableName: table.name,
+              isExpanded: false,
+            })),
+          targetNode,
+        ),
       );
       targetNode.isExpanded = true;
     } catch (e) {
@@ -9631,6 +9635,7 @@ export const useConnectionStore = defineStore("connection", () => {
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,
     canUseLoadedTreeNodeToggle,
+    hasConnectionMetadataChildren,
     releaseCollapsedTreeNodeChildren,
     discardFilteredTreeNodeChildren,
     restoreFilteredObjectGroupChildren,

@@ -191,3 +191,16 @@ describe("saved SQL locate expansion", () => {
     expect(table.isExpanded).toBe(false);
   });
 });
+
+it("locates connection scripts before metadata is loaded and retains them on DynamoDB refresh", () => {
+  const script = file({ id: "report", name: "report.sql", connectionId: "c", database: "" });
+  const index = indexSavedSqlFilesByDatabase([script]);
+  const connection: TreeNode = { id: "c", connectionId: "c", type: "connection", label: "local", children: withConnectionSavedSqlRoot("c", [], index) };
+  const target = { type: "saved-sql-file" as const, savedSqlId: "report" };
+  const path = findNodePathForTarget(target, [connection])!;
+  expandSidebarLocatePath(path, () => false);
+  expect(findSidebarNodeForTarget(target, flattenTree([connection]))?.node.savedSqlId).toBe("report");
+  connection.children = withConnectionSavedSqlRoot("c", [{ type: "dynamodb-table", label: "test", id: "table" }], index, connection.children);
+  expect(connection.children.map((child) => child.type)).toEqual(["dynamodb-table", "saved-sql-root"]);
+  expect(findSidebarNodeForTarget(target, flattenTree([connection]))?.node.savedSqlId).toBe("report");
+});

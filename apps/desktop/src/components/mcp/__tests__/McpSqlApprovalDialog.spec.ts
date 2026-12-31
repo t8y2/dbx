@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, defineComponent, h, nextTick, type App } from "vue";
+import { createApp, defineComponent, h, nextTick, onMounted, onUnmounted, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +26,28 @@ vi.mock("@/components/ui/button", () => ({
   }),
 }));
 vi.mock("@/components/ui/dialog", () => {
+  // Esc and the close button both reach the dialog as update:open(false).
+  // This stub fires that same event so the spec covers the handler the
+  // component actually uses, without mounting reka-ui.
+  const Dialog = defineComponent({
+    inheritAttrs: false,
+    setup(_, { attrs, slots }) {
+      const dismiss = () => {
+        const handler = (attrs as Record<string, unknown>)["onUpdate:open"];
+        if (typeof handler === "function") handler(false);
+      };
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === "Escape") dismiss();
+      };
+      onMounted(() => document.addEventListener("keydown", onKey));
+      onUnmounted(() => document.removeEventListener("keydown", onKey));
+      return () =>
+        h("div", { "data-slot": "dialog" }, [
+          h("button", { type: "button", "data-mcp-approval-dismiss": "true", onClick: dismiss }),
+          slots.default?.(),
+        ]);
+    },
+  });
   const passthrough = (slotName: string) =>
     defineComponent({
       inheritAttrs: false,
@@ -34,7 +56,7 @@ vi.mock("@/components/ui/dialog", () => {
       },
     });
   return {
-    Dialog: passthrough("dialog"),
+    Dialog,
     DialogContent: passthrough("dialog-content"),
     DialogHeader: passthrough("dialog-header"),
     DialogTitle: passthrough("dialog-title"),
@@ -58,13 +80,32 @@ function emitSqlApproval(id: string, patch: Partial<{ connection_name: string; d
   mocks.listeners.get("mcp-sql-approval")?.({ payload });
 }
 
+function emitToolApproval(id: string) {
+  mocks.listeners.get("mcp-tool-approval")?.({
+    payload: {
+      id,
+      kind: "plugin_tool",
+      tool: "drop_table",
+      plugin: "demo",
+      connection_name: "prod",
+      database: "app",
+      detail: `payload ${id}`,
+    },
+  });
+}
+
 function approvalCalls() {
   return mocks.invoke.mock.calls.map((call) => call[1] as { id: string; decision: string });
 }
 
+function pressEscape() {
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+}
+
 beforeEach(() => {
   localStorage.clear();
-  mocks.invoke.mockClear();
+  mocks.invoke.mockReset();
+  mocks.invoke.mockImplementation(async () => {});
 });
 
 afterEach(() => {
@@ -74,31 +115,6 @@ afterEach(() => {
 });
 
 describe("McpSqlApprovalDialog batch approvals", () => {
-  it("allows this database for 10 minutes and auto-approves later requests in the same scope", async () => {
-    await mountDialog();
-    emitSqlApproval("a");
-    await nextTick();
-    expect(document.querySelector("[data-mcp-approval-allow-ten-minutes]")).toBeTruthy();
-
-    document.querySelector<HTMLButtonElement>("[data-mcp-approval-allow-ten-minutes]")!.click();
-    await nextTick();
-    expect(approvalCalls()).toEqual([{ id: "a", decision: "once" }]);
-    expect(document.querySelector("[data-mcp-approval]")).toBeNull();
-
-    emitSqlApproval("b");
-    await nextTick();
-    expect(approvalCalls()).toEqual([
-      { id: "a", decision: "once" },
-      { id: "b", decision: "once" },
-    ]);
-    expect(document.querySelector("[data-mcp-approval]")).toBeNull();
-
-    emitSqlApproval("c", { database: "other" });
-    await nextTick();
-    expect(document.querySelector("[data-mcp-approval]")).toBeTruthy();
-    expect(approvalCalls()).toHaveLength(2);
-  });
-
   it("lists concurrently pending statements and lets the operator decide them one by one", async () => {
     await mountDialog();
     emitSqlApproval("a");
@@ -107,6 +123,8 @@ describe("McpSqlApprovalDialog batch approvals", () => {
 
     expect(document.querySelector("[data-mcp-sql-batch]")).toBeTruthy();
     expect(document.querySelectorAll("[data-mcp-sql-batch-item]")).toHaveLength(2);
+    expect(document.querySelector("[data-mcp-approval-allow-ten-minutes]")).toBeNull();
+    expect(document.querySelector("[data-mcp-sql-batch-allow-ten-minutes]")).toBeNull();
 
     document.querySelectorAll<HTMLButtonElement>("[data-mcp-sql-batch-deny]")[0]!.click();
     await nextTick();
@@ -148,26 +166,108 @@ describe("McpSqlApprovalDialog batch approvals", () => {
     ]);
   });
 
-  it("approves the pending batch and remembers the scope for 10 minutes", async () => {
+  it("does not auto-approve a later statement, including one stored under the removed 10-minute consent", async () => {
+    localStorage.setItem("dbx.mcp-sql-approval.auto-approve", JSON.stringify([{ scope: "prod\u0000app", until: Date.now() + 10 * 60 * 1000 }]));
     await mountDialog();
     emitSqlApproval("a");
+    await nextTick();
+
+    expect(document.querySelector("[data-mcp-approval]")).toBeTruthy();
+    expect(document.querySelector("[data-mcp-approval-allow-ten-minutes]")).toBeNull();
+    expect(approvalCalls()).toEqual([]);
+
     emitSqlApproval("b");
     await nextTick();
+    expect(document.querySelectorAll("[data-mcp-sql-batch-item]")).toHaveLength(2);
+    expect(approvalCalls()).toEqual([]);
 
-    document.querySelector<HTMLButtonElement>("[data-mcp-sql-batch-allow-ten-minutes]")!.click();
+    document.querySelector<HTMLButtonElement>("[data-mcp-sql-batch-allow-all]")!.click();
     await nextTick();
-    expect(approvalCalls()).toEqual([
-      { id: "a", decision: "once" },
-      { id: "b", decision: "once" },
-    ]);
-
     emitSqlApproval("c");
     await nextTick();
     expect(approvalCalls()).toEqual([
       { id: "a", decision: "once" },
       { id: "b", decision: "once" },
-      { id: "c", decision: "once" },
+    ]);
+    expect(document.querySelector("[data-mcp-approval]")).toBeTruthy();
+    expect(document.querySelector("[data-mcp-sql-batch]")).toBeNull();
+  });
+
+  it("approves only the statements already on screen when Allow all is clicked", async () => {
+    await mountDialog();
+    emitSqlApproval("a");
+    emitSqlApproval("b");
+    await nextTick();
+
+    mocks.invoke.mockImplementation(async (_command, args) => {
+      const id = (args as { id?: string }).id;
+      if (id === "a") emitSqlApproval("late");
+    });
+
+    document.querySelector<HTMLButtonElement>("[data-mcp-sql-batch-allow-all]")!.click();
+    await nextTick();
+    await Promise.resolve();
+
+    expect(approvalCalls()).toEqual([
+      { id: "a", decision: "once" },
+      { id: "b", decision: "once" },
+    ]);
+    expect(document.querySelector("[data-mcp-approval]")).toBeTruthy();
+    expect(document.querySelector("[data-mcp-sql-batch]")).toBeNull();
+    expect(document.body.textContent).toContain("ALTER TABLE t_late");
+  });
+
+  it("denies every queued request when the batch is closed with Esc", async () => {
+    await mountDialog();
+    emitSqlApproval("a");
+    emitSqlApproval("b");
+    await nextTick();
+
+    pressEscape();
+    await nextTick();
+
+    expect(approvalCalls()).toEqual([
+      { id: "a", decision: "deny" },
+      { id: "b", decision: "deny" },
     ]);
     expect(document.querySelector("[data-mcp-approval]")).toBeNull();
+    expect(approvalCalls().some((call) => call.decision !== "deny")).toBe(false);
+  });
+
+  it("denies a hidden tool approval as well when a mixed batch is closed", async () => {
+    await mountDialog();
+    emitSqlApproval("a");
+    emitToolApproval("tool");
+    emitSqlApproval("b");
+    await nextTick();
+
+    expect(document.querySelector("[data-mcp-sql-batch]")).toBeTruthy();
+    expect(document.querySelector("[data-mcp-approval-tool]")).toBeNull();
+    expect(document.querySelectorAll("[data-mcp-sql-batch-item]")).toHaveLength(2);
+
+    document.querySelector<HTMLButtonElement>("[data-mcp-approval-dismiss]")!.click();
+    await nextTick();
+
+    expect(approvalCalls()).toEqual([
+      { id: "a", decision: "deny" },
+      { id: "tool", decision: "deny" },
+      { id: "b", decision: "deny" },
+    ]);
+    expect(document.querySelector("[data-mcp-approval]")).toBeNull();
+    expect(document.querySelector("[data-mcp-approval-tool]")).toBeNull();
+  });
+
+  it("still denies only the visible request when a single SQL prompt is closed", async () => {
+    await mountDialog();
+    emitSqlApproval("a");
+    emitToolApproval("tool");
+    await nextTick();
+
+    expect(document.querySelector("[data-mcp-sql-batch]")).toBeNull();
+    pressEscape();
+    await nextTick();
+
+    expect(approvalCalls()).toEqual([{ id: "a", decision: "deny" }]);
+    expect(document.querySelector("[data-mcp-approval-tool]")).toBeTruthy();
   });
 });

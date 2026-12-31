@@ -12938,7 +12938,6 @@ export default withEnglishFallback({
     mcpSqlApprovalDeny: "拒绝",
     mcpSqlApprovalDenyAll: "全部拒绝",
     mcpSqlApprovalAllowAll: "全部允许",
-    mcpSqlApprovalTenMinutes: "允许此库 10 分钟",
     mcpSqlApprovalBatchCount: "{count} 条高风险 SQL 正在等待授权",
     mcpCapabilityTitle: "权限说明",
     mcpCapabilityDescription: "下表说明权限级别；工具仍需在“能力”页面开启。权限不足直接拒绝，人工确认由独立的“调用安全”控制；旧版临时授权行为在该区域单独说明。",

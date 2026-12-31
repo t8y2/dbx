@@ -40,16 +40,9 @@ type Approval = (({ type: "sql" } & SqlApproval) | ({ type: "tool" } & ToolAppro
 const APPROVAL_WINDOW_MS = 90_000;
 const AUTO_APPROVE_KEY = "dbx.mcp-tool-approval.auto-approve";
 const AUTO_APPROVE_TTL_MS = 24 * 60 * 60 * 1000;
-const SQL_AUTO_APPROVE_KEY = "dbx.mcp-sql-approval.auto-approve";
-const SQL_AUTO_APPROVE_TTL_MS = 10 * 60 * 1000;
 
 interface ToolConsent {
   tool: string;
-  until: number;
-}
-
-interface SqlConsent {
-  scope: string;
   until: number;
 }
 
@@ -84,58 +77,14 @@ function saveToolConsent(tool: string) {
   }
 }
 
-function sqlScope(approval: SqlApproval): string {
-  return `${approval.connection_name}\u0000${approval.database}`;
-}
-
-function loadSqlConsents(): SqlConsent[] {
-  try {
-    const raw = localStorage.getItem(SQL_AUTO_APPROVE_KEY);
-    return (raw ? (JSON.parse(raw) as SqlConsent[]) : []).filter((item) => typeof item?.scope === "string" && typeof item.until === "number" && item.until > Date.now());
-  } catch {
-    return [];
-  }
-}
-
-function sqlConsented(approval: SqlApproval): boolean {
-  const scope = sqlScope(approval);
-  return loadSqlConsents().some((item) => item.scope === scope);
-}
-
-function saveSqlConsents(approvals: readonly SqlApproval[]) {
-  const consents = loadSqlConsents();
-  const until = Date.now() + SQL_AUTO_APPROVE_TTL_MS;
-  for (const approval of approvals) {
-    const scope = sqlScope(approval);
-    const next = consents.filter((item) => item.scope !== scope);
-    next.push({ scope, until });
-    consents.splice(0, consents.length, ...next);
-  }
-  try {
-    localStorage.setItem(SQL_AUTO_APPROVE_KEY, JSON.stringify(consents));
-  } catch {
-    // Persistence is best-effort: without storage the batch prompt simply returns.
-  }
-}
-
-function respond(id: string, decision: "once" | "hour" | "day" | "deny") {
-  return invoke("respond_mcp_sql_approval", { id, decision }).catch((error) => {
-    console.error("[DBX] MCP approval expired:", error);
-  });
-}
-
 function enqueue(approval: Approval) {
   if (pending.value.some((item) => item.id === approval.id)) return;
   // A remembered tool skips the dialog entirely: the stored consent answers
   // this call and the visible queue is not touched.
   if (approval.type === "tool" && toolConsented(approval.tool)) {
-    void respond(approval.id, "once");
-    return;
-  }
-  // A batch approval for 10 minutes answers later statements on the same
-  // connection and database without another prompt.
-  if (approval.type === "sql" && sqlConsented(approval)) {
-    void respond(approval.id, "once");
+    void invoke("respond_mcp_sql_approval", { id: approval.id, decision: "once" }).catch((error) => {
+      console.error("[DBX] MCP approval auto-approve failed:", error);
+    });
     return;
   }
   approval.deadline = Date.now() + APPROVAL_WINDOW_MS;
@@ -195,38 +144,45 @@ async function decide(decision: "once" | "hour" | "day" | "deny") {
   pending.value.shift();
   if (approval.type === "tool" && decision === "once" && rememberTool.value) saveToolConsent(approval.tool);
   rememberTool.value = false;
-  // One response channel for both kinds; tool approvals only accept once/deny.
-  await respond(approval.id, (approval.type === "tool" || approval.allow_timed === false) && decision !== "deny" ? "once" : decision);
+  try {
+    // One response channel for both kinds; tool approvals only accept once/deny.
+    await invoke("respond_mcp_sql_approval", { id: approval.id, decision: (approval.type === "tool" || approval.allow_timed === false) && decision !== "deny" ? "once" : decision });
+  } catch (error) {
+    console.error("[DBX] MCP approval expired:", error);
+  }
+}
+
+function settle(approvals: readonly Approval[], decision: "once" | "deny") {
+  if (approvals.length === 0) return;
+  // Drop only these ids. A request that arrives while the calls are in flight
+  // stays queued and is not answered by this click.
+  const ids = new Set(approvals.map((item) => item.id));
+  pending.value = pending.value.filter((item) => !ids.has(item.id));
+  if (pending.value.length === 0) stopTicker();
+  for (const approval of approvals) {
+    void invoke("respond_mcp_sql_approval", { id: approval.id, decision }).catch((error) => {
+      console.error("[DBX] MCP approval expired:", error);
+    });
+  }
 }
 
 function decideSqlItem(approval: Extract<Approval, { type: "sql" }>, decision: "once" | "deny") {
-  pending.value = pending.value.filter((item) => item.id !== approval.id);
-  if (pending.value.length === 0) stopTicker();
-  void respond(approval.id, decision);
+  settle([approval], decision);
 }
 
 function decideSqlBatch(decision: "once" | "deny") {
-  const approvals = sqlPending.value;
-  if (approvals.length === 0) return;
-  pending.value = pending.value.filter((item) => item.type !== "sql");
-  if (pending.value.length === 0) stopTicker();
-  for (const approval of approvals) void respond(approval.id, decision);
+  settle(sqlPending.value.slice(), decision);
 }
 
-function allowSqlForTenMinutes() {
-  const approval = current.value;
-  if (!approval || approval.type !== "sql") return;
-  saveSqlConsents([approval]);
-  pending.value.shift();
-  if (pending.value.length === 0) stopTicker();
-  void respond(approval.id, "once");
-}
-
-function allowSqlBatchForTenMinutes() {
-  const approvals = sqlPending.value;
-  if (approvals.length === 0) return;
-  saveSqlConsents(approvals);
-  decideSqlBatch("once");
+function dismiss() {
+  // The batch lists every waiting SQL row and hides any tool approval queued
+  // behind them. Esc and the close button deny that whole queue and approve
+  // nothing, so closing cannot leave a prompt the operator had not been shown.
+  if (sqlBatchMode.value) {
+    settle(pending.value.slice(), "deny");
+    return;
+  }
+  void decide("deny");
 }
 
 function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
@@ -237,7 +193,7 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
 </script>
 
 <template>
-  <Dialog :open="!!current" @update:open="(open) => !open && decide('deny')">
+  <Dialog :open="!!current" @update:open="(open) => !open && dismiss()">
     <!--
       A stray click must never decide a security approval: outside clicks and
       focus moves keep the dialog open, and only the explicit buttons (or Esc /
@@ -303,19 +259,13 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
           <template v-if="sqlBatchMode">
             <Button variant="outline" data-mcp-sql-batch-deny-all @click="decideSqlBatch('deny')">{{ t("settings.mcpSqlApprovalDenyAll") }}</Button>
             <Button variant="outline" data-mcp-sql-batch-allow-all @click="decideSqlBatch('once')">{{ t("settings.mcpSqlApprovalAllowAll") }}</Button>
-            <Button variant="destructive" data-mcp-sql-batch-allow-ten-minutes @click="allowSqlBatchForTenMinutes">{{ t("settings.mcpSqlApprovalTenMinutes") }}</Button>
           </template>
           <template v-else>
             <Button variant="outline" @click="decide('deny')">{{ t("settings.mcpSqlApprovalDeny") }}</Button>
             <template v-if="current?.type === 'sql' && current.allow_timed !== false">
               <Button variant="outline" @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
-              <Button variant="outline" data-mcp-approval-allow-ten-minutes @click="allowSqlForTenMinutes">{{ t("settings.mcpSqlApprovalTenMinutes") }}</Button>
               <Button variant="outline" @click="decide('hour')">{{ t("settings.mcpSqlApprovalHour") }}</Button>
               <Button variant="destructive" @click="decide('day')">{{ t("settings.mcpSqlApprovalDay") }}</Button>
-            </template>
-            <template v-else-if="current?.type === 'sql'">
-              <Button variant="destructive" data-mcp-approval-allow-once @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
-              <Button variant="outline" data-mcp-approval-allow-ten-minutes @click="allowSqlForTenMinutes">{{ t("settings.mcpSqlApprovalTenMinutes") }}</Button>
             </template>
             <Button v-else variant="destructive" data-mcp-approval-allow-once @click="decide('once')">{{ t("settings.mcpSqlApprovalOnce") }}</Button>
           </template>

@@ -12981,7 +12981,6 @@ export default {
     mcpSqlApprovalDeny: "Deny",
     mcpSqlApprovalDenyAll: "Deny all",
     mcpSqlApprovalAllowAll: "Allow all",
-    mcpSqlApprovalTenMinutes: "Allow on this database for 10 minutes",
     mcpSqlApprovalBatchCount: "{count} high-risk SQL statements are waiting for approval",
     mcpCapabilityTitle: "Permission details",
     mcpCapabilityDescription: "The table describes access levels; tools must also be enabled under Capabilities. Insufficient permissions are rejected. Call safety controls confirmation separately and explains legacy temporary authorization.",

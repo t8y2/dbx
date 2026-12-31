@@ -853,6 +853,9 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       disabled: false,
     });
   }
+  // Keep this action reachable from More and the collapsed menu even if
+  // plugin shortcuts are hidden or immediate sync points to a different service.
+  items.push({ value: "upload-snippet", label: t("toolbar.uploadSnippet"), icon: RefreshCw, action: () => emit("upload-snippet"), disabled: props.immediateSyncing });
   if (includeVisiblePrimaryItems || !toolbarItems.value.pluginCenter) {
     items.push({ value: "plugin-center", label: t("toolbar.pluginCenter"), icon: PlugZap, action: () => emit("open-plugin-center"), disabled: false });
   }

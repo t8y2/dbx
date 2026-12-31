@@ -404,3 +404,25 @@ it("requires a remembered token before showing the quick upload", async () => {
   expect(await snippetShortcutTarget()).toBeUndefined();
   expect(api.snippetSyncUpload).not.toHaveBeenCalled();
 });
+
+it.each(["protected", "token", "credential selection"] as const)("refuses shortcut writes after a late %s change", async (change) => {
+  const captured = await snippetShortcutTarget();
+  const { uploadSelectedSnippet } = useSnippetAutoUpload();
+  if (change === "protected") markSnippetAutoUploadProtected(...target, "v1");
+  if (change === "token") api.snippetTokenStatus.mockResolvedValueOnce({ hasSavedToken: false });
+  expect(await uploadSelectedSnippet(captured!, { includeSecrets: false, syncCredentials: change === "credential selection" })).toBeUndefined();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+  expect(readSnippetRemoteContentHash(...target)).toBe("v1");
+});
+it("ignores duplicate requests, reports errors and releases the shortcut lock for retry", async () => {
+  const captured = await snippetShortcutTarget();
+  const { uploadSelectedSnippet } = useSnippetAutoUpload();
+  const selection = { includeSecrets: false, syncCredentials: false };
+  api.snippetSyncUpload.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(manualResult);
+  const first = uploadSelectedSnippet(captured!, selection);
+  expect(await uploadSelectedSnippet(captured!, selection)).toBeUndefined();
+  await expect(first).rejects.toThrow("offline");
+  expect(readSnippetRemoteContentHash(...target)).toBe("v1");
+  expect(await uploadSelectedSnippet(captured!, selection)).toEqual(manualResult);
+  expect(api.snippetSyncUpload).toHaveBeenCalledTimes(2);
+});

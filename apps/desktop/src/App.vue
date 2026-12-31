@@ -1706,18 +1706,22 @@ useS3AutoUpload();
 const { uploadSelectedSnippet } = useSnippetAutoUpload();
 const snippetCatalog = shallowRef<api.SyncSnapshotCatalog | null>(null);
 let selectedSnippet: Awaited<ReturnType<typeof snippetShortcutTarget>>;
+function requestSnippetReview() {
+  toast(t("settings.snippetReviewRequired"), 5000);
+  openSettings("sync", "sync-snippet");
+}
 async function showSnippetUpload() {
   if (immediateSyncing.value || snippetCatalog.value) return;
   immediateSyncing.value = true;
   try {
     selectedSnippet = await snippetShortcutTarget();
     if (!selectedSnippet) {
-      openSettings("sync", "sync-snippet");
+      requestSnippetReview();
       return;
     }
     snippetCatalog.value = await api.cloudSyncLocalCatalog(settingsStore.editorSettings);
   } catch {
-    openSettings("sync", "sync-snippet");
+    requestSnippetReview();
   } finally {
     immediateSyncing.value = false;
   }
@@ -1731,13 +1735,12 @@ async function uploadSnippetSelection(selection: api.SyncSelection) {
   try {
     const summary = await uploadSelectedSnippet(target, selection);
     if (!summary) {
-      openSettings("sync", "sync-snippet");
+      requestSnippetReview();
       return;
     }
     toast(t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId }), 3000);
   } catch {
-    toast(t("settings.snippetReviewRequired"), 5000);
-    openSettings("sync", "sync-snippet");
+    requestSnippetReview();
   } finally {
     immediateSyncing.value = false;
   }

@@ -574,6 +574,43 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void mergesJdbcOnlyTablesWithDictionaryViewsBeforeApplyingSearchAndPaging() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) -> {
+            if ("prepareStatement".equals(method.getName())) {
+                String sql = (String) args[0];
+                if (sql.contains("FROM ALL_OBJECTS o") && !sql.contains("o.OBJECT_TYPE IN (?)")) {
+                    return metadataStatement(List.of(List.of("Z_VIEW", "VIEW", "shared view")));
+                }
+                return metadataStatement(List.of());
+            }
+            if ("getMetaData".equals(method.getName())) {
+                return jdbcTableMetadata(calls, List.of(
+                    List.of("OTHER_TABLE", "TABLE", "OTHER", "wrong owner"),
+                    List.of("JDBC_VIEW", "VIEW", "APP", "not a table"),
+                    List.of("Z_VIEW", "TABLE", "APP", "prefer dictionary type"),
+                    List.of("A_TABLE", "TABLE", "APP", "shared table")
+                ), null);
+            }
+            return defaultValue(method.getReturnType());
+        }));
+        setConnectedUsername(agent, "READER");
+
+        List<TableInfo> simple = agent.listTables("APP");
+        List<TableInfo> first = agent.listTables("APP", new MetadataListConstraints(null, 1, null, null));
+        List<TableInfo> next = agent.listTables("APP", new MetadataListConstraints(null, 1, 1, null));
+        List<TableInfo> search = agent.listTables("APP", new MetadataListConstraints("shared table", 1, null, null));
+
+        Assertions.assertEquals(List.of("A_TABLE", "Z_VIEW"), simple.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("TABLE", "VIEW"), simple.stream().map(TableInfo::getTable_type).toList());
+        Assertions.assertEquals(List.of("A_TABLE"), first.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("Z_VIEW"), next.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(List.of("A_TABLE"), search.stream().map(TableInfo::getName).toList());
+        Assertions.assertEquals(4, calls.size());
+    }
+
+    @Test
     void doesNotScanJdbcWhenOnlyTheFilteredDictionaryResultIsEmpty() {
         DamengAgent agent = new DamengAgent();
         List<String> sqls = new ArrayList<>();

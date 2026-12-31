@@ -756,6 +756,8 @@ const qualifiedGlobalSearch = computed(() => {
   return splitQualifiedTableQuery(deferredSearchQuery.value);
 });
 
+const keepSearchNavigation = computed(() => !qualifiedGlobalSearch.value && !searchableNodeTypes.value);
+
 // Paged database lists (huge ProxySQL schema counts) keep most databases out of
 // the tree; mount the ones this search matches so the filter below can show
 // them. In `schema.table` the first segment names the MySQL database.
@@ -1044,6 +1046,7 @@ const filteredNodes = computed(() => {
   });
   const qualified = qualifiedGlobalSearch.value;
   const treeSearchOptions = {
+    keepNavigation: keepSearchNavigation.value && !activeSearchDatabase.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
     expandedOnly: searchOnlyExpandedBranches.value,
@@ -2795,7 +2798,7 @@ function onSearchToggle(node: TreeNode) {
     if (node.children?.length) collectDescendants(node.children);
   } else {
     next.delete(node.id);
-    if (node.type === "group-partitions" || (keepInactiveVisible.value && node.children?.length)) expanded.add(node.id);
+    expanded.add(node.id);
   }
   searchCollapsedIds.value = next;
   searchExpandedIds.value = expanded;

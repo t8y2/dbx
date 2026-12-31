@@ -8826,7 +8826,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "數值越高，資料表或欄位越相似才會被判為重新命名。",
       compatibilityThresholdHelp: "型別相容度低於此值時顯示警告。",
       dialectHelp: "留空時依對應連線的 SQL 方言比較型別。",
-      batchPatternsHelp: "以逗號分隔資料表名稱模式。留空則不傳送批次模式。",
+      batchPatternsHelp: "以半形逗號分隔資料表或檢視表名稱，例如 log_*, app_?。* 符合任意數量的字元，? 符合一個字元。留空則不額外篩選。",
       refreshMetadataHelp: "開啟重新整理中繼資料會在比較前重新讀取目前結構。",
       behaviorHelp: "忽略大小寫會改變名稱比對方式。重新命名是依相似度判斷，請檢查產生的 SQL。CASCADE 可能刪除相依物件，復原指令碼未必能救回資料。",
     },

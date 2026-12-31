@@ -8293,7 +8293,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Yüksek değer tablo veya sütun adı değişikliğini algılamak için daha fazla benzerlik gerektirir.",
       compatibilityThresholdHelp: "Tür uyumluluğu bu değerin altına düştüğünde uyar.",
       dialectHelp: "Türleri bağlantının SQL lehçesiyle karşılaştırmak için boş bırakın.",
-      batchPatternsHelp: "Tablo adı kalıplarını virgülle ayırın. Boş bırakırsanız kalıp gönderilmez.",
+      batchPatternsHelp: "Tablo veya görünüm adlarını virgülle ayırın. * sıfır veya daha çok karakterle, ? tek karakterle eşleşir. Ek filtre istemiyorsanız boş bırakın.",
       refreshMetadataHelp: "Karşılaştırmadan önce güncel şemayı okumak için meta verileri yenileyin.",
       behaviorHelp: "Büyük ve küçük harf ayrımının yok sayılması ad eşleştirmeyi etkiler. Yeniden adlandırma benzerliğe göre algılandığından oluşturulan SQL kodunu gözden geçirin. CASCADE bağımlı nesneleri silebilir. Geri alma betikleri silinen verileri geri getiremeyebilir.",
     },

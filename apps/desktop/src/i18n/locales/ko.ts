@@ -9863,7 +9863,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "값이 높을수록 테이블이나 열의 이름 변경을 판정할 때 더 높은 유사도가 필요합니다.",
       compatibilityThresholdHelp: "유형 호환성이 이 값 미만이면 경고합니다.",
       dialectHelp: "비워 두면 해당 연결의 SQL 방언으로 유형을 비교합니다.",
-      batchPatternsHelp: "테이블 이름 패턴을 쉼표로 구분하세요. 비워 두면 패턴을 보내지 않습니다.",
+      batchPatternsHelp: "테이블 또는 뷰 이름을 쉼표로 구분하세요. *는 0개 이상의 문자와 일치하며 ?는 한 문자와 일치합니다. 비워 두면 추가 필터를 적용하지 않습니다.",
       refreshMetadataHelp: "메타데이터를 새로 고치면 비교 전에 현재 스키마를 읽습니다.",
       behaviorHelp: "대소문자를 무시하면 이름 일치 기준이 달라집니다. 이름 변경은 유사도로 판단하므로 SQL을 확인하세요. CASCADE로 종속 객체가 삭제될 수 있고 롤백으로 데이터가 복구되지 않을 수 있습니다.",
     },

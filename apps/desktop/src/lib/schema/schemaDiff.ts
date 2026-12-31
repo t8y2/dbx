@@ -269,7 +269,6 @@ export interface SchemaDiffPreparationOptions {
   detectTableRenames?: boolean;
   renameThreshold?: number;
   enableRollback?: boolean;
-  batchPatterns?: string[];
   sourceDialect?: string;
   targetDialect?: string;
   compatibilityThreshold?: number;

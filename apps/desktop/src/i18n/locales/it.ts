@@ -9726,7 +9726,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Un valore alto richiede più somiglianza per rilevare la rinomina di una tabella o colonna.",
       compatibilityThresholdHelp: "Avvisa se la compatibilità dei tipi scende sotto questa soglia.",
       dialectHelp: "Lascia vuoto per confrontare i tipi con il dialetto SQL della connessione.",
-      batchPatternsHelp: "Separa con virgole i modelli dei nomi di tabella. Lascia vuoto per non inviarne.",
+      batchPatternsHelp: "Separa con virgole i nomi delle tabelle o delle viste. * indica zero o più caratteri e ? un solo carattere. Lascia vuoto per non aggiungere filtri.",
       refreshMetadataHelp: "Aggiorna i metadati per leggere lo schema attuale prima del confronto.",
       behaviorHelp: "Ignorare maiuscole e minuscole cambia il confronto dei nomi. Il rilevamento delle rinomine usa la somiglianza. Controlla il codice SQL. CASCADE può eliminare oggetti dipendenti e il rollback potrebbe non recuperare i dati.",
     },

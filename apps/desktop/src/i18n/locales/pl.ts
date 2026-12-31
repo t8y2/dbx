@@ -9202,7 +9202,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Wyższa wartość wymaga większego podobieństwa do wykrycia zmiany nazwy tabeli lub kolumny.",
       compatibilityThresholdHelp: "Ostrzegaj, gdy zgodność typów spadnie poniżej tej wartości.",
       dialectHelp: "Pozostaw puste, aby porównać typy w dialekcie SQL połączenia.",
-      batchPatternsHelp: "Oddziel wzorce nazw tabel przecinkami. Pozostaw puste, aby nie przesyłać wzorców.",
+      batchPatternsHelp: "Oddziel nazwy tabel lub widoków przecinkami. * zastępuje dowolną liczbę znaków, a ? jeden znak. Puste pole nie dodaje filtra.",
       refreshMetadataHelp: "Odśwież metadane, aby wczytać bieżący schemat przed porównaniem.",
       behaviorHelp: "Ignorowanie wielkości liter wpływa na dopasowywanie nazw. Wykrywanie zmian nazw opiera się na podobieństwie, dlatego sprawdź wygenerowany kod SQL. CASCADE może usunąć obiekty zależne. Skrypty wycofujące zmiany mogą nie przywrócić usuniętych danych.",
     },

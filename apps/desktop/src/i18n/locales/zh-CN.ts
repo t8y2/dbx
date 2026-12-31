@@ -11105,7 +11105,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "数值越高，表或列越相似才会被判为重命名。",
       compatibilityThresholdHelp: "类型兼容度低于该值时显示警告。",
       dialectHelp: "留空时按对应连接的 SQL 方言比较类型。",
-      batchPatternsHelp: "用逗号分隔表名模式。留空则不提交批量模式。",
+      batchPatternsHelp: "用英文逗号分隔表名或视图名，例如 log_*, app_?。* 匹配任意数量的字符，? 匹配一个字符。留空则不额外筛选。",
       refreshMetadataHelp: "启用刷新元数据会在比较前重新读取当前结构。",
       behaviorHelp: "忽略大小写会影响名称匹配。重命名检测按相似度推断，需检查生成的 SQL。级联删除可能连带删除依赖对象。回滚脚本不能保证恢复已删除的数据。",
       objectScopeSection: "对象范围",

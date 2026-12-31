@@ -9980,7 +9980,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Un valor alto exige más similitud para detectar cambios de nombre en tablas o columnas.",
       compatibilityThresholdHelp: "Se avisa si la compatibilidad de tipos queda por debajo de este valor.",
       dialectHelp: "En blanco se usa el dialecto SQL de la conexión para comparar tipos.",
-      batchPatternsHelp: "Separe los patrones de nombres de tablas con comas. En blanco no se envían patrones.",
+      batchPatternsHelp: "Separa los nombres de tablas o vistas con comas. * coincide con cero o más caracteres y ? con uno. Deja el campo vacío para no añadir ningún filtro.",
       refreshMetadataHelp: "Actualice los metadatos para leer el esquema actual antes de comparar.",
       behaviorHelp: "Ignorar mayúsculas cambia cómo se comparan nombres. La detección de nombres modificados usa similitud. Revise el SQL. CASCADE puede eliminar dependencias y la reversión podría no recuperar los datos.",
     },

@@ -136,3 +136,42 @@ it.each([true, false])("keeps the JDBC MySQL database qualifier and result searc
   expect(session.tableSearchText?.get("orders")).toContain("order history");
   removeSchemaDiffSession(session.id);
 });
+
+it.each([true, false])("filters batch names before loading metadata and omits incompatible strings (matching pair = %s)", async (matching) => {
+  vi.clearAllMocks();
+  apiMock.prepareSchemaDiff.mockResolvedValueOnce({ diffs: [], syncSql: "" });
+  const selected = matching ? [{ name: "audit_A", table_type: "VIEW" }] : [];
+  const load = vi.fn().mockResolvedValue([...selected, { name: "public_users", table_type: "VIEW" }]);
+  apiMock.getTableDdl.mockResolvedValue("CREATE VIEW audit_A AS SELECT 1");
+  const session = startSchemaDiffSession(
+    {
+      sourceConnectionId: "source",
+      sourceDatabase: "app",
+      sourceSchema: "",
+      targetConnectionId: "target",
+      targetDatabase: "app",
+      targetSchema: "",
+      sourceDbType: "mysql",
+      targetDbType: "mysql",
+      targetServerVersion: "8.0.29",
+      options: { ...DEFAULT_MYSQL_OPTIONS, functions: false, views: true, batchPatterns: "log_*, audit_?" },
+      ignoreComments: false,
+      label: "batch",
+    },
+    { tableListLoader: { load } },
+  );
+  try {
+    await vi.waitFor(() => expect(session.status).not.toBe("running"));
+    expect(session.status, session.error ?? undefined).toBe("completed");
+    expect(load).toHaveBeenCalledTimes(2);
+    const request = apiMock.prepareSchemaDiff.mock.calls[0][0];
+    expect(request).toMatchObject({ sourceTables: selected, targetTables: selected });
+    expect(request.sourceDetails).toHaveLength(selected.length);
+    expect(request.targetDetails).toHaveLength(selected.length);
+    expect(request).not.toHaveProperty("batchPatterns");
+    expect(apiMock.getTableDdl).toHaveBeenCalledTimes(selected.length * 2);
+    expect(apiMock.loadSchemaDiffMetadata).not.toHaveBeenCalled();
+  } finally {
+    removeSchemaDiffSession(session.id);
+  }
+});

@@ -10124,7 +10124,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "値を高くすると、テーブルや列の名前変更の判定に高い類似度が必要になります。",
       compatibilityThresholdHelp: "型の互換性がこの値を下回ると警告します。",
       dialectHelp: "空欄では接続の SQL 方言で型を比較します。",
-      batchPatternsHelp: "テーブル名のパターンをカンマで区切ります。空欄では送信しません。",
+      batchPatternsHelp: "テーブル名またはビュー名を半角カンマで区切ります。* は任意の長さの文字列、? は 1 文字に一致します。空欄の場合は追加の絞り込みを行いません。",
       refreshMetadataHelp: "メタデータを更新すると比較前に最新のスキーマを読み込みます。",
       behaviorHelp: "大文字と小文字を区別しない場合、名前の照合が変わります。名前変更は類似度で判定するため、SQL を確認してください。CASCADE では依存オブジェクトが削除され、ロールバックでデータが戻らない場合があります。",
     },

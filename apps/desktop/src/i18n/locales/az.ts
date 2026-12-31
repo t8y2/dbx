@@ -8407,7 +8407,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Yüksək dəyər cədvəl və sütun adlarının dəyişməsini aşkar etmək üçün daha çox oxşarlıq tələb edir.",
       compatibilityThresholdHelp: "Tip uyğunluğu bu dəyərdən aşağı olarsa xəbərdar et.",
       dialectHelp: "Tipləri bağlantının SQL dialekti ilə müqayisə etmək üçün boş saxlayın.",
-      batchPatternsHelp: "Cədvəl adı nümunələrini vergüllə ayırın. Boş olduqda nümunə göndərilmir.",
+      batchPatternsHelp: "Cədvəl və ya görünüş adlarını vergüllə ayırın. * istənilən sayda simvolu, ? isə bir simvolu əvəz edir. Əlavə filtr üçün ehtiyac yoxdursa, boş saxlayın.",
       refreshMetadataHelp: "Müqayisədən əvvəl cari sxemi oxumaq üçün metadatanı yeniləyin.",
       behaviorHelp:
         "Böyük və kiçik hərflər arasındakı fərqin nəzərə alınmaması adların uyğunlaşdırılmasına təsir edir. Ad dəyişikliyi oxşarlığa əsasən müəyyən edilir, buna görə yaradılmış SQL kodunu yoxlayın. CASCADE asılı obyektləri silə bilər. Geri qaytarma skriptləri silinmiş məlumatları bərpa etməyə bilər.",

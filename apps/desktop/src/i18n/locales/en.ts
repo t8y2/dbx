@@ -11150,7 +11150,7 @@ export default {
       renameThresholdHelp: "A higher value requires greater similarity to suggest a table or column rename.",
       compatibilityThresholdHelp: "Warn when type compatibility falls below this score.",
       dialectHelp: "Leave blank to use the connection’s SQL dialect for type comparison.",
-      batchPatternsHelp: "Separate table name patterns with commas. Leave blank to send no batch patterns.",
+      batchPatternsHelp: "Use commas to separate table or view names, such as log_* and app_?. * matches any number of characters and ? matches one. Leave blank for no extra filter.",
       refreshMetadataHelp: "Refresh metadata to read the current schema before comparing.",
       behaviorHelp: "Ignoring case changes name matching. Rename detection uses similarity, so review the generated SQL. CASCADE can drop dependent objects. Rollback scripts may not restore deleted data.",
       objectScopeSection: "Object scope",

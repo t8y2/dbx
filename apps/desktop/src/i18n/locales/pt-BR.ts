@@ -10097,7 +10097,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Um valor alto exige mais semelhança para detectar renomeações de tabelas e colunas.",
       compatibilityThresholdHelp: "Avisa se a compatibilidade de tipos ficar abaixo deste valor.",
       dialectHelp: "Deixe em branco para comparar os tipos com o dialeto SQL da conexão.",
-      batchPatternsHelp: "Separe os padrões de nomes de tabelas com vírgulas. Em branco, nenhum padrão será enviado.",
+      batchPatternsHelp: "Separe nomes de tabelas ou visões com vírgulas. * corresponde a zero ou mais caracteres e ? a um. Deixe em branco para não adicionar filtros.",
       refreshMetadataHelp: "Atualize os metadados para ler o esquema atual antes de comparar.",
       behaviorHelp: "Ignorar maiúsculas e minúsculas altera a comparação de nomes. A detecção de renomeações usa similaridade. Revise o SQL. CASCADE pode excluir objetos dependentes e a reversão pode não recuperar os dados.",
     },

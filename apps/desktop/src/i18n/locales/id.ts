@@ -9153,7 +9153,7 @@ export default withEnglishFallback({
       renameThresholdHelp: "Nilai tinggi membutuhkan kemiripan lebih besar untuk mendeteksi perubahan nama tabel atau kolom.",
       compatibilityThresholdHelp: "Tampilkan peringatan jika kompatibilitas tipe di bawah nilai ini.",
       dialectHelp: "Kosongkan untuk membandingkan tipe dengan dialek SQL koneksi.",
-      batchPatternsHelp: "Pisahkan pola nama tabel dengan koma. Kosongkan agar pola tidak dikirim.",
+      batchPatternsHelp: "Pisahkan nama tabel atau tampilan dengan koma. * cocok dengan nol karakter atau lebih dan ? dengan satu karakter. Kosongkan jika tidak perlu filter tambahan.",
       refreshMetadataHelp: "Segarkan metadata untuk membaca skema terkini sebelum membandingkan.",
       behaviorHelp: "Mengabaikan huruf besar dan kecil memengaruhi pencocokan nama. Deteksi perubahan nama didasarkan pada kemiripan, jadi periksa SQL yang dihasilkan. CASCADE dapat menghapus objek yang bergantung pada objek lain. Skrip pembatalan mungkin tidak dapat memulihkan data yang dihapus.",
     },

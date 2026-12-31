@@ -1730,3 +1730,37 @@ test("postgres SQL export choices keep regular tsvector columns and omit generat
     ["id", "title", "search_vector"],
   );
 });
+
+test("SQL Server spatial JSON uses column metadata only without per-cell SRIDs and resolves deferred values", async () => {
+  const capture = installTextDownloadCapture();
+  const resolveSourceValues = vi.fn(async () => new Map([[1, new Map([[0, "POINT (5 6)"]])]]));
+  const { composable } = buildExportHarness({
+    databaseType: "sqlserver",
+    columns: ["point"],
+    columnTypes: ["GEOGRAPHY"],
+    spatialColumns: [{ column_index: 0, srid: 4326 }],
+    rows: [["POINT (5 ..."]],
+    resolveSourceValues,
+  });
+  try {
+    await composable.exportCurrentPageSpatialJson();
+    assert.deepEqual(JSON.parse((await capture.content())!), [{ point: { type: "Point", coordinates: [5, 6], srid: 4326 } }]);
+    assert.equal(resolveSourceValues.mock.calls.length, 1);
+  } finally {
+    capture.restore();
+  }
+});
+
+test("spatial JSON does not overwrite duplicate field names or leak into other dialects", async () => {
+  const capture = installTextDownloadCapture();
+  try {
+    const duplicate = buildExportHarness({ databaseType: "sqlserver", columns: ["id", "id"], columnTypes: ["geometry", "int"], rows: [["POINT (1 2)", 3]] });
+    await duplicate.composable.exportCurrentPageSpatialJson();
+    assert.match(toastMock.mock.calls.at(-1)?.[0], /grid.duplicateColumnHint/);
+    const ordinary = buildExportHarness({ databaseType: "postgres", columns: ["point"], columnTypes: ["geometry"], rows: [["POINT (1 2)"]] });
+    await ordinary.composable.exportCurrentPageSpatialJson();
+    assert.equal(await capture.content(), undefined);
+  } finally {
+    capture.restore();
+  }
+});

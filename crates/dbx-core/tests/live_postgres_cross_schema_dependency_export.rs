@@ -658,3 +658,109 @@ async fn postgres_table_rules_follow_rendered_relations_and_restore_after_data()
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires an approved live PostgreSQL account with CREATEDB; retains task databases"]
+async fn postgres_schema_sync_restores_rule_referencing_later_table() {
+    use dbx_core::schema;
+    use dbx_core::schema_diff::{
+        generate_schema_sync_sql_plan, prepare_schema_diff, SchemaDiffPreparationOptions, TableSchemaDetail,
+    };
+    use dbx_core::sql_dialect::descriptor::DialectKind;
+
+    let mut case = LiveCase::new("schema-sync-table-rule").await;
+    case.fixture(&[
+        "CREATE SCHEMA app",
+        "CREATE TABLE app.a_orders (id int)",
+        "CREATE TABLE app.z_audit (id int, step text)",
+        "CREATE RULE log_order AS ON INSERT TO app.a_orders DO ALSO (\
+         INSERT INTO app.z_audit VALUES (new.id, 'a);'); INSERT INTO app.z_audit VALUES (new.id, 'b');)",
+        "ALTER TABLE ONLY app.a_orders ENABLE ALWAYS RULE log_order",
+    ])
+    .await;
+    let target = case.create_database("target").await;
+    let state = &case.state;
+    let source = &case.source;
+    query(state, "target", &target, "CREATE SCHEMA app").await.unwrap();
+
+    let source_tables =
+        Box::pin(schema::list_tables_core(state, "source", source, "app", None, None, None, None, None)).await.unwrap();
+    let target_tables =
+        Box::pin(schema::list_tables_core(state, "target", &target, "app", None, None, None, None, None))
+            .await
+            .unwrap();
+    assert_eq!(source_tables.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["a_orders", "z_audit"]);
+    assert!(target_tables.is_empty());
+    let mut source_details = Vec::new();
+    for table in &source_tables {
+        let name = &table.name;
+        let ddl = Box::pin(schema::get_table_ddl_core(state, "source", source, "app", name, None)).await.unwrap();
+        source_details.push(TableSchemaDetail {
+            name: name.clone(),
+            columns: Box::pin(schema::get_columns_core(state, "source", source, "app", name)).await.unwrap(),
+            indexes: Box::pin(schema::list_indexes_core(state, "source", source, "app", name)).await.unwrap(),
+            foreign_keys: Box::pin(schema::list_foreign_keys_core(state, "source", source, "app", name)).await.unwrap(),
+            triggers: Box::pin(schema::list_triggers_core(state, "source", source, "app", name)).await.unwrap(),
+            ddl: Some(ddl),
+        });
+    }
+
+    // PostgreSQL 默认同时比较表定义和独立规则，两张表之间只有规则动作产生的依赖。
+    let prepared = prepare_schema_diff(SchemaDiffPreparationOptions {
+        source_tables,
+        target_tables,
+        source_details,
+        source_rules: Box::pin(schema::list_rules_core(state, "source", source, "app")).await.unwrap(),
+        target_rules: Box::pin(schema::list_rules_core(state, "target", &target, "app")).await.unwrap(),
+        database_type: DatabaseType::Postgres,
+        target_schema: Some("app".into()),
+        source_dialect: Some(DialectKind::Postgres),
+        target_dialect: Some(DialectKind::Postgres),
+        ..Default::default()
+    });
+    let orders = prepared
+        .diffs
+        .iter()
+        .find(|diff| diff.name == "a_orders" && diff.diff_type == "added")
+        .and_then(|diff| diff.ddl.as_deref())
+        .expect("source DDL for added a_orders");
+    assert!(orders.contains("CREATE RULE log_order") && orders.contains("z_audit"), "{orders}");
+
+    let sql = generate_schema_sync_sql_plan(
+        &prepared.diffs,
+        &prepared.function_diffs,
+        &prepared.sequence_diffs,
+        &prepared.rule_diffs,
+        &prepared.owner_diffs,
+        DatabaseType::Postgres,
+        Some("app"),
+        false,
+        Some(DialectKind::Postgres),
+        &[],
+        false,
+        false,
+    )
+    .sync_sql;
+    std::fs::write(case.evidence.join("schema-sync.sql"), &sql).unwrap();
+    for statement in dbx_core::sql::split_sql_statements_for_database(&sql, DatabaseType::Postgres) {
+        query(state, "target", &target, &statement).await.unwrap_or_else(|error| panic!("{statement}\n{error}"));
+    }
+    case.check(
+        "rule-state",
+        "target",
+        &target,
+        "SELECT ev_enabled::text FROM pg_catalog.pg_rewrite \
+         WHERE ev_class = 'app.a_orders'::regclass AND rulename = 'log_order'",
+        json!([["A"]]),
+    )
+    .await;
+    query(state, "target", &target, "INSERT INTO app.a_orders VALUES (2)").await.unwrap();
+    case.check(
+        "actions",
+        "target",
+        &target,
+        "SELECT id, step FROM app.z_audit ORDER BY step",
+        json!([[2, "a);"], [2, "b"]]),
+    )
+    .await;
+}

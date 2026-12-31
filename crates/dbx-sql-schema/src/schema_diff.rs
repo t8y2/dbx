@@ -5204,6 +5204,41 @@ fn parse_ddl_header_name(ddl: &str, header_keywords: &[&str]) -> Option<(usize, 
     parse_qualified_identifier(ddl, idx).map(|parsed| (idx, parsed))
 }
 
+// 原生表定义末尾的规则可能引用无外键关联的表。沿用 PostgreSQL 分句器，保留动作列表里的分号。
+fn defer_postgres_table_rules<'a>(
+    ddl: String,
+    table_name: &'a str,
+    deferred: &mut Vec<String>,
+    included: &mut HashMap<&'a str, HashSet<String>>,
+) -> String {
+    let mut table_sql = Vec::new();
+    let start = deferred.len();
+    for statement in crate::sql::split_sql_statements_for_database(&ddl, DatabaseType::Postgres) {
+        if let Some((name, parsed)) = parse_ddl_header_name(&statement, &["CREATE RULE ", "CREATE OR REPLACE RULE "]) {
+            included.entry(table_name).or_default().insert(strip_identifier_quotes(&statement[name..parsed.end]));
+        } else if deferred.len() == start || !is_postgres_rule_state(&statement) {
+            table_sql.push(statement);
+            continue;
+        }
+        deferred.push(format!("{statement};"));
+    }
+    if deferred.len() == start {
+        ddl
+    } else {
+        table_sql.join(";\n")
+    }
+}
+
+fn is_postgres_rule_state(statement: &str) -> bool {
+    let Some((_, table)) = parse_ddl_header_name(statement, &["ALTER TABLE ONLY ", "ALTER TABLE "]) else {
+        return false;
+    };
+    let action = statement[table.end..].trim_start();
+    ["DISABLE RULE ", "ENABLE RULE ", "ENABLE ALWAYS RULE ", "ENABLE REPLICA RULE "]
+        .iter()
+        .any(|prefix| starts_with_ignore_ascii_case(action, prefix))
+}
+
 /// Oracle's native table DDL qualifies more than its `CREATE TABLE` head with
 /// the source schema: foreign key `REFERENCES`, and the `CREATE INDEX` and
 /// `COMMENT ON` statements the agent appends. Rewriting only the head left
@@ -7660,6 +7695,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     let mut lines = Vec::new();
     let mut deferred_oracle_foreign_keys = Vec::new();
     let mut deferred_oracle_triggers = Vec::new();
+    let mut deferred_postgres_rules = Vec::new();
+    let mut native_postgres_rules = HashMap::new();
     let mut missing_objects: Vec<MissingRollbackObject> = Vec::new();
     let mut all_version_warnings: Vec<SchemaSyncVersionCompatibilityWarning> = Vec::new();
     let target_mysql_version = mysql_sync_target_version(db_type, target_server_version);
@@ -7843,6 +7880,16 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             &table,
                             qualify_unqualified,
                         )
+                    };
+                    let ddl = if db_type == DatabaseType::Postgres && ddl.contains("RULE") {
+                        defer_postgres_table_rules(
+                            ddl,
+                            &diff.name,
+                            &mut deferred_postgres_rules,
+                            &mut native_postgres_rules,
+                        )
+                    } else {
+                        ddl
                     };
                     lines.push(format!("-- Create {}: {}", diff.object_type.as_deref().unwrap_or("table"), diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
@@ -8576,9 +8623,10 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     });
 
     // Rule diffs (PostgreSQL RULE)
-    if !rule_diffs.is_empty() {
+    if !deferred_postgres_rules.is_empty() || !rule_diffs.is_empty() {
         lines.push(String::new());
         lines.push("-- Rules".to_string());
+        lines.extend(deferred_postgres_rules);
         for diff in rule_diffs {
             if profile.rule_drop_template.is_none() && !profile.supports_rule_ddl {
                 lines.push(format!("-- Skip rule {}: target database does not support RULE DDL", diff.name));
@@ -8587,6 +8635,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
             match diff.diff_type.as_str() {
                 "added" => {
                     if let Some(source) = &diff.source {
+                        // 同时选择表和独立规则时，表定义已携带该表规则的完整定义和启用状态。
+                        if native_postgres_rules
+                            .get(source.table_name.as_str())
+                            .is_some_and(|names| names.contains(&source.name))
+                        {
+                            continue;
+                        }
                         if profile.supports_rule_ddl {
                             lines.push(format!("-- Create rule: {}", diff.name));
                             lines.push(source.definition.clone());
@@ -12498,6 +12553,58 @@ mod tests {
             ]
             .join("\n")
         );
+    }
+
+    #[test]
+    fn postgres_native_table_rules_wait_for_other_tables_and_keep_their_state() {
+        let rule = r#"CREATE RULE "log;order" AS ON INSERT TO app.a_orders DO ALSO (
+    INSERT INTO app.z_audit VALUES (new.id);
+    NOTIFY done;
+)"#;
+        let state = r#"ALTER TABLE ONLY "app"."a_orders" ENABLE ALWAYS RULE "log;order""#;
+        let tables = [
+            TableDiff {
+                name: "a_orders".into(),
+                diff_type: "added".into(),
+                ddl: Some(format!(
+                    "CREATE TABLE app.a_orders (id int);\nCOMMENT ON TABLE app.a_orders IS 'CREATE RULE fake;';\n{rule};\n{state};"
+                )),
+                ..Default::default()
+            },
+            TableDiff {
+                name: "z_audit".into(),
+                diff_type: "added".into(),
+                ddl: Some("CREATE TABLE app.z_audit (id int);".into()),
+                ..Default::default()
+            },
+        ];
+        let rules = diff_rules(
+            &[RuleInfo { name: "log;order".into(), table_name: "a_orders".into(), definition: format!("{rule};") }],
+            &[],
+        );
+        for selected_rules in [&[][..], &rules[..]] {
+            let plan = generate_schema_sync_sql_plan(
+                &tables,
+                &[],
+                &[],
+                selected_rules,
+                &[],
+                DatabaseType::Postgres,
+                Some("app"),
+                false,
+                Some(DialectKind::Postgres),
+                &[],
+                true,
+                false,
+            );
+            let sql = plan.sync_sql;
+            let audit = sql.find("CREATE TABLE app.z_audit").unwrap();
+            assert!(sql.find("COMMENT ON TABLE").unwrap() < audit, "{sql}");
+            assert!(audit < sql.find(rule).unwrap(), "{sql}");
+            assert_eq!(sql.matches(rule).count(), 1, "{sql}");
+            assert!(sql.find(rule).unwrap() < sql.find(state).unwrap(), "{sql}");
+            assert!(!plan.rollback_sync_sql.unwrap().contains("CREATE RULE"));
+        }
     }
 
     #[test]

@@ -3183,6 +3183,8 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Esporta tutti i dati del risultato corrente come HTML",
     exportCurrentResultSql: "Esporta tutti i dati del risultato corrente come SQL INSERT",
     exportCurrentResultTxt: "Esporta tutti i dati del risultato corrente come TXT",
+    exportSqlInvalidResult: "Impossibile generare SQL INSERT per {name}. Verifica che la query sia riuscita e che ogni colonna abbia un nome univoco.",
+    exportSqlResultsChanged: "I risultati o la connessione sono cambiati. Riavvia l’esportazione.",
     exportAllResultsSql: "Esporta tutti i risultati di questa esecuzione in un file SQL INSERT",
     exportAllResultsXlsx: "Esporta tutti i set di risultati di questa esecuzione come XLSX",
     exportAllResultsXlsxWithSql: "Esporta tutti i set di risultati di questa esecuzione come XLSX con SQL",

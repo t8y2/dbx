@@ -3548,6 +3548,8 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "ส่งออกข้อมูลทั้งหมดของชุดผลลัพธ์ปัจจุบันเป็น HTML",
     exportCurrentResultSql: "ส่งออกข้อมูลทั้งหมดของชุดผลลัพธ์ปัจจุบันเป็น SQL INSERT",
     exportCurrentResultTxt: "ส่งออกข้อมูลทั้งหมดของชุดผลลัพธ์ปัจจุบันเป็น TXT",
+    exportSqlInvalidResult: "สร้าง SQL INSERT สำหรับ {name} ไม่ได้ ตรวจสอบว่าคิวรีสำเร็จและแต่ละคอลัมน์มีชื่อที่ไม่ซ้ำกัน",
+    exportSqlResultsChanged: "ผลลัพธ์หรือการเชื่อมต่อเปลี่ยนไป โปรดส่งออกอีกครั้ง",
     exportAllResultsSql: "ส่งออกผลลัพธ์ทั้งหมดของการเรียกใช้ครั้งนี้เป็นไฟล์ SQL INSERT ไฟล์เดียว",
     exportAllResultsXlsx: "ส่งออกชุดผลลัพธ์ทั้งหมดของการเรียกใช้นี้เป็น XLSX",
     exportAllResultsXlsxWithSql: "ส่งออกชุดผลลัพธ์ทั้งหมดของการเรียกใช้นี้เป็น XLSX พร้อม SQL",

@@ -196,16 +196,28 @@ describe("all result SQL export", () => {
     expect(mocks.writeText).toHaveBeenCalledOnce();
   });
 
-  it.each([makeResult({ columns: ["id", "id"], rows: [[1, 2]] }), makeResult({ columns: ["id", ""], rows: [[1, 2]] }), makeResult({ large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 1000 }] })])(
-    "does not save a partial file for unresolved columns or a preview",
-    async (result) => {
-      const { exportApi } = setupSheets([makeResult(), result]);
-      await exportApi.exportAllResultsSql();
-      expect(mocks.writeText).not.toHaveBeenCalled();
-      expect(mocks.notify).not.toHaveBeenCalled();
-      expect(mocks.toast).toHaveBeenCalledOnce();
-    },
-  );
+  it.each([
+    [makeResult({ columns: ["id", "id"], rows: [[1, 2]] }), "grid.exportSqlInvalidResult"],
+    [makeResult({ columns: ["id", ""], rows: [[1, 2]] }), "grid.exportSqlInvalidResult"],
+    [makeResult({ execution_error: true }), "grid.exportSqlInvalidResult"],
+    [makeResult({ sourceExecutionTarget: { connectionId: "other", database: "db" } }), "exportProgress.connectionChanged"],
+    [makeResult({ large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 1000 }] }), "tabs.batchExportUnavailable"],
+  ] as const)("reports the failing source without saving a partial file (%s)", async (result, message) => {
+    const { exportApi } = setupSheets([makeResult(), result]);
+    await exportApi.exportAllResultsSql();
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledOnce();
+    expect(mocks.toast.mock.calls[0]?.[0]).toContain(message);
+  });
+
+  it("reports an empty batch without referring to copy or writing a file", async () => {
+    const { exportApi } = setupSheets([makeResult({ rows: [] }), makeResult({ rows: [] })]);
+    await exportApi.exportAllResultsSql();
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(mocks.toast.mock.calls[0]?.[0]).toContain("grid.noRows");
+  });
 
   it.each(["blocked", "truncated", "columns", "changed", "limit", "cancel"] as const)("writes nothing when the batch is %s", async (reason) => {
     const { exportApi, sheets, fullExportResult } = setupSheets([makeResult(), makeResult({ page_has_more: true })]);
@@ -220,6 +232,7 @@ describe("all result SQL export", () => {
     expect(fullExportResult).not.toHaveBeenCalled();
     expect(mocks.writeText).not.toHaveBeenCalled();
     expect(mocks.notify).not.toHaveBeenCalled();
+    if (reason === "changed") expect(mocks.toast.mock.calls[0]?.[0]).toContain("grid.exportSqlResultsChanged");
     if (reason === "cancel") expect(read).not.toHaveBeenCalled();
     else expect(mocks.toast).toHaveBeenCalledOnce();
   });

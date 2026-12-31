@@ -2539,13 +2539,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           const { result } = sheet;
           const readFullResult = sheet.captureSqlReader?.();
           // 分页结果只允许使用该结果自己的只读补全入口，不能用当前标签或整段脚本代替。
-          if (result.execution_error || result.server_message || (result.sourceExecutionTarget && result.sourceExecutionTarget.connectionId !== connectionId.value) || (sheet.captureSqlReader && !readFullResult)) {
-            throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
-          }
+          if (result.execution_error || result.server_message) throw new Error(t("grid.exportSqlInvalidResult", { name: sheet.sheetName }));
+          if (result.sourceExecutionTarget && result.sourceExecutionTarget.connectionId !== connectionId.value) throw new Error(t("exportProgress.connectionChanged"));
+          if (sheet.captureSqlReader && !readFullResult) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
           return { sheet, result, rows: result.rows, columns: [...result.columns], readFullResult };
         });
         const assertCurrent = () => {
-          if (!sourceCurrent() || allExportResults?.value !== sheets || sources.some(({ sheet, result, rows }) => sheet.result !== result || result.rows !== rows)) throw new Error(t("tabs.batchResultsChanged"));
+          if (!sourceCurrent() || allExportResults?.value !== sheets || sources.some(({ sheet, result, rows }) => sheet.result !== result || result.rows !== rows)) throw new Error(t("grid.exportSqlResultsChanged"));
         };
         const mode = await showSqlInsertModeDialog();
         if (!mode) return;
@@ -2574,7 +2574,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           const names = columns.map((column, ordinal) => target?.mapping[ordinal] ?? column);
           const hidden = new Set([...(result.hidden_column_indexes ?? []), ...(data.hidden_column_indexes ?? [])]);
           const visible = sqlExportColumnChoices(names).filter((column) => !hidden.has(column.sourceIndex));
-          if (!visible.length || visible.length !== names.length - hidden.size || new Set(visible.map((column) => column.name)).size !== visible.length) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          if (!visible.length || visible.length !== names.length - hidden.size || new Set(visible.map((column) => column.name)).size !== visible.length) throw new Error(t("grid.exportSqlInvalidResult", { name: sheet.sheetName }));
           const types = data.column_types ?? result.column_types;
           const projected = captureSqlInsertExportData({ columns: names, rows, columnTypes: types, spatialColumns: data.spatial_columns, spatialValues: data.spatial_values }, visible, {
             columns: names,
@@ -2593,11 +2593,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             insertMode: mode.insertMode,
             excludeColumns: target ? captureSqlExportExcludedColumns(target.tableMeta)(projected.columns) : undefined,
           });
-          if (!sqlText.trim()) throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+          if (!sqlText.trim()) throw new Error(t("grid.exportSqlInvalidResult", { name: sheet.sheetName }));
           parts.push(sqlText);
         }
         assertCurrent();
-        if (!parts.length) throw new Error(t("tabs.batchCopyNoCompatibleResults"));
+        if (!parts.length) throw new Error(t("grid.noRows"));
         const content = parts.join("\n\n");
         if (path) await writeExportText(path, content);
         else await saveTextFile(content, fileName, "SQL", "sql");

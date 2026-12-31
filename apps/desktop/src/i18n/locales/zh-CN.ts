@@ -3635,6 +3635,8 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "导出当前结果集全部数据 HTML",
     exportCurrentResultSql: "导出当前结果集全部数据 SQL INSERT",
     exportCurrentResultTxt: "导出当前结果集全部数据 TXT",
+    exportSqlInvalidResult: "无法为“{name}”生成SQL INSERT，请检查查询是否成功、列名是否完整且唯一。",
+    exportSqlResultsChanged: "结果或连接已变更，请重新导出。",
     exportAllResultsSql: "导出本次执行全部结果集为一个SQL INSERT文件",
     exportAllResultsXlsx: "导出本次执行全部结果集为 XLSX",
     exportAllResultsXlsxWithSql: "导出本次执行全部结果集为 XLSX（含 SQL）",

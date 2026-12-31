@@ -3442,6 +3442,8 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "現在の結果セット全データをHTMLでエクスポート",
     exportCurrentResultSql: "現在の結果セット全データをSQL INSERTでエクスポート",
     exportCurrentResultTxt: "現在の結果セット全データをTXTでエクスポート",
+    exportSqlInvalidResult: "{name} のSQL INSERTを生成できません。クエリの成功と列名の不足や重複がないことを確認してください。",
+    exportSqlResultsChanged: "結果または接続が変更されました。再度エクスポートしてください。",
     exportAllResultsSql: "今回の実行結果をすべて1つのSQL INSERTファイルにエクスポート",
     exportAllResultsXlsx: "今回の実行で得られたすべての結果セットをXLSXでエクスポート",
     exportAllResultsXlsxWithSql: "今回の実行で得られたすべての結果セットをSQL付きXLSXでエクスポート",

@@ -3227,6 +3227,8 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Exporter toutes les données du jeu de résultats actuel en HTML",
     exportCurrentResultSql: "Exporter toutes les données du jeu de résultats actuel en SQL INSERT",
     exportCurrentResultTxt: "Exporter toutes les données du jeu de résultats actuel en TXT",
+    exportSqlInvalidResult: "Impossible de générer SQL INSERT pour {name}. Vérifiez que la requête a réussi et que chaque colonne porte un nom unique.",
+    exportSqlResultsChanged: "Les résultats ou la connexion ont changé. Relancez l’exportation.",
     exportAllResultsSql: "Exporter tous les résultats de cette exécution dans un fichier SQL INSERT",
     exportAllResultsXlsx: "Exporter tous les jeux de résultats de cette exécution en XLSX",
     exportAllResultsXlsxWithSql: "Exporter tous les jeux de résultats de cette exécution en XLSX avec SQL",

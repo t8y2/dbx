@@ -3281,6 +3281,8 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "Exportar todos os dados do resultado atual como HTML",
     exportCurrentResultSql: "Exportar todos os dados do resultado atual como SQL INSERT",
     exportCurrentResultTxt: "Exportar todos os dados do resultado atual como TXT",
+    exportSqlInvalidResult: "Não foi possível gerar SQL INSERT para {name}. Verifique se a consulta foi concluída e se cada coluna tem um nome exclusivo.",
+    exportSqlResultsChanged: "Os resultados ou a conexão mudaram. Reinicie a exportação.",
     exportAllResultsSql: "Exportar todos os resultados desta execução para um arquivo SQL INSERT",
     exportAllResultsXlsx: "Exportar todos os conjuntos de resultados desta execução como XLSX",
     exportAllResultsXlsxWithSql: "Exportar todos os conjuntos de resultados desta execução como XLSX com SQL",

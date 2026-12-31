@@ -1900,6 +1900,43 @@ pub fn mysql_object_source_query(kind: &TransferObjectKind, database: &str, name
     Ok(ddl)
 }
 
+/// Use the same typed SHOW CREATE error handling as the object editor for
+/// native Doris sources. Replacement backups still require exact target DDL,
+/// including the original definer, which VIEW_DEFINITION cannot guarantee.
+async fn mysql_transfer_object_source(
+    state: &AppState,
+    pool_key: &str,
+    kind: &TransferObjectKind,
+    database: &str,
+    name: &str,
+) -> Result<String, String> {
+    let query = mysql_object_source_query(kind, database, name)?;
+    let native_doris_view = *kind == TransferObjectKind::View && {
+        let configs = state.configs.read().await;
+        config_for_pool_key(pool_key, &configs)
+            .is_some_and(|config| db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref()))
+    };
+    if native_doris_view {
+        crate::query::check_read_only_for_connection(state, pool_key, &query).await?;
+        if let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, pool_key).await? {
+            let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
+            let read = crate::schema::mysql_object_source(&pool, database, name, &db::ObjectSourceKind::View, true);
+            return match query_timeout_duration(seconds) {
+                Some(limit) => match tokio::time::timeout(limit, read).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        state.remove_pool_by_key(pool_key).await;
+                        Err(format!("Query timed out after {} seconds", limit.as_secs()))
+                    }
+                },
+                None => read.await,
+            };
+        }
+    }
+    let result = execute_on_pool(state, pool_key, &query).await?;
+    mysql_object_ddl_from_result(kind, database, &result.rows)
+}
+
 /// Maps a MySQL DDL query result row to a single DDL string.
 /// SHOW CREATE column index: view=1, routine=2 (same convention as
 /// `schema::mysql_object_source_ddl_column_index`); triggers and events are
@@ -12894,9 +12931,7 @@ where
             } else {
                 None
             };
-            let query = mysql_object_source_query(&kind, source_db, &name)?;
-            let result = execute_on_pool(state, source_pool_key, &query).await?;
-            let raw_ddl = mysql_object_ddl_from_result(&kind, source_db, &result.rows)?;
+            let raw_ddl = mysql_transfer_object_source(state, source_pool_key, &kind, source_db, &name).await?;
             let ddl = strip_mysql_definer(&raw_ddl);
             let ddl = rewrite_mysql_schema_qualifier(&ddl, source_db, target_db);
             let statements = if exists && replace_existing {
@@ -13353,27 +13388,26 @@ where
                 progress(&mut outcome, TransferStatus::Running, None);
                 continue;
             }
-            let query = match source_family {
-                TransferObjectFamily::Mysql => mysql_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::SqlServer => sqlserver_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::Oracle => oracle_object_source_query(&kind, &source_schema, &name)?,
-                TransferObjectFamily::Postgres => {
-                    return Err(format!("跨库传输暂不支持 Postgres 源: {name}"));
-                }
-            };
-            let result = execute_on_pool(state, source_pool_key, &query).await?;
             let raw_ddl = match source_family {
-                TransferObjectFamily::Mysql => mysql_object_ddl_from_result(&kind, &source_schema, &result.rows)?,
+                TransferObjectFamily::Mysql => {
+                    mysql_transfer_object_source(state, source_pool_key, &kind, &source_schema, &name).await?
+                }
                 TransferObjectFamily::SqlServer => {
+                    let query = sqlserver_object_source_query(&kind, &source_schema, &name)?;
+                    let result = execute_on_pool(state, source_pool_key, &query).await?;
                     sqlserver_object_ddl_from_result(&result, &source_schema, &name, &kind)?
                 }
-                TransferObjectFamily::Oracle => result
-                    .rows
-                    .first()
-                    .and_then(|row| row.first())
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| format!("No DDL returned for Oracle {:?} {name}", kind))?
-                    .to_string(),
+                TransferObjectFamily::Oracle => {
+                    let query = oracle_object_source_query(&kind, &source_schema, &name)?;
+                    let result = execute_on_pool(state, source_pool_key, &query).await?;
+                    result
+                        .rows
+                        .first()
+                        .and_then(|row| row.first())
+                        .and_then(|value| value.as_str())
+                        .ok_or_else(|| format!("No DDL returned for Oracle {:?} {name}", kind))?
+                        .to_string()
+                }
                 TransferObjectFamily::Postgres => {
                     return Err(format!("跨库传输暂不支持 Postgres 源: {name}"));
                 }

@@ -53,13 +53,38 @@ pub fn view_source_from_definition(name: &str, definition: &str) -> Option<Strin
     // Accept a query body or an existing view definition, including leading
     // comments. Never turn an empty, masked or unrelated result into DDL.
     let tokens = Tokenizer::new(&MySqlDialect {}, definition).tokenize().ok()?;
-    let mut content = tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_)));
+    let content = tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_)));
+    // Validate the whole token stream, not parentheses inside strings or
+    // comments. Only a single optional trailing statement terminator is valid.
+    let mut depth = 0usize;
+    let mut ended = false;
+    for token in content.clone() {
+        if ended {
+            return None;
+        }
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.checked_sub(1)?,
+            Token::SemiColon if depth == 0 => ended = true,
+            Token::SemiColon => return None,
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let mut content = content.peekable();
+    let mut wrapped = false;
+    while matches!(content.peek(), Some(Token::LParen)) {
+        wrapped = true;
+        content.next();
+    }
     let mut keyword = || match content.next()? {
         Token::Word(word) if word.quote_style.is_none() => Some(word.value.to_ascii_uppercase()),
         _ => None,
     };
     match keyword()?.as_str() {
-        "CREATE" => {
+        "CREATE" if !wrapped => {
             let mut next = keyword()?;
             if next == "OR" && keyword()? == "REPLACE" {
                 next = keyword()?;
@@ -70,10 +95,26 @@ pub fn view_source_from_definition(name: &str, definition: &str) -> Option<Strin
             if !matches!(content.next(), Some(Token::Word(_))) {
                 return None;
             }
-            content.next().map(|_| definition.to_owned())
+            // Optional column lists and comments can appear before AS.
+            content.find(|token| {
+                matches!(token, Token::Word(word)
+                if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("AS"))
+            })?;
+            while matches!(content.peek(), Some(Token::LParen)) {
+                content.next();
+            }
+            if !matches!(content.next(), Some(Token::Word(word)) if word.quote_style.is_none()
+                && (word.value.eq_ignore_ascii_case("SELECT") || word.value.eq_ignore_ascii_case("WITH")))
+            {
+                return None;
+            }
+            if matches!(content.next(), None | Some(Token::SemiColon | Token::RParen)) {
+                return None;
+            }
+            Some(definition.to_owned())
         }
         "SELECT" | "WITH" => {
-            if matches!(content.next(), None | Some(Token::SemiColon)) {
+            if matches!(content.next(), None | Some(Token::SemiColon | Token::RParen)) {
                 return None;
             }
             Some(format!("CREATE VIEW {} AS\n{definition}", quote_identifier(name)))
@@ -230,12 +271,41 @@ mod tests {
             view_source_from_definition("v", "/*note*/ SELECT 3").as_deref(),
             Some("CREATE VIEW `v` AS\n/*note*/ SELECT 3")
         );
+        let wrapped = "CREATE VIEW v (n) AS (SELECT 1);";
+        assert_eq!(view_source_from_definition("v", wrapped).as_deref(), Some(wrapped));
+        for bad in ["CREATE VIEW v;", "CREATE VIEW v AS", "CREATE VIEW v AS (SELECT)", "CREATE VIEW v AS NULL"] {
+            assert_eq!(view_source_from_definition("v", bad), None);
+        }
         let replace = "CREATE OR REPLACE VIEW v AS SELECT 1";
         assert_eq!(view_source_from_definition("v", replace).as_deref(), Some(replace));
         for missing in
             ["", "  ", "NULL", "unavailable", "SELECT_123", "SELECT;", "CREATE TABLE t(a INT)", "CREATE VIEW"]
         {
             assert_eq!(view_source_from_definition("v", missing), None);
+        }
+    }
+
+    #[test]
+    fn view_definition_preserves_balanced_parenthesized_query_bodies() {
+        for body in [
+            "(SELECT 1)",
+            "/* ( */ ((SELECT ')')) ;",
+            "(WITH x AS (SELECT 1) SELECT * FROM x)",
+            "(SELECT 1) UNION ALL (SELECT 2)",
+        ] {
+            assert_eq!(view_source_from_definition("v", body), Some(format!("CREATE VIEW `v` AS\n{body}")));
+        }
+        for bad in [
+            "(SELECT 1",
+            "SELECT 1)",
+            "(SELECT)",
+            "()",
+            "(CREATE VIEW v AS SELECT 1)",
+            "(SELECT 1;)",
+            "(SELECT 1); SELECT 2",
+            "SELECT 1; (SELECT 2)",
+        ] {
+            assert_eq!(view_source_from_definition("v", bad), None);
         }
     }
 

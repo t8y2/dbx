@@ -31,12 +31,12 @@ jobs:
         # Each architecture has its own runner, because the program is started here. The Linux
         # and macOS runners are those of release.yml.
         include:
-          - { system: macos, arch: arm64, runner: macos-latest, library: libdbx_viva_ffi.dylib }
-          - { system: macos, arch: x64, runner: macos-15-intel, library: libdbx_viva_ffi.dylib }
-          - { system: linux, arch: x64, runner: ubuntu-22.04, library: libdbx_viva_ffi.so }
-          - { system: linux, arch: arm64, runner: ubuntu-22.04-arm, library: libdbx_viva_ffi.so }
-          - { system: windows, arch: x64, runner: windows-2022, library: dbx_viva_ffi.dll, suffix: .exe }
-          - { system: windows, arch: arm64, runner: windows-11-arm, library: dbx_viva_ffi.dll, suffix: .exe }
+          - { system: macos, arch: arm64, runner: macos-latest }
+          - { system: macos, arch: x64, runner: macos-15-intel }
+          - { system: linux, arch: x64, runner: ubuntu-22.04 }
+          - { system: linux, arch: arm64, runner: ubuntu-22.04-arm }
+          - { system: windows, arch: x64, runner: windows-2022 }
+          - { system: windows, arch: arm64, runner: windows-11-arm }
     defaults:
       run:
         shell: bash
@@ -68,34 +68,68 @@ jobs:
           go-version-file: apps/desktop-viva/go.mod
           cache-dependency-path: apps/desktop-viva/go.sum
 
-      - name: Install the libraries the window uses
-        if: matrix.system == 'linux'
-        run: sudo apt-get install -y --no-install-recommends libgtk-3-0 ||
-          { sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-0; }
-
-      - name: Build the Rust library
-        run: cargo build --locked --profile viva -p dbx-viva-ffi
+      # Bash finds the Perl of Git first, which lacks modules the build of OpenSSL needs.
+      - name: Find a complete Perl
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: '"OPENSSL_SRC_PERL=$((Get-Command perl -ErrorAction Stop).Source)" >> $env:GITHUB_ENV'
 
       - name: Vet and test the client
         working-directory: apps/desktop-viva
         run: go vet . && go test .
 
-      - name: Build the client
-        working-directory: apps/desktop-viva
+      - name: Install NSIS
+        if: matrix.system == 'windows'
+        run: test -x "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis --yes --no-progress
+
+      - name: Build and package the library and the client
+        run: apps/desktop-viva/packaging/package.sh
+
+      # Each package is started as its user would, but for the window. The files of the package
+      # come from nowhere else: the library is found, or the start fails.
+      - name: Start the packages (macOS)
+        if: matrix.system == 'macos'
+        working-directory: target/viva-packages
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/dist/dbx-viva${{ matrix.suffix }}" .
-          cp "$GITHUB_WORKSPACE/target/viva/${{ matrix.library }}" "$GITHUB_WORKSPACE/dist/"
-          ls -l "$GITHUB_WORKSPACE/dist"
+          mkdir image && hdiutil attach -nobrowse -readonly -mountpoint image ./*.dmg
+          image/*.app/Contents/MacOS/dbx-viva -version
+          image/*.app/Contents/MacOS/dbx-viva -check
+          hdiutil detach image && rmdir image && rm -r ./*.app
 
-      - name: Start it without a window
-        working-directory: dist
-        run: ./dbx-viva${{ matrix.suffix }} -library ${{ matrix.library }} -check
+      - name: Start the packages (Linux)
+        if: matrix.system == 'linux'
+        working-directory: target/viva-packages
+        run: |
+          # apt also proves that the package names every library the client needs.
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ./*.deb
+          dbx-viva -version && dbx-viva -check
+          chmod +x ./*.AppImage && ./*.AppImage --appimage-extract-and-run -check
+          mkdir archive && tar -xzf ./*.tar.gz -C archive --strip-components=1
+          archive/dbx-viva -check && rm -r archive
 
-      - name: Upload the client
+      - name: Start the packages (Windows)
+        if: matrix.system == 'windows'
+        working-directory: target/viva-packages
+        shell: pwsh
+        run: |
+          function Start-Client($directory) {
+            $client = (Get-ChildItem $directory -Recurse -Filter dbx-viva.exe | Select-Object -First 1).FullName
+            foreach ($flag in "-version", "-check") {
+              # A program without a console: PowerShell waits for it only through a pipe.
+              & $client $flag 2>&1 | Out-Host
+              if ($LASTEXITCODE -ne 0) { throw "$client $flag failed: $LASTEXITCODE" }
+            }
+          }
+          Expand-Archive *.zip archive
+          Start-Client archive
+          Remove-Item archive -Recurse
+          Start-Process (Get-ChildItem *-setup.exe).FullName -ArgumentList "/S", "/D=$env:RUNNER_TEMP\installed" -Wait
+          Start-Client "$env:RUNNER_TEMP\installed"
+
+      - name: Upload the packages
         uses: actions/upload-artifact@v7
         with:
           name: dbx-viva-${{ matrix.system }}-${{ matrix.arch }}
-          path: dist/
+          path: target/viva-packages/
           if-no-files-found: error
           retention-days: 7

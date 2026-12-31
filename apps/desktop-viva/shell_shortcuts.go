@@ -25,10 +25,10 @@ func (w *workspace) declareShortcuts() {
 	if ui.Shortcut(ui.Primary, ",") {
 		w.openSettings()
 	}
-	if ui.Shortcut(ui.Primary|gfx.ModifierAlt, "left") {
+	if ui.Shortcut(gfx.ModifierControl|gfx.ModifierAlt, "left") {
 		w.goBack(-1)
 	}
-	if ui.Shortcut(ui.Primary|gfx.ModifierAlt, "right") {
+	if ui.Shortcut(gfx.ModifierControl|gfx.ModifierAlt, "right") {
 		w.goBack(1)
 	}
 	if ui.Shortcut(ui.Primary, "f") {
@@ -58,7 +58,7 @@ func (w *workspace) declareShortcuts() {
 			}
 		}
 	}
-	if ui.Shortcut(gfx.ModifierShift|gfx.ModifierAlt, "w") {
+	if ui.Shortcut(closeOthersKeys(), "w") {
 		w.closeOtherTabs(page)
 	}
 	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "[") {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -54,7 +55,6 @@ var exportFormats = []exportFormat{
 // again for all of them.
 type exportRequest struct {
 	target
-	ID          string    `json:"id"`
 	Path        string    `json:"path"`
 	Format      string    `json:"format"`
 	SQL         string    `json:"sql"`
@@ -82,24 +82,18 @@ type insertColumn struct {
 	Occurrence int `json:"nameOccurrence"`
 }
 
-func (core *coreSession) export(request exportRequest) (rows int, err error) {
-	var reply struct {
-		Rows int `json:"rows"`
-	}
-	err = core.call("export.run", request, &reply)
-	return reply.Rows, err
+// exportProgress is what the core says of an export that is written.
+type exportProgress struct {
+	Rows int `json:"rows"`
 }
 
-func (core *coreSession) exported(id string) (rows int, err error) {
-	var reply struct {
-		Rows int `json:"rows"`
+// export writes rows that are in memory.
+func (core *coreSession) export(request exportRequest) error {
+	news := followTask(context.Background(), core.call, "export.run", request, func([]exportProgress) {})
+	if news.State != taskDone {
+		return errors.New(news.Error)
 	}
-	err = core.call("export.progress", map[string]string{"id": id}, &reply)
-	return reply.Rows, err
-}
-
-func (core *coreSession) cancelExport(id string) error {
-	return core.call("export.cancel", map[string]string{"id": id}, new(bool))
+	return nil
 }
 
 // scopes are the parts of the result that can be exported now: what is selected, and
@@ -294,13 +288,12 @@ func safeFileName(name string) string {
 // exportRun is an export that is written, or was, in the dialog over the window.
 type exportRun struct {
 	open     bool
-	id       string
 	path     string
 	rows     int
 	started  time.Time
 	took     time.Duration
 	finished bool
-	stopped  bool // the user has cancelled it
+	stop     context.CancelFunc
 	err      error
 }
 
@@ -310,7 +303,6 @@ type exports struct {
 	open    bool
 	options exportOptions
 	run     *exportRun
-	count   int
 }
 
 // askForFile lets the user name a file to write to, and is false when there is none.
@@ -333,46 +325,37 @@ func (p *resultPane) saveExport(job exportJob, options exportRequest) {
 		return
 	}
 	toaster := &p.tab.workspace.toaster
-	request, core := job.request(path, options), p.tab.workspace.core
-	p.exports.count++
-	request.ID = fmt.Sprintf("viva-export-%d-%d", p.tab.id, p.exports.count)
-	run := &exportRun{open: job.again, id: request.ID, path: path, started: time.Now()}
+	w := p.tab.workspace
+	request := job.request(path, options)
+	ctx, stop := context.WithCancel(context.Background())
+	run := &exportRun{open: job.again, stop: stop, path: path, started: time.Now()}
 	p.exports.run = run
-	p.tab.workspace.background.run(func() func() {
-		rows, err := core.export(request)
+	hear := func(updates []exportProgress) {
+		for _, update := range updates {
+			run.rows = update.Rows
+		}
+	}
+	w.background.run(func() func() {
+		news := followTask(ctx, w.core.call, "export.run", request, func(updates []exportProgress) {
+			w.background.post(func() { hear(updates) })
+		})
+		took := time.Since(run.started)
+		stop()
 		return func() {
-			run.finished, run.err, run.took = true, err, time.Since(run.started)
-			switch {
-			case err != nil && run.stopped:
+			hear(news.Updates)
+			run.finished, run.took = true, took
+			switch news.State {
+			case taskCancelled:
 				p.say("Export cancelled.")
-			case err != nil && !run.open:
-				toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)
-			case err == nil:
-				if run.rows = rows; !run.open {
+			case taskFailed:
+				if run.err = errors.New(news.Error); !run.open {
+					toaster.Show("Export failed: "+news.Error, "", ui.ToastError)
+				}
+			default:
+				if !run.open {
 					toaster.Show("Exported", filepath.Base(path), ui.ToastSuccess)
 				}
 			}
-		}
-	})
-	if job.again {
-		p.watchExport(run)
-	}
-}
-
-// watchExport asks how many rows are written until the export is finished.
-func (p *resultPane) watchExport(run *exportRun) {
-	core := p.tab.workspace.core
-	p.tab.workspace.background.run(func() func() {
-		time.Sleep(200 * time.Millisecond)
-		rows, err := core.exported(run.id)
-		return func() {
-			if run.finished {
-				return
-			}
-			if err == nil {
-				run.rows = rows
-			}
-			p.watchExport(run)
 		}
 	})
 }
@@ -506,12 +489,7 @@ func (p *resultPane) declareExportRun() {
 	}
 	run.open = false
 	if !run.finished {
-		run.stopped = true
-		core := p.tab.workspace.core
-		p.tab.workspace.background.run(func() func() {
-			err := core.cancelExport(run.id)
-			return func() { p.tab.workspace.report(err) }
-		})
+		run.stop()
 	}
 }
 

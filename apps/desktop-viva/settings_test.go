@@ -47,7 +47,7 @@ func TestChangedPreferencesAreAPatch(t *testing.T) {
 
 func TestResetDraftsTheDefaultsOfItsSection(t *testing.T) {
 	changed := settingsDraft{defaultPreferences, 200, 5000}
-	changed.FontSize, changed.ConfirmClose, changed.PageSize, changed.StripedRows = 20, false, 7, false
+	changed.FontSize, changed.ConfirmClose, changed.PageSize, changed.StripedRows, changed.RestoreTabs = 20, false, 7, false, restoreNone
 	page := settingsPage{section: editorSettings}
 	page.edit(changed)
 	page.reset()
@@ -55,6 +55,10 @@ func TestResetDraftsTheDefaultsOfItsSection(t *testing.T) {
 	want.FontSize, want.ConfirmClose = 13, true
 	if page.draft != want || page.fontSize.Value != 13 {
 		t.Errorf("editor: got %+v, want %+v", page.draft, want)
+	}
+	page.section = navigationSettings
+	if page.reset(); page.draft.RestoreTabs != restoreAll {
+		t.Error("navigation: the tabs are not restored by default")
 	}
 	page.section = dataSettings
 	page.reset()

@@ -172,8 +172,11 @@ func (q *quickOpen) declareCategories() {
 				ui.After(func() { q.choose(quickCategory(i)) })
 			}
 		}
+		if ui.PageBounds().Width < 1000 {
+			return // there is no room for the keys
+		}
 		ui.Spacer()
-		quickHint(fmt.Sprintf("Ctrl+1–%d", quickCategories), "Switch category", 11)
+		quickHint(quickKeys(), "Switch category", 11)
 		quickHint("↵", "Open", 11)
 	})
 }

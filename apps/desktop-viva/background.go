@@ -18,12 +18,16 @@ type background struct {
 // the UI thread before the next paint; only it may change the model.
 func (b *background) run(work func() (apply func())) {
 	b.pending.Go(func() {
-		apply := work()
-		b.mutex.Lock()
-		b.finished = append(b.finished, apply)
-		b.mutex.Unlock()
-		b.invalidate.Invalidate()
+		b.post(work())
 	})
+}
+
+// post hands apply to the UI thread while work goes on.
+func (b *background) post(apply func()) {
+	b.mutex.Lock()
+	b.finished = append(b.finished, apply)
+	b.mutex.Unlock()
+	b.invalidate.Invalidate()
 }
 
 // apply takes in what has finished since the last paint.

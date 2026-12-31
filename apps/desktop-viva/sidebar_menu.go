@@ -63,6 +63,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				ui.After(func() { s.refresh(n) })
 			}
 		}
+		s.databaseExportMenu(n, item)
 		menu.Separator()
 		if data {
 			menu.Sub("Structure tools", func(tools *ui.MenuItems) {
@@ -88,15 +89,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		if n.kind == connectionNode {
 			menu.Sub("Connection management", func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
 		}
-		if n.kind == databaseNode || n.kind == schemaNode {
-			menu.Sub("Data tools", func(tools *ui.MenuItems) {
-				tools.RowHeight(24)
-				tools.FontSize(13)
-				if tools.Item("Search Database").Icon(lucide.Search).Clicked() {
-					ui.After(func() { s.workspace.openSearch(n.at) })
-				}
-			}).Icon(lucide.ArrowLeftRight)
-		}
+		s.declareDataTools(menu, n)
 		if n.droppable() || n.kind == connectionNode {
 			menu.Separator()
 			menu.Sub("Dangerous operations", func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).

@@ -61,13 +61,6 @@ pub(crate) struct StatementRequest {
     sql: String,
 }
 
-impl QueryRequest {
-    /// A statement as it is written, with all of its rows.
-    pub(crate) fn whole(target: Target, sql: String) -> Self {
-        Self { target, sql, page_size: None, offset: 0, sort: None }
-    }
-}
-
 /// What each statement of a query did.
 #[derive(Serialize)]
 pub(crate) struct QueryRun {
@@ -87,17 +80,6 @@ pub(crate) struct StatementRun {
     /// Missing for a statement after one that failed.
     pub(crate) query: Option<QueryResult>,
     pub(crate) error: Option<String>,
-}
-
-impl QueryRun {
-    /// The result of the only statement.
-    pub(crate) fn into_result(mut self) -> Result<QueryResult, String> {
-        let run = self.statements.pop().ok_or("The statement returned no result")?;
-        match run.error {
-            Some(error) => Err(error),
-            None => run.query.ok_or_else(|| "The statement returned no result".into()),
-        }
-    }
 }
 
 /// What a result grid needs to know about the table a query reads.

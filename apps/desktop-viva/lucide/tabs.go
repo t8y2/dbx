@@ -40,6 +40,37 @@ var ArrowRight = gfx.Icon{
 	},
 }
 
+// blocks is a compiled vector icon.
+var Blocks = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(10.0, 22.0),
+		gfx.LineTo(10.0, 7.0),
+		gfx.CubicTo(10.0, 6.44772, 9.55229, 6.0, 9.0, 6.0),
+		gfx.LineTo(4.0, 6.0),
+		gfx.CubicTo(2.89543, 6.0, 2.0, 6.89543, 2.0, 8.0),
+		gfx.LineTo(2.0, 20.0),
+		gfx.CubicTo(2.0, 21.1046, 2.89543, 22.0, 4.0, 22.0),
+		gfx.LineTo(16.0, 22.0),
+		gfx.CubicTo(17.1046, 22.0, 18.0, 21.1046, 18.0, 20.0),
+		gfx.LineTo(18.0, 15.0),
+		gfx.CubicTo(18.0, 14.4477, 17.5523, 14.0, 17.0, 14.0),
+		gfx.LineTo(2.0, 14.0),
+		gfx.MoveTo(21.0, 2.0),
+		gfx.CubicTo(21.5523, 2.0, 22.0, 2.44772, 22.0, 3.0),
+		gfx.LineTo(22.0, 9.0),
+		gfx.CubicTo(22.0, 9.55229, 21.5523, 10.0, 21.0, 10.0),
+		gfx.LineTo(15.0, 10.0),
+		gfx.CubicTo(14.4477, 10.0, 14.0, 9.55229, 14.0, 9.0),
+		gfx.LineTo(14.0, 3.0),
+		gfx.CubicTo(14.0, 2.44772, 14.4477, 2.0, 15.0, 2.0),
+		gfx.ClosePath(),
+	},
+}
+
 // cable is a compiled vector icon.
 var Cable = gfx.Icon{
 	ViewBox: 24.0,
@@ -329,6 +360,27 @@ var Square = gfx.Icon{
 		gfx.LineTo(3.0, 5.0),
 		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
 		gfx.ClosePath(),
+	},
+}
+
+// square-check-big is a compiled vector icon.
+var SquareCheckBig = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(21.0, 10.656),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.LineTo(17.344, 3.0),
+		gfx.MoveTo(9.0, 11.0),
+		gfx.LineTo(12.0, 14.0),
+		gfx.LineTo(22.0, 4.0),
 	},
 }
 

@@ -10,10 +10,15 @@ import (
 
 // declareToolbar is the bar across the top of the window.
 func (w *workspace) declareToolbar() {
-	ui.Row().FillWidth().Height(40).Shrink(0).PadX(8).Gap(4).Items(ui.Center).PadBottom(1).Background(bar).
+	left, right := titlebarSpace()
+	top := ui.Row().FillWidth().Height(barHeight).Shrink(0).PadLeft(left).PadRight(right).Gap(4).Items(ui.Center).PadBottom(1).Background(bar).
 		Draw(func(d *ui.DrawContext) {
 			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 1, Width: d.Rect.Width, Height: 1}, hairline)
-		}).Children(func() {
+		})
+	if ownTitlebar {
+		top.MovesWindow()
+	}
+	top.Children(func() {
 		brand := toolbarButton("DBX").Border(0, gfx.Color{}).PadX(8).Gap(6).MarginRight(2).Tooltip("DBX")
 		brand.Children(func() {
 			ui.Image(brandBitmap("dbx")).Size(20, 20)
@@ -22,18 +27,22 @@ func (w *workspace) declareToolbar() {
 		if brand.Clicked() {
 			w.openURL("https://dbxio.com")
 		}
-		if w.panes.layout.SidebarHidden && toolbarIcon("Expand sidebar", lucide.ChevronsRight, false).Tooltip("Expand sidebar (Ctrl + B)").Clicked() {
+		if w.panes.layout.SidebarHidden && toolbarIcon("Expand sidebar", lucide.ChevronsRight, false).Tooltip("Expand sidebar ("+keyHint("Mod+B")+")").Clicked() {
 			w.showSidebar(true)
 		}
 		if toolbarText("New Connection", lucide.DatabaseZap).Clicked() {
 			w.newConnection()
 		}
-		if len(w.connections) > 0 && toolbarText("New Query", lucide.FilePlus2).Tooltip("New Query (Ctrl + T)").Clicked() {
+		if len(w.connections) > 0 && toolbarText("New Query", lucide.FilePlus2).Tooltip("New Query ("+keyHint("Mod+T")+")").Clicked() {
 			w.newQuery()
+		}
+		if len(w.connections) > 0 && toolbarText("Data Transfer", lucide.ArrowRightLeft).Clicked() {
+			w.transferFrom(target{})
 		}
 		ui.Spacer()
 		labels := w.panes.layout.ToolbarLabels
 		ui.Row().Gap(2).Children(func() {
+			w.declareTasks(labels)
 			w.dockToggle("SQL Library", lucide.BookMarked, labels, libraryDock)
 			w.dockToggle("History", lucide.History, labels, historyDock)
 			icon := map[themeMode]gfx.Icon{lightMode: lucide.Sun, darkMode: lucide.Moon, systemMode: lucide.SunMoon}[w.look.mode]
@@ -55,7 +64,7 @@ func (w *workspace) declareToolbar() {
 		if toggle.Clicked() {
 			w.keepLayout(func(l *layout) { l.ToolbarLabels = !labels })
 		}
-		settings := toolbarIcon("Settings", lucide.Settings, false).Tooltip("Settings (Ctrl + ,)")
+		settings := toolbarIcon("Settings", lucide.Settings, false).Tooltip("Settings (" + keyHint("Mod+,") + ")")
 		if w.settings.front {
 			markOpen(settings)
 		}

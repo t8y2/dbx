@@ -23,7 +23,22 @@ type pageControls struct {
 // declareStatus is the bar under the grid.
 func (p *resultPane) declareStatus(r *statementResult) {
 	rule()
-	ui.Row().FillWidth().Height(32).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill).Children(func() {
+	// What does not fit beside each other is below each other.
+	controls := func() {
+		p.declareStatistics(r)
+		if r.CountSQL != "" {
+			p.declarePager(r)
+		}
+		p.declareExports(r)
+	}
+	bar := func() ui.Box {
+		return ui.Row().FillWidth().Height(32).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill)
+	}
+	facts := bar()
+	if p.tight {
+		facts.Height(24)
+	}
+	facts.Children(func() {
 		quiet := func(text string) { ui.Text(text).FontSize(12).Color(mutedInk) }
 		ui.Row().Shrink(0).Gap(3).Items(ui.Center).Children(func() {
 			word := "Total"
@@ -54,12 +69,13 @@ func (p *resultPane) declareStatus(r *statementResult) {
 			_ = page.WriteClipboardText(r.ExecutedSQL)
 			p.say("Copied")
 		}
-		p.declareStatistics(r)
-		if r.CountSQL != "" {
-			p.declarePager(r)
+		if !p.tight {
+			controls()
 		}
-		p.declareExports(r)
 	})
+	if p.tight {
+		bar().Height(26).PadBottom(4).Justify(ui.End).Children(controls)
+	}
 }
 
 func duration(ms float64) string {

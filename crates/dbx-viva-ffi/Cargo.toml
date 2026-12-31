@@ -9,10 +9,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["sqlite-sqlcipher"]
+default = ["sqlite-sqlcipher", "os-keyring"]
 # SQLite that can open encrypted files. sqlite-bundled builds faster and cannot.
 sqlite-sqlcipher = ["dbx-core/sqlite-sqlcipher"]
 sqlite-bundled = ["dbx-core/sqlite-bundled"]
+# The desktop client encrypts saved passwords with a key in the credential store of the system.
+os-keyring = ["dbx-core/os-keyring"]
 
 [dependencies]
 aes-gcm = "0.10"
@@ -29,6 +31,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio-util = "0.7"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 

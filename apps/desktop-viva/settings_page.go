@@ -18,6 +18,7 @@ type settingsSection string
 const (
 	appearanceSettings settingsSection = "Appearance"
 	editorSettings     settingsSection = "Editor"
+	navigationSettings settingsSection = "Navigation"
 	formatterSettings  settingsSection = "SQL Formatter"
 	dataSettings       settingsSection = "Data"
 	tunnelSettings     settingsSection = "Tunnels"
@@ -64,13 +65,15 @@ func (p *settingsPage) reset() {
 	draft, defaults := p.draft, defaultPreferences
 	switch p.section {
 	case editorSettings:
-		// The editor has all of the settings but those of the data and the formatter.
-		defaults.Formatter = draft.Formatter
+		// The editor has all of the settings but those of the other sections.
+		defaults.RestoreTabs, defaults.Formatter = draft.RestoreTabs, draft.Formatter
 		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
 		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
 		defaults.IndexIndicators, defaults.StripedRows = draft.IndexIndicators, draft.StripedRows
 		defaults.ConnectionNotes, defaults.GroupCounts = draft.ConnectionNotes, draft.GroupCounts
 		draft.preferences = defaults
+	case navigationSettings:
+		draft.RestoreTabs = defaults.RestoreTabs
 	case formatterSettings:
 		draft.Formatter = defaults.Formatter
 	case dataSettings:
@@ -193,7 +196,7 @@ func (w *workspace) declareSettings() {
 		})
 		ui.Row().Basis(0).Grow(1).FillWidth().MarginTop(16).Children(func() {
 			ui.Column().Width(159).Shrink(0).Gap(4).Children(func() {
-				for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, dataSettings, tunnelSettings} {
+				for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, tunnelSettings} {
 					p.declareSection(section)
 				}
 			})
@@ -206,6 +209,8 @@ func (w *workspace) declareSettings() {
 						w.declareAppearanceSettings()
 					case editorSettings:
 						w.declareEditorSettings()
+					case navigationSettings:
+						p.declareNavigationSettings()
 					case formatterSettings:
 						w.declareFormatterSettings()
 					case dataSettings:
@@ -341,7 +346,7 @@ func (w *workspace) declareEditorSettings() {
 	})
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	settingRow(func() {
-		settingCard("Execute mode", "Run SQL shortcut: Ctrl + ↵. Controls whether it executes all SQL or the statement at the cursor by default.", func() {
+		settingCard("Execute mode", "Run SQL shortcut: "+keyHint("Mod+Enter")+". Controls whether it executes all SQL or the statement at the cursor by default.", func() {
 			settingSelect("Execute mode", 192, &d.ExecuteMode, []string{executeAll, executeCurrent},
 				map[string]string{executeAll: "Execute all SQL", executeCurrent: "Execute statement at cursor"})
 		})
@@ -368,6 +373,15 @@ func (w *workspace) declareEditorSettings() {
 	d.declareDangerSettings()
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	w.declareVariableSettings()
+}
+
+func (p *settingsPage) declareNavigationSettings() {
+	settingRow(func() {
+		settingCard("Restore tabs on launch", "Choose how DBX restores tabs that were open last time. Pinned tabs stay on the left side of the tab bar and work well as frequent entry points.", func() {
+			settingSelect("Restore tabs on launch", 192, &p.draft.RestoreTabs, []string{restoreAll, restorePinned, restoreNone},
+				map[string]string{restoreAll: "Keep all tabs", restorePinned: "Keep pinned tabs only", restoreNone: "Do not keep tabs"})
+		})
+	})
 }
 
 // declareSetting is a number on a slider. It reports a change.

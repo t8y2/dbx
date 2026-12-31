@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -44,23 +45,26 @@ type workspace struct {
 	open        []string // the connections in use, as of the last look
 	resultFile  string
 
-	metadata   metadata
-	parameters parameterHistory
-	conditions conditionHistory
-	sidebar    sidebar
-	tabs       []tabPage // of all groups
-	groups     []*editorGroup
-	focused    *editorGroup // the one in use; see group
-	nextGroup  int
-	stacked    bool // the groups are below each other
-	pressing   bool // the pointer was down in the last paint
-	nextTab    int
-	recent     []tabPage // in the order they were last shown
-	visits     tabVisits
-	closed     []closedTab
-	closing    []tabPage // asked to close, waiting for an answer
-	quit       quitting
-	trace      *trace
+	metadata       metadata
+	conditions     conditionHistory
+	parameters     parameterHistory
+	sidebar        sidebar
+	tabs           []tabPage // of all groups
+	groups         []*editorGroup
+	focused        *editorGroup // the one in use; see group
+	nextGroup      int
+	stacked        bool   // the groups are below each other
+	pressing       bool   // the pointer was down in the last paint
+	keyboard       gfx.ID // what had the keyboard in the last paint
+	keyboardLeaves bool   // the page that has the keyboard is not the one in use any more
+	keyboardMoved  bool
+	nextTab        int
+	recent         []tabPage // in the order they were last shown
+	visits         tabVisits
+	closed         []closedTab
+	closing        []tabPage // asked to close, waiting for an answer
+	quit           quitting
+	trace          *trace
 
 	look         appearance
 	watching     bool // the system's look
@@ -71,6 +75,8 @@ type workspace struct {
 	quick        quickOpen
 	recents      recents
 	groupEditor  tabGroupEditor
+	menuEditor   menuEditor
+	groupDrag    tabGroupDrag
 	suffixEditor suffixEditor
 	dialog       connectionDialog
 	sshHosts     []sshHost
@@ -82,6 +88,14 @@ type workspace struct {
 	settings     settingsPage
 	sessionFile  *sessionFile
 	toaster      ui.Toaster
+
+	tasks        taskList
+	dump         databaseExport
+	tableDump    tableDump
+	imports      tableImport
+	script       sqlFileRun
+	dataTransfer dataTransfer
+	gate         writeGate
 }
 
 func (w *workspace) connection(id string) *connection {
@@ -175,6 +189,7 @@ func (w *workspace) view() {
 	w.quick.declare(w)
 	w.switcher.declare(w)
 	w.groupEditor.declare(w)
+	w.menuEditor.declare(w)
 	w.suffixEditor.declare(w)
 	w.declareConnectionDialog()
 	w.declareServerQuestion()
@@ -185,7 +200,14 @@ func (w *workspace) view() {
 	w.library.saving.declare(w)
 	w.library.panel.question.declare(w)
 	w.declareSettingsQuestion()
+	w.declareDatabaseExport()
+	w.declareTableExport()
+	w.declareImport()
+	w.declareScript()
+	w.declareDataTransfer()
+	w.gate.declare(w)
 	ui.Toasts(&w.toaster)
+	w.tasks.answerToasts(w)
 	w.keepSplitters()
 	w.keepSession()
 	w.trace.record(w)
@@ -217,6 +239,7 @@ func (w *workspace) declareContent() {
 		box.Basis(0).Grow(1)
 	}
 	box.Children(func() { w.declareGroups(slices.Clone(w.groups)) })
+	w.keyboardLeaves = false
 	if output {
 		w.panes.declareResultSplitter()
 		ui.KeyInt(tab.id)

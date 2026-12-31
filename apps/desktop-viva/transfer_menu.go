@@ -1,0 +1,82 @@
+package main
+
+import (
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// databaseExportMenu adds the export of a database, or of the part of it a node is, to
+// the sidebar's menu.
+func (s *sidebar) databaseExportMenu(n *treeNode, item func(name string, icon gfx.Icon, act func())) {
+	w := s.workspace
+	switch {
+	case n.kind == databaseNode || n.kind == schemaNode:
+		item("Export Database", lucide.DatabaseBackup, func() { w.exportDatabase(n.at, "") })
+	case n.kind == objectNode && n.of.opensData():
+		item("Export Database", lucide.DatabaseBackup, func() { w.exportDatabase(n.at, n.object.Name) })
+	}
+}
+
+// declareDataTools is what moves the data of a node, in the sidebar's menu.
+func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
+	w := s.workspace
+	c := w.connection(n.at.ConnectionID)
+	table := n.kind == objectNode && n.of.opensData()
+	place := n.kind == databaseNode || n.kind == schemaNode || n.kind == groupNode && n.of == tableKind
+	if c == nil || !c.hasTables() || !table && !place && n.kind != connectionNode {
+		return
+	}
+	importing := func(menu *ui.MenuItems, icon gfx.Icon) {
+		if menu.Item("Import Data").Icon(icon).Clicked() {
+			ui.After(func() { w.importInto(n.at, n.object.Name) })
+		}
+	}
+	if n.kind == groupNode {
+		importing(menu, lucide.Upload)
+		return
+	}
+	menu.Sub("Data tools", func(tools *ui.MenuItems) {
+		tools.RowHeight(24)
+		tools.FontSize(13)
+		if place || n.of == tableKind && table {
+			importing(tools, lucide.Download)
+		}
+		if table {
+			s.tableExportMenu(tools, n)
+		}
+		if n.kind == databaseNode || n.kind == schemaNode {
+			if tools.Item("Search Database").Icon(lucide.Search).Clicked() {
+				ui.After(func() { w.openSearch(n.at) })
+			}
+		}
+		if place || n.kind == connectionNode {
+			if tools.Item("Data Transfer").Icon(lucide.ArrowRightLeft).Clicked() {
+				ui.After(func() { w.transferFrom(n.at) })
+			}
+		}
+		if n.kind == connectionNode && tools.Item("Export All Databases").Icon(lucide.Upload).Clicked() {
+			ui.After(func() { w.exportDatabases(n.at.ConnectionID) })
+		}
+	}).Icon(lucide.ArrowRightLeft)
+	if n.kind == objectNode {
+		return
+	}
+	menu.Sub("SQL and code", func(tools *ui.MenuItems) {
+		tools.RowHeight(24)
+		tools.FontSize(13)
+		if tools.Item("Execute SQL File").Icon(lucide.FileCode).Clicked() {
+			ui.After(func() { w.runSQLFile(n.at, "") })
+		}
+	}).Icon(lucide.CodeXml)
+}
+
+// tablesChanged lists the tables of a connection again after something wrote to them.
+func (w *workspace) tablesChanged(at target) {
+	for _, root := range w.sidebar.contents.roots {
+		if root.at.ConnectionID == at.ConnectionID && root.expanded {
+			w.sidebar.refresh(root)
+		}
+	}
+}

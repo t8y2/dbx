@@ -17,6 +17,8 @@ import (
 // sqlEditor is the editor of a query tab with the bar above it. The zero value is an
 // empty document; a declared one must stay where it is.
 type sqlEditor struct {
+	barWidth    float32 // as it was last painted
+	more        bool    // the menu of what has no room in it is open
 	document    *textedit.Editor
 	view        codeeditor.Editor
 	input       window.TextInput
@@ -103,11 +105,12 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		box := codeeditor.View("SQL", &e.view).Fill()
 		e.declareMenu(box)
 		// The text service would take this one for a line break.
-		if ui.Canvas().Focused() == box.N().ID && ui.Shortcut(gfx.ModifierControl, "enter") {
+		if ui.Canvas().Focused() == box.N().ID && ui.Shortcut(primary, "enter") {
 			e.runCurrent()
 		}
+		e.declareAltKeys(box)
 		e.declareCompletion()
-		e.declareHover()
+		e.declareHover(box)
 		e.declareGoToLine()
 		e.parameters.declare()
 		e.safety.declare()

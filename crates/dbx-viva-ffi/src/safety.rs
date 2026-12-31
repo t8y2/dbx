@@ -6,7 +6,7 @@
 use std::sync::LazyLock;
 
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
-use dbx_core::production_safety::targets_production_database;
+use dbx_core::production_safety::{is_production_database, targets_production_database};
 use dbx_core::query::unlock_connection_writes_core;
 use dbx_core::query_execution_sql::{SearchEngineQueryRisk, classify_search_engine_query_risk, strip_sql_comments};
 use dbx_core::sql::split_sql_statements_for_database;
@@ -140,6 +140,20 @@ impl Session {
                 questions.dangerous |= writes(&script.sql, connection.db_type);
             }
             Ok(questions)
+        })
+    }
+
+    /// The questions about an operation that writes to a database without SQL of the user.
+    pub(crate) fn write_questions(&self, target: Target) -> Result<Questions, String> {
+        self.run(move |state| async move {
+            let connection = configured(&state, &target.connection_id).await?;
+            Ok(Questions {
+                read_only: connection.read_only
+                    && connection.db_type != DatabaseType::DuckDb
+                    && !state.write_unlock_windows.is_active(&target.connection_id).await,
+                production: is_production_database(&connection, &target.database),
+                ..Questions::default()
+            })
         })
     }
 

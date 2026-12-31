@@ -1,15 +1,16 @@
 //! Writing results to files, in the formats of the web client.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use dbx_core::connection::task_client_session_id;
+use dbx_core::connection::{AppState, task_client_session_id};
 use dbx_core::csv_export::{CsvQuoteMode, format_query_result_csv_with_options, format_tsv, push_tsv_row};
 use dbx_core::database_export::{
     BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, SqlInsertMode, build_export_sql_insert,
 };
-use dbx_core::query_cancel::RunningTaskMetadata;
+use dbx_core::models::connection::DatabaseType;
+use dbx_core::query::QueryExecutionOptions;
+use dbx_core::query::execute_multi_core_with_options_for_client_typed;
 use dbx_core::query_result_export::{QueryResultExportRequest, StagedExportTarget, export_query_result_with_cleanup};
 use dbx_core::text_export::{QueryResultTextExportData, format_html, format_json, format_markdown};
 use dbx_core::types::SqlExportColumnSelection;
@@ -17,9 +18,10 @@ use dbx_core::xlsx_export::{XlsxWorksheetData, build_xlsx_workbook_multi_with_fo
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::query::QueryRequest;
+use crate::query::{query_error, statement_error};
 use crate::safety::writes;
 use crate::session::{Session, Target};
+use crate::tasks::Task;
 
 /// NULL in tab-separated text, as the web client writes it. Its CSV of a query leaves
 /// NULL empty.
@@ -28,8 +30,7 @@ const TSV_NULL: &str = "\\N";
 /// Rows read at a time, the web client's default.
 const BATCH_ROWS: usize = 2_000;
 
-/// How many rows each export that runs has written.
-static WRITTEN: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+const CANCELLED: &str = "Export cancelled.";
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -48,8 +49,6 @@ enum Format {
 pub(crate) struct ExportRequest {
     #[serde(flatten)]
     target: Target,
-    /// Names the export for `progress` and `cancel`.
-    id: String,
     path: String,
     format: Format,
     /// The statement of the result. It runs again when there are no `rows`.
@@ -81,120 +80,119 @@ struct WorkbookOptions {
     include_sql: bool,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct ExportId {
-    id: String,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ExportReply {
+struct ExportProgress {
     rows: u64,
 }
 
 impl Session {
-    /// Write a result to a file. Nothing is left at the path when it fails.
-    pub(crate) fn export(&self, request: ExportRequest) -> Result<ExportReply, String> {
-        let stage = StagedExportTarget::new(&request.path)?;
-        let rows = if request.rows.is_some() {
-            write_rows(request, stage.path(), self)?
-        } else if writes(&request.sql, self.database_type(&request.target.connection_id)?) {
-            return Err("This statement changes data. It does not run again for an export.".into());
-        } else if matches!(request.format, Format::Markdown | Format::Html) {
-            // These are laid out as a whole, so the core has no writer that streams them.
-            let run = self.query(QueryRequest::whole(request.target.clone(), request.sql.clone()))?;
-            let result = run.into_result()?;
-            write_rows(ExportRequest { rows: Some(result.rows), ..request }, stage.path(), self)?
-        } else {
-            self.write_query(request, stage.path_string()?)?
-        };
-        stage.commit()?;
-        Ok(ExportReply { rows })
-    }
-
-    /// Run the statement again and write its rows while they arrive.
-    fn write_query(&self, request: ExportRequest, path: String) -> Result<u64, String> {
-        let id = request.id;
-        // Built from JSON as the web client sends it: most of the fields have defaults.
-        let export: QueryResultExportRequest = serde_json::from_value(json!({
-            "exportId": id,
-            "connectionId": request.target.connection_id,
-            "database": request.target.database,
-            "schema": request.target.schema,
-            "sql": request.sql,
-            "queryBaseSql": request.sql,
-            "databaseType": self.database_type(&request.target.connection_id)?,
-            "filePath": path,
-            "format": match request.format {
-                Format::Csv => "csv",
-                Format::Xlsx => "xlsx",
-                Format::Json => "json",
-                Format::Sql => "sql",
-                _ => "txt",
-            },
-            "insertMode": request.insert_mode,
-            "nullLiteral": if request.format == Format::Csv { "" } else { TSV_NULL },
-            "includeSqlSheet": request.workbook.include_sql,
-            "pageSize": BATCH_ROWS,
-            "keysetOptimizationEnabled": true,
-            "clientSessionId": task_client_session_id("query-result-export", &id),
-            "executionId": id,
-            "exportTableName": (request.format == Format::Sql).then_some(request.table),
-            "exportColumnTypes": matches!(request.format, Format::Sql | Format::Xlsx).then_some(request.column_types),
-            "selectedColumns": request.selected_columns,
-            "numericColumnRightAlign": true,
-            "columnComments": request.workbook.headers,
-            "headerCommentRows": request.workbook.header_rows,
-            "bigintAsText": request.workbook.bigint_as_text,
-            "autoFilter": request.workbook.auto_filter,
-        }))
-        .map_err(|error| error.to_string())?;
-        note(&id, 0);
-        let result = self.run(move |state| async move {
-            let task = RunningTaskMetadata::query(
-                export.connection_id.clone(),
-                export.database.clone(),
-                export.client_session_id.clone(),
-            );
-            let running = state.running_queries.register_task(export.export_id.clone(), task);
-            let written = |progress: dbx_core::table_export::TableExportProgress| {
-                note(&progress.export_id, progress.rows_exported);
+    /// Write a result to a file, as a task that reports how many rows are in it. Nothing is
+    /// left at the path when it fails.
+    pub(crate) fn export(&self, request: ExportRequest) -> Result<String, String> {
+        let database_type = self.database_type(&request.target.connection_id)?;
+        self.start(move |state, task| async move {
+            let stage = StagedExportTarget::new(&request.path)?;
+            let rows = if request.rows.is_some() {
+                write_rows(request, stage.path(), database_type)?
+            } else if writes(&request.sql, database_type) {
+                return Err("This statement changes data. It does not run again for an export.".into());
+            } else if matches!(request.format, Format::Markdown | Format::Html) {
+                // These are laid out as a whole, so the core has no writer that streams them.
+                let rows = tokio::select! {
+                    _ = task.cancellation.cancelled() => return Err(CANCELLED.into()),
+                    rows = read_all(&state, &request) => rows?,
+                };
+                write_rows(ExportRequest { rows: Some(rows), ..request }, stage.path(), database_type)?
+            } else {
+                write_query(&state, request, database_type, stage.path_string()?, &task).await?
             };
-            let completion =
-                export_query_result_with_cleanup(&state, &export, Some(running.token()), written, true, None, None)
-                    .await;
-            match (running.token().is_cancelled(), completion.result) {
-                (true, _) => Err("Export cancelled.".into()),
-                (false, result) => result,
-            }
-        });
-        let rows = forget(&id);
-        result.map(|()| rows)
-    }
-
-    /// How many rows of an export that runs are in its file.
-    pub(crate) fn export_progress(&self, export: ExportId) -> Result<ExportReply, String> {
-        let written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(ExportReply { rows: written.as_ref().and_then(|written| written.get(&export.id)).copied().unwrap_or(0) })
-    }
-
-    pub(crate) fn cancel_export(&self, export: ExportId) -> Result<bool, String> {
-        self.run(move |state| async move { Ok(state.running_queries.cancel(&export.id)) })
+            stage.commit()?;
+            task.report(&ExportProgress { rows });
+            Ok(())
+        })
     }
 }
 
-fn note(id: &str, rows: u64) {
-    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-    written.get_or_insert_default().insert(id.into(), rows);
+/// Run the statement again for all of its rows.
+async fn read_all(state: &AppState, request: &ExportRequest) -> Result<Vec<Vec<Value>>, String> {
+    let results = execute_multi_core_with_options_for_client_typed(
+        state,
+        &request.target.connection_id,
+        &request.target.database,
+        &request.sql,
+        request.target.schema.as_deref(),
+        None,
+        QueryExecutionOptions::default(),
+    )
+    .await
+    .map_err(query_error)?;
+    // What a server says while a statement runs comes as results of its own.
+    let result = results.into_iter().find(|item| !item.server_message).ok_or("The statement returned no result")?;
+    if result.execution_error {
+        return Err(statement_error(&result));
+    }
+    Ok(result.result.rows)
 }
 
-fn forget(id: &str) -> u64 {
-    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-    written.get_or_insert_default().remove(id).unwrap_or(0)
+/// Run the statement again and write its rows while they arrive.
+async fn write_query(
+    state: &AppState,
+    request: ExportRequest,
+    database_type: DatabaseType,
+    path: String,
+    task: &Task,
+) -> Result<u64, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    // Built from JSON as the web client sends it: most of the fields have defaults.
+    let export: QueryResultExportRequest = serde_json::from_value(json!({
+        "exportId": id,
+        "connectionId": request.target.connection_id,
+        "database": request.target.database,
+        "schema": request.target.schema,
+        "sql": request.sql,
+        "queryBaseSql": request.sql,
+        "databaseType": database_type,
+        "filePath": path,
+        "format": match request.format {
+            Format::Csv => "csv",
+            Format::Xlsx => "xlsx",
+            Format::Json => "json",
+            Format::Sql => "sql",
+            _ => "txt",
+        },
+        "insertMode": request.insert_mode,
+        "nullLiteral": if request.format == Format::Csv { "" } else { TSV_NULL },
+        "includeSqlSheet": request.workbook.include_sql,
+        "pageSize": BATCH_ROWS,
+        "keysetOptimizationEnabled": true,
+        "clientSessionId": task_client_session_id("query-result-export", &id),
+        "executionId": id,
+        "exportTableName": (request.format == Format::Sql).then_some(request.table),
+        "exportColumnTypes": matches!(request.format, Format::Sql | Format::Xlsx).then_some(request.column_types),
+        "selectedColumns": request.selected_columns,
+        "numericColumnRightAlign": true,
+        "columnComments": request.workbook.headers,
+        "headerCommentRows": request.workbook.header_rows,
+        "bigintAsText": request.workbook.bigint_as_text,
+        "autoFilter": request.workbook.auto_filter,
+    }))
+    .map_err(|error| error.to_string())?;
+    let rows = AtomicU64::new(0);
+    let written = |progress: dbx_core::table_export::TableExportProgress| {
+        rows.store(progress.rows_exported, Ordering::Relaxed);
+        task.report(&ExportProgress { rows: progress.rows_exported });
+    };
+    let token = task.cancellation.clone();
+    let completion = export_query_result_with_cleanup(state, &export, Some(token), written, true, None, None).await;
+    if task.cancellation.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
+    completion.result.map(|()| rows.into_inner())
 }
 
 /// Write rows that are in memory.
-fn write_rows(request: ExportRequest, path: &Path, session: &Session) -> Result<u64, String> {
+fn write_rows(request: ExportRequest, path: &Path, database_type: DatabaseType) -> Result<u64, String> {
     let rows = request.rows.unwrap_or_default();
     let count = rows.len() as u64;
     let columns = request.columns;
@@ -243,7 +241,7 @@ fn write_rows(request: ExportRequest, path: &Path, session: &Session) -> Result<
                 SqlInsertMode::Batch => None,
             };
             let insert = BuildExportInsertStatementsOptions {
-                database_type: Some(session.database_type(&request.target.connection_id)?),
+                database_type: Some(database_type),
                 table_name: Some(request.table),
                 columns,
                 column_types: request.column_types.into_iter().map(Some).collect(),

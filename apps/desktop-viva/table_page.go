@@ -248,8 +248,14 @@ func (t *tablePage) declare() {
 
 // declareHeading is the first bar: where the table is, and what can be shown of it.
 func (t *tablePage) declareHeading() {
+	tight := t.room < narrowBar
+	t.tab.results.tight = tight
+	button := headingButton
+	if tight {
+		button = func(label string, icon gfx.Icon) ui.Box { return bareButton(label, icon, ink) }
+	}
 	ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(paper).Children(func() {
-		ui.Row().Basis(0).Grow(1).MinWidth(288).Gap(4).Items(ui.Center).Children(func() {
+		ui.Row().Basis(0).Grow(1).MinWidth(0).Gap(4).Items(ui.Center).Children(func() {
 			quiet := func(text string) ui.Box { return ui.Text(text).FontSize(12).Color(mutedInk) }
 			connection := t.tab.at.ConnectionID
 			if c := t.tab.workspace.connection(connection); c != nil {
@@ -257,7 +263,9 @@ func (t *tablePage) declareHeading() {
 			}
 			ui.Row().Height(20).MaxWidth(208).PadX(4).Gap(4).Items(ui.Center).Children(func() {
 				ui.Icon(lucide.Database).Size(12, 12).Color(mutedInk.WithAlpha(0.7))
-				quiet(connection).Ellipsis()
+				if !tight {
+					quiet(connection).Ellipsis()
+				}
 			})
 			quiet("/").Color(mutedInk.WithAlpha(0.4))
 			scope := t.object.Database
@@ -274,14 +282,14 @@ func (t *tablePage) declareHeading() {
 			}
 		})
 		if t.info != nil {
-			info := headingButton("Table Info", lucide.TableProperties)
+			info := button("Table Info", lucide.TableProperties)
 			if t.drawer.open {
 				info.Background(accent)
 			}
 			if info.Clicked() {
 				t.drawer.open = !t.drawer.open
 			}
-			if t.changesStructure() && headingButton("Edit Structure", lucide.PencilRuler).Clicked() {
+			if t.changesStructure() && button("Edit Structure", lucide.PencilRuler).Clicked() {
 				t.openStructure()
 			}
 			if current := t.tab.results.current(); current != nil && current.hasRows() {
@@ -300,7 +308,7 @@ func headingButton(label string, icon gfx.Icon) ui.Box {
 	})
 }
 
-// narrowBar is the width under which the commands have a bar of their own.
+// narrowBar is the width under which the buttons have only their icons.
 const narrowBar = 860
 
 // declareConditions is the second bar: which rows are read, and what can be done with
@@ -313,12 +321,11 @@ func (t *tablePage) declareConditions() {
 			if current != nil {
 				current.grid.declareConditions()
 				pane.declareActions(current)
-			} else if resultButton("Refresh", lucide.RefreshCcw, faint(ink, !pane.loading)).Disabled(pane.loading).Clicked() {
+			} else if pane.actionButton("Refresh", lucide.RefreshCcw, faint(ink, !pane.loading)).Disabled(pane.loading).Clicked() {
 				pane.refresh()
 			}
 		})
 	}
-	narrow := t.room < narrowBar
 	bar := func() ui.Box {
 		return ui.Row().FillWidth().Height(31).Shrink(0).Items(ui.Center).Clip().Background(barFill)
 	}
@@ -332,15 +339,9 @@ func (t *tablePage) declareConditions() {
 			ui.SplitterBase(&t.split).Mins(90, 90).Label("Resize WHERE and ORDER BY").SplitterThickness(8).Draw(drawConditionSplitter)
 			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(t.order.declare)
 		})
-		if !narrow {
-			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
-			commands()
-		}
+		ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
+		commands()
 	})
-	if narrow {
-		rule()
-		bar().Children(commands)
-	}
 	rule()
 	t.fill.declare(t)
 }

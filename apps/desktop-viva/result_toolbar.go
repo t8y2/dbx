@@ -72,6 +72,7 @@ func tableReadBy(sql string) string {
 func (p *resultPane) declareToolbar() {
 	current := p.current()
 	p.compact = p.width > 0 && p.width < p.roomForLabels()
+	p.tight = p.width > 0 && p.width < roomForActions
 	bar := ui.Row().FillWidth().Height(32).Shrink(0).Items(ui.Center).Background(barFill).Draw(func(d *ui.DrawContext) {
 		if p.width != d.Rect.Width {
 			p.width = d.Rect.Width
@@ -137,11 +138,26 @@ func (p *resultPane) roomForLabels() float32 {
 	return 1400
 }
 
+// roomForActions is how wide the bar has to be for the names of the commands.
+const roomForActions = 940
+
 // outputButton is a button of the bar that has only its icon when there is little room.
 func (p *resultPane) outputButton(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
 	if !p.compact {
 		return resultButton(label, icon, tint)
 	}
+	return bareButton(label, icon, tint)
+}
+
+// actionButton is a command, which gives up its name last.
+func (p *resultPane) actionButton(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
+	if !p.tight {
+		return resultButton(label, icon, tint)
+	}
+	return bareButton(label, icon, tint)
+}
+
+func bareButton(label string, icon gfx.Icon, tint gfx.Color) ui.Box {
 	return ui.ButtonBase(label).Size(24, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(label).
 		Children(func() { ui.Icon(icon).Size(14, 14).Color(tint) })
 }
@@ -210,19 +226,19 @@ func (p *resultPane) declareActions(current *statementResult) {
 			ui.Text("Read-only result").FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})
 	}
-	if resultButton("Refresh", lucide.RefreshCcw, faint(ink, idle)).Disabled(!idle).Tooltip("Refresh (Ctrl+R)").Clicked() {
+	if p.actionButton("Refresh", lucide.RefreshCcw, faint(ink, idle)).Disabled(!idle).Tooltip("Refresh (" + keyWords("Mod+R") + ")").Clicked() {
 		p.refresh()
 	}
 	p.declareTimer()
 	if !set.editable {
 		return
 	}
-	add := resultButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip("Add Row (Ctrl+N)")
+	add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip("Add Row (" + keyWords("Mod+N") + ")")
 	if add.Clicked() {
 		view.finish()
 		view.addRow()
 	}
-	turn := resultButton("Transpose Row", lucide.Rows3, ink)
+	turn := p.actionButton("Transpose Row", lucide.Rows3, ink)
 	if view.turned.open {
 		turn.Background(accent)
 	}
@@ -230,18 +246,18 @@ func (p *resultPane) declareActions(current *statementResult) {
 		view.transpose()
 	}
 	rows := set.deletable(view.targetRows())
-	if resultButton(deleteLabel(len(rows)), lucide.Trash2, faint(danger, len(rows) > 0)).Disabled(len(rows) == 0).Tooltip("Delete Row (Ctrl+Delete)").Clicked() {
+	if p.actionButton(deleteLabel(len(rows)), lucide.Trash2, faint(danger, len(rows) > 0)).Disabled(len(rows) == 0).Tooltip("Delete Row (" + keyWords("Mod+Delete") + ")").Clicked() {
 		view.finish()
 		view.askToDelete(rows)
 	}
 	pending := set.pending()
 	if pending > 0 {
-		if resultButton("Preview SQL", lucide.Eye, skyInk).Clicked() {
+		if p.actionButton("Preview SQL", lucide.Eye, skyInk).Clicked() {
 			p.togglePreview()
 		}
 	}
 	p.declareCommit(pending, idle)
-	if resultButton("Rollback", lucide.RotateCcw, faint(ink, pending > 0 && idle)).Border(1, hairline).Disabled(pending == 0 || !idle).Clicked() {
+	if p.actionButton("Rollback", lucide.RotateCcw, faint(ink, pending > 0 && idle)).Border(1, hairline).Disabled(pending == 0 || !idle).Clicked() {
 		p.rollback()
 	}
 }
@@ -253,7 +269,7 @@ func (p *resultPane) declareCommit(pending int, idle bool) {
 		fill.Alpha = 0.5
 	}
 	commit := ui.ButtonBase("Commit").Height(20).Shrink(0).MarginLeft(8).PadX(6).Gap(4).Radius(6).Items(ui.Center).
-		Background(fill).Disabled(!enabled).Tooltip("Commit (Ctrl+S)").Children(func() {
+		Background(fill).Disabled(!enabled).Tooltip("Commit (" + keyWords("Mod+S") + ")").Children(func() {
 		if pending > 0 {
 			ui.Row().Height(14).MinWidth(14).PadX(4).Radius(7).Items(ui.Center).Justify(ui.Center).Background(pendingFill).Children(func() {
 				ui.Text(strconv.Itoa(pending)).FontSize(9).Weight(gfx.WeightSemibold).Color(pendingInk)
@@ -261,7 +277,9 @@ func (p *resultPane) declareCommit(pending int, idle bool) {
 		} else {
 			ui.Icon(lucide.Save).Size(12, 12).Color(onPrimary)
 		}
-		ui.Text("Commit").FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+		if !p.tight {
+			ui.Text("Commit").FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+		}
 	})
 	if commit.Clicked() {
 		p.save()

@@ -28,6 +28,13 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
+| Long operations and their list | `task_*.go` | `task.*` in `tasks.rs` |
+| Exporting tables and databases | `export_*.go` | `export.table`, `export.databases` in `export_tables.rs` |
+| Importing files into tables | `import_*.go` | `import.*` in `import.rs` |
+| Running SQL files | `import_script*.go` | `sqlFile.*` in `sql_file.rs` |
+| Data tools of the sidebar's menu | `transfer_menu.go` | |
+| What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
+| Packages | `viva.toml`, `packaging/` | |
 | The rows of a table, WHERE and ORDER BY | `table_page.go`, `table_condition.go`, `table_suggest.go`, `table_filter.go`, `table_sort.go`, `table_values.go` | `table.*` in `table.rs`, `table_filter.rs` |
 | What a table is made of, beside its rows | `table_info*.go`, `table_ddl.go` | `table.overview`, `tree.*` |
 | Changing a table | `table_structure*.go` | `table.structure`, `table.planChange`, `table.alter` in `table_structure.rs` |
@@ -50,6 +57,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - A tab is a `tabPage` (`shell_page.go`). Its text explains what a new kind of tab adds. `w.page()` is the tab on screen, `w.tab()` the same when it is a query or a table.
 - `viva-session.json` in the state directory has the open tabs with their SQL as typed, so also a password that is part of it, and nothing of a connection but its ID. A file that cannot be read in full is kept under another name.
 - `background.go` runs a call to the core off the UI thread. Only the function the work returns may change the model.
+- A long operation of the core is a task. Its method calls `Session::start` in `tasks.rs`, which returns the ID of the task at once; the operation calls `report` with how far it is, of which only the newest is kept, and `tell` with what must not be lost. In Go, `runTask` starts it, lists it under **Background Tasks**, hands each update to the model on the UI thread and tells the end: done, cancelled or failed. `backgroundTask.cancel` cancels the task's `CancellationToken`. The operation then stops the core in the core's own way, cleans up and returns an error. An export writes to a file beside its destination and moves it there when it is complete.
 - `core.go` loads `crates/dbx-viva-ffi`, which has one entry, `dbx_viva_call(session, method, params)`. A new method goes in the area's own Rust file and one line of `methods.rs`, and calls the `dbx-core` function the web server uses. The [C header](../../crates/dbx-viva-ffi/include/dbx_viva.h) describes session and response ownership.
 - A cell of the grid is not a cell of the result once rows are sorted or filtered or columns hidden or moved. `resultSet.place` and `resultSet.column` translate; drafts are kept by the place in the result.
 - A result keeps the `target` it was read from. Reading, counting and saving use that one and not the tab's, which the user can change while the result is shown.
@@ -64,11 +72,11 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 
 The web client's choice between DOM and canvas rendering (`DATA_GRID_RENDER_MODES`) is not carried over: Viva paints natively and has one renderer. Compare against the web grid in canvas mode, its default.
 
-## Build in CNB
+## Build
 
 `go.mod` pins the Viva commit of [vivaui/viva#760](https://github.com/vivaui/viva/pull/760), because `ui/datagrid` is not in a release yet. Move it to the release that includes it.
 
-On Linux with Go 1.27 and the Viva GTK 3 runtime, run from the DBX repository root:
+From the DBX repository root, on Linux with Go 1.27 and the GTK 3 libraries (on macOS leave out `CGO_ENABLED=0`; on Windows the program is `dbx-viva.exe`):
 
 ```sh
 cargo build --locked -p dbx-viva-ffi
@@ -86,13 +94,54 @@ use (
 )
 ```
 
+## Build and package on each system
+
+The client is built on the system and the processor it is for, because the Rust library is not cross-compiled here. `.github/workflows/viva-client.yml` does it for macOS, Windows and Linux on x64 and arm64: it tests the client, makes the packages, starts what is in each of them without a window and keeps them as artifacts for a week. It runs when this directory or `crates/dbx-viva-ffi` changes, and by hand.
+
+Everywhere: Rust 1.97, Go 1.27, and Perl for the OpenSSL that SQLCipher brings.
+
+| System | Also needed | Packages |
+|---|---|---|
+| macOS 12 or later | Xcode command-line tools: Viva reaches Cocoa through cgo | `DBX Viva.app`, `.dmg` |
+| Windows 10 or later | Visual Studio Build Tools with C++ (and Clang on arm64), Git Bash, [NSIS](https://nsis.sourceforge.io) for the installer | `-setup.exe` for the current user, `.zip` |
+| Linux with GTK 3 | A C compiler; nothing of GTK to build | `.deb`, `.AppImage`, `.tar.gz` with an install script |
+
+```sh
+apps/desktop-viva/packaging/package.sh    # into target/viva-packages
+```
+
+`package.sh` builds the library with the `viva` profile of the root `Cargo.toml` and gives it to `viva package`, the packager of the Viva version `go.mod` pins. `viva.toml` has the name, identifier, version and icon. Without packages, build as above: a program finds the library that is beside it.
+
+```sh
+target/debug/dbx-viva -version
+target/debug/dbx-viva -check
+```
+
+`-check` loads the library, opens a temporary state directory, asks the core for its settings and paints one frame with the text engine of the system. It needs no display and does not touch your data.
+
+The packages are neither signed nor published. For that, `viva package` takes what it needs from the environment (`viva help package` lists all of it):
+
+- macOS: a Developer ID certificate (`APPLE_SIGNING_IDENTITY`, or `APPLE_CERTIFICATE` with its password) and credentials for notarization. The library is signed with the bundle. Until then a downloaded app opens only after `xattr -dr com.apple.quarantine "DBX Viva.app"`. Do not sign ad hoc: the hardened runtime then refuses the library.
+- Windows: a certificate (`WINDOWS_CERTIFICATE_FILE`) or a signing command (`WINDOWS_SIGN_COMMAND`). SmartScreen warns about the installer until then. `dbx_viva_ffi.dll` is packaged as it is and has to be signed before `package.sh` packages it.
+- Linux: the packages run on Ubuntu 22.04 and what is newer, the glibc of the system they are built on.
+
+## Its data and that of the desktop client
+
+The identifier is `com.dbx.viva`, so the client can be installed beside the DBX desktop client, `com.dbx.app`, and keeps its data beside it: in `com.dbx.viva` of `~/Library/Application Support`, `%AppData%` or `~/.local/share`. It never opens the data of the desktop client on its own.
+
+`-state-dir`, or `DBX_DATA_DIR` as for every DBX client, opens another directory, also the one of the desktop client. Then:
+
+- Connections, settings, history and the SQL library are shared, passwords included. The client reads the desktop client's key for saved passwords from the credential store of the system (macOS asks for permission) and never writes one there. A directory the client makes has its own key, `.dbx/secret.key`, and the credential store is not used at all.
+- It refuses data that an older DBX left unencrypted: the desktop client upgrades that, after a backup.
+- Both can be open at once. SQLite lets them take turns, but neither sees what the other changes until it is started again, and the last to save wins. The desktop client writes all its connections when one is edited, which undoes what this client changed or deleted since the desktop client was started.
+- A second window on the same directory is not opened: starting the client again shows the first one.
+
 ## Run a query
 
 Without `-connection` the window opens with the connections saved in the state directory, which **New Connection** adds to; a password is stored there as the other DBX clients store it. `-connection` adds connections for one run and opens a query on the first. It takes a JSON file containing one DBX `ConnectionConfig` or an array of them. A connection that was edited in the application is a saved one from then on, and is used instead of the one in the file with the same ID. Keep this file outside the repository. Its host and port must be reachable from the Viva process, even when DBX Web reaches the same database by a container hostname.
 
 ```sh
 target/debug/dbx-viva \
-  -library target/debug/libdbx_viva_ffi.so \
   -connection /path/to/connection.json -database dbx \
   -state-dir "$(mktemp -d)" \
   -sql 'SELECT * FROM journey.pilgrims ORDER BY id;'

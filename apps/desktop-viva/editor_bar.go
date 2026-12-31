@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -59,13 +60,19 @@ func (b toolButton) sized(size, icon float32) bool {
 func (e *sqlEditor) declareBar() {
 	busy := e.tab.busy
 	empty := strings.TrimSpace(e.text()) == ""
-	bar := ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(2).Items(ui.Center).Background(chrome)
+	bar := ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(2).Items(ui.Center).Background(chrome).
+		Draw(func(d *ui.DrawContext) {
+			if e.barWidth != d.Rect.Width {
+				e.barWidth = d.Rect.Width
+				d.Canvas.RequestFrame()
+			}
+		})
 	bar.Children(func() {
-		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: "Execute selection/query (Ctrl + ↵)",
+		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: "Execute selection/query (" + keyHint("Mod+Enter") + ")",
 			color: runInk, background: runTint, hover: runHover, disabled: busy || empty}).clicked() {
 			e.runCurrent()
 		}
-		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: "Execute all SQL (Alt + X)",
+		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: "Execute all SQL (" + keyHint("Alt+X") + ")",
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
@@ -73,69 +80,157 @@ func (e *sqlEditor) declareBar() {
 			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: "Stop explain", color: danger, background: danger.WithAlpha(0.1)}).clicked() {
 				e.tab.stopPlan()
 			}
-		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: "Explain plan (Ctrl + E)",
+		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: "Explain plan (" + keyHint("Mod+E") + ")",
 			color: planInk, disabled: busy || empty}).clicked() {
 			e.explain()
 		}
-		if name := analyzes(e.tab.databaseType()); name != "" {
+		narrow := e.narrowness()
+		if name := analyzes(e.tab.databaseType()); name != "" && narrow < 3 {
 			e.declareAnalyze(name, busy)
 		}
-		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: "Toggle line comment (Ctrl + /)",
+		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: "Toggle line comment (" + keyHint("Mod+/") + ")",
 			color: mutedInk, hover: muted, disabled: busy || empty}).clicked() {
 			e.toggleComment()
 			e.focus = true
 		}
-		layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: "Format SQL (Ctrl + Shift + F)", color: amberInk, disabled: busy || empty}
-		if e.formatting.slow() {
-			layOut = toolButton{label: "Cancel", tip: "Cancel", color: amberInk, running: true}
-		}
-		switch clicked := layOut.clicked(); {
-		case clicked && layOut.running:
-			e.formatting.cancel(e.tab.workspace)
-		case clicked:
-			e.format()
-		}
-		if (toolButton{icon: &lucide.Minimize2, label: "Compress SQL", tip: "Compress SQL",
-			color: amberInk, disabled: busy || empty}).clicked() {
-			e.compress()
-		}
-		letters := toolButton{letter: "A", label: "Use lower-case SQL keywords", tip: "Use lower-case SQL keywords", color: faded(amberInk, 0.7), hover: faded(amberTint, 0.1)}
-		if prefs.lowerCase() {
-			letters = toolButton{letter: "a", label: "Use upper-case SQL keywords", tip: "Use upper-case SQL keywords", color: amberStrong, background: faded(amberTint, 0.1), hover: faded(amberTint, 0.2)}
-		}
-		if letters.clicked() {
-			keywords := "lower"
-			if prefs.lowerCase() {
-				keywords = "upper"
+		if narrow < 2 {
+			layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: "Format SQL (" + keyHint("Shift+Mod+F") + ")", color: amberInk, disabled: busy || empty}
+			if e.formatting.slow() {
+				layOut = toolButton{label: "Cancel", tip: "Cancel", color: amberInk, running: true}
 			}
-			e.tab.workspace.keepPreferences(func(p *preferences) { p.Formatter = p.Formatter.with("keywordCase", keywords) })
-			e.recaseKeywords(keywords == "lower")
+			switch clicked := layOut.clicked(); {
+			case clicked && layOut.running:
+				e.formatting.cancel(e.tab.workspace)
+			case clicked:
+				e.format()
+			}
 		}
-		wrap := toolButton{icon: &EditorWrapText, label: "Word wrap", tip: "Word wrap", color: faded(mutedInk, 0.5), hover: muted}
-		if prefs.WordWrap {
-			wrap.color, wrap.background, wrap.hover = wrapInk, faded(skyTint, 0.1), faded(skyTint, 0.2)
+		if narrow == 0 {
+			e.declareRareTools(busy || empty)
 		}
-		if wrap.clicked() {
-			e.tab.workspace.keepPreferences(func(p *preferences) { p.WordWrap = !p.WordWrap })
-			e.focus = true
-		}
-		save := "Save to SQL Library (Ctrl + S)"
+		save := "Save to SQL Library (" + keyHint("Mod+S") + ")"
 		if e.path != "" {
-			save = "Save to Original File (Ctrl + S)"
+			save = "Save to Original File (" + keyHint("Mod+S") + ")"
 		}
 		if (toolButton{icon: &EditorSave, label: "Save SQL", tip: save, color: saveInk, disabled: empty}).clicked() {
 			e.save()
 		}
-		if (toolButton{icon: &EditorFolderOpen, label: "Open SQL file", tip: "Open SQL file", color: openInk}).clicked() {
-			e.open()
-		}
-		if (toolButton{icon: &lucide.Download, label: "Import Result Archive", tip: "Import Result Archive", color: cyanInk}).clicked() {
-			ui.After(e.tab.workspace.openArchive)
+		if narrow == 0 {
+			if (toolButton{icon: &EditorFolderOpen, label: "Open SQL file", tip: "Open SQL file", color: openInk}).clicked() {
+				e.open()
+			}
+			if (toolButton{icon: &lucide.Download, label: "Import Result Archive", tip: "Import Result Archive", color: cyanInk}).clicked() {
+				ui.After(e.tab.workspace.openArchive)
+			}
+		} else {
+			e.declareMoreTools(busy || empty, narrow)
 		}
 		ui.Spacer()
-		ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab) })
+		ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab, narrow) })
 	})
 	ui.Row().FillWidth().Height(1).Shrink(0).Background(hairline)
+}
+
+// narrowness is how much the bar folds away because its pane is narrow, as the tiers of
+// editorToolbarTier.ts: nothing, the tools that are used less, the formatter and the button
+// that clears the database too, or even the choice of the schema and of measured plans.
+func (e *sqlEditor) narrowness() int {
+	at := e.tab.at
+	const (
+		tool    = 26
+		padding = 24 + 26 // with the gaps between the pickers
+	)
+	pickers := float32(0)
+	for _, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, "Select database"), cmp.Or(at.Schema, "Select schema")} {
+		pickers += 52 + ui.Canvas().TextWidthStyle(label, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})
+	}
+	always := float32(padding + 5*tool)
+	if analyzes(e.tab.databaseType()) != "" {
+		always += tool
+	}
+	switch room := e.barWidth - always; {
+	case e.barWidth == 0 || room >= pickers+7*tool:
+		return 0
+	case room >= pickers+3*tool:
+		return 1
+	case room >= 3*68+tool: // the pickers cut off their names
+		return 2
+	}
+	return 3
+}
+
+func (e *sqlEditor) declareRareTools(idle bool) {
+	if (toolButton{icon: &lucide.Minimize2, label: "Compress SQL", tip: "Compress SQL",
+		color: amberInk, disabled: idle}).clicked() {
+		e.compress()
+	}
+	letters := toolButton{letter: "A", label: "Use lower-case SQL keywords", tip: "Use lower-case SQL keywords", color: faded(amberInk, 0.7), hover: faded(amberTint, 0.1)}
+	if prefs.lowerCase() {
+		letters = toolButton{letter: "a", label: "Use upper-case SQL keywords", tip: "Use upper-case SQL keywords", color: amberStrong, background: faded(amberTint, 0.1), hover: faded(amberTint, 0.2)}
+	}
+	if letters.clicked() {
+		e.toggleCaseOfKeywords()
+	}
+	wrap := toolButton{icon: &EditorWrapText, label: "Word wrap", tip: "Word wrap", color: faded(mutedInk, 0.5), hover: muted}
+	if prefs.WordWrap {
+		wrap.color, wrap.background, wrap.hover = wrapInk, faded(skyTint, 0.1), faded(skyTint, 0.2)
+	}
+	if wrap.clicked() {
+		e.toggleWordWrap()
+	}
+}
+
+// declareMoreTools is the menu with the tools that have no room.
+func (e *sqlEditor) declareMoreTools(idle bool, narrow int) {
+	more := ui.ButtonBase("More actions").Size(24, 24).Shrink(0).Radius(8).Center().Tooltip("More actions").Hover(ui.Look{}.Background(muted))
+	more.Children(func() { ui.Icon(lucide.Ellipsis).Size(14, 14).Color(mutedInk) })
+	if more.Clicked() {
+		e.more = !e.more
+	}
+	ui.Menu(more, &e.more, func(menu *ui.MenuItems) {
+		if name := analyzes(e.tab.databaseType()); name != "" && narrow > 2 && menu.Item(name).Checked(e.analyze).Clicked() {
+			e.analyze = !e.analyze
+		}
+		if narrow > 1 && menu.Item("Format SQL").Icon(EditorAlignLeft).Disabled(idle).Clicked() {
+			ui.After(e.format)
+		}
+		if menu.Item("Compress SQL").Icon(lucide.Minimize2).Disabled(idle).Clicked() {
+			ui.After(e.compress)
+		}
+		letters := "Use lower-case SQL keywords"
+		if prefs.lowerCase() {
+			letters = "Use upper-case SQL keywords"
+		}
+		if menu.Item(letters).Clicked() {
+			e.toggleCaseOfKeywords()
+		}
+		if menu.Item("Word wrap").Icon(EditorWrapText).Checked(prefs.WordWrap).Clicked() {
+			e.toggleWordWrap()
+		}
+		if menu.Item("Open SQL file").Icon(EditorFolderOpen).Clicked() {
+			ui.After(e.open)
+		}
+		if menu.Item("Import Result Archive").Icon(lucide.Download).Clicked() {
+			ui.After(e.tab.workspace.openArchive)
+		}
+		if at := e.tab.at; narrow > 1 && at.Database != "" && menu.Item("Clear database").Icon(lucide.X).Clicked() {
+			ui.After(func() { e.tab.retarget(target{ConnectionID: at.ConnectionID}) })
+		}
+	})
+}
+
+func (e *sqlEditor) toggleCaseOfKeywords() {
+	keywords := "lower"
+	if prefs.lowerCase() {
+		keywords = "upper"
+	}
+	e.tab.workspace.keepPreferences(func(p *preferences) { p.Formatter = p.Formatter.with("keywordCase", keywords) })
+	e.recaseKeywords(keywords == "lower")
+}
+
+func (e *sqlEditor) toggleWordWrap() {
+	e.tab.workspace.keepPreferences(func(p *preferences) { p.WordWrap = !p.WordWrap })
+	e.focus = true
 }
 
 // compress takes out the comments and line breaks of the selection or the script.

@@ -34,17 +34,21 @@ const cardLineHeight = 19.5
 
 // hoverCard tells about the table whose name is under the pointer.
 type hoverCard struct {
-	word      textedit.Span
-	visit     int // counts the words the pointer came to, to drop what is late
-	open      bool
-	object    databaseObject
-	line      gfx.Rect
-	ddl       *codeeditor.Editor
-	highlight highlighter
-	style     components.CodeEditorStyle
-	size      gfx.Size
-	handlers  ui.Handlers
-	inside    bool
+	word       textedit.Span
+	visit      int // counts the words the pointer came to, to drop what is late
+	open       bool
+	object     databaseObject
+	line       gfx.Rect
+	ddl        *codeeditor.Editor
+	highlight  highlighter
+	style      components.CodeEditorStyle
+	size       gfx.Size
+	handlers   ui.Handlers
+	inside     bool
+	area, text gfx.Rect // where the card and the editor were last painted
+	// away is set while the pointer is on neither the text nor the card, and late once
+	// that has lasted a while.
+	away, late bool
 }
 
 // pointAt follows the pointer over the text, and reports whether the card changed.
@@ -83,6 +87,25 @@ func (e *sqlEditor) pointAt(event gfx.PointerEvent) bool {
 	return changed
 }
 
+// follow closes the card once the pointer has been away from it and the text for a moment.
+// On its way from one to the other it can cross what is between them.
+func (card *hoverCard) follow(e *sqlEditor) {
+	page := ui.CurrentPage()
+	switch {
+	case page.PointerOver(card.area) || page.PointerOver(card.text):
+		card.away, card.late = false, false
+	case card.late:
+		card.leave(false)
+	case !card.away:
+		card.away = true
+		visit := card.visit
+		e.tab.workspace.background.run(func() func() {
+			time.Sleep(hoverDelay)
+			return func() { card.late = card.away && card.visit == visit }
+		})
+	}
+}
+
 // leave closes the card. An open one stays when the pointer goes from the text to it.
 func (card *hoverCard) leave(toCard bool) bool {
 	if toCard && card.open {
@@ -90,7 +113,7 @@ func (card *hoverCard) leave(toCard bool) bool {
 	}
 	was := card.open
 	card.visit++
-	card.open, card.word = false, textedit.Span{}
+	card.open, card.word, card.away, card.late = false, textedit.Span{}, false, false
 	return was
 }
 
@@ -180,8 +203,13 @@ func (card *hoverCard) show(e *sqlEditor, object databaseObject, ddl string) {
 	}
 }
 
-func (e *sqlEditor) declareHover() {
+func (e *sqlEditor) declareHover(text ui.Box) {
 	card := &e.hover
+	text.DrawOver(func(d *ui.DrawContext) { card.text = d.Rect })
+	if card.open {
+		_ = text.State().Hovered // has the page painted when that changes
+		card.follow(e)
+	}
 	if !card.open {
 		return
 	}
@@ -201,7 +229,7 @@ func (e *sqlEditor) declareHover() {
 	overlay.Below(card.line, 0, ui.Start).Children(func() {
 		ui.Stack().Fill().Children(func() {
 			ui.Control("Table", &card.handlers).Fill()
-			ui.Column().Fill().PadX(13).PadY(9).Background(raised).Radius(6).Border(1, popupBorder).Shadow(gfx.ShadowMD).Children(func() {
+			ui.Column().Fill().PadX(13).PadY(9).Background(raised).Radius(6).Border(1, popupBorder).Shadow(gfx.ShadowMD).Draw(func(d *ui.DrawContext) { card.area = d.Rect }).Children(func() {
 				ui.Row().FillWidth().Height(18).Items(ui.Center).Children(func() {
 					ui.Text(card.object.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 					ui.Spacer()

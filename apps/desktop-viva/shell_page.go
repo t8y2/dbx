@@ -43,6 +43,9 @@ type tabPage interface {
 	drafted() bool
 	saveDrafts(done func(saved bool))
 	discardDrafts()
+	// takeKeyboard has the page take the keyboard when it is next shown, and reports
+	// whether it does. Otherwise the page before it only loses it.
+	takeKeyboard() bool
 	load()              // it was opened again and may read what it shows
 	closed()            // it was taken out of the window
 	snapshot() savedTab // what only the page knows of it; see saveTab
@@ -71,6 +74,7 @@ func (*tabHead) save(done func(bool))       { done(true) }
 func (*tabHead) drafted() bool              { return false }
 func (*tabHead) saveDrafts(done func(bool)) { done(true) }
 func (*tabHead) discardDrafts()             {}
+func (*tabHead) takeKeyboard() bool         { return false }
 func (*tabHead) load()                      {}
 func (*tabHead) closed()                    {}
 func (*tabHead) snapshot() savedTab         { return savedTab{} }

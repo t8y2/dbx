@@ -212,7 +212,7 @@ var planFormats = []exportFormat{
 // save writes the summary to a file the user names.
 func (p *planPane) save(tab *queryTab, format exportFormat) {
 	request := exportRequest{
-		target: tab.at, ID: p.id + "-export", Format: format.id, Columns: planColumns, ColumnTypes: make([]string, len(planColumns)),
+		target: tab.at, Format: format.id, Columns: planColumns, ColumnTypes: make([]string, len(planColumns)),
 		Rows: [][]value{}, Table: "Explain Plan · " + strings.ToUpper(p.database), Sheet: "Explain Plan", InsertMode: "batch",
 	}
 	for i := range request.ColumnTypes {
@@ -237,7 +237,7 @@ func (p *planPane) save(tab *queryTab, format exportFormat) {
 	request.Path = path
 	w := tab.workspace
 	w.background.run(func() func() {
-		_, err := w.core.export(request)
+		err := w.core.export(request)
 		return func() {
 			if err != nil {
 				w.toaster.Show("Export failed: "+err.Error(), "", ui.ToastError)

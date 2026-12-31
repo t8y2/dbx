@@ -18,6 +18,11 @@ func (tab *searchTab) declare() {
 		tab.declareTitle()
 		ui.Column().Basis(0).Grow(1).FillWidth().MinHeight(0).Pad(20).Gap(16).Children(func() {
 			tab.declareForm()
+			tab.declareChoice()
+			if tab.choice.open {
+				tab.declareTables()
+				return
+			}
 			hint := "Scans regular tables in the current database or schema. Binary columns are skipped and each table is capped to avoid loading too much data at once."
 			if tab.searches.Scope == searchStructure {
 				hint = "Matches column names and comments (or field names where comments are unavailable) using catalog metadata in one query when supported."

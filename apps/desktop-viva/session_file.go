@@ -121,7 +121,9 @@ func (f *sessionFile) write() error {
 func (w *workspace) session() session {
 	s := session{Version: sessionVersion, Tabs: make([]savedTab, 0, len(w.tabs))}
 	for _, tab := range w.tabs {
-		s.Tabs = append(s.Tabs, saveTab(tab))
+		if !slices.Contains(w.quit.gone, tab) {
+			s.Tabs = append(s.Tabs, saveTab(tab))
+		}
 	}
 	if page := w.page(); page != nil {
 		s.Active = page.head().id
@@ -135,7 +137,7 @@ func (w *workspace) session() session {
 		s.Groups = append(s.Groups, saved)
 	}
 	for _, closed := range w.closed {
-		if closed.draft {
+		if closed.draft && prefs.RestoreTabs != restoreNone {
 			s.Drafts = append(s.Drafts, closed)
 		}
 	}
@@ -212,6 +214,9 @@ func (w *workspace) openSession(s session) (lost int) {
 	}
 	groups := slices.Clone(w.groups)
 	for _, saved := range s.Tabs {
+		if !restores(saved.Pinned) && !saved.unsaved() {
+			continue
+		}
 		// As in the web client, a query outlives its connection, which can come back.
 		if saved.Kind != queryKind && w.connection(saved.ConnectionID) == nil {
 			if bytes.Contains(saved.State, []byte(`"structureDraft"`)) {
@@ -272,6 +277,17 @@ func (w *workspace) openSession(s session) (lost int) {
 	return lost
 }
 
+// restores reports whether the next run opens a tab again, as the settings say.
+func restores(pinned bool) bool {
+	return prefs.RestoreTabs == restoreAll || prefs.RestoreTabs == restorePinned && pinned
+}
+
+// unsaved reports text that is only here. A quit asks about it when the tab is not to come
+// back, so it is there after a run that ended without one.
+func (s savedTab) unsaved() bool {
+	return s.Kind == queryKind && s.Original != nil && strings.TrimSpace(s.SQL) != "" || bytes.Contains(s.State, []byte(`"structureDraft"`))
+}
+
 // refreshRestored brings restored tabs up to what their SQL was opened from, once that is
 // read. SQL that is not there any more counts as changed, for the tab has the only copy.
 func (w *workspace) refreshRestored() {
@@ -319,7 +335,7 @@ func (t *tablePage) declareReload() {
 		ui.Row().Gap(4).Items(ui.Center).Children(func() {
 			tint := mutedInk.WithAlpha(0.7)
 			ui.Text("Press").FontSize(12).Color(tint)
-			for _, key := range []string{"Ctrl", "R"} {
+			for _, key := range keyCaps("Mod+R") {
 				ui.Row().MinWidth(20).Height(18).PadX(6).Items(ui.Center).Justify(ui.Center).Radius(4).Border(1, hairline.WithAlpha(hairline.Alpha*0.6)).Background(muted.WithAlpha(muted.Alpha * 0.5)).
 					Children(func() { ui.Text(key).FontSize(12).Mono().Color(mutedInk) })
 			}

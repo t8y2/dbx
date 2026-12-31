@@ -1,11 +1,12 @@
 //! The connections and the async runtime behind the C ABI.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dbx_core::connection::AppState;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
+use dbx_core::persistence::secret_codec::{SecretCodec, SecretKeyPolicy, managed_key_path};
 use dbx_core::persistence::storage::Storage;
 use serde::Deserialize;
 use tokio::runtime::Runtime;
@@ -14,6 +15,7 @@ use crate::connections::{OWNER, runtime_config};
 use crate::passwords::Passwords;
 use crate::prompts::Prompts;
 use crate::script::ScriptTasks;
+use crate::tasks::Tasks;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,15 +39,52 @@ pub(crate) struct Target {
 
 pub struct Session {
     pub(crate) state: Arc<AppState>,
+    pub(crate) runtime: Runtime,
     pub(crate) prompts: Prompts,
     pub(crate) passwords: Passwords,
     pub(crate) scripts: ScriptTasks,
-    runtime: Runtime,
+    pub(crate) tasks: Tasks,
 }
 
 /// The configuration of a connection, without a password the user chose not to save.
 pub(crate) async fn configured(state: &AppState, id: &str) -> Result<ConnectionConfig, String> {
     state.configs.read().await.get(id).cloned().ok_or_else(|| format!("Unknown connection: {id}"))
+}
+
+/// Where the key of the saved passwords is. A directory made here has its own, and so has
+/// one of a portable or a web DBX. The desktop client keeps one key for all its passwords in
+/// the credential store of the system, or beside its settings where there is none.
+fn key_policy(state_dir: &Path) -> SecretKeyPolicy {
+    if managed_key_path(state_dir).exists() || !state_dir.join("dbx.db").exists() {
+        SecretKeyPolicy::ManagedDataDir
+    } else {
+        SecretKeyPolicy::PlatformDefault
+    }
+}
+
+/// The data in a directory, which other DBX clients may read and write too. The key of the
+/// desktop client is only read: a second one, in a place that comes before the first, would
+/// make its saved passwords unreadable. Passwords an old DBX stored as plain text are not
+/// encrypted here: the desktop client asks before it does that, and makes a backup.
+async fn open_storage(state_dir: &Path) -> Result<Storage, String> {
+    let policy = key_policy(state_dir);
+    let own_key = policy == SecretKeyPolicy::ManagedDataDir;
+    if own_key {
+        SecretCodec::resolve(policy, state_dir, true)
+            .map_err(|error| format!("Create the key for saved passwords: {error}"))?;
+    }
+    let storage = Storage::open_unmigrated(&state_dir.join("dbx.db"))
+        .await?
+        .with_secret_key_policy(policy)
+        .with_secret_key_creation(own_key);
+    let migration = storage.inspect_data_migration().await?;
+    if migration.is_ready() {
+        return Ok(storage);
+    }
+    Err(match migration.error_message {
+        Some(error) => format!("The saved DBX data cannot be used: {error}. Open the DBX desktop client to repair it."),
+        None => "The saved DBX data is from an older version. Open the DBX desktop client once to upgrade it.".into(),
+    })
 }
 
 impl Session {
@@ -67,7 +106,7 @@ impl Session {
         let state_dir = options.state_dir;
         let init = runtime.spawn(async move {
             std::fs::create_dir_all(&state_dir).map_err(|error| error.to_string())?;
-            let storage = Storage::open(&state_dir.join("dbx.db")).await?;
+            let storage = open_storage(&state_dir).await?;
             let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
                 storage,
                 state_dir.join("plugins"),
@@ -87,10 +126,11 @@ impl Session {
         let state = Arc::new(runtime.block_on(init).map_err(|error| error.to_string())??);
         Ok(Self {
             state,
+            runtime,
             prompts: Prompts::install(),
             passwords: Passwords::default(),
             scripts: ScriptTasks::default(),
-            runtime,
+            tasks: Tasks::default(),
         })
     }
 
@@ -124,5 +164,32 @@ impl Session {
             }
             Ok(())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_directory_of_its_own_gets_a_key() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let root = std::env::temp_dir().join(format!("dbx-viva-key-{}", uuid::Uuid::new_v4()));
+        let (own, desktop) = (root.join("own"), root.join("desktop"));
+        for directory in [&own, &desktop] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        runtime.block_on(async {
+            drop(open_storage(&own).await.unwrap());
+            assert!(managed_key_path(&own).is_file());
+            assert_eq!(key_policy(&own), SecretKeyPolicy::ManagedDataDir);
+
+            // What the desktop client leaves, whose key is somewhere else.
+            drop(Storage::open_unmigrated(&desktop.join("dbx.db")).await.unwrap());
+            assert_eq!(key_policy(&desktop), SecretKeyPolicy::PlatformDefault);
+            drop(open_storage(&desktop).await.unwrap());
+            assert!(!managed_key_path(&desktop).exists());
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

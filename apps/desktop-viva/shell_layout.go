@@ -38,6 +38,10 @@ type layout struct {
 	TabGrouping tabGrouping             `json:"tabGroupMode"`
 	TabGroups   map[string]tabGroupLook `json:"tabGroupCustomizations,omitempty"` // by what the tabs have in common
 
+	// TabGroupOrders are the keys of the tab groups in the order they were dragged to.
+	TabGroupOrders map[tabGrouping][]string `json:"tabGroupOrders,omitempty"`
+	TabMenu        menuArrangement          `json:"tabMenuPreferences"`
+
 	QuickRecent []quickItem `json:"quickOpenRecent,omitempty"` // from the last one on
 
 	LibraryOpen  bool    `json:"libraryOpen"`
@@ -45,7 +49,10 @@ type layout struct {
 	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
 	LibraryFolders string `json:"libraryFolders"`
 
-	TableInfoWidth float32 `json:"tableInfoWidth"`
+	// Export are the last options of a database export.
+	Export         *dumpOptions `json:"export,omitempty"`
+	TransferStays  bool         `json:"transferStays"` // the dialog of a transfer, once that runs
+	TableInfoWidth float32      `json:"tableInfoWidth"`
 
 	Chart chartLooks `json:"chart"`
 }

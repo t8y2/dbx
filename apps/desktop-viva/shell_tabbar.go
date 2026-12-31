@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -32,8 +33,9 @@ var (
 // tabStrip is what the tab bar of a group keeps between paints.
 type tabStrip struct {
 	pinned, regular tabScroller
-	reveal          tabPage         // scrolled into view when it is next laid out
-	folded          map[string]bool // the tab groups whose tabs are not shown, by ID
+	reveal          tabPage              // scrolled into view when it is next laid out
+	folded          map[string]bool      // the tab groups whose tabs are not shown, by ID
+	headings        map[gfx.ID]*tabGroup // the tab groups by what a drag holds them at
 
 	organizing, listing bool
 	query               string
@@ -63,6 +65,7 @@ type tabRename struct {
 // declareTabBar is the rows of tabs above or below the page of a group.
 func (w *workspace) declareTabBar(group *editorGroup) {
 	strip, rows := &group.strip, w.tabRows(group)
+	strip.headings = map[gfx.ID]*tabGroup{}
 	ui.Row().FillWidth().Height(tabBarHeight * float32(len(rows))).Shrink(0).Background(bar).Children(func() {
 		organize := barButton(lucide.ListFilter, "Position, grouping, sorting").MarginSides(4, 4, 0, 4)
 		if organize.Clicked() {
@@ -125,7 +128,7 @@ func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
 	var act func()
 	area := ui.Scroll().Basis(0).Grow(1).FillHeight().WheelSideways()
 	area.Draw(func(d *ui.DrawContext) { scroller.view = d.Rect }).Children(func() {
-		ui.Row().Height(tabBarHeight).Children(func() {
+		ui.Row().Height(tabBarHeight).DrawOver(func(d *ui.DrawContext) { w.drawGroupDrop(d, group, row.pinned) }).Children(func() {
 			for _, entry := range row.entries {
 				switch {
 				case group.strip.hidden(entry):
@@ -168,6 +171,9 @@ func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tab
 	}
 	if w.panes.layout.TabSort == manualOrder {
 		pill.DragSource(&drag.state).DropTarget(&drag.state, nil, w.dropTab)
+		if entry.group != nil {
+			pill.DropTarget(&w.groupDrag.state, nil, w.dropTabGroup)
+		}
 	}
 	dragged, over := drag.state.Source() == hit && drag.state.Dragging(), drag.state.Target() == hit
 	if dragged {
@@ -408,24 +414,29 @@ func (t *tabScroller) declareBar(scroll *ui.ScrollState) {
 	})
 }
 
-// declareTabGhost is the name that follows the pointer while a tab is dragged.
+// declareTabGhost is the name that follows the pointer while a tab or a group is dragged.
 func (w *workspace) declareTabGhost() {
-	drag := &w.tabDrag.state
-	if !drag.Dragging() {
-		return
-	}
-	for _, tab := range w.tabs {
-		if tab.head().hit != drag.Source() {
-			continue
+	if drag := &w.tabDrag.state; drag.Dragging() {
+		for _, tab := range w.tabs {
+			if tab.head().hit == drag.Source() {
+				declareGhost(drag.At(), fullTitle(tab), 200)
+			}
 		}
-		style := gfx.TextStyle{Size: 12}
-		width := min(ui.Canvas().TextWidthStyle(fullTitle(tab), style)+26, 200)
-		at := gfx.Rect{X: drag.At().X + 8, Y: drag.At().Y - 14, Width: width, Height: 28}
-		ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: at}).Children(func() {
-			ui.Row().Fill().PadX(12).Items(ui.Center).Radius(10).Background(paper).Border(1, hairline).Shadow(ui.ShadowMD).Opacity(0.9).
-				Children(func() { ui.Text(fullTitle(tab)).FontSize(12).Color(ink).Ellipsis() })
-		})
 	}
+	if drag := &w.groupDrag.state; drag.Dragging() {
+		if _, group := w.dragged(); group != nil {
+			declareGhost(drag.At(), fmt.Sprintf("%s (%d)", group.label(), len(group.tabs)), 220)
+		}
+	}
+}
+
+func declareGhost(pointer gfx.Point, text string, most float32) {
+	width := min(ui.Canvas().TextWidthStyle(text, gfx.TextStyle{Size: 12})+26, most)
+	at := gfx.Rect{X: pointer.X + 8, Y: pointer.Y - 14, Width: width, Height: 28}
+	ui.Overlay(ui.OverlaySpec{Band: ui.LayerDrag, Bounds: at}).Children(func() {
+		ui.Row().Fill().PadX(12).Items(ui.Center).Radius(10).Background(paper).Border(1, hairline).Shadow(ui.ShadowMD).Opacity(0.9).
+			Children(func() { ui.Text(text).FontSize(12).Color(ink).Ellipsis() })
+	})
 }
 
 func (w *workspace) dropTab(source, target gfx.ID) {

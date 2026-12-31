@@ -199,7 +199,7 @@ func (g *safetyGate) declare() {
 				ui.Wrap(details).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 			}
 			if g.shown == unlockQuestion {
-				g.declareDuration()
+				declareUnlockDuration(&g.unlock)
 			}
 			g.preview.declare()
 			if g.shown == dangerQuestion {
@@ -239,11 +239,12 @@ func (g *safetyGate) declare() {
 	}
 }
 
-func (g *safetyGate) declareDuration() {
+// declareUnlockDuration asks for how many seconds writes are to be allowed.
+func declareUnlockDuration(seconds *int) {
 	ui.Column().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Start).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 		ui.Text("Allow writes for").FontSize(12).Weight(gfx.WeightMedium).Color(ink)
-		ui.Radio(&g.unlock, 60, "1 minute").FontSize(14).Height(20)
-		ui.Radio(&g.unlock, 300, "5 minutes").FontSize(14).Height(20)
+		ui.Radio(seconds, 60, "1 minute").FontSize(14).Height(20)
+		ui.Radio(seconds, 300, "5 minutes").FontSize(14).Height(20)
 	})
 }
 

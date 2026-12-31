@@ -46,7 +46,7 @@ type picker struct {
 	failure string
 }
 
-func (b *targetBar) declare(tab *queryTab) {
+func (b *targetBar) declare(tab *queryTab, narrow int) {
 	w, at := tab.workspace, tab.at
 	name := "Select connection"
 	names := make([]string, len(w.connections))
@@ -70,10 +70,13 @@ func (b *targetBar) declare(tab *queryTab) {
 	if i, ok := b.database.declare(look, at.Database); ok {
 		tab.retarget(target{ConnectionID: at.ConnectionID, Database: b.database.names[i]})
 	}
-	if at.Database != "" && (toolButton{icon: &lucide.X, label: "Clear database", tip: "Clear database", color: mutedInk, hover: muted}).clicked() {
+	if narrow < 2 && at.Database != "" && (toolButton{icon: &lucide.X, label: "Clear database", tip: "Clear database", color: mutedInk, hover: muted}).clicked() {
 		tab.retarget(target{ConnectionID: at.ConnectionID})
 	}
 
+	if narrow > 2 {
+		return
+	}
 	b.schema.load(tab, target{ConnectionID: at.ConnectionID, Database: at.Database}, w.core.schemas)
 	look = pickerLook{icon: &EditorFolderClosed, tint: schemaTint, label: at.Schema, width: 239, search: "Search schemas...", empty: "No matches"}
 	if look.label == "" {

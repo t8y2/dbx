@@ -88,7 +88,7 @@ func (w *workspace) sortTabs(tabs []tabPage) []tabPage {
 	slices.SortStableFunc(sorted, func(a, b tabPage) int {
 		if grouping != noGrouping {
 			left, right := w.groupKey(a), w.groupKey(b)
-			if by := cmp.Or(compareNatural(left, right), strings.Compare(left, right)); by != 0 {
+			if by := cmp.Or(w.groupRank(left)-w.groupRank(right), compareNatural(left, right), strings.Compare(left, right)); by != 0 {
 				return by
 			}
 		}
@@ -155,8 +155,8 @@ func (w *workspace) activate(tab tabPage) {
 	w.focusGroup(group)
 	w.recentlyUsed(tab)
 	w.unfoldFor(tab)
-	if query, ok := tab.(*queryTab); ok && len(w.closing) == 0 && w.quit.allow == nil { // the question before closing has the keyboard
-		query.editor.focus = query.table == nil
+	if len(w.closing) == 0 && w.quit.allow == nil { // the question before closing has the keyboard
+		w.keyboardLeaves = !tab.takeKeyboard()
 	}
 }
 

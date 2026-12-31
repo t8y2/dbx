@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 
 	"github.com/vivaui/viva/gfx"
@@ -21,7 +22,18 @@ type dialog struct {
 	width  float32
 	height float32 // of all of it, for a body that scrolls; the body's own when zero
 	// focus is the button that has the keyboard as the dialog opens.
-	focus gfx.ID
+	focus   gfx.ID
+	fills   bool    // the first field has the keyboard instead
+	compact bool    // the title has a small icon of its color, or none
+	foot    float32 // the height of the band with the buttons, 66 when zero
+	stays   bool    // a press beside it does not close it
+}
+
+// dialogPart is the identity of a part of a dialog. It has the dialog's name in it,
+// because one can be open over another.
+func dialogPart(dialog, part string) gfx.ID {
+	ui.Key(dialog + "/" + part)
+	return ui.ID()
 }
 
 // declare shows the dialog over the page. It reports how the user left it: with Escape
@@ -35,36 +47,38 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 	case d.asks, d.calm:
 		iconInk = ink
 	}
-	ui.Part("scope")
-	scope := ui.ID()
-	ui.Part("dismiss")
-	dismissID := ui.ID()
-	ui.Part("close")
-	closeID := ui.ID()
-	if d.focus.IsZero() { // the keyboard has to be somewhere in the dialog
+	head := float32(16)
+	switch {
+	case d.compact:
+		iconInk = ink
+	case d.icon != nil:
+		head = 20
+	}
+	scope, dismissID, closeID := dialogPart(d.title, "scope"), dialogPart(d.title, "dismiss"), dialogPart(d.title, "close")
+	beside := dismissID
+	if d.stays {
+		beside = gfx.ID{}
+	}
+	if d.focus.IsZero() && !d.fills { // the keyboard has to be somewhere in the dialog
 		d.focus = closeID
 	}
 	box := ui.Dialog(ui.DialogSpec{
-		Title: d.title, Bare: true, Width: d.width, Scope: scope, DismissID: dismissID, CloseID: closeID, InitialFocusID: d.focus,
+		Title: d.title, Bare: true, Width: d.width, Scope: scope, DismissID: beside, CloseID: closeID, InitialFocusID: d.focus,
 		Backdrop: scrim, Height: d.height,
 	})
-	height := float32(16)
-	if d.icon != nil {
-		height = 20
-	}
 	box.Body(func() {
 		page, top, inset := ui.Column().FillWidth(), float32(17), float32(16)
 		if d.height > 0 {
 			page.FillHeight()
-			height, top, inset = 20, 14, 15
+			head, top, inset = 20, 14, 15
 		}
 		page.Children(func() {
-			ui.Row().Height(height).Shrink(0).MarginSides(top, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
+			ui.Row().Height(head).Shrink(0).MarginSides(top, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
 				if d.marker != nil {
 					ui.Slot().Size(4, 16).Shrink(0).Radius(2).Background(*d.marker)
 				}
 				if d.icon != nil {
-					ui.Icon(*d.icon).Size(20, 20).Color(iconInk)
+					ui.Icon(*d.icon).Size(head, head).Color(iconInk)
 				}
 				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(titleInk).Ellipsis()
 			})
@@ -74,7 +88,7 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 			}
 			content.Children(body)
 			if footer != nil {
-				ui.Row().FillWidth().MarginTop(16).PadX(17).Height(66).Shrink(0).Gap(8).Items(ui.Center).
+				ui.Row().FillWidth().MarginTop(16).PadX(17).Height(cmp.Or(d.foot, 66)).Shrink(0).Gap(8).Items(ui.Center).
 					Draw(drawDialogFooter).Children(footer)
 			}
 		})

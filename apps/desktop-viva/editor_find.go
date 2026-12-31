@@ -202,7 +202,7 @@ func (e *sqlEditor) findKey(event gfx.KeyEvent, replacing bool) gfx.EventResult 
 		return gfx.EventResult{}
 	case event.Key == gfx.KeyEscape:
 		e.closeFind()
-	case event.Key == gfx.KeyEnter && replacing && event.Modifiers == control|alt:
+	case event.Key == gfx.KeyEnter && replacing && event.Modifiers == primary|alt:
 		e.replaceMatches()
 	case event.Key == gfx.KeyEnter && replacing && event.Modifiers == 0:
 		e.replaceMatch()

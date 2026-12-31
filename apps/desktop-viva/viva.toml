@@ -1,0 +1,27 @@
+# What the viva command makes of the client: see "Packages" in README.md.
+
+[app]
+name = "DBX Viva"
+id = "com.dbx.viva" # not com.dbx.app, the desktop client: both can be installed
+version = "0.1.0"
+executable = "dbx-viva"
+icon = "../../src-tauri/icons/icon.png"
+
+[build]
+tags = ["vivagtk"] # only Linux has code under this tag
+out = "../../target/viva-packages"
+
+[mac]
+min_system = "12.0"
+category = "public.app-category.developer-tools"
+
+[windows]
+publisher = "DBX"
+url = "https://dbxio.com"
+
+[linux]
+category = "Development"
+comment = "Native DBX database client"
+homepage = "https://dbxio.com"
+depends = ["libc6 (>= 2.35)"] # the Ubuntu 22.04 the packages are built on
+keywords = ["database", "sql"]

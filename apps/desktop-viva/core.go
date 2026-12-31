@@ -37,7 +37,15 @@ type coreSession struct {
 	freeReply    func(unsafe.Pointer)
 }
 
+// openCore loads the library at path, or the one that came with the program.
 func openCore(path string, options sessionOptions) (*coreSession, error) {
+	if path == "" {
+		found, err := findLibrary()
+		if err != nil {
+			return nil, err
+		}
+		path = found
+	}
 	// Loading an explicit absolute path avoids platform library search paths.
 	path, err := filepath.Abs(path)
 	if err != nil {

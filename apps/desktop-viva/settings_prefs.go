@@ -38,6 +38,8 @@ type preferences struct {
 	SavedTarget  string `json:"savedSqlOpenTargetMode"`
 	ConfirmClose bool   `json:"confirmUnsavedSqlClose"`
 
+	RestoreTabs string `json:"openTabsRestoreMode"`
+
 	TablePageSize   int  `json:"tableOpenPageSize"`
 	PageSize        int  `json:"pageSize"`
 	ColumnComments  bool `json:"showColumnCommentsInHeader"`
@@ -61,13 +63,17 @@ const (
 	savedTarget   = "saved"
 	currentTarget = "current"
 
+	restoreAll    = "all"
+	restorePinned = "pinned"
+	restoreNone   = "none"
+
 	executeModeVersion = 1
 )
 
 var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
-	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, TablePageSize: 100, PageSize: 100,
+	ConfirmDangerous: true, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, PlanView: string(planCanvas),
 }
 
@@ -89,6 +95,9 @@ func (p preferences) normal() preferences {
 	}
 	if p.SavedTarget != currentTarget {
 		p.SavedTarget = savedTarget
+	}
+	if p.RestoreTabs != restorePinned && p.RestoreTabs != restoreNone {
+		p.RestoreTabs = restoreAll
 	}
 	switch planView(p.PlanView) {
 	case planCanvas, planTree, planSummary, planRaw, planTable:

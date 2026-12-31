@@ -1,0 +1,103 @@
+package main
+
+import (
+	"fmt"
+	"hash/fnv"
+	"log"
+	"runtime"
+	"sync/atomic"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/app/singleinstance"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+)
+
+const barHeight = 40 // of the bar across the top of the window
+
+// ownTitlebar says that the bar of the window is its title bar, as in the desktop client:
+// on macOS beside the system's buttons, on Windows with buttons Viva draws. The window
+// manager of a Linux desktop puts its own title bar above.
+var ownTitlebar = runtime.GOOS != "linux"
+
+func (w *workspace) window() (app.Config, ui.PageConfig) {
+	config := app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit}
+	if ownTitlebar {
+		config.WindowMode, config.TitlebarHeight = app.WindowCustomTitlebar, barHeight
+		config.WindowControls = func() app.WindowControlsStyle {
+			return app.WindowControlsStyle{
+				Foreground: ink, Hover: ink.WithAlpha(0.1), Pressed: ink.WithAlpha(0.18),
+				Close: ui.RGB(251, 44, 54), CloseForeground: ui.RGB(255, 255, 255),
+			}
+		}
+	}
+	return config, ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate}
+}
+
+// titlebarSpace is what the content of the bar keeps free at its ends, where the buttons
+// of the window may be.
+func titlebarSpace() (left, right float32) {
+	left, right = ui.TitlebarInsets()
+	return max(left, 8), max(right, 8)
+}
+
+// show opens the window and returns when it is closed. opened is given the window.
+func (w *workspace) show(opened func(*app.Window)) error {
+	return app.RunApplication(func(application *app.Application) error {
+		// Command+Q and the Dock end the program without closing a window.
+		application.OnQuitRequest(w.requestQuit)
+		window, page := w.window()
+		native, err := desktop.OpenWindow(application, window, page)
+		if err == nil {
+			opened(native)
+		}
+		return err
+	})
+}
+
+// onlyWindow is the claim to be the one client on the data of the user: two would each keep
+// the open tabs and undo what the other kept. A later start shows the window of the first.
+type onlyWindow struct {
+	claim  *singleinstance.Instance
+	window atomic.Pointer[app.Window]
+}
+
+// take reports whether there is no other client on the directory.
+func (o *onlyWindow) take(directory string) bool {
+	name := fnv.New64a()
+	name.Write([]byte(directory))
+	claim, first, err := singleinstance.SingleInstanceWithOptions(fmt.Sprintf("com.dbx.viva.%x", name.Sum64()), nil,
+		func(singleinstance.Launch) {
+			if window := o.window.Load(); window != nil {
+				window.Show()
+			}
+		}, singleinstance.Options{AllowForeground: true})
+	if err != nil {
+		log.Print("look for a running client: ", err) // which is no reason not to start
+		return true
+	}
+	o.claim = claim
+	return first
+}
+
+// showFailure tells why the client did not start: a program opened from the desktop has
+// nobody reading what it prints.
+func showFailure(failure error) {
+	config := app.Config{Title: "DBX Viva", Width: 520, Height: 220}
+	_ = app.RunApplication(func(application *app.Application) error {
+		_, err := desktop.OpenWindow(application, config, ui.PageConfig{Theme: &controls, View: func() {
+			ui.Column().Fill().Pad(24).Gap(12).Background(paper).Children(func() {
+				ui.Text("DBX cannot start").FontSize(16).Weight(ui.WeightMedium).Color(ink)
+				ui.Scroll().Basis(0).Grow(1).FillWidth().Children(func() {
+					ui.Wrap(failure.Error()).FontSize(13).LineHeight(20).Color(ink).FillWidth()
+				})
+				ui.Row().FillWidth().Justify(ui.End).Children(func() {
+					if textButton("Close", primaryButton, nil).Clicked() {
+						application.Quit()
+					}
+				})
+			})
+		}})
+		return err
+	})
+}

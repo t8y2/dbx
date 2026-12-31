@@ -7714,7 +7714,7 @@ fn uses_mysql_style_upsert(db_type: &DatabaseType) -> bool {
     matches!(db_type, DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::OpenGauss)
 }
 
-pub(crate) fn supports_primary_key_upsert(db_type: &DatabaseType) -> bool {
+pub fn supports_primary_key_upsert(db_type: &DatabaseType) -> bool {
     matches!(
         db_type,
         DatabaseType::Postgres
@@ -8109,7 +8109,7 @@ pub(crate) fn is_same_ddl_dialect_pair(
 /// Restricting `strip_not_null` to cross-dialect table creation keeps same-dialect
 /// transfers on the lossless native DDL reuse path so generated columns, CHECK
 /// constraints, defaults, and table-level options are preserved verbatim.
-pub(crate) fn supports_transfer_strip_not_null(
+pub fn supports_transfer_strip_not_null(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
     source_driver_profile: Option<&str>,

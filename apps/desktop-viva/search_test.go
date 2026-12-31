@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,5 +27,30 @@ func TestSearchLimit(t *testing.T) {
 		if got := tab.limit(); got != want {
 			t.Errorf("limit of %q is %d, want %d", typed, got, want)
 		}
+	}
+}
+
+func TestChoosingTablesToSearch(t *testing.T) {
+	table := func(name, comment string) searchTable {
+		return searchTable{tableName{"app", name}, tableKind, comment}
+	}
+	tables := []searchTable{table("orders", ""), table("users", "people"), table("user_roles", "")}
+	choice, state := tableChoice{tables: tables, search: " USER"}, searchState{}
+	state.chooseAll(choice.matching())
+	if got := state.chosen(slices.Clone(tables)); len(got) != 2 || got[0].Name != "users" {
+		t.Errorf("to be searched are %v", got)
+	}
+	state.chooseAll(tables[:1])
+	state.chooseAll(choice.matching()) // all of them are chosen
+	if len(state.Objects) != 1 || state.Objects[0].Name != "orders" {
+		t.Errorf("left are %v", state.Objects)
+	}
+	hits := tables[1].structureHits([]tableColumn{{Name: "people_id"}, {Name: "age"}, {Name: "id", Comment: "of the People"}}, "people")
+	var found []string
+	for _, hit := range hits {
+		found = append(found, hit.Preview)
+	}
+	if !slices.Equal(found, []string{"people", "people_id", "of the People"}) {
+		t.Errorf("found %q", found)
 	}
 }

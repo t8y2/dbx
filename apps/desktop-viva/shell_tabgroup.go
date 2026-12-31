@@ -313,6 +313,13 @@ func (w *workspace) declareTabGroup(pane *editorGroup, group *tabGroup) {
 				Children(func() { ui.Text(strconv.Itoa(len(group.tabs))).FontSize(10).Color(text) })
 		}
 	})
+	if group.parent == nil && w.ordersGroups() {
+		strip.headings[id] = group
+		heading.DragSource(&w.groupDrag.state).DropTarget(&w.groupDrag.state, nil, w.dropTabGroup)
+		if w.groupDrag.state.Dragging() && w.groupDrag.state.Source() == id {
+			heading.Opacity(0.4)
+		}
+	}
 	ui.ContextMenu(heading, func(menu *ui.MenuItems) { w.tabGroupMenu(menu, pane, group) })
 	if heading.Clicked() {
 		ui.After(func() { strip.fold(group.id, !folded) })

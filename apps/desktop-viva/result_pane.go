@@ -46,6 +46,7 @@ type resultPane struct {
 	timer     refreshTimer
 	width     float32 // of the bars, as painted last
 	compact   bool    // there is no room for the labels of some buttons
+	tight     bool    // nor for the names of the commands
 	fields    fieldDialog
 	batch     batchActions
 	archiving bool // the results go to a file

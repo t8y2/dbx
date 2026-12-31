@@ -131,6 +131,9 @@ func roomOf(groups []*editorGroup) (room float32) {
 // followPointer makes the pane that is pressed the one in use, before what is in it acts
 // on the press. The results belong to the tab they are of.
 func (w *workspace) followPointer(results *queryTab) {
+	keyboard := ui.Canvas().Focused()
+	w.keyboardMoved = keyboard != w.keyboard
+	w.keyboard = keyboard
 	page := ui.CurrentPage()
 	pressed := page.PointerDown()
 	began := pressed && !w.pressing
@@ -140,8 +143,7 @@ func (w *workspace) followPointer(results *queryTab) {
 	}
 	for _, group := range w.groups {
 		if group != w.focused && page.PointerOver(group.area) {
-			w.focusGroup(group)
-			w.recentlyUsed(group.active)
+			w.use(group)
 			return
 		}
 	}
@@ -213,7 +215,7 @@ func (w *workspace) declareGroup(group *editorGroup) ui.Box {
 	drag := &w.tabDrag.state
 	pane := ui.Column().Hit(group.hit, "").DropTarget(drag, w.takesTab, w.dropTab)
 	pane.Draw(func(d *ui.DrawContext) { group.area = d.Rect })
-	return pane.Clip().Children(func() {
+	pane.Clip().Children(func() {
 		bottom := w.panes.layout.TabsAtBottom
 		if !bottom {
 			w.declareTabBar(group)
@@ -226,6 +228,19 @@ func (w *workspace) declareGroup(group *editorGroup) ui.Box {
 			w.declareTabBar(group)
 		}
 	})
+	if focused := pane.StateWithin().Focused; focused && w.keyboardLeaves {
+		ui.Canvas().ReleaseFocus(ui.Canvas().Focused())
+	} else if focused && w.keyboardMoved && group != w.focused {
+		w.use(group)
+		ui.Canvas().RequestFrame()
+	}
+	return pane
+}
+
+// use makes a pane that the user went to the one in use.
+func (w *workspace) use(group *editorGroup) {
+	w.focusGroup(group)
+	w.recentlyUsed(group.active)
 }
 
 // takesTab reports whether the tab that is dragged can go to the group under the pointer.

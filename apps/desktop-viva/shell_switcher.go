@@ -178,9 +178,9 @@ func (s *tabSwitcher) declareHints() {
 	}).Children(func() {
 		ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 			ui.Row().Gap(4).Items(ui.Center).Children(func() {
-				key("Ctrl + Tab")
+				key(keyHint("Ctrl+Tab"))
 				hint("/")
-				key("Ctrl + Shift + Tab")
+				key(keyHint("Ctrl+Shift+Tab"))
 			})
 			hint("keep pressing to move, release to switch")
 		})

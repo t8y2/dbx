@@ -14,7 +14,6 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/desktop"
 )
 
 // The windows of macOS belong to the thread the program starts on.
@@ -22,7 +21,9 @@ func init() { runtime.LockOSThread() }
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		showFailure(err)
+		os.Exit(1)
 	}
 }
 
@@ -48,20 +49,32 @@ func useInterfaceFonts() error {
 }
 
 func run() error {
-	library := flag.String("library", "", "Path to the DBX C ABI dynamic library")
+	library := flag.String("library", "", "Path to the DBX Rust library; the one that came with the program when empty")
 	connectionFile := flag.String("connection", "", "Path to a JSON file with a DBX ConnectionConfig or an array of them, for this run besides the saved connections")
 	database := flag.String("database", "", "Database of the query tab opened on the first -connection; the connection's own when empty")
-	state := flag.String("state-dir", "", "Directory for DBX core state")
+	state := flag.String("state-dir", "", "Directory for connections, settings and history; one of its own when empty, not that of the DBX desktop client")
 	initialSQL := flag.String("sql", "", "Initial SQL in the query editor")
 	resultFile := flag.String("result-json", "", "Save successful query results as DBX JSON for comparison")
 	traceFile := flag.String("trace", "", "Write the state of the result grid to this file as JSON lines for tests")
 	checking := flag.Bool("check", false, "Start without a window and without your data, and exit: tells whether the client works on this system")
+	printVersion := flag.Bool("version", false, "Print the version and exit")
 	flag.Parse()
-	if *checking {
-		return check(*library)
+	if *printVersion {
+		fmt.Println(version())
+		return nil
 	}
-	if *library == "" || *state == "" {
-		return errors.New("-library and -state-dir are required")
+	if *checking {
+		if err := check(*library); err != nil {
+			log.Fatal(err)
+		}
+		return nil
+	}
+	if *state == "" {
+		shared, err := dataDirectory()
+		if err != nil {
+			return err
+		}
+		*state = shared
 	}
 
 	configs, given, err := readConnections(*connectionFile)
@@ -72,6 +85,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var only onlyWindow
+	if !only.take(stateDir) {
+		return nil
+	}
+	defer only.claim.Close()
 	core, err := openCore(*library, sessionOptions{StateDir: stateDir, Connections: configs})
 	if err != nil {
 		return err
@@ -97,15 +115,11 @@ func run() error {
 		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL)
 	}
 	w.listen()
-	err = desktop.Run(w.window())
+	err = w.show(only.window.Store)
+	w.tasks.stop()
 	w.hangUp()
 	w.background.pending.Wait()
 	return errors.Join(err, w.endSession())
-}
-
-func (w *workspace) window() (app.Config, ui.PageConfig) {
-	return app.Config{Title: "DBX Viva Query", Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit},
-		ui.PageConfig{View: w.view, Theme: &controls, Invalidator: &w.background.invalidate}
 }
 
 // readConnections reads the connections of a file, or none without one.

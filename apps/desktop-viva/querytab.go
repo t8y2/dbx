@@ -77,6 +77,11 @@ func (tab *queryTab) declare() {
 	}
 }
 
+func (tab *queryTab) takeKeyboard() bool {
+	tab.editor.focus = tab.table == nil
+	return tab.editor.focus
+}
+
 // load reads what a table shows. A query runs only when it is asked to.
 func (tab *queryTab) load() {
 	if tab.table != nil && tab.table.waiting {

@@ -43,19 +43,19 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		if selected {
 			run, layOut = "Execute selection", "Format selected SQL"
 		}
-		item(menu, run, EditorPlay, control, "enter", !empty && !busy, e.runCurrent)
-		item(menu, layOut, EditorAlignLeft, control|shift, "f", !empty, e.format)
-		item(menu, "Explain plan", lucide.GitBranch, control, "e", !empty && !busy, e.explain)
-		item(menu, "Undo", EditorUndo2, control, "z", e.doc().CanUndo(), func() { e.doc().Undo() })
-		item(menu, "Redo", EditorRedo2, control|shift, "z", e.doc().CanRedo(), func() { e.doc().Redo() })
-		item(menu, "Copy selection", lucide.Copy, control, "c", selected, func() { e.copySpan(selection) })
-		item(menu, "Cut selection", EditorScissors, control, "x", selected, func() {
+		item(menu, run, EditorPlay, primary, "enter", !empty && !busy, e.runCurrent)
+		item(menu, layOut, EditorAlignLeft, primary|shift, "f", !empty, e.format)
+		item(menu, "Explain plan", lucide.GitBranch, primary, "e", !empty && !busy, e.explain)
+		item(menu, "Undo", EditorUndo2, primary, "z", e.doc().CanUndo(), func() { e.doc().Undo() })
+		item(menu, "Redo", EditorRedo2, primary|shift, "z", e.doc().CanRedo(), func() { e.doc().Redo() })
+		item(menu, "Copy selection", lucide.Copy, primary, "c", selected, func() { e.copySpan(selection) })
+		item(menu, "Cut selection", EditorScissors, primary, "x", selected, func() {
 			if e.copySpan(selection) {
 				e.replace(selection, "")
 			}
 		})
-		item(menu, "Paste", EditorClipboardPaste, control, "v", true, e.paste)
-		item(menu, "Find/Replace", lucide.Search, control, "f", true, e.openFind)
+		item(menu, "Paste", EditorClipboardPaste, primary, "v", true, e.paste)
+		item(menu, "Find/Replace", lucide.Search, primary, "f", true, e.openFind)
 		item(menu, "Convert to uppercase", EditorCaseUpper, shift|alt, "u", selected, func() { e.changeCase(strings.ToUpper) })
 		item(menu, "Convert to lowercase", EditorCaseLower, shift|alt, "l", selected, func() { e.changeCase(strings.ToLower) })
 		menu.Separator()
@@ -71,11 +71,11 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 				item(menu, "View DDL", lucide.FileCode, 0, "", true, func() { e.openDDL(*table) })
 			}
 			menu.Separator()
-			item(menu, "Comment selection", EditorMessageSquareText, control, "/", selected, e.toggleComment)
+			item(menu, "Comment selection", EditorMessageSquareText, primary, "/", selected, e.toggleComment)
 			item(menu, "Block comment selection", EditorMessageSquareText, shift|alt, "a", selected, e.toggleBlockComment)
 			item(menu, "Compress selected SQL", lucide.Minimize2, 0, "", selected, e.compress)
-			item(menu, "Toggle case", EditorArrowDownUp, control|shift, "u", selected, e.toggleCase)
-			item(menu, "Select current statement", EditorTextSelect, control|shift, "e", true, e.selectStatement)
+			item(menu, "Toggle case", EditorArrowDownUp, primary|shift, "u", selected, e.toggleCase)
+			item(menu, "Select current statement", EditorTextSelect, primary|shift, "e", true, e.selectStatement)
 			item(menu, "Copy current statement", lucide.Copy, 0, "", true, func() {
 				if found, ok := e.statement(); ok {
 					e.copySpan(textedit.Span{Start: found.Start, End: found.End})
@@ -84,7 +84,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 			menu.Separator()
 			item(menu, "Delete empty lines", lucide.Trash2, 0, "", true, e.deleteEmptyLines)
 			menu.Separator()
-			item(menu, "Select all", EditorTextSelect, control, "a", true, func() { e.selectBytes(0, len(e.text())) })
+			item(menu, "Select all", EditorTextSelect, primary, "a", true, func() { e.selectBytes(0, len(e.text())) })
 		}).Icon(EditorEllipsis)
 	})
 }

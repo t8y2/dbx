@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	textedit "github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/window"
 )
 
@@ -24,36 +26,41 @@ const (
 	alt     = gfx.ModifierAlt
 )
 
+// primary is Command on macOS and Control elsewhere: the Mod of shortcutRegistry.ts. What
+// has Ctrl there is control on every system.
+var primary = ui.Primary
+
 var editorShortcuts = map[shortcut]func(*sqlEditor){
 	{alt, 0, "x"}:                      (*sqlEditor).runAll,
-	{control, 0, "/"}:                  (*sqlEditor).toggleComment,
+	{primary, 0, "/"}:                  (*sqlEditor).toggleComment,
 	{shift | alt, 0, "a"}:              (*sqlEditor).toggleBlockComment,
 	{0, gfx.KeyTab, ""}:                (*sqlEditor).tabKey,
 	{shift, gfx.KeyTab, ""}:            command(components.CodeEditorOutdent),
-	{control, 0, "]"}:                  command(components.CodeEditorIndent),
-	{control, 0, "["}:                  command(components.CodeEditorOutdent),
+	{primary, 0, "]"}:                  command(components.CodeEditorIndent),
+	{primary, 0, "["}:                  command(components.CodeEditorOutdent),
 	{shift, gfx.KeyEnter, ""}:          (*sqlEditor).insertLineBelow,
-	{control, 0, "j"}:                  (*sqlEditor).joinLines,
-	{control, 0, "d"}:                  command(components.CodeEditorDuplicateLinesDown),
-	{control | shift, 0, "k"}:          (*sqlEditor).deleteLines,
+	{primary, 0, "j"}:                  (*sqlEditor).joinLines,
+	{primary, 0, "d"}:                  command(components.CodeEditorDuplicateLinesDown),
+	{primary | shift, 0, "k"}:          (*sqlEditor).deleteLines,
 	{alt, gfx.KeyUp, ""}:               command(components.CodeEditorMoveLinesUp),
 	{alt, gfx.KeyDown, ""}:             command(components.CodeEditorMoveLinesDown),
 	{shift | alt, gfx.KeyUp, ""}:       command(components.CodeEditorDuplicateLinesUp),
 	{shift | alt, gfx.KeyDown, ""}:     command(components.CodeEditorDuplicateLinesDown),
-	{control | shift, 0, "e"}:          (*sqlEditor).selectStatement,
+	{primary | shift, 0, "e"}:          (*sqlEditor).selectStatement,
 	{alt, gfx.KeyHome, ""}:             (*sqlEditor).statementStart,
 	{control | shift, gfx.KeyUp, ""}:   func(e *sqlEditor) { e.moveStatement(false) },
 	{control | shift, gfx.KeyDown, ""}: func(e *sqlEditor) { e.moveStatement(true) },
 	{shift | alt, 0, "u"}:              func(e *sqlEditor) { e.changeCase(strings.ToUpper) },
 	{shift | alt, 0, "l"}:              func(e *sqlEditor) { e.changeCase(strings.ToLower) },
-	{control | shift, 0, "u"}:          (*sqlEditor).toggleCase,
+	{primary | shift, 0, "u"}:          (*sqlEditor).toggleCase,
 	{control, gfx.KeyUp, ""}:           func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
 	{control, gfx.KeyDown, ""}:         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
-	{control, 0, "e"}:                  (*sqlEditor).explain,
-	{control | shift, 0, "f"}:          (*sqlEditor).format,
-	{control, 0, "s"}:                  (*sqlEditor).save,
-	{control, 0, "f"}:                  (*sqlEditor).openFind,
-	{control, 0, "g"}:                  (*sqlEditor).openGoToLine,
+	{primary, 0, "e"}:                  (*sqlEditor).explain,
+	{primary | shift, 0, "f"}:          (*sqlEditor).format,
+	{primary, 0, "s"}:                  (*sqlEditor).save,
+	{primary, 0, "f"}:                  (*sqlEditor).openFind,
+	{goToLineKeys(), 0, "g"}:           (*sqlEditor).openGoToLine,
+	{primary, 0, "r"}:                  func(e *sqlEditor) { e.find.replacing = true; e.openFind() },
 	{0, gfx.KeyF3, ""}:                 func(e *sqlEditor) { e.step(true) },
 	{shift, gfx.KeyF3, ""}:             func(e *sqlEditor) { e.step(false) },
 	{0, gfx.KeyF5, ""}:                 func(e *sqlEditor) { e.tab.refreshResults() },
@@ -64,6 +71,25 @@ var editorShortcuts = map[shortcut]func(*sqlEditor){
 
 func command(command components.CodeEditorCommand) func(*sqlEditor) {
 	return func(e *sqlEditor) { command.Apply(e.doc()) }
+}
+
+// altLetters are the shortcuts of a letter with Alt, in an order that stays the same.
+var altLetters = slices.SortedFunc(func(yield func(shortcut) bool) {
+	for keys := range editorShortcuts {
+		if keys.letter != "" && keys.modifiers&alt != 0 && !yield(keys) {
+			return
+		}
+	}
+}, func(a, b shortcut) int { return strings.Compare(a.letter, b.letter) })
+
+// declareAltKeys takes the letters with Alt before the text service does: Option and a
+// letter are a character on macOS, and would be typed.
+func (e *sqlEditor) declareAltKeys(box ui.Box) {
+	for _, keys := range altLetters {
+		if box.Shortcut(keys.modifiers, keys.letter) {
+			editorShortcuts[keys](e)
+		}
+	}
 }
 
 func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {

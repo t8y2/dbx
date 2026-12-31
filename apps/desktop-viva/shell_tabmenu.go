@@ -9,122 +9,150 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-// tabMenu is the context menu of a tab.
+// tabMenu is the context menu of a tab, as the user arranged it.
 func (w *workspace) tabMenu(menu *ui.MenuItems, tab tabPage) {
-	group := tab.head().group
 	menu.RowHeight(24)
 	menu.FontSize(13)
 	menu.WidthRange(300, 0)
-	if tab.kind() == queryKind && menu.Item("Rename Tab").Icon(lucide.Pencil).Clicked() {
-		w.startRename(tab)
+	arranged := w.panes.layout.TabMenu.arrange(w.tabMenuEntries(tab), menuEntry{label: "More", icon: &lucide.Ellipsis})
+	declareEntries(menu, arranged)
+	menu.Separator()
+	if menu.Item("Customize Tab Menu…").Icon(lucide.Blocks).Clicked() {
+		w.menuEditor.start(w.panes.layout.TabMenu)
 	}
-	if (tab.kind() == queryKind || tab.kind() == dataKind) && menu.Item("Duplicate Tab").Icon(lucide.Copy).Clicked() {
-		w.duplicateTab(tab)
+}
+
+func declareEntries(menu *ui.MenuItems, entries []menuEntry) {
+	for _, entry := range entries {
+		switch {
+		case entry.separator:
+			menu.Separator()
+			continue
+		case entry.entries != nil:
+			menu.Sub(entry.label, func(menu *ui.MenuItems) {
+				menu.RowHeight(24)
+				menu.FontSize(13)
+				declareEntries(menu, entry.entries)
+			}).Icon(*entry.icon)
+			continue
+		}
+		item := menu.Item(entry.label).Disabled(entry.disabled)
+		if entry.icon != nil {
+			item.Icon(*entry.icon)
+		}
+		if entry.id == reopenAction {
+			item.Keys(ui.Primary|gfx.ModifierShift, "t")
+		}
+		if item.Clicked() {
+			ui.After(entry.act)
+		}
 	}
-	if tab.kind() != queryKind && menu.Item("Set Tab Suffix").Icon(lucide.Tag).Clicked() {
-		w.suffixEditor.start(tab)
+}
+
+// tabMenuEntries is what can be done with a tab, in the web client's order.
+func (w *workspace) tabMenuEntries(tab tabPage) []menuEntry {
+	var entries []menuEntry
+	add := func(id tabAction, label string, icon *gfx.Icon, act func()) *menuEntry {
+		entries = append(entries, menuEntry{id: id, label: label, icon: icon, act: act})
+		return &entries[len(entries)-1]
 	}
-	if menu.Item("Copy Tab Name").Icon(lucide.Copy).Clicked() {
+	separate := func() { entries = append(entries, menuEntry{separator: true}) }
+	if tab.kind() == queryKind {
+		add(renameAction, "Rename Tab", &lucide.Pencil, func() { w.startRename(tab) })
+	}
+	if tab.kind() != searchKind {
+		add(duplicateAction, "Duplicate Tab", &lucide.Copy, func() { w.duplicateTab(tab) })
+	}
+	if tab.kind() != queryKind {
+		add(suffixAction, "Set Tab Suffix", &lucide.Tag, func() { w.suffixEditor.start(tab) })
+	}
+	add(copyNameAction, "Copy Tab Name", &lucide.Copy, func() {
 		if err := ui.SetClipboardText(fullTitle(tab)); err != nil {
 			w.toaster.Show("Copy failed: "+err.Error(), "", ui.ToastError)
 		} else {
 			w.toaster.Show("Copied", "", ui.ToastDefault)
 		}
-	}
-	menu.Sub("Split", func(menu *ui.MenuItems) { w.splitMenu(menu, tab) }).Icon(lucide.ArrowRight)
-	menu.Separator()
+	})
+	entries = append(entries, menuEntry{label: "Split", icon: &lucide.ArrowRight, entries: w.splitEntries(tab)})
+	separate()
 	pin := "Pin Tab"
 	if tab.head().pinned {
 		pin = "Unpin Tab"
 	}
-	if menu.Item(pin).Icon(lucide.Pin).Clicked() {
-		w.pinTab(tab, !tab.head().pinned)
-	}
-	changed := slices.ContainsFunc(w.tabs, holdsText)
-	if menu.Item("Save All Tabs").Icon(lucide.Save).Disabled(!changed).Clicked() {
-		w.saveAllTabs()
-	}
-	if menu.Item("Reopen Closed Tab").Icon(lucide.RotateCcw).Keys(ui.Primary|gfx.ModifierShift, "t").Disabled(len(w.closed) == 0).Clicked() {
-		w.reopenClosedTab()
-	}
-	if menu.Item("Recent Tabs…").Clicked() {
-		w.recents.start(recentTabs)
-	}
-	if menu.Item("Recent Tables…").Clicked() {
-		w.recents.start(recentTables)
-	}
-	if menu.Item("Close Tab").Icon(lucide.X).Clicked() {
-		w.closeTabs([]tabPage{tab})
-	}
-	menu.Sub("Close multiple tabs", func(menu *ui.MenuItems) { w.closeMenu(menu, group, tab) }).Icon(lucide.X)
-	menu.Separator()
+	add(pinAction, pin, &lucide.Pin, func() { w.pinTab(tab, !tab.head().pinned) })
+	add(saveAllAction, "Save All Tabs", &lucide.Save, w.saveAllTabs).disabled = !slices.ContainsFunc(w.tabs, holdsText)
+	add(reopenAction, "Reopen Closed Tab", &lucide.RotateCcw, w.reopenClosedTab).disabled = len(w.closed) == 0
+	add(recentTabsAction, "Recent Tabs…", nil, func() { w.recents.start(recentTabs) })
+	add(recentTablesAction, "Recent Tables…", nil, func() { w.recents.start(recentTables) })
+	add(closeAction, "Close Tab", &lucide.X, func() { w.closeTabs([]tabPage{tab}) })
+	entries = append(entries, menuEntry{label: "Close multiple tabs", icon: &lucide.X, entries: w.closeEntries(tab)})
+	separate()
 	full := w.panes.layout.FullTabTitles
-	label, icon := "Show Full Tab Titles", lucide.Maximize2
+	titles, icon := "Show Full Tab Titles", &lucide.Maximize2
 	if full {
-		label, icon = "Shorten Tab Titles", lucide.Minimize2
+		titles, icon = "Shorten Tab Titles", &lucide.Minimize2
 	}
-	if menu.Item(label).Icon(icon).Clicked() {
+	add(titlesAction, titles, icon, func() {
 		w.keepLayout(func(l *layout) { l.FullTabTitles = !full })
 		numberTabs(w.tabs)
-	}
-	query, ok := tab.(*queryTab)
-	if ok && menu.Item("Locate in sidebar").Icon(lucide.Crosshair).Clicked() {
-		if w.panes.layout.SidebarHidden {
-			w.showSidebar(true)
+	})
+	if query, ok := tab.(*queryTab); ok {
+		add(locateAction, "Locate in sidebar", &lucide.Crosshair, func() {
+			if w.panes.layout.SidebarHidden {
+				w.showSidebar(true)
+			}
+			w.sidebar.locate(query)
+		})
+		if query.savedQuery() != nil {
+			add(locateFileAction, "Locate current file", &lucide.Crosshair, func() {
+				if w.dock.open != libraryDock {
+					w.openDock(libraryDock)
+				}
+				w.library.panel.locate(query.savedID)
+			})
 		}
-		w.sidebar.locate(query)
 	}
-	if ok && query.savedQuery() != nil && menu.Item("Locate current file").Icon(lucide.Crosshair).Clicked() {
-		if w.dock.open != libraryDock {
-			w.openDock(libraryDock)
-		}
-		w.library.panel.locate(query.savedID)
-	}
+	return entries
 }
 
-func (w *workspace) splitMenu(menu *ui.MenuItems, tab tabPage) {
-	menu.RowHeight(24)
-	menu.FontSize(13)
-	if menu.Item("Split Right").Icon(lucide.ArrowRight).Disabled(!w.canSplit()).Clicked() {
-		ui.After(func() { w.splitTab(tab, false) })
+func (w *workspace) splitEntries(tab tabPage) []menuEntry {
+	entries := []menuEntry{
+		{id: splitRightAction, label: "Split Right", icon: &lucide.ArrowRight, disabled: !w.canSplit(), act: func() { w.splitTab(tab, false) }},
+		{id: splitDownAction, label: "Split Down", icon: &lucide.ArrowDown, disabled: !w.canSplit(), act: func() { w.splitTab(tab, true) }},
 	}
-	if menu.Item("Split Down").Icon(lucide.ArrowDown).Disabled(!w.canSplit()).Clicked() {
-		ui.After(func() { w.splitTab(tab, true) })
+	if len(w.groups) > 1 {
+		entries = append(entries, menuEntry{id: directionAction, label: "Change Split Direction", icon: &lucide.RotateCw, act: func() { w.stacked = !w.stacked }})
 	}
-	if len(w.groups) > 1 && menu.Item("Change Split Direction").Icon(lucide.RotateCw).Clicked() {
-		w.stacked = !w.stacked
+	if tab.head().group != w.groups[0] {
+		entries = append(entries, menuEntry{id: unsplitAction, label: "Unsplit", icon: &lucide.ArrowRight, act: func() { w.moveToGroup(tab, w.groups[0]) }})
 	}
-	if tab.head().group != w.groups[0] && menu.Item("Unsplit").Icon(lucide.ArrowRight).Clicked() {
-		ui.After(func() { w.moveToGroup(tab, w.groups[0]) })
-	}
+	return entries
 }
 
-// closeMenu closes several tabs. Pinned tabs and the others leave each other alone.
-func (w *workspace) closeMenu(menu *ui.MenuItems, group *editorGroup, tab tabPage) {
+// closeEntries close several tabs. Pinned tabs and the others leave each other alone.
+func (w *workspace) closeEntries(tab tabPage) []menuEntry {
+	group := tab.head().group
 	section := slices.DeleteFunc(w.sortTabs(w.tabsOf(group)), func(other tabPage) bool { return other.head().pinned != tab.head().pinned })
 	index := slices.Index(section, tab)
-	item := func(label string, tabs []tabPage) {
-		if menu.Item(label).Icon(lucide.X).Disabled(len(tabs) == 0).Clicked() {
-			w.closeTabs(tabs)
-		}
+	entries := []menuEntry{{id: closeOthersAction, label: "Close Other Tabs", icon: &lucide.X, act: func() { w.closeOtherTabs(tab) }}}
+	add := func(id tabAction, label string, tabs []tabPage) {
+		entries = append(entries, menuEntry{id: id, label: label, icon: &lucide.X, disabled: len(tabs) == 0, act: func() { w.closeTabs(tabs) }})
 	}
-	if menu.Item("Close Other Tabs").Icon(lucide.X).Clicked() {
-		w.closeOtherTabs(tab)
-	}
-	item("Close Tabs to the Left", section[:index])
-	item("Close Tabs to the Right", section[index+1:])
-	item("Close All Tabs", section)
+	add(closeLeftAction, "Close Tabs to the Left", section[:index])
+	add(closeRightAction, "Close Tabs to the Right", section[index+1:])
+	add(closeAllAction, "Close All Tabs", section)
 	if w.panes.layout.TabGrouping == noGrouping {
-		return
+		return entries
 	}
 	for _, row := range w.tabRows(group) {
 		for _, entry := range row.entries {
 			if entry.tab == tab {
-				item("Close Other Tabs in Group", slices.DeleteFunc(slices.Clone(entry.group.tabs), func(other tabPage) bool { return other == tab }))
-				item("Close Tab Group", entry.group.tabs)
+				add(closeGroupOthersAction, "Close Other Tabs in Group", slices.DeleteFunc(slices.Clone(entry.group.tabs), func(other tabPage) bool { return other == tab }))
+				add(closeGroupAction, "Close Tab Group", entry.group.tabs)
 			}
 		}
 	}
+	return entries
 }
 
 // tabOrderMenu is the part of the web client's tab organization menu that this client has.

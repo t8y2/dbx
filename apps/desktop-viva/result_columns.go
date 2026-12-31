@@ -120,7 +120,7 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 	if shown < all {
 		label = fmt.Sprintf("Columns %d/%d", shown, all)
 	}
-	trigger := resultButton(label, lucide.ListChecks, ink)
+	trigger := p.actionButton(label, lucide.ListChecks, ink)
 	if panels.open || shown < all {
 		trigger.Background(accent)
 	}
@@ -131,7 +131,7 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 	ui.Popover(trigger, &panels.open, ui.PopoverSpec{Width: 352, Align: ui.End, NoPadding: true}, func() {
 		ui.Column().FillWidth().Children(func() { panels.declareList(view) }) // closer together than a popover sets its content
 	})
-	find := resultButton("Go to column", lucide.Columns3, ink)
+	find := p.actionButton("Go to column", lucide.Columns3, ink)
 	if panels.finding {
 		find.Background(accent)
 	}

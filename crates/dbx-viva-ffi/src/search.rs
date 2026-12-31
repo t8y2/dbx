@@ -28,6 +28,17 @@ pub(crate) struct SearchTable {
     /// Empty where the database has no schemas.
     schema: String,
     name: String,
+    /// `TABLE`, `VIEW` or `MATERIALIZED_VIEW`.
+    kind: &'static str,
+    comment: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TablesRequest {
+    #[serde(flatten)]
+    target: Target,
+    /// Without them there are only tables: views show their rows again.
+    views: bool,
 }
 
 #[derive(Deserialize)]
@@ -65,11 +76,14 @@ impl Session {
         })
     }
 
-    /// The tables to search: no views, which show the rows of tables again.
-    pub(crate) fn search_tables(&self, target: Target) -> Result<Vec<SearchTable>, String> {
+    /// The tables that can be searched, and the views when they are asked for.
+    pub(crate) fn search_tables(&self, request: TablesRequest) -> Result<Vec<SearchTable>, String> {
         self.run(move |state| async move {
+            let TablesRequest { target, views } = request;
             let config = configured(&state, &target.connection_id).await?;
             let (id, database) = (&target.connection_id, &target.database);
+            let kinds = views.then(|| ["TABLE", "VIEW", "MATERIALIZED_VIEW"].map(String::from));
+            let kinds = kinds.as_ref().map(|kinds| kinds.as_slice());
             let schemas = match target.schema.filter(|schema| !schema.is_empty()) {
                 Some(schema) => vec![schema],
                 None if lists_schemas(&config) => {
@@ -83,12 +97,11 @@ impl Session {
             for schema in schemas {
                 let listed_in = if schema.is_empty() { database } else { &schema };
                 let listed =
-                    schema::list_tables_core(&state, id, database, listed_in, None, None, None, None, None).await?;
-                let ordinary = listed.into_iter().filter(|table| {
-                    let kind = table.table_type.to_uppercase();
-                    kind.contains("TABLE") && !kind.contains("VIEW")
-                });
-                tables.extend(ordinary.map(|table| SearchTable { schema: schema.clone(), name: table.name }));
+                    schema::list_tables_core(&state, id, database, listed_in, None, None, None, kinds, None).await?;
+                tables.extend(listed.into_iter().filter_map(|table| {
+                    let kind = search_kind(&table.table_type).filter(|kind| views || *kind == "TABLE")?;
+                    Some(SearchTable { schema: schema.clone(), name: table.name, kind, comment: table.comment })
+                }));
             }
             Ok(tables)
         })
@@ -145,6 +158,15 @@ impl Session {
 
     pub(crate) fn stop_search(&self, stop: Stop) -> Result<bool, String> {
         self.run(move |state| async move { Ok(state.running_queries.cancel(&stop.execution)) })
+    }
+}
+
+fn search_kind(table_type: &str) -> Option<&'static str> {
+    let table_type = table_type.to_uppercase();
+    match (table_type.contains("VIEW"), table_type.contains("MATERIALIZED")) {
+        (true, true) => Some("MATERIALIZED_VIEW"),
+        (true, false) => Some("VIEW"),
+        _ => table_type.contains("TABLE").then_some("TABLE"),
     }
 }
 

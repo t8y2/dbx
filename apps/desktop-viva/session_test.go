@@ -245,3 +245,29 @@ func TestQuittingAsksForWhatIsNotKept(t *testing.T) {
 		t.Error("SQL is lost without a question when the session cannot be written")
 	}
 }
+
+func TestRestoringOnlySomeTabs(t *testing.T) {
+	defer func(p preferences) { prefs = p }(prefs)
+	dir := t.TempDir()
+	w := nextRun(t, dir)
+	tabs := w.openTabs("pinned", "plain", "typed")
+	w.pinTab(tabs[0], true)
+	w.queryTabs()[2].editor.setText("select 1")
+	endRun(t, w) // without a question, as a crash ends it
+	for mode, want := range map[string][]string{restorePinned: {"typed", "pinned"}, restoreNone: {"typed"}} {
+		prefs.RestoreTabs = mode
+		nextRun(t, dir).expectTabs(t, "typed", want...)
+	}
+	prefs.RestoreTabs = restoreNone
+	w = nextRun(t, dir)
+	quits := 0
+	w.requestQuit(func() { quits++ })
+	if quits != 0 {
+		t.Fatal("SQL that will not come back is not asked about")
+	}
+	w.discardClosing(w.tabs[0])
+	endRun(t, w)
+	if w = nextRun(t, dir); quits != 1 || len(w.tabs) != 0 {
+		t.Errorf("quit %d times, %d tabs came back after they were discarded", quits, len(w.tabs))
+	}
+}

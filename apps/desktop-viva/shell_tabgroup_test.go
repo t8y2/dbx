@@ -102,3 +102,21 @@ func TestPinnedTabsHaveARowOfTheirOwn(t *testing.T) {
 	w.pinTab(tabs[1], false)
 	w.expectRows(t, []string{"b", "a", "d"})
 }
+
+func TestDraggingTabGroups(t *testing.T) {
+	w := testWorkspace()
+	for _, database := range []string{"c", "a", "b"} {
+		w.openQuery(database, target{ConnectionID: "a", Database: database}, "")
+	}
+	w.panes.layout.TabGrouping = byDatabase
+	w.panes.file = newLayoutFile(t.TempDir())
+	key := func(database string) string { return databaseKey(target{ConnectionID: "a", Database: database}) }
+	w.expectRows(t, []string{"[a]", "a", "[b]", "b", "[c]", "c"})
+	w.orderGroup(key("c"), key("a"), false)
+	w.expectRows(t, []string{"[c]", "c", "[a]", "a", "[b]", "b"})
+	w.orderGroup(key("c"), key("a"), true)
+	w.expectRows(t, []string{"[a]", "a", "[c]", "c", "[b]", "b"})
+	w.panes.layout.TabSort = sortByTitle // which orders the groups too
+	w.expectRows(t, []string{"[a]", "a", "[b]", "b", "[c]", "c"})
+	w.background.pending.Wait()
+}

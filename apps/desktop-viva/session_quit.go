@@ -6,10 +6,12 @@ import "slices"
 type quitting struct {
 	allow   func()    // closes the window; nil while nobody asked to
 	dropped []tabPage // not to be saved; they keep their changes until the window closes
+	gone    []tabPage // not to come back in the next run
 }
 
 // requestQuit closes the window once nothing is lost by it. The session keeps what is
-// typed, so that is only asked about when the session cannot be written.
+// typed, so that is only asked about when the session cannot be written, or the tab is not to
+// come back.
 func (w *workspace) requestQuit(allow func()) {
 	if w.sessionFile != nil {
 		w.sessionFile.failed = w.endSession() != nil
@@ -24,7 +26,7 @@ func (w *workspace) requestQuit(allow func()) {
 func (w *workspace) lostByQuitting() []tabPage {
 	kept := w.sessionFile != nil && !w.sessionFile.failed
 	return slices.DeleteFunc(slices.Clone(w.tabs), func(tab tabPage) bool {
-		return !tab.drafted() && (kept || !tab.changed()) || slices.Contains(w.quit.dropped, tab)
+		return !tab.drafted() && (kept && restores(tab.head().pinned) || !tab.changed()) || slices.Contains(w.quit.dropped, tab)
 	})
 }
 
@@ -37,6 +39,9 @@ func (w *workspace) continueQuitting() {
 	w.quit = quitting{}
 	for _, tab := range quit.dropped {
 		tab.discardDrafts()
+		if !restores(tab.head().pinned) {
+			w.quit.gone = append(w.quit.gone, tab)
+		}
 	}
 	quit.allow()
 }

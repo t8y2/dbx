@@ -1401,9 +1401,17 @@ const INTERVAL_TYPE_PATTERN = /^interval(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:year|mon
 export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
   const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
   if (intervalPrecision !== undefined) return intervalPrecision;
-  const parsed = splitDataTypeForDatabase(databaseType, rawDataType);
+  let dataType = rawDataType.trim();
+  let parsed = splitDataTypeForDatabase(databaseType, dataType);
+  if (databaseType === "clickhouse") {
+    // These wrappers preserve the scalar's parameters. Containers keep their own type.
+    while (parsed.params && dataType.endsWith(")") && /^(?:nullable|lowcardinality)$/i.test(parsed.baseType)) {
+      dataType = parsed.params;
+      parsed = splitDataType(parsed.params);
+    }
+  }
   const parsedBaseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
-  const hasArraySuffix = ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType);
+  const hasArraySuffix = ARRAY_SUFFIX_PATTERN.test(dataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType);
   const baseType = (hasArraySuffix ? parsedBaseType.replace(ARRAY_SUFFIX_PATTERN, "").trim() : parsedBaseType).trim();
   // enum/set parentheses hold member lists, not lengths. Keep this explicit
   // even for MySQL-compatible profiles that isDataTypeLengthDisabled does not
@@ -1417,7 +1425,7 @@ export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefi
   if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, baseType)) return "";
   if (isDataTypeLengthDisabled(databaseType, baseType)) return "";
   if (hasArraySuffix) return normalizeDataTypeParams(databaseType, baseType, trimmedParams);
-  const combined = [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
+  const combined = [dataTypeLengthInputValue(databaseType, dataType), dataTypeLengthUnitValue(databaseType, dataType)].filter(Boolean).join(" ");
   return isCopyLengthPrecisionParams(combined, databaseType, baseType) ? combined : "";
 }
 

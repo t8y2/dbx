@@ -90,7 +90,6 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("duckdb", "FLOAT(24)[]")).toBe("24");
     expect(columnLengthPrecisionForCopy("duckdb", "FLOAT(999)[]")).toBe("");
     expect(columnLengthPrecisionForCopy("starrocks", "struct<name VARCHAR(64), amount DECIMAL(18,2)>")).toBe("");
-    expect(columnLengthPrecisionForCopy("clickhouse", "Nullable(Decimal(10,2))")).toBe("");
     expect(columnLengthPrecisionForCopy("postgres", "geometry(Point,4326)")).toBe("");
     expect(columnLengthPrecisionForCopy("questdb", "geohash(5c)")).toBe("5c");
     expect(columnLengthPrecisionForCopy("questdb", "geohash(20b)")).toBe("20b");
@@ -100,6 +99,23 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("spark", "INT(11)")).toBe("");
     expect(columnLengthPrecisionForColumn(column({ name: "code", data_type: "bpchar(10)" }), "gaussdb")).toBe("10");
     expect(columnLengthPrecisionForColumn(column({ name: "tags", data_type: "character varying(64)[]" }), "gaussdb")).toBe("64");
+  });
+
+  it("keeps scalar precision through ClickHouse type wrappers without treating containers as scalars", () => {
+    const columnTypes = [
+      ["Nullable(Decimal(10,2))", "10,2"],
+      ["Nullable(FixedString(32))", "32"],
+      ["LowCardinality(Nullable(FixedString(12)))", "12"],
+      ["Nullable(DateTime64(3, 'UTC'))", "3"],
+      ["Nullable(Int32)", ""],
+      ["Array(Decimal(10,2))", ""],
+      ["Tuple(Decimal(10,2), FixedString(32))", ""],
+    ] as const;
+    const columns = columnTypes.map(([data_type], index) => column({ name: `c${index}`, data_type }));
+    const expected = columnTypes.map(([, lengthPrecision]) => lengthPrecision);
+
+    expect(columns.map((item) => columnLengthPrecisionForColumn(item, "clickhouse"))).toEqual(expected);
+    expect(createColumnDrafts(columns, "clickhouse").map((draft) => columnLengthPrecisionForCopy("clickhouse", draft.dataType))).toEqual(expected);
   });
 
   it("prepares the same effective type for drafts and the object-browser copy path", () => {

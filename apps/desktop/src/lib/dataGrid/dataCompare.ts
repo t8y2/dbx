@@ -58,6 +58,13 @@ export interface DataComparePreparation {
   syncSql: string;
 }
 
+export interface DataCompareRowFilter {
+  columnName: string;
+  mode: "equals" | "not-equals" | "greater-than" | "greater-than-or-equal" | "less-than" | "less-than-or-equal" | "between" | "is-null" | "is-not-null";
+  value: string;
+  endValue?: string;
+}
+
 export interface DataCompareFromTablesOptions {
   sourceConnectionId: string;
   sourceDatabase: string;
@@ -73,6 +80,9 @@ export interface DataCompareFromTablesOptions {
   ignoredColumns?: string[];
   /** Source-side column names aligned positionally with `columns`; needed when the two databases store identifier case differently (e.g. SQL Server vs Oracle). */
   sourceColumns?: string[];
+  sourceFilters?: DataCompareRowFilter[];
+  targetFilters?: DataCompareRowFilter[];
+  compareOnly?: boolean;
   fetchBatchSize?: number;
   degradationThreshold?: DegradationThreshold;
   samplingStrategy?: SamplingStrategy;

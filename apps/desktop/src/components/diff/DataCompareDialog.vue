@@ -28,6 +28,7 @@ import {
   type CompareKeyColumnOption,
   type DataCompareCellValue,
   type DataCompareRow,
+  type DataCompareRowFilter,
   type DataCompareModifiedRow,
   type DataCompareSyncPlan,
 } from "@/lib/dataGrid/dataCompare";
@@ -54,6 +55,7 @@ import { formatError, isManualTransactionSessionExpired } from "@/lib/backend/er
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import TableMultiSelect from "@/components/diff/TableMultiSelect.vue";
+import DataCompareFilterRow from "@/components/diff/DataCompareFilterRow.vue";
 import { ArrowLeftRight, CheckSquare, ChevronDown, ChevronRight, Copy, Download, GitCompareArrows, Loader2, Play, RotateCcw, Square } from "@lucide/vue";
 
 const PREVIEW_LIMIT_OPTIONS = [50, 100, 200, 500];
@@ -94,6 +96,7 @@ const sourceTable = ref("");
 const sourceDatabases = ref<string[]>([]);
 const sourceSchemas = ref<string[]>([]);
 const sourceTables = ref<string[]>([]);
+const sourceViews = ref<string[]>([]);
 const selectedSourceTables = ref<Set<string>>(new Set());
 
 const targetConnectionId = ref("");
@@ -103,6 +106,14 @@ const targetTable = ref("");
 const targetDatabases = ref<string[]>([]);
 const targetSchemas = ref<string[]>([]);
 const targetTables = ref<string[]>([]);
+const targetViews = ref<string[]>([]);
+const showRowFilters = ref(false);
+const emptyRowFilter = (): DataCompareRowFilter => ({ columnName: "", mode: "equals", value: "" });
+const sourceFilter = ref(emptyRowFilter());
+const targetFilter = ref(emptyRowFilter());
+const targetFilterColumns = ref<string[]>([]);
+const targetFilterOptionsError = ref("");
+const loadingTargetFilterColumns = ref(false);
 
 const detailPreviewLimit = ref(String(PREVIEW_LIMIT_OPTIONS[1]));
 const batchResults = shallowRef<DataCompareTableResult[]>([]);
@@ -195,6 +206,10 @@ function metadataRequestIsCurrent(side: "source" | "target"): () => boolean {
 
 const selectedSourceTableNames = computed(() => sourceTables.value.filter((table) => selectedSourceTables.value.has(table)));
 const isBatchCompare = computed(() => selectedSourceTableNames.value.length > 1);
+const singleComparisonTarget = computed(() => targetTable.value || selectedSourceTableNames.value[0] || "");
+const canFilterRows = computed(() => selectedSourceTableNames.value.length === 1 && targetTables.value.includes(singleComparisonTarget.value));
+const hasActiveRowFilter = computed(() => canFilterRows.value && (sourceFilter.value.columnName || targetFilter.value.columnName));
+const hasViewComparison = computed(() => selectedSourceTableNames.value.some((name) => sourceViews.value.includes(name) || targetViews.value.includes(isBatchCompare.value ? name : singleComparisonTarget.value)));
 // Bridge the shared TableMultiSelect `string[]` v-model with the Set-based selection store.
 const sourceTableSelection = computed<string[]>({
   get: () => [...selectedSourceTables.value],
@@ -603,6 +618,8 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     sourceDatabases.value = [...config.sourceDatabases];
     sourceSchemas.value = [...config.sourceSchemas];
     sourceTables.value = [...config.sourceTables];
+    sourceViews.value = [...(config.sourceViews ?? [])];
+    sourceFilter.value = config.sourceFilter ? { ...config.sourceFilter } : emptyRowFilter();
     resetSelectedSourceTables(config.selectedSourceTables);
     sourceTable.value = config.selectedSourceTables.length === 1 ? (config.selectedSourceTables[0] ?? "") : "";
     targetConnectionId.value = config.targetConnectionId;
@@ -611,6 +628,9 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     targetDatabases.value = [...config.targetDatabases];
     targetSchemas.value = [...config.targetSchemas];
     targetTables.value = [...config.targetTables];
+    targetViews.value = [...(config.targetViews ?? [])];
+    targetFilter.value = config.targetFilter ? { ...config.targetFilter } : emptyRowFilter();
+    showRowFilters.value = Boolean(sourceFilter.value.columnName || targetFilter.value.columnName);
     targetTable.value = config.targetTable;
     // Restore the per-table match columns so a reopened session keeps every
     // table's own selection instead of collapsing back to one global list.
@@ -661,6 +681,9 @@ async function applyDataCompareConfig(config: DataCompareConfig): Promise<void> 
   const generation = ++initializingPrefillGeneration;
   initializingPrefill = true;
   suppressConfigSave = true;
+  sourceFilter.value = emptyRowFilter();
+  targetFilter.value = emptyRowFilter();
+  showRowFilters.value = false;
   clearResult();
   shownSessionError = "";
   try {
@@ -777,6 +800,8 @@ function swapSourceTarget() {
   const tmpSchema = sourceSchema.value;
   const tmpSchemas = sourceSchemas.value;
   const tmpTables = sourceTables.value;
+  const tmpViews = sourceViews.value;
+  const tmpFilter = sourceFilter.value;
 
   sourceConnectionId.value = targetConnectionId.value;
   sourceDatabase.value = targetDatabase.value;
@@ -784,6 +809,8 @@ function swapSourceTarget() {
   sourceSchema.value = targetSchema.value;
   sourceSchemas.value = targetSchemas.value;
   sourceTables.value = targetTables.value;
+  sourceViews.value = targetViews.value;
+  sourceFilter.value = targetFilter.value;
   resetSelectedSourceTables(nextSourceSelection.filter((table) => targetTables.value.includes(table)));
 
   targetConnectionId.value = tmpConnId;
@@ -792,6 +819,8 @@ function swapSourceTarget() {
   targetSchema.value = tmpSchema;
   targetSchemas.value = tmpSchemas;
   targetTables.value = tmpTables;
+  targetViews.value = tmpViews;
+  targetFilter.value = tmpFilter;
   targetTable.value = nextSingleTarget;
 
   sourceTable.value = selectedSourceTableNames.value.length === 1 ? selectedSourceTableNames.value[0] : "";
@@ -896,18 +925,22 @@ async function loadTables(side: "source" | "target") {
     const isCurrent = metadataRequestIsCurrent(side);
     const schema = side === "source" ? sourceSchema.value || (await resolveSchema(connectionId, database, props.prefillSchema)) : targetSchema.value || (await resolveSchema(connectionId, database));
     if (!isCurrent()) return;
-    const tables = (await api.listTables(connectionId, database, schema)).filter((table) => table.table_type !== "VIEW" && table.table_type !== "MATERIALIZED_VIEW").map((table) => table.name);
+    const objects = await api.listTables(connectionId, database, schema);
+    const tables = objects.map((object) => object.name);
+    const views = objects.filter((object) => /(?:^|[ _])VIEW$/i.test(object.table_type)).map((object) => object.name);
     if (!isCurrent()) return;
 
     if (side === "source") {
       const preferredSelection = props.prefillTable && tables.includes(props.prefillTable) ? [props.prefillTable] : [...selectedSourceTables.value].filter((table) => tables.includes(table));
       sourceSchema.value = schema;
       sourceTables.value = tables;
+      sourceViews.value = views;
       resetSelectedSourceTables(preferredSelection);
       sourceTable.value = preferredSelection.length === 1 ? preferredSelection[0] : "";
     } else {
       targetSchema.value = schema;
       targetTables.value = tables;
+      targetViews.value = views;
       const singleSourceTable = selectedSourceTableNames.value.length === 1 ? selectedSourceTableNames.value[0] : "";
       const preferred = targetTable.value && tables.includes(targetTable.value) ? targetTable.value : singleSourceTable && tables.includes(singleSourceTable) ? singleSourceTable : "";
       targetTable.value = preferred;
@@ -1111,6 +1144,8 @@ function startCompare(): void {
       sourceDatabases: [...sourceDatabases.value],
       sourceSchemas: [...sourceSchemas.value],
       sourceTables: [...sourceTables.value],
+      sourceViews: [...sourceViews.value],
+      sourceFilter: hasActiveRowFilter.value ? { ...sourceFilter.value } : undefined,
       selectedSourceTables: [...selectedSourceTables.value],
       targetConnectionId: targetConnectionId.value,
       targetDatabase: targetDatabase.value,
@@ -1118,6 +1153,8 @@ function startCompare(): void {
       targetDatabases: [...targetDatabases.value],
       targetSchemas: [...targetSchemas.value],
       targetTables: [...targetTables.value],
+      targetViews: [...targetViews.value],
+      targetFilter: hasActiveRowFilter.value ? { ...targetFilter.value } : undefined,
       targetTable: targetTable.value,
       keyColumnsByTable: buildSessionKeyColumnsByTable(),
       globalIgnoredColumns: [...globalIgnoredColumns.value],
@@ -1129,6 +1166,7 @@ function startCompare(): void {
       ensureConnected: (connectionId) => store.ensureConnected(connectionId),
       getConfig: (connectionId) => store.getConfig(connectionId),
       formatError: (kind, columns) => {
+        if (kind === "viewNeedsTarget") return t("dataCompare.viewNeedsTarget");
         if (kind === "missingKeyColumns") return t("dataCompare.missingKeyColumns", { columns: columns ?? "" });
         return kind === "noCommonColumns" ? t("dataCompare.noCommonColumns") : t("dataCompare.noKeyColumns");
       },
@@ -1402,6 +1440,34 @@ watch(selectedSourceTableNames, (tables, previous) => {
   }
   void prefetchSelectedTableColumns(tables);
 });
+watch([sourceConnectionId, sourceDatabase, sourceSchema, sourceTable], () => {
+  if (!initializingPrefill) sourceFilter.value = emptyRowFilter();
+});
+watch([targetConnectionId, targetDatabase, targetSchema, singleComparisonTarget], () => {
+  if (!initializingPrefill) targetFilter.value = emptyRowFilter();
+});
+watch([sourceFilter, targetFilter], () => {
+  if (!initializingPrefill) clearResult();
+});
+watch([showRowFilters, canFilterRows, targetConnectionId, targetDatabase, targetSchema, singleComparisonTarget], async ([shown, available, connectionId, database, schema, table], _previous, onCleanup) => {
+  targetFilterColumns.value = [];
+  targetFilterOptionsError.value = "";
+  loadingTargetFilterColumns.value = false;
+  if (!shown || !available) return;
+  let current = true;
+  onCleanup(() => {
+    current = false;
+  });
+  loadingTargetFilterColumns.value = true;
+  try {
+    const columns = await tableReads.getColumns(connectionId, database, schema, table);
+    if (current) targetFilterColumns.value = columns.map((column) => column.name);
+  } catch (error) {
+    if (current) targetFilterOptionsError.value = formatError(error);
+  } finally {
+    if (current) loadingTargetFilterColumns.value = false;
+  }
+});
 watch(targetTable, () => {
   if (initializingPrefill) return;
   clearResult();
@@ -1561,6 +1627,7 @@ onBeforeUnmount(() => {
                 :key="`${sourceConnectionId}.${sourceDatabase}.${sourceSchema}`"
                 v-model="sourceTableSelection"
                 :tables="sourceTables"
+                :kind-for-item="(name) => (sourceViews.includes(name) ? 'VIEW' : 'TABLE')"
                 :title="t('dataCompare.sourceTables')"
                 :empty-text="!sourceConnectionId || !sourceDatabase ? t('dataCompare.selectSourceTables') : t('dataCompare.noTables')"
                 :disabled="comparing || executionLocked"
@@ -1611,6 +1678,7 @@ onBeforeUnmount(() => {
                   object-kind="TABLE"
                   v-model="targetTable"
                   :options="targetTables"
+                  :display-name="(name) => (targetViews.includes(name) ? `${name} · ${t('tree.views')}` : name)"
                   :placeholder="t('dataCompare.selectTable')"
                   :search-placeholder="t('dataCompare.searchTable')"
                   :empty-text="t('common.noResults')"
@@ -1640,6 +1708,21 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+
+          <div v-if="canFilterRows" class="space-y-2 rounded-lg border p-2">
+            <Button type="button" variant="ghost" size="sm" class="h-7 gap-1 px-2 text-xs" :aria-expanded="showRowFilters" @click="showRowFilters = !showRowFilters">
+              <ChevronDown v-if="showRowFilters" class="h-3.5 w-3.5" />
+              <ChevronRight v-else class="h-3.5 w-3.5" />
+              {{ t("dataCompare.rowFilters") }}
+              <span v-if="hasActiveRowFilter" class="text-muted-foreground">· {{ t("tree.tableNameFilterActive") }}</span>
+            </Button>
+            <div v-if="showRowFilters" class="grid gap-3 md:grid-cols-2">
+              <DataCompareFilterRow v-model="sourceFilter" side="source" :columns="columnsForTable(selectedSourceTableNames[0]!).map((column) => column.name)" :disabled="comparing || executionLocked" />
+              <DataCompareFilterRow v-model="targetFilter" side="target" :columns="targetFilterColumns" :disabled="comparing || executionLocked || loadingTargetFilterColumns" />
+              <p v-if="targetFilterOptionsError" class="text-xs text-destructive md:col-span-2">{{ targetFilterOptionsError }}</p>
+            </div>
+          </div>
+          <p v-if="hasViewComparison || hasActiveRowFilter" class="text-xs text-muted-foreground">{{ t("dataCompare.compareOnlyScope") }}</p>
 
           <div class="space-y-1">
             <div class="flex flex-wrap items-center gap-2">

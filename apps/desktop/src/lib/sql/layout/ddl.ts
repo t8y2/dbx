@@ -30,7 +30,19 @@ interface ColumnDefinition {
   tail: string;
 }
 
-type Definition = { kind: "column"; column: ColumnDefinition } | { kind: "other"; nodes: AstNode[] };
+// After a comma, the parser groups comments with the following definition.
+// Keep line comments out of column measurements, without moving an inline
+// block comment that can stay on the same line as its definition.
+function leadingDefinitionComments(item: AstNode[]): string[] {
+  const comments: string[] = [];
+  let hasLineComment = false;
+  for (const node of item) {
+    if (node.type !== "line_comment" && node.type !== "block_comment") break;
+    comments.push(node.text);
+    hasLineComment ||= node.type === "line_comment";
+  }
+  return hasLineComment && comments.length < item.length ? comments : [];
+}
 
 function isDataType(node: AstNode | undefined): boolean {
   return node?.type === "data_type" || node?.type === "parameterized_data_type";
@@ -65,70 +77,90 @@ function splitColumn(ctx: SqlLayoutContext, item: AstNode[]): ColumnDefinition |
  * Whether `statement` is a `CREATE TABLE` whose body is a list of column
  * definitions this module can align. Everything else keeps the query layout.
  */
-export function isCreateTable(statement: StatementNode): boolean {
-  return createTableParts(statement) !== null;
+export function isCreateTable(statement: StatementNode, ctx: SqlLayoutContext): boolean {
+  return createTableParts(statement, ctx) !== null;
 }
 
-function createTableParts(statement: StatementNode): { clause: ClauseNode; name: AstNode; paren: ParenthesisNode; rest: AstNode[] } | null {
-  if (statement.children.length !== 1) return null;
-  const clause = statement.children[0];
-  if (clause.type !== "clause") return null;
+function createTableParts(statement: StatementNode, ctx: SqlLayoutContext): { clause: ClauseNode; name: AstNode; paren: ParenthesisNode; rest: AstNode[] } | null {
+  const [clause, ...suffixes] = statement.children;
+  if (clause?.type !== "clause") return null;
   if (!CREATE_TABLE_KEYWORD.test(clause.nameKw.text.trim())) return null;
 
   const [name, paren] = clause.children;
-  if (name?.type !== "identifier" || paren?.type !== "parenthesis") return null;
+  // PostgreSQL metadata names tables as schema.table, which the parser represents
+  // as a property access. Only a pair of plain identifiers can name a table here.
+  const qualified = ctx.language === "postgresql" && name?.type === "property_access" && name.operator === "." && name.object.type === "identifier" && name.property.type === "identifier";
+  if ((!qualified && name?.type !== "identifier") || paren?.type !== "parenthesis") return null;
   // A `CREATE TABLE ... AS SELECT` has no column list to align.
   if (paren.children.length === 0) return null;
-  return { clause, name, paren, rest: clause.children.slice(2) };
+  const rest = clause.children.slice(2);
+  // PostgreSQL's parser emits PARTITION BY and WITH as siblings of CREATE TABLE.
+  // Accept only table options, never a query or a separate statement.
+  if (ctx.language !== "postgresql" && suffixes.length) return null;
+  const isAs = (node: AstNode) => node.type === "keyword" && node.text.toUpperCase() === "AS";
+  if (ctx.language === "postgresql" && rest.some(isAs)) return null;
+  for (const option of suffixes) {
+    if (option.type !== "clause" || option.children.some(isAs)) return null;
+    const keyword = option.nameKw.text.trim();
+    if (/^PARTITION\s+BY$/i.test(keyword)) continue;
+    if (/^WITH$/i.test(keyword) && option.children[0]?.type === "parenthesis") continue;
+    return null;
+  }
+  return { clause, name, paren, rest: [...rest, ...suffixes] };
 }
 
 /** Emits a `CREATE TABLE`, aligning the definition list. */
 export function createTableLayout(statement: StatementNode, ctx: SqlLayoutContext): string {
-  const parts = createTableParts(statement);
+  const parts = createTableParts(statement, ctx);
   if (!parts) throw new Error("createTableLayout called on a statement that is not a CREATE TABLE");
   const { clause, name, paren, rest } = parts;
 
   const writer = new Writer(ctx.options);
   const indent = ctx.options.indentWidth;
-  const nameText = renderInline(ctx, [name], ctx.options.lineWidth - clause.nameKw.text.length - 1);
+  // The qualified identifier is indivisible, even when the schema and table
+  // together exceed the preferred width.
+  const nameText = renderInline(ctx, [name], name.type === "property_access" ? Number.POSITIVE_INFINITY : ctx.options.lineWidth - clause.nameKw.text.length - 1);
   if (!nameText) throw new Error("a CREATE TABLE table name must fit on one line");
 
   writer.write(`${keywordText(clause.nameKw, ctx)} ${nameText}`);
   writer.newline(0);
   writer.write("(");
 
-  const definitions: Definition[] = splitByComma(paren.children).map((item) => {
-    const column = splitColumn(ctx, item);
-    return column ? { kind: "column", column } : { kind: "other", nodes: item };
+  const definitions = splitByComma(paren.children).map((item) => {
+    const comments = ctx.language === "postgresql" ? leadingDefinitionComments(item) : [];
+    const nodes = comments.length ? item.slice(comments.length) : item;
+    return { comments, nodes, column: splitColumn(ctx, nodes) };
   });
 
   // Column widths are shared by every line, so measure before emitting.
-  const columns = definitions.flatMap((definition) => (definition.kind === "column" ? [definition.column] : []));
+  const columns = definitions.flatMap(({ column }) => (column ? [column] : []));
   const nameWidth = Math.max(0, ...columns.map((column) => column.name.length));
   const typeWidth = Math.max(0, ...columns.map((column) => column.type.length));
   const modifierWidth = Math.max(0, ...columns.map((column) => column.modifiers.length));
 
-  definitions.forEach((definition, index) => {
-    if (ctx.options.commaPosition === "before") {
-      if (index === 0) {
-        writer.newline(indent + 2);
-      } else {
-        writer.newline(indent);
-        writer.write(", ");
-      }
-    } else {
+  const leadingComma = ctx.options.commaPosition === "before";
+  const definitionIndent = leadingComma ? indent + 2 : indent;
+  definitions.forEach(({ comments, column, nodes }, index) => {
+    if (leadingComma && index > 0) {
       writer.newline(indent);
+      writer.write(", ");
+    } else {
+      writer.newline(definitionIndent);
     }
-    if (definition.kind === "column") {
-      const { name: columnName, type, modifiers, tail } = definition.column;
+    for (const comment of comments) {
+      writer.write(comment);
+      writer.newline(definitionIndent);
+    }
+    if (column) {
+      const { name: columnName, type, modifiers, tail } = column;
       writer.write(columnName.padEnd(nameWidth));
-      if (type) writer.write(` ${type.padEnd(typeWidth)}`);
+      if (type) writer.write(` ${modifiers || tail ? type.padEnd(typeWidth) : type}`);
       if (modifiers) writer.write(` ${modifiers.padStart(modifierWidth)}`);
       if (tail) writer.write(` ${tail}`);
     } else {
-      emitDefinition(writer, definition.nodes, ctx.options.commaPosition === "before" ? indent + 2 : indent, ctx);
+      emitDefinition(writer, nodes, definitionIndent, ctx);
     }
-    if (ctx.options.commaPosition !== "before" && index < definitions.length - 1) writer.write(",");
+    if (!leadingComma && index < definitions.length - 1) writer.write(",");
   });
 
   writer.newline(0);

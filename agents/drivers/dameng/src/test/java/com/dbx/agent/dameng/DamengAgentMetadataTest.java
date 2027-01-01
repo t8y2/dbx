@@ -477,6 +477,28 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void readsTheTableListForACommentOnlyWhenTheTableIsNotListed() {
+        List<List<Object>> withoutComment = List.of(java.util.Collections.singletonList(null));
+        for (List<List<Object>> rows : List.of(withoutComment, List.<List<Object>>of(List.of("  ")))) {
+            List<String> sqls = new ArrayList<>();
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogFallbackConnection(sqls, "ALL_TAB_COMMENTS", rows, null, "-", List.of()));
+
+            Assertions.assertNull(agent.getTableComment("APP", "ORDERS"));
+            Assertions.assertEquals(1, sqls.size(), String.join("\n", sqls));
+        }
+        List<String> sqls = new ArrayList<>();
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogFallbackConnection(sqls, "ALL_TAB_COMMENTS", List.of(), null, "-", List.of()));
+        try {
+            agent.getTableComment("APP", "ORDERS");
+        } catch (AssertionError unexpectedQuery) {
+            // The fake knows only the first query.
+        }
+        Assertions.assertTrue(sqls.size() > 1);
+    }
+
+    @Test
     void usesTableCommentsMetadataQuery() {
         DamengAgent agent = new DamengAgent();
         TestSupport.setPrivateConnection(agent, JdbcMetadataSqlFake.connection());

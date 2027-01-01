@@ -1412,7 +1412,7 @@ const OBJECT_COMPACT_GAP = 4;
 // If the card gains a new metadata row, add a matching constant and include it below.
 const OBJECT_GRID_CARD_BASE_H = 112;
 // 最窄卡片约可显示九个全角字符。为长名称统一预留两行，避免虚拟滚动行高随卡片变化。
-const hasLongGridNames = computed(() => rows.value.some((row) => row.displayName.length > 9));
+const hasLongGridNames = computed(() => filteredRows.value.some((row) => row.displayName.length > 9));
 const OBJECT_GRID_EXTRA_NAME_H = 36;
 const OBJECT_GRID_CARD_TIMESTAMP_H = 19;
 const OBJECT_GRID_CARD_COMMENT_H = 19;
@@ -3999,6 +3999,7 @@ function startGridSelection(event: MouseEvent) {
   if (!grid || !canSelectVisibleTables.value || event.button !== 0 || event.defaultPrevented || !(event.target instanceof Element) || event.target.closest("[data-object-card], button, input")) return;
   const scroller = scrollerElement();
   if (scroller && event.target === scroller && event.offsetX >= scroller.clientWidth) return;
+  if (!grid.querySelector("[data-grid-table-id]")) return;
   event.preventDefault();
   cancelGridSelection();
   gridSelection = new AbortController();
